@@ -67,6 +67,12 @@ answer from the paper's definitions with numpy, scipy and scikit-learn.
 It needs scikit-learn 1.10.0, scipy 1.18.1, pyamg 5.4.1, pyclustering 0.10.1.2 (for CURE and CLIQUE), kmedoids 0.5.5,
 scikit-fuzzy 0.5.0 and numpy 2.3.5: `cluster_selection_epsilon` fails there with newer numpy versions.
 
+## Cluster prediction rules
+
+`cluster_prediction_rule.py` writes `cluster_prediction_rule.json` to the same folder: for moons, rings, blobs, Iris and
+Wine, how many training rows each rule for assigning rows moves to another cluster, and how well its labels of new rows agree
+with a scikit-learn fit on all rows. It needs scikit-learn 1.10.0, scipy 1.18.1 and numpy 2.5.5.
+
 ## Linear models
 
 `linear_models.py` writes `ModelFamilyTests/Regression/ReferenceData/linear_models.json`: scikit-learn 1.10.0's
@@ -78,20 +84,6 @@ tiny-target data. `LinearModelReferenceTests` reads it.
 `robust_beta_isotonic.py` writes `ModelFamilyTests/Regression/ReferenceData/robust_beta_isotonic.json`: statsmodels'
 `RLM` with each weight function at its default constant, `BetaModel` with each link, and scikit-learn's isotonic
 prediction between training points. `RobustBetaIsotonicReferenceTests` reads it.
-
-## KMeans, DBSCAN, Gaussian mixtures and PCA
-
-`classical_unsupervised.py` writes
-`tests/AiDotNet.Tests/IntegrationTests/Clustering/ReferenceData/classical_unsupervised_reference.json`: scikit-learn's
-exact results option by option (given centers for k-means, every metric for DBSCAN, every deterministic solver for
-PCA, both weight priors of the Bayesian mixture), and the inertias of 1000 k-means seeds. It needs scikit-learn, scipy and
-numpy at the versions above.
-
-## Clustering evaluation
-
-`clustering_evaluation.py` writes `clustering_evaluation_reference.json` to
-`tests/AiDotNet.Tests/IntegrationTests/Clustering/ReferenceData`: scikit-learn's comparisons of labels with true classes, and
-the gap statistic by its definition. It needs scikit-learn 1.10.0, scipy 1.18.1 and numpy 2.3.5.
 
 ## Classification
 

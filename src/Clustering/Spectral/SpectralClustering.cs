@@ -35,8 +35,9 @@ namespace AiDotNet.Clustering.Spectral;
 /// - You care about connectivity, not just distance
 /// </para>
 /// <para><b>Privacy:</b> a saved file leaves the training rows out unless
-/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Without them, a loaded model labels a training row by its
-/// rule for new rows, which may differ from the row's label in <see cref="ClusteringBase{T}.Labels"/>. The center of a cluster with one row is that row. The affinity
+/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. The points that
+/// <see cref="ClusteringOptions{T}.PredictionRule"/> assigns rows by are saved, and one can be equal to a training row. For
+/// sensitive data use <see cref="ClusterPredictionRule.NearestCenter"/>, which saves only the centers. The center of a cluster with one row is that row. The affinity
 /// matrix and the embedding are left out too, since rows can be worked out from distances.</para>
 /// </remarks>
 /// <example>
@@ -150,6 +151,7 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
         ComputeClusterCenters(x);
 
         // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
+        FitPredictionRule(x);
         IsTrained = true;
     }
 
@@ -316,6 +318,9 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
     }
 
     /// <inheritdoc />
+    private protected override ClusterPredictionRule? DefaultPredictionRule => ClusterPredictionRule.RepresentativePoints;
+
+    /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
         x = SelectedColumns(x);
@@ -330,7 +335,7 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
         var centers = ClusterCenters.Rows == NumClusters
             ? ClusterCenters
             : ClusterCenters.GetSubMatrix(0, 0, NumClusters, ClusterCenters.Columns);
-        return PredictKeepingTrainingLabels(x, metric, centers);
+        return AssignByPredictionRule(x, rows => ClusteringTensorOps.NearestCenters(metric, rows, centers));
     }
 
     /// <inheritdoc />

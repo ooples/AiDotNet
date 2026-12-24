@@ -45,9 +45,10 @@ namespace AiDotNet.Clustering.Hierarchical;
 /// even if their centers are close together!
 /// </para>
 /// <para><b>Privacy:</b> a saved file leaves the training rows out unless
-/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Without them, a loaded model labels a training row by its
-/// rule for new rows, which may differ from the row's label in <see cref="ClusteringBase{T}.Labels"/>. The
-/// representatives stay in the file, because the rule needs them, and the rows they came from can be computed from them.</para>
+/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. The points that
+/// <see cref="ClusteringOptions{T}.PredictionRule"/> assigns rows by are saved, and one can be equal to a training row. For
+/// sensitive data use <see cref="ClusterPredictionRule.NearestCenter"/>, which saves only the centers. With
+/// the default rule the file also has the representatives, and the rows they came from can be computed from them.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -147,6 +148,14 @@ public partial class CURE<T> : ClusteringBase<T>, ITrainingNoticeSource
 
         Labels = ClusteringTensorOps.FromIntArray<T>(labels);
         ClusterCenters = ClusteringTensorOps.ClusterMeans(x, Labels, NumClusters, out _);
+        // The paper's rule is the nearest representative. The points added to them only serve training rows it would move.
+        if (Options.PredictionRule is null) FitPredictionRule(x, _representatives, _owners);
+        else
+        {
+            // Another rule does not need the representatives, and the rows they came from could be computed from them.
+            FitPredictionRule(x);
+            (_representatives, _owners) = (null, null);
+        }
         IsTrained = true;
     }
 
@@ -240,6 +249,9 @@ public partial class CURE<T> : ClusteringBase<T>, ITrainingNoticeSource
     }
 
     /// <inheritdoc />
+    private protected override ClusterPredictionRule? DefaultPredictionRule => ClusterPredictionRule.RepresentativePoints;
+
+    /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
         x = SelectedColumns(x);
@@ -249,9 +261,7 @@ public partial class CURE<T> : ClusteringBase<T>, ITrainingNoticeSource
             throw new ArgumentException($"Expected {NumFeatures} features, got {x.Columns}.");
         }
 
-        // Training rows keep the clusters the merging put them in; any other row joins the cluster of its nearest
-        // representative point
-        return PredictKeepingTrainingLabels(x, NearestClusters);
+        return AssignByPredictionRule(x, NearestClusters);
     }
 
     private int[] NearestClusters(Matrix<T> points)

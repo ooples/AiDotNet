@@ -45,8 +45,9 @@ namespace AiDotNet.Clustering.Ensemble;
 /// - Can combine different algorithms
 /// </para>
 /// <para><b>Privacy:</b> a saved file leaves the training rows out, unless a result
-/// is saved with <see cref="AiDotNet.Models.Options.ModelSaveOptions.IncludeTrainingData"/>. Without them, a loaded model labels a training row by its
-/// rule for new rows, which may differ from the row's label in <see cref="ClusteringBase{T}.Labels"/>. The center of a cluster with one row is that row.</para>
+/// is saved with <see cref="AiDotNet.Models.Options.ModelSaveOptions.IncludeTrainingData"/>. The points that
+/// <see cref="ClusteringOptions{T}.PredictionRule"/> assigns rows by are saved, and one can be equal to a training row. For
+/// sensitive data use <see cref="ClusterPredictionRule.NearestCenter"/>, which saves only the centers. The center of a cluster with one row is that row.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -165,6 +166,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
         ComputeClusterCenters(x, finalLabels, n, d);
 
         // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
+        FitPredictionRule(x);
         IsTrained = true;
     }
 
@@ -233,6 +235,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
             NumClusters = clusters,
             Affinity = AffinityType.Precomputed,
             AssignLabels = SpectralAssignment.KMeans,
+            PredictionRule = ClusterPredictionRule.NearestCenter, // only its labels are used
             Seed = rand.Next()
         });
         spectral.Train(coAssoc);
@@ -290,6 +293,9 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
     }
 
     /// <inheritdoc />
+    private protected override ClusterPredictionRule? DefaultPredictionRule => ClusterPredictionRule.RepresentativePoints;
+
+    /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
         x = SelectedColumns(x);
@@ -300,12 +306,10 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
             return new Vector<T>(x.Rows);
         }
 
-        // Training rows keep the consensus labels (the co-association votes, not a nearest-center rule, put them
-        // there); any other row joins the nearest center by squared Euclidean distance (first on ties)
         var centers = ClusterCenters.Rows == NumClusters
             ? ClusterCenters
             : ClusterCenters.GetSubMatrix(0, 0, NumClusters, ClusterCenters.Columns);
-        return PredictKeepingTrainingLabels(x,
+        return AssignByPredictionRule(x,
             rows => ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(rows, centers)));
     }
 

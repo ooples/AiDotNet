@@ -177,7 +177,8 @@ public partial class BIRCH<T> : ClusteringBase<T>, IPartialFitModel<Matrix<T>>
             var global = new AgglomerativeClustering<T>(new HierarchicalOptions<T>
             {
                 NumClusters = clusters,
-                Linkage = LinkageMethod.Ward
+                Linkage = LinkageMethod.Ward,
+                PredictionRule = ClusterPredictionRule.NearestCenter // only its labels are used
             });
             global.Train(_subclusterCenters, new Vector<T>(count));
             _subclusterLabels = ClusteringTensorOps.ToIntArray(

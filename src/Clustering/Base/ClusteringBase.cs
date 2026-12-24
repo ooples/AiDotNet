@@ -73,6 +73,20 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     /// <summary>Whether <see cref="ClusteringOptions{T}.DistanceMetric"/> has an effect on this model.</summary>
     private protected virtual bool UsesDistanceMetric => true;
 
+    /// <summary>
+    /// The rule for assigning rows when <see cref="ClusteringOptions{T}.PredictionRule"/> is not set, or null for a model that
+    /// has a rule of its own and cannot use another one.
+    /// </summary>
+    private protected virtual ClusterPredictionRule? DefaultPredictionRule => null;
+
+    // The rule of the last fit and its points. Declared by hand, because files of older versions do not have them.
+    [AiDotNet.Attributes.Scratch]
+    private ClusterPredictionRule? _fittedRule;
+    [AiDotNet.Attributes.Scratch]
+    private Matrix<T>? _predictionPoints;
+    [AiDotNet.Attributes.Scratch]
+    private int[]? _predictionOwners;
+
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
     /// <remarks>
@@ -88,8 +102,23 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         DistanceMetricState.Declare(state, () => Options, UsesDistanceMetric ? NoticeAfterLoading : null);
         state.Declare(
             $"{nameof(ClusteringBase<T>)}.{nameof(TrainingDataRef)}",
-            () => WritesTrainingRows || PredictsFromTrainingRows ? TrainingDataRef : null,
+            () =>
+            {
+                RequireSavedRowsForRule(_fittedRule);
+                return WritesTrainingRows || PredictsFromTrainingRows ? TrainingDataRef : null;
+            },
             rows => TrainingDataRef = rows);
+        // A file without a rule is from an older version and keeps predicting as it did: training rows it recognizes get their
+        // label, other rows the nearest center.
+        state.Declare(
+            "ClusteringBase.PredictionRule",
+            () => _fittedRule is { } rule ? new[] { (int)rule } : null,
+            value => _fittedRule = value is { Length: 1 } ? (ClusterPredictionRule)value[0] : null);
+        state.ResetWhenAbsent("ClusteringBase.PredictionRule", () => _fittedRule = null);
+        state.Declare("ClusteringBase.PredictionPoints", () => _predictionPoints, points => _predictionPoints = points);
+        state.ResetWhenAbsent("ClusteringBase.PredictionPoints", () => _predictionPoints = null);
+        state.Declare("ClusteringBase.PredictionOwners", () => _predictionOwners, owners => _predictionOwners = owners);
+        state.ResetWhenAbsent("ClusteringBase.PredictionOwners", () => _predictionOwners = null);
         state.Declare(
             "ClusteringBase.ImportanceSample",
             () => new[] { _importance.Seed, WritesTrainingRows ? _importance.Seen : 0 },
@@ -657,8 +686,11 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     public virtual void SetParameters(Vector<T> parameters)
     {
         if (parameters is null) throw new ArgumentNullException(nameof(parameters));
+        var before = _fittedRule is null || ClusterCenters is null ? null : HostDoubles.Of(ClusterCenters);
         Registry.SetParameters(parameters);
         OnParametersRestored();
+
+        if (before is not null && (ClusterCenters is null || !before.SequenceEqual(HostDoubles.Of(ClusterCenters)))) UseChangedCenters();
     }
 
     /// <inheritdoc/>
@@ -1015,6 +1047,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
             ? Engine.Subtract(flat, step)
             : Vector<T>.Concatenate(new[] { Engine.Subtract(flat.GetSubVector(0, count), step), flat.GetSubVector(count, total - count) });
         ClusterCenters.SetSubMatrix(0, 0, ClusteringTensorOps.Unflatten(updated, NumClusters, NumFeatures));
+        UseChangedCenters();
     }
     #endregion
 
@@ -1090,6 +1123,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
                 "effect. Leave it unset, or choose another model.");
         }
 
+        RequireUsablePredictionRule();
         if (_activeFeatures is not null && !ColumnsAreFeatures)
         {
             throw new InvalidOperationException(
@@ -1205,6 +1239,88 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         }
 
         return ClusteringTensorOps.FromIntArray<T>(assigned);
+    }
+
+    // Other centers are another clustering, which the points and labels of the fit do not describe. Only the centers are left.
+    private void UseChangedCenters()
+    {
+        if (_fittedRule is null) return;
+        (_fittedRule, _predictionPoints, _predictionOwners) = (ClusterPredictionRule.NearestCenter, null, null);
+    }
+
+    private void RequireUsablePredictionRule()
+    {
+        if (Options.NumPredictionPoints < 1)
+        {
+            throw new ArgumentException($"NumPredictionPoints must be at least 1, not {Options.NumPredictionPoints}.");
+        }
+
+        if (Options.PredictionRule is not { } rule) return;
+        if (DefaultPredictionRule is null)
+        {
+            throw new ArgumentException(
+                $"{GetType().Name.Split('`')[0]} has its own rule for assigning rows to clusters and cannot use PredictionRule {rule}. " +
+                "Leave PredictionRule unset, or choose another model.");
+        }
+
+        if (!Enum.IsDefined(typeof(ClusterPredictionRule), rule)) throw new ArgumentException($"Unknown PredictionRule {rule}.");
+        RequireSavedRowsForRule(rule);
+    }
+
+    // The training rows never go into a file without the caller's consent.
+    private void RequireSavedRowsForRule(ClusterPredictionRule? rule)
+    {
+        if (rule != ClusterPredictionRule.NearestTrainingRow || WritesTrainingRows) return;
+        throw new InvalidOperationException(
+            "PredictionRule NearestTrainingRow needs the training rows in saved files. Set SaveTrainingRows to true in the model's " +
+            "options if files may contain them, or choose the PredictionRule RepresentativePoints or NearestCenter.");
+    }
+
+    /// <summary>
+    /// Prepares <see cref="AssignByPredictionRule"/> at the end of a fit, when <see cref="Labels"/> and the centers are known.
+    /// </summary>
+    /// <param name="x">The training rows.</param>
+    /// <param name="points">Points of the algorithm itself to start from, or null for points inside each cluster.</param>
+    /// <param name="owners">The cluster of each of those points.</param>
+    private protected void FitPredictionRule(Matrix<T> x, Matrix<T>? points = null, int[]? owners = null)
+    {
+        _fittedRule = Options.PredictionRule ?? DefaultPredictionRule;
+        _predictionPoints = null;
+        _predictionOwners = null;
+        if (_fittedRule != ClusterPredictionRule.RepresentativePoints || Labels is null || x.Rows == 0) return;
+
+        var labels = ClusteringTensorOps.ToIntArray(Labels);
+        if (points is null || owners is null) (points, owners) = PredictionPoints.Inside(x, labels, Options.NumPredictionPoints);
+        (_predictionPoints, _predictionOwners) = PredictionPoints.MatchLabels(
+            x, labels, points, owners, Options.DistanceMetric ?? new EuclideanDistance<T>(), out int unmatched);
+        if (unmatched > 0)
+        {
+            NoticeAfterLoading(
+                $"{unmatched} training rows have the same distances as rows of another cluster, so Predict cannot give them their fitted label.");
+        }
+    }
+
+    /// <summary>Assigns rows by the rule of the last fit, in the same way before and after saving.</summary>
+    /// <param name="x">The rows, with the selected columns.</param>
+    /// <param name="assignAsBefore">The rule for files of versions without <see cref="ClusteringOptions{T}.PredictionRule"/>.</param>
+    private protected Vector<T> AssignByPredictionRule(Matrix<T> x, Func<Matrix<T>, int[]> assignAsBefore)
+    {
+        var metric = Options.DistanceMetric ?? new EuclideanDistance<T>();
+        switch (_fittedRule)
+        {
+            case ClusterPredictionRule.RepresentativePoints when _predictionPoints is { } points && _predictionOwners is { } owners:
+                return ClusteringTensorOps.FromIntArray<T>(
+                    Array.ConvertAll(ClusteringTensorOps.NearestCenters(metric, x, points), point => owners[point]));
+            case ClusterPredictionRule.NearestCenter when ClusterCenters is { } all:
+                var centers = all.Rows == NumClusters ? all : all.GetSubMatrix(0, 0, NumClusters, all.Columns);
+                return ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.NearestCenters(metric, x, centers));
+            case ClusterPredictionRule.NearestTrainingRow when TrainingDataRef is { } training && Labels is { } fitted:
+                var labels = ClusteringTensorOps.ToIntArray(fitted);
+                return PredictKeepingTrainingLabels(
+                    x, rows => Array.ConvertAll(ClusteringTensorOps.NearestCenters(metric, rows, training), row => labels[row]));
+            default:
+                return PredictKeepingTrainingLabels(x, assignAsBefore);
+        }
     }
 
     // --- IDisposable (issue #1136 plan part 3) ---

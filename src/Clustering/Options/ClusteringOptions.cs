@@ -51,6 +51,28 @@ public class ClusteringOptions<T> : ModelOptions
     public int FeatureImportanceSampleSize { get; set; } = 1000;
 
     /// <summary>
+    /// Gets or sets how rows are assigned to the fitted clusters.
+    /// </summary>
+    /// <value>Default is null: the model's own rule, or <see cref="ClusterPredictionRule.RepresentativePoints"/> if it has none.</value>
+    /// <remarks>
+    /// <para>
+    /// Agglomerative, spectral, consensus and CURE clustering use this option. CURE starts from its own representatives when
+    /// it is null. Every other model has a rule of its own and refuses to train with any value but null.
+    /// </para>
+    /// <para><b>For Beginners:</b> Leave this unset. See <see cref="ClusterPredictionRule"/> for when to change it.</para>
+    /// </remarks>
+    public ClusterPredictionRule? PredictionRule { get; set; }
+
+    /// <summary>
+    /// Gets or sets how many points <see cref="ClusterPredictionRule.RepresentativePoints"/> starts with, for all clusters together.
+    /// </summary>
+    /// <value>
+    /// Default is 10, at least 1. Every cluster gets at least one, and more are added until each training row gets its fitted
+    /// label. More points follow the shape of the clusters more closely and make predictions slower.
+    /// </value>
+    public int NumPredictionPoints { get; set; } = 10;
+
+    /// <summary>
     /// Gets or sets whether saved files may contain training rows that new predictions do not need.
     /// </summary>
     /// <value>Defaults to false. Models that need training rows for prediction still save those rows.</value>
@@ -61,8 +83,8 @@ public class ClusteringOptions<T> : ModelOptions
     /// matrices, spectral embeddings, dendrograms and memberships.
     /// </para>
     /// <para>
-    /// With false, a loaded model labels a training row like any other row, which may differ from its fitted label. The
-    /// fitted labels themselves are always saved. Clones in memory always have everything. Models whose rule compares new
+    /// With false, a loaded model labels a training row like any other row, which may differ from its fitted label unless
+    /// <see cref="PredictionRule"/> keeps it. The fitted labels themselves are always saved. Clones in memory always have everything. Models whose rule compares new
     /// rows with training rows, such as DBSCAN, save those in both cases; their documentation says so.
     /// </para>
     /// <para>
