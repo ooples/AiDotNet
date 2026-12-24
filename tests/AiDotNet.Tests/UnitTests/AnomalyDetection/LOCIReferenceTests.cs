@@ -1,3 +1,4 @@
+using AiDotNet.AnomalyDetection;
 using AiDotNet.AnomalyDetection.DistanceBased;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Tests.IntegrationTests.ScikitLearnParity;
@@ -41,6 +42,113 @@ public class LOCIReferenceTests
         Assert.Equal(1.0, detector.TrainingScores![0]);
         detector.Fit(new Matrix<double>(new double[,] { { 2 }, { 5 }, { 100 } }));
         Assert.Equal(1.0, detector.ScoreAnomalies(new Matrix<double>(new double[,] { { 0 } }))[0]);
+    }
+
+    /// <summary>
+    /// The sweep updates sums from radius to radius. The slow way counts everything again at every radius d(a, b) and
+    /// d(a, b) / alpha; both must agree in every bit, however the pairs are divided into batches. Whole-number data has many
+    /// equal radii and equal rows. Half of the scored rows are new points.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(0.5, 5, true)]
+    [InlineData(0.5, 5, false)]
+    [InlineData(0.3, 1, true)]
+    [InlineData(0.3, 20, false)]
+    [InlineData(1.0, 3, true)]
+    [InlineData(1.0, 3, false)]
+    public async Task Sweep_EqualsCountingAgainAtEveryRadius(double alpha, int minimum, bool whole)
+    {
+        await Task.Yield();
+        var random = new Random(3);
+        var x = new Matrix<double>(37, 2);
+        var added = new Matrix<double>(20, 2);
+        double Next() => whole ? random.Next(6) : random.NextDouble();
+        for (int i = 0; i < x.Rows; i++) for (int j = 0; j < 2; j++) x[i, j] = Next();
+        for (int i = 0; i < added.Rows; i++) for (int j = 0; j < 2; j++) added[i, j] = i < 10 ? 1.5 * Next() + 0.1 : x[i, j];
+
+        var rows = RowDistances.Create(x);
+        var query = rows.Prepare(added);
+        var newPoints = Enumerable.Range(0, added.Rows).Select(q => rows.FirstEqual(query, q)).ToArray();
+        var expectedTraining = Enumerable.Range(0, x.Rows).Select(p => Slow(x, null, p, alpha, minimum)).ToArray();
+        var expected = Enumerable.Range(0, added.Rows).Select(q => newPoints[q] >= 0
+            ? expectedTraining[newPoints[q]] : Slow(x, new[] { added[q, 0], added[q, 1] }, x.Rows, alpha, minimum)).ToArray();
+        foreach (int batch in new[] { 1, 7, 1 << 20 })
+        {
+            Assert.Equal(expectedTraining,
+                LociSweep.Scores(rows, rows.Fitted, Enumerable.Range(0, x.Rows).ToArray(), alpha, minimum, batch));
+            Assert.Equal(expected, LociSweep.Scores(rows, query, newPoints, alpha, minimum, batch));
+        }
+    }
+
+    /// <summary>
+    /// From about 9,700 rows on, N sum c^2 is above 2^53 and no longer exact in double. The difference of the products must be,
+    /// and the quick check must not pass over a ratio that is higher than the best one.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(9000)]
+    [InlineData(9741)]
+    [InlineData(9743)]
+    [InlineData(9999)]
+    [InlineData(10001)]
+    [InlineData(65537)]
+    [InlineData(200000)]
+    public async Task Spread_IsExactOnBothSidesOfTheLimitOfDouble(int n)
+    {
+        await Task.Yield();
+        var random = new Random(n);
+        for (int round = 0; round < 200; round++)
+        {
+            // All counts n except a few that are lower by 1 to 3; the last one is the scored point's own
+            int few = 1 + random.Next(4);
+            var lower = Enumerable.Range(0, few).Select(_ => 1 + random.Next(3)).ToArray();
+            System.Numerics.BigInteger size = n, sum = size * n, squares = size * n * n;
+            foreach (int by in lower)
+            {
+                sum -= by;
+                squares += (System.Numerics.BigInteger)(n - by) * (n - by) - (System.Numerics.BigInteger)n * n;
+            }
+
+            double own = n - lower[few - 1];
+            double expected = (double)(size * squares - sum * sum);
+            double spread = LociSweep.Spread(n, (double)sum, (double)squares);
+            Assert.Equal(expected, spread);
+
+            double above = (double)sum - n * own;
+            Assert.True(above > 0);
+            double ratio = above / Math.Sqrt(expected);
+            double best = ratio * (1.0 - 1e-9);
+            var beats = LociSweep.MayBeat(new(n), new((double)sum), new((double)squares), new(own), new(best * best));
+            Assert.True(System.Numerics.Vector.EqualsAll(beats, new System.Numerics.Vector<long>(-1)));
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task MoreRowsThanTheSumsHold_AreRefused()
+    {
+        await Task.Yield();
+        var error = Assert.Throws<ArgumentException>(() => new LOCIDetector<double>().Fit(new Matrix<double>(LociSweep.MaxRows + 1, 1)));
+        Assert.Contains("sample", error.Message);
+    }
+
+    private static double Slow(Matrix<double> x, double[]? joined, int p, double alpha, int minimum)
+    {
+        var points = Enumerable.Range(0, x.Rows).Select(i => new[] { x[i, 0], x[i, 1] }).ToList();
+        if (joined is not null) points.Add(joined);
+        double Distance(double[] a, double[] b) => Math.Sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]));
+        var d = points.Select(a => points.Select(b => Distance(a, b)).ToArray()).ToArray();
+        double best = 0.0;
+        foreach (double radius in d.SelectMany(row => row).SelectMany(v => new[] { v, v / alpha }).Distinct())
+        {
+            // The count includes the points with d / alpha at most r
+            var counts = d.Select(row => (double)row.Count(v => v / alpha <= radius)).ToArray();
+            var within = Enumerable.Range(0, points.Count).Where(q => d[p][q] <= radius).ToArray();
+            double sum = within.Sum(q => counts[q]);
+            double spread = within.Length * within.Sum(q => counts[q] * counts[q]) - sum * sum;
+            if (within.Length >= minimum && spread > 0.0)
+                best = Math.Max(best, (sum - within.Length * counts[p]) / Math.Sqrt(spread));
+        }
+
+        return best;
     }
 
     [Fact(Timeout = 120000)]
