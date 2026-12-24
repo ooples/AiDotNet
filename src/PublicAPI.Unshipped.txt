@@ -28655,6 +28655,10 @@ AiDotNet.Training.Memory.TrainingMemoryConfig.CheckpointingMode.set -> void
 AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! historyExogenous, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! futureExogenous) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.TimeSeries.ARIMAModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
 override AiDotNet.TimeSeries.ARIMAModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
+override AiDotNet.TimeSeries.ARIMAModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.TimeSeries.ARIMAModel<T>.Reset() -> void
+override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.Reset() -> void
 override AiDotNet.TimeSeries.SARIMAModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
 override AiDotNet.TimeSeries.SARIMAModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
 AiDotNet.Configuration.RLTrainingOptions<T>.RewardShapingDiscount.get -> double
@@ -32075,6 +32079,147 @@ static AiDotNet.Diffusion.Extensions.AiModelResultDiffusionExtensions.GenerateBa
 virtual AiDotNet.Diffusion.Audio.AudioLDMModel<T>.GenerateAudio(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int? numInferenceSteps = null, double guidanceScale = 3.5, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*virtual AiDotNet.Diffusion.Audio.AudioLDM2Model<T>.GenerateAudio(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int numInferenceSteps = 150, double guidanceScale = 4, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 virtual AiDotNet.Diffusion.Audio.AudioLDM2Model<T>.GenerateAudio(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int? numInferenceSteps = null, double guidanceScale = 4, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Models.Options.BetaRegressionOptions.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.BetaRegressionOptions.Seed.set -> void
+*REMOVED*AiDotNet.Models.Options.DARTOptions.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.DARTOptions.Seed.set -> void
+*REMOVED*AiDotNet.Models.Options.SuperLearnerOptions.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.SuperLearnerOptions.Seed.set -> void
+*REMOVED*AiDotNet.Models.Options.ZeroInflatedRegressionOptions.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.ZeroInflatedRegressionOptions.Seed.set -> void
+override AiDotNet.Regression.BetaRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+override AiDotNet.Regression.DARTRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+override AiDotNet.Regression.SuperLearner<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+override AiDotNet.Regression.ZeroInflatedRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTAdaInStylization<T>.UniVSTAdaInStylization(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions? options = null) -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTConsistentSmoothing<T>.UniVSTConsistentSmoothing(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions? options = null) -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.UniVSTModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Diffusion.StyleTransfer.UniVSTOptions? univstOptions = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? predictor = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int? seed = null) -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.UniVSTOptions.get -> AiDotNet.Diffusion.StyleTransfer.UniVSTOptions!
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.BetaAtRampEnd.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.BetaAtRampEnd.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.BetaAtRampStart.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.BetaAtRampStart.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.DdimSteps.get -> int
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.DdimSteps.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.KeyValueAdaInEndFraction.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.KeyValueAdaInEndFraction.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.KeyValueAdaInStartFraction.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.KeyValueAdaInStartFraction.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.LatentAdaInEndFraction.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.LatentAdaInEndFraction.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.LatentAdaInStartFraction.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.LatentAdaInStartFraction.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskAnchorHistory.get -> int
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskAnchorHistory.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskDownsampleRate.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskDownsampleRate.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskFeatureTimestepFraction.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskFeatureTimestepFraction.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskFeatureUpBlockIndex.get -> int
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskFeatureUpBlockIndex.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskMatchNeighbors.get -> int
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskMatchNeighbors.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.NumFrames.get -> int
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.NumFrames.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.QueryBlendGamma.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.QueryBlendGamma.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingEndFraction.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingEndFraction.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingHalfWindow.get -> int
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingHalfWindow.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingStartFraction.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingStartFraction.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.UniVSTOptions() -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.Validate() -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTAdaInStylization<T>.UniVSTAdaInStylization(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>? options = null) -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTConsistentSmoothing<T>.UniVSTConsistentSmoothing(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>? options = null) -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.UniVSTModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? predictor = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int? seed = null) -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.UniVSTOptions.get -> AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>!
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.BetaAtRampEnd.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.BetaAtRampEnd.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.BetaAtRampStart.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.BetaAtRampStart.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.DdimSteps.get -> int
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.DdimSteps.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.KeyValueAdaInEndFraction.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.KeyValueAdaInEndFraction.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.KeyValueAdaInStartFraction.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.KeyValueAdaInStartFraction.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.LatentAdaInEndFraction.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.LatentAdaInEndFraction.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.LatentAdaInStartFraction.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.LatentAdaInStartFraction.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskAnchorHistory.get -> int
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskAnchorHistory.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskDownsampleRate.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskDownsampleRate.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskFeatureTimestepFraction.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskFeatureTimestepFraction.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskFeatureUpBlockIndex.get -> int
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskFeatureUpBlockIndex.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskMatchNeighbors.get -> int
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskMatchNeighbors.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.NumFrames.get -> int
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.NumFrames.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.QueryBlendGamma.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.QueryBlendGamma.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingEndFraction.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingEndFraction.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingHalfWindow.get -> int
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingHalfWindow.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingStartFraction.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingStartFraction.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.UniVSTOptions() -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.Validate() -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.UniVSTOptions(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>! other) -> void
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.CouplingWeight.get -> T?
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.CouplingWeight.set -> void
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.ManualScaleWeights.get -> T[]?
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.ManualScaleWeights.set -> void
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.MultiScaleTrainingOptions() -> void
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.ScalePretrainingEpochs.get -> int
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.ScalePretrainingEpochs.set -> void
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.UseAdaptiveScaleWeighting.get -> bool
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.UseAdaptiveScaleWeighting.set -> void
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.UseSequentialScaleTraining.get -> bool
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.UseSequentialScaleTraining.set -> void
+*REMOVED*AiDotNet.PhysicsInformed.PINNs.MultiScalePINN<T>.MultiScalePINN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.PhysicsInformed.Interfaces.IMultiScalePDE<T>! multiScalePDE, AiDotNet.PhysicsInformed.Interfaces.IBoundaryCondition<T>![]! boundaryConditions, AiDotNet.PhysicsInformed.Interfaces.IInitialCondition<T>? initialCondition = null, AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>? trainingOptions = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions? options = null) -> void
+*REMOVED*AiDotNet.PointCloud.Models.PointNet<T>.PointNet(AiDotNet.Models.Options.PointNetOptions! options, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.PointCloud.Options.PointNetOptions? modelOptions = null) -> void
+*REMOVED*AiDotNet.PointCloud.Models.PointNetPlusPlus<T>.PointNetPlusPlus(AiDotNet.Models.Options.PointNetPlusPlusOptions! options, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.PointCloud.Options.PointNetPlusPlusOptions? modelOptions = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
+*REMOVED*AiDotNet.PointCloud.Options.PointNetOptions
+*REMOVED*AiDotNet.PointCloud.Options.PointNetOptions.PointNetOptions() -> void
+*REMOVED*AiDotNet.PointCloud.Options.PointNetPlusPlusOptions
+*REMOVED*AiDotNet.PointCloud.Options.PointNetPlusPlusOptions.PointNetPlusPlusOptions() -> void
+*REMOVED*AiDotNet.Regression.StepwiseRegression<T>.StepwiseRegression(AiDotNet.Models.Options.StepwiseRegressionOptions<T>? options = null, AiDotNet.Models.PredictionStatsOptions? predictionOptions = null, AiDotNet.Interfaces.IFitnessCalculator<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? fitnessCalculator = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.CouplingWeight.get -> double
+AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.CouplingWeight.set -> void
+AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.ManualScaleWeights.get -> double[]?
+AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.ManualScaleWeights.set -> void
+AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.ScalePretrainingEpochs.get -> int
+AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.ScalePretrainingEpochs.set -> void
+AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.UseAdaptiveScaleWeighting.get -> bool
+AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.UseAdaptiveScaleWeighting.set -> void
+AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.UseSequentialScaleTraining.get -> bool
+AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.UseSequentialScaleTraining.set -> void
+AiDotNet.PhysicsInformed.PINNs.MultiScalePINN<T>.MultiScalePINN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.PhysicsInformed.Interfaces.IMultiScalePDE<T>! multiScalePDE, AiDotNet.PhysicsInformed.Interfaces.IBoundaryCondition<T>![]! boundaryConditions, AiDotNet.PhysicsInformed.Interfaces.IInitialCondition<T>? initialCondition = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions? options = null) -> void
+AiDotNet.PointCloud.Models.PointNet<T>.PointNet(AiDotNet.Models.Options.PointNetOptions! options, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+AiDotNet.PointCloud.Models.PointNetPlusPlus<T>.PointNetPlusPlus(AiDotNet.Models.Options.PointNetPlusPlusOptions! options, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
+AiDotNet.Regression.StepwiseRegression<T>.StepwiseRegression(AiDotNet.Models.Options.StepwiseRegressionOptions<T>? options = null, AiDotNet.Interfaces.IFitnessCalculator<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? fitnessCalculator = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTMaskPropagation<T>.UniVSTMaskPropagation(int neighbors = 10, int anchorHistory = 9, double downsampleRate = 0.5, int? seed = null) -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTMaskPropagation<T>.UniVSTMaskPropagation(int neighbors = 15, int anchorHistory = 9, double downsampleRate = 0.3, int? seed = null) -> void
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpanSampleRatio.get -> int
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpanSampleRatio.set -> void
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.UseNegativeSampling.get -> bool
+AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpansPerSentence.get -> int
+AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpansPerSentence.set -> void
+AiDotNet.NER.Options.SpanBasedNEROptions.UseNegativeSampling.get -> bool?
+AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.PropagateMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frames, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, int maskFrame = 0) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Interfaces.IVideoMaskPropagation<T>
+AiDotNet.Interfaces.IVideoMaskPropagation<T>.PropagateMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frames, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, int maskFrame = 0) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PropagateMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frames, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, int maskFrame = 0) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>
 *REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.ActivateForHead(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! clsRepresentation) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.EmbeddingDimension.get -> int

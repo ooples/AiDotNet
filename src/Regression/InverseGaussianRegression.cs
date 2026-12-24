@@ -116,9 +116,9 @@ public partial class InverseGaussianRegression<T> : RegressionBase<T>
     /// </para>
     /// </remarks>
     public InverseGaussianRegression(InverseGaussianRegressionOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        : base(options ??= new InverseGaussianRegressionOptions<T>(), regularization)
     {
-        _options = options ?? new InverseGaussianRegressionOptions<T>();
+        _options = options;
         _dispersion = NumOps.FromDouble(_options.InitialDispersion);
     }
 
