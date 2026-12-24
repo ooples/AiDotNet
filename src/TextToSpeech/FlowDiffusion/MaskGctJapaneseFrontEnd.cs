@@ -10,7 +10,7 @@ namespace AiDotNet.TextToSpeech.FlowDiffusion;
 /// (pyopenjtalk 0.3.4's <c>run_frontend</c>; the release's <c>estimate_accent</c> needs marine, which its environment
 /// lacks, so the bare <c>except</c> leaves the words as they are), each word's katakana read into phonemes, the accents
 /// read off Open JTalk's full-context labels and aligned with them, and the phonemes written in IPA separated by "|".
-/// A word Open JTalk cannot read is read by pykakasi 2.3.0 instead, as the release does.
+/// The release reads a word Open JTalk cannot read with another dictionary; that step is not available in this version.
 /// </summary>
 /// <remarks>
 /// The release's checks are kept as exceptions: a reading that is not katakana, an accent sequence it does not expect
@@ -326,9 +326,8 @@ internal sealed class MaskGctJapaneseFrontEnd
             {
                 if (!Readable.Contains(word))
                 {
-                    // Open JTalk cannot read the word: pykakasi's reading of its first segment
-                    word = Pykakasi.Default.Convert(word)[0].Kana;
-                    current.Pron = word;
+                    throw UnavailableTextStep.Error($"Reading the Japanese word '{word}', which Open JTalk's dictionary does not have,",
+                        "Write the word in katakana or hiragana.");
                 }
                 yomi = word;
             }
