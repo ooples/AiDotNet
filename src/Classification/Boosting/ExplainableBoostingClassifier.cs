@@ -96,6 +96,10 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
     /// </summary>
     private Dictionary<(int, int), Matrix<T>> _interactionTerms;
 
+    // Whether the loaded file lacks the interaction terms its model was trained with, as files of versions before 0.238.0
+    // do. Saved, so that saving such a model again does not make it look complete.
+    private bool _interactionTermsNotInFile;
+
     /// <summary>
     /// The intercept (baseline log-odds).
     /// </summary>
@@ -239,6 +243,8 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
                 $"Input has {input.Columns} columns but model requires at least {_numFeatures} features.");
         }
 
+        if (_interactionTermsNotInFile) throw AdditiveModelFitter.PairsNotInFile();
+
         int n = input.Rows;
         if (n == 0)
         {
@@ -272,6 +278,8 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
     /// <returns>Dictionary mapping feature index to its contribution.</returns>
     public Dictionary<string, T> ExplainPrediction(Vector<T> sample)
     {
+        if (_interactionTermsNotInFile) throw AdditiveModelFitter.PairsNotInFile();
+
         var contributions = new Dictionary<string, T>
         {
             // Include intercept so contributions sum to the full log-odds
@@ -339,6 +347,7 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
 
         _intercept = NumOps.FromDouble(intercept);
         _shapeFunctions = fit.Shapes.Select(shape => new Vector<T>(ConversionsHelper.FromDoubles<T>(shape))).ToList();
+        _interactionTermsNotInFile = false;
         _interactionTerms = new Dictionary<(int, int), Matrix<T>>();
         for (int p = 0; p < fit.Pairs.Count; p++)
         {
@@ -386,40 +395,29 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
             nameof(o.InteractionsPerFeature), o.InteractionsPerFeature, "finite and at least 0");
     }
 
-    // Pair grids as this version predicts them (AdditiveModelFitter.CoarseBin); 0 clamped every bin to the grid's edge.
-    private const int PairGridLayout = 1;
-
     /// <inheritdoc/>
-    /// <remarks>
-    /// Declares the layout of the pair grids. A model saved by an earlier version put every bin past the end of a grid into
-    /// its last row or column. Loading it spreads its grids out to one row or column per bin, so it predicts as it was saved.
-    /// </remarks>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        state.DeclareLayoutVersion("ExplainableBoostingClassifier.$pairGridLayout", PairGridLayout, saved =>
+        const string termsEntry = "ExplainableBoostingClassifier._interactionTerms";
+        state.DeclarePairs(termsEntry, () => _interactionTerms,
+            terms => _interactionTerms = terms ?? new Dictionary<(int, int), Matrix<T>>());
+        state.ResetWhenAbsent(termsEntry, () =>
         {
-            if (saved < PairGridLayout) SpreadClampedPairGrids();
+            _interactionTerms = new Dictionary<(int, int), Matrix<T>>();
+            _interactionTermsNotInFile = true;
         });
-    }
-
-    [ScalarKernel("Runs once when an old model is loaded; it repeats the last row and column of each grid.")]
-    private void SpreadClampedPairGrids()
-    {
-        foreach (var pair in _interactionTerms.Keys.ToList())
+        state.DeclareLayoutVersion("ExplainableBoostingClassifier.$terms", 1, saved =>
         {
-            var saved = _interactionTerms[pair];
-            var spread = new Matrix<T>(_binEdges[pair.Item1].Length + 1, _binEdges[pair.Item2].Length + 1);
-            for (int r = 0; r < spread.Rows; r++)
-            {
-                for (int c = 0; c < spread.Columns; c++)
-                {
-                    spread[r, c] = saved[Math.Min(r, saved.Rows - 1), Math.Min(c, saved.Columns - 1)];
-                }
-            }
+            if (saved >= 1) return;
 
-            _interactionTerms[pair] = spread;
-        }
+            // With these settings a version before 0.238.0 always fitted a pair, for InnerBags rounds, and it saved none.
+            _interactionTermsNotInFile = _interactionTermsNotInFile && _options.InnerBags > 0
+                && _options.MaxInteractions is null or > 0
+                && Math.Min(_numFeatures, _options.MaxInteractionFeatures) > 1;
+            // It is the number of bags inside an outer bag now.
+            _options.InnerBags = new ExplainableBoostingClassifierOptions<T>().InnerBags;
+        });
     }
 
     /// <summary>One outer bag's training and validation rows; the validation rows are drawn per class.</summary>

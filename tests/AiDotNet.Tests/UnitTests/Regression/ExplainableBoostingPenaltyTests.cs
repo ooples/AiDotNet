@@ -239,32 +239,20 @@ public class ExplainableBoostingPenaltyTests
         for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i, 1], 6);
     }
 
-    /// <summary>
-    /// A classifier saved before the pair-grid layout was recorded put every bin past the end of a grid into its last row
-    /// or column. It keeps those predictions after loading.
-    /// </summary>
+    /// <summary>The pairs were left out of saved classifiers, which then predicted without them.</summary>
     [Fact]
-    public void Classifier_saved_with_clamped_pair_grids_predicts_as_it_was_saved()
+    public void Classifier_pairs_are_saved_with_the_model()
     {
         var model = PairClassifier(pairs: 1, greedyRatio: 0, rounds: 30, minSamplesLeaf: 2, pairBins: 3);
-        var ((f1, f2), grid) = (model.InteractionTerms.Keys.Single(), model.InteractionTerms.Values.Single());
-        Assert.Equal((3, 3), (grid.Rows, grid.Columns));
+        var loaded = new ExplainableBoostingClassifier<double>();
+        loaded.Deserialize(model.Serialize());
 
-        // The payload of an earlier version has no layout entry; renaming the entry leaves it without one.
-        byte[] payload = model.Serialize();
-        byte[] name = System.Text.Encoding.UTF8.GetBytes("$pairGridLayout");
-        int at = Enumerable.Range(0, payload.Length - name.Length).Single(i => name.Select((b, k) => payload[i + k] == b).All(same => same));
-        payload[at + 1] = (byte)'q';
-        var loaded = new ExplainableBoostingClassifier<double>(ClassifierOptions());
-        loaded.Deserialize(payload);
-
-        // Every level is one bin, so a row's value is its bin.
+        var (pair, grid) = (model.InteractionTerms.Keys.Single(), model.InteractionTerms.Values.Single());
+        Assert.Contains(grid.ToArray(), value => value != 0);
+        Assert.Equal(grid.ToArray(), loaded.InteractionTerms[pair].ToArray());
         var (x, _) = PairData();
-        for (int i = 0; i < 40; i++)
-        {
-            double expected = grid[Math.Min((int)x[i, f1], 2), Math.Min((int)x[i, f2], 2)];
-            Assert.Equal(expected, loaded.ExplainPrediction(x.GetRow(i))[$"interaction_{f1}x{f2}"]);
-        }
+        Assert.Equal(model.PredictProbabilities(x).ToArray(), loaded.PredictProbabilities(x).ToArray());
+        Assert.Equal(model.ExplainPrediction(x.GetRow(0)), loaded.ExplainPrediction(x.GetRow(0)));
     }
 
     /// <summary>A setting the boosting cannot use is refused instead of quietly changing the fit.</summary>

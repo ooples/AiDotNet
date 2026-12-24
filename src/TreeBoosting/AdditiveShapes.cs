@@ -243,6 +243,11 @@ internal static class AdditiveModelFitter
     internal static int PairCount(int? pairs, double pairsPerFeature, int features)
         => pairs ?? (int)Math.Min(int.MaxValue, Math.Ceiling(pairsPerFeature * features));
 
+    /// <summary>The refusal of a model whose file lacks the pairs it was trained with.</summary>
+    internal static InvalidOperationException PairsNotInFile()
+        => new("This model was saved by a version before 0.238.0, which left its feature interactions out of the file. It would "
+            + "give wrong answers without them. Train it again.");
+
     /// <summary>Throws when a setting of the boosting cannot be used, instead of quietly fitting something else.</summary>
     /// <exception cref="ArgumentOutOfRangeException">The setting <paramref name="option"/> cannot be used.</exception>
     internal static void Require(bool usable, string option, object? value, string rule)

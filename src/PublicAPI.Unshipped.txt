@@ -32146,6 +32146,7 @@ override AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.IsFe
 override AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.RegisterComponents() -> void
 override AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Classification.Boosting.DARTClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Classification.Boosting.ExplainableBoostingClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Classification.Ensemble.AdaBoostClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Classification.Ensemble.GradientBoostingClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Regression.HistGradientBoostingRegression<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

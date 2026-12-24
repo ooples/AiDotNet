@@ -94,6 +94,10 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// </summary>
     private List<Matrix<T>> _interactionMatrices;
 
+    // Whether the loaded file lacks the interaction terms its model was trained with, as files of versions before 0.238.0
+    // do. Saved, so that saving such a model again does not make it look complete.
+    private bool _interactionTermsNotInFile;
+
     /// <summary>
     /// The intercept (baseline prediction).
     /// </summary>
@@ -154,11 +158,8 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         _options.MaxInteractions = Math.Max(0, pairs);
         _interactionPairs = Array.Empty<int>();
         _interactionMatrices = new List<Matrix<T>>();
-        if (_options.DetectInteractions && pairs > 0 && _numFeatures > 1)
-        {
-            throw SavedModelFormat.EarlierVersion(GetType(),
-                "It was trained with feature pairs, but that version did not save their part of the score.");
-        }
+        // With these settings that version always fitted a pair, and it saved none.
+        _interactionTermsNotInFile = _options.DetectInteractions && pairs > 0 && _numFeatures > 1;
     }
 
     /// <summary>
@@ -268,6 +269,7 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
             _shapeFunctions.Add(new Vector<double>(shapes[f]).AsTensor().Cast<T>().ToVector());
         }
 
+        _interactionTermsNotInFile = false;
         _interactionPairs = new int[2 * pairs.Count];
         _interactionMatrices = new List<Matrix<T>>(pairs.Count);
         for (int p = 0; p < pairs.Count; p++)
@@ -332,6 +334,8 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// </summary>
     private Vector<T> PredictBatch(Matrix<T> input)
     {
+        if (_interactionTermsNotInFile) throw AdditiveModelFitter.PairsNotInFile();
+
         int rows = input.Rows;
         var prediction = Engine.Fill(rows, _intercept);
         if (rows == 0)
@@ -398,6 +402,8 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// </remarks>
     public Dictionary<int, T> GetFeatureContributions(Vector<T> sample)
     {
+        if (_interactionTermsNotInFile) throw AdditiveModelFitter.PairsNotInFile();
+
         if (_numFeatures == 0)
         {
             return new Dictionary<int, T>();
