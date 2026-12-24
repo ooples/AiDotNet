@@ -75,11 +75,16 @@ public partial class SUBCLU<T> : ClusteringBase<T>
 
     private List<SubspaceClusterInfo>? _subspaceClusterInfos;
     [AiDotNet.Attributes.FittedParameter]
-    [AiDotNet.Attributes.RequiredState] // files without it are from versions that standardized the rows
     private Matrix<T>? _coreRows;
 
     /// <summary>The point label of each subspace cluster (indexed by ClusterId), or -1 for one that labels no point.</summary>
     private int[]? _clusterLabels;
+
+    // Only in files of releases up to 0.236, which scaled the rows before the fit.
+    private Vector<T>? _normMeans;
+    private Vector<T>? _normStds;
+    [AiDotNet.Attributes.TrainingRows]
+    private Matrix<T>? _trainingData;
 
     /// <summary>
     /// Initializes a new SUBCLU instance.
@@ -102,6 +107,32 @@ public partial class SUBCLU<T> : ClusteringBase<T>
             Points = c.Points,
             NumUnits = 1
         }).ToList().AsReadOnly();
+
+    /// <inheritdoc />
+    private protected override void RegisterOlderFiles(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        ClearInOlderFiles(state, "SUBCLU._coreRows", () => (_coreRows, _clusterLabels) = (null, null));
+        state.ResetWhenAbsent("SUBCLU._normMeans", () => _normMeans = null);
+        state.ResetWhenAbsent("SUBCLU._normStds", () => _normStds = null);
+        state.ResetWhenAbsent("SUBCLU._trainingData", () => _trainingData = null);
+        state.DeclareLayoutVersion("SUBCLU.Layout", 1, _ => KeepOnlyCoreRows());
+    }
+
+    // Files of releases up to 0.236 have all scaled training rows. Keeps the core points and gives every cluster its own number as label.
+    private void KeepOnlyCoreRows()
+    {
+        if (_trainingData is not { } rows) return;
+        _trainingData = null;
+        var clusters = _subspaceClusterInfos ?? new List<SubspaceClusterInfo>();
+        var cores = clusters.SelectMany(cluster => cluster.CorePoints).Distinct().OrderBy(row => row).ToArray();
+        _coreRows = ClusteringTensorOps.SelectRows(rows, cores);
+        foreach (var cluster in clusters)
+        {
+            cluster.CorePoints = Array.ConvertAll(cluster.CorePoints, row => Array.BinarySearch(cores, row));
+        }
+
+        _clusterLabels = Enumerable.Range(0, clusters.Count == 0 ? 0 : clusters.Max(cluster => cluster.ClusterId) + 1).ToArray();
+    }
 
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
@@ -153,6 +184,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
         var cores = found.Where(cluster => _clusterLabels?[cluster.ClusterId] >= 0).SelectMany(cluster => cluster.CorePoints)
             .Distinct().OrderBy(row => row).ToArray();
         _coreRows = ClusteringTensorOps.SelectRows(x, cores);
+        (_normMeans, _normStds) = (null, null);
         foreach (var cluster in found)
         {
             cluster.CorePoints = _clusterLabels?[cluster.ClusterId] >= 0
@@ -220,6 +252,8 @@ public partial class SUBCLU<T> : ClusteringBase<T>
         {
             throw new InvalidOperationException("The model has no clusters. Train it first.");
         }
+
+        if (_normMeans is not null && _normStds is not null) x = ClusteringTensorOps.Standardize(x, _normMeans, _normStds);
 
         // As in training: the first cluster of the largest subspace that reaches the row, with a core point within epsilon.
         var labels = Enumerable.Repeat(-1, x.Rows).ToArray();

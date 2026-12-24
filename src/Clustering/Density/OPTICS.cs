@@ -77,11 +77,15 @@ public partial class OPTICS<T> : ClusteringBase<T>, ITrainingNoticeSource
     private int[] _hierarchyEnds = Array.Empty<int>();
 
     // The clustered training points, their core distances and clusters: a new point joins the cluster of the nearest of
-    // them whose core distance reaches it (issue #2825). A file without them is from a version that standardized the rows.
-    [AiDotNet.Attributes.RequiredState]
+    // them whose core distance reaches it (issue #2825).
     private Matrix<T>? _clusterPoints;
     private Vector<T>? _clusteredCoreDistances;
     private int[]? _clusteredLabels;
+
+    // Only in files of releases up to 0.236, which scaled the rows before the fit.
+    private Vector<T>? _featureMeans;
+    private Vector<T>? _featureStds;
+    private Matrix<T>? _normalizedClusterCenters;
 
     /// <summary>
     /// Noise label for points not in any cluster.
@@ -130,6 +134,12 @@ public partial class OPTICS<T> : ClusteringBase<T>, ITrainingNoticeSource
             : Array.Empty<string>();
 
     /// <inheritdoc />
+    private protected override void RegisterOlderFiles(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        ClearInOlderFiles(state, "OPTICS._clusterPoints", () => _clusterPoints = null);
+    }
+
+    /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
         var newInstance = (OPTICS<T>)CreateNewInstance();
@@ -159,6 +169,7 @@ public partial class OPTICS<T> : ClusteringBase<T>, ITrainingNoticeSource
         ExtractClusters(n, reachability, core);
         var fitted = ClusteringTensorOps.ToIntArray(Labels ?? new Vector<T>(n));
         var clustered = Enumerable.Range(0, n).Where(i => fitted[i] >= 0 && !double.IsInfinity(core[i])).ToArray();
+        (_featureMeans, _featureStds, _normalizedClusterCenters) = (null, null, null);
         _clusterPoints = ClusteringTensorOps.SelectRows(x, clustered);
         _clusteredCoreDistances = ClusteringTensorOps.SelectElements(_coreDistances, clustered);
         _clusteredLabels = clustered.Select(i => fitted[i]).ToArray();
@@ -498,6 +509,8 @@ public partial class OPTICS<T> : ClusteringBase<T>, ITrainingNoticeSource
         x = SelectedColumns(x);
         ValidateIsTrained();
 
+        if (_clusterPoints is null) return PredictByCenters(x, _featureMeans, _featureStds, _normalizedClusterCenters);
+
         // A training row keeps its fitted label; any other row joins the cluster of the nearest clustered point whose
         // core distance reaches it, or is noise
         return PredictKeepingTrainingLabels(x, AssignByCoreReach);
@@ -544,7 +557,8 @@ public partial class OPTICS<T> : ClusteringBase<T>, ITrainingNoticeSource
     {
         ValidateIsTrained();
 
-        return _ordering.Select(row => (row, _reachabilityDistances[row])).ToArray();
+        var distances = ReachabilityDistances.ToArray();
+        return _ordering.Select(row => (row, distances[row])).ToArray();
     }
 
     /// <summary>

@@ -136,20 +136,6 @@ public class AffinityPropagationScikitLearnTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task FileFromAStandardizingVersion_DoesNotLoad()
-    {
-        await Task.Yield();
-        // Such a file has no iteration count. Renaming the entry leaves a file without it.
-        var bytes = Fit<double>(Case("affinityPropagation", "defaults")).Serialize();
-        var latin = System.Text.Encoding.GetEncoding("ISO-8859-1");
-        string text = latin.GetString(bytes);
-        Assert.Contains("_numIterations", text);
-        var old = latin.GetBytes(text.Replace("_numIterations", "_numIteration_"));
-        var error = Assert.ThrowsAny<Exception>(() => new AffinityPropagation<double>().Deserialize(old));
-        Assert.Contains("Refit the model and save it again", error.ToString());
-    }
-
-    [Fact(Timeout = 120000)]
     public async Task BuiltSavedAndLoaded_PredictsTheSame()
     {
         await Task.Yield();

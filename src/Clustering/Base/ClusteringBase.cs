@@ -20,7 +20,7 @@ namespace AiDotNet.Clustering.Base;
 /// Provides a base implementation for clustering algorithms that group similar data points together.
 /// </summary>
 /// <typeparam name="T">The numeric data type used for calculations (e.g., float, double).</typeparam>
-public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableModel<T>, IModelShape,
+public abstract partial class ClusteringBase<T> : IRecordsUsedSeed, IClustering<T>, IConfigurableModel<T>, IModelShape,
     IParameterizable<T, Matrix<T>, Vector<T>>, IFeatureAware, IGradientComputable<T, Matrix<T>, Vector<T>>,
     IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>
 {
@@ -79,6 +79,9 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     /// </summary>
     private protected virtual ClusterPredictionRule? DefaultPredictionRule => null;
 
+    /// <summary>Whether the algorithm chooses points that stand for its clusters, which ModelPoints needs.</summary>
+    private protected virtual bool HasModelPoints => false;
+
     // The rule of the last fit and its points. Declared by hand, because files of older versions do not have them.
     [AiDotNet.Attributes.Scratch]
     private ClusterPredictionRule? _fittedRule;
@@ -133,6 +136,28 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     private protected void NoticeAfterLoading(string notice)
         => Console.WriteLine($"[AiDotNet] Warning: {GetType().Name.Split('`')[0]}: {notice}");
 
+    /// <summary>Declares what loading does with files of older versions. Runs after all state is declared.</summary>
+    /// <param name="state">The registry.</param>
+    private protected virtual void RegisterOlderFiles(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+    }
+
+    /// <summary>
+    /// Clears a fitted value when a file does not have it, so that <see cref="Predict"/> can tell a file of an older version, whose
+    /// clusters it assigns as that version did, and never uses the value of an earlier fit of this instance.
+    /// </summary>
+    /// <param name="state">The registry, which already has the entry.</param>
+    /// <param name="name">The name of the entry.</param>
+    /// <param name="clear">Clears the value.</param>
+    private protected void ClearInOlderFiles(AiDotNet.Models.ModelStateRegistry<T> state, string name, Action clear)
+        => state.ResetWhenAbsent(name, () =>
+        {
+            clear();
+            NoticeAfterLoading(
+                "This file is from an older version, which clustered or assigned rows in another way. Predict gives the same clusters as " +
+                "that version. Train the model again to use the current method.");
+        });
+
     /// <summary>
     /// Whether state from which training rows can be read is written now: because
     /// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> asks for it, or because the caller that serializes this
@@ -153,6 +178,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
                 _declaredStateRegistered = true;
                 RegisterGeneratedState(_declaredState);
                 RegisterState(_declaredState);
+                RegisterOlderFiles(_declaredState);
             }
             return _declaredState;
         }
@@ -1264,6 +1290,13 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         }
 
         if (!Enum.IsDefined(typeof(ClusterPredictionRule), rule)) throw new ArgumentException($"Unknown PredictionRule {rule}.");
+        if (rule == ClusterPredictionRule.ModelPoints && !HasModelPoints)
+        {
+            throw new ArgumentException(
+                $"{GetType().Name.Split('`')[0]} chooses no points that stand for its clusters, so it cannot use PredictionRule ModelPoints. " +
+                "Use RepresentativePoints.");
+        }
+
         RequireSavedRowsForRule(rule);
     }
 
@@ -1302,7 +1335,9 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
 
     /// <summary>Assigns rows by the rule of the last fit, in the same way before and after saving.</summary>
     /// <param name="x">The rows, with the selected columns.</param>
-    /// <param name="assignAsBefore">The rule for files of versions without <see cref="ClusteringOptions{T}.PredictionRule"/>.</param>
+    /// <param name="assignAsBefore">
+    /// The model's own rule, for ModelPoints and for files of versions without <see cref="ClusteringOptions{T}.PredictionRule"/>.
+    /// </param>
     private protected Vector<T> AssignByPredictionRule(Matrix<T> x, Func<Matrix<T>, int[]> assignAsBefore)
     {
         var metric = Options.DistanceMetric ?? new EuclideanDistance<T>();
@@ -1311,6 +1346,8 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
             case ClusterPredictionRule.RepresentativePoints when _predictionPoints is { } points && _predictionOwners is { } owners:
                 return ClusteringTensorOps.FromIntArray<T>(
                     Array.ConvertAll(ClusteringTensorOps.NearestCenters(metric, x, points), point => owners[point]));
+            case ClusterPredictionRule.ModelPoints:
+                return ClusteringTensorOps.FromIntArray<T>(assignAsBefore(x));
             case ClusterPredictionRule.NearestCenter when ClusterCenters is { } all:
                 var centers = all.Rows == NumClusters ? all : all.GetSubMatrix(0, 0, NumClusters, all.Columns);
                 return ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.NearestCenters(metric, x, centers));
@@ -1321,6 +1358,29 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
             default:
                 return PredictKeepingTrainingLabels(x, assignAsBefore);
         }
+    }
+
+    /// <summary>
+    /// Assigns rows as releases up to 0.236 did for models whose files only have cluster centers: to the nearest center, after scaling
+    /// the rows if the fit scaled them.
+    /// </summary>
+    /// <param name="x">The rows, with the selected columns.</param>
+    /// <param name="means">The column means of the fit, or null if it did not scale.</param>
+    /// <param name="deviations">The column deviations of the fit, or null if it did not scale.</param>
+    /// <param name="scaledCenters">The centers in the scaled space, or null to use <see cref="ClusterCenters"/>.</param>
+    /// <param name="radius">Rows farther than this from every center are noise.</param>
+    private protected Vector<T> PredictByCenters(
+        Matrix<T> x, Vector<T>? means = null, Vector<T>? deviations = null, Matrix<T>? scaledCenters = null, double radius = double.PositiveInfinity)
+    {
+        if (x.Columns != NumFeatures) throw new ArgumentException($"Expected {NumFeatures} features, got {x.Columns}.", nameof(x));
+        var centers = scaledCenters ?? ClusterCenters;
+        if (centers is null || NumClusters <= 0 || x.Rows == 0) return Engine.Fill(x.Rows, NumOps.FromDouble(-1));
+        if (means is not null && deviations is not null) x = ClusteringTensorOps.Standardize(x, means, deviations);
+        if (centers.Rows > NumClusters) centers = centers.GetSubMatrix(0, 0, NumClusters, centers.Columns);
+        var distances = (Options.DistanceMetric ?? new EuclideanDistance<T>()).ComputePairwise(x, centers);
+        var labels = ClusteringTensorOps.ArgMinRows(distances);
+        var nearest = HostDoubles.Of(ClusteringTensorOps.MinRows(distances));
+        return ClusteringTensorOps.FromIntArray<T>(labels.Select((label, row) => nearest[row] > radius ? -1 : label).ToArray());
     }
 
     // --- IDisposable (issue #1136 plan part 3) ---

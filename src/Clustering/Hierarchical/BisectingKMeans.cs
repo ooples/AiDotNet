@@ -95,6 +95,12 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>, ISampleWeightedMode
     public IReadOnlyList<BisectionNode>? Hierarchy => _hierarchy?.AsReadOnly();
 
     /// <inheritdoc />
+    private protected override void RegisterOlderFiles(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        ClearInOlderFiles(state, "BisectingKMeans._treeLeft", () => _treeLeft = null);
+    }
+
+    /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
         var newInstance = (BisectingKMeans<T>)CreateNewInstance();

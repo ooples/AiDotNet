@@ -72,9 +72,6 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>, ITrainingNotice
     private int[]? _exemplarIndices;
     [AiDotNet.Attributes.TrainingRows]
     private Matrix<T>? _similarityMatrix;
-
-    // A file without it is from a version that standardized the rows: its exemplars do not fit rows in their own units.
-    [AiDotNet.Attributes.RequiredState]
     private int _numIterations;
     private bool _notConverged;
 
@@ -113,6 +110,13 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>, ITrainingNotice
                 : "The exemplars and labels may be poor. ") +
             "Increase MaxIterations or Damping, or change Preference."
         };
+
+    /// <inheritdoc />
+    private protected override void RegisterOlderFiles(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        ClearInOlderFiles(state, "AffinityPropagation._numIterations", () => _numIterations = 0);
+        state.ResetWhenAbsent("AffinityPropagation._notConverged", () => _notConverged = false);
+    }
 
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)

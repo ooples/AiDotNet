@@ -112,6 +112,12 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         }).ToList().AsReadOnly();
 
     /// <inheritdoc />
+    private protected override void RegisterOlderFiles(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        ClearInOlderFiles(state, "CLIQUE._labelDimensions", () => (_labelDimensions, _clusterLabels) = (0, null));
+    }
+
+    /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
         var newInstance = (CLIQUE<T>)CreateNewInstance();
@@ -194,11 +200,17 @@ public partial class CLIQUE<T> : ClusteringBase<T>
     {
         int n = x.Rows;
         int d = x.Columns;
-        var cells = CellIndices(x);
+
+        // A file of a release up to 0.236 labels with every subspace, the largest first, and puts rows outside the range of the
+        // training data in the outer cells.
+        bool older = _labelDimensions == 0;
+        var cells = CellIndices(x, clamp: older);
         var labels = Enumerable.Repeat(-1, n).ToArray();
 
         // Each dense unit's cluster, per subspace, with the clusters in the order in which the fit labelled with them
-        var clusters = LabelClusters();
+        var clusters = older
+            ? (_subspaceClustersInternal ?? new List<SubspaceClusterInternal>()).OrderByDescending(c => c.Dimensions.Length).ToList()
+            : LabelClusters();
         var subspaces = Enumerable.Range(0, clusters.Count).Where(c => _clusterLabels is null || _clusterLabels[c] >= 0)
             .GroupBy(c => string.Join(",", clusters[c].Dimensions)).Select(group =>
             {
@@ -218,7 +230,7 @@ public partial class CLIQUE<T> : ClusteringBase<T>
                 if (units.TryGetValue(dimensions.Select(column => cells[i * d + column]).ToArray(), out int cluster)) first = Math.Min(first, cluster);
             }
 
-            if (first < int.MaxValue) labels[i] = _clusterLabels is null ? first : _clusterLabels[first];
+            if (first < int.MaxValue) labels[i] = older ? clusters[first].ClusterId : _clusterLabels is null ? first : _clusterLabels[first];
         }
 
         return ClusteringTensorOps.FromIntArray<T>(labels);
@@ -247,7 +259,7 @@ public partial class CLIQUE<T> : ClusteringBase<T>
     /// Grid cell of every value, row-major [n * d]: floor((value - min) / width), with the largest training value in the last
     /// cell. A value outside the range of the training rows is in no cell (-1).
     /// </summary>
-    private int[] CellIndices(Matrix<T> x)
+    private int[] CellIndices(Matrix<T> x, bool clamp = false)
     {
         int d = x.Columns;
         var rows = HostDoubles.Of(x);
@@ -256,6 +268,7 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         for (int at = 0; at < rows.Length; at++)
         {
             double low = least[at % d], high = most[at % d], value = rows[at];
+            if (clamp) value = Math.Max(low, Math.Min(high, value));
             cells[at] = !(value >= low && value <= high) ? -1
                 : high > low ? Math.Min((int)((value - low) / ((high - low) / _options.NumIntervals)), _options.NumIntervals - 1) : 0;
         }

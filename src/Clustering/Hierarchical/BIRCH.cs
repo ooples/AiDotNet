@@ -102,9 +102,12 @@ public partial class BIRCH<T> : ClusteringBase<T>, IPartialFitModel<Matrix<T>>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
+        ClearInOlderFiles(state, "BIRCH._subclusterCenters", () => _subclusterCenters = null);
+        state.ResetWhenAbsent("BIRCH._subclusterLabels", () => _subclusterLabels = null);
         state.DeclareObject<CfTree.State>(
             "BIRCH._tree", () => _tree?.ToState(),
             saved => _tree = saved is null ? null : CfTree.FromState(saved));
+        state.ResetWhenAbsent("BIRCH._tree", () => _tree = null);
     }
 
     /// <inheritdoc />
@@ -164,7 +167,7 @@ public partial class BIRCH<T> : ClusteringBase<T>, IPartialFitModel<Matrix<T>>
         var leaves = tree.LeafSubclusters();
         int count = leaves.Count;
         var linearSums = HostDoubles.ToMatrix<T>(leaves.SelectMany(leaf => leaf.LinearSum).ToArray(), count, d);
-        var squaredSums = HostDoubles.ToVector<T>(leaves.Select(leaf => leaf.SquaredSum).ToArray());
+        var squaredSums = HostDoubles.ToVector<T>(leaves.Select(leaf => leaf.SquaredSum).ToArray()).ToArray();
         _leafEntries = Enumerable.Range(0, count)
             .Select(i => new CFEntry(leaves[i].Count, linearSums.GetRow(i).ToArray(), squaredSums[i]))
             .ToList();
@@ -228,7 +231,7 @@ public partial class BIRCH<T> : ClusteringBase<T>, IPartialFitModel<Matrix<T>>
     {
         x = SelectedColumns(x);
         ValidateIsTrained();
-        return NearestSubclusterLabels(x);
+        return _subclusterCenters is null ? PredictByCenters(x) : NearestSubclusterLabels(x);
     }
 
     private Vector<T> NearestSubclusterLabels(Matrix<T> x)

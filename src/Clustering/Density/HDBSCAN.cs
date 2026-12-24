@@ -126,6 +126,12 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
     private protected override bool PredictsFromTrainingRows => true;
 
     /// <inheritdoc />
+    private protected override void RegisterOlderFiles(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        ClearInOlderFiles(state, "HDBSCAN._trainingRows", () => _trainingRows = null);
+    }
+
+    /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         x = TrainingColumns(x);
@@ -773,6 +779,8 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
     {
         x = SelectedColumns(x);
         ValidateIsTrained();
+
+        if (_trainingRows is null) return PredictByCenters(x);
 
         // Training rows keep their fitted labels (noise included); any other row is labelled as hdbscan's
         // approximate_predict labels it
