@@ -16,6 +16,8 @@ internal static class TabularOptionFixture
     {
         // The table falls into four groups.
         if (option == "VirtualBatchSize") set(option, 4);
+        // One entry for each of the ten columns; the two categories share a group.
+        if (option == "ColumnGroups") set(option, new[] { 0, 0, 1, 2, 3, 4, 5, 6, 7, 8 });
         if (option.StartsWith("Pretraining", StringComparison.Ordinal))
         {
             set("PretrainingEpochs", 2);
@@ -36,7 +38,7 @@ internal static class TabularOptionFixture
         return true;
     }
 
-    private static bool NeedsRows(string option) => option is "VirtualBatchSize";
+    private static bool NeedsRows(string option) => option is "VirtualBatchSize" or "BatchNormalizationMomentum";
 
     // The first two columns are the categories that PrepareTable declares, with 3 and 4 values.
     private static Tensor<T> Table<T>(int columns)
