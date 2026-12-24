@@ -363,7 +363,7 @@ public class BigGANPaperTests
         foreach (Action<BigGANOptions> change in new Action<BigGANOptions>[]
         {
             o => o.LatentSize = 7, o => o.ImageHeight = 18, o => o.ImageWidth = 4, o => o.NumClasses = 0, o => o.PowerIterations = 0,
-            o => o.AverageDecay = 1, o => o.TruncationThreshold = 0, o => o.AttentionResolutions = [0], o => o.Beta2 = 1, o => o.CriticIterations = 0,
+            o => o.AverageDecay = 1, o => o.TruncationThreshold = 0, o => o.AttentionResolutions = [0], o => o.Initialization = (ImageTranslationInitialization)99, o => o.Beta2 = 1, o => o.CriticIterations = 0,
             o => o.GeneratorOrthogonalPenalty = double.PositiveInfinity, o => o.DiscriminatorOrthogonalPenalty = double.PositiveInfinity,
         })
         {

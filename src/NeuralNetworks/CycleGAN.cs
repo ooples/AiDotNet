@@ -246,9 +246,13 @@ public partial class CycleGAN<T> : ImageTranslationModelLayoutBase<T>
         var shownA = _generatedA.Query(GeneratorBtoA.ForwardForTrainingDetached(b));
         return new[]
         {
-            new TrainingObjective<T>(new[] { a, b }, data => GeneratorLoss(data[0], data[1]))
+            new TrainingObjective<T>(
+                new[] { a, b, Weight(_options.CycleWeightA), Weight(_options.CycleWeightB),
+                    Weight(_options.CycleWeightA * _options.IdentityWeight), Weight(_options.CycleWeightB * _options.IdentityWeight) },
+                GeneratorLoss)
             {
                 Network = GeneratorAtoB,
+                Settings = $"{_options.AdversarialLoss} {_options.IdentityWeight > 0.0}",
                 Optimizer = _generatorOptimizer,
                 Parameters = () => Both(GeneratorAtoB, GeneratorBtoA),
                 OnLoss = loss => { _lastGeneratorLoss = loss; LastLoss = loss; },
@@ -258,6 +262,7 @@ public partial class CycleGAN<T> : ImageTranslationModelLayoutBase<T>
                 DiscriminatorLoss(DiscriminatorB, data[2], data[3])))
             {
                 Network = DiscriminatorA,
+                Settings = _options.AdversarialLoss.ToString(),
                 Optimizer = _discriminatorOptimizer,
                 Parameters = () => Both(DiscriminatorA, DiscriminatorB),
                 OnLoss = loss => _lastDiscriminatorLoss = loss,
@@ -268,8 +273,12 @@ public partial class CycleGAN<T> : ImageTranslationModelLayoutBase<T>
     private static List<Tensor<T>> Both(NeuralNetworkBase<T> first, NeuralNetworkBase<T> second)
         => first.CollectModelTrainableTensors().Concat(second.CollectModelTrainableTensors()).ToList();
 
-    private Tensor<T> GeneratorLoss(Tensor<T> a, Tensor<T> b)
+    private static Tensor<T> Weight(double value) => TrainingObjective<T>.Weight(MathHelper.GetNumericOperations<T>().FromDouble(value));
+
+    // The images of both domains, the cycle weights of A and B and the identity weights of A and B.
+    private Tensor<T> GeneratorLoss(IReadOnlyList<Tensor<T>> data)
     {
+        Tensor<T> a = data[0], b = data[1];
         var fakeB = GeneratorAtoB.ForwardForTraining(a);
         var restoredA = GeneratorBtoA.ForwardForTraining(fakeB);
         var fakeA = GeneratorBtoA.ForwardForTraining(b);
@@ -278,19 +287,19 @@ public partial class CycleGAN<T> : ImageTranslationModelLayoutBase<T>
         var loss = Engine.TensorAdd(
             Judge(DiscriminatorB, fakeB, targetIsReal: true),
             Judge(DiscriminatorA, fakeA, targetIsReal: true));
-        loss = Engine.TensorAdd(loss, Distance(restoredA, a, _options.CycleWeightA));
-        loss = Engine.TensorAdd(loss, Distance(restoredB, b, _options.CycleWeightB));
+        loss = Engine.TensorAdd(loss, Distance(restoredA, a, data[2]));
+        loss = Engine.TensorAdd(loss, Distance(restoredB, b, data[3]));
         if (_options.IdentityWeight > 0.0)
         {
-            loss = Engine.TensorAdd(loss, Distance(GeneratorAtoB.ForwardForTraining(b), b, _options.CycleWeightB * _options.IdentityWeight));
-            loss = Engine.TensorAdd(loss, Distance(GeneratorBtoA.ForwardForTraining(a), a, _options.CycleWeightA * _options.IdentityWeight));
+            loss = Engine.TensorAdd(loss, Distance(GeneratorAtoB.ForwardForTraining(b), b, data[5]));
+            loss = Engine.TensorAdd(loss, Distance(GeneratorBtoA.ForwardForTraining(a), a, data[4]));
         }
 
         return loss;
     }
 
-    private Tensor<T> Distance(Tensor<T> images, Tensor<T> targets, double weight)
-        => Engine.TensorMultiplyScalar(ImageTranslationNetworks<T>.MeanAbsoluteError(images, targets), NumOps.FromDouble(weight));
+    private Tensor<T> Distance(Tensor<T> images, Tensor<T> targets, Tensor<T> weight)
+        => TrainingObjective<T>.Scale(ImageTranslationNetworks<T>.MeanAbsoluteError(images, targets), weight);
 
     private Tensor<T> DiscriminatorLoss(NeuralNetworkBase<T> discriminator, Tensor<T> real, Tensor<T> generated)
         => Engine.TensorMultiplyScalar(

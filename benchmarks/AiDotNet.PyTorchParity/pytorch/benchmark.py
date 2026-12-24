@@ -281,7 +281,8 @@ MODEL_NOTES = {
     "gru": GRU_NOTE,
     "gat": "One sample is the whole Cora-sized graph (2,708 nodes); run at --batch-size 1 --inference-batches 1. "
            "Dense masked attention on both sides.",
-    "dcgan": "One training step updates the discriminator then the generator; the loss is the discriminator's.",
+    "dcgan": "One training step updates the discriminator then the generator; the loss is the discriminator's. "
+             "Batch normalization epsilon 1e-8 on both sides, as the authors' code; results from before 2026-12-24 used 1e-5 here.",
     "wav2vec2-base": "Feature encoder frozen and LayerDrop 0 on both sides; CTC loss averaged per utterance (not "
                      "transformers' sum or target-length reduction).",
     "hifigan-v1": "One utterance per step: run at --batch-size 1. A step updates the discriminators then the "

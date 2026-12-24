@@ -359,6 +359,7 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
         return (_lastDiscriminatorLoss, _lastGeneratorLoss);
     }
 
+    [Scratch]
     private Tensor<T>? _pendingConditions;
     private (bool Generator, bool Discriminator)? _savedModes;
 
@@ -467,7 +468,7 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
             () =>
             {
                 Generator.SetTrainingMode(true);
-                return MatchesFeatures ? new[] { generatorInput, realImages } : new[] { generatorInput };
+                return MatchesFeatures ? new[] { generatorInput, realImages, FeatureMatchingScale() } : new[] { generatorInput };
             },
             data =>
             {
@@ -475,12 +476,12 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
                 var generated = ConcatenateImageAndCondition(Generator.ForwardForTraining(data[0]), conditions);
                 if (data.Count == 1) return AdversarialLoss(Discriminator.ForwardForTraining(generated), targetIsReal: true);
                 var (scores, features) = DiscriminatorFeatures(generated, FeatureLayers());
-                return WithFeatureMatching(AdversarialLoss(scores, targetIsReal: true), ConcatenateImageAndCondition(data[1], conditions), features);
+                return WithFeatureMatching(AdversarialLoss(scores, targetIsReal: true), ConcatenateImageAndCondition(data[1], conditions), features, data[2]);
             })
         {
             Network = Generator,
             Optimizer = GeneratorOptimizer,
-            EagerReason = FeatureMatchingEagerReason(Generator.ObjectiveSessionCommitted),
+            Settings = FeatureMatchingSettings,
             OnLoss = loss =>
             {
                 _lastGeneratorLoss = loss;

@@ -78,6 +78,24 @@ public sealed class TrainingObjective<T>
     /// <summary>Builds the scalar loss from views of <see cref="Data"/>.</summary>
     public Func<IReadOnlyList<Tensor<T>>, Tensor<T>> Loss { get; }
 
+    /// <summary>
+    /// The settings that choose what <see cref="Loss"/> computes, such as the kind of loss or the layers it reads. A
+    /// compiled plan freezes them, so every combination gets a plan of its own, which goes on with the optimizer's
+    /// moments. A weight that only scales a term belongs in <see cref="Data"/> instead (see
+    /// <see cref="Weight"/>): it can then change at every step without a new plan. Null when nothing
+    /// can change.
+    /// </summary>
+    internal string? Settings { get; init; }
+
+    /// <summary>
+    /// A loss weight as a part of the step's data, so that a compiled plan reads its value at every step.
+    /// </summary>
+    internal static Tensor<T> Weight(T value) => new(new[] { 1 }, new Vector<T>(new[] { value }));
+
+    /// <summary>A loss term of one element times a <see cref="Weight"/> sliced from the step's data.</summary>
+    internal static Tensor<T> Scale(Tensor<T> term, Tensor<T> weight)
+        => AiDotNetEngine.Current.TensorMultiply(term, AiDotNetEngine.Current.Reshape(weight, term._shape));
+
     /// <summary>Why this loss must run on the tape even if its optimizer already owns a compiled plan.</summary>
     internal string? EagerReason { get; init; }
 

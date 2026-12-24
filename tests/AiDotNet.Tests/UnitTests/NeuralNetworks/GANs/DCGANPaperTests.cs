@@ -198,6 +198,35 @@ public class DCGANPaperTests
         Assert.NotEqual(plain, TrainedDiscriminator(_ => { }, clipped));
     }
 
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void MaxGradNorm_MustBeFinite_InEveryGan(double norm)
+    {
+        foreach (Action validate in new Action[]
+        {
+            new GenerativeAdversarialNetworkOptions { MaxGradNorm = norm }.Validate, new ConditionalGANOptions { MaxGradNorm = norm }.Validate,
+            new DCGANOptions { MaxGradNorm = norm }.Validate, new BigGANOptions { MaxGradNorm = norm }.Validate,
+            new ProgressiveGANOptions { MaxGradNorm = norm }.Validate, new Pix2PixOptions { MaxGradNorm = norm }.Validate,
+            new CycleGANOptions { MaxGradNorm = norm }.Validate, new SAGANOptions { MaxGradNorm = norm }.Validate,
+            new InfoGANOptions { MaxGradNorm = norm }.Validate, new StyleGANOptions { MaxGradNorm = norm }.Validate,
+            new WGANOptions { MaxGradNorm = norm }.Validate, new WGANGPOptions { MaxGradNorm = norm }.Validate,
+        })
+        {
+            Assert.Contains("MaxGradNorm", Assert.ThrowsAny<ArgumentException>(validate).Message);
+        }
+    }
+
+    [Fact]
+    public void LatentDistribution_ChangedToAnUndefinedValue_IsRefusedWhenDrawing()
+    {
+        var options = Small();
+        using var model = new DCGAN<double>(options);
+        options.LatentDistribution = (GanLatentDistribution)2;
+        Assert.Throws<InvalidOperationException>(() => model.GenerateRandomNoiseTensor(2, options.LatentSize));
+    }
+
     [Fact]
     public void SettingsOutOfRange_AreRefused()
     {

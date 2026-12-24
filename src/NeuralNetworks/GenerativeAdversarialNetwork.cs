@@ -1,4 +1,4 @@
-﻿using AiDotNet.Attributes;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Options;
@@ -363,6 +363,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     }
 
     private T _discriminatorLossValue;
+    [Scratch]
     private Tensor<T>? _discriminatorLossCopy;
 
     /// <summary>
@@ -390,6 +391,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     private T _generatorLossValue;
 
     // The compiled generator step's loss tensor: the plan reuses it every step, so it always holds the latest loss.
+    [Scratch]
     private Tensor<T>? _pendingGeneratorLoss;
 
     /// <summary>
@@ -399,8 +401,8 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     private sealed class GeneratorLossHistory
     {
         private const int Capacity = 100;
-        private readonly List<Tensor<T>> _snapshots = new();
-        private readonly List<T?> _values = new();
+        private readonly List<Tensor<T>?> _snapshots = new();
+        private readonly List<T> _values = new();
         private readonly Stack<Tensor<T>> _free = new();
 
         public int Count => _values.Count;
@@ -411,12 +413,12 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         {
             var snapshot = _free.Count > 0 ? _free.Pop() : new Tensor<T>(new[] { 1 });
             engine.TensorCopy(loss.Reshape(new[] { 1 }), snapshot);
-            Push(snapshot, default);
+            Push(snapshot, MathHelper.GetNumericOperations<T>().Zero);
         }
 
-        private void Push(Tensor<T>? snapshot, T? value)
+        private void Push(Tensor<T>? snapshot, T value)
         {
-            _snapshots.Add(snapshot!);
+            _snapshots.Add(snapshot);
             _values.Add(value);
             if (_values.Count > Capacity)
             {
@@ -433,10 +435,10 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
                 if (_snapshots[index] is { } snapshot)
                 {
                     _values[index] = snapshot[0];
-                    _snapshots[index] = null!;
+                    _snapshots[index] = null;
                     _free.Push(snapshot);
                 }
-                return _values[index]!;
+                return _values[index];
             }
         }
 
@@ -1020,18 +1022,19 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     internal string? GradientPenaltyEagerReason => UseAuxiliaryLoss && _useGradientPenalty
         ? "Gradient penalty differentiates a nested tape (createGraph: true)." : null;
 
-    // A compiled step uses the target shape to distinguish phases, for example a new resolution.
+    // A compiled step freezes the settings that choose what its objective computes, so each combination has its own plan
+    // (see ObjectiveTarget). Weights are part of the data instead. The generator's step also reads feature matching.
     // The penalized critic needs a live tape for its inner derivative, even in models that
     // assemble their own objectives. Its optimizer keeps the moments of earlier compiled steps.
-    internal T TrainAdversarialStep(NeuralNetworkBase<T> network, Tensor<T> data, Tensor<T> target,
-        Func<Tensor<T>, Tensor<T>> objective)
+    internal T TrainAdversarialStep(NeuralNetworkBase<T> network, Tensor<T> data,
+        Func<Tensor<T>, Tensor<T>> objective, string settings = "")
     {
-        var reason = ReferenceEquals(network, Discriminator)
-            ? GradientPenaltyEagerReason
-            : FeatureMatchingEagerReason(network.FusedSession.IsCommitted);
-        return reason is not null
+        bool isDiscriminator = ReferenceEquals(network, Discriminator);
+        return isDiscriminator && GradientPenaltyEagerReason is { } reason
             ? network.TrainObjectiveFused(data, objective, eagerReason: reason)
-            : network.TrainCustomTapeStep(data, target, objective, static (value, _) => value);
+            : network.TrainCustomTapeStep(data,
+                network.ObjectiveTarget(isDiscriminator ? settings : settings + "/" + FeatureMatchingSettings),
+                objective, static (value, _) => value);
     }
 
     private Tensor<T> DiscriminatorLoss(Tensor<T> realImages, Tensor<T> fakeImages)
@@ -1076,13 +1079,14 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         bool matchFeatures = MatchesFeatures;
         int[] noiseShape = noise._shape, realShape = realImages._shape;
         var deferred = Generator.TrainCustomTapeStepDeferred(
-            matchFeatures ? StepInputPacking<T>.Pack(noise, realImages) : noise,
-            StepTarget,
+            matchFeatures ? StepInputPacking<T>.Pack(noise, realImages, FeatureMatchingScale()) : noise,
+            Generator.ObjectiveTarget(FeatureMatchingSettings),
             data => matchFeatures
-                ? GeneratorLoss(StepInputPacking<T>.Slice(data, 0, noiseShape), realShape, StepInputPacking<T>.Slice(data, noise.Length, realShape))
-                : GeneratorLoss(data, realShape, null),
+                ? GeneratorLoss(StepInputPacking<T>.Slice(data, 0, noiseShape), realShape, StepInputPacking<T>.Slice(data, noise.Length, realShape),
+                    StepInputPacking<T>.Slice(data, noise.Length + realImages.Length, [1]))
+                : GeneratorLoss(data, realShape, null, null),
             static (loss, _) => loss,
-            out T loss, FeatureMatchingEagerReason(Generator.FusedSession.IsCommitted));
+            out T loss);
         _lastGeneratorLoss = loss;
         _pendingGeneratorLoss = deferred;
         if (deferred is null || deferred.Length != 1)
@@ -1099,57 +1103,40 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
 
     // The non-saturating loss -mean log D(G(z)) (Goodfellow et al. 2014, section 3), with the distance between the mean
     // features of real and generated images when that is switched on (Salimans et al. 2016, section 3.1).
-    private Tensor<T> GeneratorLoss(Tensor<T> noise, int[] realShape, Tensor<T>? realImages)
+    private Tensor<T> GeneratorLoss(Tensor<T> noise, int[] realShape, Tensor<T>? realImages, Tensor<T>? matchingScale)
     {
         var generated = Generator.ForwardForTraining(noise);
         if (generated.Rank != realShape.Length) generated = Engine.Reshape(generated, realShape);
-        if (realImages is null) return AdversarialLoss(Discriminator.ForwardForTraining(generated), targetIsReal: true);
+        if (realImages is null || matchingScale is null) return AdversarialLoss(Discriminator.ForwardForTraining(generated), targetIsReal: true);
 
         var layers = FeatureLayers();
         var (scores, fakeFeatures) = DiscriminatorFeatures(generated, layers);
-        return WithFeatureMatching(AdversarialLoss(scores, targetIsReal: true), realImages, fakeFeatures);
+        return WithFeatureMatching(AdversarialLoss(scores, targetIsReal: true), realImages, fakeFeatures, matchingScale);
     }
 
     /// <summary>A generator loss with the distance between real and generated features added when it is switched on.</summary>
-    internal Tensor<T> WithFeatureMatching(Tensor<T> loss, Tensor<T> realImages, List<Tensor<T>> fakeFeatures)
+    /// <param name="scale">The part of the step's data that <see cref="FeatureMatchingScale"/> gave.</param>
+    internal Tensor<T> WithFeatureMatching(Tensor<T> loss, Tensor<T> realImages, List<Tensor<T>> fakeFeatures, Tensor<T> scale)
     {
         if (!MatchesFeatures) return loss;
         // The real-image pass only supplies a reference. It must not advance the discriminator's
         // running statistics a second time or change the features used in the next iteration.
         using var hold = CompiledStepRandom<T>.HoldStepState();
         var (_, realFeatures) = DiscriminatorFeatures(realImages, FeatureLayers());
-        return Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(
-            FeatureDistance(realFeatures, fakeFeatures),
-            NumOps.Multiply(AuxiliaryLossWeight, NumOps.FromDouble(FeatureMatchingWeight))));
+        return Engine.TensorAdd(loss, TrainingObjective<T>.Scale(FeatureDistance(realFeatures, fakeFeatures), scale));
     }
 
     internal bool MatchesFeatures => UseAuxiliaryLoss && UseFeatureMatching;
 
-    // These host values are constants in a traced objective. Keep a snapshot of the settings
-    // that built the plan, including a copy of the layer selection so in-place edits are visible.
-    [Scratch]
-    private (double Weight, T AuxiliaryWeight, int[] Layers)? _compiledFeatureMatching;
+    /// <summary>The weight of feature matching as a part of the generator step's data.</summary>
+    internal Tensor<T> FeatureMatchingScale()
+        => TrainingObjective<T>.Weight(NumOps.Multiply(AuxiliaryLossWeight, NumOps.FromDouble(FeatureMatchingWeight)));
 
-    internal string? FeatureMatchingEagerReason(bool committed)
-    {
-        if (!MatchesFeatures && _compiledFeatureMatching is null) return null;
-        int[]? layers = MatchesFeatures ? FeatureLayers() : null;
-        if (!committed)
-        {
-            _compiledFeatureMatching = layers is null ? null : (FeatureMatchingWeight, AuxiliaryLossWeight, layers);
-            return null;
-        }
-
-        if (layers is not null && _compiledFeatureMatching is { } previous
-            && previous.Weight.Equals(FeatureMatchingWeight)
-            && EqualityComparer<T>.Default.Equals(previous.AuxiliaryWeight, AuxiliaryLossWeight)
-            && previous.Layers.SequenceEqual(layers))
-            return null;
-
-        // Run the changed loss on a live tape and apply its gradients through the committed
-        // optimizer. Returning to the original settings can then replay the same plan.
-        return "Feature matching differs from the compiled generator objective.";
-    }
+    /// <summary>
+    /// The layers the generator's loss matches, read at every step so that in-place edits count; empty when feature
+    /// matching is off. They are constants of a compiled step, so each selection has a plan of its own.
+    /// </summary>
+    internal string FeatureMatchingSettings => MatchesFeatures ? "features " + string.Join(",", FeatureLayers()) : string.Empty;
 
     /// <summary>The number of feature maps <see cref="FeatureMatchingLayers"/> can choose from.</summary>
     internal virtual int FeatureLayerCount => Discriminator.Layers.Count;
@@ -1880,4 +1867,47 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         }
     }
 
+}
+
+/// <summary>The moving average of a generator's weights and running statistics that GANs generate images with.</summary>
+internal static class GeneratorAverage<T>
+{
+    /// <summary>A second network of the same architecture that starts as a copy of <paramref name="generator"/>.</summary>
+    internal static NeuralNetworkBase<T> Create(NeuralNetworkArchitecture<T> architecture, NeuralNetworkBase<T> generator)
+    {
+        var average = new FeedForwardNeuralNetwork<T>(architecture, options: new FeedForwardNeuralNetworkOptions { MaxGradNorm = 0.0 });
+        Update(average, generator, 0.0);
+        average.SetTrainingMode(false);
+        return average;
+    }
+
+    /// <summary>average = decay * average + (1 - decay) * generator, for every weight and running statistic.</summary>
+    internal static void Update(NeuralNetworkBase<T> average, NeuralNetworkBase<T> generator, double decay)
+    {
+        average.MaterializeParameters();
+        generator.MaterializeParameters();
+        var targets = Values(average);
+        var sources = Values(generator);
+        if (targets.Count != sources.Count)
+            throw new InvalidOperationException(
+                $"The averaged generator holds {targets.Count} tensors and the generator {sources.Count}; they must have the same layers.");
+
+        var engine = AiDotNetEngine.Current;
+        var numbers = MathHelper.GetNumericOperations<T>();
+        T kept = numbers.FromDouble(decay), added = numbers.FromDouble(1.0 - decay);
+        using var noGradient = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        for (int i = 0; i < targets.Count; i++)
+        {
+            AiDotNet.Tensors.Engines.RunningStatistics.UpdateInPlace(engine, targets[i], sources[i], kept, added);
+            targets[i].IncrementVersion();
+            engine.InvalidatePersistentTensor(targets[i]);
+        }
+    }
+
+    private static List<Tensor<T>> Values(NeuralNetworkBase<T> network)
+    {
+        var values = new List<Tensor<T>>(TapeTrainingStep<T>.CollectParameters(network.Layers, structureVersion: -1));
+        values.AddRange(network.CollectRegisteredBuffers());
+        return values;
+    }
 }

@@ -7,6 +7,7 @@ using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.Optimization;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -147,7 +148,7 @@ public class GanFusedTrainingTests
     [Theory(Timeout = 120000)]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ChangedFeatureMatching_ReusesTheOptimizerAndOnlyReplaysMatchingObjectives(bool conditional)
+    public async Task ChangedFeatureMatching_KeepsTheOptimizerAndReplaysMatchingObjectives(bool conditional)
     {
         await Task.Yield();
         GenerativeAdversarialNetwork<double> Make()
@@ -206,21 +207,24 @@ public class GanFusedTrainingTests
                 reference.Add((Step(eager, step), eager.Generator.GetParameters().ToArray()));
 
             TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
-            ICompiledTrainingPlanIntrospection<double>? originalPlan = null;
+            var plans = new List<object>();
             for (int step = 1; step <= 7; step++)
             {
                 double loss = Step(compiled, step);
                 var plan = Assert.IsAssignableFrom<ICompiledTrainingPlanIntrospection<double>>(
                     Assert.Single(CompiledTapeTrainingStep<double>.ConfiguredPlansOf(compiled.Generator)));
-                originalPlan ??= plan;
-                Assert.Same(originalPlan, plan);
+                if (!plans.Any(known => ReferenceEquals(known, plan))) plans.Add(plan);
+                // Steps 5 and 6 change the layers and switch the term off; step 7 returns to the first plan.
+                Assert.Same(plans[step switch { 5 => 1, 6 => 2, _ => 0 }], plan);
                 Assert.Equal(step, plan.OptimizerStep);
                 Assert.InRange(Math.Abs(reference[step - 1].Loss - loss), 0, Tolerance);
                 Assert.InRange(Worst(reference[step - 1].Weights, compiled.Generator.GetParameters().ToArray()), 0, Tolerance);
             }
 
-            Assert.Equal(4, compiled.Generator.CustomOutsidePlanStepCount);
-            Assert.Equal(3, compiled.Generator.CustomFusedStepCount);
+            // The weights are inputs of the plan; other layers and switching the term off compile one plan each.
+            Assert.Equal(3, plans.Count);
+            Assert.Equal(0, compiled.Generator.CustomOutsidePlanStepCount);
+            Assert.Equal(7, compiled.Generator.CustomFusedStepCount);
             Assert.Equal(0, compiled.Generator.CustomEagerStepCount);
         }
         finally
@@ -554,6 +558,301 @@ public class GanFusedTrainingTests
             double worst = Worst(eagerNet.GetParameters().ToArray(), fusedNet.GetParameters().ToArray());
             Assert.True(worst <= Tolerance, $"CycleGAN {name}: fused diverged from eager by {worst:G6}.");
         }
+    }
+
+    // One model, the networks whose compiled steps carry its optimizers, its training step and its settings by name.
+    private sealed class Subject
+    {
+        public Subject(NeuralNetworkBase<double>[] networks, Action<int> step, Action<string, double> set)
+        {
+            Networks = networks;
+            Step = step;
+            Set = set;
+        }
+
+        public NeuralNetworkBase<double>[] Networks { get; }
+
+        public Action<int> Step { get; }
+
+        public Action<string, double> Set { get; }
+    }
+
+    private static T Matching<T>(T gan) where T : GenerativeAdversarialNetwork<double>
+    {
+        gan.EnableFeatureMatching();
+        gan.FeatureMatchingLayers = [0];
+        gan.FeatureMatchingWeight = 5.0;
+        return gan;
+    }
+
+    private static void SetShared(GenerativeAdversarialNetwork<double> gan, string setting, double value)
+    {
+        switch (setting)
+        {
+            case "matching weight": gan.FeatureMatchingWeight = value; break;
+            case "shared weight": gan.AuxiliaryLossWeight = value; break;
+            case "layers": gan.FeatureMatchingLayers = [(int)value]; break;
+            case "matching off": gan.EnableFeatureMatching(false); break;
+            default: throw new ArgumentException($"Unknown setting {setting}.", nameof(setting));
+        }
+    }
+
+    private static Subject Make(string model)
+    {
+        switch (model)
+        {
+            case "GAN":
+            {
+                var gan = Matching(Build());
+                return new Subject([Net(gan.Generator), Net(gan.Discriminator)],
+                    s => gan.Train(Data(8, s), Data(4, 100 + s)), (name, value) => SetShared(gan, name, value));
+            }
+
+            case "ConditionalGAN":
+            {
+                var gan = Matching(BuildConditional());
+                gan.Generator.Predict(Data(9, 0));
+                gan.Discriminator.Predict(Data(7, 0));
+                return new Subject([gan.Generator, gan.Discriminator],
+                    s => gan.TrainStep(Data(4, 100 + s), OneHot(3, s), Data(6, s)), (name, value) => SetShared(gan, name, value));
+            }
+
+            case "BigGAN":
+            {
+                var options = new BigGANOptions
+                {
+                    LatentSize = 6, NumClasses = 3, ClassEmbeddingDim = 4, ImageChannels = 1, ImageHeight = 16, ImageWidth = 16,
+                    GeneratorChannels = 2, DiscriminatorChannels = 2, AttentionResolutions = [8], CriticIterations = 1, AverageDecay = 0,
+                    InitialLearningRate = 1e-3, DiscriminatorLearningRate = 1e-3, Seed = 5,
+                };
+                var gan = Matching(new BigGAN<double>(options));
+                return new Subject([gan.Generator, gan.Discriminator],
+                    s => gan.Train(Images(s, 4, 9), Images(100 + s, 4, 1, 16, 16)),
+                    (name, value) =>
+                    {
+                        switch (name)
+                        {
+                            case "generator penalty": options.GeneratorOrthogonalPenalty = value; break;
+                            case "discriminator penalty": options.DiscriminatorOrthogonalPenalty = value; break;
+                            case "split": options.SplitDiscriminatorBatch = !options.SplitDiscriminatorBatch; break;
+                            default: SetShared(gan, name, value); break;
+                        }
+                    });
+            }
+
+            case "ProgressiveGAN":
+            {
+                var options = new ProgressiveGANOptions
+                {
+                    LatentSize = 6, ImageChannels = 1, MaxResolutionLevel = 2, StartResolutionLevel = 1, AutomaticGrowth = false,
+                    ResetOptimizersOnGrowth = false,
+                    GeneratorChannels = 4, DiscriminatorChannels = 4, ChannelBudget = 16, GradientPenaltyWeight = 0, AverageDecay = 0, Seed = 5,
+                };
+                var gan = Matching(new ProgressiveGAN<double>(options));
+                // The default selection depends on the size the networks have grown to.
+                gan.FeatureMatchingLayers = null;
+                gan.EnableGradientPenalty(false);
+                return new Subject([gan.Generator, gan.Discriminator],
+                    s => gan.Train(Images(s, 4, 6), Images(100 + s, 4, 1, 16, 16)),
+                    (name, value) =>
+                    {
+                        if (name == "drift") options.DriftPenalty = value;
+                        else if (name == "size") gan.Grow();
+                        else SetShared(gan, name, value);
+                    });
+            }
+
+            case "Pix2Pix":
+            {
+                var options = new Pix2PixOptions { InitialLearningRate = 1e-3, L1Lambda = 1.0 };
+                var gan = new Pix2Pix<double>(
+                    DenseNet(NeuralNetworkTaskType.Generative, 16, 16, 4, new TanhActivation<double>()),
+                    DenseNet(NeuralNetworkTaskType.Regression, 20, 16, 1, new IdentityActivation<double>()),
+                    InputType.OneDimensional, options: options);
+                gan.Generator.Predict(Data(16, 0));
+                gan.Discriminator.Predict(Data(20, 0));
+                return new Subject([gan.Generator, gan.Discriminator],
+                    s => gan.TrainStep(Data(16, s), Data(4, 100 + s)),
+                    (name, value) =>
+                    {
+                        if (name == "L1") options.L1Lambda = value;
+                        else options.AdversarialLoss = AdversarialLossType.Wasserstein;
+                    });
+            }
+
+            case "CycleGAN":
+            {
+                var options = new CycleGANOptions { InitialLearningRate = 1e-3, CycleWeightA = 1.0, CycleWeightB = 1.0 };
+                var gan = new CycleGAN<double>(
+                    DenseNet(NeuralNetworkTaskType.Generative, 4, 16, 4, new TanhActivation<double>()),
+                    DenseNet(NeuralNetworkTaskType.Generative, 4, 16, 4, new TanhActivation<double>()),
+                    DenseNet(NeuralNetworkTaskType.Regression, 4, 16, 1, new IdentityActivation<double>()),
+                    DenseNet(NeuralNetworkTaskType.Regression, 4, 16, 1, new IdentityActivation<double>()),
+                    InputType.OneDimensional, options: options);
+                NeuralNetworkBase<double>[] networks = [gan.GeneratorAtoB, gan.GeneratorBtoA, gan.DiscriminatorA, gan.DiscriminatorB];
+                foreach (var network in networks) network.Predict(Data(4, 0));
+                return new Subject(networks, s => gan.TrainStep(Data(4, s), Data(4, 100 + s)),
+                    (name, value) =>
+                    {
+                        switch (name)
+                        {
+                            case "cycle A": options.CycleWeightA = value; break;
+                            case "cycle B": options.CycleWeightB = value; break;
+                            case "identity": options.IdentityWeight = value; break;
+                            default: options.AdversarialLoss = AdversarialLossType.Wasserstein; break;
+                        }
+                    });
+            }
+
+            case "InfoGAN":
+            {
+                var options = new InfoGANOptions { NumCategoricalCodes = 0, NumContinuousCodes = 2 };
+                var gan = new InfoGAN<double>(
+                    DenseNet(NeuralNetworkTaskType.Regression, 6, 16, 4, new TanhActivation<double>()),
+                    DenseNet(NeuralNetworkTaskType.BinaryClassification, 4, 16, 1, new IdentityActivation<double>()),
+                    DenseNet(NeuralNetworkTaskType.Regression, 4, 16, 2, new IdentityActivation<double>()),
+                    latentCodeSize: 2, inputType: InputType.OneDimensional, options: options);
+                gan.Generator.Predict(Data(6, 0));
+                gan.Discriminator.Predict(Data(4, 0));
+                gan.QNetwork.Predict(Data(4, 0));
+                return new Subject([gan.Generator, gan.Discriminator, gan.QNetwork],
+                    s => gan.TrainStep(Data(4, 100 + s), Data(4, s), Data(2, 50 + s)),
+                    (name, value) =>
+                    {
+                        if (name == "mutual information") options.MutualInfoCoefficient = value;
+                        else options.NumContinuousCodes = (int)value;
+                    });
+            }
+
+            default: throw new ArgumentException($"Unknown model {model}.", nameof(model));
+        }
+    }
+
+    // Trains from the given weights and changes settings between the steps. Compiled, every step must run on a plan, and
+    // the plan that ends up holding each optimizer must have counted all of its steps. Plans gets every plan that did.
+    private static double[] TrainWithChanges(string model, List<Vector<double>> start, Action<Subject, int>? beforeStep, int steps,
+        bool compile, List<object>? plans = null)
+    {
+        var subject = Make(model);
+        foreach (var network in subject.Networks) network.MaterializeParameters();
+        if (start.Count == 0) start.AddRange(subject.Networks.Select(network => network.GetParameters()));
+        for (int n = 0; n < start.Count; n++) subject.Networks[n].SetParameters(start[n]);
+
+        int optimizers = model == "InfoGAN" ? 3 : 2;
+        var original = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
+            int fusedBefore = subject.Networks.Sum(network => network.CustomFusedStepCount);
+            int eagerBefore = subject.Networks.Sum(network => network.CustomEagerStepCount);
+            for (int s = 1; s <= steps; s++)
+            {
+                beforeStep?.Invoke(subject, s);
+                subject.Step(s);
+                if (plans is null) continue;
+                foreach (var plan in subject.Networks.SelectMany(network => CompiledTapeTrainingStep<double>.ConfiguredPlansOf(network)))
+                    if (!plans.Any(known => ReferenceEquals(known, plan))) plans.Add(plan);
+            }
+
+            int fused = subject.Networks.Sum(network => network.CustomFusedStepCount) - fusedBefore;
+            int eager = subject.Networks.Sum(network => network.CustomEagerStepCount) - eagerBefore;
+            Assert.Equal(compile ? optimizers * steps : 0, fused);
+            Assert.Equal(compile ? 0 : optimizers * steps, eager);
+            if (compile)
+            {
+                var configured = subject.Networks.SelectMany(network => CompiledTapeTrainingStep<double>.ConfiguredPlansOf(network))
+                    .Select(plan => Assert.IsAssignableFrom<ICompiledTrainingPlanIntrospection<double>>(plan)).ToList();
+                Assert.Equal(optimizers, configured.Count);
+                Assert.All(configured, plan => Assert.Equal(steps, plan.OptimizerStep));
+            }
+
+            return subject.Networks.SelectMany(network => network.GetParameters().ToArray()).ToArray();
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(original);
+        }
+    }
+
+    // A setting changed after compiled steps must act as in an uncompiled run, with the optimizer's moments kept: Adam
+    // restarted at the change would move the weights by whole learning rates.
+    [Theory(Timeout = 300000)]
+    [InlineData("GAN", "matching weight", 50.0)]
+    [InlineData("GAN", "shared weight", 50.0)]
+    [InlineData("GAN", "layers", -1.0)]
+    [InlineData("GAN", "matching off", 0.0)]
+    [InlineData("ConditionalGAN", "matching weight", 50.0)]
+    [InlineData("ConditionalGAN", "shared weight", 50.0)]
+    [InlineData("ConditionalGAN", "layers", -1.0)]
+    [InlineData("ConditionalGAN", "matching off", 0.0)]
+    [InlineData("BigGAN", "generator penalty", 10.0)]
+    [InlineData("BigGAN", "discriminator penalty", 10.0)]
+    [InlineData("BigGAN", "matching weight", 50.0)]
+    // Splitting the batch only advances the spectral normalization once more per step.
+    [InlineData("BigGAN", "split", 0.0, false)]
+    [InlineData("ProgressiveGAN", "drift", 10.0)]
+    [InlineData("ProgressiveGAN", "size", 0.0)]
+    [InlineData("ProgressiveGAN", "matching weight", 50.0)]
+    [InlineData("Pix2Pix", "L1", 100.0)]
+    [InlineData("Pix2Pix", "adversarial", 0.0)]
+    [InlineData("CycleGAN", "cycle A", 100.0)]
+    [InlineData("CycleGAN", "cycle B", 100.0)]
+    [InlineData("CycleGAN", "identity", 0.0)]
+    [InlineData("CycleGAN", "adversarial", 0.0)]
+    [InlineData("InfoGAN", "mutual information", 50.0)]
+    [InlineData("InfoGAN", "continuous codes", 1.0)]
+    public async Task ChangedSetting_ReachesTheCompiledSteps(string model, string setting, double value, bool movesTheWeights = true)
+    {
+        await Task.Yield();
+        var start = new List<Vector<double>>();
+        void Change(Subject subject, int step)
+        {
+            if (step == 3) subject.Set(setting, value);
+        }
+
+        var eager = TrainWithChanges(model, start, Change, 4, compile: false);
+        var compiled = TrainWithChanges(model, start, Change, 4, compile: true);
+        double worst = Worst(eager, compiled);
+        Assert.True(worst <= Tolerance, $"{model}, {setting}: the compiled run diverged from the uncompiled one by {worst:G6}.");
+        if (!movesTheWeights) return;
+        double effect = Worst(eager, TrainWithChanges(model, start, null, 4, compile: false));
+        Assert.True(effect > 3 * Tolerance, $"{model}, {setting}: the change barely moved the weights ({effect:G6}), so this proves nothing.");
+    }
+
+    // A weight that a schedule changes at every step is an input of the plan: 50 values, one plan per optimizer.
+    [Theory(Timeout = 600000)]
+    [InlineData("GAN", "matching weight")]
+    [InlineData("GAN", "shared weight")]
+    [InlineData("ConditionalGAN", "matching weight")]
+    [InlineData("BigGAN", "generator penalty")]
+    [InlineData("BigGAN", "discriminator penalty")]
+    [InlineData("BigGAN", "matching weight")]
+    [InlineData("ProgressiveGAN", "drift")]
+    [InlineData("ProgressiveGAN", "matching weight")]
+    [InlineData("Pix2Pix", "L1")]
+    [InlineData("CycleGAN", "cycle A")]
+    [InlineData("CycleGAN", "cycle B")]
+    [InlineData("CycleGAN", "identity")]
+    [InlineData("InfoGAN", "mutual information")]
+    public async Task WeightChangedAtEveryStep_KeepsOnePlanPerOptimizer(string model, string setting)
+    {
+        await Task.Yield();
+        var start = new List<Vector<double>>();
+        void WarmUp(Subject subject, int step) => subject.Set(setting, 0.02 * step);
+
+        var eager = TrainWithChanges(model, start, WarmUp, 50, compile: false);
+        var plans = new List<object>();
+        var compiled = TrainWithChanges(model, start, WarmUp, 50, compile: true, plans);
+        Assert.Equal(model == "InfoGAN" ? 3 : 2, plans.Count);
+        double worst = Worst(eager, compiled);
+        Assert.True(worst <= Tolerance, $"{model}, {setting}: 50 compiled steps diverged from the uncompiled ones by {worst:G6}.");
+    }
+
+    private static Tensor<double> Images(int step, params int[] shape)
+    {
+        var tensor = new Tensor<double>(shape);
+        for (int i = 0; i < tensor.Length; i++) tensor[i] = Math.Sin(0.37 * i + 1.3 * step);
+        return tensor;
     }
 
     private static StyleGAN<double> MakeStyleGan(bool mixing, double r1Gamma)

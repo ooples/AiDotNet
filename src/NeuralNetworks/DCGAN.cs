@@ -198,9 +198,12 @@ public partial class DCGAN<T> : GenerativeAdversarialNetwork<T>
     /// <param name="noiseSize">The length of a row; the model's latent size.</param>
     /// <returns>The noise, [batchSize, noiseSize].</returns>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when a size is not positive.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when the distribution was changed to an undefined value.</exception>
     public override Tensor<T> GenerateRandomNoiseTensor(int batchSize, int noiseSize)
     {
         if (_options.LatentDistribution == GanLatentDistribution.Normal) return base.GenerateRandomNoiseTensor(batchSize, noiseSize);
+        if (_options.LatentDistribution != GanLatentDistribution.Uniform)
+            throw new InvalidOperationException($"{_options.LatentDistribution} is not a defined GanLatentDistribution value.");
         if (batchSize <= 0) throw new ArgumentOutOfRangeException(nameof(batchSize), batchSize, "Batch size must be positive.");
         if (noiseSize <= 0) throw new ArgumentOutOfRangeException(nameof(noiseSize), noiseSize, "Noise size must be positive.");
         return Engine.TensorRandomUniformRange<T>([batchSize, noiseSize], NumOps.FromDouble(-1.0), NumOps.One, Random.Next());
