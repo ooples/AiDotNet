@@ -74,6 +74,9 @@ public partial class DocOwl<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>, I
     private readonly int _visionNumHeads;
     private readonly int _vocabSize;
 
+    // The width of the vision encoder's patches (ViT-L/14).
+    private const int VisionPatchSize = 14;
+
     // Native mode layers
     private readonly List<ILayer<T>> _visionEncoderLayers = [];
     private readonly List<ILayer<T>> _visualAbstractorLayers = [];
@@ -192,21 +195,15 @@ public partial class DocOwl<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>, I
         _options.Validate();
         Options = _options;
 
-        // A deliberately tiny image is the public signal used by smoke/integration callers.
-        // Keep the DocOwl topology but avoid materializing the paper-scale 7B-style defaults
-        // (including a 32k x 4096 embedding) for a 64-pixel fixture. Normal 448px construction
-        // and every explicitly larger image retain the production defaults unchanged.
-        if (_options.ImageSize <= 64)
-        {
-            if (_options.MaxSequenceLength == 2048) _options.MaxSequenceLength = 64;
-            if (_options.VisionDim == 1024) _options.VisionDim = 64;
-            if (_options.LanguageDim == 4096) _options.LanguageDim = 64;
-            if (_options.VisionLayers == 24) _options.VisionLayers = 2;
-            if (_options.LanguageLayers == 32) _options.LanguageLayers = 2;
-            if (_options.NumHeads == 32) _options.NumHeads = 4;
-            if (_options.VocabSize == 32000) _options.VocabSize = 256;
-            if (!_options.VisionNumHeads.HasValue) _options.VisionNumHeads = 4;
-        }
+        // The page becomes one token per 14-pixel patch, and every token needs a learned position.
+        int patches = _options.ImageSize / VisionPatchSize;
+        if (patches == 0)
+            throw new ArgumentException(
+                $"ImageSize ({_options.ImageSize}) must be at least one {VisionPatchSize}-pixel patch.", nameof(options));
+        if ((long)patches * patches > _options.MaxSequenceLength)
+            throw new ArgumentException(
+                $"ImageSize ({_options.ImageSize}) gives {(long)patches * patches} patches of {VisionPatchSize} pixels, more than "
+                + $"MaxSequenceLength ({_options.MaxSequenceLength}). Use a smaller image or a longer sequence.", nameof(options));
 
         _useNativeMode = true;
         _visionDim = _options.VisionDim;

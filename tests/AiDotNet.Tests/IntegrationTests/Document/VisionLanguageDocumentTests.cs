@@ -42,7 +42,7 @@ public class VisionLanguageDocumentTests
     public async Task DocOwl_NativeConstruction_Succeeds()
     {
         var arch = CreateArchitecture();
-        using var model = new DocOwl<double>(arch, options: new DocOwlOptions { ImageSize = 64 });
+        using var model = new DocOwl<double>(arch, options: SmallDocOwlOptions());
         Assert.NotNull(model);
     }
 
@@ -50,7 +50,7 @@ public class VisionLanguageDocumentTests
     public async Task DocOwl_Predict_ReturnsOutput()
     {
         var arch = CreateArchitecture();
-        using var model = new DocOwl<double>(arch, options: new DocOwlOptions { ImageSize = 64 });
+        using var model = new DocOwl<double>(arch, options: SmallDocOwlOptions());
         using var input = CreateSmallImage();
         using var output = model.Predict(input);
         Assert.NotNull(output);
@@ -59,7 +59,36 @@ public class VisionLanguageDocumentTests
     }
 
     private static DocOwl<double> CreateSmallDocOwl()
-        => new DocOwl<double>(CreateArchitecture(imageSize: 64), options: new DocOwlOptions { ImageSize = 64, MaxSequenceLength = 64, VisionDim = 32, LanguageDim = 32, VisionLayers = 1, LanguageLayers = 1, NumHeads = 4, VocabSize = 64 });
+        => new DocOwl<double>(CreateArchitecture(imageSize: 64), options: SmallDocOwlOptions());
+
+    // The model keeps every size it is given, so a small test model names its own.
+    private static DocOwlOptions SmallDocOwlOptions() => new()
+    {
+        ImageSize = 64, MaxSequenceLength = 64, VisionDim = 32, LanguageDim = 32, VisionLayers = 1, LanguageLayers = 1,
+        NumHeads = 4, VisionNumHeads = 4, VocabSize = 64,
+    };
+
+    [Fact]
+    public void DocOwl_KeepsSettingsThatEqualTheDefaults_AndNamesASizeThatDoesNotFit()
+    {
+        var options = SmallDocOwlOptions();
+        options.MaxSequenceLength = 2048; // the default, set on purpose
+        string before = OptionsText.Of(options);
+        using var model = new DocOwl<double>(CreateArchitecture(), options: options);
+        Assert.Equal(before, OptionsText.Of(options));
+        Assert.Equal(2048, model.MaxSequenceLength);
+
+        DocOwlOptions With(int imageSize, int sequence)
+        {
+            var changed = SmallDocOwlOptions();
+            changed.ImageSize = imageSize;
+            changed.MaxSequenceLength = sequence;
+            return changed;
+        }
+        Assert.Contains("at least one", Assert.Throws<ArgumentException>(() => new DocOwl<double>(CreateArchitecture(), With(13, 64))).Message);
+        Assert.Contains("MaxSequenceLength (64)", Assert.Throws<ArgumentException>(() => new DocOwl<double>(CreateArchitecture(), With(126, 64))).Message);
+        using var fits = new DocOwl<double>(CreateArchitecture(), With(112, 64));
+    }
 
     private static Tensor<double> CreateTokenIds(int count, int offset = 0, int vocab = 64)
     {
@@ -242,7 +271,7 @@ public class VisionLanguageDocumentTests
     public async Task DocOwl_GetModelMetadata_ReturnsValidData()
     {
         var arch = CreateArchitecture();
-        using var model = new DocOwl<double>(arch, options: new DocOwlOptions { ImageSize = 64 });
+        using var model = new DocOwl<double>(arch, options: SmallDocOwlOptions());
         var meta = model.GetModelMetadata();
         Assert.Equal("DocOwl", meta.Name);
     }
@@ -339,7 +368,7 @@ public class VisionLanguageDocumentTests
         // Each model owns pooled buffers, so it is declared under its own using scope before the
         // array is built: if a later constructor throws, the array assignment never completes and a
         // finally-based cleanup would never run, leaking every model already constructed.
-        using var docOwl = new DocOwl<double>(CreateArchitecture(), options: new DocOwlOptions { ImageSize = 64 });
+        using var docOwl = new DocOwl<double>(CreateArchitecture(), options: SmallDocOwlOptions());
         using var infographicVqa = new InfographicVQA<double>(CreateArchitecture(), options: new InfographicVQAOptions { ImageSize = 64 });
         using var udop = new UDOP<double>(CreateArchitecture(), options: SmallUdopOptions());
 
