@@ -982,4 +982,79 @@ public class DiscriminantAnalysisIntegrationTests
     }
 
     #endregion
+
+    #region Few Rows, Many Columns
+
+    // The posterior of the definition: the covariance is summed, and the system is solved column by column with LU.
+    [Theory]
+    [InlineData(false, 30, 80, 0.01)]
+    [InlineData(true, 30, 80, 0.01)]
+    [InlineData(false, 80, 6, 0.0)]
+    [InlineData(true, 80, 6, 0.0)]
+    public void Posterior_IsThatOfTheDefinition(bool quadratic, int rows, int columns, double regularization)
+    {
+        const int Classes = 3;
+        var random = new Random(9);
+        var x = new Matrix<double>(rows, columns);
+        var y = new Vector<double>(rows);
+        for (int i = 0; i < rows; i++)
+        {
+            y[i] = i % Classes;
+            for (int j = 0; j < columns; j++) x[i, j] = random.NextDouble() + (j == i % Classes ? 1.0 : 0.0);
+        }
+
+        var options = new DiscriminantAnalysisOptions<double> { RegularizationParam = regularization };
+        var actual = quadratic
+            ? new QuadraticDiscriminantAnalysis<double>(options)
+            : (AiDotNet.Classification.ProbabilisticClassifierBase<double>)new LinearDiscriminantAnalysis<double>(options);
+        actual.Train(x, y);
+        var probabilities = actual.PredictProbabilities(x);
+
+        var means = new double[Classes, columns];
+        var counts = new int[Classes];
+        for (int i = 0; i < rows; i++) counts[i % Classes]++;
+        for (int i = 0; i < rows; i++)
+        {
+            for (int j = 0; j < columns; j++) means[i % Classes, j] += x[i, j] / counts[i % Classes];
+        }
+
+        var scores = new double[rows, Classes];
+        for (int c = 0; c < Classes; c++)
+        {
+            var covariance = new Matrix<double>(columns, columns);
+            for (int i = 0; i < rows; i++)
+            {
+                int own = i % Classes;
+                if (quadratic && own != c) continue;
+                double divisor = quadratic ? counts[c] - 1 : rows - Classes;
+                for (int a = 0; a < columns; a++)
+                {
+                    for (int b = 0; b < columns; b++) covariance[a, b] += (x[i, a] - means[own, a]) * (x[i, b] - means[own, b]) / divisor;
+                }
+            }
+
+            for (int j = 0; j < columns; j++) covariance[j, j] += regularization;
+            var lu = new AiDotNet.DecompositionMethods.MatrixDecomposition.LuDecomposition<double>(covariance);
+            double logDeterminant = 0.0;
+            for (int j = 0; j < columns; j++) logDeterminant += Math.Log(Math.Abs(lu.U[j, j]));
+            for (int i = 0; i < rows; i++)
+            {
+                var difference = new Vector<double>(columns);
+                for (int j = 0; j < columns; j++) difference[j] = x[i, j] - means[c, j];
+                var solved = lu.Solve(difference);
+                double distance = 0.0;
+                for (int j = 0; j < columns; j++) distance += difference[j] * solved[j];
+                scores[i, c] = Math.Log((double)counts[c] / rows) - 0.5 * distance - (quadratic ? 0.5 * logDeterminant : 0.0);
+            }
+        }
+
+        for (int i = 0; i < rows; i++)
+        {
+            double largest = Enumerable.Range(0, Classes).Max(c => scores[i, c]);
+            double total = Enumerable.Range(0, Classes).Sum(c => Math.Exp(scores[i, c] - largest));
+            for (int c = 0; c < Classes; c++) Assert.Equal(Math.Exp(scores[i, c] - largest) / total, probabilities[i, c], 6);
+        }
+    }
+
+    #endregion
 }
