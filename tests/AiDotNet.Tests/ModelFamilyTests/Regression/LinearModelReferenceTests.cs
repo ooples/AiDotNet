@@ -427,23 +427,13 @@ public class LinearModelReferenceTests
     }
 
     [Fact]
-    public void AdditiveModel_SolvesWithTheSuppliedDecomposition()
+    public void AdditiveModel_RefusesASuppliedDecomposition()
     {
         var (x, y) = Data("uncentred");
-        var supplied = new FixedAnswer();
-        GeneralizedAdditiveModelOptions<double> Options()
-            => new() { NumSplines = 3, Degree = 3, DecompositionMethod = supplied };
 
-        var model = new GeneralizedAdditiveModel<double>(Options());
-        model.Train(x, y);
-
-        // The first basis column is the intercept: its product with the targets is their sum, and 4 is its coefficient.
-        AssertClose(y.Sum(), supplied.RightHandSide[0], 1e-12, "right-hand side");
-        Assert.All(model.Predict(x), prediction => Assert.Equal(4.0, prediction));
-
-        var penalty = new AiDotNet.Regularization.L2Regularization<double, Matrix<double>, Vector<double>>();
-        Assert.Throws<NotSupportedException>(
-            () => new GeneralizedAdditiveModel<double>(Options(), penalty).Train(x, y));
+        // Its smoothing changes the matrix that would have to be factorized.
+        var model = new GeneralizedAdditiveModel<double>(new() { DecompositionMethod = new FixedAnswer() });
+        Assert.Throws<NotSupportedException>(() => model.Train(x, y));
     }
 
     [Fact]
