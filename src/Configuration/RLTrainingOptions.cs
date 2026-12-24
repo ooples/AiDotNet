@@ -182,7 +182,8 @@ public class RLTrainingOptions<T>
     /// <remarks>
     /// <b>For Beginners:</b> Normalizing observations (scaling them to similar ranges)
     /// often helps neural networks learn faster and more stably.
-    /// Default: false.
+    /// Default: false. An agent that was trained with scaled observations or rewards goes on with that scaling and its
+    /// statistics when it is trained again with these options unset, also after saving and loading.
     /// </remarks>
     public bool NormalizeObservations { get; set; }
 
