@@ -448,7 +448,7 @@ public class SignatureInformedTransformerComponentTests
     {
         // The normalization and feed-forward layers used to be missing from the vector until the first forward, which
         // then drew new weights for them, so a copy made through the parameters predicted something else.
-        var options = new Models.Options.SignatureInformedTransformerOptions<double> { NumAssets = 4, LookbackWindow = 12 };
+        var options = new global::AiDotNet.Models.Options.SignatureInformedTransformerOptions<double> { NumAssets = 4, LookbackWindow = 12 };
         using var source = new SignatureInformedTransformer<double>(options);
         using var copy = new SignatureInformedTransformer<double>(options);
         var parameters = source.GetParameters();

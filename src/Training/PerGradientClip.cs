@@ -84,17 +84,18 @@ internal readonly struct PerGradientClip : IEquatable<PerGradientClip>
         using var noGrad = new NoGradScope<T>();
         T bound = ops.FromDouble(limit);
         // Measured in units of the largest element (at least the limit), so the squares of large values stay finite.
-        var allAxes = new int[gradient.Shape.Length];
+        int[] shape = gradient.Shape.ToArray();
+        var allAxes = new int[shape.Length];
         for (int axis = 0; axis < allAxes.Length; axis++) allAxes[axis] = axis;
         var unit = engine.TensorMax(engine.ReduceMax(engine.TensorAbs(gradient), allAxes, keepDims: true), bound);
         var ones = new Tensor<T>(unit.Shape.ToArray());
         engine.TensorFill(ones, ops.One);
-        var scaled = engine.TensorBroadcastMultiply(gradient, engine.TensorDivide(ones, unit));
+        var scaled = engine.TensorMultiply(gradient, engine.TensorBroadcastTo(engine.TensorDivide(ones, unit), shape));
         var norms = engine.TensorMultiply(
             engine.TensorSqrt(engine.ReduceSum(engine.TensorMultiply(scaled, scaled), allAxes, keepDims: true)), unit);
         var limits = new Tensor<T>(norms.Shape.ToArray());
         engine.TensorFill(limits, bound);
         var factor = engine.TensorDivide(limits, engine.TensorMax(norms, bound));
-        engine.TensorCopy(engine.TensorBroadcastMultiply(gradient, factor), gradient);
+        engine.TensorCopy(engine.TensorMultiply(gradient, engine.TensorBroadcastTo(factor, shape)), gradient);
     }
 }
