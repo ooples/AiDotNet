@@ -1,4 +1,5 @@
 using AiDotNet.Enums;
+using Newtonsoft.Json;
 
 namespace AiDotNet.CausalDiscovery;
 
@@ -89,6 +90,7 @@ public class CausalDiscoveryResult<T>
     /// Gets the lag-resolved graph (links X_i(t - τ) → X_j(t) with marks, weights and p-values) when a
     /// time-series algorithm produced the result, otherwise null. <see cref="Graph"/> is its summary graph.
     /// </summary>
+    [JsonProperty]
     public LaggedCausalGraph<T>? LaggedGraph { get; internal set; }
 
     /// <summary>

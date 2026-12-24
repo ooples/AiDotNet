@@ -69,6 +69,7 @@ public class CCDrAlgorithm<T> : FunctionalBase<T>
     /// </summary>
     public CCDrAlgorithm(CausalDiscoveryOptions? options = null)
     {
+        RejectForeignOptions(options);
         // Default lambda: use a conservative value that works for small datasets.
         // Theory suggests sqrt(log(d)/n), but in practice a smaller value is needed
         // to avoid over-penalizing true edges with moderate sample sizes.

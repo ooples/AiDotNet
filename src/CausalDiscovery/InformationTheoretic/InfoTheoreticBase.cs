@@ -33,6 +33,7 @@ public abstract class InfoTheoreticBase<T> : CausalDiscoveryBase<T>
     /// </summary>
     protected void ApplyInfoOptions(Models.Options.CausalDiscoveryOptions? options)
     {
+        RejectForeignOptions(options);
         if (options == null) return;
         // KNeighbors uses MaxParents as a reasonable general-purpose integer setting
         if (options.MaxParents.HasValue) KNeighbors = options.MaxParents.Value;
