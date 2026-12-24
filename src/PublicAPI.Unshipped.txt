@@ -31714,3 +31714,39 @@ AiDotNet.Kernels.SumKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector
 AiDotNet.Kernels.WhiteNoiseKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
 AiDotNet.Kernels.WhiteNoiseKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
 AiDotNet.Kernels.WhiteNoiseKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Models.Options.KernelParameterSettings
+AiDotNet.Models.Options.KernelParameterSettings.KernelParameterSettings() -> void
+AiDotNet.Models.Options.GaussianProcessOptions<T>
+AiDotNet.Models.Options.GaussianProcessOptions<T>.GaussianProcessOptions() -> void
+AiDotNet.Models.Options.GaussianProcessOptions<T>.GaussianProcessOptions(AiDotNet.Models.Options.GaussianProcessOptions<T>! other) -> void
+AiDotNet.Models.Options.GaussianProcessOptions<T>.Validate() -> void
+AiDotNet.Models.Options.KernelParameterSettings.Fixed.get -> bool?
+AiDotNet.Models.Options.KernelParameterSettings.Fixed.set -> void
+AiDotNet.Models.Options.KernelParameterSettings.LowerBound.get -> double?
+AiDotNet.Models.Options.KernelParameterSettings.LowerBound.set -> void
+AiDotNet.Models.Options.KernelParameterSettings.UpperBound.get -> double?
+AiDotNet.Models.Options.KernelParameterSettings.UpperBound.set -> void
+AiDotNet.Models.Options.GaussianProcessOptions<T>.NoiseVariance.get -> double
+AiDotNet.Models.Options.GaussianProcessOptions<T>.NoiseVariance.set -> void
+AiDotNet.Models.Options.GaussianProcessOptions<T>.NoiseVariances.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Models.Options.GaussianProcessOptions<T>.NoiseVariances.set -> void
+AiDotNet.Models.Options.GaussianProcessOptions<T>.OptimizeKernel.get -> bool
+AiDotNet.Models.Options.GaussianProcessOptions<T>.OptimizeKernel.set -> void
+AiDotNet.Models.Options.GaussianProcessOptions<T>.KernelParameters.get -> System.Collections.Generic.Dictionary<string!, AiDotNet.Models.Options.KernelParameterSettings!>!
+AiDotNet.Models.Options.GaussianProcessOptions<T>.KernelParameters.set -> void
+AiDotNet.Models.Options.GaussianProcessOptions<T>.OptimizeNoise.get -> bool
+AiDotNet.Models.Options.GaussianProcessOptions<T>.OptimizeNoise.set -> void
+AiDotNet.Models.Options.GaussianProcessOptions<T>.NoiseLowerBound.get -> double
+AiDotNet.Models.Options.GaussianProcessOptions<T>.NoiseLowerBound.set -> void
+AiDotNet.Models.Options.GaussianProcessOptions<T>.NoiseUpperBound.get -> double
+AiDotNet.Models.Options.GaussianProcessOptions<T>.NoiseUpperBound.set -> void
+AiDotNet.Models.Options.GaussianProcessOptions<T>.Restarts.get -> int
+AiDotNet.Models.Options.GaussianProcessOptions<T>.Restarts.set -> void
+AiDotNet.Models.Options.GaussianProcessOptions<T>.MaxIterations.get -> int
+AiDotNet.Models.Options.GaussianProcessOptions<T>.MaxIterations.set -> void
+AiDotNet.Models.Options.GaussianProcessOptions<T>.Tolerance.get -> double
+AiDotNet.Models.Options.GaussianProcessOptions<T>.Tolerance.set -> void
+AiDotNet.Models.Options.GaussianProcessOptions<T>.NormalizeTargets.get -> bool
+AiDotNet.Models.Options.GaussianProcessOptions<T>.NormalizeTargets.set -> void
+AiDotNet.Models.Options.GaussianProcessOptions<T>.Mean.get -> AiDotNet.GaussianProcesses.IMeanFunction<T>?
+AiDotNet.Models.Options.GaussianProcessOptions<T>.Mean.set -> void
