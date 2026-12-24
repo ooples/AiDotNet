@@ -60,7 +60,11 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IDia
 {
     private readonly CapsuleNetworkOptions _options;
     private readonly bool _usesDefaultOptimizer;
+
+    // Says which loss this instance was given, so a file being loaded must not decide it.
+    [Scratch]
     private bool _usesDefaultLoss;
+
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
 
     /// <summary>The last training batch, for <see cref="GetDiagnostics"/>.</summary>

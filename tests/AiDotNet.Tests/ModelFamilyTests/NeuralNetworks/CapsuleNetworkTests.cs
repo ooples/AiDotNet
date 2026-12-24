@@ -1,5 +1,6 @@
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 
 namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
@@ -13,4 +14,13 @@ public class CapsuleNetworkTests : NeuralNetworkModelTestBase<float>
 
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new CapsuleNetwork<float>();
+
+    /// <summary>The margin loss is defined for one class per image, so the targets are one-hot rows.</summary>
+    protected override Tensor<float> CreateRandomTargetTensor(int[] shape, Random rng)
+    {
+        var target = new Tensor<float>(shape);
+        int classes = shape[^1];
+        for (int row = 0; row < target.Length / classes; row++) target[row * classes + rng.Next(classes)] = 1f;
+        return target;
+    }
 }
