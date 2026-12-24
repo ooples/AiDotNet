@@ -36,6 +36,25 @@ namespace AiDotNet.Models.Options;
 /// </remarks>
 public class PoissonRegressionOptions<T> : RegressionOptions<T>
 {
+    /// <summary>Initializes the default settings.</summary>
+    public PoissonRegressionOptions()
+    {
+    }
+
+    /// <summary>Copies the regression settings and model-specific options.</summary>
+    /// <param name="other">The settings to copy.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
+    public PoissonRegressionOptions(PoissonRegressionOptions<T> other)
+    {
+        if (other is null) throw new ArgumentNullException(nameof(other));
+        Seed = other.Seed;
+        DecompositionMethod = other.DecompositionMethod;
+        UseIntercept = other.UseIntercept;
+        MaxIterations = other.MaxIterations;
+        Tolerance = other.Tolerance;
+        DecompositionType = other.DecompositionType;
+    }
+
     /// <summary>
     /// Gets or sets the maximum number of iterations allowed in the model fitting process.
     /// </summary>

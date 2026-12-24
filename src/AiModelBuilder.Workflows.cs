@@ -68,7 +68,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var result = new AiModelResult<T, TInput, TOutput>();
         using (ModelPersistenceGuard.InternalOperation())
         {
-            result.Deserialize(modelData);
+            result.Deserialize(modelData, _model);
         }
         // After the model is deserialized: the loss-attribution report measures it.
         AttachDiagnostics(result, trained: false);

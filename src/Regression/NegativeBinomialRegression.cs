@@ -119,10 +119,11 @@ public partial class NegativeBinomialRegression<T> : RegressionBase<T>, ITrainin
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        state.ResetWhenAbsent("NegativeBinomialRegression._predictsLinearly", () =>
+        state.ResetWhenAbsent("NegativeBinomialRegression._yShift", () => _yShift = NumOps.Zero);
+        RegisterLegacyPredictionScale(state, "NegativeBinomialRegression._predictsLinearly", linear =>
         {
-            _predictsLinearly = true;
-            System.Diagnostics.Trace.TraceWarning(ReleasedModelNotice);
+            _predictsLinearly = linear;
+            if (linear) System.Diagnostics.Trace.TraceWarning(ReleasedModelNotice);
         });
     }
 

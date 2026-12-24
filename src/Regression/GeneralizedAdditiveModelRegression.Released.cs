@@ -61,6 +61,12 @@ public partial class GeneralizedAdditiveModel<T>
                 $"The model was trained on {knots.Count} features, but the input has {input.Columns}.", nameof(input));
         }
 
+        if (_coefficients.Length != 1 + knots.Sum(feature => feature.Length))
+            throw new InvalidDataException("The saved GAM coefficient count does not match its knots.");
+        if (_basisScales.Length != 0 && _basisScales.Length != _coefficients.Length)
+            throw new InvalidDataException("The saved GAM scale count does not match its basis columns.");
+
+        var degree = NumOps.FromDouble(_options.Degree);
         var basis = new Matrix<T>(input.Rows, _coefficients.Length);
         basis.SetColumn(0, Engine.Fill(input.Rows, NumOps.One));
         var zero = Tensor<T>.FromVector(Engine.FillZero<T>(input.Rows));
@@ -73,7 +79,7 @@ public partial class GeneralizedAdditiveModel<T>
                 var above = Tensor<T>.FromVector(Engine.Subtract(values, Engine.Fill(values.Length, knot)));
                 basis.SetColumn(column++, Engine.TensorWhere(
                     Engine.TensorGreaterThan(above, NumOps.Zero),
-                    Engine.TensorPower(above, NumOps.FromDouble(_options.Degree)), zero).ToVector());
+                    Engine.TensorPower(above, degree), zero).ToVector());
             }
         }
 

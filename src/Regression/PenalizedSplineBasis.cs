@@ -16,6 +16,8 @@ internal static class PenalizedSplineBasis
     /// <param name="count">The number of splines, more than <paramref name="degree"/>.</param>
     public static void Evaluate(double value, double low, double high, int degree, double[] row, int offset, int count)
     {
+        if (double.IsNaN(value) || double.IsInfinity(value))
+            throw new ArgumentOutOfRangeException(nameof(value), value, "Spline features must be finite.");
         int intervals = count - degree;
 
         // Position on a scale where the inner knots are 0, 1, ..., intervals. A constant feature sits at the first knot.
