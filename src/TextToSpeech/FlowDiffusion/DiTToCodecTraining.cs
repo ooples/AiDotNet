@@ -154,7 +154,7 @@ internal sealed class DiTToCodecTrainer<T>
     {
         if (SemanticDecoder is not null) return;
         Projection = IndexTtsOps.Linear(_engine, ProjectionLayers, random, latentDim, Options.SemanticModelDim);
-        SemanticDecoder = new T5Seq2Seq<T>(_engine, DecoderLayers, new T5Configuration(Options.SemanticVocabulary,
+        SemanticDecoder = new T5Seq2Seq<T>(_constructionEngine, DecoderLayers, new T5Configuration(Options.SemanticVocabulary,
             Options.SemanticModelDim, Options.SemanticFeedForwardDim, Options.SemanticKeyValueDim,
             Options.SemanticHeads, EncoderLayers: 0, Options.SemanticDecoderLayers, Dropout: 0, EndTokenId: 1,
             GatedGelu: true, TieWordEmbeddings: false));

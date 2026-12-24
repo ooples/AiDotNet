@@ -46,7 +46,7 @@ internal sealed class AmphionPhonemizer<T>
         if (_mandarin is not null) return _mandarin;
         string path = _polyphoneModelPath()
             ?? throw new InvalidOperationException($"Chinese text needs the release's polyphone model; set {_owner}.PolyphoneModelPath to poly_bert_model.onnx.");
-        var model = new MaskGctPolyphoneModel<T>(_engine);
+        var model = new MaskGctPolyphoneModel<T>(_constructionEngine);
         model.Load(path);
         return _mandarin = new MaskGctMandarinFrontEnd(model.Predict);
     }

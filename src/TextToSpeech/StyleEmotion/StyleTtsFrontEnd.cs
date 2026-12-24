@@ -64,7 +64,7 @@ internal sealed class StyleTtsFrontEnd<T>
     {
         if (audio is null) throw new ArgumentNullException(nameof(audio));
         var o = _options;
-        _stft ??= new CenteredComplexStft<T>(_engine, o.FftSize, o.HopSize, o.WindowLength);
+        _stft ??= new CenteredComplexStft<T>(_constructionEngine, o.FftSize, o.HopSize, o.WindowLength);
         // Loading a file can change the rate after the filters were made.
         if (_melBasis is null || _melBasisRate != o.MelFilterSampleRate)
         {
