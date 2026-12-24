@@ -403,13 +403,24 @@ public abstract class TimeSeriesFoundationModelBase<T> : ForecastingModelBase<T>
     private protected Tensor<T> AsSeriesBatch(Tensor<T> input, int steps, int features)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
-        int window = steps * features;
-        bool featuresLast = features == 1 || input.Rank == 1 || input.Shape[input.Rank - 1] == features;
-        if (!featuresLast || input.Length == 0 || input.Length % window != 0)
+        if (steps <= 0) throw new ArgumentOutOfRangeException(nameof(steps));
+        if (features <= 0) throw new ArgumentOutOfRangeException(nameof(features));
+
+        // Only a flat buffer may pack whole windows. A batch axis must never be folded into time.
+        long window = (long)steps * features;
+        bool shapeMatches = input.Rank switch
+        {
+            1 => input.Length % window == 0,
+            2 => (features == 1 && input.Shape[1] == steps)
+                || (input.Shape[0] == steps && input.Shape[1] == features),
+            3 => input.Shape[1] == steps && input.Shape[2] == features,
+            _ => false,
+        };
+        if (!shapeMatches || input.Length == 0)
             throw new ArgumentException(
                 $"{GetType().Name} reads [batch, {steps} steps, {features} features] but got [{string.Join(", ", input._shape)}].",
                 nameof(input));
-        return Engine.Reshape(input.Contiguous(), new[] { input.Length / window, steps, features });
+        return Engine.Reshape(input.Contiguous(), new[] { (int)(input.Length / window), steps, features });
     }
 
     /// <summary>Splits [batch, steps, features] into one row per feature: [batch * features, steps].</summary>

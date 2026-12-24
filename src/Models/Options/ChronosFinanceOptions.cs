@@ -39,7 +39,12 @@ public class ChronosFinanceOptions<T> : TimeSeriesFoundationModelOptions
     }
 
     /// <summary>The network's sizes and its tokenizer, decoding and training settings.</summary>
-    /// <remarks>A model copies them when it is built, so editing them afterwards does not change it.</remarks>
+    /// <value>A non-null configuration with the Chronos-T5 Small defaults.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Use these settings to choose how much history to read, how many steps
+    /// to predict, and how large a network to train. Each model copies these settings when constructed.
+    /// Later edits apply only to models you build after those edits.</para>
+    /// </remarks>
     /// <exception cref="ArgumentNullException">Thrown when set to null.</exception>
     public ChronosT5Settings T5
     {

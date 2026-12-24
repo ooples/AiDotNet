@@ -324,9 +324,11 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
                 _dropout, _numClasses).ToList();
             ApplyTaskHead(layers);
             Layers.AddRange(layers);
+        }
 
-            // Heads of other tasks are built now, not on first use, so their weights are part of the model's
-            // serialized state and a clone gets the same ones.
+        // Custom and default encoders both need the auxiliary heads before a clone or save.
+        if (_useNativeMode)
+        {
             if (!IsReconstructionTask) EnsureReconstructionHead();
             if (_numClasses is { } classes && _currentTask != TimeSeriesFoundationModelTask.Classification)
                 GetOrBuildClassificationHead(classes);
@@ -624,8 +626,8 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (IsReconstructionTask)
         {
-            var values = SeparateMissing(AsSeriesBatch(input, _contextLength, _numFeatures), out var observed);
-            return Engine.Reshape(Reconstruct(values, observed), (int[])input._shape.Clone());
+            var series = AsSeriesBatch(input, _contextLength, _numFeatures);
+            return Engine.Reshape(Reconstruct(series, observed: null), (int[])input._shape.Clone());
         }
 
         if (_currentTask == TimeSeriesFoundationModelTask.Classification)
@@ -655,6 +657,13 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
 
     /// <summary>Encodes rows [batch * features, steps] into [batch * features, patches, hidden].</summary>
     private Tensor<T> Encode(Tensor<T> rows) => RunLayerSpan(rows, 0, EncoderLayerCount);
+
+    private Tensor<T> PrepareReconstructionRows(Tensor<T> values, Tensor<T>? observed, out Vector<T> mean, out Vector<T> std)
+    {
+        if (observed is null) values = SeparateMissing(values, out observed);
+        return NormalizeObservedRows(
+            SeriesToRows(values), observed is null ? null : SeriesToRows(observed), out mean, out std);
+    }
 
     /// <summary>Joins the features of each patch: [batch * features, patches, hidden] to
     /// [batch, patches, hidden * features] (the published "concat" reduction).</summary>
@@ -689,13 +698,12 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
     /// </summary>
     private Tensor<T> Reconstruct(Tensor<T> values, Tensor<T>? observed)
     {
-        var rows = NormalizeObservedRows(
-            SeriesToRows(values), observed is null ? null : SeriesToRows(observed), out var mean, out var std);
+        var rows = PrepareReconstructionRows(values, observed, out var mean, out var std);
         var encoded = Encode(rows);
         var output = IsReconstructionTask
             ? RunLayerSpan(encoded, EncoderLayerCount, Layers.Count)
-            : RunHead(_reconstructionHead ?? throw new NotSupportedException(
-                "Reconstruction needs the default layers, or Task set to Imputation or AnomalyDetection."), encoded);
+            : RunHead(_reconstructionHead ?? throw new InvalidOperationException(
+                "The native reconstruction head was not initialized."), encoded);
         return RowsToSeries(DenormalizeInstance(output, mean, std), _numFeatures);
     }
 
@@ -815,7 +823,9 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
         if (!_useNativeMode || Layers.Count == 0)
             return activations;
 
-        var current = NormalizeRows(input, out _, out _);
+        var current = IsReconstructionTask
+            ? PrepareReconstructionRows(AsSeriesBatch(input, _contextLength, _numFeatures), observed: null, out _, out _)
+            : NormalizeRows(input, out _, out _);
         for (int i = 0; i < Layers.Count; i++)
         {
             if (i == EncoderLayerCount && _currentTask == TimeSeriesFoundationModelTask.Classification)

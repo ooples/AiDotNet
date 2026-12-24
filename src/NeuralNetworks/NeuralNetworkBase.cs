@@ -23163,10 +23163,31 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     // struct could implement is always false for boxed copies (CodeQL cs/reference-equality-on-valuetypes).
     private static bool IsSameInstance(object? left, object? right) => ReferenceEquals(left, right);
 
-    /// <summary>The optimizer <see cref="SetBaseTrainOptimizer"/> installed, or null when none was, so a training stage
-    /// with its own optimizer can put it back.</summary>
-    private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? InstalledTrainOptimizer
-        => _baseTrainOptimizerExplicitlyConfigured ? _baseTrainOptimizer : null;
+    /// <summary>Runs a stage with its own optimizer and restores both optimizer ownership and scheduling.</summary>
+    private protected void WithTemporaryTrainOptimizer(
+        Func<IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> create, Action train)
+    {
+        // Swapping optimizers invalidates the compiled plan. Its moments live in the plan itself.
+        if (_fusedSession is { IsCommitted: true } || ObjectiveSessionCommitted)
+            throw new InvalidOperationException(
+                "Cannot switch optimizers after fused training has committed. Discarding the plan's optimizer " +
+                "moments would change the training trajectory. Run fine-tuning before the first fused training step.");
+
+        var previous = _baseTrainOptimizer;
+        bool explicitlyConfigured = _baseTrainOptimizerExplicitlyConfigured;
+        var learningRate = _baseTrainOptimizerLearningRate;
+        try
+        {
+            SetBaseTrainOptimizer(create());
+            train();
+        }
+        finally
+        {
+            SetBaseTrainOptimizer(previous);
+            _baseTrainOptimizerExplicitlyConfigured = explicitlyConfigured;
+            _baseTrainOptimizerLearningRate = learningRate;
+        }
+    }
 
     internal virtual void SetBaseTrainOptimizer(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
     {

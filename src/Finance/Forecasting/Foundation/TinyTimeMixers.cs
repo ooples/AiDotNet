@@ -576,6 +576,10 @@ public partial class TinyTimeMixers<T> : TimeSeriesFoundationModelBase<T>
 
     private new int GetParameterCount()
     {
+        // The native layout includes each adaptive mixing level at its actual width.
+        if (_useNativeMode) return (int)Math.Min(ParameterCount, int.MaxValue);
+
+        // ONNX models have no local layers. Keep the architecture estimate for them.
         int numPatches = _contextLength / _patchLength;
         int patchInputSize = _patchLength * _numFeatures;
         int expandedDim = _hiddenDimension * _expansionFactor;

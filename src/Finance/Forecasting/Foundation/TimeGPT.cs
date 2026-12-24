@@ -929,6 +929,8 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
     /// specific domain data can improve accuracy. Only a few hundred steps are typically needed.
     /// </para>
     /// </remarks>
+    /// <exception cref="InvalidOperationException">The model uses ONNX or has committed a fused training
+    /// plan whose optimizer state cannot be preserved across a temporary optimizer change.</exception>
     public void FineTune(List<Tensor<T>> trainingData, List<Tensor<T>> targets)
     {
         if (!_useNativeMode)
@@ -950,22 +952,14 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
             ? RandomHelper.CreateSeededRandom(seed)
             : RandomHelper.CreateSecureRandom();
 
-        // Fine-tuning is its own stage at its own learning rate: a fresh optimizer steps it, and the one that trained
-        // the model (with its moments and schedule) is back in place afterwards.
-        var trainedWith = InstalledTrainOptimizer;
-        SetBaseTrainOptimizer(CreateRecipeOptimizer(_fineTuningLearningRate));
-        try
+        WithTemporaryTrainOptimizer(() => CreateRecipeOptimizer(_fineTuningLearningRate), () =>
         {
             for (int step = 0; step < _fineTuningSteps; step++)
             {
                 int idx = rand.Next(trainingData.Count);
                 Train(trainingData[idx], targets[idx]);
             }
-        }
-        finally
-        {
-            SetBaseTrainOptimizer(trainedWith);
-        }
+        });
     }
 
     /// <summary>

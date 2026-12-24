@@ -425,8 +425,8 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (_task is TimeSeriesFoundationModelTask.Imputation or TimeSeriesFoundationModelTask.AnomalyDetection)
         {
-            var values = SeparateMissing(AsSeriesBatch(input, _contextLength, _numFeatures), out var observed);
-            return Engine.Reshape(Reconstruct(values, observed), (int[])input._shape.Clone());
+            var series = AsSeriesBatch(input, _contextLength, _numFeatures);
+            return Engine.Reshape(Reconstruct(series, observed: null), (int[])input._shape.Clone());
         }
 
         var current = RunLayerSpan(PrepareLayerInput(input, observed: null, out var mean, out var std), 0, Layers.Count);
@@ -460,6 +460,9 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
             std = new Vector<T>(0);
             return Engine.Reshape(series, new[] { batch, _contextLength * _numFeatures });
         }
+
+        if (observed is null && (_task is TimeSeriesFoundationModelTask.Imputation or TimeSeriesFoundationModelTask.AnomalyDetection))
+            series = SeparateMissing(series, out observed);
 
         var rows = NormalizeObservedRows(
             SeriesToRows(series), observed is null ? null : SeriesToRows(observed), out mean, out std);

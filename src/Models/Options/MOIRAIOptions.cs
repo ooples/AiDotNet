@@ -65,12 +65,6 @@ public class MOIRAIOptions<T> : TimeSeriesFoundationModelOptions
     public MOIRAIOptions(MOIRAIOptions<T> other) : base(other)
     {
         NumFeatures = other.NumFeatures;
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
-        // Seed is declared on ModelOptions rather than in this file, so a copy constructor
-        // written from the local declarations alone misses it. Losing it on a clone silently
-        // changes deterministic initialization.
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         // Cloned, not shared: a bare assignment leaves the clone and the original writing

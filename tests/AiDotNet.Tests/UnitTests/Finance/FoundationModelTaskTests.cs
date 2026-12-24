@@ -117,7 +117,11 @@ public class FoundationModelTaskTests
         }
 
         Assert.Equal(filled, model.Impute(new Tensor<double>(series.Shape.ToArray(), new Vector<double>(garbled)), mask).ToArray());
-        var reconstruction = model.Predict(new Tensor<double>(series.Shape.ToArray(), new Vector<double>(marked)));
+        var missing = new Tensor<double>(series.Shape.ToArray(), new Vector<double>(marked));
+        var reconstruction = model.Predict(missing);
+        var activations = model.GetNamedLayerActivations(missing);
+        Assert.NotEmpty(activations);
+        Assert.All(activations.Values, layer => Assert.All(layer.ToArray(), value => Assert.True(double.IsFinite(value))));
         Assert.Equal(series.Shape.ToArray(), reconstruction.Shape.ToArray());
         for (int i = 0; i < filled.Length; i++)
             Assert.Equal(i % 5 == 0 ? reconstruction.ToArray()[i] : series.ToArray()[i], filled[i], 10);
@@ -187,6 +191,36 @@ public class FoundationModelTaskTests
         Assert.Equal(hidden, Train(0.5, out _, out _));
     }
 
+    [Theory]
+    [MemberData(nameof(ModelsAndFeatures))]
+    public void Reconstruction_RejectsPartialWindowsAcrossBatchRows(string name, int features)
+    {
+        var input = Series(1, features).Reshape(new[] { 2, Context / 2, features });
+        var model = Create(name, TimeSeriesFoundationModelTask.Imputation, features);
+        Assert.Throws<ArgumentException>(() => model.Impute(input, input));
+        var detector = Create(name, TimeSeriesFoundationModelTask.AnomalyDetection, features);
+        Assert.Throws<ArgumentException>(() => detector.DetectAnomalies(input));
+        Assert.Equal(Context, detector.DetectAnomalies(Series(1, features).Reshape(new[] { Context * features })).Length);
+    }
+
+    [Fact]
+    public void TimesFM_UsesItsOriginalWindowAcrossMultipleOutputPatches()
+    {
+        var options = new TimesFMOptions<double>
+        {
+            ContextLength = Context, MaxContextLength = 4, ForecastHorizon = 8, PatchLength = 4, OutputPatchLength = 4,
+            HiddenDimension = 8, NumLayers = 1, NumHeads = 2, DropoutRate = 0, Seed = 3
+        };
+        var model = new TimesFM<double>(Arch(), options);
+        var input = Series(1, 1).Reshape(new[] { 1, Context });
+        var before = model.Predict(input).ToArray();
+        Assert.Equal(8, before.Length);
+        options.MaxContextLength = Context;
+        Assert.Equal(4, model.MaxContextLength);
+        Assert.Equal(1, model.NumPatches);
+        Assert.Equal(before, model.Predict(input).ToArray());
+    }
+
     [Fact]
     public void TimesFM_ReadsOnlyTheLastMaxContextLengthSteps()
     {
@@ -233,6 +267,7 @@ public class FoundationModelTaskTests
         var target = new Tensor<double>(new[] { 1, 2 }, new Vector<double>(new[] { 5.5, 4.5 }));
         double Error() => model.Predict(input).ToArray().Zip(target.ToArray(), (p, t) => (p - t) * (p - t)).Sum();
         double before = Error();
+        Assert.Equal(model.ParameterCount, Convert.ToInt64(model.GetModelMetadata().AdditionalInfo["ParameterCount"]));
         for (int step = 0; step < 30; step++) model.Train(input, target);
         Assert.True(Error() < before, "Training with adaptive patching did not lower the error.");
         Assert.Equal(model.Predict(input).ToArray(), model.DeepCopy().Predict(input).ToArray());
@@ -331,13 +366,18 @@ public class FoundationModelTaskTests
         var labels = new double[samples * Classes];
         for (int row = 0; row < samples; row++) labels[row * Classes + row % Classes] = 1;
 
+        var model = Create("GPT4TS", TimeSeriesFoundationModelTask.Classification, features: 2, Classes);
+        var probe = Series(2, 2);
+        var before = model.Predict(probe).ToArray();
         var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
-            .ConfigureModel(Create("GPT4TS", TimeSeriesFoundationModelTask.Classification, features: 2, Classes))
+            .ConfigureModel(model)
             .ConfigureDataLoader(AiDotNet.Data.Loaders.DataLoaders.FromTensors(
                 Series(samples, 2), new Tensor<double>(new[] { samples, Classes }, new Vector<double>(labels))))
             .BuildAsync();
 
-        Assert.Equal(new[] { 2, Classes }, result.Predict(Series(2, 2)).Shape.ToArray());
+        var after = result.Predict(probe);
+        Assert.Equal(new[] { 2, Classes }, after.Shape.ToArray());
+        Assert.NotEqual(before, after.ToArray());
     }
 
     [Theory]
