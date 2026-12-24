@@ -24568,10 +24568,147 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             throw new ArgumentException("Serialized data cannot be empty.", nameof(source));
 
         ModelPersistenceGuard.EnforceBeforeDeserialize();
-        DeserializeInternalUnchecked(source);
-        _ = ModelStateEnvelope.ReadOwned(DeclaredState, source, restoreAfterParameters: true);
-        OnMutableConstructorConfigurationRestored();
+        // A rejected checkpoint leaves the model as it was: every part of the model the load writes (declared state,
+        // each layer, the generated auxiliary layers, network-specific data, registered components, the training mode)
+        // is copied just before it is first written, and put back if any later step throws.
+        using var rollback = new CheckpointRollback();
+        try
+        {
+            DeserializeInternalUnchecked(source, rollback);
+            _ = ModelStateEnvelope.ReadOwned(DeclaredState, source, restoreAfterParameters: true);
+            rollback.ConfigurationRestoreStarted = true;
+            OnMutableConstructorConfigurationRestored();
+        }
+        catch (Exception rejection)
+        {
+            rollback.Undo(this, rejection);
+            throw;
+        }
+
         InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+        OnDeserialized();
+    }
+
+    /// <summary>
+    /// The undo record of one load into this model: what each step of the load overwrites, copied just before that step
+    /// writes it, so a rejected checkpoint can put the model back. Only state the load reaches is copied.
+    /// </summary>
+    private sealed class CheckpointRollback : IDisposable
+    {
+        private readonly List<Action> _undo = new();
+        private readonly List<IDisposable> _owned = new();
+        private bool _declaredStateSaved;
+
+        /// <summary>Set once the declared configuration is being re-applied; a rollback re-applies the saved one.</summary>
+        internal bool ConfigurationRestoreStarted { get; set; }
+
+        internal void Add(Action undo) => _undo.Add(undo);
+
+        internal TOwned Own<TOwned>(TOwned owned) where TOwned : IDisposable
+        {
+            _owned.Add(owned);
+            return owned;
+        }
+
+        // Copies the declared state once, before the load first installs any of it.
+        internal void SaveDeclaredState(NeuralNetworkBase<T> model)
+        {
+            if (_declaredStateSaved) return;
+            _declaredStateSaved = true;
+            var state = model.DeclaredState;
+            if (state.Count == 0) return;
+            var saved = Own(new AiDotNet.Helpers.ChunkedMemoryStream());
+            using (ModelPersistenceGuard.InternalOperation())
+            using (var writer = new BinaryWriter(saved, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                state.WriteAll(writer);
+                writer.Flush();
+            }
+
+            Add(() =>
+            {
+                saved.Position = 0;
+                using var guard = ModelPersistenceGuard.InternalOperation();
+                using var reader = new BinaryReader(saved, System.Text.Encoding.UTF8, leaveOpen: true);
+                state.ReadAll(reader);
+            });
+        }
+
+        // Copies a part of the model through capture, which returns the action that puts it back. A part that cannot be
+        // copied does not stop the load; only a rollback that needs it reports it.
+        internal void Save(Func<Action> capture)
+        {
+            try
+            {
+                Add(capture());
+            }
+            catch (Exception failure) when (failure is InvalidOperationException or NotSupportedException or InvalidDataException)
+            {
+                Add(() => throw new InvalidOperationException("A part of the model could not be copied before the load.", failure));
+            }
+        }
+
+        // Copies what a writer saves (network-specific data, generated layer state) and reads it back on rollback. A
+        // part that cannot be copied does not stop the load; only a rollback that needs it reports it.
+        internal void SaveStream(Action<BinaryWriter> write, Action<BinaryReader> read)
+        {
+            var saved = Own(new AiDotNet.Helpers.ChunkedMemoryStream());
+            try
+            {
+                using (ModelPersistenceGuard.InternalOperation())
+                using (var writer = new BinaryWriter(saved, System.Text.Encoding.UTF8, leaveOpen: true))
+                {
+                    write(writer);
+                    writer.Flush();
+                }
+            }
+            catch (Exception failure) when (failure is InvalidOperationException or NotSupportedException or InvalidDataException)
+            {
+                Add(() => throw new InvalidOperationException("A part of the model could not be copied before the load.", failure));
+                return;
+            }
+
+            Add(() =>
+            {
+                saved.Position = 0;
+                using var guard = ModelPersistenceGuard.InternalOperation();
+                using var reader = new BinaryReader(saved, System.Text.Encoding.UTF8, leaveOpen: true);
+                read(reader);
+            });
+        }
+
+        // Puts the model back, newest write first. A rollback that fails itself is reported with the rejection.
+        internal void Undo(NeuralNetworkBase<T> model, Exception rejection)
+        {
+            List<Exception>? failures = null;
+            for (int i = _undo.Count - 1; i >= 0; i--)
+            {
+                try { _undo[i](); }
+                catch (Exception failure) { (failures ??= new List<Exception>()).Add(failure); }
+            }
+
+            _undo.Clear();
+            try
+            {
+                if (ConfigurationRestoreStarted) model.OnMutableConstructorConfigurationRestored();
+                model.InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+            }
+            catch (Exception failure) { (failures ??= new List<Exception>()).Add(failure); }
+
+            if (failures is not null)
+            {
+                failures.Insert(0, rejection);
+                throw new InvalidOperationException(
+                    $"The checkpoint was rejected ({rejection.Message}), and {model.GetType().Name} could not be put back as it was.",
+                    new AggregateException(failures));
+            }
+        }
+
+        public void Dispose()
+        {
+            for (int i = _owned.Count - 1; i >= 0; i--) _owned[i].Dispose();
+            _owned.Clear();
+        }
     }
 
     /// <summary>
@@ -24579,7 +24716,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// framework call sites such as <see cref="DeepCopy"/>. Users cannot
     /// call this and cannot override it.
     /// </summary>
-    private void DeserializeInternalUnchecked(Stream payload)
+    private void DeserializeInternalUnchecked(Stream payload, CheckpointRollback? rollback = null)
     {
         const int headerLength = 2 * sizeof(int);
         var header = new byte[headerLength];
@@ -24600,6 +24737,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // Declared state can change the live model. Check its payload version before installing any state.
         bool inPlace = RequiresInPlaceLayerRestore;
         var initialState = inPlace ? new ModelStateRegistry<T>() : DeclaredState;
+        if (!inPlace) rollback?.SaveDeclaredState(this);
         long innerLength = ModelStateEnvelope.ReadOwned(initialState, payload, restoreAfterParameters: false);
         // The body is read through a window that ends where the declared-state trailer begins, so a
         // subclass reading optional trailing data still sees the payload end exactly where it did.
@@ -24621,6 +24759,47 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // keep pointing at) those layer instances instead of a later build appending a second set.
         EnsureParametersReady();
         var previousLayers = _layers.ToArray();
+        bool wasTrainingBeforeLoad = IsTrainingMode;
+
+        // Copies each constructor-owned layer just before the load first writes it, when the load can be rolled back.
+        BinaryWriter? layerBackup = null;
+        var backedUpLayers = new List<int>();
+        if (rollback is not null)
+        {
+            var layerStore = rollback.Own(new AiDotNet.Helpers.ChunkedMemoryStream());
+            layerBackup = rollback.Own(new BinaryWriter(layerStore, System.Text.Encoding.UTF8, leaveOpen: true));
+            rollback.Add(() =>
+            {
+                try
+                {
+                    layerStore.Position = 0;
+                    using var restore = new BinaryReader(layerStore, System.Text.Encoding.UTF8, leaveOpen: true);
+                    foreach (int i in backedUpLayers) ((LayerBase<T>)previousLayers[i]).Deserialize(restore);
+                    if (!inPlace)
+                    {
+                        foreach (var added in _layers)
+                            if (!previousLayers.Any(kept => ReferenceEquals(kept, added))) (added as IDisposable)?.Dispose();
+                        _layers.Clear();
+                        _layers.AddRange(previousLayers);
+                    }
+                }
+                finally
+                {
+                    InvalidateParameterCountCache();
+                    RebindLayerAliases(previousLayers, _layers);
+                    BindLayerGraphReferences();
+                }
+            });
+        }
+
+        bool BeforeLayerWrite(int i)
+        {
+            if (layerBackup is null) return true;
+            ((LayerBase<T>)previousLayers[i]).Serialize(layerBackup);
+            layerBackup.Flush();
+            backedUpLayers.Add(i);
+            return true;
+        }
         if (inPlace && layerCount != previousLayers.Length)
             throw new InvalidDataException($"{GetType().Name} requires {previousLayers.Length} layers, but the checkpoint contains {layerCount}.");
 
@@ -24782,6 +24961,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 && layer is LayerBase<T> restoredLayer
                 && previousLayer.GetType() == restoredLayer.GetType()
                 && !IsProtectedCloneSourceLayer(previousLayer)
+                && BeforeLayerWrite(i)
                 && TryRestoreLayerStateForClone(restoredLayer, previousLayer))
             {
                 if (!ReferenceEquals(restoredLayer, previousLayer)) restoredLayer.Dispose();
@@ -24814,6 +24994,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 if (count != expected)
                     throw new InvalidDataException($"{GetType().Name} requires {expected} registered-component values, but the checkpoint contains {count}.");
             }
+            rollback?.SaveDeclaredState(this);
             _ = ModelStateEnvelope.ReadOwned(DeclaredState, payload, restoreAfterParameters: false);
             ms.Position = firstLayer;
         }
@@ -24828,7 +25009,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             BindLayerGraphReferences();
         }
 
-        if (inPlace)
+        if (inPlace && rollback is not null)
+        {
+            // Each layer is copied just before it is written (BeforeLayerWrite); the rollback puts the copies back.
+            for (int i = 0; i < layerCount; i++)
+            {
+                if (previousLayers[i] is not LayerBase<T>)
+                    throw new InvalidDataException($"Layer {i} cannot be restored in place.");
+                ReadLayer(i, inspectOnly: false);
+            }
+        }
+        else if (inPlace)
         {
             // A matching type tag does not guarantee a matching constructor or parameter
             // layout. Even the failing slot may have been written before its metadata check.
@@ -24871,22 +25062,34 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         RebindAfterLoad();
         RestoreArchitectureLayerMirror(architectureLayerMirrorCount);
 
+        rollback?.SaveStream(WriteGeneratedAdditionalLayerState, RestoreGeneratedAdditionalLayerState);
         RestoreGeneratedAdditionalLayerState(reader);
 
         // Deserialized models should be in inference mode by default.
         // This ensures BatchNorm uses running statistics (not batch statistics)
         // and dropout is disabled, matching the behavior of the original model.
+        rollback?.Add(() => SetTrainingMode(wasTrainingBeforeLoad));
         SetTrainingMode(false);
 
         // Read network-specific data
+        rollback?.SaveStream(SerializeNetworkSpecificData, DeserializeNetworkSpecificData);
         DeserializeNetworkSpecificData(reader);
+        if (rollback is not null && _parameterRegistry.HasComponents)
+        {
+            rollback.Save(() =>
+            {
+                var components = _parameterRegistry.GetParameters();
+                return () => _parameterRegistry.SetParameters(components);
+            });
+        }
         ReadRegisteredComponentValues(reader, encoding);
 
         // SetParameters/ApplyParameterLayout may mutate tensors whose identities were already
         // observed while the destination graph was materialized. Derived CPU weight packs and
         // resident GPU buffers must never survive a bulk restore.
         InvalidateWeightCachesAfterSuccessfulWeightUpdate();
-        OnDeserialized();
+        // A load that can still be rolled back drops the old weights' training state once it has succeeded.
+        if (rollback is null) OnDeserialized();
     }
 
     /// <summary>

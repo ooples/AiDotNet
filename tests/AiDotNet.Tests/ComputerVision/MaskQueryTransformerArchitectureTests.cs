@@ -1337,6 +1337,111 @@ public class MaskQueryTransformerArchitectureTests
         Assert.Same(first, restored.Layers[0]);
     }
 
+    /// <summary>A Mask DINO with a declared marker of its own, and a rejection after its layers on request.</summary>
+    private sealed class CheckpointProbe : MaskDINO<double>
+    {
+        public CheckpointProbe() : base(Arch(), options: new MaskDINOOptions
+        {
+            NumClasses = Classes, ArchitectureOverride = TinyMaskDino(TinyResNet(), 4, 0, false), Seed = 7,
+        })
+        {
+            DeclaredState.DeclareString("checkpoint-probe-marker", () => Marker, value => Marker = value);
+        }
+
+        public string? Marker { get; set; }
+
+        /// <summary>Rejects the next load once its layers are written (in the network-specific data).</summary>
+        public bool RejectAfterLayers { get; set; }
+
+        protected override void DeserializeNetworkSpecificData(BinaryReader reader)
+        {
+            base.DeserializeNetworkSpecificData(reader);
+            if (!RejectAfterLayers) return;
+            RejectAfterLayers = false;
+            throw new InvalidDataException("The probe rejects the checkpoint after its layers.");
+        }
+    }
+
+    // A rejected checkpoint leaves the whole model as it was: its parameters, its declared state and its predictions are
+    // those from before the load, whether the load fails before the layers are written (a registered-component count
+    // that does not fit, found by the inspect pass), in the layer loop (the last trained layer's saved shape is changed,
+    // so earlier layers are written before it fails), or after it (in the network-specific data). On c0ee09d4a1 the
+    // "before" case already held; "in" kept the checkpoint's declared state (installed before the layer loop) and
+    // "after" kept every loaded layer and the declared state, because nothing after the layer loop was rolled back.
+    [Theory]
+    [InlineData("before")]
+    [InlineData("in")]
+    [InlineData("after")]
+    public void RejectedCheckpoint_LeavesTheModelAsItWas(string where)
+    {
+        using var saved = new CheckpointProbe { Marker = "trained" };
+        saved.Train(Image(3), Target());
+        var checkpoint = saved.Serialize();
+        using var restored = new CheckpointProbe();
+        var corrupt = (byte[])checkpoint.Clone();
+
+        // The payload ends with the declared-state block and its trailer (length, magic); the registered-component
+        // block (values, count, magic) ends where the declared state begins.
+        int blockLength = BitConverter.ToInt32(corrupt, corrupt.Length - 2 * sizeof(int));
+        int innerEnd = corrupt.Length - 2 * sizeof(int) - blockLength;
+        int countAt = innerEnd - 2 * sizeof(int);
+        int components = BitConverter.ToInt32(corrupt, countAt);
+        Assert.True(components > 0, "The checkpoint holds no registered-component values.");
+        switch (where)
+        {
+            case "before":
+                BitConverter.GetBytes(components + 1).CopyTo(corrupt, countAt);
+                break;
+            case "in":
+                int last = Enumerable.Range(0, restored.Layers.Count).Last(i => restored.Layers[i].ParameterCount > 0);
+                var type = restored.Layers[last].GetType();
+                string identity = AiDotNet.Helpers.DeserializationHelper.GetLayerTypeIdentity(type.IsGenericType ? type.GetGenericTypeDefinition() : type);
+                byte[] encoded;
+                using (var buffer = new MemoryStream())
+                {
+                    using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true)) writer.Write(identity);
+                    encoded = buffer.ToArray();
+                }
+
+                int valuesStart = countAt - components * sizeof(double);
+                int at = -1;
+                for (int i = valuesStart - encoded.Length; i >= 0 && at < 0; i--)
+                    if (corrupt.AsSpan(i, encoded.Length).SequenceEqual(encoded)) at = i;
+                Assert.True(at > 0, "The checkpoint does not hold the layer's record.");
+                int shapeAt = at + encoded.Length, rank = BitConverter.ToInt32(corrupt, shapeAt);
+                Assert.True(rank > 0);
+                for (int d = 0; d < rank; d++)
+                {
+                    int offset = shapeAt + sizeof(int) * (d + 1);
+                    BitConverter.GetBytes(BitConverter.ToInt32(corrupt, offset) * 2 + 1).CopyTo(corrupt, offset);
+                }
+                break;
+            case "after":
+                restored.RejectAfterLayers = true;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(where));
+        }
+
+        var image = Image(1);
+        var prediction = restored.Predict(image).ToArray();
+        var parameters = restored.GetParameters().ToArray();
+        var state = restored.Serialize();
+        Assert.NotEqual(parameters, saved.GetParameters().ToArray());
+
+        Assert.ThrowsAny<Exception>(() => restored.Deserialize(corrupt));
+
+        Assert.Null(restored.Marker);
+        Assert.Equal(parameters, restored.GetParameters().ToArray());
+        Assert.Equal(prediction, restored.Predict(image).ToArray());
+        Assert.Equal(state, restored.Serialize());
+
+        // The model still loads the intact checkpoint.
+        restored.Deserialize(checkpoint);
+        Assert.Equal("trained", restored.Marker);
+        Assert.Equal(saved.GetParameters().ToArray(), restored.GetParameters().ToArray());
+    }
+
     private static SegmentationModelBase<double> ClipModel(string name, double? userNorm, bool suppliedLayers)
     {
         var layers = suppliedLayers
