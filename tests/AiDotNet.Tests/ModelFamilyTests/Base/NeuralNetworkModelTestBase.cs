@@ -2868,8 +2868,12 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     // out as orders-of-magnitude divergent.
     // =====================================================
 
+    /// <summary>The part of this fixture's network that a file cannot hold (a function, a tokenizer), or null when it holds all.</summary>
+    protected virtual string? PartAFileCannotHold => null;
+
     /// <summary>
-    /// A saved network must come back from its bytes alone, computing what it computed.
+    /// A saved network must come back from its bytes alone, computing what it computed. When it was built with something a
+    /// file cannot hold, loading must name that part, and the file must load into a network built in code.
     /// </summary>
     [ScaledFact(120000)]
     public async Task SavedNetwork_IsRebuiltFromItsBytesAlone()
@@ -2884,7 +2888,19 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         byte[] saved = network.Serialize();
 
         using var payload = new System.IO.MemoryStream(saved, writable: false);
-        var rebuilt = AiDotNet.Helpers.ModelTypeRegistry.CreateInstance<T>(network.GetType(), payload);
+        AiDotNet.Interfaces.IModelSerializer rebuilt;
+        if (PartAFileCannotHold is { } part)
+        {
+            var refusal = Assert.Throws<InvalidOperationException>(
+                () => AiDotNet.Helpers.ModelTypeRegistry.CreateInstance<T>(network.GetType(), payload));
+            Assert.Contains($"{part} was a ", refusal.Message, StringComparison.Ordinal);
+            Assert.Contains("which a file cannot hold", refusal.Message, StringComparison.Ordinal);
+            rebuilt = CreateNetwork();
+        }
+        else
+        {
+            rebuilt = AiDotNet.Helpers.ModelTypeRegistry.CreateInstance<T>(network.GetType(), payload);
+        }
 
         using var restored = Assert.IsAssignableFrom<INeuralNetworkModel<T>>(rebuilt);
         using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin()) restored.Deserialize(saved);

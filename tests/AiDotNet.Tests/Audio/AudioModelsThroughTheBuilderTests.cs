@@ -193,6 +193,19 @@ public class AudioModelsThroughTheBuilderTests
             Assert.IsType(built.GetType(), alone.Model);
             AssertSame(trained, alone.Predict(x));
 
+            // Earlier releases described the network itself where its type is named now.
+            var file = Newtonsoft.Json.Linq.JObject.Parse(System.Text.Encoding.UTF8.GetString(
+                AiDotNet.Helpers.CompressionHelper.DecompressIfNeeded(System.IO.File.ReadAllBytes(path))));
+            var best = Assert.IsType<Newtonsoft.Json.Linq.JObject>(file.SelectToken("OptimizationResult.BestSolution"));
+            Assert.Contains("SavedNetworkReference", best["$type"]?.ToString() ?? string.Empty, StringComparison.Ordinal);
+            best.Replace(new Newtonsoft.Json.Linq.JObject
+            {
+                ["$type"] = $"{built.GetType().FullName}, {built.GetType().Assembly.GetName().Name}",
+                ["SupportsTraining"] = true,
+            });
+            System.IO.File.WriteAllText(path, file.ToString());
+            AssertSame(trained, AiModelResult<double, Tensor<double>, Tensor<double>>.LoadModel(path, _ => Create(name, 9)).Predict(x));
+
             new AiModelBuilder<double, Tensor<double>, Tensor<double>>().SaveModel(result, path);
             using var loaded = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().LoadModel(path);
             AssertSame(direct, loaded.Predict(x));
