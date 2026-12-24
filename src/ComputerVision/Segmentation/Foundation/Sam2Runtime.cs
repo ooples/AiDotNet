@@ -361,10 +361,19 @@ internal sealed class Sam2Runtime<T>
     /// probabilities <c>[objects, H, W]</c>.</summary>
     public IReadOnlyList<Tensor<T>> Follow(IReadOnlyList<Tensor<T>> frames, Tensor<T> regions, int maskFrame, bool freshReverse = false)
     {
-        int height = regions.Shape[1], width = regions.Shape[2];
-        return Common.VideoMaskOps.EachObject(frames.Count, regions, region =>
-            Track(frames, new Dictionary<int, Sam2Prompt<T>> { [maskFrame] = MaskPrompt(region, height, width) }, freshReverse)
-                .Select(output => VideoProbabilities(output, height, width)).ToArray());
+        bool training = Network.Training;
+        try
+        {
+            Network.Training = false;
+            int height = regions.Shape[1], width = regions.Shape[2];
+            return Common.VideoMaskOps.EachObject(frames.Count, regions, region =>
+                Track(frames, new Dictionary<int, Sam2Prompt<T>> { [maskFrame] = MaskPrompt(region, height, width) }, freshReverse)
+                    .Select(output => VideoProbabilities(output, height, width)).ToArray());
+        }
+        finally
+        {
+            Network.Training = training;
+        }
     }
 
     /// <summary>Segments one object through a set of images <c>[1, 3, H, W]</c> as a pseudo-video conditioned on a fresh

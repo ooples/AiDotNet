@@ -151,8 +151,10 @@ public abstract partial class VideoSegmentationBase<T> : SegmentationModelBase<T
             throw new InvalidOperationException("The model is tracking another video. Call ResetTracking() first.");
         int objects = regions.Shape[0], height = regions.Shape[1], width = regions.Shape[2];
         Tensor<T> Frame(int i) => Engine.Reshape(frames[i], new[] { frames[i].Shape[1], height, width });
+        bool training = IsTrainingMode;
         try
         {
+            SetTrainingMode(false);
             InitializeTracking(Frame(0), regions);
             int[] ids = _trackedObjectIds.ToArray();
             var followed = new Tensor<T>[frames.Count];
@@ -174,7 +176,14 @@ public abstract partial class VideoSegmentationBase<T> : SegmentationModelBase<T
         }
         finally
         {
-            ResetTracking();
+            try
+            {
+                ResetTracking();
+            }
+            finally
+            {
+                SetTrainingMode(training);
+            }
         }
     }
 

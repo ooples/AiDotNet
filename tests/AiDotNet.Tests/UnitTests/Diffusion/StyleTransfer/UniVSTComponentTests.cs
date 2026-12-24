@@ -655,11 +655,25 @@ public class UniVSTComponentTests
 
     // ------------------------------------------------------------ mask propagation from a video
 
-    private static UniVSTModel<double> SmallModel(UniVSTOptions<double> options) => new(
-        options: options,
-        predictor: new AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<double>(
+    private sealed class RecordingPredictor : AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<double>
+    {
+        public RecordingPredictor() : base(
             inputChannels: 4, outputChannels: 4, baseChannels: 32, channelMultipliers: new[] { 1, 2, 2 },
-            numResBlocks: 1, attentionResolutions: Array.Empty<int>(), contextDim: 16, seed: 42),
+            numResBlocks: 1, attentionResolutions: Array.Empty<int>(), contextDim: 16, seed: 42) { }
+
+        public List<(int Timestep, int Level)> Extractions { get; } = new();
+
+        internal override (Tensor<double> Noise, Tensor<double> Features) PredictNoiseWithDecoderFeatures(
+            Tensor<double> noisySample, int timestep, Tensor<double>? conditioning, int level)
+        {
+            Extractions.Add((timestep, level));
+            return base.PredictNoiseWithDecoderFeatures(noisySample, timestep, conditioning, level);
+        }
+    }
+
+    private static UniVSTModel<double> SmallModel(UniVSTOptions<double> options, RecordingPredictor? predictor = null) => new(
+        options: options,
+        predictor: predictor ?? new RecordingPredictor(),
         vae: new AiDotNet.Diffusion.VAE.StandardVAE<double>(
             inputChannels: 3, latentChannels: 4, baseChannels: 32, channelMultipliers: new[] { 1, 2 },
             numResBlocksPerLevel: 1, seed: 42),
@@ -703,6 +717,28 @@ public class UniVSTComponentTests
             Assert.Equal(0.0, masks[frame, 0, 0]);
             Assert.Equal(0.0, masks[frame, 15, 15]);
         }
+    }
+
+    [Theory]
+    [InlineData(0.0, 0, 0)]
+    [InlineData(0.25, 0, 1)]
+    [InlineData(0.5, 1, 1)]
+    [InlineData(1.0, 3, 0)]
+    public void PropagateMask_ExtractsTheConfiguredStepAndDecoderLevel(double fraction, int step, int level)
+    {
+        var (frames, mask) = StillVideo(2);
+        var options = FewSteps();
+        options.MaskFeatureTimestepFraction = fraction;
+        options.MaskFeatureUpBlockIndex = level;
+        var predictor = new RecordingPredictor();
+        var model = SmallModel(options, predictor);
+
+        model.PropagateMask(frames, mask);
+
+        // The scheduler lists the noisiest step first. UniVST inversion starts at the clean end.
+        var schedule = model.Scheduler.Timesteps;
+        Assert.Equal(options.DdimSteps, schedule.Length);
+        Assert.Equal((schedule[schedule.Length - 1 - step], level), Assert.Single(predictor.Extractions));
     }
 
     [Fact]

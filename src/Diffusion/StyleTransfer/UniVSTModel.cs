@@ -269,7 +269,9 @@ public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>, IVideoMaskPro
             throw new InvalidOperationException("Mask propagation inverts the video with DDIM, so the scheduler must be a DDIMScheduler.");
         Scheduler.SetTimesteps(_univstOptions.DdimSteps);
         var timesteps = Scheduler.Timesteps.OrderBy(t => t).ToArray();
-        int target = Math.Min(timesteps.Length - 1, (int)Math.Round(_univstOptions.MaskFeatureTimestepFraction * timesteps.Length));
+        // TimestepFraction counts steps from one, while the ascending schedule is indexed from zero.
+        int ordinal = (int)Math.Round(_univstOptions.MaskFeatureTimestepFraction * timesteps.Length);
+        int target = Math.Max(0, Math.Min(timesteps.Length - 1, ordinal - 1));
         var latent = EncodeToLatent(frames, sampleMode: false);
         var noPrompt = _conditioner?.GetUnconditionalEmbedding(frames.Shape[0]);
         double SignalAt(int timestep) => NumOps.ToDouble(Scheduler.GetAlphaCumulativeProduct(timestep));

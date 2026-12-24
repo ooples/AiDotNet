@@ -964,7 +964,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// <param name="conditioning">Optional cross-attention conditioning.</param>
     /// <param name="level">The decoder level, 0 the coarsest.</param>
     /// <returns>The predicted noise and the features [batch, channels, height, width].</returns>
-    internal (Tensor<T> Noise, Tensor<T> Features) PredictNoiseWithDecoderFeatures(
+    internal virtual (Tensor<T> Noise, Tensor<T> Features) PredictNoiseWithDecoderFeatures(
         Tensor<T> noisySample, int timestep, Tensor<T>? conditioning, int level)
     {
         if (noisySample is null) throw new ArgumentNullException(nameof(noisySample));

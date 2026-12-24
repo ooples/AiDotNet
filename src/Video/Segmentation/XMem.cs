@@ -267,6 +267,11 @@ public partial class XMem<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoM
             else
             {
                 mask = SegmentWithMemory(frame);
+                // The stride-16 decoder rounds up each axis. Exclude padding before updating memory.
+                if (_useNativeMode && mask.Shape[2] > frame.Shape[2])
+                    mask = Engine.TensorNarrow(mask, 2, 0, frame.Shape[2]);
+                if (_useNativeMode && mask.Shape[3] > frame.Shape[3])
+                    mask = Engine.TensorNarrow(mask, 3, 0, frame.Shape[3]);
             }
 
             UpdateMemoryHierarchy(frame, mask, i);
@@ -282,6 +287,10 @@ public partial class XMem<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoM
     Tensor<T> AiDotNet.Interfaces.IVideoMaskPropagation<T>.PropagateMask(Tensor<T> frames, Tensor<T> mask, int maskFrame) =>
         ComputerVision.Segmentation.Common.VideoMaskOps.Run(frames, mask, maskFrame, anyFrame: false, nameof(XMem<T>), (video, regions) =>
         {
+            if (!_useNativeMode)
+                throw new NotSupportedException(
+                    "Mask propagation requires native mode because the ONNX model accepts only frame images.");
+
             // The memory of another video is put back afterwards.
             var banks = new[] { _sensoryMemory, _workingMemory, _longTermMemory };
             var kept = banks.Select(bank => bank.ToArray()).ToArray();

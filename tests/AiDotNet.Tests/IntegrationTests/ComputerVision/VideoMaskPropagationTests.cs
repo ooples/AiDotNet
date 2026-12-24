@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using AiDotNet.ComputerVision.Segmentation;
 using AiDotNet.ComputerVision.Segmentation.Foundation;
 using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.ComputerVision.Segmentation.Video;
@@ -10,6 +11,8 @@ using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Video.Options;
 using AiDotNet.Video.Segmentation;
@@ -29,7 +32,7 @@ public class VideoMaskPropagationTests
     {
         ModelSize = EfficientTAMModelSize.Tiny, ImageSize = 32, VitEmbeddingDimension = 16, VitDepth = 2, VitHeadCount = 2, VitWindowSize = 2,
         VitGlobalAttentionBlockIndexes = new[] { 1 }, ModelDimension = 32, MemoryDimension = 16, DecoderHeadCount = 2, MaskDecoderMlpDimension = 32,
-        MemoryAttentionLayerCount = 1, MemoryAttentionFeedForwardDimension = 32, MemoryFuserDimension = 32, MemoryBankSize = 3, Seed = 5,
+        MemoryAttentionLayerCount = 1, MemoryAttentionFeedForwardDimension = 32, MemoryFuserDimension = 32, MemoryBankSize = 3, Seed = 2,
         MemoryCrossAttention = MemoryCrossAttention.PooledScores,
     });
 
@@ -124,23 +127,71 @@ public class VideoMaskPropagationTests
     {
         await Task.Yield();
         int channels = Channels(name), size = channels * Side * Side;
-        var result = Result(Create(name));
+        using var model = Create(name);
+        var result = Result(model);
         var video = Video(4, channels);
         var masks = result.PropagateMask(video, Masks(1), maskFrame: 2);
         Assert.Equal(new[] { 4, 1, Side, Side }, masks.Shape.ToArray());
         Assert.Equal(Binary(Masks(1)), Part(masks, 2));
+        // An empty reference mask would let a skipped backward pass go unnoticed.
+        Assert.Contains(1.0, Part(masks, 1));
+        Assert.Contains(1.0, Part(masks, 0));
 
         // After the mask's frame it equals a video that starts there.
         var rest = new Tensor<double>(video.ToArray().Skip(2 * size).ToArray(), new[] { 2, channels, Side, Side });
         Assert.Equal(Part(result.PropagateMask(rest, Masks(1)), 1), Part(masks, 3));
 
-        // MedSAM2 starts the backward pass afresh, so there it equals the reversed video too.
-        if (name != "MedSAM2") return;
-        var back = new Tensor<double>(Enumerable.Range(0, 3).SelectMany(i => video.ToArray().Skip((2 - i) * size).Take(size)).ToArray(),
-            new[] { 3, channels, Side, Side });
-        var reversed = result.PropagateMask(back, Masks(1));
-        Assert.Equal(Part(reversed, 1), Part(masks, 1));
-        Assert.Equal(Part(reversed, 2), Part(masks, 0));
+        if (model is MedSAM2<double>)
+        {
+            // MedSAM2 restarts with only the prompt, so a reversed video gives its backward pass.
+            var back = new Tensor<double>(Enumerable.Range(0, 3).SelectMany(i => Part(video, 2 - i)).ToArray(),
+                new[] { 3, channels, Side, Side });
+            var reversed = result.PropagateMask(back, Masks(1));
+            Assert.Equal(Part(reversed, 1), Part(masks, 1));
+            Assert.Equal(Part(reversed, 2), Part(masks, 0));
+        }
+        else
+        {
+            var network = model switch
+            {
+                EfficientTAM<double> tam => tam.Network,
+                SAM2<double> sam => sam.Network,
+                SAM21<double> sam21 => sam21.Network,
+                _ => throw new ArgumentOutOfRangeException(nameof(name)),
+            };
+            CheckBackwardFrames(network, video, masks);
+        }
+    }
+
+    private static void CheckBackwardFrames(Sam2Network<double> network, Tensor<double> video, Tensor<double> masks)
+    {
+        using var noGrad = new NoGradScope<double>();
+        var engine = AiDotNetEngine.Current;
+        int size = network.Configuration.ImageSize;
+        var tracker = new Sam2VideoTracker<double>(engine, network) { Frames = 4 };
+        var region = new Tensor<double>(Binary(Masks(1)), new[] { 1, 1, Side, Side });
+        if (size != Side) region = SpatialResampling.ResizeAntialias(engine, region, size, size);
+        var prompt = new Sam2Prompt<double>(null, null, new Tensor<double>(
+            region.ToArray().Select(v => v >= 0.5 ? 1.0 : 0.0).ToArray(), new[] { 1, 1, size, size }));
+
+        Sam2FrameOutput<double> Step(int frame, bool reverse)
+        {
+            var image = new Tensor<double>(Part(video, frame), new[] { 1, 3, Side, Side });
+            if (size != Side) image = SpatialResampling.ResizeBicubicAntialias(engine, image, size, size);
+            var features = network.EncodeFeatures(network.Normalize(image));
+            return tracker.TrackFrame(frame, frame == 2, features, frame == 2 ? prompt : null, reverse);
+        }
+
+        // These models retain the forward memory when they turn around at the prompt.
+        Step(2, reverse: false);
+        Step(3, reverse: false);
+        for (int frame = 1; frame >= 0; frame--)
+        {
+            var output = Step(frame, reverse: true);
+            var logits = Sam2Runtime<double>.FillHoles(output.LowRes, Sam2Runtime<double>.FillHoleArea);
+            var expected = engine.Sigmoid(SpatialResampling.Resize(engine, logits, Side, Side));
+            Assert.Equal(Binary(expected), Part(masks, frame));
+        }
     }
 
     [Theory(Timeout = 600000)]
@@ -162,7 +213,11 @@ public class VideoMaskPropagationTests
             for (int x = 8; x < 24; x++) mask[0, y, x] = 1;
         Tensor<double> Frame(int i) => new(Part(video, i), new[] { 3, side, side });
 
+        model.SetTrainingMode(true);
         var followed = Result(model).PropagateMask(video, mask);
+        Assert.True(model.IsTrainingMode);
+        // Match PropagateMask's inference mode during the independent tracking pass.
+        model.SetTrainingMode(false);
         var tracking = (IVideoSegmentation<double>)model;
         tracking.InitializeTracking(Frame(0), mask);
         Assert.Throws<InvalidOperationException>(() => Result(model).PropagateMask(video, mask));
@@ -191,16 +246,47 @@ public class VideoMaskPropagationTests
     }
 
     [Fact(Timeout = 600000)]
+    public async Task XMem_CropsPaddingToTheOriginalFrameWidth()
+    {
+        await Task.Yield();
+        const int height = 32, width = 34;
+        var architecture = new NeuralNetworkArchitecture<double>(inputType: InputType.ThreeDimensional,
+            taskType: NeuralNetworkTaskType.BinaryClassification, inputHeight: height, inputWidth: width, inputDepth: 3, outputSize: 1);
+        using var model = new XMem<double>(architecture, new XMemOptions { NumFeatures = 16 });
+        var video = new Tensor<double>(new[] { 2, 3, height, width });
+        for (int i = 0; i < video.Length; i++) video[i] = 0.5 + 0.5 * Math.Sin(0.23 * i);
+        var mask = new Tensor<double>(new[] { 1, height, width });
+        for (int y = 8; y < 24; y++)
+            for (int x = 16; x < width; x++) mask[0, y, x] = 1.0;
+
+        var result = Result(model).PropagateMask(video, mask);
+        Assert.Equal(new[] { 2, 1, height, width }, result.Shape.ToArray());
+        Assert.Equal(mask.ToArray(), Part(result, 0));
+        Assert.All(Part(result, 1), value => Assert.True(value is 0.0 or 1.0));
+    }
+
+    [Fact(Timeout = 600000)]
     public async Task RunningTracking_IsNotDiscarded()
     {
         await Task.Yield();
         using var model = Tam();
+        using var control = Tam();
         var tracking = (IVideoSegmentation<double>)model;
-        Tensor<double> Frame(int i) => new(Part(Video(3), i), new[] { 3, Side, Side });
+        var uninterrupted = (IVideoSegmentation<double>)control;
+        var video = Video(4);
+        Tensor<double> Frame(int i) => new(Part(video, i), new[] { 3, Side, Side });
         tracking.InitializeTracking(Frame(0), Masks(1));
-        var followed = Result(model).PropagateMask(Video(3), Masks(1));
-        // EfficientTAM follows a region with a tracker of its own, so the running tracking goes on.
-        var next = tracking.PropagateToFrame(Frame(1)).Masks;
-        Assert.Equal(Binary(next), Part(followed, 1));
+        uninterrupted.InitializeTracking(Frame(0), Masks(1));
+        Assert.Equal(uninterrupted.PropagateToFrame(Frame(1)).Masks.ToArray(), tracking.PropagateToFrame(Frame(1)).Masks.ToArray());
+
+        var otherRegion = new Tensor<double>(Part(Masks(2), 1), new[] { 1, Side, Side });
+        Result(model).PropagateMask(video, otherRegion, maskFrame: 2);
+        for (int frame = 2; frame < 4; frame++)
+        {
+            var expected = uninterrupted.PropagateToFrame(Frame(frame));
+            var actual = tracking.PropagateToFrame(Frame(frame));
+            Assert.Equal(expected.FrameIndex, actual.FrameIndex);
+            Assert.Equal(expected.Masks.ToArray(), actual.Masks.ToArray());
+        }
     }
 }
