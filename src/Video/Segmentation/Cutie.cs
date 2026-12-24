@@ -530,7 +530,7 @@ public partial class Cutie<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideo
         }
 
         activations["MemoryAttention"] = attended;
-        activations["MaskDecoder"] = DecodeMask(attended, _inputHeight, _inputWidth);
+        activations["MaskDecoder"] = DecodeMask(attended, frame.Shape[2], frame.Shape[3]);
         return activations;
     }
 
@@ -575,7 +575,7 @@ public partial class Cutie<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideo
         }
 
         // 4. Mask decoder (layers 14+).
-        var mask = DecodeMask(attended, _inputHeight, _inputWidth);
+        var mask = DecodeMask(attended, frame.Shape[2], frame.Shape[3]);
         return hasBatch ? mask : RemoveBatchDimension(mask);
     }
 
@@ -610,7 +610,7 @@ public partial class Cutie<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideo
     private void UpdateMemory(Tensor<T> frame, Tensor<T> mask)
     {
         var features = EncodeImage(frame);
-        var downsampledMask = DownsampleMask(mask, features.Shape[2], features.Shape[3]);
+        var downsampledMask = DownsampleMask(ComputerVision.Segmentation.Common.VideoMaskOps.PadToStride(mask), features.Shape[2], features.Shape[3]);
         var objectFeatures = EncodeObject(features, downsampledMask);
 
         _memoryBank.Add(CreateMemoryEntry(features, objectFeatures));
@@ -626,7 +626,7 @@ public partial class Cutie<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideo
     private Tensor<T> EncodeImage(Tensor<T> frame)
     {
         // Use first 5 layers (image encoder)
-        var features = frame;
+        var features = ComputerVision.Segmentation.Common.VideoMaskOps.PadToStride(frame);
         for (int i = 0; i < 5 && i < Layers.Count; i++)
         {
             features = Layers[i].Forward(features);
@@ -814,6 +814,7 @@ public partial class Cutie<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideo
         }
     }
 
+    // The mask of a frame of the given size, which the encoder padded.
     private Tensor<T> DecodeMask(Tensor<T> features, int height, int width)
     {
         // Mask decoder (layers 14+). The decoder stack ALREADY interleaves its own UpsamplingLayer(2)
@@ -826,21 +827,22 @@ public partial class Cutie<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideo
         for (int i = 14; i < Layers.Count; i++)
             decoded = Layers[i].Forward(decoded);
 
+        int paddedHeight = ComputerVision.Segmentation.Common.VideoMaskOps.Padded(height), paddedWidth = ComputerVision.Segmentation.Common.VideoMaskOps.Padded(width);
+
         // The decoder's strided upsampling may land a power-of-two short of the input resolution;
         // finish with vectorized 2x nearest upsamples until BOTH axes reach the target.
-        while (decoded.Shape[2] < height || decoded.Shape[3] < width)
+        while (decoded.Shape[2] < paddedHeight || decoded.Shape[3] < paddedWidth)
             decoded = Upsample2x(decoded);
 
         // Upsample2x doubles BOTH axes, so it can overshoot: when only one axis was short it still
         // doubles the already-correct one, and a non-power-of-two gap lands past the target. Crop each
-        // axis back to the exact input resolution (tape-aware narrow at offset 0) so the returned mask is
-        // exactly [batch, 1, height, width] regardless of the gap shape.
-        if (decoded.Shape[2] > height)
-            decoded = Engine.TensorNarrow(decoded, dim: 2, start: 0, length: height);
-        if (decoded.Shape[3] > width)
-            decoded = Engine.TensorNarrow(decoded, dim: 3, start: 0, length: width);
+        // axis back to the padded resolution (tape-aware narrow at offset 0) regardless of the gap shape.
+        if (decoded.Shape[2] > paddedHeight)
+            decoded = Engine.TensorNarrow(decoded, dim: 2, start: 0, length: paddedHeight);
+        if (decoded.Shape[3] > paddedWidth)
+            decoded = Engine.TensorNarrow(decoded, dim: 3, start: 0, length: paddedWidth);
 
-        return decoded;
+        return ComputerVision.Segmentation.Common.VideoMaskOps.CropFromStride(decoded, height, width);
     }
 
     private Tensor<T> DownsampleMask(Tensor<T> mask, int targetH, int targetW)
