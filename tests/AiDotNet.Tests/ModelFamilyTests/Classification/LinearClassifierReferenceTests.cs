@@ -432,4 +432,41 @@ public class LinearClassifierReferenceTests
         second.Train(x, y);
         Assert.Equal(first.GetParameters().ToArray(), second.GetParameters().ToArray());
     }
+
+    [Theory]
+    [InlineData("sgd")]
+    [InlineData("perceptron")]
+    [InlineData("passiveAggressive")]
+    [InlineData("ridge")]
+    public void Training_LeavesTheOptionsAlone_SoTheyCanBeSharedAndUsedAgain(string model)
+    {
+        LinearClassifierOptions<double> Seeded()
+        {
+            var seeded = NewOptions(model);
+            seeded.Seed = 5;
+            return seeded;
+        }
+
+        var (first, second) = (Data("two"), Data("three"));
+        var fresh = Create(Seeded());
+        fresh.Train(second.X, second.Y);
+        double[] expected = fresh.GetParameters().ToArray();
+
+        var options = Seeded();
+        string[] before = Snapshot(options);
+        var again = Create(options);
+        again.Train(first.X, first.Y);
+        again.Train(second.X, second.Y);
+        var sharing = Create(options);
+        sharing.Train(second.X, second.Y);
+
+        Assert.Equal(expected, again.GetParameters().ToArray());
+        Assert.Equal(expected, sharing.GetParameters().ToArray());
+        Assert.Equal(before, Snapshot(options));
+    }
+
+    // Every option that can be read, as text.
+    private static string[] Snapshot(object options)
+        => options.GetType().GetProperties().Where(property => property.CanRead && property.GetIndexParameters().Length == 0)
+            .Select(property => $"{property.Name}={property.GetValue(options)}").ToArray();
 }

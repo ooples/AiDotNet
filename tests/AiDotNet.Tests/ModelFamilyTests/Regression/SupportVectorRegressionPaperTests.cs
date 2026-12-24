@@ -305,4 +305,44 @@ public class SupportVectorRegressionPaperTests
         bad[0, 0] = double.NaN;
         Assert.Throws<ArgumentException>(() => model.Predict(bad));
     }
+
+    /// <summary>The gamma that comes from the data stays in the model: the options object can be used again.</summary>
+    [Fact]
+    public void Training_LeavesTheOptionsAlone_SoTheyCanBeSharedAndUsedAgain()
+    {
+        (Matrix<double> X, Vector<double> Y) Rows(double scale)
+        {
+            var x = new Matrix<double>(20, 2);
+            var y = new Vector<double>(20);
+            for (int i = 0; i < 20; i++)
+            {
+                (x[i, 0], x[i, 1]) = (scale * Math.Sin(i), scale * Math.Cos(2.0 * i));
+                y[i] = Math.Sin(i) + 0.5 * Math.Cos(2.0 * i);
+            }
+
+            return (x, y);
+        }
+
+        var (first, second) = (Rows(1.0), Rows(10.0));
+        var fresh = new SupportVectorRegression<double>(new SupportVectorRegressionOptions());
+        fresh.Train(second.X, second.Y);
+        double[] expected = fresh.Predict(second.X).ToArray();
+
+        var options = new SupportVectorRegressionOptions();
+        string[] before = Snapshot(options);
+        var again = new SupportVectorRegression<double>(options);
+        again.Train(first.X, first.Y);
+        again.Train(second.X, second.Y);
+        var sharing = new SupportVectorRegression<double>(options);
+        sharing.Train(second.X, second.Y);
+
+        Assert.Equal(expected, again.Predict(second.X).ToArray());
+        Assert.Equal(expected, sharing.Predict(second.X).ToArray());
+        Assert.Equal(before, Snapshot(options));
+    }
+
+    // Every option that can be read, as text.
+    private static string[] Snapshot(object options)
+        => options.GetType().GetProperties().Where(property => property.CanRead && property.GetIndexParameters().Length == 0)
+            .Select(property => $"{property.Name}={property.GetValue(options)}").ToArray();
 }
