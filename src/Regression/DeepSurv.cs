@@ -699,6 +699,8 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
     private void FitNetwork(Matrix<T> x, Vector<T> times, Vector<T> events)
     {
         var (order, heldOut) = SurvivalNetworkOps.HoldOut(events, _options.ValidationFraction, _random);
+        if (order.Length < 2 || heldOut.Length == 1)
+            throw new InvalidOperationException("Cox loss needs at least two rows in training and in each enabled validation partition.");
         var heldOutSelector = heldOut.Length > 0 ? new Tensor<int>(heldOut, new[] { heldOut.Length }) : null;
         int n = order.Length;
         int batchSize = Math.Max(2, Math.Min(_options.BatchSize, n));

@@ -66,9 +66,9 @@ internal static class PenalizedNormalEquations
                 largest = Math.Max(largest, Math.Abs(next));
             }
 
-            if (change <= 1e-14 * largest) break;
+            if (change <= 1e-14 * largest) return b;
         }
 
-        return b;
+        throw new InvalidOperationException($"Coordinate descent failed to converge after {MaxPasses} passes.");
     }
 }

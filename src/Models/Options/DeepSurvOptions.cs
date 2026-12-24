@@ -81,6 +81,8 @@ public class DeepSurvOptions<T> : ModelOptions
     /// <remarks>
     /// The loss grows by this number times the sum of the absolute weights of all layers, without the biases. The authors'
     /// code covers the output layer only. Training with Adam makes unneeded weights small, but not exactly 0.
+    /// <para><b>For Beginners:</b> Raise this strength to push weak connections closer to zero in every layer’s
+    /// weight matrix. Biases are excluded.</para>
     /// </remarks>
     public double L1Regularization { get; set; }
 

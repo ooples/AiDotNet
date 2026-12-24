@@ -302,6 +302,14 @@ internal sealed class TreeGrower
             left.Features = right.Features = AllowedFeatures(groups);
         }
 
+        int direction = _settings.Monotonic is null ? 0 : _settings.Monotonic[split.Feature];
+        if (direction != 0)
+        {
+            double middle = (left.Value + right.Value) / 2;
+            if (direction > 0) left.Upper = right.Lower = middle;
+            else left.Lower = right.Upper = middle;
+        }
+
         if (leaves == _settings.MaxLeafNodes)
         {
             _leaves.Add(left);
@@ -315,14 +323,6 @@ internal sealed class TreeGrower
 
             open.Clear();
             return;
-        }
-
-        int direction = _settings.Monotonic is null ? 0 : _settings.Monotonic[split.Feature];
-        if (direction != 0)
-        {
-            double middle = (left.Value + right.Value) / 2;
-            if (direction > 0) left.Upper = right.Lower = middle;
-            else left.Lower = right.Upper = middle;
         }
 
         bool depthReached = left.Depth == _settings.MaxDepth;

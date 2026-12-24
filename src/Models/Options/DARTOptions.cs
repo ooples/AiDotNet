@@ -104,6 +104,8 @@ public class DARTOptions
     /// <remarks>
     /// Each split sends a row left with weight <c>sigma((threshold - x) / temperature)</c> and right with the rest.
     /// Training always uses hard splits, so this can be changed without training again.
+    /// <para><b>For Beginners:</b> Enable this to blend the predictions on either side of a numeric cutoff,
+    /// reducing abrupt jumps for similar inputs.</para>
     /// </remarks>
     public bool UseSoftTree { get; set; }
 
@@ -112,6 +114,10 @@ public class DARTOptions
     /// the hard splits back.
     /// </summary>
     /// <value>Default is 1.0.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> With soft prediction enabled, larger values blend predictions farther from each
+    /// cutoff. Small values keep decisions sharper.</para>
+    /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">The value is zero, negative, NaN or infinite.</exception>
     public double SoftTreeTemperature
     {
@@ -147,6 +153,8 @@ public class DARTOptions
     /// <remarks>
     /// Missing and infinite values do not count. A column with extreme outliers has a large standard deviation, and so
     /// very soft splits; the interquartile range avoids that.
+    /// <para><b>For Beginners:</b> When scaling the temperature by each column, use standard deviation for typical
+    /// data or the interquartile range to reduce the influence of outliers.</para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">The value is not defined.</exception>
     public SoftTreeSpread SoftTreeSpread

@@ -285,7 +285,7 @@ internal sealed class BinnedData
         if (distinct.Length <= maxBins)
         {
             edges = new double[distinct.Length - 1];
-            for (int i = 0; i < edges.Length; i++) edges[i] = (distinct[i] + distinct[i + 1]) / 2;
+            for (int i = 0; i < edges.Length; i++) edges[i] = Midpoint(distinct[i], distinct[i + 1]);
         }
         else
         {
@@ -296,6 +296,12 @@ internal sealed class BinnedData
 
         for (int i = 0; i < edges.Length; i++) edges[i] = Math.Min(edges[i], LargestEdge);
         return Distinct(edges, 0);
+    }
+
+    private static double Midpoint(double low, double high)
+    {
+        double sum = low + high;
+        return double.IsInfinity(sum) ? low / 2 + high / 2 : sum / 2;
     }
 
     // numpy's "averaged_inverted_cdf", in numpy's order of operations: whether a rank is whole depends on the rounding.
@@ -311,7 +317,7 @@ internal sealed class BinnedData
             int below = start + Math.Min(count - 1, Math.Max(0, (int)floor));
             int above = Math.Min(sorted.Length - 1, below + 1);
             edges[i - 1] = rank == floor
-                ? sorted[above] - (sorted[above] - sorted[below]) * 0.5
+                ? Midpoint(sorted[below], sorted[above])
                 : sorted[above];
         }
 
@@ -337,7 +343,7 @@ internal sealed class BinnedData
             int next = Math.Min(sorted.Length - 1, index + 1);
             edges[i - 1] = cumulative[index] - rank > WeightedOrder.Epsilon
                 ? sorted[index]
-                : (sorted[index] + sorted[next]) / 2;
+                : Midpoint(sorted[index], sorted[next]);
         }
 
         // Negative weights can make the cumulative sum fall, which leaves the edges out of order.

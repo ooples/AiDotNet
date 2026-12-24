@@ -82,9 +82,9 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
             throw new InvalidOperationException($"DecisionThreshold must be from 0 to 1; got {_options.DecisionThreshold}.");
         }
 
-        double[] labels = y.Select(NumOps.ToDouble).ToArray();
-        if (labels.Any(double.IsNaN)) throw new ArgumentException("The class labels must not be NaN.");
-        double[] known = labels.Distinct().OrderBy(label => label).ToArray();
+        T[] labels = y.ToArray();
+        if (labels.Any(label => NumOps.IsNaN(label))) throw new ArgumentException("The class labels must not be NaN.");
+        T[] known = labels.Distinct().OrderBy(label => label).ToArray();
         if (known.Length > 2 && _options.DecisionThreshold != 0.5)
         {
             throw new InvalidOperationException($"DecisionThreshold needs two classes; the labels have {known.Length}.");
@@ -99,7 +99,7 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
         BoostingObjective objective = known.Length > 2 ? new MulticlassLogLossObjective(known.Length) : new BinaryLogLossObjective();
         _model = HistogramBooster.Fit(DecisionTreeRegression<T>.ToColumns(x), classes, null, objective, Settings(), stratify: true);
         NumFeatures = x.Columns;
-        ClassLabels = new Vector<T>(known.Select(NumOps.FromDouble));
+        ClassLabels = new Vector<T>(known);
         NumClasses = known.Length;
         TaskType = InferTaskType(y);
     }

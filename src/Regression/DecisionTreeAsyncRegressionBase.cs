@@ -585,15 +585,16 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
         int currentIndex = 0;
         while (currentIndex < values.Length)
         {
-            int nodeCount = (int)values[currentIndex++];
-            if (nodeCount < 0 || nodeCount > (parameters.Length - currentIndex) / 4)
+            double count = values[currentIndex++];
+            if (!(count >= 0 && count <= (values.Length - currentIndex) / 4 && count == Math.Truncate(count)))
             {
                 throw new ArgumentException("Invalid parameter vector length", nameof(parameters));
             }
 
+            int nodeCount = (int)count;
             if (nodeCount == 0) continue;
             int end = currentIndex + (4 * nodeCount);
-            if (DeserializeNodeFromVector(parameters, ref currentIndex) is not { } root || currentIndex != end)
+            if (DeserializeNodeFromVector(parameters, ref currentIndex, end) is not { } root || currentIndex != end)
             {
                 throw new ArgumentException("The parameter vector does not describe complete trees.", nameof(parameters));
             }
@@ -874,9 +875,13 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     /// </summary>
     /// <param name="parameters">The parameter vector to read from.</param>
     /// <param name="currentIndex">The current index in the parameter vector.</param>
+    /// <param name="end">Exclusive end of this tree's block.</param>
     /// <returns>The reconstructed node.</returns>
-    private DecisionTreeNode<T>? DeserializeNodeFromVector(Vector<T> parameters, ref int currentIndex)
+    private DecisionTreeNode<T>? DeserializeNodeFromVector(Vector<T> parameters, ref int currentIndex, int end)
     {
+        if (end - currentIndex < 4)
+            throw new ArgumentException("A split is missing a child in its tree block.", nameof(parameters));
+
         // Read the node's parameters
         int featureIndex = NumOps.ToInt32(parameters[currentIndex++]);
         T splitValue = parameters[currentIndex++];
@@ -897,8 +902,8 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
         // If it's not a leaf node, recursively deserialize child nodes
         if (!isLeaf)
         {
-            node.Left = DeserializeNodeFromVector(parameters, ref currentIndex);
-            node.Right = DeserializeNodeFromVector(parameters, ref currentIndex);
+            node.Left = DeserializeNodeFromVector(parameters, ref currentIndex, end);
+            node.Right = DeserializeNodeFromVector(parameters, ref currentIndex, end);
         }
 
         return node;

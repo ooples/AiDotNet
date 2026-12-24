@@ -69,6 +69,10 @@ public class ExplainableBoostingClassifierOptions<T> : ClassifierOptions<T>
     /// value and the gain of a cut are computed. A leaf whose sum is smaller than this adds nothing.
     /// </summary>
     /// <value>Default is 0, InterpretML's reg_alpha default. Negative values and NaN are refused at training.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Raise L1 to suppress small corrections entirely. L2 instead reduces the size of
+    /// corrections gradually.</para>
+    /// </remarks>
     public double L1Regularization { get; set; }
 
     /// <summary>
