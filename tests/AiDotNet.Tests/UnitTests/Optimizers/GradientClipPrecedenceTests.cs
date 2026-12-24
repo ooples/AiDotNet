@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Diffusion.Conditioning;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
@@ -12,6 +13,7 @@ using AiDotNet.Optimizers;
 using AiDotNet.PointCloud.Models;
 using AiDotNet.Tensors.Engines.Optimization;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tokenization;
 using Newtonsoft.Json;
 using Xunit;
 
@@ -76,6 +78,22 @@ public class GradientClipPrecedenceTests
         options.MaxGradientValue = 1e6;
 
         Assert.Equal(unclipped, StepNorm(null, options, compiled: false), 4);
+    }
+
+    // A text conditioner once marked its options' default of 1 as a norm that was set, which overrode the optimizer's clip.
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(5.0, 5.0)]
+    [InlineData(0.0, 0.0)]
+    public void TextConditioner_StatesOnlyANormThatWasSet(double? norm, double? stated)
+    {
+        var options = new CLIPTextConditionerOptions { HiddenSize = 8, NumLayers = 1, NumHeads = 2 };
+        if (norm is { } value) options.MaxGradNorm = value;
+
+        using var conditioner = new CLIPTextConditioner<double>(ClipTokenizerFactory.CreateSimple(), options: options);
+
+        Assert.Equal(norm ?? 1.0, conditioner.MaxGradNormValue);
+        Assert.Equal(stated, conditioner.StatedMaxGradNorm);
     }
 
     [Fact]
