@@ -24,13 +24,13 @@ public static class AiModelResultDiffusionExtensions
     /// </summary>
     /// <param name="result">The trained model result.</param>
     /// <param name="shape">Sample tensor shape (e.g. [batch, C, H, W]).</param>
-    /// <param name="numInferenceSteps">Denoising steps; more = higher quality (typical 20–200).</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured or model default.</param>
     /// <param name="seed">Optional RNG seed for reproducibility.</param>
     /// <returns>Generated samples.</returns>
     public static Tensor<T> Generate<T, TInput, TOutput>(
         this AiModelResult<T, TInput, TOutput> result,
         int[] shape,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         int? seed = null)
     {
         var model = RequireDiffusion(result, nameof(Generate));
@@ -40,7 +40,9 @@ public static class AiModelResultDiffusionExtensions
             result,
             nameof(Generate),
             () => model.Generate(shape, numInferenceSteps, seed),
-            resultCount: numInferenceSteps);
+            resultCount: model is DiffusionModelBase<T> diffusion
+                ? diffusion.InferenceSteps(numInferenceSteps)
+                : numInferenceSteps);
     }
 
     /// <summary>
@@ -97,7 +99,7 @@ public static class AiModelResultDiffusionExtensions
     public static Task<Tensor<T>> GenerateAsync<T, TInput, TOutput>(
         this AiModelResult<T, TInput, TOutput> result,
         int[] shape,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         int? seed = null,
         IProgress<double>? progress = null,
         CancellationToken cancellationToken = default)
@@ -126,7 +128,7 @@ public static class AiModelResultDiffusionExtensions
         this AiModelResult<T, TInput, TOutput> result,
         int[] shape,
         int batchCount,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         int[]? seeds = null)
     {
         var model = RequireDiffusion(result, nameof(GenerateBatch));

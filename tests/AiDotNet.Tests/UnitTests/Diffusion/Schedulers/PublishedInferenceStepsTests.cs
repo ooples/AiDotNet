@@ -4,6 +4,7 @@ using System.Linq;
 using AiDotNet.Diffusion;
 using AiDotNet.Diffusion.Audio;
 using AiDotNet.Diffusion.Control;
+using AiDotNet.Diffusion.Extensions;
 using AiDotNet.Diffusion.FastGeneration;
 using AiDotNet.Diffusion.ImageEditing;
 using AiDotNet.Diffusion.NoisePredictors;
@@ -97,6 +98,10 @@ public class PublishedInferenceStepsTests
         int[] shape = [1, 4, 4, 4];
         IDiffusionModel<double> sync = model;
         DiffusionModelBase<double> asyncModel = model;
+        // The first synchronous call materializes lazy weights with one extra prediction
+        // outside the denoising loop. Warm it separately before counting scheduler steps.
+        sync.Generate(shape, 1, seed: 7);
+        model.Predictor.Timesteps.Clear();
         if (requested.HasValue)
             sync.Generate(shape, requested.Value, seed: 7);
         else
@@ -122,11 +127,15 @@ public class PublishedInferenceStepsTests
             Assert.Null(parameter.DefaultValue);
         }
 
+        Check(typeof(AiModelResultDiffusionExtensions), nameof(AiModelResultDiffusionExtensions.Generate));
+        Check(typeof(AiModelResultDiffusionExtensions), nameof(AiModelResultDiffusionExtensions.GenerateAsync));
+        Check(typeof(AiModelResultDiffusionExtensions), nameof(AiModelResultDiffusionExtensions.GenerateBatch));
         Check(typeof(PixArtModel<double>), nameof(PixArtModel<double>.GenerateVariations));
         Check(typeof(PixArtModel<double>), nameof(PixArtModel<double>.GenerateWithAspectRatio));
         Check(typeof(StableDiffusion15Model<double>), nameof(StableDiffusion15Model<double>.GenerateVariations));
         Check(typeof(IAudioDiffusionModel<double>), nameof(IAudioDiffusionModel<double>.GenerateMusic));
         Check(typeof(AudioDiffusionModelBase<double>), nameof(AudioDiffusionModelBase<double>.GenerateMusic));
+        Check(typeof(AudioLDMModel<double>), nameof(AudioLDMModel<double>.GenerateAudio));
         Check(typeof(AudioLDMModel<double>), nameof(AudioLDMModel<double>.GenerateMusic));
         Check(typeof(AudioLDM2Model<double>), nameof(AudioLDM2Model<double>.GenerateMusic));
         Check(typeof(StableCascadeModel<double>), nameof(StableCascadeModel<double>.Generate));
