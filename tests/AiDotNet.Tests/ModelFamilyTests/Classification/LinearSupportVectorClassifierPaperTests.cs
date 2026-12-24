@@ -276,12 +276,29 @@ public class LinearSupportVectorClassifierPaperTests
         var (x, y, query, _) = Data("three");
         var options = new LinearSupportVectorClassifierOptions<double> { MultiClass = LinearSvmMultiClass.CrammerSinger };
         var model = new LinearSupportVectorClassifier<double>(options);
+        string before = SvmReference.OptionValues(options);
+        Assert.Null(model.UsedSeed);
         model.Train(x, y);
-        Assert.NotNull(options.Seed);
+        int? first = model.UsedSeed;
+        Assert.NotNull(first);
         var again = new LinearSupportVectorClassifier<double>(
-            new LinearSupportVectorClassifierOptions<double> { MultiClass = LinearSvmMultiClass.CrammerSinger, Seed = options.Seed });
+            new LinearSupportVectorClassifierOptions<double> { MultiClass = LinearSvmMultiClass.CrammerSinger, Seed = first });
         again.Train(x, y);
+        Assert.Equal(first, again.UsedSeed);
         SvmReference.Close(model.DecisionFunction(query), again.DecisionFunction(query), 0.0);
+        var loaded = new LinearSupportVectorClassifier<double>();
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(first, loaded.UsedSeed);
+
+        model.Train(x, y);
+        Assert.NotNull(model.UsedSeed);
+        Assert.NotEqual(first, model.UsedSeed);
+        Assert.Equal(before, SvmReference.OptionValues(options));
+
+        // One machine per class draws nothing.
+        options.MultiClass = LinearSvmMultiClass.OneVsRest;
+        model.Train(x, y);
+        Assert.Null(model.UsedSeed);
     }
 
     [Fact]
@@ -373,13 +390,23 @@ public class LinearSupportVectorClassifierPaperTests
         var (x, y, query, _) = Data("three");
         var options = new CalibratedClassifierOptions<double> { Ensemble = CalibrationEnsemble.On };
         var model = new CalibratedClassifier<double>(new LinearSupportVectorClassifier<double>(), options);
+        string before = SvmReference.OptionValues(options);
+        Assert.Null(model.UsedSeed);
         model.Train(x, y);
-        Assert.NotNull(options.Seed);
+        int? first = model.UsedSeed;
+        Assert.NotNull(first);
         var again = new CalibratedClassifier<double>(
             new LinearSupportVectorClassifier<double>(),
-            new CalibratedClassifierOptions<double> { Ensemble = CalibrationEnsemble.On, Seed = options.Seed });
+            new CalibratedClassifierOptions<double> { Ensemble = CalibrationEnsemble.On, Seed = first });
         again.Train(x, y);
+        Assert.Equal(first, again.UsedSeed);
         SvmReference.Close(model.PredictProbabilities(query), again.PredictProbabilities(query), 0.0);
+        Assert.Equal(first, ((CalibratedClassifier<double>)model.Clone()).UsedSeed);
+
+        model.Train(x, y);
+        Assert.NotNull(model.UsedSeed);
+        Assert.NotEqual(first, model.UsedSeed);
+        Assert.Equal(before, SvmReference.OptionValues(options));
     }
 
     [Theory]

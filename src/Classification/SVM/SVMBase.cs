@@ -174,12 +174,8 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
                 $"DecisionThreshold applies to two classes, but the target has {classes}. Leave it at 0.5.");
         }
 
-        Random? random = null;
-        if (probability)
-        {
-            Options.Seed ??= RandomHelper.CreateSecureRandom().Next();
-            random = RandomHelper.CreateSeededRandom(Options.Seed.Value);
-        }
+        int usedSeed = 0;
+        var random = probability ? FitSeed.Start(Options.Seed, out usedSeed) : null;
 
         double gamma = Options.Gamma ?? KernelMap.ScaleGamma(data.Values, x.Columns);
         var fit = KernelClassifierFit.Fit(
@@ -203,6 +199,7 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
         ClassLabels = new Vector<T>(data.Labels);
         NumClasses = classes;
         TaskType = InferTaskType(y);
+        UsedSeed = probability ? usedSeed : null;
         _fitKernel = (int)kernelType;
         _fitCustomKernel = custom is not null;
         _trainedCustomKernel = custom;

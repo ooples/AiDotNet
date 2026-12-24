@@ -22,6 +22,12 @@ namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 /// <summary>scikit-learn's answers for SVC and NuSVC, written by scripts/reference-fixtures/svm.py.</summary>
 internal static class SvmReference
 {
+    // Every option with its value, to show that training writes nothing into the options.
+    internal static string OptionValues(ModelOptions options) => string.Join("; ", options.GetType().GetProperties()
+        .Where(property => property.CanRead && property.GetIndexParameters().Length == 0)
+        .OrderBy(property => property.Name, StringComparer.Ordinal)
+        .Select(property => $"{property.Name}={property.GetValue(options)}"));
+
     private static readonly Lazy<JsonElement> File = new(() =>
     {
         using var document = JsonDocument.Parse(System.IO.File.ReadAllText(RegressionReferenceFixtures.ResolvePath(
@@ -399,16 +405,29 @@ public class SupportVectorClassifierPaperTests
 
         var options = new SVMOptions<double> { Probability = true };
         var model = new SupportVectorClassifier<double>(options);
+        string before = SvmReference.OptionValues(options);
+        Assert.Null(model.UsedSeed);
         model.Train(x, y);
-        Assert.NotNull(options.Seed);
-        var again = new SupportVectorClassifier<double>(new SVMOptions<double> { Probability = true, Seed = options.Seed });
+        int? first = model.UsedSeed;
+        Assert.NotNull(first);
+        Assert.Null(without.UsedSeed);
+        var again = new SupportVectorClassifier<double>(new SVMOptions<double> { Probability = true, Seed = first });
         again.Train(x, y);
+        Assert.Equal(first, again.UsedSeed);
         SvmReference.Close(model.PredictProbabilities(query), again.PredictProbabilities(query), 0.0);
 
         var folds = new SupportVectorClassifier<double>(
-            new SVMOptions<double> { Probability = true, Seed = options.Seed, CalibrationFolds = 10 });
+            new SVMOptions<double> { Probability = true, Seed = first, CalibrationFolds = 10 });
         folds.Train(x, y);
         Assert.NotEqual(model.PredictProbabilities(query)[0, 0], folds.PredictProbabilities(query)[0, 0]);
+
+        model.Train(x, y);
+        Assert.NotNull(model.UsedSeed);
+        Assert.NotEqual(first, model.UsedSeed);
+        Assert.Equal(before, SvmReference.OptionValues(options));
+        var loaded = new SupportVectorClassifier<double>();
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(model.UsedSeed, loaded.UsedSeed);
     }
 
     [Fact]

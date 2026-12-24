@@ -137,7 +137,8 @@ public partial class LinearSupportVectorClassifier<T> : ClassifierBase<T>, IDeci
         }
 
         bool together = Options.MultiClass == LinearSvmMultiClass.CrammerSinger;
-        if (together) Options.Seed ??= RandomHelper.CreateSecureRandom().Next();
+        int usedSeed = 0;
+        var random = together ? FitSeed.Start(Options.Seed, out usedSeed) : null;
         var costs = new double[rows];
         for (int i = 0; i < rows; i++) costs[i] = Options.C * (data.Weights is { } weights ? weights[i] : 1.0);
         var fit = LinearSvmFit.Fit(values, columns, data.ClassOfRow, data.Labels.Length, costs, new LinearSvmSettings
@@ -147,7 +148,7 @@ public partial class LinearSupportVectorClassifier<T> : ClassifierBase<T>, IDeci
             CrammerSinger = together,
             Tolerance = Options.Tolerance,
             MaxRounds = Options.MaxIterations,
-            Random = together && Options.Seed is { } seed ? RandomHelper.CreateSeededRandom(seed) : null,
+            Random = random,
             OnRound = ProgressReporter(),
         });
 
@@ -163,6 +164,7 @@ public partial class LinearSupportVectorClassifier<T> : ClassifierBase<T>, IDeci
         ClassLabels = new Vector<T>(data.Labels);
         NumClasses = data.Labels.Length;
         TaskType = InferTaskType(y);
+        UsedSeed = together ? usedSeed : null;
         _coefficients = DoubleArrays.ToMatrix<T>(coefficients, fit.Machines, features);
         _intercepts = DoubleArrays.ToVector<T>(intercepts);
         _iterationCount = fit.Rounds;

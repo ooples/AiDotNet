@@ -222,7 +222,8 @@ public class SVMOptions<T> : ClassifierOptions<T>, IClassWeightOptions
     /// <para><b>For Beginners:</b> Each fold sets aside rows to check how well scores predict the
     /// observed labels. More folds require more training runs.</para>
     /// Only used with <see cref="Probability"/>. Every machine is trained once more per fold. The rows are dealt into the
-    /// folds at random; set <c>Seed</c> to repeat a result. The seed that was used is stored there.
+    /// folds at random; set <c>Seed</c> to repeat a result. Without one, every training draws a new
+    /// one, which the model's <c>UsedSeed</c> shows.
     /// </remarks>
     public int CalibrationFolds { get; set; } = 5;
 

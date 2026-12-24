@@ -18,7 +18,7 @@ namespace AiDotNet.Models.Options;
 /// Key settings:
 /// - Use cross-validation (CrossValidationFolds > 1) for better calibration with less data
 /// - More CV folds = better calibration but slower training
-/// - Set Seed for reproducibility
+/// - Set Seed to repeat how the rows are split; the base classifier has a seed of its own
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>

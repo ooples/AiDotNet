@@ -159,13 +159,49 @@ public class LogisticRegressionReferenceTests
             var history = model.ObjectiveHistory ?? throw new InvalidOperationException("No history was kept.");
             Assert.Equal(model.IterationCount + 1, history.Length);
             Assert.True(history[history.Length - 1] < history[0]);
-            if (solver is LogisticSolverType.Sag or LogisticSolverType.Saga) Assert.NotNull(options.Seed);
+            Assert.Equal(solver is LogisticSolverType.Sag or LogisticSolverType.Saga, model.UsedSeed.HasValue);
+            Assert.Null(options.Seed);
             for (int c = 0; c < exact.ClassCoefficients.Rows; c++)
             {
                 for (int j = 0; j < x.Columns; j++)
                     Close(exact.ClassCoefficients[c, j], model.ClassCoefficients[c, j], 1e-4, $"{name} coefficient {c},{j}");
             }
         }
+    }
+
+    [Theory]
+    [InlineData(LogisticSolverType.Sag)]
+    [InlineData(LogisticSolverType.Saga)]
+    public void WithoutASeed_EveryFitDrawsOne_AndTheModelRecordsIt(LogisticSolverType solver)
+    {
+        // A few passes only, so that the order of the rows still shows in the coefficients.
+        LogisticRegressionOptions<double> New(int? seed) => new() { SolverType = solver, MaxIterations = 3, Tolerance = 1e-12, Seed = seed };
+        static string Values(ModelOptions options) => string.Join("; ", options.GetType().GetProperties()
+            .Where(property => property.CanRead && property.GetIndexParameters().Length == 0)
+            .OrderBy(property => property.Name, StringComparer.Ordinal)
+            .Select(property => $"{property.Name}={property.GetValue(options)}"));
+
+        var (x, y) = Data("threeClass");
+        var options = New(null);
+        string before = Values(options);
+        var model = new LogisticRegression<double>(options);
+        Assert.Null(model.UsedSeed);
+        model.Train(x, y);
+        int? first = model.UsedSeed;
+        Assert.NotNull(first);
+        var again = new LogisticRegression<double>(New(first));
+        again.Train(x, y);
+        Assert.Equal(first, again.UsedSeed);
+        Assert.Equal(model.PredictProbabilities(x).ToArray(), again.PredictProbabilities(x).ToArray());
+        var loaded = new LogisticRegression<double>();
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(first, loaded.UsedSeed);
+
+        model.Train(x, y);
+        Assert.NotNull(model.UsedSeed);
+        Assert.NotEqual(first, model.UsedSeed);
+        Assert.NotEqual(again.PredictProbabilities(x).ToArray(), model.PredictProbabilities(x).ToArray());
+        Assert.Equal(before, Values(options));
     }
 
     [Fact]

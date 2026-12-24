@@ -162,7 +162,7 @@ public class LogisticRegressionOptions<T> : RegressionOptions<T>, IClassWeightOp
     /// </para>
     /// <para>
     /// Sag and Saga visit the rows in random order. They take the seed from <see cref="ModelOptions.Seed"/>; when it is
-    /// null, training draws one and stores it there, so that the run can be repeated.
+    /// null, every training draws a new one, which the model's <c>UsedSeed</c> shows, so that the run can be repeated.
     /// </para>
     /// <para><b>For Beginners:</b> Leave Auto selected for a compatible solver. Choose a specific method
     /// when comparing how quickly different algorithms reach the same fit.

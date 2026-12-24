@@ -129,11 +129,6 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     private const int CoefficientsPerCalibrator = 6;
 
     /// <summary>
-    /// Random number generator.
-    /// </summary>
-    private readonly Random _random;
-
-    /// <summary>
     /// Whether the model has been trained.
     /// </summary>
     private bool _isTrained;
@@ -163,9 +158,6 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     {
         _baseClassifier = baseClassifier;
         _options = options;
-        int seed = _options.Seed ?? RandomHelper.CreateSecureRandom().Next();
-        _options.Seed = seed;
-        _random = RandomHelper.CreateSeededRandom(seed);
         _isTrained = false;
         _plattA = NumOps.One;
         _plattB = NumOps.Zero;
@@ -233,6 +225,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         NumClasses = candidate.NumClasses;
         NumFeatures = candidate.NumFeatures;
         TaskType = candidate.TaskType;
+        UsedSeed = candidate.UsedSeed;
         _baseClassifier = candidate._baseClassifier;
         _calibratesDecisions = candidate._calibratesDecisions;
         _foldModels = candidate._foldModels;
@@ -270,16 +263,20 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
 
         int n = x.Rows;
 
+        // Deals the rows out. The base classifier keeps the seed in its own options.
+        var random = FitSeed.Start(_options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
+
         if (UsesEnsemble(y))
         {
-            TrainEnsemble(x, y, sampleWeights);
+            TrainEnsemble(x, y, sampleWeights, random);
             return;
         }
 
         if (_options.CrossValidationFolds > 1 && n >= _options.CrossValidationFolds * 2)
         {
             // K-fold cross-validation approach
-            TrainWithCrossValidation(x, y, sampleWeights);
+            TrainWithCrossValidation(x, y, sampleWeights, random);
         }
         else
         {
@@ -291,7 +288,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
             var indices = Enumerable.Range(0, n).ToArray();
             for (int i = n - 1; i > 0; i--)
             {
-                int j = _random.Next(i + 1);
+                int j = random.Next(i + 1);
                 (indices[i], indices[j]) = (indices[j], indices[i]);
             }
 
@@ -355,12 +352,12 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     }
 
     // The fold of every row. Each class is dealt out by itself, so every fold holds the classes in the same proportions.
-    private int[] DealIntoFolds(Vector<T> y, int folds)
+    private int[] DealIntoFolds(Vector<T> y, int folds, Random random)
     {
         var order = Enumerable.Range(0, y.Length).ToArray();
         for (int i = order.Length - 1; i > 0; i--)
         {
-            int j = _random.Next(i + 1);
+            int j = random.Next(i + 1);
             (order[i], order[j]) = (order[j], order[i]);
         }
 
@@ -380,10 +377,10 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// Trains a copy of the base classifier per fold on the other folds, and calibrates it on that fold. The prediction is
     /// the mean of the calibrated copies, as in scikit-learn's CalibratedClassifierCV with ensemble=True.
     /// </summary>
-    private void TrainEnsemble(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
+    private void TrainEnsemble(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights, Random random)
     {
         int folds = _options.CrossValidationFolds;
-        int[] foldOf = DealIntoFolds(y, folds);
+        int[] foldOf = DealIntoFolds(y, folds, random);
         var models = new IClassifier<T>[folds];
         var coefficients = new List<T>();
         var mappings = new List<(T prob, T calibrated)[]?>();
@@ -407,11 +404,11 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// <summary>
     /// Trains with cross-validation to use all data for calibration.
     /// </summary>
-    private void TrainWithCrossValidation(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
+    private void TrainWithCrossValidation(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights, Random random)
     {
         int n = x.Rows;
         int k = _options.CrossValidationFolds;
-        int[] foldOf = DealIntoFolds(y, k);
+        int[] foldOf = DealIntoFolds(y, k, random);
 
         // The predictions for the rows that each fold holds out, one fold after another; put back in order at the end
         var indices = new List<int>();

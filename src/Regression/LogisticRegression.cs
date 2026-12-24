@@ -229,12 +229,9 @@ public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, I
 
         var solver = _options.Solver is null ? _options.SolverType : LogisticSolverType.Custom;
         var constrained = _options.Solver as IConstrainedFunctionOptimizer<T>;
-        Random? random = null;
-        if (solver is LogisticSolverType.Sag or LogisticSolverType.Saga)
-        {
-            _options.Seed ??= RandomHelper.CreateSecureRandom().Next();
-            random = RandomHelper.CreateSeededRandom(_options.Seed.Value);
-        }
+        bool drawsRows = solver is LogisticSolverType.Sag or LogisticSolverType.Saga;
+        int usedSeed = 0;
+        var random = drawsRows ? FitSeed.Start(_options.Seed, out usedSeed) : null;
 
         var fit = LogisticFit.Fit(DoubleArrays.From(x), x.Rows, features, classOfRow, classes, weights, new LogisticFitSettings
         {
@@ -262,6 +259,7 @@ public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, I
                 "Raise MaxIterations, scale the features or use a stronger penalty.");
         }
 
+        UsedSeed = drawsRows ? usedSeed : null;
         _classLabels = labels;
         _fittedClasses = classes;
         _solverUsed = (int)fit.Solver;
