@@ -126,6 +126,9 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     private double[] _effectiveSeasonalPeriods;
     private int _fittedFourierOrder;
 
+    // Files written before the fitted order existed were predicted with the configured one.
+    private int FittedFourierOrder => _fittedFourierOrder > 0 ? _fittedFourierOrder : Math.Max(1, _prophetOptions.FourierOrder);
+
     // The first time of the training series and the spacing of its observations.
     private double _timeStart;
     private double _timeStep = 1.0;
@@ -191,6 +194,18 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     /// </remarks>
     private T _anomalyThreshold;
     private bool _hasAnomalyThreshold;
+
+    // Files written before the flag existed carry only the threshold, which was zero without a calibration.
+    private bool HasAnomalyThreshold => _hasAnomalyThreshold || !NumOps.Equals(_anomalyThreshold, NumOps.Zero);
+
+    /// <inheritdoc/>
+    private protected override void ClearStateBeforeRestore()
+    {
+        base.ClearStateBeforeRestore();
+        _fittedFourierOrder = 0;
+        _hasAnomalyThreshold = false;
+        _anomalyThreshold = NumOps.Zero;
+    }
 
     /// <summary>
     /// The standard deviation of residuals computed during training.
@@ -762,7 +777,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         }
 
         T t = x[0]; // The time value is the first element of x.
-        int order = _fittedFourierOrder;
+        int order = FittedFourierOrder;
         int idx = 0;
 
         for (int pi = 0; pi < _effectiveSeasonalPeriods.Length; pi++)
@@ -1098,6 +1113,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         // Compute residual statistics if anomaly detection or prediction intervals are enabled
         // _residualStdDev is needed for both features
         _hasAnomalyThreshold = false;
+        _anomalyThreshold = NumOps.Zero;
         _residualStdDev = NumOps.Zero;
         if (_prophetOptions.EnableAnomalyDetection || _prophetOptions.ComputePredictionIntervals)
         {
@@ -1301,7 +1317,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         {
             metadata.AdditionalInfo[$"SeasonalPeriod_{i}"] = _prophetOptions.SeasonalPeriods[i];
         }
-        metadata.AdditionalInfo["FourierOrder"] = IsTrained ? _fittedFourierOrder : _prophetOptions.FourierOrder;
+        metadata.AdditionalInfo["FourierOrder"] = IsTrained ? FittedFourierOrder : _prophetOptions.FourierOrder;
         metadata.AdditionalInfo["SeasonalComponentsCount"] = _seasonalComponents.Length;
 
         // Add holiday information
@@ -1358,19 +1374,8 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     /// </remarks>
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {
-        // Create a deep copy of options to avoid reference issues
-        var newOptions = new ProphetOptions<T, TInput, TOutput>
-        {
-            // Basic settings
-            InitialTrendValue = _prophetOptions.InitialTrendValue,
-            InitialChangepointValue = _prophetOptions.InitialChangepointValue,
-            FourierOrder = _prophetOptions.FourierOrder,
-            RegressorCount = _prophetOptions.RegressorCount,
-            ApplyTransformation = _prophetOptions.ApplyTransformation,
-
-            // Copy the optimizer if possible
-            Optimizer = _prophetOptions.Optimizer
-        };
+        // Every setting is copied, and the lists are the copy's own.
+        var newOptions = TimeSeriesRegressionOptions<T>.CopyForModel(_prophetOptions);
 
         // Deep copy seasonal periods
         newOptions.SeasonalPeriods = [.. _prophetOptions.SeasonalPeriods];
@@ -1391,7 +1396,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     private T ComputeAverageSeasonalEffect()
     {
         T avgEffect = NumOps.Zero;
-        int fourierTerms = _fittedFourierOrder * 2;
+        int fourierTerms = FittedFourierOrder * 2;
 
         // Compute average over all Fourier terms
         // Average contribution of sin/cos terms is approximately 0.5 * coefficient
@@ -1470,7 +1475,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
             throw new InvalidOperationException("Model must be trained before detecting anomalies.");
         }
 
-        if (!_prophetOptions.EnableAnomalyDetection || !_hasAnomalyThreshold)
+        if (!_prophetOptions.EnableAnomalyDetection || !HasAnomalyThreshold)
         {
             throw new InvalidOperationException("Anomaly detection was not enabled during training. " +
                 "Set EnableAnomalyDetection = true in ProphetOptions and retrain the model.");
@@ -1548,7 +1553,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
             throw new InvalidOperationException("Model must be trained before detecting anomalies.");
         }
 
-        if (!_prophetOptions.EnableAnomalyDetection || !_hasAnomalyThreshold)
+        if (!_prophetOptions.EnableAnomalyDetection || !HasAnomalyThreshold)
         {
             throw new InvalidOperationException("Anomaly detection was not enabled during training.");
         }
@@ -1571,7 +1576,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     /// </remarks>
     public T GetAnomalyThreshold()
     {
-        if (!_prophetOptions.EnableAnomalyDetection || !_hasAnomalyThreshold)
+        if (!_prophetOptions.EnableAnomalyDetection || !HasAnomalyThreshold)
         {
             throw new InvalidOperationException("Anomaly detection was not enabled during training.");
         }

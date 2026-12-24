@@ -262,4 +262,113 @@ public class FittedOptionsTests
             }
         }
     }
+
+    private static TimeSeriesModelBase<double> Fitted(string name, out Action changeOptions, out Func<TimeSeriesModelBase<double>> unfitted)
+    {
+        TimeSeriesModelBase<double> model;
+        switch (name)
+        {
+            case "ARIMAModel":
+                var arima = new ARIMAOptions<double> { P = 1, D = 0, Q = 0, AutoDetectSeasonality = false, MaxIterations = 10, EnableAnomalyDetection = true };
+                model = new ARIMAModel<double>(arima);
+                changeOptions = () => arima.P = 2;
+                unfitted = () => new ARIMAModel<double>(new ARIMAOptions<double> { EnableAnomalyDetection = true });
+                break;
+            case "ProphetModel":
+                static ProphetOptions<double, Matrix<double>, Vector<double>> Seasonal(int order)
+                    => new() { FourierOrder = order, SeasonalPeriods = new() { 7, 11 }, EnableAnomalyDetection = true };
+                var prophet = Seasonal(2);
+                model = new ProphetModel<double, Matrix<double>, Vector<double>>(prophet);
+                changeOptions = () => prophet.FourierOrder = 1;
+                unfitted = () => new ProphetModel<double, Matrix<double>, Vector<double>>(Seasonal(prophet.FourierOrder));
+                break;
+            case "NeuralNetworkARIMAModel":
+                var hybrid = new NeuralNetworkARIMAOptions<double> { DifferencingOrder = 1, TrainingEpochs = 0 };
+                model = new NeuralNetworkARIMAModel<double>(hybrid);
+                changeOptions = () => hybrid.DifferencingOrder = 0;
+                unfitted = () => new NeuralNetworkARIMAModel<double>(
+                    new NeuralNetworkARIMAOptions<double> { DifferencingOrder = hybrid.DifferencingOrder, TrainingEpochs = 0 });
+                break;
+            default:
+                var structural = new BayesianStructuralTimeSeriesOptions<double> { IncludeTrend = true, MaxIterations = 3 };
+                model = new BayesianStructuralTimeSeriesModel<double>(structural);
+                changeOptions = () => structural.IncludeTrend = false;
+                unfitted = () => new BayesianStructuralTimeSeriesModel<double>(
+                    new BayesianStructuralTimeSeriesOptions<double> { IncludeTrend = structural.IncludeTrend, MaxIterations = 3 });
+                break;
+        }
+
+        model.Train(Times(0, Count), Observations());
+        return model;
+    }
+
+    private static double? Threshold(TimeSeriesModelBase<double> model) => model switch
+    {
+        ARIMAModel<double> arima => arima.GetAnomalyThreshold(),
+        ProphetModel<double, Matrix<double>, Vector<double>> prophet => prophet.GetAnomalyThreshold(),
+        _ => null
+    };
+
+    private static void AssertSameFit(TimeSeriesModelBase<double> expected, TimeSeriesModelBase<double> actual)
+    {
+        var future = Times(Count, 5);
+        Assert.Equal(expected.Predict(future).ToArray(), actual.Predict(future).ToArray());
+        Assert.Equal(Threshold(expected), Threshold(actual));
+    }
+
+    [Theory]
+    [InlineData("ARIMAModel")]
+    [InlineData("ProphetModel")]
+    [InlineData("NeuralNetworkARIMAModel")]
+    [InlineData("BayesianStructuralTimeSeriesModel")]
+    public void LoadedAndClonedModels_KeepTheFit(string name)
+    {
+        var model = Fitted(name, out var changeOptions, out var unfitted);
+        changeOptions();
+
+        var clone = Assert.IsAssignableFrom<TimeSeriesModelBase<double>>(model.Clone());
+        AssertSameFit(model, clone);
+        if (clone.GetOptions() is ProphetOptions<double, Matrix<double>, Vector<double>> copied) Assert.True(copied.EnableAnomalyDetection);
+        var loaded = unfitted();
+        loaded.Deserialize(model.Serialize());
+        AssertSameFit(model, loaded);
+
+        // Into a model that was fitted with the changed options, which has another layout.
+        var other = unfitted();
+        other.Train(Times(0, Count), Observations());
+        other.Deserialize(model.Serialize());
+        AssertSameFit(model, other);
+    }
+
+    [Theory]
+    [InlineData("ARIMAModel", "_hasAnomalyThreshold")]
+    [InlineData("ProphetModel", "_hasAnomalyThreshold", "_fittedFourierOrder")]
+    [InlineData("NeuralNetworkARIMAModel", "_fittedDifferencingOrder")]
+    [InlineData("BayesianStructuralTimeSeriesModel", "_fittedTrend")]
+    public void FilesWrittenBeforeTheFittedSettingsWereSaved_LoadUnchanged(string name, params string[] fields)
+    {
+        var model = Fitted(name, out _, out var unfitted);
+        byte[] file = model.Serialize();
+        foreach (string field in fields) RenameEntry(file, $"{name}.{field}");
+
+        var loaded = unfitted();
+        loaded.Deserialize(file);
+        AssertSameFit(model, loaded);
+    }
+
+    // An entry with an unknown name is skipped on loading, which leaves the file as if the entry had never been written.
+    private static void RenameEntry(byte[] file, string entry)
+    {
+        byte[] name = System.Text.Encoding.UTF8.GetBytes(entry);
+        int found = 0;
+        for (int at = 0; at + name.Length <= file.Length; at++)
+        {
+            int k = 0;
+            while (k < name.Length && file[at + k] == name[k]) k++;
+            if (k < name.Length) continue;
+            file[at + name.Length - 1] = (byte)'?';
+            found++;
+        }
+        Assert.Equal(1, found);
+    }
 }
