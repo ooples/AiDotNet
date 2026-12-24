@@ -147,7 +147,7 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
     /// </remarks>
     protected override void InitializeAdaptiveParameters()
     {
-        _adaptiveLearningRate = NumOps.FromDouble(_options.InitialLearningRate);
+        _adaptiveLearningRate = NumOps.FromDouble(InitialLearningRateInUse);
     }
 
     /// <summary>
@@ -402,7 +402,7 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
         // Ensure learning rate is initialized (guard against calling SolverStep before Optimize)
         if (NumOps.Equals(_adaptiveLearningRate, NumOps.Zero))
         {
-            _adaptiveLearningRate = NumOps.FromDouble(_options.InitialLearningRate);
+            _adaptiveLearningRate = NumOps.FromDouble(InitialLearningRateInUse);
         }
 
         // Compute search direction: d = -H * g

@@ -2263,7 +2263,7 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                 "relative step size. Set UseRelativeStepSize = false and a positive InitialLearningRate, or use another optimizer.");
         }
 
-        double learningRate = options.InitialLearningRate;
+        double learningRate = AiDotNet.Optimizers.OptimizerBase<T, TInput, TOutput>.InitialLearningRateOf(optimizer);
         if (double.IsNaN(learningRate) || double.IsInfinity(learningRate) || learningRate <= 0.0)
         {
             throw new InvalidOperationException(
@@ -2304,6 +2304,12 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
         var optimizerType = _optimizerPrototype.GetType();
         var options = _optimizerPrototype.GetOptions();
 
+        IOptimizer<T, TInput, TOutput> WithBuildSettings(IOptimizer<T, TInput, TOutput> created)
+        {
+            AiDotNet.Optimizers.OptimizerBase<T, TInput, TOutput>.CopyBuildSettings(_optimizerPrototype, created);
+            return created;
+        }
+
         // Remaining parameters must all be optional (e.g. a trailing "IEngine? engine = null"); Type.Missing makes
         // reflection use each one's declared default.
         static bool RestOptional(System.Reflection.ParameterInfo[] parameters, int from)
@@ -2341,7 +2347,7 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                 parameters[1].ParameterType.IsInstanceOfType(options) &&
                 RestOptional(parameters, 2))
             {
-                return (IOptimizer<T, TInput, TOutput>)ctor.Invoke(Arguments(parameters, model, options));
+                return WithBuildSettings((IOptimizer<T, TInput, TOutput>)ctor.Invoke(Arguments(parameters, model, options)));
             }
         }
 
@@ -2353,7 +2359,7 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                 parameters[0].ParameterType.IsInstanceOfType(model) &&
                 RestOptional(parameters, 1))
             {
-                return (IOptimizer<T, TInput, TOutput>)ctor.Invoke(Arguments(parameters, model));
+                return WithBuildSettings((IOptimizer<T, TInput, TOutput>)ctor.Invoke(Arguments(parameters, model)));
             }
         }
 
@@ -2369,7 +2375,8 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
         options.UseEarlyStopping = false;
         if (_learningRateOverride.HasValue)
         {
-            options.InitialLearningRate = _learningRateOverride.Value;
+            if (optimizer is AiDotNet.Optimizers.OptimizerBase<T, TInput, TOutput> known) known.InitialLearningRateOverride = _learningRateOverride.Value;
+            else options.InitialLearningRate = _learningRateOverride.Value;
         }
     }
 

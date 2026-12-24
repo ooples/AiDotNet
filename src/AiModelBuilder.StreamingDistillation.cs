@@ -532,7 +532,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             };
 
         var numOps = MathHelper.GetNumericOperations<T>();
-        double effectiveLr = _optimizer?.GetOptions()?.InitialLearningRate ?? kd.LearningRate;
+        double effectiveLr = _optimizer is null ? kd.LearningRate : OptimizerBase<T, TInput, TOutput>.InitialLearningRateOf(_optimizer);
         T learningRate = numOps.FromDouble(effectiveLr);
         int maxSubBatchSize = DistillationBatchSize(kd);
 

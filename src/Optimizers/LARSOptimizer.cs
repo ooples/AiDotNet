@@ -231,9 +231,9 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         int stepsTaken = Math.Max(0, _t - 1);
         if (stepsTaken < _warmupSteps)
         {
-            return _options.InitialLearningRate * stepsTaken / _warmupSteps;
+            return InitialLearningRateInUse * stepsTaken / _warmupSteps;
         }
-        return _options.InitialLearningRate;
+        return InitialLearningRateInUse;
     }
 
     /// <summary>

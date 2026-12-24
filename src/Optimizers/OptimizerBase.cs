@@ -190,6 +190,46 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
 
     // The settings a search may move while it runs. A method that does so keeps its own value and overrides these; it
     // never writes the options, which another optimizer may share.
+    [AiDotNet.Attributes.NotSavedWithModel("holds only until whoever set it takes it back")]
+    private double? _initialLearningRateOverride;
+
+    /// <summary>
+    /// The rate training starts at, in place of the one in the options; null to use the options. A build that needs
+    /// another rate sets it here, because other optimizers may share the options object.
+    /// </summary>
+    internal double? InitialLearningRateOverride
+    {
+        get => _initialLearningRateOverride;
+        set => _initialLearningRateOverride = value;
+    }
+
+    /// <summary>The rate training starts at.</summary>
+    internal double InitialLearningRateInUse => _initialLearningRateOverride ?? Options.InitialLearningRate;
+
+    /// <summary>The rate training with <paramref name="optimizer"/> starts at.</summary>
+    internal static double InitialLearningRateOf(IOptimizer<T, TInput, TOutput> optimizer)
+    {
+        var inner = optimizer;
+        while (inner is DistributedTraining.IShardedOptimizer<T, TInput, TOutput> sharded) inner = sharded.WrappedOptimizer;
+        return inner is OptimizerBase<T, TInput, TOutput> known
+            ? known.InitialLearningRateInUse
+            : optimizer.GetOptions().InitialLearningRate;
+    }
+
+    /// <summary>
+    /// Gives an optimizer built from the options of <paramref name="template"/> what a build set on the template itself:
+    /// its fitness calculator and its rate.
+    /// </summary>
+    internal static void CopyBuildSettings(IOptimizer<T, TInput, TOutput> template, IOptimizer<T, TInput, TOutput> created)
+    {
+        if (template is not OptimizerBase<T, TInput, TOutput> from || created is not OptimizerBase<T, TInput, TOutput> to) return;
+        if (!ReferenceEquals(from.FitnessCalculator, to.FitnessCalculator)) to.UseFitnessCalculator(from.FitnessCalculator);
+        from.CopyLearningRateTo(to);
+    }
+
+    private protected virtual void CopyLearningRateTo(OptimizerBase<T, TInput, TOutput> created)
+        => created.InitialLearningRateOverride = InitialLearningRateOverride;
+
     private protected virtual int MinimumFeaturesInUse => Options.MinimumFeatures;
     private protected virtual int MaximumFeaturesInUse => Options.MaximumFeatures;
     private protected virtual double ExplorationRateInUse => Options.ExplorationRate;
@@ -1159,14 +1199,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     internal virtual Action UseFitnessCalculator(IFitnessCalculator<T, TInput, TOutput> calculator)
     {
         var previous = FitnessCalculator;
-        var previousOption = Options.FitnessCalculator;
-        Options.FitnessCalculator = calculator;
         FitnessCalculator = calculator;
-        return () =>
-        {
-            Options.FitnessCalculator = previousOption;
-            FitnessCalculator = previous;
-        };
+        return () => FitnessCalculator = previous;
     }
 
     /// <summary>
@@ -2336,7 +2370,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// </remarks>
     protected virtual void InitializeAdaptiveParameters()
     {
-        CurrentLearningRate = NumOps.FromDouble(Options.InitialLearningRate);
+        CurrentLearningRate = NumOps.FromDouble(InitialLearningRateInUse);
         CurrentMomentum = NumOps.FromDouble(Options.InitialMomentum);
         IterationsWithoutImprovement = 0;
         IterationsWithImprovement = 0;

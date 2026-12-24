@@ -414,6 +414,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return gradientOptimizer.GetCurrentLearningRate();
         }
 
-        return _optimizer is not null ? _optimizer.GetOptions().InitialLearningRate : 0.01;
+        return _optimizer is not null ? OptimizerBase<T, TInput, TOutput>.InitialLearningRateOf(_optimizer) : 0.01;
     }
 }

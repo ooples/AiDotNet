@@ -489,8 +489,12 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             ? GradientOptions.MaxGradientValue
             : 0.0;
 
+    // The clip a network's own step decided on for its duration, in place of the options.
+    [AiDotNet.Attributes.Scratch]
+    private (bool Clips, double Norm)? _modelStepClip;
+
     /// <summary>Whether the clipping options were set, rather than left at the library's defaults.</summary>
-    internal bool StatesGradientClipping => GradientOptions.GradientClippingStated;
+    internal bool StatesGradientClipping => _modelStepClip is not null || GradientOptions.GradientClippingStated;
 
     /// <summary>
     /// The clip norm of the stepped network when it decides: it states one and these options leave clipping at the
@@ -507,7 +511,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// <see cref="GradientClipNorm"/> instead of the options, whose defaults must not override a norm the network states.
     /// </summary>
     private protected bool ClipsGradients =>
-        GradientOptions.EnableGradientClipping && NetworkGradientClipNorm is not 0.0;
+        _modelStepClip?.Clips ?? (GradientOptions.EnableGradientClipping && NetworkGradientClipNorm is not 0.0);
 
     /// <summary>
     /// The global norm the stepped network states next to clipping options that were set too, or 0. Both apply then: the
@@ -520,7 +524,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             : 0.0;
 
     /// <summary>The global norm this optimizer clips to when it clips by norm.</summary>
-    private protected double GradientClipNorm => NetworkGradientClipNorm ?? GradientOptions.MaxGradientNorm;
+    private protected double GradientClipNorm => _modelStepClip?.Norm ?? NetworkGradientClipNorm ?? GradientOptions.MaxGradientNorm;
 
     /// <summary>
     /// True when <see cref="StepCore"/> applies the clipping options itself (Adam reduces the global norm once for
@@ -1658,7 +1662,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // Use scheduler's current learning rate if available, otherwise use initial rate
         // Sync both learning rate fields so derived classes using either will get the correct value
         SetLearningRate(_learningRateScheduler?.CurrentLearningRate
-            ?? GradientOptions.InitialLearningRate);
+            ?? InitialLearningRateInUse);
     }
 
     // The metric fed to the scheduler is this optimizer's fitness score, whose direction depends on the calculator (a
@@ -1784,25 +1788,38 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     internal Action UseConstantLearningRate(double learningRate)
     {
         var scheduler = _learningRateScheduler;
-        var optionsScheduler = GradientOptions.LearningRateScheduler;
         bool stepsOnFitness = _adaptiveSchedulerStepsOnFitness;
-        double initial = GradientOptions.InitialLearningRate;
+        double? initial = InitialLearningRateOverride;
         double current = _currentLearningRate;
+        bool constant = _constantLearningRate;
 
         _learningRateScheduler = null;
         _adaptiveSchedulerStepsOnFitness = false;
-        GradientOptions.LearningRateScheduler = null;
-        GradientOptions.InitialLearningRate = learningRate;
+        InitialLearningRateOverride = learningRate;
+        _constantLearningRate = true;
         SetLearningRate(learningRate);
 
         return () =>
         {
             _learningRateScheduler = scheduler;
             _adaptiveSchedulerStepsOnFitness = stepsOnFitness;
-            GradientOptions.LearningRateScheduler = optionsScheduler;
-            GradientOptions.InitialLearningRate = initial;
+            InitialLearningRateOverride = initial;
+            _constantLearningRate = constant;
             SetLearningRate(current);
         };
+    }
+
+    // Whether UseConstantLearningRate is in effect.
+    [AiDotNet.Attributes.Scratch]
+    private bool _constantLearningRate;
+
+    /// <inheritdoc/>
+    private protected override void CopyLearningRateTo(OptimizerBase<T, TInput, TOutput> created)
+    {
+        if (_constantLearningRate && created is GradientBasedOptimizerBase<T, TInput, TOutput> gradient)
+            gradient.UseConstantLearningRate(InitialLearningRateInUse);
+        else
+            base.CopyLearningRateTo(created);
     }
 
     /// <summary>
@@ -1816,7 +1833,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// disagreeing with <see cref="GetCurrentLearningRate"/> (the fused step).
     /// </remarks>
     private protected void ResetLearningRateToSchedule()
-        => SetLearningRate(_learningRateScheduler?.CurrentLearningRate ?? GradientOptions.InitialLearningRate);
+        => SetLearningRate(_learningRateScheduler?.CurrentLearningRate ?? InitialLearningRateInUse);
 
     /// <summary>
     /// The optimizer's step position: its batch counter, learning rate, last schedule metric and the schedule's own
@@ -3086,9 +3103,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         bool bothClip = networkClip > 0.0;
         double effectiveClip = bothClip ? networkClip : clipsByValue ? 0.0 : optimizerClip;
 
-        bool savedOptEnableClip = GradientOptions.EnableGradientClipping;
-        double savedOptMaxNorm = GradientOptions.MaxGradientNorm;
-        bool savedOptStatesClip = GradientOptions.GradientClippingStated;
+        var outerStepClip = _modelStepClip;
         _suppressModelBatchEnd++;
         using var __netClipScope = network.ScopeMaxGradNormOverride(effectiveClip);
         try
@@ -3097,9 +3112,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             // A per-element or per-group bound is the network's to apply; as a global norm it would clip again.
             if (!bothClip)
             {
-                GradientOptions.EnableGradientClipping =
-                    clipsByValue || (effectiveClip > 0.0 && (!networkDecides || network.ClipsOneGlobalNorm));
-                if (effectiveClip > 0.0) GradientOptions.MaxGradientNorm = effectiveClip;
+                _modelStepClip = (
+                    clipsByValue || (effectiveClip > 0.0 && (!networkDecides || network.ClipsOneGlobalNorm)),
+                    effectiveClip > 0.0 ? effectiveClip : GradientOptions.MaxGradientNorm);
             }
             using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken, FitTrainingInput);
             _loopMomentumInStep = AppliesMomentumInLoop;
@@ -3111,9 +3126,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         finally
         {
             _loopMomentumInStep = false;
-            GradientOptions.EnableGradientClipping = savedOptEnableClip;
-            GradientOptions.MaxGradientNorm = savedOptMaxNorm;
-            GradientOptions.GradientClippingStated = savedOptStatesClip;
+            _modelStepClip = outerStepClip;
             _suppressModelBatchEnd--;
         }
         ModelOwnStepCount++;
@@ -3556,7 +3569,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
         // Restore initial learning rate (synced to both fields)
         SetLearningRate(_learningRateScheduler?.CurrentLearningRate
-            ?? GradientOptions.InitialLearningRate);
+            ?? InitialLearningRateInUse);
     }
 
     /// <summary>
@@ -3590,7 +3603,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _learningRateScheduler = scheduler;
         _adaptiveSchedulerStepsOnFitness = false;
         GradientOptions.LearningRateScheduler = scheduler;
-        SetLearningRate(scheduler?.CurrentLearningRate ?? GradientOptions.InitialLearningRate);
+        SetLearningRate(scheduler?.CurrentLearningRate ?? InitialLearningRateInUse);
         RefreshPendingFusedPlanSchedules();
     }
 

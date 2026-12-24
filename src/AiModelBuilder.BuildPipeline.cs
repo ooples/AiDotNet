@@ -832,7 +832,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int firstEpoch = checked(generation * epochs);
         int totalEpochs = checked(generations * epochs);
         double effectiveLr = (optimizerSetsTraining ? null : validatedKd.ConfiguredLearningRate)
-            ?? optimizer.GetOptions()?.InitialLearningRate ?? validatedKd.LearningRate;
+            ?? OptimizerBase<T, TInput, TOutput>.InitialLearningRateOf(optimizer);
         T lr = numOps.FromDouble(effectiveLr);
 
         var nnStudent = student as NeuralNetworks.NeuralNetworkBase<T>;
@@ -5220,7 +5220,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var options = own.GetOptions();
         int? maxIterations = options.ConfiguredMaxIterations;
         bool useEarlyStopping = options.UseEarlyStopping;
-        double initialLearningRate = options.InitialLearningRate;
         var adam = options as AdamOptimizerOptions<T, TInput, TOutput>;
         int adamBatchSize = adam?.BatchSize ?? 0;
         Action? restoreLearningRate = null;
@@ -5229,7 +5228,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             restoreLearningRate?.Invoke();
             options.ConfiguredMaxIterations = maxIterations;
             options.UseEarlyStopping = useEarlyStopping;
-            options.InitialLearningRate = initialLearningRate;
             if (adam is not null) adam.BatchSize = adamBatchSize;
         };
 
@@ -5242,9 +5240,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             if (distillation.ConfiguredLearningRate is double rate)
             {
                 if (own is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> gradientOptimizer)
+                {
                     restoreLearningRate = gradientOptimizer.UseConstantLearningRate(rate);
-                else
-                    options.InitialLearningRate = rate;
+                }
+                else if (own is OptimizerBase<T, TInput, TOutput> other)
+                {
+                    double? previous = other.InitialLearningRateOverride;
+                    other.InitialLearningRateOverride = rate;
+                    restoreLearningRate = () => other.InitialLearningRateOverride = previous;
+                }
             }
         }
 

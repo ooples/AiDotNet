@@ -296,6 +296,213 @@ public class OptimizerVectorUpdateStateSafetyTests
         }),
     ];
 
+    /// <summary>Two runs at the same time on one options object give what runs one after the other give.</summary>
+    [Theory]
+    [MemberData(nameof(SelfAdaptingOptimizers))]
+    [InlineData("AdamW")]
+    public async Task ParallelRunsWithOneOptionsObject_GiveWhatRunsInSequenceGive(string name)
+    {
+        var createPair = name == "AdamW"
+            ? SharedAdamW
+            : SharedOptionFactories().Single(factory => factory.Name == name).Create;
+        string expected = RunOnce(createPair()(), new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4));
+
+        var create = createPair();
+        Configure(create().GetOptions());
+        string settings = SettingsOf(create().GetOptions());
+        // Both runs meet at the end of every epoch, so each epoch of one overlaps an epoch of the other.
+        using var epochEnd = new System.Threading.Barrier(2);
+        Task<string> Start() => Task.Factory.StartNew(() =>
+        {
+            var optimizer = create();
+            optimizer.SetEpochProgressCallback((_, _) =>
+            {
+                if (!epochEnd.SignalAndWait(TimeSpan.FromSeconds(60)))
+                    throw new TimeoutException("The other run did not reach the end of its epoch.");
+                return true;
+            });
+            return RunOnce(optimizer, new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4));
+        }, System.Threading.CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+        string[] results = await Task.WhenAll(Start(), Start());
+
+        Assert.Equal(new[] { expected, expected }, results);
+        Assert.Equal(settings, SettingsOf(create().GetOptions()));
+    }
+
+    /// <summary>
+    /// Options whose learning rates refuse to be written go through a full run, also one that trains at another rate and
+    /// scores with another calculator. The other options are not virtual; the next test covers their writes.
+    /// </summary>
+    [Fact]
+    public void RunAtAnotherRate_NeverWritesTheRateIntoTheOptions()
+    {
+        const double rate = 0.03;
+        string expected = RunOnce(
+            new AdamWOptimizer<double, Matrix<double>, Vector<double>>(null, new WriteOnceAdamWOptions(rate)),
+            new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4));
+        string plain = RunOnce(
+            new AdamWOptimizer<double, Matrix<double>, Vector<double>>(null, new WriteOnceAdamWOptions(0.01)),
+            new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4));
+
+        var options = new WriteOnceAdamWOptions(0.01);
+        var calculator = options.FitnessCalculator;
+        var optimizer = new AdamWOptimizer<double, Matrix<double>, Vector<double>>(null, options);
+        var restoreRate = optimizer.UseConstantLearningRate(rate);
+        var restoreScore = optimizer.UseFitnessCalculator(
+            new AiDotNet.FitnessCalculators.MeanSquaredErrorFitnessCalculator<double, Matrix<double>, Vector<double>>());
+        Assert.Same(calculator, options.FitnessCalculator);
+        restoreScore();
+        string changed = RunOnce(optimizer, new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4));
+        string neighbour = RunOnce(
+            new AdamWOptimizer<double, Matrix<double>, Vector<double>>(null, options),
+            new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4));
+        restoreRate();
+
+        Assert.NotEqual(plain, expected);
+        Assert.Equal(expected, changed);
+        Assert.Equal(plain, neighbour);
+        Assert.Equal(0.01, options.InitialLearningRate);
+        Assert.Equal(0.01, optimizer.GetCurrentLearningRate());
+        Assert.Equal(plain, RunOnce(optimizer, new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4)));
+    }
+
+    /// <summary>
+    /// No optimizer method calls a setter of its options. Read from the compiled methods, because most options are not
+    /// virtual, so no options object could notice the write. Loading a file and installing a schedule may: they change
+    /// the configuration itself.
+    /// </summary>
+    [Fact]
+    public void NoOptimizerMethod_WritesTheOptions()
+    {
+        string[] configures =
+        [
+            "SetLearningRateScheduler", "ApplyLearningRateScheduler", "CommitExtensionPayload", "StageDeserialize",
+        ];
+        const System.Reflection.BindingFlags declared = System.Reflection.BindingFlags.Instance
+            | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public
+            | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
+        var writes = new List<string>();
+        int scanned = 0;
+        foreach (Type type in typeof(OptimizerBase<,,>).Assembly.GetTypes().Where(IsInAnOptimizer))
+        {
+            foreach (var method in type.GetMethods(declared))
+            {
+                if (method.GetMethodBody() is not { } body || body.GetILAsByteArray() is not { } code) continue;
+                scanned++;
+                var calls = CallsIn(code)
+                    .Select(token => method.Module.ResolveMethod(
+                        token, type.GetGenericArguments(), method.IsGenericMethod ? method.GetGenericArguments() : null))
+                    .Where(called => called?.DeclaringType is { } owner && IsOptions(owner))
+                    .ToArray();
+                // A method that makes its own options object fills that one.
+                if (calls.Any(called => called is System.Reflection.ConstructorInfo)) continue;
+                // The body of a lambda is named after the method that holds it: <Method>b__0.
+                string name = method.Name.StartsWith("<", StringComparison.Ordinal)
+                    ? method.Name.Substring(1, method.Name.IndexOf('>') - 1)
+                    : method.Name;
+                if (configures.Contains(name)) continue;
+                writes.AddRange(calls.OfType<System.Reflection.MethodInfo>()
+                    .Where(called => called.Name.StartsWith("set_", StringComparison.Ordinal))
+                    .Select(called => $"{type.Name}.{method.Name} calls {called.Name}"));
+            }
+        }
+
+        Assert.True(scanned > 500, $"only {scanned} methods were read");
+        Assert.True(writes.Count == 0, string.Join(Environment.NewLine, writes));
+    }
+
+    private static bool IsInAnOptimizer(Type type)
+    {
+        while (type.DeclaringType is { } outer) type = outer;
+        return type.IsGenericTypeDefinition && type.GetGenericArguments().Length == 3
+            && (type == typeof(OptimizerBase<,,>) || InheritsOpenGeneric(type, typeof(OptimizerBase<,,>)));
+    }
+
+    private static bool IsOptions(Type? type)
+    {
+        for (; type is not null; type = type.BaseType)
+        {
+            if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(OptimizationAlgorithmOptions<,,>)) return true;
+        }
+
+        return false;
+    }
+
+    private static readonly Dictionary<int, System.Reflection.Emit.OpCode> Instructions = typeof(System.Reflection.Emit.OpCodes)
+        .GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+        .Select(field => field.GetValue(null)).OfType<System.Reflection.Emit.OpCode>()
+        .ToDictionary(code => code.Value & 0xFFFF);
+
+    // The tokens of the methods and constructors that compiled code calls.
+    private static IEnumerable<int> CallsIn(byte[] code)
+    {
+        for (int at = 0; at < code.Length;)
+        {
+            int value = code[at++];
+            if (value == 0xFE) value = 0xFE00 | code[at++];
+            var instruction = Instructions[value];
+            switch (instruction.OperandType)
+            {
+                case System.Reflection.Emit.OperandType.InlineNone:
+                    break;
+                case System.Reflection.Emit.OperandType.ShortInlineBrTarget:
+                case System.Reflection.Emit.OperandType.ShortInlineI:
+                case System.Reflection.Emit.OperandType.ShortInlineVar:
+                    at += 1;
+                    break;
+                case System.Reflection.Emit.OperandType.InlineVar:
+                    at += 2;
+                    break;
+                case System.Reflection.Emit.OperandType.InlineI8:
+                case System.Reflection.Emit.OperandType.InlineR:
+                    at += 8;
+                    break;
+                case System.Reflection.Emit.OperandType.InlineSwitch:
+                    at += 4 + (4 * BitConverter.ToInt32(code, at));
+                    break;
+                case System.Reflection.Emit.OperandType.InlineMethod:
+                    yield return BitConverter.ToInt32(code, at);
+                    at += 4;
+                    break;
+                default:
+                    at += 4;
+                    break;
+            }
+        }
+    }
+
+    private static Func<OptimizerBase<double, Matrix<double>, Vector<double>>> SharedAdamW()
+    {
+        var options = new AdamWOptimizerOptions<double, Matrix<double>, Vector<double>> { InitialLearningRate = 0.01 };
+        return () => new AdamWOptimizer<double, Matrix<double>, Vector<double>>(null, options);
+    }
+
+    private sealed class WriteOnceAdamWOptions : AdamWOptimizerOptions<double, Matrix<double>, Vector<double>>
+    {
+        private readonly double _rate;
+
+        public WriteOnceAdamWOptions(double rate) => _rate = rate;
+
+        public override double InitialLearningRate
+        {
+            get => _rate;
+            set => throw new InvalidOperationException("The options were written.");
+        }
+
+        public override double MinLearningRate
+        {
+            get => 1e-6;
+            set => throw new InvalidOperationException("The options were written.");
+        }
+
+        public override double MaxLearningRate
+        {
+            get => 1.0;
+            set => throw new InvalidOperationException("The options were written.");
+        }
+    }
+
     private static void Configure(OptimizationAlgorithmOptions<double, Matrix<double>, Vector<double>> options)
     {
         options.Seed = 17;

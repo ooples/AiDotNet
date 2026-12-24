@@ -65,7 +65,7 @@ public partial class CoordinateDescentOptimizer<T, TInput, TOutput> : GradientBa
         // path actually uses keeps that true if the base class's notion of "current" ever drifts.
         config = new Fused.FusedOptimizerConfig(
             Tensors.Engines.Compilation.OptimizerType.SGDMomentum,
-            _options.InitialLearningRate,
+            InitialLearningRateInUse,
             _options.InitialMomentum,   // Beta1 carries the momentum coefficient
             0f, 0f, 0f, schedule);
         return true;
@@ -162,7 +162,7 @@ public partial class CoordinateDescentOptimizer<T, TInput, TOutput> : GradientBa
     {
         base.InitializeAdaptiveParameters();
         int dimensions = InterfaceGuard.Parameterizable(currentSolution).GetParameters().Length;
-        _learningRates = Vector<T>.CreateDefault(dimensions, NumOps.FromDouble(_options.InitialLearningRate));
+        _learningRates = Vector<T>.CreateDefault(dimensions, NumOps.FromDouble(InitialLearningRateInUse));
         _momentums = Vector<T>.CreateDefault(dimensions, NumOps.FromDouble(_options.InitialMomentum));
         _previousUpdate = Vector<T>.CreateDefault(dimensions, NumOps.Zero);
     }
@@ -468,7 +468,7 @@ public partial class CoordinateDescentOptimizer<T, TInput, TOutput> : GradientBa
         // Size (or resize) the per-coordinate state against the vector we were actually handed.
         if (_learningRates is null || _learningRates.Length != n)
         {
-            _learningRates = Vector<T>.CreateDefault(n, NumOps.FromDouble(_options.InitialLearningRate));
+            _learningRates = Vector<T>.CreateDefault(n, NumOps.FromDouble(InitialLearningRateInUse));
             _momentums = Vector<T>.CreateDefault(n, NumOps.FromDouble(_options.InitialMomentum));
             _previousUpdate = Vector<T>.CreateDefault(n, NumOps.Zero);
         }

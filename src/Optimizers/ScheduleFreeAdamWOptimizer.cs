@@ -67,7 +67,7 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
     /// </remarks>
     private double StepSize(int step)
     {
-        double rate = _options.InitialLearningRate;
+        double rate = InitialLearningRateInUse;
         if (_options.WarmupSteps <= 0 || step >= _options.WarmupSteps) return rate;
 
         // 1-indexed so the first step is not a no-op, for the same reason the recipe path ramps

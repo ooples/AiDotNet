@@ -2147,7 +2147,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         if (_optimizer is IGradientBasedOptimizer<T, TInput, TOutput> gradientOptimizer)
             return gradientOptimizer.GetCurrentLearningRate();
-        return _optimizer?.GetOptions().InitialLearningRate ?? double.NaN;
+        return _optimizer is null ? double.NaN : OptimizerBase<T, TInput, TOutput>.InitialLearningRateOf(_optimizer);
     }
 
     /// <summary>

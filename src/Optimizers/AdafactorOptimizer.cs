@@ -213,7 +213,7 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
         // implementations do (transformers' Adafactor: clip, multiply by lr, then average).
         double rate = _options.UseRelativeStepSize
             ? Math.Min(1e-2, 1.0 / Math.Sqrt(_tapeStep))
-            : _options.InitialLearningRate > 0 ? _options.InitialLearningRate : NumOps.ToDouble(CurrentLearningRate);
+            : InitialLearningRateInUse > 0 ? InitialLearningRateInUse : NumOps.ToDouble(CurrentLearningRate);
         bool scaleByParameters = _options.MultiplyByParameterScale is bool explicitScale
             ? explicitScale
             : _options.UseRelativeStepSize;

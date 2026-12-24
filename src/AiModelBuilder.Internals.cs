@@ -1643,6 +1643,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var optimizerType = templateOptimizer.GetType();
         var options = templateOptimizer.GetOptions();
 
+        IOptimizer<T, TInput, TOutput> WithBuildSettings(IOptimizer<T, TInput, TOutput> created)
+        {
+            OptimizerBase<T, TInput, TOutput>.CopyBuildSettings(templateOptimizer, created);
+            return created;
+        }
+
         foreach (var ctor in optimizerType.GetConstructors())
         {
             var parameters = ctor.GetParameters();
@@ -1650,13 +1656,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 parameters[0].ParameterType.IsInstanceOfType(model) &&
                 parameters[1].ParameterType.IsInstanceOfType(options))
             {
-                return (IOptimizer<T, TInput, TOutput>)ctor.Invoke([model, options]);
+                return WithBuildSettings((IOptimizer<T, TInput, TOutput>)ctor.Invoke([model, options]));
             }
 
             if (parameters.Length == 1 &&
                 parameters[0].ParameterType.IsInstanceOfType(model))
             {
-                return (IOptimizer<T, TInput, TOutput>)ctor.Invoke([model]);
+                return WithBuildSettings((IOptimizer<T, TInput, TOutput>)ctor.Invoke([model]));
             }
         }
 
