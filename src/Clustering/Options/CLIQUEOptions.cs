@@ -31,7 +31,7 @@ public class CLIQUEOptions<T> : ClusteringOptions<T>
     /// but also more computation. Fewer intervals = faster but may miss small patterns.
     /// </para>
     /// </remarks>
-    [PaperDefault(10, Source = "Agrawal et al. 1998, section 5: 10 intervals")]
+    [PaperDefault(10, Source = "Agrawal et al. 1998, section 4.4, real data: 10 intervals")]
     public int NumIntervals { get; set; } = 10;
 
     /// <summary>
@@ -39,19 +39,18 @@ public class CLIQUEOptions<T> : ClusteringOptions<T>
     /// </summary>
     /// <value>
     /// A cell is dense if more than this fraction of the points is in it.
-    /// Default is 0.005 (0.5% of points), as in the paper.
+    /// Default is 0.01 (1% of points), as in the paper's tests on real data. One point alone never makes a unit dense.
     /// </value>
     /// <remarks>
     /// <para><b>For Beginners:</b> This controls what counts as "dense":
     /// - Higher threshold = only very crowded regions become clusters
     /// - Lower threshold = more regions qualify as clusters
-    /// Start with 0.005 and adjust based on results. With many features a low threshold finds clusters in very many
+    /// Start with 0.01 and adjust based on results. With many features a low threshold finds clusters in very many
     /// combinations of them: raise it, or set MaxSubspaceDimensions or PruneSubspaces, if the training stops at MaxSubspaces.
-    /// With fewer than 200 rows, 0.5% is less than one row, so every cell with a row counts as dense: set MinPoints for such data.
     /// </para>
     /// </remarks>
-    [PaperDefault(0.005, Source = "Agrawal et al. 1998, section 5: density threshold 0.5%")]
-    public double DensityThreshold { get; set; } = 0.005;
+    [PaperDefault(0.01, Source = "Agrawal et al. 1998, section 4.4, real data: selectivity threshold of 1%")]
+    public double DensityThreshold { get; set; } = 0.01;
 
     /// <summary>
     /// Gets or sets the minimum number of points for a dense unit.

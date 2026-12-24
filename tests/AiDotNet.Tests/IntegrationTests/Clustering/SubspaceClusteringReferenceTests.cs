@@ -118,9 +118,9 @@ public class SubspaceClusteringReferenceTests
             }
         }
 
-        string[] Subspaces(CLIQUEOptions<double> options)
+        string[] Subspaces(CLIQUEOptions<double> options, int minPoints = 8)
         {
-            options.MinPoints = 8;
+            options.MinPoints = minPoints;
             var model = new CLIQUE<double>(options);
             model.Train(data);
             var clusters = model.SubspaceClusters ?? throw new InvalidOperationException("No subspace clusters.");
@@ -137,6 +137,37 @@ public class SubspaceClusteringReferenceTests
         var error = Assert.Throws<InvalidOperationException>(() => Subspaces(new CLIQUEOptions<double> { MaxSubspaces = 17 }));
         Assert.Contains("MaxSubspaceDimensions", error.Message);
         Assert.Contains("PruneSubspaces", error.Message);
+
+        // Training works with each value that the error names.
+        string Advice(string message, string setting)
+        {
+            var match = System.Text.RegularExpressions.Regex.Match(message, setting + @"(?: to| =) ([0-9.]*[0-9])");
+            Assert.True(match.Success, message);
+            return match.Groups[1].Value;
+        }
+
+        int rows = int.Parse(Advice(error.Message, "MinPoints"), System.Globalization.CultureInfo.InvariantCulture);
+        Assert.InRange(Subspaces(new CLIQUEOptions<double> { MaxSubspaces = 17 }, rows).Length, 1, 17);
+        int dimensions = int.Parse(Advice(error.Message, "MaxSubspaceDimensions"), System.Globalization.CultureInfo.InvariantCulture);
+        Assert.InRange(Subspaces(new CLIQUEOptions<double> { MaxSubspaces = 17, MaxSubspaceDimensions = dimensions }).Length, 1, 17);
+
+        error = Assert.Throws<InvalidOperationException>(() => Subspaces(new CLIQUEOptions<double> { MaxSubspaces = 17 }, 0));
+        double share = double.Parse(Advice(error.Message, "DensityThreshold"), System.Globalization.CultureInfo.InvariantCulture);
+        Assert.InRange(Subspaces(new CLIQUEOptions<double> { MaxSubspaces = 17, DensityThreshold = share }, 0).Length, 1, 17);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Clique_OneRowNeverMakesADenseCell_UnlessMinPointsIsOne()
+    {
+        await Task.Yield();
+        var data = new Matrix<double>(10, 1);
+        for (int i = 0; i < 10; i++) data[i, 0] = i;
+        var model = new CLIQUE<double>(new CLIQUEOptions<double>());
+        model.Train(data);
+        Assert.Equal(0, model.NumClusters);
+        var single = new CLIQUE<double>(new CLIQUEOptions<double> { MinPoints = 1 });
+        single.Train(data);
+        Assert.Equal(1, single.NumClusters);
     }
 
     [Fact(Timeout = 120000)]

@@ -134,10 +134,11 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         var cells = CellIndices(x);
 
         // Compute density threshold as absolute count
-        // A unit is dense if its fraction of the rows is above the threshold, as in the paper.
+        // A unit is dense if its fraction of the rows is above the threshold, as in the paper. In small data that could be one row,
+        // and then every cell with a row would be dense, so a unit has at least two unless MinPoints says otherwise.
         int densityThreshold = _options.MinPoints > 0
             ? _options.MinPoints
-            : (int)Math.Floor(n * _options.DensityThreshold * (1 + 1e-12)) + 1;
+            : Math.Max(2, (int)Math.Floor(n * _options.DensityThreshold * (1 + 1e-12)) + 1);
 
         // Find dense units with one more dimension at a time, only where every part with one dimension less has dense units
         // (the Apriori principle)
@@ -145,17 +146,18 @@ public partial class CLIQUE<T> : ClusteringBase<T>
             ? Math.Min(_options.MaxSubspaceDimensions, d)
             : d;
         var allDenseUnits = new List<DenseUnit>();
+        var allRows = new List<DenseUnit> { new DenseUnit { Points = Enumerable.Range(0, n).ToList(), Count = n } };
         var level = Enumerable.Range(0, d)
-            .Select(column => DenseUnits(cells, n, d, new[] { column }, new int[n], densityThreshold))
+            .Select(column => DenseUnits(cells, d, new[] { column }, allRows, densityThreshold))
             .Where(subspace => subspace.Units.Count > 0).ToList();
-        int found = 0;
+        var largestUnits = new List<int[]>();
         for (int k = 1; level.Count > 0; k++)
         {
-            found += level.Count;
-            RequireSubspaceLimit(found);
+            largestUnits.Add(level.Select(subspace => subspace.Units.Max(unit => unit.Count)).ToArray());
+            RequireSubspaceLimit(largestUnits, 0, n, maxDim);
             if (_options.PruneSubspaces) level = PruneByDescriptionLength(level);
             allDenseUnits.AddRange(level.SelectMany(subspace => subspace.Units));
-            level = k < maxDim ? NextLevel(cells, n, d, level, densityThreshold, found) : new List<Subspace>();
+            level = k < maxDim ? NextLevel(cells, n, d, level, densityThreshold, largestUnits, maxDim) : new List<Subspace>();
         }
 
         // Group dense units into clusters
@@ -270,29 +272,142 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         return cells;
     }
 
-    /// <summary>The dense units of one subspace, and the number of the unit that each row is in (-1 for none).</summary>
+    /// <summary>The dense units of one subspace.</summary>
     private sealed class Subspace
     {
-        public Subspace(int[] dimensions, List<DenseUnit> units, int[] unitOf)
+        public Subspace(int[] dimensions, List<DenseUnit> units)
         {
             Dimensions = dimensions;
             Units = units;
-            UnitOf = unitOf;
         }
 
         public int[] Dimensions { get; }
 
         public List<DenseUnit> Units { get; }
-
-        public int[] UnitOf { get; }
     }
 
-    private void RequireSubspaceLimit(int found)
+    // Splits the units of the subspace without its last column by the cells of that column. Most cells are not dense, so the rows
+    // are counted first and lists are made only for dense cells.
+    private Subspace DenseUnits(int[] cells, int d, int[] dimensions, List<DenseUnit> parents, int densityThreshold)
     {
-        if (_options.MaxSubspaces == 0 || found <= _options.MaxSubspaces) return;
+        int column = dimensions[dimensions.Length - 1];
+        var units = new List<DenseUnit>();
+        var counts = new int[_options.NumIntervals];
+        var dense = new List<int>();
+        foreach (var parent in parents)
+        {
+            dense.Clear();
+            foreach (int row in parent.Points)
+            {
+                int cell = cells[row * d + column];
+                if (++counts[cell] == densityThreshold) dense.Add(cell);
+            }
+
+            dense.Sort();
+            foreach (int cell in dense)
+            {
+                var points = new List<int>(counts[cell]);
+                foreach (int row in parent.Points)
+                {
+                    if (cells[row * d + column] == cell) points.Add(row);
+                }
+
+                var unitCells = new int[dimensions.Length];
+                Array.Copy(parent.Cells, unitCells, dimensions.Length - 1);
+                unitCells[dimensions.Length - 1] = cell;
+                units.Add(new DenseUnit { Dimensions = dimensions, Cells = unitCells, Points = points, Count = points.Count });
+            }
+
+            foreach (int row in parent.Points) counts[cells[row * d + column]] = 0;
+        }
+
+        return new Subspace(dimensions, units);
+    }
+
+    // largestUnits has, per number of dimensions searched to the end, the rows in the largest unit of each subspace. further
+    // counts the subspaces found so far with one dimension more.
+    private void RequireSubspaceLimit(List<int[]> largestUnits, int further, int n, int maxDim)
+    {
+        int limit = _options.MaxSubspaces;
+        if (limit == 0 || largestUnits.Sum(level => (long)level.Length) + further <= limit) return;
+
+        // The settings named here are certain to stay within the limit.
+        var advice = new List<string>();
+        int dimensions = further > 0 ? largestUnits.Count : largestUnits.Count - 1;
+        if (dimensions > 0) advice.Add($"set MaxSubspaceDimensions = {dimensions}");
+        int rows = _options.PruneSubspaces ? n : RowsWithinLimit(largestUnits, n, maxDim, limit);
+        if (_options.MinPoints > 0)
+        {
+            if (rows < n) advice.Add($"raise MinPoints to {rows}");
+        }
+        else
+        {
+            double share = Math.Ceiling((rows - 1) * 1000.0 / n) / 1000;
+            if (share < 1 && !_options.PruneSubspaces)
+                advice.Add("raise DensityThreshold to " + share.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        if (!_options.PruneSubspaces) advice.Add("try PruneSubspaces = true, which is faster but can miss clusters");
+        advice.Add("raise MaxSubspaces if there is time and memory for a longer search");
         throw new InvalidOperationException(
-            $"CLIQUE found more than {_options.MaxSubspaces} subspaces with dense units (MaxSubspaces). Set MaxSubspaceDimensions, " +
-            "raise DensityThreshold, turn on PruneSubspaces or raise MaxSubspaces.");
+            $"CLIQUE stopped: more than {limit} subspaces have dense units (MaxSubspaces). To train on this data, " +
+            string.Join(", or ", advice) + ".");
+    }
+
+    // The smallest number of rows per dense unit for which the subspaces cannot be more than limit.
+    private static int RowsWithinLimit(List<int[]> largestUnits, int n, int maxDim, int limit)
+    {
+        int low = 1, high = n;
+        while (low < high)
+        {
+            int middle = low + (high - low) / 2;
+            if (MostSubspaces(largestUnits.Select(level => level.Count(rows => rows >= middle)).ToArray(), maxDim, limit) <= limit)
+                high = middle;
+            else
+                low = middle + 1;
+        }
+
+        return low;
+    }
+
+    // The largest number of subspaces when those of the first sizes are counted. Every part of a subspace with dense units has
+    // dense units too, so the Kruskal-Katona theorem limits each size by the one before it. Stops above limit.
+    private static long MostSubspaces(int[] counts, int maxDim, int limit)
+    {
+        long total = counts.Sum(count => (long)count);
+        long size = counts[counts.Length - 1];
+        for (int k = counts.Length; k < maxDim && size > 0 && total <= limit; k++)
+        {
+            // size = C(a, k) + C(b, k - 1) + ... with the largest a, then the largest b, and so on; the next size is at most
+            // C(a, k + 1) + C(b, k) + ...
+            long next = 0;
+            for (int i = k; i > 0 && size > 0; i--)
+            {
+                int items = i;
+                while (Combinations(items + 1, i, size) <= size) items++;
+                size -= Combinations(items, i, size);
+                next += Combinations(items, i + 1, limit);
+            }
+
+            size = next;
+            total += size;
+        }
+
+        return total;
+    }
+
+    // The ways to choose k of the items, or limit + 1 if there are more than limit.
+    private static long Combinations(int items, int k, long limit)
+    {
+        if (k > items) return 0;
+        long result = 1;
+        for (int i = 1; i <= Math.Min(k, items - k); i++)
+        {
+            result = result * (items - i + 1) / i;
+            if (result > limit) return limit + 1;
+        }
+
+        return result;
     }
 
     // Section 3.1.2 of the paper: sort by the rows in dense units, and cut where the description of the kept and the dropped part
@@ -344,39 +459,37 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         return 0;
     }
 
-    // Splits the units of the subspace without its last column by the cells of that column. parent has each row's unit there.
-    private Subspace DenseUnits(int[] cells, int n, int d, int[] dimensions, int[] parent, int densityThreshold)
+    private List<Subspace> NextLevel(int[] cells, int n, int d, List<Subspace> level, int densityThreshold,
+        List<int[]> largestUnits, int maxDim)
     {
-        int column = dimensions[dimensions.Length - 1];
-        var members = new Dictionary<long, List<int>>();
-        for (int row = 0; row < n; row++)
+        // The limit is checked after each batch, so a search that is too large stops early. Results keep the order of the pairs.
+        const int BatchSize = 1024;
+        var next = new List<Subspace>();
+        var batch = new List<(int[] Dimensions, Subspace Parent)>(BatchSize);
+        void SearchBatch()
         {
-            if (parent[row] < 0) continue;
-            long key = (long)parent[row] * _options.NumIntervals + cells[row * d + column];
-            if (!members.TryGetValue(key, out var rows)) members[key] = rows = new List<int>();
-            rows.Add(row);
+            var found = new Subspace[batch.Count];
+            Parallel.For(0, found.Length, i => found[i] = DenseUnits(cells, d, batch[i].Dimensions, batch[i].Parent.Units, densityThreshold));
+            batch.Clear();
+            next.AddRange(found.Where(subspace => subspace.Units.Count > 0));
+            RequireSubspaceLimit(largestUnits, next.Count, n, maxDim);
         }
 
-        var units = new List<DenseUnit>();
-        var unitOf = Enumerable.Repeat(-1, n).ToArray();
-        foreach (var unit in members.Where(unit => unit.Value.Count >= densityThreshold).OrderBy(unit => unit.Key))
+        foreach (var pair in JoinedDimensions(level))
         {
-            foreach (int row in unit.Value) unitOf[row] = units.Count;
-            units.Add(new DenseUnit
-            {
-                Dimensions = dimensions, Points = unit.Value, Count = unit.Value.Count,
-                Cells = dimensions.Select(dimension => cells[unit.Value[0] * d + dimension]).ToArray()
-            });
+            batch.Add(pair);
+            if (batch.Count == BatchSize) SearchBatch();
         }
 
-        return new Subspace(dimensions, units, unitOf);
+        SearchBatch();
+        return next;
     }
 
-    private List<Subspace> NextLevel(int[] cells, int n, int d, List<Subspace> level, int densityThreshold, int found)
+    // Each set of columns with one more than those of level whose parts with one column less are all in level.
+    private static IEnumerable<(int[] Dimensions, Subspace Parent)> JoinedDimensions(List<Subspace> level)
     {
         static string Key(IEnumerable<int> dimensions) => string.Join(",", dimensions);
         var known = new HashSet<string>(level.Select(subspace => Key(subspace.Dimensions)));
-        var next = new List<Subspace>();
         foreach (var group in level.GroupBy(subspace => Key(subspace.Dimensions.Take(subspace.Dimensions.Length - 1))))
         {
             // The columns of a subspace are in ascending order, so each larger one comes from exactly one pair.
@@ -386,16 +499,10 @@ public partial class CLIQUE<T> : ClusteringBase<T>
                 for (int j = i + 1; j < members.Length; j++)
                 {
                     var joined = members[i].Dimensions.Concat(members[j].Dimensions.Skip(members[j].Dimensions.Length - 1)).ToArray();
-                    if (!joined.All(left => known.Contains(Key(joined.Where(column => column != left))))) continue;
-                    var subspace = DenseUnits(cells, n, d, joined, members[i].UnitOf, densityThreshold);
-                    if (subspace.Units.Count == 0) continue;
-                    next.Add(subspace);
-                    RequireSubspaceLimit(found + next.Count);
+                    if (joined.All(left => known.Contains(Key(joined.Where(column => column != left))))) yield return (joined, members[i]);
                 }
             }
         }
-
-        return next;
     }
 
     private sealed class CellComparer : IEqualityComparer<int[]>
