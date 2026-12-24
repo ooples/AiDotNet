@@ -157,6 +157,7 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.Audio.Generation.AudioLM<T> && option is "SemanticCropSeconds" or "CoarseCropSeconds" or "FineCropSeconds" ? "audiolm-stage-crop"
             : network is AiDotNet.Audio.Generation.AudioLM<T> && option is "SemanticTemperature" or "CoarseTemperature" or "FineTemperature" or "Seed" ? "audiolm-code-sampling"
             : network is AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T> && option == "EndLearningRate" ? "chronos-bolt-decay"
+            : network is AiDotNet.TextToSpeech.CodecBased.FishSpeechBase<T> && option == "ContextLength" ? "fish-history"
             : network is AiDotNet.TextToSpeech.CodecBased.FishSpeechBase<T> && IsFishScheduleOption(option) ? "fish-training-schedule"
             : network is AiDotNet.Audio.Effects.DAC<T> && option == "QuantizerDropout" ? "dac-quantizer-dropout"
             : network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> && IsMaskGctSamplingOption(option) ? "maskgct-token-sampling"
@@ -164,7 +165,7 @@ internal static class OptionSensitivityFixtureSetup
 
             : network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> && IsMaskGctDurationOption(option) ? "maskgct-duration-predictor"
             : network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> && option == "SemanticToAcousticHeads" ? "maskgct-acoustic-heads"
-            : network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> && option == "GuidanceRescale" ? "maskgct-guided-logits"
+            : network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> && option is "Guidance" or "GuidanceRescale" ? "maskgct-guided-logits"
             : network is AiDotNet.PointCloud.Models.DGCNN<T> && option is "DropoutRate" or "UseDropout" ? "dgcnn-dropout"
             : network is AiDotNet.Audio.Speaker.CAMPlusPlus<T> && option is "FrameShiftMilliseconds" or "FrameLengthMilliseconds" ? "cam-audio-frontend"
             : network is AiDotNet.VisionLanguage.Grounding.GLaMM<T> && option == "RegionGroupNormGroups" ? "glamm-region-conversation"
@@ -307,6 +308,10 @@ internal static class OptionSensitivityFixtureSetup
         xmem.ClearAllMemory();
         return OptionSensitivityHarness.Fingerprint(masks.SelectMany(mask => mask.ToArray().Select(ops.ToDouble)));
     }
+
+    /// <summary>Several sentences, with Chinese numbers for the normalizer.</summary>
+    private const string FishLongText = "Today is 2024年1月5日, it is 3.5 degrees. We walked to the station. The train was late again. " +
+        "Then it rained for 12 hours. Everyone went home early. 第3章 starts tomorrow.";
 
     /// <summary>The models that run openai-whisper's native network and its transcribe() decoding loop.</summary>
     private static readonly HashSet<string> OpenAiWhisperNetworks = new(StringComparer.Ordinal)
@@ -704,6 +709,27 @@ internal static class OptionSensitivityFixtureSetup
         if (network is AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLab<T> kmax
             && KMaXSemanticAtrousOptionFixture.Handles(option))
             return KMaXSemanticAtrousOptionFixture.Observe(kmax);
+        if (network is AiDotNet.TextToSpeech.CodecBased.FishSpeechV15<T> fishText && option is "NormalizeChineseText" or "ChunkLength")
+        {
+            // Text cleaning remains available in 1.5. The 1.4 model accepts token IDs only.
+            var segments = fishText.SplitText(FishLongText);
+            return OptionSensitivityHarness.Fingerprint(segments.SelectMany(segment => segment.Select(character => (double)character))
+                .Concat(segments.Select(segment => (double)segment.Length)));
+        }
+        if (network is AiDotNet.TextToSpeech.CodecBased.FishSpeechBase<T> fishHistory && option == "ContextLength")
+        {
+            // Observe which turns reach the transformer. Distinct prompts can decode to identical speech.
+            // With 46 text tokens per turn and eight generated frames, the release's double-counted
+            // boundary for retaining the third most recent text is 4 * 46 + 2 * 8 = 200 tokens.
+            var history = new List<int[,]>();
+            for (int turn = 0; turn < 5; turn++)
+            {
+                if (turn > 0) history.Add(new int[1, 8]);
+                history.Add(new int[1, 46]);
+            }
+            return OptionSensitivityHarness.Fingerprint(fishHistory.SelectHistory(history, promptTokens: 0)
+                .Select(part => (double)part.GetLength(1)));
+        }
         if (network is AiDotNet.TextToSpeech.CodecBased.IndexTTS<T> indexSilence
             && option is "SilentCode" or "MaxSilentCodes" or "KeptSilentCodes")
         {
@@ -1076,7 +1102,8 @@ internal static class OptionSensitivityFixtureSetup
         if (network is AiDotNet.TextToSpeech.MultiModal.SpiritLM<T> spirit
             && SpiritLmFixture.Observe(spirit, option) is { } spiritObservation)
             return spiritObservation;
-        if (network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> guidanceMask && option == "GuidanceRescale")
+        // Both controls act before sampling. Different guided logits can select exactly the same tokens.
+        if (network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> guidanceMask && option is "Guidance" or "GuidanceRescale")
         {
             guidanceMask.SetTrainingMode(false);
             var settings = (AiDotNet.TextToSpeech.FlowDiffusion.MaskGCTOptions)guidanceMask.GetOptions();
@@ -2459,6 +2486,11 @@ internal static class OptionSensitivityFixtureSetup
             KMaXSemanticAtrousOptionFixture.PrepareOptions(kmaxOptions, option);
         if (options is AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions fishOptions)
         {
+            if (option == "ContextLength")
+            {
+                // Leave exactly 200 tokens for history after the generation reserve.
+                fishOptions.ContextLength = 1024 + 200;
+            }
             // Fish Speech 1.5 trains without dropout, so its training seed would draw nothing.
             if (option == "TrainingSeed") fishOptions.DropoutRate = 0.1;
         }
@@ -2925,6 +2957,34 @@ internal static class OptionSensitivityFixtureSetup
             neural.Architecture.RandomSeed = null;
     }
 
+
+    /// <summary>
+    /// Empties the fields that hold the model's optimizer and loss, so a copy rebuilt from it leaves both to its own
+    /// constructor. A field whose type a constructor requires stays, because the copy could not be built without it.
+    /// </summary>
+    /// <returns>Whether any field was emptied.</returns>
+    internal static bool UseConstructorDefaults(object model)
+    {
+        var parameters = model.GetType().GetConstructors().SelectMany(constructor => constructor.GetParameters()).ToArray();
+        bool emptied = false;
+        for (var type = model.GetType(); type is not null; type = type.BaseType)
+        {
+            foreach (var field in type.GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public
+                | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly))
+            {
+                if (!field.FieldType.IsInterface
+                    || !(field.FieldType.Name.StartsWith("IGradientBasedOptimizer", StringComparison.Ordinal)
+                        || field.FieldType.Name.StartsWith("ILossFunction", StringComparison.Ordinal))) continue;
+                var accepting = parameters.Where(parameter => parameter.ParameterType == field.FieldType).ToArray();
+                if (accepting.Length == 0 || accepting.Any(parameter => !parameter.IsOptional)) continue;
+                if (field.GetValue(model) is null) continue;
+                field.SetValue(model, null);
+                emptied = true;
+            }
+        }
+
+        return emptied;
+    }
 
     internal static void UseConfiguredOptimizer<T>(INeuralNetworkModel<T> network, string option)
     {
