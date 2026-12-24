@@ -95,6 +95,49 @@ public sealed class BestEpochRestoreTests
     }
 
     [Fact]
+    public void Restore_RejectsADeclaredTensorThatBecameAWeight_BeforeWritingAnything()
+    {
+        var layer = new GivenWeightsLayer(Filled(1, 0.1, Hidden, Hidden), Filled(2, 0.1, Hidden));
+        using var network = Network(layer);
+        var weight = layer.GetTrainableParameters()[0];
+        Tensor<float>? separate = Filled(3, 0.1, Hidden, Hidden);
+        network.TrainedStateDeclarations.Declare("separate", () => separate, value => separate = value);
+        var copy = new TrainedStateCopy<float>(network);
+        copy.Capture();
+        separate = weight;
+        weight[0] = 123f;
+        var error = Assert.Throws<InvalidOperationException>(copy.Restore);
+        Assert.Contains("separate", error.Message);
+        Assert.Equal(123f, weight[0]);
+    }
+
+    /// <summary>A list that has to be built again, because one of its tensors has another size, keeps the weight it shares.</summary>
+    [Fact]
+    public void Restore_RebuildsADeclaredListAroundTheWeightItShares()
+    {
+        var layer = new GivenWeightsLayer(Filled(1, 0.1, Hidden, Hidden), Filled(2, 0.1, Hidden));
+        using var network = Network(layer);
+        var weight = layer.GetTrainableParameters()[0];
+        var own = Filled(3, 0.1, 2, Hidden);
+        float[] expectedWeight = weight.ToArray();
+        float[] expectedOwn = own.ToArray();
+        var list = new List<Tensor<float>> { weight, own };
+        network.TrainedStateDeclarations.Declare("mixed", () => list, value => list = value);
+        var copy = new TrainedStateCopy<float>(network);
+        copy.Capture();
+        list = new List<Tensor<float>> { weight, Filled(4, 0.1, 3, Hidden) };
+        weight[0] = 123f;
+
+        copy.Restore();
+
+        Assert.Equal(2, list.Count);
+        Assert.Same(weight, list[0]);
+        Assert.Equal(expectedWeight, weight.ToArray());
+        Assert.Equal(new[] { 2, Hidden }, list[1].Shape.ToArray());
+        Assert.Equal(expectedOwn, list[1].ToArray());
+    }
+
+    [Fact]
     public void Restore_WritesInputSizedStateIntoItsReplacement()
     {
         var layer = new CarriedStateLayer(Filled(1, 0.1, Hidden, Hidden), Filled(2, 0.1, Hidden));
