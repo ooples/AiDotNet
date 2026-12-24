@@ -10,6 +10,7 @@ using AiDotNet.Models.Results;
 using AiDotNet.ReinforcementLearning.Agents.DQN;
 using AiDotNet.ReinforcementLearning.Environments;
 using AiDotNet.ReinforcementLearning.Policies.Exploration;
+using AiDotNet.ReinforcementLearning.Training;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -268,6 +269,82 @@ public class RLTrainingLoopTests
         public void Close()
         {
         }
+    }
+
+    [Theory]
+    [InlineData(true, 2)]
+    [InlineData(false, 6)]
+    public async Task KeepBestPolicy_ReturnsTheAgentOfTheBestEvaluation_WithItsStatistics(bool keep, int expectedEpisode)
+    {
+        var agent = new DQNAgent<double>(SmallDqn());
+        var probe = new Vector<double>(new[] { 1.5, -0.5 });
+        var predictions = new Dictionary<int, double[]>();
+        var counts = new Dictionary<int, long>();
+        var trained = await Build(agent, new RLTrainingOptions<double>
+        {
+            Environment = new DecliningEnvironment(), Episodes = 6, LogFrequency = 0, KeepBestPolicy = keep, NormalizeObservations = true,
+            EvaluationConfig = new RLEvaluationConfig { EvaluateEveryEpisodes = 2, EvaluationEpisodes = 1 },
+            OnEpisodeComplete = m =>
+            {
+                var statistics = agent.Scaling?.Observations ?? throw new InvalidOperationException("The agent holds no statistics.");
+                counts[m.Episode] = statistics.Count;
+                var normalizer = new ObservationNormalizer<double>();
+                normalizer.Follow(statistics);
+                predictions[m.Episode] = agent.Predict(normalizer.Transform(probe)).ToArray();
+            },
+        });
+
+        Assert.True(counts[2] < counts[6]);
+        Assert.Equal(counts[expectedEpisode], agent.Scaling?.Observations.Count);
+        Assert.Equal(predictions[expectedEpisode], trained.Predict(probe).ToArray());
+    }
+
+    /// <summary>
+    /// Training that goes on after saving and loading uses the scaling and the statistics of the earlier training, though
+    /// its options name none, and ends like training that goes on without the detour.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ContinuedTraining_GoesOnWithTheScalingOfTheAgent(bool fixedLimits)
+    {
+        RLTrainingOptions<double> Options(bool scaled) => new()
+        {
+            Environment = new ScriptedEnvironment(5), Episodes = 4, LogFrequency = 0,
+            NormalizeObservations = scaled && !fixedLimits, NormalizeRewards = scaled && !fixedLimits,
+            ObservationLimits = scaled && fixedLimits ? new[] { 200.0, 0.5 } : null, RewardScale = scaled && fixedLimits ? 0.1 : 1.0,
+        };
+        var agent = new DQNAgent<double>(SmallDqn());
+        await Build(agent, Options(scaled: true));
+        var loaded = new DQNAgent<double>(SmallDqn());
+        loaded.Deserialize(agent.Serialize());
+
+        var whole = await Build(agent, Options(scaled: false));
+        var continued = await Build(loaded, Options(scaled: false));
+
+        var scaling = loaded.Scaling ?? throw new InvalidOperationException("The loaded agent holds no scaling.");
+        Assert.Equal(fixedLimits ? 0.1 : 1.0, scaling.RewardScale);
+        Assert.Equal(!fixedLimits, scaling.NormalizesRewards);
+        // Every episode shows its first observation and the five that follow.
+        Assert.Equal(fixedLimits ? 0L : 48L, scaling.Observations.Count);
+        var raw = new Vector<double>(new[] { 120.0, 0.5 });
+        Assert.Equal(whole.Predict(raw).ToArray(), continued.Predict(raw).ToArray());
+        Assert.NotEqual(continued.Predict(raw).ToArray(), loaded.Predict(raw).ToArray());
+    }
+
+    [Fact]
+    public async Task AnotherObservationScaling_IsRefusedForATrainedAgent()
+    {
+        var agent = new DQNAgent<double>(SmallDqn());
+        await Build(agent, new RLTrainingOptions<double>
+        {
+            Environment = new ScriptedEnvironment(3), Episodes = 1, LogFrequency = 0, NormalizeObservations = true,
+        });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Build(agent, new RLTrainingOptions<double>
+        {
+            Environment = new ScriptedEnvironment(3), Episodes = 1, LogFrequency = 0, ObservationLimits = new[] { 200.0, 0.5 },
+        }));
     }
 
     [Theory]
