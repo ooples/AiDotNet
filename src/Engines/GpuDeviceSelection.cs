@@ -41,7 +41,7 @@ internal static class GpuDeviceSelection
 
         if (!CudaBackend.IsCudaAvailable) return;   // detection decides what to use instead
 
-        if (TryInstall(index, out string? reason))
+        if (TryInstall(index, current, out string? reason))
         {
             System.Diagnostics.Trace.TraceInformation($"[AiDotNet] GPU device {index} selected.");
             return;
@@ -53,13 +53,13 @@ internal static class GpuDeviceSelection
         // Detection adopts whatever GPU engine is current, so a previous build's device would otherwise stay selected.
         // Select the first GPU explicitly; when it cannot be initialized either, the current engine is left for
         // detection, which keeps its CPU fallback.
-        if (current is not null && current != 0) TryInstall(0, out _);
+        if (current is not null && current != 0) TryInstall(0, current, out _);
     }
 
     /// <summary>
     /// Initializes a CUDA backend on <paramref name="index"/> and, only once that succeeded, makes it the current engine.
     /// </summary>
-    private static bool TryInstall(int index, out string? reason)
+    private static bool TryInstall(int index, int? previous, out string? reason)
     {
         var backend = new CudaBackend(index);
         if (!backend.IsAvailable)
@@ -70,6 +70,12 @@ internal static class GpuDeviceSelection
         }
 
         AiDotNetEngine.Current = new DirectGpuTensorEngine(new DirectGpuEngine(backend));
+        if (previous is int ordinal && ordinal != index)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                $"[AiDotNet] Switched the process-wide CUDA engine from device {ordinal} to {index}. " +
+                "Existing models that use the current engine will also use the new device.");
+        }
         reason = null;
         return true;
     }

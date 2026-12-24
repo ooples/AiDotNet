@@ -166,15 +166,13 @@ public class GpuAccelerationConfig
     /// <summary>
     /// Gets or sets the GPU device index to use if multiple GPUs are available (default: 0).
     /// </summary>
+    /// <value>A nonnegative CUDA device ordinal. Zero selects the first device.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> If you have multiple GPUs, specify which one to use:
-    /// - 0: First GPU (default)
-    /// - 1: Second GPU
-    /// - etc.
-    ///
-    /// The system will enumerate available GPUs and select the one at this index.
-    /// If the specified index doesn't exist, falls back to the first available GPU.
-    /// </para>
+    /// <para>Device selection changes the process-wide engine and persists after the build. Switching devices
+    /// also affects existing models that consult the current engine. Finish outstanding work before switching.
+    /// Use separate processes for concurrent jobs that require independent CUDA devices.</para>
+    /// <para><b>For Beginners:</b> Select 0 for the first GPU or 1 for the second. If a requested CUDA device
+    /// is unavailable, the builder tries the first one. Other backends use their default device.</para>
     /// </remarks>
     public int DeviceIndex { get; set; } = 0;
 
