@@ -249,6 +249,12 @@ public partial class SparseVariationalGaussianProcess<T> : GaussianProcessBase<T
         _LKuu = Matrix<T>.Empty();
     }
 
+    /// <inheritdoc/>
+    private protected override void ValidateKernelSelection(int[] active, int width)
+    {
+        Kernels.KernelColumnSelection.SelectColumns(_kernel, active, width);
+    }
+
     /// <summary>
     /// Trains the SVGP model using variational inference and gradient-based optimization.
     /// </summary>
@@ -278,7 +284,7 @@ public partial class SparseVariationalGaussianProcess<T> : GaussianProcessBase<T
     /// After training, the model can make predictions with uncertainty estimates.
     /// </para>
     /// </remarks>
-    public override void Fit(Matrix<T> X, Vector<T> y)
+    protected override void FitCore(Matrix<T> X, Vector<T> y)
     {
         _X = X;
         _y = y;
@@ -355,7 +361,7 @@ public partial class SparseVariationalGaussianProcess<T> : GaussianProcessBase<T
         double step = ComputeInducingStepScale();
         if (step <= 0) return;
 
-        double best = Convert.ToDouble(_numOps.ToDouble(ComputeELBO()));
+        double best = _numOps.ToDouble(ComputeELBOCore(CalculateKernelMatrix(_inducingPoints, _X)));
 
         for (int sweep = 0; sweep < sweeps; sweep++)
         {
@@ -612,7 +618,7 @@ public partial class SparseVariationalGaussianProcess<T> : GaussianProcessBase<T
     }
 
     /// <inheritdoc/>
-    public override (T mean, T variance) Predict(Vector<T> x)
+    protected override (T mean, T variance) PredictCore(Vector<T> x)
     {
         if (_inducingPoints.IsEmpty || _variationalMean.IsEmpty)
         {
@@ -631,7 +637,7 @@ public partial class SparseVariationalGaussianProcess<T> : GaussianProcessBase<T
         T mean = engine.DotProduct(KuuInvKStar, _variationalMean);
 
         // Predictive variance: k** - k*^T * Kuu^(-1) * k* + k*^T * Kuu^(-1) * S * Kuu^(-1) * k*
-        T kStarStar = _kernel.Calculate(x, x);
+        T kStarStar = OnSelection(_kernel).Calculate(x, x);
 
         // First term: k** - k*^T * Kuu^(-1) * k*
         T variance = _numOps.Subtract(kStarStar, engine.DotProduct(kStar, KuuInvKStar));
@@ -652,10 +658,11 @@ public partial class SparseVariationalGaussianProcess<T> : GaussianProcessBase<T
     public override void UpdateKernel(IKernelFunction<T> kernel)
     {
         if (_X.IsEmpty && !_inducingPoints.IsEmpty) throw WithoutTrainingRows(nameof(UpdateKernel));
+        ResetSelectedKernels();
         _kernel = kernel;
-        if (!_X.IsEmpty && !_y.IsEmpty)
+        if (TrainingDataIsCurrent && !_X.IsEmpty && !_y.IsEmpty)
         {
-            Fit(_X, _y);
+            FitCore(_X, _y);
         }
     }
 
@@ -688,6 +695,7 @@ public partial class SparseVariationalGaussianProcess<T> : GaussianProcessBase<T
     /// </remarks>
     public T ComputeELBO()
     {
+        EnsureFitIsCurrent();
         if (_X.IsEmpty)
             return _inducingPoints.IsEmpty ? _numOps.Zero : throw WithoutTrainingRows(nameof(ComputeELBO));
 
@@ -764,11 +772,12 @@ public partial class SparseVariationalGaussianProcess<T> : GaussianProcessBase<T
     private Matrix<T> CalculateKernelMatrix(Matrix<T> X1, Matrix<T> X2)
     {
         var K = new Matrix<T>(X1.Rows, X2.Rows);
+        var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < X1.Rows; i++)
         {
             for (int j = 0; j < X2.Rows; j++)
             {
-                K[i, j] = _kernel.Calculate(X1.GetRow(i), X2.GetRow(j));
+                K[i, j] = selectedKernel.Calculate(X1.GetRow(i), X2.GetRow(j));
             }
         }
         return K;
@@ -780,9 +789,10 @@ public partial class SparseVariationalGaussianProcess<T> : GaussianProcessBase<T
     private Vector<T> CalculateKernelVector(Matrix<T> X, Vector<T> x)
     {
         var k = new Vector<T>(X.Rows);
+        var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < X.Rows; i++)
         {
-            k[i] = _kernel.Calculate(X.GetRow(i), x);
+            k[i] = selectedKernel.Calculate(X.GetRow(i), x);
         }
         return k;
     }

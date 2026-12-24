@@ -939,18 +939,20 @@ public class ClassifierSerializationRoundTripTests
     public async Task HistGradientBoosting_SerializeRoundTrip_PredictionsMatch()
     {
         var (trainX, trainY) = CreateBinaryData(100, 3, separation: 5.0, seed: 42);
-        var classifier = new HistGradientBoostingClassifier<double>(
-            maxBins: 32, maxDepth: 3, nEstimators: 5, learningRate: 0.1,
-            minSamplesLeaf: 5, seed: 42);
+        var classifier = new HistGradientBoostingClassifier<double>(new HistGradientBoostingClassifierOptions<double>
+        {
+            MaxBins = 32, MaxDepth = 3, NumberOfIterations = 5, MinSamplesLeaf = 5, Seed = 42,
+        });
         classifier.Train(trainX, trainY);
 
         var testX = CreateRandomMatrix(10, 3, seed: 2400);
         var original = classifier.Predict(testX);
 
         var bytes = classifier.Serialize();
-        var restored = new HistGradientBoostingClassifier<double>(
-            maxBins: 32, maxDepth: 3, nEstimators: 5, learningRate: 0.1,
-            minSamplesLeaf: 5, seed: 42);
+        var restored = new HistGradientBoostingClassifier<double>(new HistGradientBoostingClassifierOptions<double>
+        {
+            MaxBins = 32, MaxDepth = 3, NumberOfIterations = 5, MinSamplesLeaf = 5, Seed = 42,
+        });
         restored.Deserialize(bytes);
         var restoredPreds = restored.Predict(testX);
 
@@ -961,9 +963,10 @@ public class ClassifierSerializationRoundTripTests
     public async Task HistGradientBoosting_DeepCopy_PreservesTrainedState()
     {
         var (trainX, trainY) = CreateBinaryData(100, 3, separation: 5.0, seed: 42);
-        var classifier = new HistGradientBoostingClassifier<double>(
-            maxBins: 32, maxDepth: 3, nEstimators: 5, learningRate: 0.1,
-            minSamplesLeaf: 5, seed: 42);
+        var classifier = new HistGradientBoostingClassifier<double>(new HistGradientBoostingClassifierOptions<double>
+        {
+            MaxBins = 32, MaxDepth = 3, NumberOfIterations = 5, MinSamplesLeaf = 5, Seed = 42,
+        });
         classifier.Train(trainX, trainY);
 
         var testX = CreateRandomMatrix(10, 3, seed: 2400);
@@ -979,9 +982,10 @@ public class ClassifierSerializationRoundTripTests
     public async Task HistGradientBoosting_TrainAndPredict_AchievesReasonableAccuracy()
     {
         var (trainX, trainY) = CreateBinaryData(120, 3, separation: 5.0, seed: 42);
-        var classifier = new HistGradientBoostingClassifier<double>(
-            maxBins: 64, maxDepth: 4, nEstimators: 20, learningRate: 0.1,
-            minSamplesLeaf: 5, seed: 42);
+        var classifier = new HistGradientBoostingClassifier<double>(new HistGradientBoostingClassifierOptions<double>
+        {
+            MaxBins = 64, MaxDepth = 4, NumberOfIterations = 20, MinSamplesLeaf = 5, Seed = 42,
+        });
         classifier.Train(trainX, trainY);
 
         var (testX, testY) = CreateBinaryData(40, 3, separation: 5.0, seed: 999);

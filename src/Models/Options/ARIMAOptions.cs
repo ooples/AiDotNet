@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -20,24 +22,25 @@ public class ARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the order of the AutoRegressive (AR) component.
     /// </summary>
-    /// <value>The AR order, defaulting to 1.</value>
+    /// <value>The AR order, 0 by default, as statsmodels' ARIMA.</value>
     /// <remarks>
     /// <para>
     /// The AR order (P) specifies how many previous time steps are used to predict the current value.
     /// For example, P=1 means the model uses only the immediately preceding value.
     /// </para>
     /// <para><b>For Beginners:</b> This controls how many past data points the model looks at to make predictions.
-    /// With the default value of 1, the model only considers what happened in the previous time period. If you set it to 2,
+    /// With a value of 1, the model only considers what happened in the previous time period. If you set it to 2,
     /// it would look at the last two time periods, and so on. Think of it like predicting tomorrow's temperature based on
     /// today's temperature (P=1) versus considering both today and yesterday (P=2). Higher values can capture more complex
     /// patterns but might make the model unnecessarily complicated for simple data.</para>
     /// </remarks>
-    public int P { get; set; } = 1;
+    [PaperDefault(0, Source = "statsmodels 0.15.0, tsa.arima.model.ARIMA: order=(0, 0, 0), seasonal_order=(0, 0, 0, 0)")]
+    public int P { get; set; } = 0;
 
     /// <summary>
     /// Gets or sets the differencing order, or -1 to let the model choose it from the data.
     /// </summary>
-    /// <value>The order, 0 or more, or -1 (the default) for a data-driven choice.</value>
+    /// <value>The order, 0 or more, or -1 to choose it from the data. Default is 0, as statsmodels.</value>
     /// <remarks>
     /// <para>
     /// With -1, the series is differenced while the KPSS test rejects level stationarity at 5%, at most twice (the rule of R's <c>forecast::ndiffs</c>), after any seasonal difference has been taken. Any value of 0 or more is used exactly as given; 0 means no differencing of this kind.
@@ -45,49 +48,52 @@ public class ARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// settled separately, so pin both to fix the differencing completely. The order the fit used is reported
     /// in the model metadata.
     /// </para>
-    /// <para><b>For Beginners:</b> Differencing subtracts from each value the one before it, which removes a trend. Leave this at -1 and the model works out whether
-    /// it is needed. Set 0 to switch it off, or 1 when you already know the series needs it.</para>
+    /// <para><b>For Beginners:</b> Differencing subtracts from each value the one before it, which removes a trend. Set -1 and the model works out whether
+    /// it is needed. Leave it at 0 for none, or set 1 when you already know the series needs it.</para>
     /// </remarks>
-    public int D { get; set; } = -1;
+    [PaperDefault(0, Source = "statsmodels 0.15.0, tsa.arima.model.ARIMA: order=(0, 0, 0), seasonal_order=(0, 0, 0, 0)")]
+    public int D { get; set; } = 0;
 
     /// <summary>
     /// Gets or sets the order of the Moving Average (MA) component.
     /// </summary>
-    /// <value>The MA order, defaulting to 1.</value>
+    /// <value>The MA order, 0 by default, as statsmodels' ARIMA.</value>
     /// <remarks>
     /// <para>
     /// The MA order (Q) specifies how many previous forecast errors are used in the model.
     /// For example, Q=1 means the model incorporates the error from the previous prediction.
     /// </para>
     /// <para><b>For Beginners:</b> This controls how many past prediction errors the model considers.
-    /// With the default value of 1, the model adjusts based on how wrong its most recent prediction was.
+    /// With a value of 1, the model adjusts based on how wrong its most recent prediction was.
     /// Think of it like a weather forecaster who not only looks at yesterday's weather but also considers how wrong
     /// their previous forecast was, learning from their mistakes. If yesterday's prediction was too high, they might
     /// adjust today's prediction downward a bit to compensate.</para>
     /// </remarks>
-    public int Q { get; set; } = 1;
+    [PaperDefault(0, Source = "statsmodels 0.15.0, tsa.arima.model.ARIMA: order=(0, 0, 0), seasonal_order=(0, 0, 0, 0)")]
+    public int Q { get; set; } = 0;
 
     /// <summary>
     /// Gets or sets the seasonal AutoRegressive order for seasonal ARIMA models.
     /// </summary>
-    /// <value>The seasonal AR order, defaulting to 1.</value>
+    /// <value>The seasonal AR order, 0 by default, as statsmodels' ARIMA.</value>
     /// <remarks>
     /// <para>
     /// The seasonal AR order specifies how many previous seasonal time steps are used to predict the current value.
     /// This captures patterns that repeat at regular intervals (e.g., yearly, monthly).
     /// </para>
     /// <para><b>For Beginners:</b> This is similar to the regular P value, but for seasonal patterns.
-    /// It determines how many past seasons influence the current prediction. With the default value of 1,
+    /// It determines how many past seasons influence the current prediction. With a value of 1,
     /// the model considers what happened in the same period last season. For example, when predicting December sales,
     /// it would consider last December's sales. This helps capture yearly patterns like holiday shopping spikes or
     /// seasonal temperature changes.</para>
     /// </remarks>
-    public int SeasonalP { get; set; } = 1;
+    [PaperDefault(0, Source = "statsmodels 0.15.0, tsa.arima.model.ARIMA: order=(0, 0, 0), seasonal_order=(0, 0, 0, 0)")]
+    public int SeasonalP { get; set; } = 0;
 
     /// <summary>
     /// Gets or sets the seasonal differencing order, or -1 to let the model choose it from the data.
     /// </summary>
-    /// <value>The order, 0 or more, or -1 (the default) for a data-driven choice.</value>
+    /// <value>The order, 0 or more, or -1 to choose it from the data. Default is 0, as statsmodels.</value>
     /// <remarks>
     /// <para>
     /// With -1, one seasonal difference is taken when the seasonal pattern is strong (seasonal strength above 0.64, the rule of R's <c>forecast::nsdiffs</c>). Any value of 0 or more is used exactly as given; 0 means no differencing of this kind.
@@ -95,26 +101,28 @@ public class ARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// settled separately, so pin both to fix the differencing completely. The order the fit used is reported
     /// in the model metadata.
     /// </para>
-    /// <para><b>For Beginners:</b> Differencing subtracts from each value the value one full season earlier (the same month last year), which removes a repeating yearly pattern. Leave this at -1 and the model works out whether
-    /// it is needed. Set 0 to switch it off, or 1 when you already know the series needs it.</para>
+    /// <para><b>For Beginners:</b> Differencing subtracts from each value the value one full season earlier (the same month last year), which removes a repeating yearly pattern. Set -1 and the model works out whether
+    /// it is needed. Leave it at 0 for none, or set 1 when you already know the series needs it.</para>
     /// </remarks>
-    public int SeasonalD { get; set; } = -1;
+    [PaperDefault(0, Source = "statsmodels 0.15.0, tsa.arima.model.ARIMA: order=(0, 0, 0), seasonal_order=(0, 0, 0, 0)")]
+    public int SeasonalD { get; set; } = 0;
 
     /// <summary>
     /// Gets or sets the seasonal Moving Average order for seasonal ARIMA models.
     /// </summary>
-    /// <value>The seasonal MA order, defaulting to 1.</value>
+    /// <value>The seasonal MA order, 0 by default, as statsmodels' ARIMA.</value>
     /// <remarks>
     /// <para>
     /// The seasonal MA order specifies how many previous seasonal forecast errors are used in the model.
     /// This helps account for errors that follow seasonal patterns.
     /// </para>
     /// <para><b>For Beginners:</b> This is similar to the regular Q value, but for seasonal prediction errors.
-    /// With the default value of 1, the model considers how wrong its prediction was for the same period last season.
+    /// With a value of 1, the model considers how wrong its prediction was for the same period last season.
     /// For example, if last December's sales forecast was too high, the model might adjust this December's forecast downward.
     /// This helps the model learn from seasonal forecasting mistakes.</para>
     /// </remarks>
-    public int SeasonalQ { get; set; } = 1;
+    [PaperDefault(0, Source = "statsmodels 0.15.0, tsa.arima.model.ARIMA: order=(0, 0, 0), seasonal_order=(0, 0, 0, 0)")]
+    public int SeasonalQ { get; set; } = 0;
 
     /// <summary>
     /// Gets or sets the maximum number of iterations for the optimization algorithm.
@@ -135,41 +143,30 @@ public class ARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the convergence tolerance for the optimization algorithm.
     /// </summary>
-    /// <value>The convergence tolerance, defaulting to 0.00001 (1e-5).</value>
+    /// <value>The search stops when no coefficient can change the log-likelihood per observation by more than this per unit. Default is 1e-8, as statsmodels.</value>
     /// <remarks>
     /// <para>
     /// The algorithm stops when the improvement between iterations is smaller than this tolerance value,
     /// indicating that the model has converged to a solution.
     /// </para>
     /// <para><b>For Beginners:</b> This determines when the model decides it's "good enough" and stops trying to improve.
-    /// The default value of 0.00001 means the model will stop when additional training produces very tiny improvements
-    /// (less than one hundred-thousandth). Think of it like painting a wall - at some point, adding another coat of paint
+    /// Think of it like painting a wall - at some point, adding another coat of paint
     /// makes such a small difference that it's not worth the effort. This parameter defines that "barely noticeable difference"
     /// threshold.</para>
     /// </remarks>
-    public double Tolerance { get; set; } = 1e-5;
+    public double Tolerance { get; set; } = 1e-8;
 
     /// <summary>
-    /// Gets or sets whether to include an intercept (constant term) in the model.
+    /// Gets or sets how many input columns after the first are regressors of the series (statsmodels' <c>exog</c>).
     /// </summary>
-    /// <value>True to include an intercept, defaulting to true.</value>
+    /// <value>0 by default: the input holds only the time.</value>
     /// <remarks>
-    /// <para>
-    /// When true, the model includes a constant term that represents the base level of the time series
-    /// when all other factors are zero.
-    /// </para>
-    /// <para><b>For Beginners:</b> This determines whether the model includes a "starting point" or baseline value.
-    /// With the default value of true, the model can adjust this baseline up or down to better fit the data.
-    /// Think of it like setting a thermostat - the intercept is like the base temperature setting, and the other
-    /// parameters make adjustments from there. Having an intercept usually improves predictions, especially when
-    /// your data doesn't naturally center around zero.</para>
-    /// <para>
-    /// The constant is the level of an undifferenced series and the drift of a once-differenced one. It is fitted
-    /// only while the regular and seasonal differencing orders sum to at most one: past that it would be a
-    /// quadratic trend, which is not fitted (the rule <c>forecast::auto.arima</c> applies).
-    /// </para>
+    /// <para>The series is then a regression on those columns with errors that follow this model, all estimated together.
+    /// Every regressor value must be present, and a forecast needs the regressors of each step up to it.</para>
+    /// <para><b>For Beginners:</b> Use this when something you know in advance drives the series, such as price or
+    /// temperature. Column 0 stays the time; put the drivers in the columns after it.</para>
     /// </remarks>
-    public bool FitIntercept { get; set; } = true;
+    public int ExogenousCount { get; set; } = 0;
 
     /// <summary>
     /// Gets or sets a value indicating whether to enable anomaly detection during and after training.
@@ -214,12 +211,11 @@ public class ARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets whether a seasonal period is looked for when <c>SeasonalPeriod</c> is 0.
     /// </summary>
-    /// <value><c>true</c> (the default) to detect the period from the data; <c>false</c> to treat a period of 0 as
-    /// no seasonality.</value>
+    /// <value><c>false</c> (the default) to treat a period of 0 as no seasonality; <c>true</c> to detect the period from the data.</value>
     /// <remarks>
     /// <para>The period is the lag at which the autocorrelation of the differenced series peaks, when that peak is
     /// strong and the series holds at least three full cycles.</para>
-    /// <para><b>For Beginners:</b> Monthly data with a yearly cycle has period 12. Left on, the model finds it.</para>
+    /// <para><b>For Beginners:</b> Monthly data with a yearly cycle has period 12. Turned on, the model finds it.</para>
     /// </remarks>
-    public bool AutoDetectSeasonality { get; set; } = true;
+    public bool AutoDetectSeasonality { get; set; } = false;
 }

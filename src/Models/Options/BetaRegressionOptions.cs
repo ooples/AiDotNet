@@ -77,16 +77,58 @@ public class BetaRegressionOptions : ModelOptions
     public double LearningRate { get; set; } = 0.5;
 
     /// <summary>
-    /// Gets or sets whether to use regularization.
+    /// Gets or sets the L1 penalty on the coefficients of the mean model: large enough, it sets coefficients to exactly 0.
     /// </summary>
-    /// <value>Default is false, as in statsmodels and R's betareg.</value>
-    public bool UseRegularization { get; set; }
+    /// <value>Default is 0. Negative, NaN and infinite values are refused at training.</value>
+    /// <remarks>
+    /// <para>The fit minimizes the negative log-likelihood + w * (L1 * sum|b| + L2 / 2 * sum b^2), without the intercept. w is
+    /// the mean Fisher weight of the rows at the solution, so a strength is relative to one average row and does not
+    /// depend on how precise the data are.</para>
+    /// <para><b>For Beginners:</b> Raise this to make the model ignore features that help little. Put the features on
+    /// similar scales first, because the penalty compares the sizes of their coefficients.</para>
+    /// </remarks>
+    public double L1Regularization { get; set; }
 
     /// <summary>
-    /// Gets or sets the regularization strength.
+    /// Gets or sets the L2 penalty on the coefficients of the mean model, which shrinks them all towards 0.
     /// </summary>
-    /// <value>Default is 0.01.</value>
-    public double RegularizationStrength { get; set; } = 0.01;
+    /// <value>Default is 0 for plain maximum likelihood. Negative, NaN and infinite values are refused at
+    /// training.</value>
+    /// <remarks>
+    /// <para>The fit minimizes the negative log-likelihood + w * (L1 * sum|b| + L2 / 2 * sum b^2), without the intercept. w is
+    /// the mean Fisher weight of the rows at the solution, so a strength is relative to one average row and does not
+    /// depend on how precise the data are.</para>
+    /// <para><b>For Beginners:</b> Raise this if the model fits the training data much better than new data.</para>
+    /// </remarks>
+    public double L2Regularization { get; set; }
+
+    /// <summary>
+    /// Gets or sets the L1 penalty on the coefficients of the precision model: large enough, it sets coefficients to exactly 0.
+    /// </summary>
+    /// <value>Default is 0. Negative, NaN and infinite values are refused at training.</value>
+    /// <remarks>
+    /// <para>Has no effect unless <see cref="ModelVariablePrecision"/> is set: a constant precision has no coefficients.</para>
+    /// <para>The fit minimizes the negative log-likelihood + w * (L1 * sum|b| + L2 / 2 * sum b^2), without the intercept. w is
+    /// the mean Fisher weight of the rows at the solution, so a strength is relative to one average row and does not
+    /// depend on how precise the data are.</para>
+    /// <para><b>For Beginners:</b> Raise this to make the model ignore features that help little. Put the features on
+    /// similar scales first, because the penalty compares the sizes of their coefficients.</para>
+    /// </remarks>
+    public double PrecisionL1Regularization { get; set; }
+
+    /// <summary>
+    /// Gets or sets the L2 penalty on the coefficients of the precision model, which shrinks them all towards 0.
+    /// </summary>
+    /// <value>Default is 0 for plain maximum likelihood. Negative, NaN and infinite values are refused at
+    /// training.</value>
+    /// <remarks>
+    /// <para>Has no effect unless <see cref="ModelVariablePrecision"/> is set: a constant precision has no coefficients.</para>
+    /// <para>The fit minimizes the negative log-likelihood + w * (L1 * sum|b| + L2 / 2 * sum b^2), without the intercept. w is
+    /// the mean Fisher weight of the rows at the solution, so a strength is relative to one average row and does not
+    /// depend on how precise the data are.</para>
+    /// <para><b>For Beginners:</b> Raise this if the model fits the training data much better than new data.</para>
+    /// </remarks>
+    public double PrecisionL2Regularization { get; set; }
 
     /// <summary>
     /// When true, target values of exactly 0 or 1 are compressed into the open interval (0,1) using the
