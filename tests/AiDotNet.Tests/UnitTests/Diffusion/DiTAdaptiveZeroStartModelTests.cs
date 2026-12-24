@@ -43,7 +43,7 @@ public class DiTAdaptiveZeroStartModelTests
         ["LuminaT2XModel"] = (Dit | TransformerZeroStart.FinalModulation, "Alpha-VLLM/Lumina-T2X"),
     };
 
-    /// <summary>The models that keep the DiT paper's start as an assumption, by the reason their own is unknown.</summary>
+    /// <summary>The models whose official start values are not known. They keep the DiT paper's start as an assumption; the key says why.</summary>
     private static readonly Dictionary<string, string[]> Assumed = new()
     {
         ["the official network code states no start"] = new[]
