@@ -106,6 +106,17 @@ public class Wav2Vec2PretrainingReferenceTests
             Assert.Equal((first[i] + last[i]) / 2, mean[i], 12);
             Assert.Equal((0.25 * first[i]) + (0.75 * last[i]), weighted[i], 12);
         }
+        var singleton = new Tensor<double>(waveform.ToArray(), new[] { 1, 3200 });
+        var embeddings = model.ExtractEmbeddings(singleton);
+        var layer = model.ExtractLayerFeatures(singleton, 0);
+        var combined = model.ExtractWeightedFeatures(singleton);
+        Assert.Equal(new[] { 1, 9, 16 }, embeddings.Shape.ToArray());
+        Assert.Equal(new[] { 1, 9, 16 }, layer.Shape.ToArray());
+        Assert.Equal(new[] { 1, 9, 16 }, combined.Shape.ToArray());
+        Assert.Equal(last, embeddings.ToArray());
+        Assert.Equal(first, layer.ToArray());
+        Assert.Equal(mean, combined.ToArray());
+
         Assert.Throws<ArgumentOutOfRangeException>(() => model.ExtractLayerFeatures(waveform, 2));
         Assert.Throws<ArgumentException>(() => model.ExtractWeightedFeatures(waveform, new[] { 1.0 }));
     }
@@ -149,6 +160,26 @@ public class Wav2Vec2PretrainingReferenceTests
         Assert.Throws<ArgumentException>(() => Create(new Wav2Vec2PretrainingOptions { CodevectorDim = 7 }));
         Assert.Throws<ArgumentException>(() => Create(new Wav2Vec2PretrainingOptions { MaskLength = 0 }));
         Assert.Throws<ArgumentException>(() => Create(new Wav2Vec2PretrainingOptions { LayerDrop = 1 }));
+        Assert.Throws<ArgumentException>(() => new Wav2Vec2PretrainingOptions { LearningRate = 0 }.Validate());
+        Assert.Throws<ArgumentException>(() => new Wav2Vec2ModelOptions { LearningRate = double.NaN }.Validate());
+        Assert.Throws<ArgumentException>(() => new Wav2Vec2PretrainingOptions { ContrastiveTemperature = double.PositiveInfinity }.Validate());
+        Assert.Throws<ArgumentException>(() => new Wav2Vec2PretrainingOptions { FeatureGradientScale = double.NaN }.Validate());
+        Assert.Throws<ArgumentException>(() => new Wav2Vec2PretrainingOptions { DiversityWeight = -1 }.Validate());
+        Assert.Throws<ArgumentException>(() => new Wav2Vec2PretrainingOptions { FeaturePenaltyWeight = double.PositiveInfinity }.Validate());
+        new Wav2Vec2PretrainingOptions { FeatureGradientScale = 0, DiversityWeight = 0, FeaturePenaltyWeight = 0 }.Validate();
+    }
+
+    [Fact]
+    public void Pretraining_CopyPreservesSettingsAndSeed()
+    {
+        var source = Small();
+        source.Seed = 77;
+        var copy = new Wav2Vec2PretrainingOptions(source);
+        foreach (var property in typeof(Wav2Vec2PretrainingOptions).GetProperties())
+            Assert.Equal(property.GetValue(source), property.GetValue(copy));
+        copy.Seed = 42;
+        Assert.Equal(77, source.Seed);
+        Assert.Throws<ArgumentNullException>(() => new Wav2Vec2PretrainingOptions(null!));
     }
 
     [Fact]
