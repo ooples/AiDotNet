@@ -4,6 +4,8 @@ using System.Threading.Tasks;
 using AiDotNet.Diffusion.Conditioning;
 using AiDotNet.Enums;
 using AiDotNet.ModelLoading.Pretrained;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Training;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Diffusion.Conditioning;
@@ -247,6 +249,68 @@ public class SigLIP2TextConditionerPaperTests
         var model = new SigLIP2TextConditioner<float>(TextEncoderReference.Tokenizer(), options: new SigLIP2TextConditionerOptions { Variant = variant });
         long block = 4 * (h * h + h) + (h * f + f) + (f * h + h) + 4 * h;
         Assert.Equal((256000 + 64) * h + layers * block + 2 * h + h * h + h, model.ParameterCount);
+    }
+}
+
+/// <summary>Dropout on the shared training path for the CLIP and T5 text stacks.</summary>
+public class TextEncoderDropoutTests
+{
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TrainingRedrawsSeededMasksAndPredictionRemainsDeterministic(bool t5)
+    {
+        await Task.Yield();
+        var input = new Tensor<float>(Enumerable.Range(1, 8).Select(i => (float)i).ToArray(), new[] { 1, 8 });
+        var target = new Tensor<float>(Enumerable.Range(0, 128).Select(i => (float)Math.Cos(i)).ToArray(), new[] { 1, 8, 16 });
+
+        (float[] Prediction, float[] Parameters, float[] First, float[] Second) Run(double rate)
+        {
+            var architecture = new NeuralNetworkArchitecture<float>(InputType.TwoDimensional, NeuralNetworkTaskType.Custom,
+                complexity: NetworkComplexity.Deep, inputSize: 1) { RandomSeed = 1337 };
+            var tokenizer = AiDotNet.Tokenization.ClipTokenizerFactory.CreateShapeCompatibleForTesting(32);
+            using TextConditioningBase<float> model = t5
+                ? new T5TextConditioner<float>(tokenizer, architecture, new T5TextConditionerOptions
+                {
+                    HiddenSize = 16, NumLayers = 1, NumHeads = 2, VocabularySize = 32, FeedForwardSize = 64,
+                    KeyValueSize = 8, DropoutRate = rate, Seed = 1337
+                })
+                : new SigLIP2TextConditioner<float>(tokenizer, architecture, new SigLIP2TextConditionerOptions
+                {
+                    HiddenSize = 16, NumLayers = 1, NumHeads = 2, VocabularySize = 32, IntermediateSize = 64,
+                    AttentionDropout = rate, Seed = 1337
+                });
+            model.SetTrainingMode(false);
+            var prediction = model.Predict(input).ToArray();
+            Assert.Equal(prediction, model.Predict(input).ToArray());
+            model.SetTrainingMode(true);
+
+            float[] Step()
+            {
+                using var capture = CompiledStepRandom<float>.CaptureDraws();
+                model.Train(input, target);
+                // Replays overwrite their recorded masks in place. Snapshot this step's masks.
+                return capture.Draws.Cast<Tensor<float>>().SelectMany(mask => mask.ToArray()).ToArray();
+            }
+
+            var first = Step();
+            var second = Step();
+            return (prediction, model.GetParameters().ToArray(), first, second);
+        }
+
+        var off = Run(0.0);
+        var on = Run(0.1);
+        var repeat = Run(0.1);
+        Assert.Equal(off.Prediction, on.Prediction);
+        Assert.Empty(off.First);
+        Assert.Empty(off.Second);
+        Assert.NotEmpty(on.First);
+        Assert.NotEmpty(on.Second);
+        Assert.NotEqual(on.First, on.Second);
+        Assert.Equal(on.First, repeat.First);
+        Assert.Equal(on.Second, repeat.Second);
+        Assert.Equal(on.Parameters, repeat.Parameters);
+        Assert.NotEqual(off.Parameters, on.Parameters);
     }
 }
 
