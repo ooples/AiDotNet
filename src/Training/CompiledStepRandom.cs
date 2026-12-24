@@ -161,6 +161,20 @@ public static class CompiledStepRandom<T>
     }
 
     /// <summary>
+    /// A one-element tensor of a value the caller may change between steps, such as an objective weight. As a scalar
+    /// operand the value would be a constant of the compiled plan; here every replay reads it again.
+    /// </summary>
+    internal static Tensor<T> PerStepScalar(Func<T> read)
+    {
+        Guard.NotNull(read);
+        void Fill(Tensor<T> scalar) => scalar.AsWritableSpan()[0] = read();
+        var value = new Tensor<T>(new[] { 1 });
+        Fill(value);
+        RecordDerived(value, Fill);
+        return value;
+    }
+
+    /// <summary>
     /// Registers an already-allocated per-step random tensor (such as a <see cref="NeuralNetworks.Layers.DropoutLayer{T}"/>
     /// mask) with the active plan recording so every compiled replay refills it in place, including when the same layer
     /// instance is invoked multiple times within one forward pass.

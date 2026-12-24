@@ -7609,6 +7609,14 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     protected virtual Tensor<T>? ConsumeAuxiliaryTapeLoss() => null;
 
     /// <summary>
+    /// Which auxiliary terms the training objective has now. A compiled plan contains the terms its trace had, so when
+    /// this changes the step is compiled again and the optimizer's state moves to the new plan.
+    /// </summary>
+    internal virtual int AuxiliaryObjectiveKey => 0;
+
+    private int _fusedAuxiliaryObjectiveKey;
+
+    /// <summary>
     /// The number of examples in the current step's logical batch when a forward sees only part of it: across an
     /// accumulated step's micro-batches, and across the ranks of data-parallel training. Null when each forward is the
     /// whole batch. Micro-batch and rank losses are means over their own examples, combined by weights that sum to one,
@@ -20814,6 +20822,14 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 _cachedCompiledLocalLoss = compiledLocalLoss;
             }
         }
+
+        int auxiliaryObjectiveKey = AuxiliaryObjectiveKey;
+        if (FusedSession.IsCommitted && auxiliaryObjectiveKey != _fusedAuxiliaryObjectiveKey)
+        {
+            (resolvedOptimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.CarryLiveFusedStateToNextPlan();
+            FusedSession.Reset(stickyDisable: false);
+        }
+        _fusedAuxiliaryObjectiveKey = auxiliaryObjectiveKey;
 
         _lastFusedForwardInput = input;
         Func<Tensor<T>, Tensor<T>> stepForward;
