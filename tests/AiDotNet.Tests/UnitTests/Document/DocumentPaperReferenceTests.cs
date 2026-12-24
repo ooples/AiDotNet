@@ -636,6 +636,44 @@ public sealed class DocumentPaperReferenceTests
         };
     }
 
+    // Writes the second layer lists that files of earlier versions hold.
+    private sealed class DessurtWithSecondLists : AiDotNet.Document.PixelToSequence.Dessurt<double>
+    {
+        private readonly bool _writesLists;
+
+        public DessurtWithSecondLists(NeuralNetworkArchitecture<double> architecture, bool writesLists)
+            : base(architecture, options: new DessurtOptions { ImageSize = 32, MaxSequenceLength = 8, EncoderDim = 32, DecoderDim = 32, EncoderLayers = 1, DecoderLayers = 1, NumHeads = 2, VocabSize = 64 })
+            => _writesLists = writesLists;
+
+        protected override System.Collections.Generic.IEnumerable<GeneratedAdditionalLayerGroup> GetGeneratedAdditionalLayerGroups()
+        {
+            foreach (var group in base.GetGeneratedAdditionalLayerGroups()) yield return group;
+            if (!_writesLists) yield break;
+            var second = new AiDotNet.NeuralNetworks.Layers.DenseLayer<double>(2, (AiDotNet.Interfaces.IActivationFunction<double>)new AiDotNet.ActivationFunctions.IdentityActivation<double>());
+            second.Forward(new Tensor<double>(new[] { 1, 3 }));
+            foreach (string list in new[] { "_encoderLayersList", "_decoderLayersList" })
+                yield return new GeneratedAdditionalLayerGroup(
+                    "AiDotNet.Document.PixelToSequence.Dessurt<T>::" + list, () => new AiDotNet.Interfaces.ILayer<double>[] { second }, replace: null);
+        }
+    }
+
+    [Fact]
+    public void Dessurt_LoadsAFileThatHoldsTheUnusedSecondLists()
+    {
+        NeuralNetworkArchitecture<double> Architecture() => new(
+            inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
+            inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4);
+        var page = ConstantPage(32, 0.5);
+        using var saved = new DessurtWithSecondLists(Architecture(), writesLists: true);
+        var expected = saved.Predict(page).ToArray();
+        byte[] file = saved.Serialize();
+
+        using var loaded = new DessurtWithSecondLists(Architecture(), writesLists: false);
+        Assert.True(file.Length > loaded.Serialize().Length);
+        loaded.Deserialize(file);
+        Assert.Equal(expected, loaded.Predict(page).ToArray());
+    }
+
     [Theory]
     [InlineData("Dessurt")]
     [InlineData("MATCHA")]

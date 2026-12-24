@@ -221,6 +221,11 @@ public partial class MATCHA<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>, I
         Layers.AddRange(decoderLayers);
     }
 
+    // Earlier versions also saved second lists of the layers, which no forward pass read.
+    private protected override bool IsUnusedSavedLayerGroup(string stableId)
+        => stableId is "AiDotNet.Document.PixelToSequence.MATCHA<T>::_encoderLayersList"
+            or "AiDotNet.Document.PixelToSequence.MATCHA<T>::_decoderLayersList" || base.IsUnusedSavedLayerGroup(stableId);
+
     private void EnsureNativeInitialized()
     {
         if (!_useNativeMode || _nativeLayersInitialized)

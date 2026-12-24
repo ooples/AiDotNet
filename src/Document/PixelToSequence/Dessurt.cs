@@ -246,6 +246,11 @@ public partial class Dessurt<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>
         Layers.AddRange(decoderLayers);
     }
 
+    // Earlier versions also saved second lists of the layers, which no forward pass read.
+    private protected override bool IsUnusedSavedLayerGroup(string stableId)
+        => stableId is "AiDotNet.Document.PixelToSequence.Dessurt<T>::_encoderLayersList"
+            or "AiDotNet.Document.PixelToSequence.Dessurt<T>::_decoderLayersList" || base.IsUnusedSavedLayerGroup(stableId);
+
     /// <summary>
     /// Ensures native layers and embeddings are initialized on first use.
     /// </summary>
