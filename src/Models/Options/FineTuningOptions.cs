@@ -7,8 +7,12 @@ using AiDotNet.Interfaces;
 /// </summary>
 /// <remarks>
 /// <para>
-/// This class provides a comprehensive set of options that cover all fine-tuning method categories.
-/// Each method type uses the relevant subset of options.
+/// Each method uses the options that belong to it. An option that is null stands for the method's own value, from its paper or
+/// its authors' code.
+/// </para>
+/// <para>
+/// LoRA, mixed precision, compilation and checkpoints are set once for the whole build, with <c>ConfigureLoRA</c>,
+/// <c>ConfigureMixedPrecision</c>, <c>ConfigureJitCompilation</c> and <c>ConfigureCheckpointManager</c>, and hold for fine-tuning too.
 /// </para>
 /// <para><b>For Beginners:</b> These settings control how the fine-tuning process works.
 /// Most settings have sensible defaults based on research papers, so you can start with
@@ -28,9 +32,11 @@ public class FineTuningOptions<T> : ModelOptions
     /// Gets or sets the learning rate for fine-tuning.
     /// </summary>
     /// <remarks>
-    /// Default: 1e-5 (suitable for most preference methods)
+    /// Default: null, the method's own rate: 2e-5 for SFT, RRHF and Constitutional AI, 1e-5 for RSO, 5e-6 for KTO and PRO, 3e-6 for RLHF,
+    /// 1e-6 for IPO, SimPO, CPO, ORPO and GRPO, 5e-7 for DPO, RDPO and SPIN. It rises during <see cref="WarmupRatio"/> and then falls
+    /// linearly to zero.
     /// </remarks>
-    public double LearningRate { get; set; } = 1e-5;
+    public double? LearningRate { get; set; }
 
     /// <summary>
     /// Gets or sets the batch size for training.
@@ -40,7 +46,11 @@ public class FineTuningOptions<T> : ModelOptions
     /// <summary>
     /// Gets or sets the number of training epochs.
     /// </summary>
-    public int Epochs { get; set; } = 3;
+    /// <remarks>
+    /// Default: null, the method's own number: 1 for DPO, RDPO, SimPO and RLHF, 2 for PRO, 3 for the others. SPIN trains this many
+    /// epochs in each round.
+    /// </remarks>
+    public int? Epochs { get; set; }
 
     /// <summary>
     /// Gets or sets the gradient accumulation steps.
@@ -51,7 +61,7 @@ public class FineTuningOptions<T> : ModelOptions
     public int GradientAccumulationSteps { get; set; } = 1;
 
     /// <summary>
-    /// Gets or sets the maximum gradient norm for clipping.
+    /// Gets or sets the maximum gradient norm for clipping, or zero for no clipping.
     /// </summary>
     public double MaxGradientNorm { get; set; } = 1.0;
 
@@ -72,22 +82,28 @@ public class FineTuningOptions<T> : ModelOptions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Controls the strength of the KL penalty from the reference model.
-    /// Higher beta = stay closer to reference model.
+    /// The higher it is, the closer the model stays to the reference model. IPO's paper calls it τ, RSO's γ. SimPO has
+    /// <see cref="SimPOBeta"/> instead.
     /// </para>
-    /// <para>Default: 0.1 (DPO paper recommendation)</para>
+    /// <para>Default: null, the method's own value: 0.05 for RSO, 0.1 for DPO, RDPO, IPO, KTO, CPO and SPIN.</para>
     /// </remarks>
-    public double Beta { get; set; } = 0.1;
+    public double? Beta { get; set; }
 
     /// <summary>
     /// Gets or sets the label smoothing factor for preference learning.
     /// </summary>
     /// <remarks>
-    /// Default: 0.0 (no smoothing). Values like 0.1 can help with noisy preferences.
+    /// The share of preferences that may be the wrong way round. Default: 0.0. Used by DPO, RDPO, SimPO, CPO, RSO and SPIN.
     /// </remarks>
     public double LabelSmoothing { get; set; } = 0.0;
 
     // ========== SimPO-Specific Parameters ==========
+
+    /// <summary>
+    /// Gets or sets how strongly SimPO weights the difference between the answers.
+    /// </summary>
+    /// <remarks>Default: null, which is 2.0 as in the authors' code.</remarks>
+    public double? SimPOBeta { get; set; }
 
     /// <summary>
     /// Gets or sets the gamma parameter for SimPO length normalization.
@@ -100,6 +116,14 @@ public class FineTuningOptions<T> : ModelOptions
     /// <para>Default: 0.5 (SimPO paper recommendation)</para>
     /// </remarks>
     public double SimPOGamma { get; set; } = 0.5;
+
+    // ========== CPO-Specific Parameters ==========
+
+    /// <summary>
+    /// Gets or sets the weight of the chosen answers' negative log-likelihood in CPO's loss.
+    /// </summary>
+    /// <remarks>Default: null, which is 1.0 as in the paper.</remarks>
+    public double? CPOAlpha { get; set; }
 
     // ========== ORPO-Specific Parameters ==========
 
@@ -147,9 +171,9 @@ public class FineTuningOptions<T> : ModelOptions
     /// <para>
     /// Controls the KL penalty to prevent the model from diverging too far from the reference.
     /// </para>
-    /// <para>Default: 0.02</para>
+    /// <para>Default: null, the paper's value: 0.02 for RLHF and 0.04 for GRPO.</para>
     /// </remarks>
-    public double KLCoefficient { get; set; } = 0.02;
+    public double? KLCoefficient { get; set; }
 
     /// <summary>
     /// Gets or sets the PPO clip range.
@@ -178,17 +202,14 @@ public class FineTuningOptions<T> : ModelOptions
     /// <summary>
     /// Gets or sets the discount factor for rewards.
     /// </summary>
-    public double Gamma { get; set; } = 0.99;
-
-    /// <summary>
-    /// Gets or sets the value function coefficient for PPO.
-    /// </summary>
-    public double ValueCoefficient { get; set; } = 0.5;
+    /// <remarks>Default: 1.0, no discount, as in the InstructGPT paper.</remarks>
+    public double Gamma { get; set; } = 1.0;
 
     /// <summary>
     /// Gets or sets the entropy coefficient for exploration.
     /// </summary>
-    public double EntropyCoefficient { get; set; } = 0.01;
+    /// <remarks>Used by RLHF. Default: 0, as the InstructGPT paper has no such term.</remarks>
+    public double EntropyCoefficient { get; set; }
 
     // ========== GRPO-Specific Parameters ==========
 
@@ -197,16 +218,29 @@ public class FineTuningOptions<T> : ModelOptions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Number of responses to generate per prompt for group comparison.
+    /// Number of responses to generate per prompt for group comparison. RSO keeps this many of its samples.
     /// </para>
-    /// <para>Default: 8 (DeepSeek recommendation)</para>
+    /// <para>Default: 8, as in Hugging Face's TRL and in the RSO paper. The GRPO paper uses 64.</para>
     /// </remarks>
     public int GRPOGroupSize { get; set; } = 8;
 
     /// <summary>
     /// Gets or sets the GRPO temperature for sampling.
     /// </summary>
-    public double GRPOTemperature { get; set; } = 0.7;
+    /// <remarks>Default: 1.0, the model's own distribution.</remarks>
+    public double GRPOTemperature { get; set; } = 1.0;
+
+    // ========== Methods That Write Answers (RLHF, GRPO, SPIN, RSO, Constitutional AI) ==========
+
+    /// <summary>
+    /// Gets or sets the largest number of tokens the model writes for one answer during training.
+    /// </summary>
+    public int MaxNewTokens { get; set; } = 256;
+
+    /// <summary>
+    /// Gets or sets the id of the token that ends an answer, or null to always write <see cref="MaxNewTokens"/> tokens.
+    /// </summary>
+    public int? EndOfTextToken { get; set; }
 
     // ========== Constitutional AI Parameters ==========
 
@@ -230,19 +264,22 @@ public class FineTuningOptions<T> : ModelOptions
     /// <summary>
     /// Gets or sets the number of critique-revision iterations.
     /// </summary>
-    public int CritiqueIterations { get; set; } = 2;
+    /// <remarks>Default: 4, as in the paper.</remarks>
+    public int CritiqueIterations { get; set; } = 4;
 
     // ========== Ranking-Based Parameters (RSO, RRHF) ==========
 
     /// <summary>
-    /// Gets or sets the margin for ranking loss.
+    /// Gets or sets how far a better answer must be ahead in RRHF's ranking loss.
     /// </summary>
-    public double RankingMargin { get; set; } = 0.1;
+    /// <remarks>Default: 0, as in the paper.</remarks>
+    public double RankingMargin { get; set; }
 
     /// <summary>
-    /// Gets or sets the temperature for ranking softmax.
+    /// Gets or sets how strict RSO's rejection sampling is: near zero it keeps only the best answers, at infinity all of them.
     /// </summary>
-    public double RankingTemperature { get; set; } = 1.0;
+    /// <remarks>Default: 0.5, as in the paper, for rewards whose differences are around one.</remarks>
+    public double RankingTemperature { get; set; } = 0.5;
 
     // ========== Self-Play Parameters (SPIN) ==========
 
@@ -251,129 +288,18 @@ public class FineTuningOptions<T> : ModelOptions
     /// </summary>
     public int SPINIterations { get; set; } = 3;
 
-    // ========== Knowledge Distillation Parameters ==========
-
-    /// <summary>
-    /// Gets or sets the distillation temperature.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Higher temperature produces softer probability distributions.
-    /// </para>
-    /// <para>Default: 2.0</para>
-    /// </remarks>
-    public double DistillationTemperature { get; set; } = 2.0;
-
-    /// <summary>
-    /// Gets or sets the alpha weight between hard and soft labels.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Alpha = 1.0 uses only soft labels, Alpha = 0.0 uses only hard labels.
-    /// </para>
-    /// <para>Default: 0.5 (balanced)</para>
-    /// </remarks>
-    public double DistillationAlpha { get; set; } = 0.5;
-
-    // ========== LoRA/PEFT Integration ==========
-
-    /// <summary>
-    /// Gets or sets whether to use LoRA for parameter-efficient fine-tuning.
-    /// </summary>
-    public bool UseLoRA { get; set; } = false;
-
-    /// <summary>
-    /// Gets or sets the LoRA configuration when UseLoRA is true.
-    /// </summary>
-    public LoRAConfiguration? LoRAConfig { get; set; }
-
-    // ========== Logging and Checkpointing ==========
+    // ========== Logging ==========
 
     /// <summary>
     /// Gets or sets the logging frequency in steps.
     /// </summary>
     public int LoggingSteps { get; set; } = 100;
 
-    /// <summary>
-    /// Gets or sets the checkpoint frequency in steps.
-    /// </summary>
-    public int CheckpointSteps { get; set; } = 500;
-
-    /// <summary>
-    /// Gets or sets the maximum number of checkpoints to keep.
-    /// </summary>
-    public int MaxCheckpoints { get; set; } = 3;
-
     // ========== Advanced Parameters ==========
 
     /// <summary>
     /// Gets or sets the maximum sequence length.
     /// </summary>
+    /// <remarks>If a question and its answer are longer together, the start of the question is cut first.</remarks>
     public int MaxSequenceLength { get; set; } = 2048;
-
-    /// <summary>
-    /// Gets or sets whether to use mixed precision training.
-    /// </summary>
-    public bool UseMixedPrecision { get; set; } = false;
-
-    /// <summary>
-    /// Gets or sets whether to compile the model for faster training.
-    /// </summary>
-    public bool CompileModel { get; set; } = false;
-}
-
-/// <summary>
-/// LoRA configuration for parameter-efficient fine-tuning.
-/// </summary>
-public class LoRAConfiguration
-{
-    /// <summary>
-    /// Gets or sets the LoRA rank (r).
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Lower rank = fewer parameters but less expressiveness.
-    /// </para>
-    /// <para>Default: 16 (good balance)</para>
-    /// </remarks>
-    public int Rank { get; set; } = 16;
-
-    /// <summary>
-    /// Gets or sets the LoRA alpha scaling factor.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: 32 (alpha/rank = 2 is common)</para>
-    /// </remarks>
-    public int Alpha { get; set; } = 32;
-
-    /// <summary>
-    /// Gets or sets the LoRA dropout rate.
-    /// </summary>
-    public double Dropout { get; set; } = 0.1;
-
-    /// <summary>
-    /// Gets or sets which modules to apply LoRA to.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Common choices: ["q_proj", "v_proj"] for attention-only,
-    /// or ["q_proj", "k_proj", "v_proj", "o_proj"] for full attention.
-    /// </para>
-    /// </remarks>
-    public string[] TargetModules { get; set; } = new[] { "q_proj", "v_proj" };
-
-    /// <summary>
-    /// Gets or sets whether to use bias terms in LoRA layers.
-    /// </summary>
-    public string BiasMode { get; set; } = "none";
-
-    /// <summary>
-    /// Gets or sets whether to use quantization (QLoRA).
-    /// </summary>
-    public bool UseQuantization { get; set; } = false;
-
-    /// <summary>
-    /// Gets or sets the quantization bits when UseQuantization is true.
-    /// </summary>
-    public int QuantizationBits { get; set; } = 4;
 }

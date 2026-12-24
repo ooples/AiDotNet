@@ -1,16 +1,21 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using AiDotNet.CheckpointManagement;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.FineTuning;
 using AiDotNet.Interfaces;
+using AiDotNet.LoRA;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -28,152 +33,347 @@ namespace AiDotNet.Tests.IntegrationTests.FineTuning;
 /// </remarks>
 public class FineTuningMethodsTrainTests
 {
-    private const int Samples = 12, Features = 4, Classes = 3;
+    private const int Samples = 12, Features = 4, Classes = 3, Vocabulary = 8;
 
     private readonly ITestOutputHelper _output;
 
     public FineTuningMethodsTrainTests(ITestOutputHelper output) => _output = output;
 
+    public static IEnumerable<object[]> Methods() => Enum.GetValues(typeof(FineTuningMethodType)).Cast<FineTuningMethodType>()
+        .SelectMany(method => new[] { new object[] { method, false }, new object[] { method, true } });
+
     [Theory(Timeout = 300000)]
-    [InlineData("SFT")]   // shows that this setup can see a method train
-    [InlineData("DPO")]
-    [InlineData("RDPO")]
-    [InlineData("SimPO")]
-    [InlineData("CPO")]
-    [InlineData("IPO")]
-    [InlineData("ORPO")]
-    [InlineData("PRO")]
-    [InlineData("RRHF")]
-    [InlineData("SLiC")]
-    [InlineData("SPIN")]
-    [InlineData("GRPO")]
-    [InlineData("GRPO with pairs")]
-    public async Task Method_ChangesTheWeightsAndLowersTheLoss(string method)
+    [MemberData(nameof(Methods))]
+    public async Task Method_ChangesTheWeightsAndLowersTheLoss(FineTuningMethodType method, bool languageModel)
     {
-        await Task.Yield();
-        var inputs = Enumerable.Range(0, Samples).Select(Input).ToArray();
-        var preferred = Enumerable.Range(0, Samples).Select(i => OneHot(Preferred(i))).ToArray();
-        var rejected = Enumerable.Range(0, Samples).Select(i => OneHot((Preferred(i) + 1) % Classes)).ToArray();
-        bool answersOnly = method is "SFT" or "SPIN" or "GRPO";
-        var data = new FineTuningData<double, Tensor<double>, Tensor<double>> { Inputs = inputs };
-        if (method is "SFT" or "SPIN" or "ORPO") data.Outputs = preferred;
-        if (method is "PRO" or "RRHF" or "SLiC") data.RankedOutputs = preferred.Zip(rejected, (good, bad) => new[] { good, bad }).ToArray();
-        if (!answersOnly && method != "RRHF") (data.ChosenOutputs, data.RejectedOutputs) = (preferred, rejected);
-
-        double Loss(IFullModel<double, Tensor<double>, Tensor<double>> model) => Enumerable.Range(0, Samples).Average(i =>
+        var task = languageModel ? Text() : Classification();
+        var data = DataFor(method, task);
+        bool answersOnly = method is FineTuningMethodType.SFT or FineTuningMethodType.SPIN or FineTuningMethodType.GRPO
+            or FineTuningMethodType.RLHF or FineTuningMethodType.PPO or FineTuningMethodType.ConstitutionalAI;
+        var start = new Start();
+        var built = await Build(task, new FineTuningConfiguration<double, Tensor<double>, Tensor<double>>
         {
-            var p = LogProbabilities(model.Predict(inputs[i]));
-            return (answersOnly ? 0 : p[(Preferred(i) + 1) % Classes]) - p[Preferred(i)];
-        });
+            Enabled = true, Options = Options(method), TrainingData = data, RewardFunction = answersOnly ? task.Reward : null,
+        }, start);
 
-        var stage = new Measured(Create(method), Loss);
-        var x = new Tensor<double>(inputs.SelectMany(v => v.ToArray()).ToArray(), new[] { Samples, Features });
-        // The main fit learns other answers, so that fine-tuning has something to change.
-        var y = new Tensor<double>(rejected.SelectMany(v => v.ToArray()).ToArray(), new[] { Samples, Classes });
-        var network = new FeedForwardNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
-            NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Simple, inputSize: Features, outputSize: Classes));
+        double before = Loss(start.Model ?? throw new InvalidOperationException("No starting model."), task, answersOnly), after = Loss(built, task, answersOnly);
+        double moved = LargestChange(start.Weights, built.GetParameters().ToArray());
+        string measured = string.Format(CultureInfo.InvariantCulture, "{0}, {1}: largest weight change {2:E3}, loss {3:F6} -> {4:F6}",
+            method, languageModel ? "language model" : "classifier", moved, before, after);
+        _output.WriteLine(measured);
+        Assert.True(moved > 0 && after < before, measured);
+        Assert.True(LargestChange(start.Weights, start.Model.GetParameters().ToArray()) == 0, "The model that fine-tuning started from was changed.");
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task RejectionSampling_LearnsFromItsOwnAnswers()
+    {
+        var task = Text();
+        var start = new Start();
+        var options = Options(FineTuningMethodType.RSO);
+        options.RankingTemperature = 0.2;
+        var built = await Build(task, new FineTuningConfiguration<double, Tensor<double>, Tensor<double>>
+        {
+            Enabled = true, Options = options, RewardFunction = task.Reward,
+            TrainingData = new FineTuningData<double, Tensor<double>, Tensor<double>> { Inputs = task.Questions },
+        }, start);
+        double before = Loss(start.Model ?? throw new InvalidOperationException("No starting model."), task, true), after = Loss(built, task, true);
+        Assert.True(after < before, $"{before} -> {after}");
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(FineTuningMethodType.GRPO)]
+    [InlineData(FineTuningMethodType.RLHF)]
+    public async Task RewardMethods_WithoutARewardFunction_SayWhatIsMissing(FineTuningMethodType method)
+    {
+        var task = Classification();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Build(task, new FineTuningConfiguration<double, Tensor<double>, Tensor<double>>
+        {
+            Enabled = true, Options = Options(method), TrainingData = DataFor(method, task),
+        }, new Start()));
+        Assert.Contains("FineTuningConfiguration.RewardFunction", error.Message);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ConstitutionalAI_WithoutRevisionsOrTokenizer_SaysWhatIsMissing()
+    {
+        var task = Text();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Build(task, new FineTuningConfiguration<double, Tensor<double>, Tensor<double>>
+        {
+            Enabled = true, Options = Options(FineTuningMethodType.ConstitutionalAI),
+            TrainingData = new FineTuningData<double, Tensor<double>, Tensor<double>> { Inputs = task.Questions },
+        }, new Start()));
+        Assert.Contains("ConfigureTokenizer", error.Message);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ConfigureLoRA_HoldsForFineTuning_TheFrozenWeightsStay()
+    {
+        var task = Classification();
+        var start = new Start();
+        var built = (NeuralNetworkBase<double>)await Build(task, Preference(task), start,
+            builder => builder.ConfigureLoRA(new DefaultLoRAConfiguration<double>(rank: 2, alpha: 4)));
+        var before = (NeuralNetworkBase<double>)(start.Model ?? throw new InvalidOperationException("No starting model."));
+        var trainable = built.CollectTrainableParameters();
+        double moved = LargestChange(Join(before.CollectTrainableParameters()), Join(trainable));
+        int changed = start.Weights.Zip(built.GetParameters().ToArray(), (a, b) => a != b).Count(different => different);
+        Assert.True(moved > 0, "The adapters didn't learn.");
+        Assert.True(changed <= trainable.Sum(tensor => tensor.Length) && changed < start.Weights.Length,
+            $"{changed} of {start.Weights.Length} weights changed, {trainable.Sum(tensor => tensor.Length)} are trainable.");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ConfigureCheckpointManager_SavesDuringFineTuning()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "aidotnet-fine-tuning-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var task = Classification();
+            var manager = new CheckpointManager<double, Tensor<double>, Tensor<double>>(folder);
+            manager.ConfigureAutoCheckpointing(saveFrequency: 5, keepLast: 100, saveOnImprovement: false);
+            await Build(task, Preference(task), new Start(), builder => builder.ConfigureCheckpointManager(manager));
+            Assert.Contains(manager.ListCheckpoints(), checkpoint => checkpoint.Metrics.ContainsKey("fine_tuning_loss"));
+        }
+        finally
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, true);
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task MixedPrecision_IsCarriedToTheFineTunedCopy()
+    {
+        var network = new FeedForwardNeuralNetwork<float>(new NeuralNetworkArchitecture<float>(InputType.OneDimensional,
+            NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Simple, inputSize: 2, outputSize: 2));
+        network.EnableMixedPrecision();
+        var inputs = new[] { new Tensor<float>(new[] { 1f, 2f }, new[] { 2 }), new Tensor<float>(new[] { -1f, 0.5f }, new[] { 2 }) };
+        var good = new[] { new Tensor<float>(new[] { 0f }, new[] { 1 }), new Tensor<float>(new[] { 1f }, new[] { 1 }) };
+        var tuned = await new DirectPreferenceOptimization<float, Tensor<float>, Tensor<float>>(new FineTuningOptions<float> { LearningRate = 0.01, Epochs = 5, BatchSize = 2 })
+            .FineTuneAsync(network, new FineTuningData<float, Tensor<float>, Tensor<float>> { Inputs = inputs, ChosenOutputs = good, RejectedOutputs = new[] { good[1], good[0] } });
+        Assert.True(((NeuralNetworkBase<float>)tuned).IsMixedPrecisionEnabled);
+        Assert.NotEqual(network.GetParameters().ToArray(), tuned.GetParameters().ToArray());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task EvaluateAsync_ReportsThatThePreferredAnswersWin()
+    {
+        var task = Text();
+        var data = DataFor(FineTuningMethodType.DPO, task);
+        var method = new DirectPreferenceOptimization<double, Tensor<double>, Tensor<double>>(Options(FineTuningMethodType.DPO));
+        var network = task.Network();
+        var before = await method.EvaluateAsync(network, data);
+        var after = await method.EvaluateAsync(await method.FineTuneAsync(network, data), data);
+        Assert.Equal(Math.Log(2), before.ValidationLoss, 9);   // no distance to the reference yet
+        Assert.True(after.ValidationLoss < before.ValidationLoss && after.LogProbMargin > before.LogProbMargin);
+        Assert.Equal(1.0, after.PreferenceAccuracy);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Builder_RunsTheMethodThatTheOptionsName()
+    {
+        var task = Classification();
+        var network = task.Network();
+        var fineTuning = Preference(task);
+        Assert.Null(fineTuning.Implementation);
         var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
             .ConfigureModel(network)
-            .ConfigureDataLoader(DataLoaders.FromTensors(x, y))
+            .ConfigureDataLoader(DataLoaders.FromTensors(task.X, task.Y))
             .ConfigureOptimizer(new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(network,
                 new AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-3, MaxIterations = 2, BatchSize = 4 }))
-            .ConfigureFineTuning(new FineTuningConfiguration<double, Tensor<double>, Tensor<double>>
-            {
-                Enabled = true, Implementation = stage, TrainingData = data,
-            })
+            .ConfigureFineTuning(fineTuning)
             .BuildAsync();
-
-        var built = result.Model ?? throw new InvalidOperationException("The build returned no model.");
-        var weights = built.GetParameters().ToArray();
-        double moved = weights.Zip(stage.WeightsBefore, (a, b) => Math.Abs(a - b)).Max(), loss = Loss(built);
-        string measured = string.Format(CultureInfo.InvariantCulture, "{0}: largest weight change {1:E3}, loss {2:F6} -> {3:F6}", method, moved, stage.LossBefore, loss);
-        _output.WriteLine(measured);
-        Assert.True(moved > 0 && loss < stage.LossBefore, measured);
+        // The main fit teaches the rejected answers, so only fine-tuning can make the preferred ones win.
+        Assert.True(Loss(result.Model ?? throw new InvalidOperationException("The build returned no model."), task, false) < 0);
     }
 
-    private static IFineTuning<double, Tensor<double>, Tensor<double>> Create(string method)
+    [Fact(Timeout = 60000)]
+    public async Task SavedOptions_ComeBack()
     {
-        var options = new FineTuningOptions<double> { LearningRate = 0.01, Epochs = 20, BatchSize = 4, WarmupRatio = 0, Seed = 7 };
-        if (method.StartsWith("GRPO", StringComparison.Ordinal))
+        await Task.Yield();
+        var saved = new SimplePreferenceOptimization<double, Tensor<double>, Tensor<double>>(new FineTuningOptions<double> { SimPOBeta = 3, EndOfTextToken = 2 }).Serialize();
+        var loaded = new SimplePreferenceOptimization<double, Tensor<double>, Tensor<double>>(new FineTuningOptions<double>());
+        loaded.Deserialize(saved);
+        Assert.Equal(3.0, loaded.GetOptions().SimPOBeta);
+        Assert.Equal(2, loaded.GetOptions().EndOfTextToken);
+        Assert.Null(loaded.GetOptions().LearningRate);
+    }
+
+    /// <summary>The method that <c>AiModelBuilder</c> creates for these options.</summary>
+    internal static FineTuningBase<double, Tensor<double>, Tensor<double>> Create(FineTuningOptions<double> options) =>
+        (FineTuningBase<double, Tensor<double>, Tensor<double>>)((typeof(AiModelBuilder<double, Tensor<double>, Tensor<double>>)
+            .GetMethod("CreateFineTuning", BindingFlags.Static | BindingFlags.NonPublic) ?? throw new MissingMethodException("CreateFineTuning"))
+            .Invoke(null, new object[] { options }) ?? throw new InvalidOperationException("No method was created."));
+
+    /// <summary>A small language model whose next token depends on the last one.</summary>
+    internal static NeuralNetwork<double> LanguageModel(int vocabulary) => new(new NeuralNetworkArchitecture<double>(
+        InputType.OneDimensional, NeuralNetworkTaskType.TextGeneration, NetworkComplexity.Simple, inputSize: 1, outputSize: vocabulary,
+        layers: new List<ILayer<double>> { new EmbeddingLayer<double>(vocabulary, 16), new DenseLayer<double>(vocabulary) }));
+
+    private static FineTuningOptions<double> Options(FineTuningMethodType method) => new()
+    {
+        MethodType = method, LearningRate = 0.01, Epochs = method == FineTuningMethodType.SPIN ? 7 : 20, BatchSize = 4, WarmupRatio = 0,
+        MaxNewTokens = 2, Seed = 7,
+    };
+
+    private static FineTuningConfiguration<double, Tensor<double>, Tensor<double>> Preference(Problem task) => new()
+    {
+        Enabled = true, Options = Options(FineTuningMethodType.DPO), TrainingData = DataFor(FineTuningMethodType.DPO, task),
+    };
+
+    private static FineTuningData<double, Tensor<double>, Tensor<double>> DataFor(FineTuningMethodType method, Problem task)
+    {
+        var data = new FineTuningData<double, Tensor<double>, Tensor<double>> { Inputs = task.Questions };
+        switch (method)
         {
-            var grpo = new GroupRelativePolicyOptimization<double, Tensor<double>, Tensor<double>>(options);
-            // How far an answer agrees with the preferred class of its question.
-            grpo.SetRewardFunction((input, answer) => answer.ToArray()[Preferred((int)Math.Round(input.ToArray()[Features - 1] * Samples))]);
-            return grpo;
+            case FineTuningMethodType.SFT or FineTuningMethodType.SPIN:
+                data.Outputs = task.Preferred;
+                break;
+            case FineTuningMethodType.PRO or FineTuningMethodType.RRHF or FineTuningMethodType.RSO:
+                data.RankedOutputs = task.Preferred.Zip(task.Rejected, (good, bad) => new[] { good, bad }).ToArray();
+                break;
+            case FineTuningMethodType.ConstitutionalAI:
+                data.CritiqueRevisions = task.Rejected.Zip(task.Preferred, (bad, good) => (bad, "It breaks a principle.", good)).ToArray();
+                break;
+            case FineTuningMethodType.KTO:   // one marked answer for each question
+                data.DesirabilityLabels = Enumerable.Range(0, Samples).Select(i => i % 4 < 2).ToArray();
+                data.ChosenOutputs = task.Preferred.Where((_, i) => i % 4 < 2).ToArray();
+                data.RejectedOutputs = task.Rejected.Where((_, i) => i % 4 >= 2).ToArray();
+                break;
+            case FineTuningMethodType.GRPO or FineTuningMethodType.RLHF or FineTuningMethodType.PPO:
+                break;
+            default:
+                (data.ChosenOutputs, data.RejectedOutputs) = (task.Preferred, task.Rejected);
+                break;
         }
-        return method switch
-        {
-            "SFT" => new SupervisedFineTuning<double, Tensor<double>, Tensor<double>>(options),
-            "DPO" => new DirectPreferenceOptimization<double, Tensor<double>, Tensor<double>>(options),
-            "RDPO" => new RobustDirectPreferenceOptimization<double, Tensor<double>, Tensor<double>>(options),
-            "SimPO" => new SimplePreferenceOptimization<double, Tensor<double>, Tensor<double>>(options),
-            "CPO" => new ContrastivePreferenceOptimization<double, Tensor<double>, Tensor<double>>(options),
-            "IPO" => new IdentityPreferenceOptimization<double, Tensor<double>, Tensor<double>>(options),
-            "ORPO" => new OddsRatioPreferenceOptimization<double, Tensor<double>, Tensor<double>>(options),
-            "PRO" => new PairwiseRankingOptimization<double, Tensor<double>, Tensor<double>>(options),
-            "RRHF" => new RankResponsesHumanFeedback<double, Tensor<double>, Tensor<double>>(options),
-            "SLiC" => new StatisticalRejectionSampling<double, Tensor<double>, Tensor<double>>(options),
-            "SPIN" => new SelfPlayFineTuning<double, Tensor<double>, Tensor<double>>(options),
-            _ => throw new ArgumentOutOfRangeException(nameof(method), method, null),
-        };
+
+        return data;
     }
 
-    private static int Preferred(int sample) => sample % Classes;
-
-    // The last feature tells the reward function which sample it sees.
-    private static Tensor<double> Input(int sample) => new(new[]
+    private static async Task<IFullModel<double, Tensor<double>, Tensor<double>>> Build(Problem task, FineTuningConfiguration<double, Tensor<double>, Tensor<double>> fineTuning,
+        Start start, Func<IAiModelBuilder<double, Tensor<double>, Tensor<double>>, IAiModelBuilder<double, Tensor<double>, Tensor<double>>>? configure = null)
     {
-        Math.Sin(sample), Math.Cos(2.0 * sample), sample % Classes - 1.0, sample / (double)Samples,
-    }, new[] { 1, Features });
+        fineTuning.Implementation = start;
+        start.Method = Create(fineTuning.Options);
+        var network = task.Network();
+        IAiModelBuilder<double, Tensor<double>, Tensor<double>> builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(network)
+            .ConfigureDataLoader(DataLoaders.FromTensors(task.X, task.Y))
+            .ConfigureOptimizer(new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(network,
+                new AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-3, MaxIterations = 2, BatchSize = 4 }))
+            .ConfigureFineTuning(fineTuning);
+        if (configure is not null) builder = configure(builder);
+        var result = await builder.BuildAsync();
+        return result.Model ?? throw new InvalidOperationException("The build returned no model.");
+    }
 
-    private static Tensor<double> OneHot(int label) =>
-        new(Enumerable.Range(0, Classes).Select(c => c == label ? 1.0 : 0.0).ToArray(), new[] { 1, Classes });
+    private static double Loss(IFullModel<double, Tensor<double>, Tensor<double>> model, Problem task, bool answersOnly) => Enumerable.Range(0, Samples).Average(i =>
+        (answersOnly ? 0 : LogProbability(model, task.Questions[i], task.Rejected[i])) - LogProbability(model, task.Questions[i], task.Preferred[i]));
+
+    /// <summary>log p(answer | question), computed from Predict one token at a time.</summary>
+    private static double LogProbability(IFullModel<double, Tensor<double>, Tensor<double>> model, Tensor<double> question, Tensor<double> answer)
+    {
+        if (question.Shape.Length == 2) return LogProbabilities(model.Predict(question).ToArray())[Array.IndexOf(answer.ToArray(), 1.0)];
+        var text = question.ToArray().ToList();
+        double total = 0;
+        foreach (double token in answer.ToArray())
+        {
+            var output = model.Predict(new Tensor<double>(text.ToArray(), new[] { 1, text.Count })).ToArray();
+            total += LogProbabilities(output.Skip(output.Length - Vocabulary).ToArray())[(int)token];
+            text.Add(token);
+        }
+
+        return total;
+    }
 
     /// <summary>The log-probabilities of an output that holds either probabilities or scores.</summary>
-    private static double[] LogProbabilities(Tensor<double> output)
+    private static double[] LogProbabilities(double[] values)
     {
-        var values = output.ToArray();
         if (values.All(v => v >= 0) && Math.Abs(values.Sum() - 1) < 1e-6) return values.Select(v => Math.Log(Math.Max(v, 1e-300))).ToArray();
         double largest = values.Max(), total = Math.Log(values.Sum(v => Math.Exp(v - largest))) + largest;
         return values.Select(v => v - total).ToArray();
     }
 
-    /// <summary>Runs a method and keeps the weights and the loss of the model it was given.</summary>
-    private sealed class Measured : IFineTuning<double, Tensor<double>, Tensor<double>>
+    private static double LargestChange(double[] a, double[] b) => a.Zip(b, (x, y) => Math.Abs(x - y)).Max();
+
+    private static double[] Join(IEnumerable<Tensor<double>> tensors) => tensors.SelectMany(tensor => tensor.ToArray()).ToArray();
+
+    // Each question asks for a class; its last feature tells the reward function which question it is.
+    private static Problem Classification()
     {
-        private readonly IFineTuning<double, Tensor<double>, Tensor<double>> _method;
-        private readonly Func<IFullModel<double, Tensor<double>, Tensor<double>>, double> _loss;
+        static Tensor<double> OneHot(int label) => new(Enumerable.Range(0, Classes).Select(c => c == label ? 1.0 : 0.0).ToArray(), new[] { 1, Classes });
+        var questions = Enumerable.Range(0, Samples).Select(i => new Tensor<double>(new[]
+        {
+            Math.Sin(i), Math.Cos(2.0 * i), i % Classes - 1.0, i / (double)Samples,
+        }, new[] { 1, Features })).ToArray();
+        var rejected = Enumerable.Range(0, Samples).Select(i => OneHot((i + 1) % Classes)).ToArray();
+        return new Problem
+        {
+            Network = () => new FeedForwardNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+                NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Simple, inputSize: Features, outputSize: Classes)),
+            Questions = questions,
+            Preferred = Enumerable.Range(0, Samples).Select(i => OneHot(i % Classes)).ToArray(),
+            Rejected = rejected,
+            // The main fit learns other answers, so that fine-tuning has something to change.
+            X = new Tensor<double>(Join(questions), new[] { Samples, Features }),
+            Y = new Tensor<double>(Join(rejected), new[] { Samples, Classes }),
+            Reward = (question, answer) => answer.ToArray()[(int)Math.Round(question.ToArray()[Features - 1] * Samples) % Classes],
+        };
+    }
 
-        public Measured(IFineTuning<double, Tensor<double>, Tensor<double>> method, Func<IFullModel<double, Tensor<double>, Tensor<double>>, double> loss) =>
-            (_method, _loss) = (method, loss);
+    // After a token t the preferred answer is t + 1, t + 2 and the rejected one t, or t, t, t.
+    private static Problem Text()
+    {
+        static Tensor<double> Tokens(params int[] ids) => new(ids.Select(id => (double)id).ToArray(), new[] { ids.Length });
+        static int Next(double token, int by) => ((int)token + by) % Vocabulary;
+        // Questions of different lengths, for the padding.
+        var questions = Enumerable.Range(0, Samples).Select(i => Tokens(Enumerable.Range(0, 1 + i % 3).Select(k => (3 * i + 5 * k) % Vocabulary).ToArray())).ToArray();
+        var fit = Enumerable.Range(0, Samples).Select(i => i % Vocabulary).ToArray();
+        return new Problem
+        {
+            Network = () => LanguageModel(Vocabulary),
+            Questions = questions,
+            Preferred = questions.Select(q => Tokens(Next(q.ToArray().Last(), 1), Next(q.ToArray().Last(), 2))).ToArray(),
+            Rejected = questions.Select((q, i) => Tokens(Enumerable.Repeat(Next(q.ToArray().Last(), 0), 1 + 2 * (i % 2)).ToArray())).ToArray(),
+            X = new Tensor<double>(fit.Select(id => (double)id).ToArray(), new[] { Samples, 1 }),
+            Y = new Tensor<double>(fit.SelectMany(id => Enumerable.Range(0, Vocabulary).Select(c => c == id ? 1.0 : 0.0)).ToArray(), new[] { Samples, 1, Vocabulary }),
+            Reward = (question, answer) => answer.ToArray().Select((token, k) => (int)token == Next(question.ToArray().Last(), k + 1) ? 0.5 : 0.0).Sum(),
+        };
+    }
 
-        public double[] WeightsBefore { get; private set; } = Array.Empty<double>();
+    /// <summary>Keeps the model that fine-tuning gets, then runs the method that the builder makes from the options.</summary>
+    private sealed class Start : FineTuningBase<double, Tensor<double>, Tensor<double>>
+    {
+        public Start() : base(new FineTuningOptions<double>()) { }
 
-        public double LossBefore { get; private set; } = double.NaN;
+        public FineTuningBase<double, Tensor<double>, Tensor<double>>? Method { get; set; }
 
-        public string MethodName => _method.MethodName;
-        public FineTuningCategory Category => _method.Category;
-        public bool RequiresRewardModel => _method.RequiresRewardModel;
-        public bool RequiresReferenceModel => _method.RequiresReferenceModel;
-        public bool SupportsPEFT => _method.SupportsPEFT;
+        public IFullModel<double, Tensor<double>, Tensor<double>>? Model { get; private set; }
 
-        public Task<IFullModel<double, Tensor<double>, Tensor<double>>> FineTuneAsync(IFullModel<double, Tensor<double>, Tensor<double>> baseModel,
+        public double[] Weights { get; private set; } = Array.Empty<double>();
+
+        public override string MethodName => "Start";
+        public override FineTuningCategory Category => FineTuningCategory.SupervisedFineTuning;
+        public override bool RequiresRewardModel => false;
+        public override bool RequiresReferenceModel => false;
+
+        public override Task<IFullModel<double, Tensor<double>, Tensor<double>>> FineTuneAsync(IFullModel<double, Tensor<double>, Tensor<double>> baseModel,
             FineTuningData<double, Tensor<double>, Tensor<double>> trainingData, CancellationToken cancellationToken = default)
         {
-            LossBefore = _loss(baseModel);
-            WeightsBefore = baseModel.GetParameters().ToArray();
-            return _method.FineTuneAsync(baseModel, trainingData, cancellationToken);
+            var method = Method ?? throw new InvalidOperationException("No method.");
+            (Model, Weights) = (baseModel, baseModel.GetParameters().ToArray());
+            (method.RewardFunction, method.Tokenizer, method.AfterUpdate) = (RewardFunction, Tokenizer, AfterUpdate);
+            return method.FineTuneAsync(baseModel, trainingData, cancellationToken);
         }
+    }
 
-        public Task<FineTuningMetrics<double>> EvaluateAsync(IFullModel<double, Tensor<double>, Tensor<double>> model,
-            FineTuningData<double, Tensor<double>, Tensor<double>> evaluationData, CancellationToken cancellationToken = default) =>
-            _method.EvaluateAsync(model, evaluationData, cancellationToken);
-
-        public FineTuningOptions<double> GetOptions() => _method.GetOptions();
-        public void Reset() => _method.Reset();
-        public void SaveModel(string filePath) => _method.SaveModel(filePath);
-        public void LoadModel(string filePath) => _method.LoadModel(filePath);
-        public byte[] Serialize() => _method.Serialize();
-        public void Deserialize(byte[] data) => _method.Deserialize(data);
+    private sealed class Problem
+    {
+        public Func<NeuralNetworkBase<double>> Network { get; set; } = () => throw new InvalidOperationException();
+        public Tensor<double>[] Questions { get; set; } = Array.Empty<Tensor<double>>();
+        public Tensor<double>[] Preferred { get; set; } = Array.Empty<Tensor<double>>();
+        public Tensor<double>[] Rejected { get; set; } = Array.Empty<Tensor<double>>();
+        public Tensor<double> X { get; set; } = new(new[] { 1 });
+        public Tensor<double> Y { get; set; } = new(new[] { 1 });
+        public Func<Tensor<double>, Tensor<double>, double> Reward { get; set; } = (_, _) => 0;
     }
 }

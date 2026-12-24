@@ -1,72 +1,57 @@
-using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.Validation;
 
 namespace AiDotNet.FineTuning;
 
 /// <summary>
-/// Implements Reinforcement Learning from Human Feedback (RLHF) with PPO for fine-tuning.
+/// Reinforcement Learning from Human Feedback (RLHF) with Proximal Policy Optimization (PPO).
 /// </summary>
 /// <remarks>
-/// <para>
-/// RLHF is the foundational approach for aligning language models with human preferences.
-/// It uses a reward model trained on human feedback to guide policy optimization via PPO.
-/// </para>
-/// <para><b>For Beginners:</b> RLHF is like training a model with a coach (reward model)
-/// that tells it how good its responses are. The model learns to generate responses
-/// that the coach rates highly, while not straying too far from its original behavior.</para>
-/// <para>
-/// RLHF pipeline:
-/// 1. Train a reward model on human preference data
-/// 2. Use PPO to optimize the policy against the reward model
-/// 3. Add KL penalty to prevent reward hacking
-/// </para>
-/// <para>
-/// Original paper: "Training language models to follow instructions with human feedback"
-/// by Ouyang et al. (2022) - InstructGPT
-/// </para>
+/// <para>The model answers a batch of questions. Its reward is the reward function's score at the last token, minus
+/// <see cref="FineTuningOptions{T}.KLCoefficient"/> times log π/π_ref at every token (Ouyang et al., "Training language models to follow
+/// instructions with human feedback", 2022). A value network predicts the reward that is still to come; generalized advantage estimation
+/// turns both into an advantage for each token. Then <see cref="FineTuningOptions{T}.PPOEpochsPerBatch"/> updates follow with PPO's clipped
+/// losses (Schulman et al., 2017) for the model and the value network, which have an optimizer each.</para>
+/// <para><b>For Beginners:</b> A scoring function acts as a coach. The model writes answers, sees the scores and does more of what scored well,
+/// without straying too far from where it started.</para>
 /// </remarks>
 /// <typeparam name="T">The numeric data type used for calculations.</typeparam>
 /// <typeparam name="TInput">The input data type for the model.</typeparam>
 /// <typeparam name="TOutput">The output data type for the model.</typeparam>
 public partial class ReinforcementLearningHumanFeedback<T, TInput, TOutput> : FineTuningBase<T, TInput, TOutput>
 {
-    private IFullModel<T, TInput, TOutput>? _referenceModel;
     private IFullModel<T, TInput, TOutput>? _valueModel;
-    private Func<TInput, TOutput, double>? _rewardFunction;
 
     /// <summary>
-    /// Initializes a new instance of RLHF fine-tuning with PPO.
-    /// </summary>
-    /// <param name="options">The fine-tuning configuration options.</param>
-    public ReinforcementLearningHumanFeedback(FineTuningOptions<T> options) : base(options)
-    {
-        if (options.MethodType != FineTuningMethodType.RLHF &&
-            options.MethodType != FineTuningMethodType.PPO)
-        {
-            options.MethodType = FineTuningMethodType.RLHF;
-        }
-    }
-
-    /// <summary>
-    /// Sets the reward function (or reward model) for evaluating responses.
+    /// Sets the reward function for evaluating responses.
     /// </summary>
     /// <param name="rewardFunction">A function that takes (input, output) and returns a reward score.</param>
     public void SetRewardFunction(Func<TInput, TOutput, double> rewardFunction)
     {
         Guard.NotNull(rewardFunction);
-        _rewardFunction = rewardFunction;
+        RewardFunction = rewardFunction;
     }
 
     /// <summary>
     /// Sets the value model for PPO advantage estimation.
     /// </summary>
-    /// <param name="valueModel">The value model for critic.</param>
+    /// <param name="valueModel">
+    /// A network that takes the model's input and returns one number for each position, or an output like the model's own. It is trained in
+    /// place. Without one, a copy of the model is used, whose value is the difference of its first two logits.
+    /// </param>
     public void SetValueModel(IFullModel<T, TInput, TOutput> valueModel)
     {
         Guard.NotNull(valueModel);
         _valueModel = valueModel;
+    }
+
+    /// <summary>Initializes the method.</summary>
+    /// <param name="options">The fine-tuning configuration options.</param>
+    public ReinforcementLearningHumanFeedback(FineTuningOptions<T> options) : base(options)
+    {
+        if (options.MethodType != FineTuningMethodType.PPO) options.MethodType = FineTuningMethodType.RLHF;
     }
 
     /// <inheritdoc/>
@@ -82,398 +67,96 @@ public partial class ReinforcementLearningHumanFeedback<T, TInput, TOutput> : Fi
     public override bool RequiresReferenceModel => true;
 
     /// <inheritdoc/>
-    public override async Task<IFullModel<T, TInput, TOutput>> FineTuneAsync(
+    public override Task<IFullModel<T, TInput, TOutput>> FineTuneAsync(
         IFullModel<T, TInput, TOutput> baseModel,
         FineTuningData<T, TInput, TOutput> trainingData,
         CancellationToken cancellationToken = default)
     {
-        if (baseModel == null)
+        var (reference, policy) = Start(baseModel, trainingData);
+        var critic = policy.With(_valueModel is null ? CopyToTrain(reference.Network) : _valueModel as NeuralNetworkBase<T>
+            ?? throw new NotSupportedException("The value model must be a neural network."));
+        int accumulate = Math.Max(1, Options.GradientAccumulationSteps);
+        int batches = (trainingData.Count + Options.BatchSize - 1) / Options.BatchSize;
+        int updates = Epochs * ((batches + accumulate - 1) / accumulate) * Options.PPOEpochsPerBatch, update = 0;
+        var policyTrainer = new AnswerTrainer<T>(policy.Network, Options, LearningRate, updates);
+        var criticTrainer = new AnswerTrainer<T>(critic.Network, Options, LearningRate, updates);
+        for (int epoch = 0; epoch < Epochs; epoch++)
         {
-            throw new ArgumentNullException(nameof(baseModel));
-        }
-
-        ValidateTrainingData(trainingData);
-
-        if (_rewardFunction == null && !trainingData.HasRLData)
-        {
-            throw new InvalidOperationException(
-                "RLHF requires either a reward function (call SetRewardFunction) or pre-computed rewards in training data.");
-        }
-
-        // Clone the base model as the reference (frozen during training)
-        _referenceModel = baseModel.Clone();
-
-        // Clone the base model as the policy (will be trained)
-        var policyModel = baseModel.Clone();
-
-        // Initialize value model if not provided
-        _valueModel ??= baseModel.Clone();
-
-        CurrentMetrics = new FineTuningMetrics<T>
-        {
-            MethodName = MethodName,
-            TrainingStartTime = DateTime.UtcNow
-        };
-
-        var klCoeff = Options.KLCoefficient;
-        var clipRange = Options.PPOClipRange;
-        var valueCoeff = Options.ValueCoefficient;
-        var entropyCoeff = Options.EntropyCoefficient;
-        var gaeLambda = Options.GAELambda;
-        var gamma = Options.Gamma;
-        var ppoEpochs = Options.PPOEpochsPerBatch;
-
-        var totalSteps = Options.Epochs * (trainingData.Count / Options.BatchSize);
-        var currentStep = 0;
-
-        for (int epoch = 0; epoch < Options.Epochs; epoch++)
-        {
-            if (cancellationToken.IsCancellationRequested)
+            var parts = Blocks(Shuffled(trainingData.Inputs)).ToArray();
+            for (int first = 0; first < parts.Length; first += accumulate)
             {
-                break;
-            }
-
-            foreach (var batch in CreateBatches(trainingData, Options.BatchSize))
-            {
-                if (cancellationToken.IsCancellationRequested)
+                var played = parts.Skip(first).Take(accumulate).Select(inputs => Play(inputs, reference, policy, critic)).ToArray();
+                CurrentMetrics.AverageReward = played.Average(part => part.Score);
+                CurrentMetrics.KLDivergence = played.Average(part => part.Distance);
+                for (int pass = 0; pass < Options.PPOEpochsPerBatch; pass++)
                 {
-                    break;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    CurrentMetrics.PolicyLoss = policyTrainer.Update(played.Select(part => (part.Batch.Input, (Func<Tensor<T>, Tensor<T>>)(output =>
+                    {
+                        var loss = FineTuningObjectives<T>.ClippedPolicy(policy.Score(output, part.Batch), part.Old, part.Advantages, Options.PPOClipRange);
+                        return Options.EntropyCoefficient == 0 ? loss : FineTuningObjectives<T>.Add(loss, FineTuningObjectives<T>.Scale(
+                            FineTuningObjectives<T>.TokenMean(policy.Entropy(output, part.Batch), part.Batch), -Options.EntropyCoefficient));
+                    }))).ToArray());
+                    CurrentMetrics.ValueLoss = criticTrainer.Update(played.Select(part => (part.Batch.Input, (Func<Tensor<T>, Tensor<T>>)(output =>
+                        FineTuningObjectives<T>.ClippedValue(critic.Values(output, part.Batch), part.Values, part.Returns, part.Batch, Options.PPOClipRange)))).ToArray());
+                    Record(policyTrainer, epoch, ++update, updates, CurrentMetrics.PolicyLoss);
                 }
-
-                // Collect experience
-                var experience = CollectExperience(policyModel, batch);
-
-                // Compute advantages using GAE
-                ComputeAdvantages(experience, gamma, gaeLambda);
-
-                // PPO update for multiple epochs per batch
-                double batchLoss = 0.0;
-                for (int ppoEpoch = 0; ppoEpoch < ppoEpochs; ppoEpoch++)
-                {
-                    batchLoss = await ComputePPOLossAndUpdateAsync(
-                        policyModel, batch, experience, clipRange, klCoeff, valueCoeff, entropyCoeff, cancellationToken).ConfigureAwait(false);
-                }
-
-                currentStep++;
-                UpdateMetrics(batchLoss, currentStep);
-
-                var avgReward = experience.Sum(e => e.Reward) / Math.Max(experience.Count, 1);
-                var avgKL = experience.Sum(e => e.KL) / Math.Max(experience.Count, 1);
-
-                CurrentMetrics.AverageReward = avgReward;
-                CurrentMetrics.KLDivergence = avgKL;
-
-                LogProgress(currentStep, totalSteps, batchLoss,
-                    $"reward={avgReward:F3}, KL={avgKL:F4}");
             }
         }
 
-        CurrentMetrics.TrainingEndTime = DateTime.UtcNow;
-        CurrentMetrics.TrainingTimeSeconds = (CurrentMetrics.TrainingEndTime - CurrentMetrics.TrainingStartTime).TotalSeconds;
-
-        return policyModel;
+        return Task.FromResult(Finish(policy));
     }
 
     /// <inheritdoc/>
-    public override async Task<FineTuningMetrics<T>> EvaluateAsync(
+    public override Task<FineTuningMetrics<T>> EvaluateAsync(
         IFullModel<T, TInput, TOutput> model,
         FineTuningData<T, TInput, TOutput> evaluationData,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) => EvaluateRewards(model, evaluationData, 1.0, cancellationToken);
+
+    /// <summary>What the policy wrote for a batch of questions, and what the updates need to know about it.</summary>
+    private sealed record Rollout(AnswerBatch<T> Batch, Tensor<T> Old, Tensor<T> Values, Tensor<T> Returns, Tensor<T> Advantages, double Score, double Distance);
+
+    private Rollout Play(IReadOnlyList<TInput> inputs, AnswerModel<T> reference, AnswerModel<T> policy, AnswerModel<T> critic)
     {
-        if (model == null)
-        {
-            throw new ArgumentNullException(nameof(model));
-        }
-
-        if (evaluationData == null)
-        {
-            throw new ArgumentNullException(nameof(evaluationData));
-        }
-
-        var metrics = new FineTuningMetrics<T>
-        {
-            MethodName = MethodName
-        };
-
-        if (_rewardFunction == null && !evaluationData.HasRLData)
-        {
-            return metrics;
-        }
-
-        double totalReward = 0.0;
-        var rewards = new List<double>();
-
-        for (int i = 0; i < evaluationData.Count; i++)
-        {
-            if (cancellationToken.IsCancellationRequested)
-            {
-                break;
-            }
-
-            var input = evaluationData.Inputs[i];
-            var output = model.Predict(input);
-
-            double reward = _rewardFunction != null
-                ? _rewardFunction(input, output)
-                : evaluationData.Rewards[i];
-
-            rewards.Add(reward);
-            totalReward += reward;
-        }
-
-        metrics.AverageReward = evaluationData.Count > 0 ? totalReward / evaluationData.Count : 0.0;
-        metrics.RewardStd = rewards.Count > 1
-            ? Math.Sqrt(rewards.Select(r => Math.Pow(r - metrics.AverageReward, 2)).Sum() / (rewards.Count - 1))
-            : 0.0;
-
-        return await Task.FromResult(metrics).ConfigureAwait(false);
+        var written = inputs.Select(input => new AnswerExample<T>(AsTensor(input),
+            policy.Sample(AsTensor(input), 1, Sampling(1.0), Options.MaxNewTokens, Options.EndOfTextToken, Random))).ToArray();
+        var scores = written.Select((example, i) => Reward(inputs[i], example.Answers[0])).ToArray();
+        var batch = Prepare(policy, written);
+        var old = policy.Evaluate(batch).Tokens;
+        var values = critic.Values(critic.Output(batch), batch);
+        var ratio = Engine.TensorSubtract(old, reference.Evaluate(batch).Tokens);
+        var (returns, advantages) = Estimate(scores, ratio.ToArray().Select(NumOps.ToDouble).ToArray(), values.ToArray().Select(NumOps.ToDouble).ToArray(), batch);
+        double distance = NumOps.ToDouble(FineTuningObjectives<T>.Mean(FineTuningObjectives<T>.RowSum(ratio)).ToArray()[0]);
+        return new Rollout(batch, old, values, returns, advantages, scores.Average(), distance);
     }
 
-    /// <summary>
-    /// Collects experience (states, actions, rewards) from the policy.
-    /// </summary>
-    [AiDotNet.Attributes.ScalarKernel("Per-sample orchestration: each iteration runs model predictions and gradient steps; the numeric work is one scalar per sample.")]
-    private List<PPOExperience> CollectExperience(
-        IFullModel<T, TInput, TOutput> policyModel,
-        FineTuningData<T, TInput, TOutput> batch)
+    /// <summary>Generalized advantage estimation (Schulman et al., 2016), with advantages scaled to mean 0 and variance 1.</summary>
+    [AiDotNet.Attributes.ScalarKernel("Each token's advantage depends on the next one's, and answers have a few hundred tokens.")]
+    private (Tensor<T> Returns, Tensor<T> Advantages) Estimate(double[] scores, double[] ratio, double[] values, AnswerBatch<T> batch)
     {
-        var experience = new List<PPOExperience>();
-
-        for (int i = 0; i < batch.Count; i++)
+        double klWeight = Options.KLCoefficient ?? 0.02;
+        var advantages = new double[values.Length];
+        var returns = new double[values.Length];
+        var used = new List<int>();
+        for (int row = 0; row < batch.Rows; row++)
         {
-            var input = batch.Inputs[i];
-            var output = policyModel.Predict(input);
-
-            // Compute reward
-            double reward = _rewardFunction != null
-                ? _rewardFunction(input, output)
-                : (batch.HasRLData && i < batch.Rewards.Length)
-                    ? batch.Rewards[i]
-                    : 0.0;
-
-            // Compute log probabilities
-            var logProb = ComputeLogProbability(policyModel, input, output);
-            var refLogProb = _referenceModel != null
-                ? ComputeLogProbability(_referenceModel, input, output)
-                : logProb;
-
-            // Compute value estimate
-            double value = 0.0;
-            if (_valueModel != null)
+            double next = 0, nextValue = 0;
+            for (int k = batch.Lengths[row] - 1; k >= 0; k--)
             {
-                // Use value model to estimate state value
-                // Convert the value model's output to a scalar value estimate
-                var valueOutput = _valueModel.Predict(input);
-                var valueVector = ConversionsHelper.ConvertToVector<T, TOutput>(valueOutput);
-                if (valueVector.Length > 0)
-                {
-                    // Use mean of output vector as scalar value estimate
-                    value = NumOps.ToDouble(valueVector.Average());
-                }
-            }
-
-            // KL divergence from reference
-            var kl = logProb - refLogProb;
-
-            experience.Add(new PPOExperience
-            {
-                InputIndex = i,
-                Output = output,
-                Reward = reward,
-                LogProb = logProb,
-                RefLogProb = refLogProb,
-                Value = value,
-                KL = kl,
-                Advantage = 0.0 // Will be computed later
-            });
-        }
-
-        return experience;
-    }
-
-    /// <summary>
-    /// Computes advantages using Generalized Advantage Estimation (GAE).
-    /// </summary>
-    private void ComputeAdvantages(List<PPOExperience> experience, double gamma, double gaeLambda)
-    {
-        // For language model fine-tuning, we typically have single-step episodes
-        // So GAE simplifies to: A = R - V
-        for (int i = experience.Count - 1; i >= 0; i--)
-        {
-            var exp = experience[i];
-
-            // Simple advantage: reward - value
-            // In multi-step, we would compute temporal difference errors
-            exp.Advantage = exp.Reward - exp.Value;
-
-            // Normalize advantages for stability
-            experience[i] = exp;
-        }
-
-        // Normalize advantages across batch
-        if (experience.Count > 1)
-        {
-            var mean = experience.Average(e => e.Advantage);
-            var std = Math.Sqrt(experience.Select(e => Math.Pow(e.Advantage - mean, 2)).Sum() / (experience.Count - 1));
-
-            if (std > 1e-8)
-            {
-                for (int i = 0; i < experience.Count; i++)
-                {
-                    var exp = experience[i];
-                    exp.Advantage = (exp.Advantage - mean) / std;
-                    experience[i] = exp;
-                }
-            }
-        }
-    }
-
-    /// <summary>
-    /// Computes PPO loss and updates model parameters.
-    /// </summary>
-    [AiDotNet.Attributes.ScalarKernel("Per-sample orchestration: each iteration runs model predictions and gradient steps; the numeric work is one scalar per sample.")]
-    private async Task<double> ComputePPOLossAndUpdateAsync(
-        IFullModel<T, TInput, TOutput> policyModel,
-        FineTuningData<T, TInput, TOutput> batch,
-        List<PPOExperience> experience,
-        double clipRange,
-        double klCoeff,
-        double valueCoeff,
-        double entropyCoeff,
-        CancellationToken cancellationToken)
-    {
-        double totalPolicyLoss = 0.0;
-        double totalValueLoss = 0.0;
-        double totalEntropyLoss = 0.0;
-
-        foreach (var exp in experience)
-        {
-            if (cancellationToken.IsCancellationRequested)
-            {
-                break;
-            }
-
-            // Recompute current log probability of the SAME ACTION (exp.Output) under the updated policy
-            // This is essential for PPO - we compare probability of the same action under old vs current policy
-            var input = batch.Inputs[exp.InputIndex];
-            var currentLogProb = ComputeLogProbability(policyModel, input, exp.Output);
-
-            // Probability ratio between current and old policy for the SAME action
-            var logRatio = currentLogProb - exp.LogProb;
-            var ratio = Math.Exp(logRatio);
-
-            // Clipped surrogate objective
-            var clippedRatio = Math.Max(Math.Min(ratio, 1.0 + clipRange), 1.0 - clipRange);
-            var surrogateObjective = Math.Min(ratio * exp.Advantage, clippedRatio * exp.Advantage);
-
-            // Policy loss (negative because we want to maximize)
-            var policyLoss = -surrogateObjective;
-
-            // KL penalty
-            policyLoss += klCoeff * exp.KL;
-
-            totalPolicyLoss += policyLoss;
-
-            // Compute and apply gradients scaled by capped advantage
-            var cappedAdvantage = Math.Max(-1.0, Math.Min(1.0, exp.Advantage));
-            var scaledLearningRate = Options.LearningRate * cappedAdvantage;
-            var gradients = InterfaceGuard.GradientComputable(policyModel).ComputeGradients(input, exp.Output);
-            InterfaceGuard.GradientComputable(policyModel).ApplyGradients(gradients, NumOps.FromDouble(scaledLearningRate));
-
-            // Value loss: MSE between predicted value and observed reward
-            var valueLoss = Math.Pow(exp.Value - exp.Reward, 2);
-            totalValueLoss += valueLoss;
-
-            // Update value model toward better value estimates
-            if (_valueModel != null)
-            {
-                var valueError = exp.Reward - exp.Value;
-                var cappedValueError = Math.Max(-1.0, Math.Min(1.0, valueError));
-                var valueGradients = InterfaceGuard.GradientComputable(_valueModel).ComputeGradients(input, exp.Output);
-                InterfaceGuard.GradientComputable(_valueModel).ApplyGradients(valueGradients, NumOps.FromDouble(Options.LearningRate * valueCoeff * cappedValueError));
-            }
-
-            // Entropy loss from policy distribution
-            var entropyLoss = ComputeEntropyLoss(policyModel, input);
-            totalEntropyLoss += entropyLoss;
-        }
-
-        int count = experience.Count;
-        if (count == 0)
-        {
-            return 0.0;
-        }
-
-        var avgPolicyLoss = totalPolicyLoss / count;
-        var avgValueLoss = totalValueLoss / count;
-        var avgEntropyLoss = totalEntropyLoss / count;
-
-        CurrentMetrics.PolicyLoss = avgPolicyLoss;
-        CurrentMetrics.ValueLoss = avgValueLoss;
-        CurrentMetrics.PolicyEntropy = -avgEntropyLoss;
-
-        // Combined loss
-        var totalLoss = avgPolicyLoss + valueCoeff * avgValueLoss + entropyCoeff * avgEntropyLoss;
-
-        return await Task.FromResult(totalLoss).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Computes entropy loss to encourage exploration.
-    /// </summary>
-    /// <param name="model">The policy model.</param>
-    /// <param name="input">The input state.</param>
-    /// <returns>The negative entropy (as a loss to minimize).</returns>
-    private double ComputeEntropyLoss(IFullModel<T, TInput, TOutput> model, TInput input)
-    {
-        var output = model.Predict(input);
-        var outputVector = ConversionsHelper.ConvertToVector<T, TOutput>(output);
-
-        if (outputVector.Length == 0)
-        {
-            return 0.0;
-        }
-
-        // Convert to probabilities using softmax
-        double maxVal = NumOps.ToDouble(outputVector.Max());
-        var outputValues = ConversionsHelper.ToDoubles<T>(outputVector.AsSpan());
-        var expValues = new double[outputValues.Length];
-        double sumExp = 0.0;
-
-        for (int i = 0; i < outputValues.Length; i++)
-        {
-            var val = outputValues[i] - maxVal;
-            expValues[i] = Math.Exp(val);
-            sumExp += expValues[i];
-        }
-
-        // Compute entropy: -sum(p * log(p))
-        double entropy = 0.0;
-        for (int i = 0; i < expValues.Length; i++)
-        {
-            var prob = expValues[i] / sumExp;
-            if (prob > 1e-10)
-            {
-                entropy -= prob * Math.Log(prob);
+                int at = row * batch.Columns + k;
+                double reward = -klWeight * ratio[at] + (k == batch.Lengths[row] - 1 ? scores[row] : 0);
+                next = reward + Options.Gamma * nextValue - values[at] + Options.Gamma * Options.GAELambda * next;
+                nextValue = values[at];
+                (advantages[at], returns[at]) = (next, next + values[at]);
+                used.Add(at);
             }
         }
 
-        // Return negative entropy as loss (we want to maximize entropy)
-        return -entropy;
-    }
+        double mean = used.Average(at => advantages[at]);
+        double deviation = used.Count > 1 ? Math.Sqrt(used.Sum(at => (advantages[at] - mean) * (advantages[at] - mean)) / (used.Count - 1) + 1e-8) : 1;
+        foreach (int at in used) advantages[at] = (advantages[at] - mean) / deviation;
+        return (Table(returns), Table(advantages));
 
-    /// <summary>
-    /// Represents a single experience sample for PPO training.
-    /// </summary>
-    private struct PPOExperience
-    {
-        public int InputIndex;
-        public TOutput Output;
-        public double Reward;
-        public double LogProb;
-        public double RefLogProb;
-        public double Value;
-        public double KL;
-        public double Advantage;
+        Tensor<T> Table(double[] cells) => new(cells.Select(cell => NumOps.FromDouble(cell)).ToArray(), new[] { batch.Rows, batch.Columns });
     }
 }

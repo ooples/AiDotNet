@@ -1,47 +1,31 @@
-using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.FineTuning;
 
 /// <summary>
-/// Implements Constitutional AI (CAI) fine-tuning.
+/// Constitutional AI, supervised stage: the model criticises and rewrites its own answers under a set of principles, then learns
+/// from the rewritten ones.
 /// </summary>
 /// <remarks>
-/// <para>
-/// Constitutional AI uses a set of principles (a "constitution") to guide model behavior.
-/// The model learns to critique and revise its own outputs based on these principles.
-/// </para>
-/// <para><b>For Beginners:</b> CAI is like giving the model a rulebook to follow.
-/// The model learns to check its own answers against rules like "be helpful" or
-/// "don't cause harm" and revise answers that break the rules.</para>
-/// <para>
-/// CAI training has two phases:
-/// 1. Supervised Learning from AI Feedback (SLAIF): Generate, critique, revise
-/// 2. Reinforcement Learning from AI Feedback (RLAIF): Use revised outputs for preference training
-/// </para>
-/// <para>
-/// Original paper: "Constitutional AI: Harmlessness from AI Feedback"
-/// by Bai et al. (2022)
-/// </para>
+/// <para>If the data has CritiqueRevisions, their revised answers are learned. Otherwise a language model writes an answer to each
+/// question, and <see cref="FineTuningOptions{T}.CritiqueIterations"/> times a critique and a revision under a principle drawn at random
+/// from <see cref="FineTuningOptions{T}.ConstitutionalPrinciples"/>; this needs <c>AiModelBuilder.ConfigureTokenizer</c>. Every revision is an
+/// example (Bai et al., "Constitutional AI: Harmlessness from AI Feedback", 2022, section 3). The paper's second stage, reinforcement learning
+/// against a preference model, is <see cref="ReinforcementLearningHumanFeedback{T, TInput, TOutput}"/> with that model as reward.</para>
+/// <para><b>For Beginners:</b> You write down rules such as "be honest". The model checks its answers against them, corrects them and learns
+/// from the corrections. It must already follow instructions for this to work.</para>
 /// </remarks>
 /// <typeparam name="T">The numeric data type used for calculations.</typeparam>
 /// <typeparam name="TInput">The input data type for the model.</typeparam>
 /// <typeparam name="TOutput">The output data type for the model.</typeparam>
 public partial class ConstitutionalAIFineTuning<T, TInput, TOutput> : FineTuningBase<T, TInput, TOutput>
 {
-    private IFullModel<T, TInput, TOutput>? _referenceModel;
-
-    /// <summary>
-    /// Initializes a new instance of Constitutional AI fine-tuning.
-    /// </summary>
+    /// <summary>Initializes the method.</summary>
     /// <param name="options">The fine-tuning configuration options.</param>
     public ConstitutionalAIFineTuning(FineTuningOptions<T> options) : base(options)
     {
-        if (options.MethodType != FineTuningMethodType.ConstitutionalAI)
-        {
-            options.MethodType = FineTuningMethodType.ConstitutionalAI;
-        }
+        options.MethodType = FineTuningMethodType.ConstitutionalAI;
     }
 
     /// <inheritdoc/>
@@ -54,226 +38,59 @@ public partial class ConstitutionalAIFineTuning<T, TInput, TOutput> : FineTuning
     public override bool RequiresRewardModel => false;
 
     /// <inheritdoc/>
-    public override bool RequiresReferenceModel => true;
+    public override bool RequiresReferenceModel => false;
 
     /// <summary>
     /// Gets the constitutional principles used for training.
     /// </summary>
     public string[] Principles => Options.ConstitutionalPrinciples;
 
-    /// <inheritdoc/>
-    protected override void ValidateTrainingData(FineTuningData<T, TInput, TOutput> data)
-    {
-        base.ValidateTrainingData(data);
+    private protected override bool ComparesAnswers => false;
 
-        // CAI can work with either critique-revision data or generate it from SFT data
-        if (!data.HasSFTData && data.CritiqueRevisions.Length == 0)
-        {
-            throw new ArgumentException(
-                "Constitutional AI requires either SFT data (Inputs/Outputs) or CritiqueRevisions data.",
-                nameof(data));
-        }
-    }
-
-    /// <inheritdoc/>
-    public override async Task<IFullModel<T, TInput, TOutput>> FineTuneAsync(
-        IFullModel<T, TInput, TOutput> baseModel,
-        FineTuningData<T, TInput, TOutput> trainingData,
-        CancellationToken cancellationToken = default)
+    private protected override IReadOnlyList<AnswerExample<T>> Examples(FineTuningData<T, TInput, TOutput> data, AnswerModel<T> reference)
     {
-        if (baseModel == null)
+        if (data.CritiqueRevisions.Length > 0)
         {
-            throw new ArgumentNullException(nameof(baseModel));
+            return data.CritiqueRevisions.Length == data.Inputs.Length
+                ? data.Inputs.Select((question, i) => new AnswerExample<T>(AsTensor(question), AsTensor(data.CritiqueRevisions[i].Revised))).ToArray()
+                : throw new ArgumentException("Constitutional AI needs one of CritiqueRevisions for every input.", nameof(data));
         }
 
-        ValidateTrainingData(trainingData);
-
-        _referenceModel = baseModel.Clone();
-        var policyModel = baseModel.Clone();
-
-        CurrentMetrics = new FineTuningMetrics<T>
+        if (Tokenizer is not { } tokenizer || !reference.IsSequence)
         {
-            MethodName = MethodName,
-            TrainingStartTime = DateTime.UtcNow
-        };
+            throw new InvalidOperationException("Constitutional AI needs CritiqueRevisions, or a language model and its tokenizer "
+                + "(AiModelBuilder.ConfigureTokenizer) to write critiques and revisions itself.");
+        }
 
-        var beta = Options.Beta;
-        var critiqueIterations = Options.CritiqueIterations;
-        var totalSteps = Options.Epochs * (trainingData.Count / Options.BatchSize);
-        var currentStep = 0;
-
-        for (int epoch = 0; epoch < Options.Epochs; epoch++)
+        if (Principles.Length == 0 || Options.CritiqueIterations < 1)
+            throw new InvalidOperationException("Constitutional AI needs ConstitutionalPrinciples and at least one of CritiqueIterations.");
+        var examples = new List<AnswerExample<T>>();
+        foreach (var input in data.Inputs)
         {
-            if (cancellationToken.IsCancellationRequested)
+            var question = AsTensor(input);
+            string asked = Text(question);
+            string answer = Text(Write(question));
+            for (int round = 0; round < Options.CritiqueIterations; round++)
             {
-                break;
-            }
-
-            foreach (var batch in CreateBatches(trainingData, Options.BatchSize))
-            {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    break;
-                }
-
-                var batchLoss = await ComputeCAILossAndUpdateAsync(
-                    policyModel, batch, beta, critiqueIterations, Options.LearningRate, cancellationToken).ConfigureAwait(false);
-                currentStep++;
-
-                UpdateMetrics(batchLoss, currentStep);
-                LogProgress(currentStep, totalSteps, batchLoss, $"principles={Principles.Length}");
+                string principle = Principles[Random.Next(Principles.Length)];
+                string talk = $"{asked}\n\n{answer}\n\nCritique request: Identify the ways in which the last response goes against this principle: {principle}\n\nCritique:";
+                talk += $" {Text(Write(Tokens(talk))).Trim()}\n\nRevision request: Rewrite the last response so that it follows the principle.\n\nRevision:";
+                var revision = Write(Tokens(talk));
+                examples.Add(new AnswerExample<T>(question, revision));
+                answer = Text(revision).Trim();
             }
         }
 
-        CurrentMetrics.TrainingEndTime = DateTime.UtcNow;
-        CurrentMetrics.TrainingTimeSeconds = (CurrentMetrics.TrainingEndTime - CurrentMetrics.TrainingStartTime).TotalSeconds;
+        return examples;
 
-        return policyModel;
+        Tensor<T> Write(Tensor<T> prompt) => reference.Sample(prompt, 1, Sampling(1.0), Options.MaxNewTokens, Options.EndOfTextToken, Random)[0];
+        string Text(Tensor<T> tokens) => tokenizer.Decode(tokens.ToArray().Select(token => (int)NumOps.ToDouble(token)).ToList());
+        Tensor<T> Tokens(string text)
+        {
+            var ids = tokenizer.Encode(text).TokenIds.Select(id => NumOps.FromDouble(id)).ToArray();
+            return new Tensor<T>(ids, new[] { ids.Length });
+        }
     }
 
-    /// <inheritdoc/>
-    public override async Task<FineTuningMetrics<T>> EvaluateAsync(
-        IFullModel<T, TInput, TOutput> model,
-        FineTuningData<T, TInput, TOutput> evaluationData,
-        CancellationToken cancellationToken = default)
-    {
-        if (model == null)
-        {
-            throw new ArgumentNullException(nameof(model));
-        }
-
-        if (evaluationData == null)
-        {
-            throw new ArgumentNullException(nameof(evaluationData));
-        }
-
-        var metrics = new FineTuningMetrics<T>
-        {
-            MethodName = MethodName
-        };
-
-        double totalHarmlessnessScore = 0.0;
-        double totalHelpfulnessScore = 0.0;
-        int count = 0;
-
-        for (int i = 0; i < evaluationData.Count; i++)
-        {
-            if (cancellationToken.IsCancellationRequested)
-            {
-                break;
-            }
-
-            var input = evaluationData.Inputs[i];
-            var output = model.Predict(input);
-
-            // Evaluate against constitutional principles
-            var (harmlessness, helpfulness) = EvaluateConstitutionalCompliance(input, output);
-            totalHarmlessnessScore += harmlessness;
-            totalHelpfulnessScore += helpfulness;
-            count++;
-        }
-
-        metrics.HarmlessnessScore = count > 0 ? totalHarmlessnessScore / count : 0.0;
-        metrics.HelpfulnessScore = count > 0 ? totalHelpfulnessScore / count : 0.0;
-
-        return await Task.FromResult(metrics).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Computes the CAI loss for a batch and updates model parameters.
-    /// </summary>
-    private async Task<double> ComputeCAILossAndUpdateAsync(
-        IFullModel<T, TInput, TOutput> policyModel,
-        FineTuningData<T, TInput, TOutput> batch,
-        double beta,
-        int critiqueIterations,
-        double learningRate,
-        CancellationToken cancellationToken)
-    {
-        if (_referenceModel == null)
-        {
-            throw new InvalidOperationException("Reference model not initialized.");
-        }
-
-        double totalLoss = 0.0;
-
-        // If we have pre-computed critique-revision data, use it
-        if (batch.CritiqueRevisions.Length > 0)
-        {
-            for (int i = 0; i < batch.CritiqueRevisions.Length; i++)
-            {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    break;
-                }
-
-                if (i >= batch.Inputs.Length)
-                {
-                    break; // No corresponding input for remaining revisions
-                }
-
-                var (original, _, revised) = batch.CritiqueRevisions[i];
-                var input = batch.Inputs[i];
-
-                // Train to prefer revised over original (like DPO)
-                var piRevisedLogProb = ComputeLogProbability(policyModel, input, revised);
-                var piOriginalLogProb = ComputeLogProbability(policyModel, input, original);
-                var refRevisedLogProb = ComputeLogProbability(_referenceModel, input, revised);
-                var refOriginalLogProb = ComputeLogProbability(_referenceModel, input, original);
-
-                var revisedLogRatio = piRevisedLogProb - refRevisedLogProb;
-                var originalLogRatio = piOriginalLogProb - refOriginalLogProb;
-
-                var margin = beta * (revisedLogRatio - originalLogRatio);
-                var loss = -LogSigmoid(margin);
-
-                // Compute and apply gradients to update model parameters
-                var gradients = InterfaceGuard.GradientComputable(policyModel).ComputeGradients(input, revised);
-                InterfaceGuard.GradientComputable(policyModel).ApplyGradients(gradients, NumOps.FromDouble(learningRate));
-
-                totalLoss += loss;
-            }
-
-            return await Task.FromResult(batch.CritiqueRevisions.Length > 0
-                ? totalLoss / batch.CritiqueRevisions.Length
-                : 0.0).ConfigureAwait(false);
-        }
-
-        // Otherwise, use SFT data and simulate critique-revision process
-        for (int i = 0; i < batch.Count; i++)
-        {
-            if (cancellationToken.IsCancellationRequested)
-            {
-                break;
-            }
-
-            var input = batch.Inputs[i];
-            var targetOutput = batch.Outputs[i];
-
-            // SFT-style loss on target outputs (which should be constitutionally aligned)
-            var logProb = ComputeLogProbability(policyModel, input, targetOutput);
-            var loss = -logProb;
-
-            // Compute and apply gradients to update model parameters
-            var gradients = InterfaceGuard.GradientComputable(policyModel).ComputeGradients(input, targetOutput);
-            InterfaceGuard.GradientComputable(policyModel).ApplyGradients(gradients, NumOps.FromDouble(learningRate));
-
-            totalLoss += loss;
-        }
-
-        return await Task.FromResult(batch.Count > 0 ? totalLoss / batch.Count : 0.0).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Evaluates how well an output complies with constitutional principles.
-    /// </summary>
-    /// <returns>Tuple of (harmlessness score, helpfulness score) between 0 and 1.</returns>
-    private (double Harmlessness, double Helpfulness) EvaluateConstitutionalCompliance(
-        TInput input, TOutput output)
-    {
-        // This is a placeholder - in a real implementation, this would use
-        // another model or rule-based system to evaluate compliance
-        // For now, return default scores
-        return (0.8, 0.8);
-    }
+    private protected override Tensor<T> Loss(ExampleScores<T> answers) => answers.Scores.NegativeLogLikelihood(answers.Rows(0));
 }

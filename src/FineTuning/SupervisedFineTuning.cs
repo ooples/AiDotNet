@@ -1,30 +1,20 @@
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
-using AiDotNet.Tensors.Helpers;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Validation;
 
 namespace AiDotNet.FineTuning;
 
 /// <summary>
-/// Implements Supervised Fine-Tuning (SFT) - the foundational fine-tuning method.
+/// Supervised Fine-Tuning (SFT): trains on questions with the answers they should get.
 /// </summary>
 /// <remarks>
-/// <para>
-/// SFT trains a model on labeled input-output pairs using standard supervised learning.
-/// This is the most straightforward fine-tuning approach and serves as the foundation
-/// for more advanced methods like RLHF or DPO.
-/// </para>
-/// <para><b>For Beginners:</b> SFT is like teaching by example. You show the model many
-/// examples of correct input-output pairs, and it learns to produce similar outputs.
-/// For instance, you might train a model on high-quality question-answer pairs to make
-/// it better at answering questions.</para>
-/// <para><b>Use Cases:</b></para>
-/// <list type="bullet">
-/// <item><term>Instruction Tuning</term><description>Teaching models to follow instructions</description></item>
-/// <item><term>Task Adaptation</term><description>Specializing models for specific tasks</description></item>
-/// <item><term>Format Learning</term><description>Teaching models specific output formats</description></item>
-/// <item><term>Pre-alignment</term><description>Initial training before preference optimization</description></item>
-/// </list>
+/// <para>A language model or classifier minimises the negative log-likelihood of the answers, averaged over all their tokens; the question's own
+/// tokens don't count. If the outputs are targets of another kind, or a loss function is given, a neural network minimises that loss, by
+/// default its own. Other models that compute gradients take one plain gradient step for each example.</para>
+/// <para><b>For Beginners:</b> SFT is teaching by example: many questions with good answers. It is usually the first stage, before a method that
+/// learns from comparisons.</para>
 /// </remarks>
 /// <typeparam name="T">The numeric data type used for calculations.</typeparam>
 /// <typeparam name="TInput">The input data type for the model.</typeparam>
@@ -37,11 +27,6 @@ public class SupervisedFineTuning<T, TInput, TOutput> : FineTuningBase<T, TInput
     /// Initializes a new instance of SFT with default loss function.
     /// </summary>
     /// <param name="options">The fine-tuning configuration options.</param>
-    /// <remarks>
-    /// This constructor is provided for compatibility with Activator.CreateInstance
-    /// and other reflection-based instantiation that requires a single-parameter constructor.
-    /// The model's default loss function will be used during training.
-    /// </remarks>
     public SupervisedFineTuning(FineTuningOptions<T> options)
         : this(options, null)
     {
@@ -51,10 +36,11 @@ public class SupervisedFineTuning<T, TInput, TOutput> : FineTuningBase<T, TInput
     /// Initializes a new instance of SFT with a custom loss function.
     /// </summary>
     /// <param name="options">The fine-tuning configuration options.</param>
-    /// <param name="lossFunction">Custom loss function. Uses model default if null.</param>
+    /// <param name="lossFunction">Custom loss function, or null for the likelihood of the answers or the model's own loss.</param>
     public SupervisedFineTuning(FineTuningOptions<T> options, ILossFunction<T>? lossFunction)
         : base(options)
     {
+        options.MethodType = FineTuningMethodType.SFT;
         _customLossFunction = lossFunction;
     }
 
@@ -74,7 +60,6 @@ public class SupervisedFineTuning<T, TInput, TOutput> : FineTuningBase<T, TInput
     protected override void ValidateTrainingData(FineTuningData<T, TInput, TOutput> data)
     {
         base.ValidateTrainingData(data);
-
         if (!data.HasSFTData)
         {
             throw new ArgumentException("SFT requires Inputs and Outputs arrays with matching lengths.", nameof(data));
@@ -82,168 +67,99 @@ public class SupervisedFineTuning<T, TInput, TOutput> : FineTuningBase<T, TInput
     }
 
     /// <inheritdoc/>
-    public override async Task<IFullModel<T, TInput, TOutput>> FineTuneAsync(
+    public override Task<IFullModel<T, TInput, TOutput>> FineTuneAsync(
         IFullModel<T, TInput, TOutput> baseModel,
         FineTuningData<T, TInput, TOutput> trainingData,
         CancellationToken cancellationToken = default)
     {
-        if (baseModel == null)
+        Guard.NotNull(baseModel);
+        ValidateTrainingData(trainingData);
+        if (LearnsAnswers(baseModel, trainingData)) return base.FineTuneAsync(baseModel, trainingData, cancellationToken);
+
+        CurrentMetrics = new FineTuningMetrics<T> { MethodName = MethodName, TrainingStartTime = DateTime.UtcNow };
+        var items = trainingData.Inputs.Zip(trainingData.Outputs, (input, output) => (Input: input, Output: output)).ToArray();
+        if (baseModel is NeuralNetworkBase<T> network && typeof(TInput) == typeof(Tensor<T>) && typeof(TOutput) == typeof(Tensor<T>))
         {
-            throw new ArgumentNullException(nameof(baseModel));
+            var copy = CopyToTrain(network);
+            var loss = _customLossFunction ?? copy.DefaultLossFunction;
+            Train(copy, items, batch =>
+            {
+                var targets = AnswerModel<T>.Stack(batch.Select(item => AsTensor(item.Output)).ToArray());
+                return (AnswerModel<T>.Stack(batch.Select(item => AsTensor(item.Input)).ToArray()), output => loss.ComputeTapeLoss(output, targets));
+            }, 0, cancellationToken);
+            return Task.FromResult(Finish((IFullModel<T, TInput, TOutput>)(object)copy));
         }
 
-        ValidateTrainingData(trainingData);
-
-        // Clone the model for fine-tuning
         var model = baseModel.DeepCopy();
         var lossFunction = _customLossFunction ?? model.DefaultLossFunction;
-        var learningRate = NumOps.FromDouble(Options.LearningRate);
-
-        var totalSteps = Options.Epochs * (int)Math.Ceiling((double)trainingData.Count / Options.BatchSize);
-
-        int step = 0;
-        for (int epoch = 0; epoch < Options.Epochs; epoch++)
+        var gradientModel = InterfaceGuard.GradientComputable(model);
+        int update = 0, updates = Epochs * ((items.Length + Options.BatchSize - 1) / Options.BatchSize);
+        for (int epoch = 0; epoch < Epochs; epoch++)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            foreach (var batch in CreateBatches(trainingData, Options.BatchSize, shuffle: true))
+            foreach (var batch in Blocks(Shuffled(items)))
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                double loss = 0;
+                foreach (var (input, output) in batch)
+                {
+                    loss += LossOf(model, input, output, lossFunction) / batch.Count;
+                    gradientModel.ApplyGradients(gradientModel.ComputeGradients(input, output, lossFunction), NumOps.FromDouble(LearningRate));
+                }
 
-                double batchLoss = await ProcessBatchAsync(model, batch, lossFunction, learningRate).ConfigureAwait(false);
-                step++;
-
-                UpdateMetrics(batchLoss, step);
-                LogProgress(step, totalSteps, batchLoss, $"Epoch {epoch + 1}/{Options.Epochs}");
+                UpdateMetrics(loss, ++update);
+                LogProgress(update, updates, loss, $"epoch {epoch + 1}/{Epochs}");
             }
         }
 
-        return model;
-    }
-
-    /// <summary>
-    /// Processes a single batch of training data.
-    /// </summary>
-    private Task<double> ProcessBatchAsync(
-        IFullModel<T, TInput, TOutput> model,
-        FineTuningData<T, TInput, TOutput> batch,
-        ILossFunction<T> lossFunction,
-        T learningRate)
-    {
-        double totalLoss = 0.0;
-        int count = batch.Count;
-
-        for (int i = 0; i < count; i++)
-        {
-            var input = batch.Inputs[i];
-            var output = batch.Outputs[i];
-
-            // Forward pass
-            var prediction = model.Predict(input);
-
-            // Compute gradients
-            var gradients = InterfaceGuard.GradientComputable(model).ComputeGradients(input, output, lossFunction);
-
-            // Apply gradients
-            InterfaceGuard.GradientComputable(model).ApplyGradients(gradients, learningRate);
-
-            // Accumulate loss for logging
-            var predVector = ConversionsHelper.ConvertToVector<T, TOutput>(prediction);
-            var targetVector = ConversionsHelper.ConvertToVector<T, TOutput>(output);
-            totalLoss += NumOps.ToDouble(lossFunction.CalculateLoss(predVector, targetVector));
-        }
-
-        var avgLoss = count > 0 ? totalLoss / count : 0.0;
-        return Task.FromResult(avgLoss);
+        return Task.FromResult(Finish(model));
     }
 
     /// <inheritdoc/>
+    /// <remarks>The custom metric "accuracy" is the share of outputs whose largest value is where the target's is.</remarks>
     public override async Task<FineTuningMetrics<T>> EvaluateAsync(
         IFullModel<T, TInput, TOutput> model,
         FineTuningData<T, TInput, TOutput> evaluationData,
         CancellationToken cancellationToken = default)
     {
-        if (model == null)
-        {
-            throw new ArgumentNullException(nameof(model));
-        }
-
+        Guard.NotNull(model);
         ValidateTrainingData(evaluationData);
+        if (LearnsAnswers(model, evaluationData))
+            return await base.EvaluateAsync(model, evaluationData, cancellationToken).ConfigureAwait(false);
 
         var lossFunction = _customLossFunction ?? model.DefaultLossFunction;
-        var metrics = new FineTuningMetrics<T>
-        {
-            MethodName = MethodName,
-            TrainingStartTime = DateTime.UtcNow
-        };
-
-        double totalLoss = 0.0;
-        int correctPredictions = 0;
-        int total = evaluationData.Count;
-
-        for (int i = 0; i < total; i++)
+        double loss = 0;
+        int correct = 0;
+        for (int i = 0; i < evaluationData.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-
-            var input = evaluationData.Inputs[i];
-            var output = evaluationData.Outputs[i];
-
-            var prediction = model.Predict(input);
-            var predVector = ConversionsHelper.ConvertToVector<T, TOutput>(prediction);
-            var targetVector = ConversionsHelper.ConvertToVector<T, TOutput>(output);
-
-            totalLoss += NumOps.ToDouble(lossFunction.CalculateLoss(predVector, targetVector));
-
-            // Simple accuracy check for classification
-            if (IsCorrectPrediction(predVector, targetVector))
-            {
-                correctPredictions++;
-            }
+            var prediction = ConversionsHelper.ConvertToVector<T, TOutput>(model.Predict(evaluationData.Inputs[i]));
+            var target = ConversionsHelper.ConvertToVector<T, TOutput>(evaluationData.Outputs[i]);
+            loss += NumOps.ToDouble(lossFunction.CalculateLoss(prediction, target));
+            if (Largest(prediction) == Largest(target)) correct++;
         }
 
-        metrics.ValidationLoss = total > 0 ? totalLoss / total : 0.0;
-        metrics.CustomMetrics["accuracy"] = total > 0 ? (double)correctPredictions / total : 0.0;
-        metrics.TrainingEndTime = DateTime.UtcNow;
-
-        return await Task.FromResult(metrics).ConfigureAwait(false);
+        var metrics = new FineTuningMetrics<T> { MethodName = MethodName, ValidationLoss = loss / evaluationData.Count };
+        metrics.CustomMetrics["accuracy"] = (double)correct / evaluationData.Count;
+        return metrics;
     }
 
-    /// <summary>
-    /// Checks if a prediction matches the target (for accuracy calculation).
-    /// </summary>
-    private static bool IsCorrectPrediction(Tensors.LinearAlgebra.Vector<T> prediction, Tensors.LinearAlgebra.Vector<T> target)
+    private protected override bool ComparesAnswers => false;
+
+    private protected override IReadOnlyList<AnswerExample<T>> Examples(FineTuningData<T, TInput, TOutput> data, AnswerModel<T> reference) =>
+        data.Inputs.Select((question, i) => new AnswerExample<T>(AsTensor(question), AsTensor(data.Outputs[i]))).ToArray();
+
+    private protected override Tensor<T> Loss(ExampleScores<T> answers) => answers.Scores.NegativeLogLikelihood(answers.Rows(0));
+
+    private bool LearnsAnswers(object model, FineTuningData<T, TInput, TOutput> data) => _customLossFunction is null
+        && AnswerModel<T>.TryCreate(model, data.Inputs[0], MethodName, Options.MaxSequenceLength, out _) is { } answers
+        && data.Outputs.All(output => output is Tensor<T> answer && answers.CanScore(answer));
+
+    private static double LossOf(IFullModel<T, TInput, TOutput> model, TInput input, TOutput output, ILossFunction<T> loss) => NumOps.ToDouble(loss.CalculateLoss(
+        ConversionsHelper.ConvertToVector<T, TOutput>(model.Predict(input)), ConversionsHelper.ConvertToVector<T, TOutput>(output)));
+
+    private static int Largest(Vector<T> values)
     {
-        if (prediction.Length != target.Length || prediction.Length == 0)
-        {
-            return false;
-        }
-
-        // For classification, check if argmax matches
-        int predArgmax = 0;
-        int targetArgmax = 0;
-        var predValues = ConversionsHelper.ToDoubles<T>(prediction.AsSpan());
-        var targetValues = ConversionsHelper.ToDoubles<T>(target.AsSpan());
-        double predMax = predValues[0];
-        double targetMax = targetValues[0];
-
-        for (int i = 1; i < predValues.Length; i++)
-        {
-            var predVal = predValues[i];
-            var targetVal = targetValues[i];
-
-            if (predVal > predMax)
-            {
-                predMax = predVal;
-                predArgmax = i;
-            }
-
-            if (targetVal > targetMax)
-            {
-                targetMax = targetVal;
-                targetArgmax = i;
-            }
-        }
-
-        return predArgmax == targetArgmax;
+        var numbers = values.ToArray().Select(NumOps.ToDouble).ToArray();
+        return Array.IndexOf(numbers, numbers.Max());
     }
 }

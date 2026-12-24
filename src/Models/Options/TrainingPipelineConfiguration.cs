@@ -586,7 +586,7 @@ public class TrainingPipelineConfiguration<T, TInput, TOutput>
             Name = "Reinforcement Learning from AI Feedback",
             Description = "Uses AI-generated feedback instead of human feedback",
             StageType = TrainingStageType.ReinforcementLearningAIFeedback,
-            FineTuningMethod = FineTuningMethodType.RLAIF
+            FineTuningMethod = FineTuningMethodType.RLHF
         };
         configure?.Invoke(stage);
         return AddStage(stage);
@@ -688,7 +688,7 @@ public class TrainingPipelineConfiguration<T, TInput, TOutput>
             Name = "Sequence Likelihood Calibration",
             Description = "Calibrates sequence likelihoods using human feedback",
             StageType = TrainingStageType.SequenceLikelihoodCalibration,
-            FineTuningMethod = FineTuningMethodType.SLiCHF
+            FineTuningMethod = FineTuningMethodType.RSO
         };
         configure?.Invoke(stage);
         return AddStage(stage);
@@ -842,7 +842,6 @@ public class TrainingPipelineConfiguration<T, TInput, TOutput>
             Name = "Knowledge Distillation",
             Description = "Transfer knowledge from teacher to student model",
             StageType = TrainingStageType.KnowledgeDistillation,
-            FineTuningMethod = FineTuningMethodType.KnowledgeDistillation,
             TeacherModel = teacherModel,
             DistillationTemperature = 2.0,
             DistillationAlpha = 0.5

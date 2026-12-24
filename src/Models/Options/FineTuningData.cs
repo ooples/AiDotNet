@@ -86,7 +86,7 @@ public class FineTuningData<T, TInput, TOutput>
     /// Gets or sets reward values for RL-based methods.
     /// </summary>
     /// <remarks>
-    /// Used by RLHF, PPO, GRPO, REINFORCE.
+    /// For custom methods. RLHF and GRPO score the answers they write with FineTuningConfiguration.RewardFunction.
     /// </remarks>
     public double[] Rewards { get; set; } = Array.Empty<double>();
 

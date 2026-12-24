@@ -47,16 +47,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return trainedModel;
         }
 
-        var ftImpl = _fineTuningConfiguration.Implementation
-            ?? throw new InvalidOperationException(
-                "ConfigureFineTuning was enabled but no Implementation was provided. " +
-                "Set FineTuningConfiguration.Implementation to a concrete IFineTuning<T, TInput, TOutput> instance " +
-                "(e.g. new SupervisedFineTuning<...>(options), new DirectPreferenceOptimization<...>(options)).");
+        var ftImpl = _fineTuningConfiguration.Implementation ?? CreateFineTuning(_fineTuningConfiguration.Options);
+        if (ftImpl is FineTuning.FineTuningBase<T, TInput, TOutput> method)
+        {
+            method.RewardFunction = _fineTuningConfiguration.RewardFunction ?? method.RewardFunction;
+            method.Tokenizer = _tokenizer;
+            method.AfterUpdate = _checkpointManager is null ? null : SaveFineTuningCheckpoint;
+        }
+
         if (_fineTuningConfiguration.TrainingData is null)
             throw new InvalidOperationException(
                 "ConfigureFineTuning was enabled but no TrainingData was supplied. " +
                 "Set FineTuningConfiguration.TrainingData to a FineTuningData<T, TInput, TOutput> appropriate for the chosen method " +
-                "(SFT needs Inputs+Outputs; DPO/SimPO need preference pairs; RLHF/GRPO need rewards).");
+                "(SFT needs Inputs+Outputs; DPO/SimPO need preference pairs; RLHF/GRPO need Inputs and a RewardFunction).");
         if (trainedModel is null)
             throw new InvalidOperationException(
                 "ConfigureFineTuning was enabled but the optimizer did not produce a BestSolution to fine-tune. " +
@@ -71,6 +74,36 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Rebind so downstream metric/checkpoint code sees the fine-tuned model.
         _model = fineTunedModel;
         return fineTunedModel;
+    }
+
+    /// <summary>Creates the method that the options name.</summary>
+    private static IFineTuning<T, TInput, TOutput> CreateFineTuning(Models.Options.FineTuningOptions<T> options) => options.MethodType switch
+    {
+        FineTuningMethodType.SFT => new FineTuning.SupervisedFineTuning<T, TInput, TOutput>(options),
+        FineTuningMethodType.RLHF or FineTuningMethodType.PPO => new FineTuning.ReinforcementLearningHumanFeedback<T, TInput, TOutput>(options),
+        FineTuningMethodType.GRPO => new FineTuning.GroupRelativePolicyOptimization<T, TInput, TOutput>(options),
+        FineTuningMethodType.DPO => new FineTuning.DirectPreferenceOptimization<T, TInput, TOutput>(options),
+        FineTuningMethodType.IPO => new FineTuning.IdentityPreferenceOptimization<T, TInput, TOutput>(options),
+        FineTuningMethodType.KTO => new FineTuning.KahnemanTverskyOptimization<T, TInput, TOutput>(options),
+        FineTuningMethodType.SimPO => new FineTuning.SimplePreferenceOptimization<T, TInput, TOutput>(options),
+        FineTuningMethodType.CPO => new FineTuning.ContrastivePreferenceOptimization<T, TInput, TOutput>(options),
+        FineTuningMethodType.RDPO => new FineTuning.RobustDirectPreferenceOptimization<T, TInput, TOutput>(options),
+        FineTuningMethodType.ORPO => new FineTuning.OddsRatioPreferenceOptimization<T, TInput, TOutput>(options),
+        FineTuningMethodType.RSO => new FineTuning.StatisticalRejectionSampling<T, TInput, TOutput>(options),
+        FineTuningMethodType.RRHF => new FineTuning.RankResponsesHumanFeedback<T, TInput, TOutput>(options),
+        FineTuningMethodType.PRO => new FineTuning.PairwiseRankingOptimization<T, TInput, TOutput>(options),
+        FineTuningMethodType.ConstitutionalAI => new FineTuning.ConstitutionalAIFineTuning<T, TInput, TOutput>(options),
+        FineTuningMethodType.SPIN => new FineTuning.SelfPlayFineTuning<T, TInput, TOutput>(options),
+        _ => throw new ArgumentOutOfRangeException(nameof(options), options.MethodType, "Unknown fine-tuning method."),
+    };
+
+    /// <summary>Lets the checkpoint manager save the model being fine-tuned when its own rules say so.</summary>
+    private void SaveFineTuningCheckpoint(NeuralNetworks.NeuralNetworkBase<T> network, object optimizer, int epoch, int update, double loss)
+    {
+        if (network is not IFullModel<T, TInput, TOutput> model || optimizer is not IOptimizer<T, TInput, TOutput> trainer) return;
+        _checkpointManager?.TryAutoSaveCheckpoint(model, trainer, epoch, update,
+            new Dictionary<string, T> { ["fine_tuning_loss"] = MathHelper.GetNumericOperations<T>().FromDouble(loss) },
+            metricValue: loss, shouldMinimize: true, metadata: new Dictionary<string, object> { ["stage"] = "fine-tuning" });
     }
 
     /// <summary>

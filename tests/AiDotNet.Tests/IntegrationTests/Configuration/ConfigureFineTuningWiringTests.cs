@@ -182,24 +182,23 @@ public class ConfigureFineTuningWiringTests
     }
 
     [Fact(Timeout = 60000)]
-    public async Task ConfigureFineTuning_Enabled_NoImplementation_ThrowsInvalidOperation()
+    public async Task ConfigureFineTuning_NoImplementation_UsesTheMethodOfTheOptions_AndSaysWhatTheModelLacks()
     {
         var (x, y) = BuildDataset();
-        var loader = DataLoaders.FromMatrixVector(x, y);
-
-        var ftConfig = new FineTuningConfiguration<double, Matrix<double>, Vector<double>>
-        {
-            Enabled = true,
-            Implementation = null,
-            TrainingData = BuildSFTData(),
-        };
-
+        var data = BuildSFTData();
+        data.ChosenOutputs = data.RejectedOutputs = data.Outputs;
         var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-            .ConfigureDataLoader(loader)
+            .ConfigureDataLoader(DataLoaders.FromMatrixVector(x, y))
             .ConfigureModel(new RidgeRegression<double>())
-            .ConfigureFineTuning(ftConfig);
+            .ConfigureFineTuning(new FineTuningConfiguration<double, Matrix<double>, Vector<double>>
+            {
+                Enabled = true,
+                Options = new FineTuningOptions<double> { MethodType = FineTuningMethodType.DPO },
+                TrainingData = data,
+            });
 
-        await Assert.ThrowsAsync<InvalidOperationException>(async () => await builder.BuildAsync());
+        var error = await Assert.ThrowsAsync<NotSupportedException>(async () => await builder.BuildAsync());
+        Assert.Contains("DPO needs the probability a model gives to an answer", error.Message);
     }
 
     [Fact(Timeout = 60000)]

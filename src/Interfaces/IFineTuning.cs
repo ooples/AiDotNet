@@ -236,77 +236,47 @@ public enum FineTuningMethodType
 {
     // Supervised Fine-Tuning
     /// <summary>Supervised Fine-Tuning - standard labeled data training.</summary>
-    SFT,
+    SFT = 0,
 
     // Reinforcement Learning Based
     /// <summary>Reinforcement Learning from Human Feedback with PPO.</summary>
-    RLHF,
+    RLHF = 1,
     /// <summary>Proximal Policy Optimization.</summary>
-    PPO,
+    PPO = 2,
     /// <summary>Group Relative Policy Optimization (DeepSeek).</summary>
-    GRPO,
-    /// <summary>Reinforcement Learning from AI Feedback.</summary>
-    RLAIF,
-    /// <summary>Reinforcement Learning with Verifiable Rewards.</summary>
-    RLVR,
-    /// <summary>REINFORCE algorithm.</summary>
-    REINFORCE,
+    GRPO = 3,
 
     // Direct Preference Optimization Family
     /// <summary>Direct Preference Optimization.</summary>
-    DPO,
+    DPO = 7,
     /// <summary>Identity Preference Optimization - addresses DPO overfitting.</summary>
-    IPO,
+    IPO = 8,
     /// <summary>Kahneman-Tversky Optimization - uses prospect theory.</summary>
-    KTO,
+    KTO = 9,
     /// <summary>Simple Preference Optimization - reference-free.</summary>
-    SimPO,
+    SimPO = 10,
     /// <summary>Contrastive Preference Optimization.</summary>
-    CPO,
+    CPO = 11,
     /// <summary>Robust DPO.</summary>
-    RDPO,
-    /// <summary>Calibrated DPO.</summary>
-    CalDPO,
-    /// <summary>Triple Preference Optimization.</summary>
-    TPO,
-    /// <summary>Adversarial/Anchored Preference Optimization.</summary>
-    APO,
-    /// <summary>Latent Collective Preference Optimization.</summary>
-    LCPO,
+    RDPO = 12,
 
     // Odds Ratio Based
     /// <summary>Odds Ratio Preference Optimization - combines SFT and alignment.</summary>
-    ORPO,
+    ORPO = 17,
 
     // Ranking/Contrastive Methods
     /// <summary>Rejection Sampling Optimization.</summary>
-    RSO,
+    RSO = 18,
     /// <summary>Rank Responses to align Human Feedback.</summary>
-    RRHF,
-    /// <summary>Sequence Likelihood Calibration with Human Feedback.</summary>
-    SLiCHF,
-    /// <summary>Noise Contrastive Alignment.</summary>
-    NCA,
-    /// <summary>Safe Noise Contrastive Alignment.</summary>
-    SafeNCA,
+    RRHF = 19,
     /// <summary>Preference Ranking Optimization.</summary>
-    PRO,
+    PRO = 23,
 
-    // Constitutional/Safety Methods
+    // Constitutional Methods
     /// <summary>Constitutional AI - principle-based alignment.</summary>
-    ConstitutionalAI,
-    /// <summary>Safe Externalized Optimization.</summary>
-    SafeEXO,
+    ConstitutionalAI = 24,
 
     // Self-Play Methods
     /// <summary>Self-Play Fine-Tuning.</summary>
-    SPIN,
-
-    // Knowledge Transfer
-    /// <summary>Knowledge Distillation from teacher model.</summary>
-    KnowledgeDistillation,
-
-    // Adversarial Methods
-    /// <summary>Generative Adversarial Policy Optimization.</summary>
-    GAPO
+    SPIN = 26
 }

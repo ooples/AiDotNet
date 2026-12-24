@@ -2,9 +2,14 @@ using System.Text;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Generation;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Helpers;
-using Newtonsoft.Json;
+using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.Validation;
+using Newtonsoft.Json;
 
 namespace AiDotNet.FineTuning;
 
@@ -13,8 +18,9 @@ namespace AiDotNet.FineTuning;
 /// </summary>
 /// <remarks>
 /// <para>
-/// This abstract class provides common functionality shared by all fine-tuning implementations,
-/// including serialization, option management, and utility methods.
+/// It scores answers with the model's own log-probabilities, puts them into batches, and updates a copy of the model with AdamW.
+/// A method says which answers it compares and what its loss is. The model must be a neural network with tensor inputs and
+/// outputs: a language model, whose questions and answers are lists of token ids, or a classifier, whose answer is a class.
 /// </para>
 /// <para><b>For Beginners:</b> This is the foundation that all specific fine-tuning methods
 /// (like DPO, RLHF, SimPO) build upon. It provides common functionality so each method
@@ -97,6 +103,9 @@ public abstract partial class FineTuningBase<T, TInput, TOutput> : IRecordsUsedS
     /// </summary>
     protected FineTuningMetrics<T> CurrentMetrics;
 
+    // The model the last run started from.
+    private AnswerModel<T>? _reference;
+
     /// <summary>
     /// Initializes a new instance of the fine-tuning base class.
     /// </summary>
@@ -125,17 +134,260 @@ public abstract partial class FineTuningBase<T, TInput, TOutput> : IRecordsUsedS
     /// <inheritdoc/>
     public virtual bool SupportsPEFT => true;
 
-    /// <inheritdoc/>
-    public abstract Task<IFullModel<T, TInput, TOutput>> FineTuneAsync(
-        IFullModel<T, TInput, TOutput> baseModel,
-        FineTuningData<T, TInput, TOutput> trainingData,
-        CancellationToken cancellationToken = default);
+    /// <summary>What scores an answer, for methods that learn from a reward.</summary>
+    internal Func<TInput, TOutput, double>? RewardFunction { get; set; }
+
+    /// <summary>What turns text into tokens, for methods that write their own prompts.</summary>
+    internal ITokenizer? Tokenizer { get; set; }
+
+    /// <summary>Called after each update with the network, its optimizer, the epoch, the update and the loss.</summary>
+    internal Action<NeuralNetworkBase<T>, object, int, int, double>? AfterUpdate { get; set; }
+
+    private protected static IEngine Engine => AiDotNetEngine.Current;
+
+    private protected double LearningRate => Options.LearningRate ?? MethodDefaults(Options.MethodType).LearningRate;
+
+    private protected int Epochs => Options.Epochs ?? MethodDefaults(Options.MethodType).Epochs;
+
+    private protected double Beta => Options.Beta ?? MethodDefaults(Options.MethodType).Beta;
 
     /// <inheritdoc/>
-    public abstract Task<FineTuningMetrics<T>> EvaluateAsync(
+    /// <exception cref="NotSupportedException">The model gives no probabilities for answers.</exception>
+    public virtual Task<IFullModel<T, TInput, TOutput>> FineTuneAsync(
+        IFullModel<T, TInput, TOutput> baseModel,
+        FineTuningData<T, TInput, TOutput> trainingData,
+        CancellationToken cancellationToken = default)
+    {
+        var (reference, policy) = Start(baseModel, trainingData);
+        var examples = Examples(trainingData, reference);
+        if (RequiresReferenceModel) ScoreReference(reference, examples);
+        Train(policy, examples, 0, cancellationToken);
+        return Task.FromResult(Finish(policy));
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Gives the method's loss on the data as <see cref="FineTuningMetrics{T}.ValidationLoss"/> and, where answers are compared, how
+    /// often the better one is more likely. A method that measures the distance to a reference model compares with the model
+    /// that its last fine-tuning started from, or with <paramref name="model"/> itself when there was none.
+    /// </remarks>
+    public virtual Task<FineTuningMetrics<T>> EvaluateAsync(
         IFullModel<T, TInput, TOutput> model,
         FineTuningData<T, TInput, TOutput> evaluationData,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default)
+    {
+        Guard.NotNull(model);
+        ValidateTrainingData(evaluationData);
+        var answers = AnswerModel<T>.Create(model, evaluationData.Inputs[0], MethodName, Options.MaxSequenceLength);
+        var examples = Examples(evaluationData, _reference ?? answers);
+        if (RequiresReferenceModel) ScoreReference(_reference ?? answers, examples);
+
+        double loss = 0, better = 0, worse = 0;
+        int pairs = 0, won = 0;
+        foreach (var batch in Blocks(examples))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var scored = new ExampleScores<T>(answers.Evaluate(Prepare(answers, batch)), batch);
+            using (new NoGradScope<T>()) loss += NumOps.ToDouble(Loss(scored).ToArray()[0]) * batch.Count;
+            var sums = scored.Scores.Sum.ToArray().Select(NumOps.ToDouble).ToArray();
+            for (int i = 0; ComparesAnswers && i < batch.Count; i++)
+            {
+                var rows = scored.RowsOf(i);
+                for (int k = 0; k + 1 < rows.Length; k++, pairs++)
+                {
+                    if (sums[rows[k]] > sums[rows[k + 1]]) won++;
+                    better += sums[rows[k]];
+                    worse += sums[rows[k + 1]];
+                }
+            }
+        }
+
+        var metrics = new FineTuningMetrics<T> { MethodName = MethodName, ValidationLoss = loss / examples.Count };
+        if (pairs > 0)
+        {
+            metrics.PreferenceAccuracy = metrics.WinRate = (double)won / pairs;
+            (metrics.ChosenLogProb, metrics.RejectedLogProb) = (better / pairs, worse / pairs);
+            metrics.LogProbMargin = metrics.ChosenLogProb - metrics.RejectedLogProb;
+        }
+
+        return Task.FromResult(metrics);
+    }
+
+    /// <summary>Gets whether the answers of an example are ordered from better to worse.</summary>
+    private protected virtual bool ComparesAnswers => true;
+
+    /// <summary>Turns the data into questions with the answers that this method compares, some of them written by <paramref name="reference"/>.</summary>
+    private protected virtual IReadOnlyList<AnswerExample<T>> Examples(FineTuningData<T, TInput, TOutput> data, AnswerModel<T> reference) =>
+        throw new NotSupportedException($"{GetType().Name} has to override FineTuneAsync and EvaluateAsync.");
+
+    /// <summary>The method's loss for a batch of scored answers, as one scalar on the gradient tape.</summary>
+    private protected virtual Tensor<T> Loss(ExampleScores<T> answers) =>
+        throw new NotSupportedException($"{GetType().Name} has to override FineTuneAsync and EvaluateAsync.");
+
+    /// <summary>Checks the arguments, starts the metrics, and returns the untouched model and the copy to train.</summary>
+    private protected (AnswerModel<T> Reference, AnswerModel<T> Policy) Start(
+        IFullModel<T, TInput, TOutput> baseModel, FineTuningData<T, TInput, TOutput> trainingData)
+    {
+        Guard.NotNull(baseModel);
+        ValidateTrainingData(trainingData);
+        _reference = AnswerModel<T>.Create(baseModel, trainingData.Inputs[0], MethodName, Options.MaxSequenceLength);
+        CurrentMetrics = new FineTuningMetrics<T> { MethodName = MethodName, TrainingStartTime = DateTime.UtcNow };
+        return (_reference, _reference.With(CopyToTrain(_reference.Network)));
+    }
+
+    /// <summary>Copies a network with its mixed-precision setting, which a clone alone doesn't carry.</summary>
+    private protected static NeuralNetworkBase<T> CopyToTrain(NeuralNetworkBase<T> network)
+    {
+        var copy = (NeuralNetworkBase<T>)network.Clone();
+        if (network.ActiveMixedPrecisionContext is { } precision && !copy.IsMixedPrecisionEnabled)
+            copy.EnableMixedPrecision(precision.Config);
+        return copy;
+    }
+
+    private protected IFullModel<T, TInput, TOutput> Finish(AnswerModel<T> policy) => Finish((IFullModel<T, TInput, TOutput>)(object)policy.Network);
+
+    private protected IFullModel<T, TInput, TOutput> Finish(IFullModel<T, TInput, TOutput> trained)
+    {
+        CurrentMetrics.TrainingEndTime = DateTime.UtcNow;
+        CurrentMetrics.TrainingTimeSeconds = (CurrentMetrics.TrainingEndTime - CurrentMetrics.TrainingStartTime).TotalSeconds;
+        return trained;
+    }
+
+    /// <summary>Writes down how likely the reference model finds each answer.</summary>
+    private protected void ScoreReference(AnswerModel<T> reference, IReadOnlyList<AnswerExample<T>> examples)
+    {
+        foreach (var batch in Blocks(examples))
+        {
+            var sums = reference.Evaluate(Prepare(reference, batch)).Sum.ToArray();
+            int next = 0;
+            foreach (var example in batch) example.Reference = example.Answers.Select(_ => NumOps.ToDouble(sums[next++])).ToArray();
+        }
+    }
+
+    /// <summary>Trains on the examples for all epochs, after <paramref name="updatesBefore"/> earlier updates of the same run.</summary>
+    /// <returns>The number of updates so far.</returns>
+    private protected int Train(AnswerModel<T> policy, IReadOnlyList<AnswerExample<T>> examples, int updatesBefore, CancellationToken cancellationToken) =>
+        Train(policy.Network, examples, batch =>
+        {
+            var prepared = Prepare(policy, batch);
+            return (prepared.Input, output => Loss(new ExampleScores<T>(policy.Score(output, prepared), batch)));
+        }, updatesBefore, cancellationToken);
+
+    /// <summary>Trains on batches of any kind of item.</summary>
+    private protected int Train<TItem>(NeuralNetworkBase<T> network, IReadOnlyList<TItem> items,
+        Func<IReadOnlyList<TItem>, (Tensor<T> Input, Func<Tensor<T>, Tensor<T>> Loss)> prepare, int updatesBefore, CancellationToken cancellationToken)
+    {
+        int accumulate = Math.Max(1, Options.GradientAccumulationSteps);
+        int batches = (items.Count + Options.BatchSize - 1) / Options.BatchSize;
+        int updates = Epochs * ((batches + accumulate - 1) / accumulate), update = updatesBefore;
+        var trainer = new AnswerTrainer<T>(network, Options, LearningRate, updates);
+        for (int epoch = 0; epoch < Epochs; epoch++)
+        {
+            var parts = Blocks(Shuffled(items)).ToArray();
+            for (int first = 0; first < parts.Length; first += accumulate)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                double loss = trainer.Update(parts.Skip(first).Take(accumulate).Select(prepare).ToArray());
+                Record(trainer, epoch, ++update, updatesBefore + updates, loss);
+            }
+        }
+
+        return update;
+    }
+
+    private protected void Record(AnswerTrainer<T> trainer, int epoch, int update, int updates, double loss)
+    {
+        UpdateMetrics(loss, update);
+        LogProgress(update, updates, loss, $"epoch {epoch + 1}/{Epochs}");
+        AfterUpdate?.Invoke(trainer.Network, trainer.Optimizer, epoch, update, loss);
+    }
+
+    /// <summary>Cuts a list into batches.</summary>
+    private protected IEnumerable<IReadOnlyList<TItem>> Blocks<TItem>(IReadOnlyList<TItem> items)
+    {
+        for (int start = 0; start < items.Count; start += Options.BatchSize)
+            yield return items.Skip(start).Take(Options.BatchSize).ToArray();
+    }
+
+    private protected TItem[] Shuffled<TItem>(IReadOnlyList<TItem> items)
+    {
+        var shuffled = items.ToArray();
+        for (int i = shuffled.Length - 1; i > 0; i--)
+        {
+            int j = Random.Next(i + 1);
+            (shuffled[i], shuffled[j]) = (shuffled[j], shuffled[i]);
+        }
+
+        return shuffled;
+    }
+
+    private protected static AnswerBatch<T> Prepare(AnswerModel<T> model, IReadOnlyList<AnswerExample<T>> examples) => model.Prepare(
+        examples.SelectMany(example => example.Answers.Select(_ => example.Question)).ToArray(),
+        examples.SelectMany(example => example.Answers).ToArray());
+
+    private protected Tensor<T> AsTensor(object? value) => value as Tensor<T>
+        ?? throw new NotSupportedException($"{MethodName} needs questions and answers as tensors, not {value?.GetType().Name ?? "null"}.");
+
+    /// <summary>One example for each question, with its chosen and its rejected answer.</summary>
+    private protected IReadOnlyList<AnswerExample<T>> Pairs(FineTuningData<T, TInput, TOutput> data) => data.HasPairwisePreferenceData
+        ? data.Inputs.Select((question, i) => new AnswerExample<T>(AsTensor(question), AsTensor(data.ChosenOutputs[i]), AsTensor(data.RejectedOutputs[i]))).ToArray()
+        : throw new ArgumentException($"{MethodName} needs ChosenOutputs and RejectedOutputs, one of each for every input.", nameof(data));
+
+    /// <summary>One example for each question, with its answers from best to worst.</summary>
+    private protected IReadOnlyList<AnswerExample<T>> Rankings(FineTuningData<T, TInput, TOutput> data)
+    {
+        if (!data.HasRankingData) return Pairs(data);
+        if (data.RankedOutputs.Any(answers => answers.Length < 2))
+            throw new ArgumentException($"{MethodName} needs at least two RankedOutputs for every input.", nameof(data));
+        return data.Inputs.Select((question, i) => new AnswerExample<T>(AsTensor(question), data.RankedOutputs[i].Select(answer => AsTensor(answer)).ToArray())).ToArray();
+    }
+
+    /// <summary>Asks the reward function about an answer.</summary>
+    private protected double Reward(TInput question, Tensor<T> answer) => (RewardFunction ?? throw new InvalidOperationException(
+        $"{MethodName} scores answers that the model writes during training, so it needs FineTuningConfiguration.RewardFunction."))(question, (TOutput)(object)answer);
+
+    /// <summary>Lets the model answer each question once and gives the mean and the spread of the rewards.</summary>
+    private protected Task<FineTuningMetrics<T>> EvaluateRewards(IFullModel<T, TInput, TOutput> model, FineTuningData<T, TInput, TOutput> data,
+        double temperature, CancellationToken cancellationToken)
+    {
+        Guard.NotNull(model);
+        ValidateTrainingData(data);
+        var answers = AnswerModel<T>.Create(model, data.Inputs[0], MethodName, Options.MaxSequenceLength);
+        var rewards = new List<double>();
+        foreach (var input in data.Inputs)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            rewards.Add(Reward(input, answers.Sample(AsTensor(input), 1, Sampling(temperature), Options.MaxNewTokens, Options.EndOfTextToken, Random)[0]));
+        }
+
+        double mean = rewards.Average();
+        return Task.FromResult(new FineTuningMetrics<T>
+        {
+            MethodName = MethodName,
+            AverageReward = mean,
+            RewardStd = rewards.Count > 1 ? Math.Sqrt(rewards.Sum(reward => (reward - mean) * (reward - mean)) / (rewards.Count - 1)) : 0,
+        });
+    }
+
+    private protected static SamplingOptions Sampling(double temperature, int topK = 0) => new() { Temperature = temperature, TopK = topK };
+
+    /// <summary>
+    /// The values a method uses when an option is null: from its paper (KTO, RRHF, RSO, GRPO) or its authors' code (DPO, SimPO,
+    /// SPIN, PRO), else from Hugging Face's TRL 0.23.1.
+    /// </summary>
+    private static (double LearningRate, int Epochs, double Beta) MethodDefaults(FineTuningMethodType method) => method switch
+    {
+        FineTuningMethodType.DPO or FineTuningMethodType.RDPO => (5e-7, 1, 0.1),
+        FineTuningMethodType.SimPO => (1e-6, 1, 0),
+        FineTuningMethodType.KTO => (5e-6, 3, 0.1),
+        FineTuningMethodType.RRHF => (2e-5, 3, 0),
+        FineTuningMethodType.PRO => (5e-6, 2, 0),
+        FineTuningMethodType.SPIN => (5e-7, 3, 0.1),
+        FineTuningMethodType.RSO => (1e-5, 3, 0.05),
+        FineTuningMethodType.RLHF or FineTuningMethodType.PPO => (3e-6, 1, 0),
+        FineTuningMethodType.SFT or FineTuningMethodType.ConstitutionalAI => (2e-5, 3, 0),
+        _ => (1e-6, 3, 0.1),
+    };
 
     /// <inheritdoc/>
     public FineTuningOptions<T> GetOptions() => Options;
@@ -253,384 +505,6 @@ public abstract partial class FineTuningBase<T, TInput, TOutput> : IRecordsUsedS
     }
 
     /// <summary>
-    /// Creates batches from the training data.
-    /// </summary>
-    /// <param name="data">The full training data.</param>
-    /// <param name="batchSize">The batch size.</param>
-    /// <param name="shuffle">Whether to shuffle the data before batching.</param>
-    /// <returns>An enumerable of data batches.</returns>
-    protected virtual IEnumerable<FineTuningData<T, TInput, TOutput>> CreateBatches(
-        FineTuningData<T, TInput, TOutput> data,
-        int batchSize,
-        bool shuffle = true)
-    {
-        var indices = Enumerable.Range(0, data.Count).ToArray();
-
-        if (shuffle)
-        {
-            // Fisher-Yates shuffle
-            for (int i = indices.Length - 1; i > 0; i--)
-            {
-                int j = Random.Next(i + 1);
-                (indices[i], indices[j]) = (indices[j], indices[i]);
-            }
-        }
-
-        for (int i = 0; i < indices.Length; i += batchSize)
-        {
-            var batchIndices = indices.Skip(i).Take(batchSize).ToArray();
-            yield return data.Subset(batchIndices);
-        }
-    }
-
-    /// <summary>
-    /// Computes the log probability of an output given an input.
-    /// </summary>
-    /// <param name="model">The model to use for computation.</param>
-    /// <param name="input">The input.</param>
-    /// <param name="output">The output to compute log probability for.</param>
-    /// <returns>The log probability.</returns>
-    protected virtual double ComputeLogProbability(
-        IFullModel<T, TInput, TOutput> model,
-        TInput input,
-        TOutput output)
-    {
-        // This is a placeholder - actual implementation depends on model type
-        // and output representation (tokens, vectors, etc.)
-        var prediction = model.Predict(input);
-        return ComputeLogProbabilityFromPrediction(prediction, output);
-    }
-
-    /// <summary>
-    /// Computes log probability from a prediction and target output.
-    /// </summary>
-    /// <param name="prediction">The model's prediction.</param>
-    /// <param name="target">The target output.</param>
-    /// <returns>The log probability.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method computes a log probability score that measures how well the model's
-    /// prediction matches the target. Higher values indicate better match.
-    /// </para>
-    /// <para>
-    /// The implementation handles different output types:
-    /// - Arrays/IEnumerable: Computes cross-entropy-like score for probability distributions
-    /// - Numeric types: Computes negative squared error converted to log probability
-    /// - Other types: Uses equality-based scoring
-    /// </para>
-    /// <para><b>For Beginners:</b> This is like a "similarity score" between what the model
-    /// predicted and what we wanted it to predict. A score of 0 means perfect match,
-    /// negative values indicate worse matches. The more negative, the worse the match.
-    /// </para>
-    /// </remarks>
-    protected virtual double ComputeLogProbabilityFromPrediction(TOutput prediction, TOutput target)
-    {
-        if (prediction == null || target == null)
-        {
-            return double.NegativeInfinity;
-        }
-
-        // Handle string/text outputs FIRST (before IEnumerable, since strings implement IEnumerable<char>)
-        if (prediction is string predStr && target is string targetStr)
-        {
-            return ComputeStringLogProbability(predStr, targetStr);
-        }
-
-        // Handle array types (probability distributions, embeddings)
-        if (prediction is Array predArray && target is Array targetArray)
-        {
-            return ComputeArrayLogProbability(predArray, targetArray);
-        }
-
-        // Handle IEnumerable types (strings already handled above)
-        if (prediction is System.Collections.IEnumerable predEnum && target is System.Collections.IEnumerable targetEnum)
-        {
-            var predList = predEnum.Cast<object>().ToArray();
-            var targetList = targetEnum.Cast<object>().ToArray();
-            if (predList.Length > 0 && targetList.Length > 0)
-            {
-                return ComputeEnumerableLogProbability(predList, targetList);
-            }
-        }
-
-        // Handle numeric types directly (both must be numeric to avoid Convert.ToDouble throwing)
-        if (IsNumericType(prediction.GetType()) && IsNumericType(target.GetType()))
-        {
-            double predVal = Convert.ToDouble(prediction);
-            double targetVal = Convert.ToDouble(target);
-            return ComputeScalarLogProbability(predVal, targetVal);
-        }
-
-        // Default: use structural equality for value types, reference equality for others
-        // Note: Collections should have been handled by IEnumerable branch above
-        // This fallback is for custom types that may implement value-based Equals
-        bool areEqual = EqualityComparer<TOutput>.Default.Equals(prediction, target);
-        return areEqual ? 0.0 : -10.0;
-    }
-
-    /// <summary>
-    /// Computes log probability for array outputs (probability distributions or embeddings).
-    /// </summary>
-    private double ComputeArrayLogProbability(Array predArray, Array targetArray)
-    {
-        if (predArray.Length == 0 || targetArray.Length == 0)
-        {
-            return double.NegativeInfinity;
-        }
-
-        // Convert to double arrays
-        var pred = new double[predArray.Length];
-        var target = new double[targetArray.Length];
-
-        try
-        {
-            for (int i = 0; i < predArray.Length; i++)
-            {
-                pred[i] = Convert.ToDouble(predArray.GetValue(i));
-            }
-            for (int i = 0; i < targetArray.Length; i++)
-            {
-                target[i] = Convert.ToDouble(targetArray.GetValue(i));
-            }
-        }
-        catch (InvalidCastException)
-        {
-            // If conversion fails, fall back to equality check using SequenceEqual
-            return predArray.Cast<object>().SequenceEqual(targetArray.Cast<object>()) ? 0.0 : -10.0;
-        }
-        catch (FormatException)
-        {
-            // If conversion fails, fall back to equality check using SequenceEqual
-            return predArray.Cast<object>().SequenceEqual(targetArray.Cast<object>()) ? 0.0 : -10.0;
-        }
-        catch (OverflowException)
-        {
-            // If conversion fails, fall back to equality check using SequenceEqual
-            return predArray.Cast<object>().SequenceEqual(targetArray.Cast<object>()) ? 0.0 : -10.0;
-        }
-
-        // If lengths differ, use the minimum length and penalize
-        int minLen = Math.Min(pred.Length, target.Length);
-        double lengthPenalty = Math.Abs(pred.Length - target.Length) * -0.1;
-
-        // Special case: single-element arrays should be treated as scalars
-        // because cosine similarity is always 1.0 for same-sign single values
-        if (minLen == 1)
-        {
-            return ComputeScalarLogProbability(pred[0], target[0]) + lengthPenalty;
-        }
-
-        // Check if prediction looks like a probability distribution (sums close to 1, all non-negative)
-        double predSum = pred.Take(minLen).Sum();
-        bool isProbDist = pred.Take(minLen).All(p => p >= 0) && Math.Abs(predSum - 1.0) < 0.1;
-
-        if (isProbDist)
-        {
-            // Cross-entropy style: -sum(target * log(pred))
-            // This is the standard log probability for probability distributions
-            double logProb = 0.0;
-            for (int i = 0; i < minLen; i++)
-            {
-                double p = Math.Max(pred[i], 1e-10); // Avoid log(0)
-                double t = target[i];
-                if (t > 0)
-                {
-                    logProb += t * Math.Log(p);
-                }
-            }
-            return logProb + lengthPenalty;
-        }
-        else
-        {
-            // Cosine similarity converted to log probability for embeddings
-            double dotProduct = 0.0;
-            double predNorm = 0.0;
-            double targetNorm = 0.0;
-
-            for (int i = 0; i < minLen; i++)
-            {
-                dotProduct += pred[i] * target[i];
-                predNorm += pred[i] * pred[i];
-                targetNorm += target[i] * target[i];
-            }
-
-            predNorm = Math.Sqrt(predNorm);
-            targetNorm = Math.Sqrt(targetNorm);
-
-            if (predNorm < 1e-10 || targetNorm < 1e-10)
-            {
-                return -10.0 + lengthPenalty;
-            }
-
-            double cosineSim = dotProduct / (predNorm * targetNorm);
-            // Convert cosine similarity [-1, 1] to log probability
-            // cosineSim = 1 -> log(1) = 0, cosineSim = -1 -> log(~0) = -inf
-            double prob = (cosineSim + 1.0) / 2.0; // Map to [0, 1]
-            return Math.Log(Math.Max(prob, 1e-10)) + lengthPenalty;
-        }
-    }
-
-    /// <summary>
-    /// Computes log probability for IEnumerable outputs.
-    /// </summary>
-    private double ComputeEnumerableLogProbability(object[] pred, object[] target)
-    {
-        // Try to convert to numeric arrays
-        try
-        {
-            var predDouble = pred.Select(p => Convert.ToDouble(p)).ToArray();
-            var targetDouble = target.Select(t => Convert.ToDouble(t)).ToArray();
-
-            // Use the array method
-            return ComputeArrayLogProbability(predDouble, targetDouble);
-        }
-        catch (InvalidCastException)
-        {
-            // Fall back to sequence matching
-            return ComputeSequenceMatchLogProbability(pred, target);
-        }
-        catch (FormatException)
-        {
-            // Fall back to sequence matching
-            return ComputeSequenceMatchLogProbability(pred, target);
-        }
-        catch (OverflowException)
-        {
-            // Fall back to sequence matching
-            return ComputeSequenceMatchLogProbability(pred, target);
-        }
-    }
-
-    /// <summary>
-    /// Computes log probability for scalar numeric outputs.
-    /// </summary>
-    private static double ComputeScalarLogProbability(double pred, double target)
-    {
-        // Use negative squared error converted to log probability
-        // Perfect match -> 0, worse match -> more negative
-        double squaredError = (pred - target) * (pred - target);
-
-        // Convert to probability using Gaussian-like function
-        // P = exp(-squaredError / (2 * sigma^2))
-        // log(P) = -squaredError / (2 * sigma^2)
-        // Using sigma = 1.0 as default scale
-        const double sigma = 1.0;
-        return -squaredError / (2.0 * sigma * sigma);
-    }
-
-    /// <summary>
-    /// Computes log probability using sequence element matching for non-numeric objects.
-    /// </summary>
-    /// <param name="pred">Predicted sequence.</param>
-    /// <param name="target">Target sequence.</param>
-    /// <returns>Log probability based on match ratio.</returns>
-    private static double ComputeSequenceMatchLogProbability(object[] pred, object[] target)
-    {
-        int matches = 0;
-        int minLen = Math.Min(pred.Length, target.Length);
-        for (int i = 0; i < minLen; i++)
-        {
-            // Treat null-null as a match, otherwise use Equals comparison
-            if ((pred[i] == null && target[i] == null) || pred[i]?.Equals(target[i]) == true)
-            {
-                matches++;
-            }
-        }
-
-        double matchRatio = minLen > 0 ? (double)matches / minLen : 0.0;
-        double lengthPenalty = Math.Abs(pred.Length - target.Length) * -0.1;
-        return Math.Log(Math.Max(matchRatio, 1e-10)) + lengthPenalty;
-    }
-
-    /// <summary>
-    /// Computes log probability for string outputs using character-level matching.
-    /// </summary>
-    private static double ComputeStringLogProbability(string pred, string target)
-    {
-        if (string.IsNullOrEmpty(pred) || string.IsNullOrEmpty(target))
-        {
-            return pred == target ? 0.0 : double.NegativeInfinity;
-        }
-
-        // Compute character-level matching score
-        int minLen = Math.Min(pred.Length, target.Length);
-        int maxLen = Math.Max(pred.Length, target.Length);
-        int matches = 0;
-
-        for (int i = 0; i < minLen; i++)
-        {
-            if (pred[i] == target[i])
-            {
-                matches++;
-            }
-        }
-
-        // Match ratio penalized by length difference
-        double matchRatio = (double)matches / maxLen;
-        return Math.Log(Math.Max(matchRatio, 1e-10));
-    }
-
-    /// <summary>
-    /// Checks if a type is a numeric type.
-    /// </summary>
-    private static bool IsNumericType(Type type)
-    {
-        return type == typeof(byte) || type == typeof(sbyte) ||
-               type == typeof(short) || type == typeof(ushort) ||
-               type == typeof(int) || type == typeof(uint) ||
-               type == typeof(long) || type == typeof(ulong) ||
-               type == typeof(float) || type == typeof(double) ||
-               type == typeof(decimal);
-    }
-
-    /// <summary>
-    /// Computes the KL divergence between two probability distributions.
-    /// </summary>
-    /// <param name="policyProbs">The policy probabilities.</param>
-    /// <param name="referenceProbs">The reference probabilities.</param>
-    /// <returns>The KL divergence.</returns>
-    protected virtual double ComputeKLDivergence(double[] policyProbs, double[] referenceProbs)
-    {
-        if (policyProbs.Length != referenceProbs.Length)
-        {
-            throw new ArgumentException("Probability arrays must have the same length.");
-        }
-
-        double kl = 0.0;
-        for (int i = 0; i < policyProbs.Length; i++)
-        {
-            if (policyProbs[i] > 1e-10 && referenceProbs[i] > 1e-10)
-            {
-                kl += policyProbs[i] * Math.Log(policyProbs[i] / referenceProbs[i]);
-            }
-        }
-
-        return kl;
-    }
-
-    /// <summary>
-    /// Applies the sigmoid function.
-    /// </summary>
-    /// <param name="x">The input value.</param>
-    /// <returns>The sigmoid output.</returns>
-    protected static double Sigmoid(double x) =>
-        x >= 0
-            ? 1.0 / (1.0 + Math.Exp(-x))
-            : Math.Exp(x) / (1.0 + Math.Exp(x));
-
-    /// <summary>
-    /// Applies the log sigmoid function.
-    /// </summary>
-    /// <param name="x">The input value.</param>
-    /// <returns>The log sigmoid output.</returns>
-    protected static double LogSigmoid(double x)
-    {
-        return x >= 0
-            ? -Math.Log(1.0 + Math.Exp(-x))
-            : x - Math.Log(1.0 + Math.Exp(x));
-    }
-
-    /// <summary>
     /// Updates training metrics with batch results.
     /// </summary>
     /// <param name="batchLoss">The loss for the current batch.</param>
@@ -638,7 +512,7 @@ public abstract partial class FineTuningBase<T, TInput, TOutput> : IRecordsUsedS
     protected virtual void UpdateMetrics(double batchLoss, int step)
     {
         CurrentMetrics.LossHistory.Add(batchLoss);
-        CurrentMetrics.TrainingLoss = CurrentMetrics.LossHistory.Average();
+        CurrentMetrics.TrainingLoss += (batchLoss - CurrentMetrics.TrainingLoss) / CurrentMetrics.LossHistory.Count;
         CurrentMetrics.TrainingSteps = step;
     }
 
@@ -651,7 +525,7 @@ public abstract partial class FineTuningBase<T, TInput, TOutput> : IRecordsUsedS
     /// <param name="additionalInfo">Optional additional information to log.</param>
     protected virtual void LogProgress(int step, int totalSteps, double loss, string? additionalInfo = null)
     {
-        if (step % Options.LoggingSteps == 0)
+        if (Options.LoggingSteps > 0 && step % Options.LoggingSteps == 0)
         {
             var message = $"[{MethodName}] Step {step}/{totalSteps} - Loss: {loss:F4}";
             if (!string.IsNullOrEmpty(additionalInfo))
@@ -659,7 +533,6 @@ public abstract partial class FineTuningBase<T, TInput, TOutput> : IRecordsUsedS
                 message += $" - {additionalInfo}";
             }
 
-            // In a real implementation, this would use a proper logging framework
             Console.WriteLine(message);
         }
     }

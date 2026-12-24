@@ -21570,7 +21570,24 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// regularization, publication and one optimizer/scheduler update. Terms must replay fixed random draws.</remarks>
     protected T TrainWithSummedCustomObjectives(
         Tensor<T> input, Tensor<T> expected, IReadOnlyList<Func<Tensor<T>>> objectives,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null) =>
+        TrainWithSummedObjectives(input, expected, objectives, optimizer, clipCustomObjective: true);
+
+    /// <summary>
+    /// One update from several batches: like <see cref="TrainWithCustomLoss"/> on all of them at once, but only one batch's
+    /// graph is in memory at a time. The losses are added, so scale each by its share.
+    /// </summary>
+    internal T TrainWithCustomLosses(
+        IReadOnlyList<(Tensor<T> Input, Func<Tensor<T>, Tensor<T>> Loss)> batches,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer) => batches.Count == 1
+        ? TrainWithCustomLoss(batches[0].Input, batches[0].Loss, optimizer)
+        : TrainWithSummedObjectives(batches[0].Input, batches[0].Input,
+            batches.Select(batch => (Func<Tensor<T>>)(() => batch.Loss(GuardedTrainingForward(batch.Input)))).ToArray(),
+            optimizer, clipCustomObjective: false);
+
+    private T TrainWithSummedObjectives(
+        Tensor<T> input, Tensor<T> expected, IReadOnlyList<Func<Tensor<T>>> objectives,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer, bool clipCustomObjective)
     {
         Guard.NotNull(input);
         Guard.NotNull(expected);
@@ -21596,7 +21613,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             }
             using var stepArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
             return StepOnSharedTape(Sum, ResolveCustomStepOptimizer(optimizer), input, expected,
-                (_, _) => Sum(), (value, _) => value, clipCustomObjective: true, objectiveTerms: terms);
+                (_, _) => Sum(), (value, _) => value, clipCustomObjective: clipCustomObjective, objectiveTerms: terms);
         }
         finally
         {

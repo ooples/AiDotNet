@@ -4,39 +4,30 @@ using AiDotNet.Models.Options;
 namespace AiDotNet.FineTuning;
 
 /// <summary>
-/// Implements Statistical Rejection Sampling Optimization (RSO) for fine-tuning.
+/// Statistical Rejection Sampling Optimization (RSO): lets the model write its own answers, keeps those a better model would write,
+/// and learns from pairs of them.
 /// </summary>
 /// <remarks>
-/// <para>
-/// RSO uses rejection sampling to create high-quality training pairs from ranked outputs.
-/// It samples pairs based on the statistical properties of the ranking to create
-/// better preference data.
-/// </para>
-/// <para><b>For Beginners:</b> RSO takes a list of responses ranked from best to worst
-/// and intelligently picks pairs to learn from. Instead of just using best vs worst,
-/// it uses statistical sampling to create more informative training examples.</para>
-/// <para>
-/// Original paper: "Statistical Rejection Sampling Improves Preference Optimization"
-/// by Liu et al. (2024)
-/// </para>
+/// <para>With <see cref="FineTuningConfiguration{T, TInput, TOutput}.RewardFunction"/>, the starting model writes 8 answers for each one kept
+/// (temperature 0.7, top 40). An answer with reward r is kept with probability exp((r − r_max)/β), where β is
+/// <see cref="FineTuningOptions{T}.RankingTemperature"/> and r_max the highest reward not yet kept, until there are
+/// <see cref="FineTuningOptions{T}.GRPOGroupSize"/>. Neighbours form pairs, which the reward puts in order. Without a reward function the pairs
+/// come from RankedOutputs, or from ChosenOutputs and RejectedOutputs. The loss is −log σ(γ·h), with h as in DPO and γ =
+/// <see cref="FineTuningOptions{T}.Beta"/> (Liu et al., "Statistical Rejection Sampling Improves Preference Optimization", 2024, equation 8
+/// and algorithm 1).</para>
+/// <para><b>For Beginners:</b> Preference data usually shows answers of other models. RSO makes pairs from answers this model could
+/// give, which it can learn from more directly.</para>
 /// </remarks>
 /// <typeparam name="T">The numeric data type used for calculations.</typeparam>
 /// <typeparam name="TInput">The input data type for the model.</typeparam>
 /// <typeparam name="TOutput">The output data type for the model.</typeparam>
 public partial class StatisticalRejectionSampling<T, TInput, TOutput> : FineTuningBase<T, TInput, TOutput>
 {
-    private IFullModel<T, TInput, TOutput>? _referenceModel;
-
-    /// <summary>
-    /// Initializes a new instance of RSO fine-tuning.
-    /// </summary>
+    /// <summary>Initializes the method.</summary>
     /// <param name="options">The fine-tuning configuration options.</param>
     public StatisticalRejectionSampling(FineTuningOptions<T> options) : base(options)
     {
-        if (options.MethodType != FineTuningMethodType.RSO)
-        {
-            options.MethodType = FineTuningMethodType.RSO;
-        }
+        options.MethodType = FineTuningMethodType.RSO;
     }
 
     /// <inheritdoc/>
@@ -51,287 +42,56 @@ public partial class StatisticalRejectionSampling<T, TInput, TOutput> : FineTuni
     /// <inheritdoc/>
     public override bool RequiresReferenceModel => true;
 
-    /// <inheritdoc/>
-    protected override void ValidateTrainingData(FineTuningData<T, TInput, TOutput> data)
+    private protected override IReadOnlyList<AnswerExample<T>> Examples(FineTuningData<T, TInput, TOutput> data, AnswerModel<T> reference)
     {
-        base.ValidateTrainingData(data);
-
-        if (!data.HasRankingData && !data.HasPairwisePreferenceData)
+        if (RewardFunction is null)
         {
-            throw new ArgumentException(
-                "RSO requires either RankedOutputs or pairwise preference data.",
-                nameof(data));
+            return Rankings(data).SelectMany(ranked => Enumerable.Range(0, ranked.Answers.Length).SelectMany(i =>
+                Enumerable.Range(i + 1, ranked.Answers.Length - i - 1).Select(j => new AnswerExample<T>(ranked.Question, ranked.Answers[i], ranked.Answers[j])))).ToArray();
         }
+
+        var pairs = new List<AnswerExample<T>>();
+        foreach (var input in data.Inputs)
+        {
+            var question = AsTensor(input);
+            var written = reference.Sample(question, 8 * Options.GRPOGroupSize, Sampling(0.7, topK: 40), Options.MaxNewTokens, Options.EndOfTextToken, Random);
+            var kept = Accept(written.Select(answer => (answer, Reward(input, answer))).ToList(), Options.GRPOGroupSize);
+            for (int i = 0; i + 1 < kept.Count; i += 2)
+            {
+                var (first, second) = (kept[i], kept[i + 1]);
+                if (first.Reward > second.Reward) pairs.Add(new AnswerExample<T>(question, first.Answer, second.Answer));
+                if (first.Reward < second.Reward) pairs.Add(new AnswerExample<T>(question, second.Answer, first.Answer));
+            }
+        }
+
+        return pairs.Count > 0 ? pairs : throw new InvalidOperationException(
+            "RSO found no two answers with different rewards. The reward function has to tell the model's own answers apart.");
     }
 
-    /// <inheritdoc/>
-    public override async Task<IFullModel<T, TInput, TOutput>> FineTuneAsync(
-        IFullModel<T, TInput, TOutput> baseModel,
-        FineTuningData<T, TInput, TOutput> trainingData,
-        CancellationToken cancellationToken = default)
+    private protected override Tensor<T> Loss(ExampleScores<T> answers) =>
+        FineTuningObjectives<T>.Preference(FineTuningObjectives<T>.Scale(answers.LogRatioDifference(), Beta), Options.LabelSmoothing);
+
+    private List<(Tensor<T> Answer, double Reward)> Accept(List<(Tensor<T> Answer, double Reward)> candidates, int count)
     {
-        if (baseModel == null)
+        var accepted = new List<(Tensor<T> Answer, double Reward)>();
+        while (accepted.Count < count && candidates.Count > 0)
         {
-            throw new ArgumentNullException(nameof(baseModel));
-        }
-
-        ValidateTrainingData(trainingData);
-
-        _referenceModel = baseModel.Clone();
-        var policyModel = baseModel.Clone();
-
-        CurrentMetrics = new FineTuningMetrics<T>
-        {
-            MethodName = MethodName,
-            TrainingStartTime = DateTime.UtcNow
-        };
-
-        var beta = Options.Beta;
-        var totalSteps = Options.Epochs * (trainingData.Count / Options.BatchSize);
-        var currentStep = 0;
-
-        for (int epoch = 0; epoch < Options.Epochs; epoch++)
-        {
-            if (cancellationToken.IsCancellationRequested)
+            // The best candidate left is always accepted, so each pass gets at least one.
+            for (int i = 0; i < candidates.Count && accepted.Count < count;)
             {
-                break;
-            }
-
-            foreach (var batch in CreateBatches(trainingData, Options.BatchSize))
-            {
-                if (cancellationToken.IsCancellationRequested)
+                double best = candidates.Max(candidate => candidate.Reward);
+                if (Random.NextDouble() < Math.Exp((candidates[i].Reward - best) / Options.RankingTemperature))
                 {
-                    break;
+                    accepted.Add(candidates[i]);
+                    candidates.RemoveAt(i);
                 }
-
-                var batchLoss = await ComputeRSOLossAndUpdateAsync(policyModel, batch, beta, cancellationToken).ConfigureAwait(false);
-                currentStep++;
-
-                UpdateMetrics(batchLoss, currentStep);
-                LogProgress(currentStep, totalSteps, batchLoss, $"β={beta:F3}");
-            }
-        }
-
-        CurrentMetrics.TrainingEndTime = DateTime.UtcNow;
-        CurrentMetrics.TrainingTimeSeconds = (CurrentMetrics.TrainingEndTime - CurrentMetrics.TrainingStartTime).TotalSeconds;
-
-        return policyModel;
-    }
-
-    /// <inheritdoc/>
-    public override async Task<FineTuningMetrics<T>> EvaluateAsync(
-        IFullModel<T, TInput, TOutput> model,
-        FineTuningData<T, TInput, TOutput> evaluationData,
-        CancellationToken cancellationToken = default)
-    {
-        if (model == null)
-        {
-            throw new ArgumentNullException(nameof(model));
-        }
-
-        if (evaluationData == null)
-        {
-            throw new ArgumentNullException(nameof(evaluationData));
-        }
-
-        var metrics = new FineTuningMetrics<T>
-        {
-            MethodName = MethodName
-        };
-
-        if (!evaluationData.HasRankingData && !evaluationData.HasPairwisePreferenceData)
-        {
-            return metrics;
-        }
-
-        int correctRankings = 0;
-        int totalPairs = 0;
-
-        if (evaluationData.HasRankingData)
-        {
-            for (int i = 0; i < evaluationData.Count; i++)
-            {
-                if (cancellationToken.IsCancellationRequested)
+                else
                 {
-                    break;
-                }
-
-                var input = evaluationData.Inputs[i];
-                var rankedOutputs = evaluationData.RankedOutputs[i];
-
-                // Check pairwise ranking accuracy
-                for (int j = 0; j < rankedOutputs.Length - 1; j++)
-                {
-                    var betterOutput = rankedOutputs[j];
-                    var worseOutput = rankedOutputs[j + 1];
-
-                    var betterLogProb = ComputeLogProbability(model, input, betterOutput);
-                    var worseLogProb = ComputeLogProbability(model, input, worseOutput);
-
-                    if (betterLogProb > worseLogProb)
-                    {
-                        correctRankings++;
-                    }
-                    totalPairs++;
-                }
-            }
-        }
-        else if (evaluationData.HasPairwisePreferenceData)
-        {
-            for (int i = 0; i < evaluationData.Count; i++)
-            {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    break;
-                }
-
-                var input = evaluationData.Inputs[i];
-                var chosen = evaluationData.ChosenOutputs[i];
-                var rejected = evaluationData.RejectedOutputs[i];
-
-                var chosenLogProb = ComputeLogProbability(model, input, chosen);
-                var rejectedLogProb = ComputeLogProbability(model, input, rejected);
-
-                if (chosenLogProb > rejectedLogProb)
-                {
-                    correctRankings++;
-                }
-                totalPairs++;
-            }
-        }
-
-        metrics.PreferenceAccuracy = totalPairs > 0 ? (double)correctRankings / totalPairs : 0.0;
-        metrics.WinRate = metrics.PreferenceAccuracy;
-
-        return await Task.FromResult(metrics).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Computes the RSO loss for a batch.
-    /// </summary>
-    private async Task<double> ComputeRSOLossAndUpdateAsync(
-        IFullModel<T, TInput, TOutput> policyModel,
-        FineTuningData<T, TInput, TOutput> batch,
-        double beta,
-        CancellationToken cancellationToken)
-    {
-        if (_referenceModel == null)
-        {
-            throw new InvalidOperationException("Reference model not initialized.");
-        }
-
-        double totalLoss = 0.0;
-        int pairCount = 0;
-
-        if (batch.HasRankingData)
-        {
-            // Sample pairs from ranked outputs using rejection sampling
-            for (int i = 0; i < batch.Count; i++)
-            {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    break;
-                }
-
-                var input = batch.Inputs[i];
-                var rankedOutputs = batch.RankedOutputs[i];
-
-                if (rankedOutputs.Length < 2)
-                {
-                    continue;
-                }
-
-                // Statistical rejection sampling: sample pairs based on rank difference
-                var pairs = SamplePairsWithRejection(rankedOutputs);
-
-                foreach (var (better, worse) in pairs)
-                {
-                    var loss = ComputePairLoss(policyModel, input, better, worse, beta);
-                    totalLoss += loss;
-                    pairCount++;
-                }
-            }
-        }
-        else if (batch.HasPairwisePreferenceData)
-        {
-            // Use pairwise data directly
-            for (int i = 0; i < batch.Count; i++)
-            {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    break;
-                }
-
-                var input = batch.Inputs[i];
-                var chosen = batch.ChosenOutputs[i];
-                var rejected = batch.RejectedOutputs[i];
-
-                var loss = ComputePairLoss(policyModel, input, chosen, rejected, beta);
-                totalLoss += loss;
-                pairCount++;
-            }
-        }
-
-        return await Task.FromResult(pairCount > 0 ? totalLoss / pairCount : 0.0).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Samples pairs from ranked outputs using statistical rejection sampling.
-    /// </summary>
-    private List<(TOutput Better, TOutput Worse)> SamplePairsWithRejection(TOutput[] rankedOutputs)
-    {
-        var pairs = new List<(TOutput, TOutput)>();
-        int n = rankedOutputs.Length;
-
-        // Sample pairs with probability proportional to rank difference
-        for (int i = 0; i < n - 1; i++)
-        {
-            for (int j = i + 1; j < n; j++)
-            {
-                // Acceptance probability based on rank difference
-                double rankDiff = j - i;
-                double acceptProb = Math.Min(1.0, rankDiff / (n - 1));
-
-                if (Random.NextDouble() < acceptProb)
-                {
-                    pairs.Add((rankedOutputs[i], rankedOutputs[j]));
+                    i++;
                 }
             }
         }
 
-        // Ensure at least one pair
-        if (pairs.Count == 0 && n >= 2)
-        {
-            pairs.Add((rankedOutputs[0], rankedOutputs[n - 1]));
-        }
-
-        return pairs;
-    }
-
-    /// <summary>
-    /// Computes the DPO-style loss for a preference pair.
-    /// </summary>
-    private double ComputePairLoss(
-        IFullModel<T, TInput, TOutput> policyModel,
-        TInput input,
-        TOutput better,
-        TOutput worse,
-        double beta)
-    {
-        if (_referenceModel == null)
-        {
-            return 0.0;
-        }
-
-        var piBetterLogProb = ComputeLogProbability(policyModel, input, better);
-        var piWorseLogProb = ComputeLogProbability(policyModel, input, worse);
-        var refBetterLogProb = ComputeLogProbability(_referenceModel, input, better);
-        var refWorseLogProb = ComputeLogProbability(_referenceModel, input, worse);
-
-        var betterLogRatio = piBetterLogProb - refBetterLogProb;
-        var worseLogRatio = piWorseLogProb - refWorseLogProb;
-
-        var margin = beta * (betterLogRatio - worseLogRatio);
-        return -LogSigmoid(margin);
+        return accepted;
     }
 }

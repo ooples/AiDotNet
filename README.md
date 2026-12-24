@@ -845,26 +845,22 @@ var answer = await result.Model.QueryAsync("What is the capital of France?", doc
 
 **Example:**
 ```csharp
-var result = await new AiModelBuilder<float, string, string>()
-    .ConfigureLoRA(new QLoRAConfiguration<float>
+var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+    .ConfigureModel(languageModel)
+    .ConfigureDataLoader(DataLoaders.FromTensors(tokens, nextTokens))
+    .ConfigureLoRA(new DefaultLoRAConfiguration<float>(rank: 16, alpha: 32))
+    .ConfigureFineTuning(new FineTuningConfiguration<float, Tensor<float>, Tensor<float>>
     {
-        Rank = 16,
-        Alpha = 32,
-        TargetModules = new[] { "q_proj", "v_proj", "k_proj", "o_proj" },
-        QuantizationBits = 4,
-        UseDoubleQuantization = true
-    })
-    .ConfigureFineTuning(new FineTuningConfiguration<float>
-    {
-        BaseModel = "meta-llama/Llama-2-7b-hf",
-        TrainingArguments = new TrainingArguments
+        Enabled = true,
+        // Every option that isn't set has the value of the method's paper or code.
+        Options = new FineTuningOptions<float> { MethodType = FineTuningMethodType.DPO, BatchSize = 4, GradientAccumulationSteps = 8 },
+        // Questions and answers are lists of token ids.
+        TrainingData = new FineTuningData<float, Tensor<float>, Tensor<float>>
         {
-            NumEpochs = 3,
-            BatchSize = 4,
-            GradientAccumulationSteps = 8
+            Inputs = questions, ChosenOutputs = betterAnswers, RejectedOutputs = worseAnswers
         }
     })
-    .BuildAsync(trainingData);
+    .BuildAsync();
 ```
 
 ---

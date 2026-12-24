@@ -32045,3 +32045,123 @@ AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.get -> bool
 AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.set -> void
 AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.get -> int
 AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.set -> void
+*REMOVED*abstract AiDotNet.FineTuning.FineTuningBase<T, TInput, TOutput>.EvaluateAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! evaluationData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Options.FineTuningMetrics<T>!>!
+*REMOVED*abstract AiDotNet.FineTuning.FineTuningBase<T, TInput, TOutput>.FineTuneAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! baseModel, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! trainingData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!>!
+*REMOVED*AiDotNet.Interfaces.FineTuningMethodType.APO = 15 -> AiDotNet.Interfaces.FineTuningMethodType
+*REMOVED*AiDotNet.Interfaces.FineTuningMethodType.CalDPO = 13 -> AiDotNet.Interfaces.FineTuningMethodType
+*REMOVED*AiDotNet.Interfaces.FineTuningMethodType.GAPO = 28 -> AiDotNet.Interfaces.FineTuningMethodType
+*REMOVED*AiDotNet.Interfaces.FineTuningMethodType.KnowledgeDistillation = 27 -> AiDotNet.Interfaces.FineTuningMethodType
+*REMOVED*AiDotNet.Interfaces.FineTuningMethodType.LCPO = 16 -> AiDotNet.Interfaces.FineTuningMethodType
+*REMOVED*AiDotNet.Interfaces.FineTuningMethodType.NCA = 21 -> AiDotNet.Interfaces.FineTuningMethodType
+*REMOVED*AiDotNet.Interfaces.FineTuningMethodType.REINFORCE = 6 -> AiDotNet.Interfaces.FineTuningMethodType
+*REMOVED*AiDotNet.Interfaces.FineTuningMethodType.RLAIF = 4 -> AiDotNet.Interfaces.FineTuningMethodType
+*REMOVED*AiDotNet.Interfaces.FineTuningMethodType.RLVR = 5 -> AiDotNet.Interfaces.FineTuningMethodType
+*REMOVED*AiDotNet.Interfaces.FineTuningMethodType.SafeEXO = 25 -> AiDotNet.Interfaces.FineTuningMethodType
+*REMOVED*AiDotNet.Interfaces.FineTuningMethodType.SafeNCA = 22 -> AiDotNet.Interfaces.FineTuningMethodType
+*REMOVED*AiDotNet.Interfaces.FineTuningMethodType.SLiCHF = 20 -> AiDotNet.Interfaces.FineTuningMethodType
+*REMOVED*AiDotNet.Interfaces.FineTuningMethodType.TPO = 14 -> AiDotNet.Interfaces.FineTuningMethodType
+*REMOVED*AiDotNet.Models.Options.FineTuningConfiguration<T, TInput, TOutput>.AutoSplitForValidation.get -> bool
+*REMOVED*AiDotNet.Models.Options.FineTuningConfiguration<T, TInput, TOutput>.AutoSplitForValidation.set -> void
+*REMOVED*AiDotNet.Models.Options.FineTuningConfiguration<T, TInput, TOutput>.ValidationData.get -> AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>?
+*REMOVED*AiDotNet.Models.Options.FineTuningConfiguration<T, TInput, TOutput>.ValidationData.set -> void
+*REMOVED*AiDotNet.Models.Options.FineTuningConfiguration<T, TInput, TOutput>.ValidationSplitRatio.get -> double
+*REMOVED*AiDotNet.Models.Options.FineTuningConfiguration<T, TInput, TOutput>.ValidationSplitRatio.set -> void
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.Beta.get -> double
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.CheckpointSteps.get -> int
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.CheckpointSteps.set -> void
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.CompileModel.get -> bool
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.CompileModel.set -> void
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.DistillationAlpha.get -> double
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.DistillationAlpha.set -> void
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.DistillationTemperature.get -> double
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.DistillationTemperature.set -> void
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.Epochs.get -> int
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.KLCoefficient.get -> double
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.LearningRate.get -> double
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.LoRAConfig.get -> AiDotNet.Models.Options.LoRAConfiguration?
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.LoRAConfig.set -> void
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.MaxCheckpoints.get -> int
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.MaxCheckpoints.set -> void
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.UseLoRA.get -> bool
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.UseLoRA.set -> void
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.UseMixedPrecision.get -> bool
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.UseMixedPrecision.set -> void
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.ValueCoefficient.get -> double
+*REMOVED*AiDotNet.Models.Options.FineTuningOptions<T>.ValueCoefficient.set -> void
+*REMOVED*AiDotNet.Models.Options.LoRAConfiguration
+*REMOVED*AiDotNet.Models.Options.LoRAConfiguration.Alpha.get -> int
+*REMOVED*AiDotNet.Models.Options.LoRAConfiguration.Alpha.set -> void
+*REMOVED*AiDotNet.Models.Options.LoRAConfiguration.BiasMode.get -> string!
+*REMOVED*AiDotNet.Models.Options.LoRAConfiguration.BiasMode.set -> void
+*REMOVED*AiDotNet.Models.Options.LoRAConfiguration.Dropout.get -> double
+*REMOVED*AiDotNet.Models.Options.LoRAConfiguration.Dropout.set -> void
+*REMOVED*AiDotNet.Models.Options.LoRAConfiguration.LoRAConfiguration() -> void
+*REMOVED*AiDotNet.Models.Options.LoRAConfiguration.QuantizationBits.get -> int
+*REMOVED*AiDotNet.Models.Options.LoRAConfiguration.QuantizationBits.set -> void
+*REMOVED*AiDotNet.Models.Options.LoRAConfiguration.Rank.get -> int
+*REMOVED*AiDotNet.Models.Options.LoRAConfiguration.Rank.set -> void
+*REMOVED*AiDotNet.Models.Options.LoRAConfiguration.TargetModules.get -> string![]!
+*REMOVED*AiDotNet.Models.Options.LoRAConfiguration.TargetModules.set -> void
+*REMOVED*AiDotNet.Models.Options.LoRAConfiguration.UseQuantization.get -> bool
+*REMOVED*AiDotNet.Models.Options.LoRAConfiguration.UseQuantization.set -> void
+*REMOVED*override AiDotNet.FineTuning.ConstitutionalAIFineTuning<T, TInput, TOutput>.EvaluateAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! evaluationData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Options.FineTuningMetrics<T>!>!
+*REMOVED*override AiDotNet.FineTuning.ConstitutionalAIFineTuning<T, TInput, TOutput>.FineTuneAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! baseModel, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! trainingData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!>!
+*REMOVED*override AiDotNet.FineTuning.ConstitutionalAIFineTuning<T, TInput, TOutput>.ValidateTrainingData(AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! data) -> void
+*REMOVED*override AiDotNet.FineTuning.ContrastivePreferenceOptimization<T, TInput, TOutput>.EvaluateAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! evaluationData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Options.FineTuningMetrics<T>!>!
+*REMOVED*override AiDotNet.FineTuning.ContrastivePreferenceOptimization<T, TInput, TOutput>.FineTuneAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! baseModel, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! trainingData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!>!
+*REMOVED*override AiDotNet.FineTuning.ContrastivePreferenceOptimization<T, TInput, TOutput>.ValidateTrainingData(AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! data) -> void
+*REMOVED*override AiDotNet.FineTuning.DirectPreferenceOptimization<T, TInput, TOutput>.EvaluateAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! evaluationData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Options.FineTuningMetrics<T>!>!
+*REMOVED*override AiDotNet.FineTuning.DirectPreferenceOptimization<T, TInput, TOutput>.FineTuneAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! baseModel, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! trainingData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!>!
+*REMOVED*override AiDotNet.FineTuning.DirectPreferenceOptimization<T, TInput, TOutput>.ValidateTrainingData(AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! data) -> void
+*REMOVED*override AiDotNet.FineTuning.IdentityPreferenceOptimization<T, TInput, TOutput>.EvaluateAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! evaluationData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Options.FineTuningMetrics<T>!>!
+*REMOVED*override AiDotNet.FineTuning.IdentityPreferenceOptimization<T, TInput, TOutput>.FineTuneAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! baseModel, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! trainingData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!>!
+*REMOVED*override AiDotNet.FineTuning.IdentityPreferenceOptimization<T, TInput, TOutput>.ValidateTrainingData(AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! data) -> void
+*REMOVED*override AiDotNet.FineTuning.KahnemanTverskyOptimization<T, TInput, TOutput>.EvaluateAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! evaluationData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Options.FineTuningMetrics<T>!>!
+*REMOVED*override AiDotNet.FineTuning.KahnemanTverskyOptimization<T, TInput, TOutput>.FineTuneAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! baseModel, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! trainingData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!>!
+*REMOVED*override AiDotNet.FineTuning.KahnemanTverskyOptimization<T, TInput, TOutput>.ValidateTrainingData(AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! data) -> void
+*REMOVED*override AiDotNet.FineTuning.OddsRatioPreferenceOptimization<T, TInput, TOutput>.EvaluateAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! evaluationData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Options.FineTuningMetrics<T>!>!
+*REMOVED*override AiDotNet.FineTuning.OddsRatioPreferenceOptimization<T, TInput, TOutput>.FineTuneAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! baseModel, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! trainingData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!>!
+*REMOVED*override AiDotNet.FineTuning.OddsRatioPreferenceOptimization<T, TInput, TOutput>.ValidateTrainingData(AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! data) -> void
+*REMOVED*override AiDotNet.FineTuning.PairwiseRankingOptimization<T, TInput, TOutput>.EvaluateAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! evaluationData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Options.FineTuningMetrics<T>!>!
+*REMOVED*override AiDotNet.FineTuning.PairwiseRankingOptimization<T, TInput, TOutput>.FineTuneAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! baseModel, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! trainingData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!>!
+*REMOVED*override AiDotNet.FineTuning.PairwiseRankingOptimization<T, TInput, TOutput>.ValidateTrainingData(AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! data) -> void
+*REMOVED*override AiDotNet.FineTuning.RankResponsesHumanFeedback<T, TInput, TOutput>.EvaluateAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! evaluationData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Options.FineTuningMetrics<T>!>!
+*REMOVED*override AiDotNet.FineTuning.RankResponsesHumanFeedback<T, TInput, TOutput>.FineTuneAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! baseModel, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! trainingData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!>!
+*REMOVED*override AiDotNet.FineTuning.RankResponsesHumanFeedback<T, TInput, TOutput>.ValidateTrainingData(AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! data) -> void
+*REMOVED*override AiDotNet.FineTuning.RobustDirectPreferenceOptimization<T, TInput, TOutput>.EvaluateAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! evaluationData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Options.FineTuningMetrics<T>!>!
+*REMOVED*override AiDotNet.FineTuning.RobustDirectPreferenceOptimization<T, TInput, TOutput>.FineTuneAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! baseModel, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! trainingData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!>!
+*REMOVED*override AiDotNet.FineTuning.RobustDirectPreferenceOptimization<T, TInput, TOutput>.ValidateTrainingData(AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! data) -> void
+*REMOVED*override AiDotNet.FineTuning.SelfPlayFineTuning<T, TInput, TOutput>.EvaluateAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! evaluationData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Options.FineTuningMetrics<T>!>!
+*REMOVED*override AiDotNet.FineTuning.SelfPlayFineTuning<T, TInput, TOutput>.ValidateTrainingData(AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! data) -> void
+*REMOVED*override AiDotNet.FineTuning.SimplePreferenceOptimization<T, TInput, TOutput>.EvaluateAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! evaluationData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Options.FineTuningMetrics<T>!>!
+*REMOVED*override AiDotNet.FineTuning.SimplePreferenceOptimization<T, TInput, TOutput>.FineTuneAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! baseModel, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! trainingData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!>!
+*REMOVED*override AiDotNet.FineTuning.StatisticalRejectionSampling<T, TInput, TOutput>.EvaluateAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! evaluationData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Options.FineTuningMetrics<T>!>!
+*REMOVED*override AiDotNet.FineTuning.StatisticalRejectionSampling<T, TInput, TOutput>.FineTuneAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! baseModel, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! trainingData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!>!
+*REMOVED*override AiDotNet.FineTuning.StatisticalRejectionSampling<T, TInput, TOutput>.ValidateTrainingData(AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! data) -> void
+*REMOVED*static AiDotNet.FineTuning.FineTuningBase<T, TInput, TOutput>.LogSigmoid(double x) -> double
+*REMOVED*static AiDotNet.FineTuning.FineTuningBase<T, TInput, TOutput>.Sigmoid(double x) -> double
+*REMOVED*static AiDotNet.Models.Options.FineTuningConfiguration<T, TInput, TOutput>.ForDPO(AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! trainingData) -> AiDotNet.Models.Options.FineTuningConfiguration<T, TInput, TOutput>!
+*REMOVED*static AiDotNet.Models.Options.FineTuningConfiguration<T, TInput, TOutput>.ForGRPO(AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! trainingData) -> AiDotNet.Models.Options.FineTuningConfiguration<T, TInput, TOutput>!
+*REMOVED*static AiDotNet.Models.Options.FineTuningConfiguration<T, TInput, TOutput>.ForORPO(AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! trainingData) -> AiDotNet.Models.Options.FineTuningConfiguration<T, TInput, TOutput>!
+*REMOVED*static AiDotNet.Models.Options.FineTuningConfiguration<T, TInput, TOutput>.ForSFT(AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! trainingData) -> AiDotNet.Models.Options.FineTuningConfiguration<T, TInput, TOutput>!
+*REMOVED*static AiDotNet.Models.Options.FineTuningConfiguration<T, TInput, TOutput>.ForSimPO(AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! trainingData) -> AiDotNet.Models.Options.FineTuningConfiguration<T, TInput, TOutput>!
+*REMOVED*virtual AiDotNet.FineTuning.FineTuningBase<T, TInput, TOutput>.ComputeKLDivergence(double[]! policyProbs, double[]! referenceProbs) -> double
+*REMOVED*virtual AiDotNet.FineTuning.FineTuningBase<T, TInput, TOutput>.ComputeLogProbability(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput input, TOutput output) -> double
+*REMOVED*virtual AiDotNet.FineTuning.FineTuningBase<T, TInput, TOutput>.ComputeLogProbabilityFromPrediction(TOutput prediction, TOutput target) -> double
+*REMOVED*virtual AiDotNet.FineTuning.FineTuningBase<T, TInput, TOutput>.CreateBatches(AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! data, int batchSize, bool shuffle = true) -> System.Collections.Generic.IEnumerable<AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>!>!
+AiDotNet.Models.Options.FineTuningOptions<T>.LearningRate.get -> double?
+AiDotNet.Models.Options.FineTuningOptions<T>.Beta.get -> double?
+AiDotNet.Models.Options.FineTuningOptions<T>.KLCoefficient.get -> double?
+AiDotNet.Models.Options.FineTuningOptions<T>.SimPOBeta.get -> double?
+AiDotNet.Models.Options.FineTuningOptions<T>.SimPOBeta.set -> void
+AiDotNet.Models.Options.FineTuningOptions<T>.CPOAlpha.get -> double?
+AiDotNet.Models.Options.FineTuningOptions<T>.CPOAlpha.set -> void
+AiDotNet.Models.Options.FineTuningOptions<T>.Epochs.get -> int?
+AiDotNet.Models.Options.FineTuningOptions<T>.EndOfTextToken.get -> int?
+AiDotNet.Models.Options.FineTuningOptions<T>.EndOfTextToken.set -> void
+AiDotNet.Models.Options.FineTuningOptions<T>.MaxNewTokens.get -> int
+AiDotNet.Models.Options.FineTuningOptions<T>.MaxNewTokens.set -> void
+AiDotNet.Models.Options.FineTuningConfiguration<T, TInput, TOutput>.RewardFunction.get -> System.Func<TInput, TOutput, double>?
+AiDotNet.Models.Options.FineTuningConfiguration<T, TInput, TOutput>.RewardFunction.set -> void
+virtual AiDotNet.FineTuning.FineTuningBase<T, TInput, TOutput>.EvaluateAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! evaluationData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Options.FineTuningMetrics<T>!>!
+virtual AiDotNet.FineTuning.FineTuningBase<T, TInput, TOutput>.FineTuneAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! baseModel, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! trainingData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!>!

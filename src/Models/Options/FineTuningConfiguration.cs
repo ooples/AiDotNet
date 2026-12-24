@@ -8,8 +8,8 @@ namespace AiDotNet.Models.Options;
 /// <remarks>
 /// <para>
 /// This configuration controls whether fine-tuning is enabled and which method/implementation is used.
-/// When enabled and no custom implementation is provided, a default fine-tuning method is created
-/// based on the configured options.
+/// When enabled and no custom implementation is provided, the method that
+/// <see cref="FineTuningOptions{T}.MethodType"/> names is used with the configured options.
 /// </para>
 /// <para><b>For Beginners:</b> This is the fine-tuning "on/off switch" and settings bundle.
 /// You can leave it alone to skip fine-tuning, or configure it to apply preference learning,
@@ -52,106 +52,17 @@ public class FineTuningConfiguration<T, TInput, TOutput>
     /// <list type="bullet">
     /// <item><term>SFT</term><description>Requires Inputs and Outputs</description></item>
     /// <item><term>DPO/SimPO</term><description>Requires Inputs, ChosenOutputs, RejectedOutputs</description></item>
-    /// <item><term>RLHF/GRPO</term><description>Requires Inputs and Rewards (or a reward function)</description></item>
+    /// <item><term>RLHF/GRPO</term><description>Requires Inputs and RewardFunction</description></item>
     /// </list>
     /// </remarks>
     public FineTuningData<T, TInput, TOutput>? TrainingData { get; set; }
 
     /// <summary>
-    /// Gets or sets optional validation data for fine-tuning.
+    /// Gets or sets the function that scores an answer, for methods that learn from rewards.
     /// </summary>
     /// <remarks>
-    /// If not provided and validation is needed, a portion of TrainingData will be split off.
+    /// RLHF and GRPO need it, because the model writes the answers during training. RSO uses it to choose among its own answers. It
+    /// takes a question and an answer; the higher the result, the better the answer.
     /// </remarks>
-    public FineTuningData<T, TInput, TOutput>? ValidationData { get; set; }
-
-    /// <summary>
-    /// Gets or sets the ratio of data to use for validation if ValidationData is not provided.
-    /// </summary>
-    public double ValidationSplitRatio { get; set; } = 0.1;
-
-    /// <summary>
-    /// Gets or sets whether to auto-split training data for validation.
-    /// </summary>
-    public bool AutoSplitForValidation { get; set; } = true;
-
-    /// <summary>
-    /// Creates a minimal configuration for SFT with default options.
-    /// </summary>
-    /// <param name="trainingData">The supervised training data.</param>
-    /// <returns>A configured FineTuningConfiguration for SFT.</returns>
-    public static FineTuningConfiguration<T, TInput, TOutput> ForSFT(
-        FineTuningData<T, TInput, TOutput> trainingData)
-    {
-        return new FineTuningConfiguration<T, TInput, TOutput>
-        {
-            Enabled = true,
-            Options = new FineTuningOptions<T> { MethodType = FineTuningMethodType.SFT },
-            TrainingData = trainingData
-        };
-    }
-
-    /// <summary>
-    /// Creates a minimal configuration for DPO with default options.
-    /// </summary>
-    /// <param name="trainingData">The preference training data.</param>
-    /// <returns>A configured FineTuningConfiguration for DPO.</returns>
-    public static FineTuningConfiguration<T, TInput, TOutput> ForDPO(
-        FineTuningData<T, TInput, TOutput> trainingData)
-    {
-        return new FineTuningConfiguration<T, TInput, TOutput>
-        {
-            Enabled = true,
-            Options = new FineTuningOptions<T> { MethodType = FineTuningMethodType.DPO },
-            TrainingData = trainingData
-        };
-    }
-
-    /// <summary>
-    /// Creates a minimal configuration for SimPO with default options.
-    /// </summary>
-    /// <param name="trainingData">The preference training data.</param>
-    /// <returns>A configured FineTuningConfiguration for SimPO.</returns>
-    public static FineTuningConfiguration<T, TInput, TOutput> ForSimPO(
-        FineTuningData<T, TInput, TOutput> trainingData)
-    {
-        return new FineTuningConfiguration<T, TInput, TOutput>
-        {
-            Enabled = true,
-            Options = new FineTuningOptions<T> { MethodType = FineTuningMethodType.SimPO },
-            TrainingData = trainingData
-        };
-    }
-
-    /// <summary>
-    /// Creates a minimal configuration for GRPO with default options.
-    /// </summary>
-    /// <param name="trainingData">The RL training data with rewards.</param>
-    /// <returns>A configured FineTuningConfiguration for GRPO.</returns>
-    public static FineTuningConfiguration<T, TInput, TOutput> ForGRPO(
-        FineTuningData<T, TInput, TOutput> trainingData)
-    {
-        return new FineTuningConfiguration<T, TInput, TOutput>
-        {
-            Enabled = true,
-            Options = new FineTuningOptions<T> { MethodType = FineTuningMethodType.GRPO },
-            TrainingData = trainingData
-        };
-    }
-
-    /// <summary>
-    /// Creates a minimal configuration for ORPO with default options.
-    /// </summary>
-    /// <param name="trainingData">The combined SFT + preference data.</param>
-    /// <returns>A configured FineTuningConfiguration for ORPO.</returns>
-    public static FineTuningConfiguration<T, TInput, TOutput> ForORPO(
-        FineTuningData<T, TInput, TOutput> trainingData)
-    {
-        return new FineTuningConfiguration<T, TInput, TOutput>
-        {
-            Enabled = true,
-            Options = new FineTuningOptions<T> { MethodType = FineTuningMethodType.ORPO },
-            TrainingData = trainingData
-        };
-    }
+    public Func<TInput, TOutput, double>? RewardFunction { get; set; }
 }
