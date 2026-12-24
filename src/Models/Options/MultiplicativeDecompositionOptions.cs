@@ -56,8 +56,8 @@ public class MultiplicativeDecompositionOptions<T> : ModelOptions
     /// <remarks>
     /// <para><b>For Beginners:</b> The default removes the seasonal pattern from the trend exactly. Other weights should add up
     /// to 1. Only the MovingAverage algorithm uses them.</para>
-    /// <para>The trend and seasonal factors are divisors. A filter that produces a zero or infinite
-    /// trend, or prevents normalization of the seasonal factors, raises an <see cref="ArgumentException"/>.</para>
+    /// <para>The trend and seasonal factors are divisors. A filter that produces a zero, negative or
+    /// infinite trend, or prevents normalization of the seasonal factors, raises an <see cref="ArgumentException"/>.</para>
     /// </remarks>
     public Vector<T>? Filter { get; set; }
 
@@ -81,6 +81,9 @@ public class MultiplicativeDecompositionOptions<T> : ModelOptions
     /// <para><b>For Beginners:</b> With monthly data the first and last six months have no trend, because the average needs half
     /// a year on both sides. Set this to the seasonal period minus 1 to get values there. Only the MovingAverage algorithm uses
     /// it; the others have values everywhere.</para>
+    /// <para>In a steeply falling or rising series the straight line can reach zero or below. This raises an
+    /// <see cref="ArgumentException"/> that names the position, while statsmodels returns seasonal factors computed from the
+    /// negative trend.</para>
     /// </remarks>
     [PaperDefault(0, Source = "statsmodels 0.15.0, tsa.seasonal.seasonal_decompose: extrapolate_trend=0")]
     public int ExtrapolateTrend { get; set; }

@@ -14,6 +14,7 @@ internal static class MovingAverageDecomposition
     {
         int n = y.Length;
         double[] trend = Filter(y, filter ?? SeasonalAverage(period), twoSided);
+        bool[] filled = trend.Select(double.IsNaN).ToArray();
         if (extrapolateTrend > 0)
         {
             Extrapolate(trend, Math.Min(extrapolateTrend, n - 1) + 1);
@@ -24,9 +25,15 @@ internal static class MovingAverageDecomposition
         for (int t = 0; t < n; t++)
         {
             if (double.IsNaN(trend[t])) continue;
-            if (multiplicative && (trend[t] == 0.0 || double.IsInfinity(trend[t])))
+            // The observations are positive, so a ratio to a trend below zero has no meaning. statsmodels divides by it and
+            // returns seasonal factors that are wrong everywhere.
+            if (multiplicative && (trend[t] <= 0.0 || double.IsInfinity(trend[t])))
             {
-                throw new ArgumentException($"A multiplicative trend must be finite and nonzero, but is {trend[t]} at index {t}.", nameof(filter));
+                string reason = filled[t]
+                    ? "ExtrapolateTrend continues the trend there along a straight line. Set it to 0"
+                    : "The weights of the filter give this value. Use weights that are not negative and not all zero";
+                throw new ArgumentException(
+                    $"A multiplicative trend must be finite and positive, but is {trend[t]} at index {t}. {reason}, or use AdditiveDecomposition.");
             }
             sums[t % period] += multiplicative ? y[t] / trend[t] : y[t] - trend[t];
             counts[t % period]++;
