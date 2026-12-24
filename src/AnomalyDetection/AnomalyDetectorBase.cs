@@ -467,7 +467,8 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     protected void SetThresholdFromContamination(Vector<T> scores)
     {
         // Every comparison with NaN is false, so a NaN score or threshold would silently flag nothing
-        for (int i = 0; i < scores.Length; i++) _ = UsableThreshold(NumOps.ToDouble(scores[i]));
+        if (scores.Length > 0 && Engine.TensorCountNonzero(Engine.TensorIsNan(scores.AsTensor())) != 0)
+            throw InvalidScore();
         if (_useOwnThreshold)
         {
             T own = UsableThreshold(OwnThreshold);
@@ -511,11 +512,11 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// <summary>A threshold in the numeric type, kept within its range.</summary>
     /// <exception cref="InvalidOperationException">The value is NaN, which would flag nothing without an error.</exception>
     private protected T UsableThreshold(double value)
-        => double.IsNaN(value)
-            ? throw new InvalidOperationException(
-                $"{GetType().Name.Split('`')[0]}: a training score or the threshold is not a number, so rows cannot be labelled. " +
-                "Check the training data for extreme values and rescale them.")
-            : AnomalyTensorOps.SaturatingFromDouble<T>(value);
+        => double.IsNaN(value) ? throw InvalidScore() : AnomalyTensorOps.SaturatingFromDouble<T>(value);
+
+    private InvalidOperationException InvalidScore() => new(
+        $"{GetType().Name.Split('`')[0]}: a training score or the threshold is not a number, so rows cannot be labelled. " +
+        "Check the training data for extreme values and rescale them.");
 
     /// <summary>Checks a setting that has to be a positive finite number.</summary>
     private protected static void RequirePositive(double value, string name, string advice)

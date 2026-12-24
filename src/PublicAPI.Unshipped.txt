@@ -32163,6 +32163,7 @@ AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.Tolerance.get -> double
 override AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> void
 override AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.ScoreAnomalies(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.AnomalyDetection.TimeSeries.MovingAverageDetector<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*AiDotNet.Enums.AnomalyDetectorType.ESD = 5 -> AiDotNet.Enums.AnomalyDetectorType
 *REMOVED*AiDotNet.Enums.AnomalyDetectorType.MCD = 32 -> AiDotNet.Enums.AnomalyDetectorType
 *REMOVED*AiDotNet.Enums.AnomalyDetectorType.ModifiedZScore = 1 -> AiDotNet.Enums.AnomalyDetectorType

@@ -106,16 +106,14 @@ public partial class KernelPCADetector<T> : AnomalyDetectorBase<T>
 
         if (_alphas is not { } alphas || _lambdas is not { } lambdas || _mean is not { } mean)
             throw new System.IO.InvalidDataException("KernelPCADetector: the file has no axes.");
-        var axes = new Matrix<T>(Math.Max(1, alphas.Rows), mean.Length);
-        for (int i = 0; i < alphas.Rows; i++)
-        {
-            double eigenvalue = NumOps.ToDouble(lambdas[i]);
-            if (!(eigenvalue > 1e-10)) continue;
-            T scale = NumOps.FromDouble(1.0 / Math.Sqrt(eigenvalue));
-            axes.SetRow(i, Engine.TensorMultiplyScalar(alphas.GetRow(i).AsTensor(), scale).ToVector());
-        }
-
-        _axes = axes;
+        if (alphas.Rows > lambdas.Length || alphas.Columns != mean.Length)
+            throw new System.IO.InvalidDataException("KernelPCADetector: the saved axes, eigenvalues and means do not agree.");
+        // Version zero stored one unscaled eigenvector per row. As in Fit, scale whole rows at
+        // once, keeping a zero row for each direction that the old scorer skipped.
+        var scales = AnomalyTensorOps.ToDoubles(lambdas.AsTensor()).Take(alphas.Rows)
+            .Select(value => value > 1e-10 ? 1.0 / Math.Sqrt(value) : 0.0).ToArray();
+        _axes = alphas.Rows == 0 ? new Matrix<T>(1, mean.Length) : AnomalyTensorOps.MultiplyColumn(
+            AnomalyTensorOps.ToTensor(alphas), AnomalyTensorOps.FromDoubles<T>(scales, alphas.Rows)).ToMatrix();
         _rowMeans = mean;
         _fittedShare = double.NaN;
         (_alphas, _lambdas, _mean) = (null, null, null);

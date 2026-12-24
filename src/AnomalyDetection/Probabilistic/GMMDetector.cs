@@ -85,10 +85,13 @@ public partial class GMMDetector<T> : AnomalyDetectorBase<T>
         int k = means.Shape[0];
         int d = means.Shape[1];
         // The weights are the end of the parameter vector
-        double[] weights = Enumerable.Range(saved.Length - k, k).Select(i => NumOps.ToDouble(saved[i])).ToArray();
+        if (k == 0 || d == 0 || spread.Length != d || variances.Rank != 2 || variances.Shape[0] != k || variances.Shape[1] != d)
+            throw new System.IO.InvalidDataException("GMMDetector: the saved mixture dimensions do not agree.");
+        double[] weights = AnomalyTensorOps.ToDoubles(saved.GetSubVector(saved.Length - k, k).AsTensor());
         if (Math.Abs(weights.Sum() - 1.0) > 1e-4)
             throw new System.IO.InvalidDataException("GMMDetector: the weights in the file do not add up to 1.");
         double[] variance = AnomalyTensorOps.ToDoubles(variances);
+        double[] floors = AnomalyTensorOps.ToDoubles(spread.AsTensor()).Select(x => Math.Max(0.01 * x, 1e-6)).ToArray();
         var factors = new double[k * d];
         var normalizers = new double[k];
         for (int c = 0; c < k; c++)
@@ -96,8 +99,7 @@ public partial class GMMDetector<T> : AnomalyDetectorBase<T>
             normalizers[c] = Math.Log(weights[c]);
             for (int j = 0; j < d; j++)
             {
-                double floor = Math.Max(0.01 * NumOps.ToDouble(spread[j]), 1e-6);
-                factors[c * d + j] = 1.0 / Math.Sqrt(Math.Max(variance[c * d + j], floor));
+                factors[c * d + j] = 1.0 / Math.Sqrt(Math.Max(variance[c * d + j], floors[j]));
                 normalizers[c] += Math.Log(factors[c * d + j]);
             }
         }
@@ -265,13 +267,20 @@ public partial class GMMDetector<T> : AnomalyDetectorBase<T>
             Normalizers: _logNormalizers ?? throw new InvalidOperationException("Model not properly fitted."));
         int d = _nFeatures;
         var scores = new double[n];
+        var densities = _scoresUnderflow ? new double[n] : null;
         CpuParallelSettings.ParallelForOrSerial(0, n, Work(n, d), i =>
         {
             var logs = new double[_nComponents];
             scores[i] = -LogDensity(x, i * d, d, mixture, logs);
-            if (_scoresUnderflow && !NumOps.GreaterThan(NumOps.FromDouble(Math.Exp(-scores[i])), NumOps.Zero)) scores[i] = 1000.0;
+            if (densities is not null) densities[i] = Math.Exp(-scores[i]);
         });
-        return RowDistances.ToVector<T>(scores);
+        if (densities is null) return RowDistances.ToVector<T>(scores);
+
+        // Old files used 1000 when a density underflowed in the detector's numeric type.
+        // Convert the whole column before testing so a tiny positive double can still round to zero in T.
+        var positive = Engine.TensorGreaterThan(AnomalyTensorOps.FromDoubles<T>(densities, n), NumOps.Zero);
+        return Engine.TensorWhere(positive, AnomalyTensorOps.FromDoubles<T>(scores, n),
+            Tensor<T>.CreateDefault(new[] { n }, AnomalyTensorOps.SaturatingFromDouble<T>(1000.0))).ToVector();
     }
 
     private long Work(int n, int d) => (long)n * _nComponents * d * (HasMatrixCovariance ? d : 1);

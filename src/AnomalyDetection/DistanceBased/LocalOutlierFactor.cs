@@ -87,10 +87,13 @@ public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
     private protected override void AdoptOldFile(int savedVersion)
     {
         var saved = _kDistances;
-        if (saved is not { Length: > 0 })
+        if (saved is not { Length: > 0 } || saved[0] is not { Length: > 0 })
             throw new System.IO.InvalidDataException("LocalOutlierFactor: the file has no neighbour distances.");
-        _numNeighbors = saved[0].Length;
-        _neighborhoodRadii = new Vector<T>(saved.Select(row => row[row.Length - 1]).ToArray());
+        int neighbors = saved[0].Length;
+        if (saved.Any(row => row is null || row.Length != neighbors))
+            throw new System.IO.InvalidDataException("LocalOutlierFactor: the rows have inconsistent neighbour counts.");
+        _numNeighbors = neighbors;
+        _neighborhoodRadii = new Vector<T>(saved.Select(row => row.AsSpan()[neighbors - 1]).ToArray());
         _kDistances = null;
         _densityGuard = 0.0;
         _metric = DistanceMetricType.Euclidean;
