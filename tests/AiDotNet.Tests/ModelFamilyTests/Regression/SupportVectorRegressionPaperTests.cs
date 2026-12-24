@@ -88,7 +88,7 @@ public class SupportVectorRegressionPaperTests
             KernelType = (KernelType)Enum.Parse(typeof(KernelType), entry.GetProperty("kernel").GetString() ?? string.Empty),
             C = entry.GetProperty("c").GetDouble(),
             Epsilon = entry.GetProperty("epsilon").GetDouble(),
-            Gamma = entry.GetProperty("gamma").GetDouble(),
+            Gamma = entry.GetProperty("gamma").GetDouble() is > 0.0 and var gamma ? gamma : null,
             GammaMode = entry.TryGetProperty("gammaMode", out _) ? KernelGammaMode.Auto : KernelGammaMode.Scale,
             PolynomialDegree = entry.GetProperty("degree").GetInt32(),
             Coef0 = entry.GetProperty("coef0").GetDouble(),
@@ -123,7 +123,8 @@ public class SupportVectorRegressionPaperTests
     public void Defaults_AreScikitLearns_AndTrainingLeavesTheOptionsAlone()
     {
         var options = new SupportVectorRegressionOptions();
-        Assert.Equal((1.0, 0.1, 0.0, 3, 0.0), (options.C, options.Epsilon, options.Gamma, options.PolynomialDegree, options.Coef0));
+        Assert.Equal((1.0, 0.1, 3, 0.0), (options.C, options.Epsilon, options.PolynomialDegree, options.Coef0));
+        Assert.Null(options.Gamma);
         Assert.Equal((KernelType.RBF, 1e-3, -1, true, 200.0),
             (options.KernelType, options.Tolerance, options.MaxIterations, options.Shrinking, options.CacheSize));
 
@@ -132,7 +133,7 @@ public class SupportVectorRegressionPaperTests
         var model = new SupportVectorRegression<double>(options);
         model.Train(x, y);
         double[] before = model.Predict(query).ToArray();
-        Assert.Equal(0.0, options.Gamma);
+        Assert.Null(options.Gamma);
         options.Gamma = 5.0;
         options.KernelType = KernelType.Linear;
         Close(before, model.Predict(query), 0.0);
@@ -256,7 +257,7 @@ public class SupportVectorRegressionPaperTests
     public void AGammaThatIsSet_WinsOverTheMode_AndADerivedOneFollowsTheData()
     {
         var (x, y, query, _) = Data("small");
-        double[] Predict(double gamma, KernelGammaMode mode)
+        double[] Predict(double? gamma, KernelGammaMode mode)
         {
             var model = new SupportVectorRegression<double>(new SupportVectorRegressionOptions { Gamma = gamma, GammaMode = mode });
             model.Train(x, y);
@@ -264,7 +265,7 @@ public class SupportVectorRegressionPaperTests
         }
 
         Assert.Equal(Predict(0.4, KernelGammaMode.Scale), Predict(0.4, KernelGammaMode.Auto));
-        Assert.NotEqual(Predict(0.0, KernelGammaMode.Scale), Predict(0.0, KernelGammaMode.Auto));
+        Assert.NotEqual(Predict(null, KernelGammaMode.Scale), Predict(null, KernelGammaMode.Auto));
 
         // Trained on wider columns first, the same model must end up with the gamma of the second data.
         var options = new SupportVectorRegressionOptions();
@@ -273,9 +274,9 @@ public class SupportVectorRegressionPaperTests
         for (int i = 0; i < x.Rows; i++)
             for (int j = 0; j < x.Columns; j++) wide[i, j] = 10.0 * x[i, j];
         again.Train(wide, y);
-        Assert.Equal(0.0, options.Gamma);
+        Assert.Null(options.Gamma);
         again.Train(x, y);
-        Assert.Equal(Predict(0.0, KernelGammaMode.Scale), again.Predict(query).ToArray());
+        Assert.Equal(Predict(null, KernelGammaMode.Scale), again.Predict(query).ToArray());
         Assert.Throws<InvalidOperationException>(new SupportVectorRegressionOptions { GammaMode = (KernelGammaMode)9 }.Validate);
     }
 

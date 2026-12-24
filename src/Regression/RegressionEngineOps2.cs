@@ -474,7 +474,7 @@ internal static class RegressionEngineOps2
     /// The kernel matrix K[i, j] = k(left[i], right[j]) for the non-linear regression kernels, with the
     /// same formulas as <c>NonLinearRegressionBase.KernelFunction</c>.
     /// </summary>
-    public static Matrix<T> KernelMatrix<T>(Matrix<T> left, Matrix<T> right, NonLinearRegressionOptions options)
+    public static Matrix<T> KernelMatrix<T>(Matrix<T> left, Matrix<T> right, NonLinearRegressionOptions options, double kernelGamma)
     {
         if (left.Rows == 0 || right.Rows == 0)
         {
@@ -490,8 +490,8 @@ internal static class RegressionEngineOps2
         // Distance kernels go through the shared pairwise reduction, which blocks both row axes.
         var engine = AiDotNetEngine.Current;
         var numOps = MathHelper.GetNumericOperations<T>();
-        T gamma = numOps.FromDouble(options.Gamma);
-        T negativeGamma = numOps.FromDouble(-options.Gamma);
+        T gamma = numOps.FromDouble(kernelGamma);
+        T negativeGamma = numOps.FromDouble(-kernelGamma);
         T coef0 = numOps.FromDouble(options.Coef0);
         Tensor<T> gram;
         switch (options.KernelType)

@@ -69,7 +69,6 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>, IF
 {
     // What prediction needs from the options. It is saved with the model, so changing an option does not change a trained model.
     private int _fitKernel;
-    private double _fitGamma;
     private double _fitCoef0;
     private int _fitDegree;
 
@@ -169,7 +168,7 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>, IF
         int[] rows = Enumerable.Range(0, x.Rows).Where(i => weights is null || weights[i] > 0.0).ToArray();
         if (rows.Length == 0) throw new ArgumentException("Every row has weight zero.", nameof(sampleWeights));
 
-        double gamma = Options.Gamma > 0.0 ? Options.Gamma : KernelMap.ChooseGamma(Options.GammaMode, values, x.Columns);
+        double gamma = Options.Gamma ?? KernelMap.ChooseGamma(Options.GammaMode, values, x.Columns);
         var kernel = new KernelMap(Options.KernelType, gamma, Options.Coef0, Options.PolynomialDegree);
 
         // Two multipliers per row, one for each side of the tube (Smola and Scholkopf, equation 10):
@@ -199,7 +198,7 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>, IF
         Alphas = DoubleArrays.ToVector<T>(Array.ConvertAll(support, i => coefficients[i]));
         B = NumOps.FromDouble(solution.Bias[0]);
         _fitKernel = (int)Options.KernelType;
-        _fitGamma = gamma;
+        FittedGamma = gamma;
         _fitCoef0 = Options.Coef0;
         _fitDegree = Options.PolynomialDegree;
         _iterationCount = solution.Steps;
@@ -239,7 +238,7 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>, IF
                 $"The input has {input.Columns} columns but the model was trained on {SupportVectors.Columns}.", nameof(input));
         }
 
-        var kernel = new KernelMap((KernelType)_fitKernel, _fitGamma, _fitCoef0, _fitDegree);
+        var kernel = new KernelMap((KernelType)_fitKernel, FittedGamma, _fitCoef0, _fitDegree);
         var support = IsPrecomputed
             ? kernel.Points(Array.Empty<double>(), input.Columns, _supportRows)
             : kernel.Points(DoubleArrays.From(SupportVectors), input.Columns, Enumerable.Range(0, SupportVectors.Rows).ToArray());
@@ -314,12 +313,11 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>, IF
         _stopMessage = string.Empty;
         _objectiveHistory = new Vector<T>(0);
         _fitKernel = (int)options.KernelType;
-        _fitGamma = options.Gamma;
         _fitCoef0 = options.Coef0;
         _fitDegree = options.PolynomialDegree;
 
         // The gamma chosen from the data was written over the setting.
-        if (scalesGamma) options.Gamma = 0.0;
+        if (scalesGamma) options.Gamma = null;
         if (linearFit is null) return;
 
         // A linear fit is a linear kernel with the coefficients as its one support vector.
@@ -335,7 +333,7 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>, IF
         var metadata = base.GetModelMetadata();
         metadata.AdditionalInfo["Epsilon"] = Options.Epsilon;
         metadata.AdditionalInfo["C"] = Options.C;
-        metadata.AdditionalInfo["Gamma"] = Options.Gamma > 0.0 ? Options.Gamma : Options.GammaMode.ToString().ToLowerInvariant();
+        metadata.AdditionalInfo["Gamma"] = Options.Gamma is { } gamma ? gamma : Options.GammaMode.ToString().ToLowerInvariant();
         metadata.AdditionalInfo["SupportVectorsCount"] = Alphas.Length;
         return metadata;
     }

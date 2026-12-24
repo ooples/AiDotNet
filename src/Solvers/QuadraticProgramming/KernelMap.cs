@@ -80,6 +80,29 @@ internal sealed class KernelMap
     internal static double ChooseGamma(KernelGammaMode mode, double[] x, int columns)
         => mode == KernelGammaMode.Auto ? 1.0 / Math.Max(1, columns) : ScaleGamma(x, columns);
 
+    /// <summary>The same from a matrix, read in blocks of rows instead of copying it.</summary>
+    internal static double ChooseGamma<T>(KernelGammaMode mode, Matrix<T> x)
+    {
+        if (mode == KernelGammaMode.Auto) return 1.0 / Math.Max(1, x.Columns);
+        if (x.Rows == 0 || x.Columns == 0) return 1.0;
+        const int Block = 1024;
+        double entries = (double)x.Rows * x.Columns, shift = DoubleArrays.From(x, 0, 1)[0], mean = 0.0, squares = 0.0;
+        for (int pass = 0; pass < 2; pass++)
+        {
+            for (int start = 0; start < x.Rows; start += Block)
+            {
+                foreach (double value in DoubleArrays.From(x, start, Math.Min(Block, x.Rows - start)))
+                {
+                    if (pass == 0) mean += (value - shift) / entries;
+                    else squares += (value - shift - mean) * (value - shift - mean);
+                }
+            }
+        }
+
+        double variance = squares / entries;
+        return variance > 0.0 ? 1.0 / (x.Columns * variance) : 1.0;
+    }
+
     /// <summary>
     /// The coefficient scikit-learn calls "scale": 1 / (columns * variance of all entries), or 1 for constant data.
     /// </summary>

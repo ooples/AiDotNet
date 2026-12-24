@@ -47,8 +47,8 @@ public class SupportVectorRegressionOptions : NonLinearRegressionOptions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <see cref="NonLinearRegressionOptions.Gamma"/> starts at 0 here: SVR then derives it from the training data as
-    /// <see cref="GammaMode"/> says, at first scikit-learn's <c>gamma='scale'</c>, 1 / (number of features * variance of every entry of X).
+    /// While <see cref="NonLinearRegressionOptions.Gamma"/> is null, SVR derives it from the training data as
+    /// <see cref="NonLinearRegressionOptions.GammaMode"/> says, at first scikit-learn's <c>gamma='scale'</c>, 1 / (number of features * variance of every entry of X).
     /// Any positive gamma is used as given. The option itself is not changed by training.
     /// </para>
     /// <para>
@@ -61,7 +61,6 @@ public class SupportVectorRegressionOptions : NonLinearRegressionOptions
     /// </remarks>
     public SupportVectorRegressionOptions()
     {
-        Gamma = 0.0;
         MaxIterations = -1;
     }
 
@@ -148,22 +147,6 @@ public class SupportVectorRegressionOptions : NonLinearRegressionOptions
     public double C { get; set; } = 1.0;
 
     /// <summary>
-    /// Gets or sets how gamma is derived from the training data when none is given.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// A <see cref="NonLinearRegressionOptions.Gamma"/> that you set to a positive number always wins over this. The derived value does not change that option, so training again
-    /// on other data derives it again.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> Scale takes the size of your numbers into account and is the safe choice. Auto only counts the columns and
-    /// suits columns that were already standardized.
-    /// </para>
-    /// </remarks>
-    /// <value>Default is <see cref="KernelGammaMode.Scale"/>, as in scikit-learn (gamma="scale").</value>
-    public KernelGammaMode GammaMode { get; set; } = KernelGammaMode.Scale;
-
-    /// <summary>
     /// Gets or sets whether the solver sets aside multipliers that look settled at a bound.
     /// </summary>
     /// <value>True (the default, as in scikit-learn). It usually makes training faster and gives the same model.</value>
@@ -181,19 +164,12 @@ public class SupportVectorRegressionOptions : NonLinearRegressionOptions
     /// Checks that the options are usable.
     /// </summary>
     /// <exception cref="InvalidOperationException">An option is out of range.</exception>
-    public void Validate()
+    public override void Validate()
     {
+        base.Validate();
         if (!(C > 0.0) || double.IsInfinity(C)) throw new InvalidOperationException($"C must be positive and finite, but is {C}.");
         if (!(Epsilon >= 0.0) || double.IsInfinity(Epsilon))
             throw new InvalidOperationException($"Epsilon must be zero or more and finite, but is {Epsilon}.");
-        if (!Enum.IsDefined(typeof(KernelType), KernelType)) throw new InvalidOperationException($"Unknown KernelType {KernelType}.");
-        if (!Enum.IsDefined(typeof(KernelGammaMode), GammaMode)) throw new InvalidOperationException($"Unknown GammaMode {GammaMode}.");
-        if (!(Gamma >= 0.0) || double.IsInfinity(Gamma))
-            throw new InvalidOperationException($"Gamma must be positive and finite, or 0 to choose it from the data, but is {Gamma}.");
-        if (PolynomialDegree < 0)
-            throw new InvalidOperationException($"PolynomialDegree must be zero or more, but is {PolynomialDegree}.");
-        if (double.IsNaN(Coef0) || double.IsInfinity(Coef0))
-            throw new InvalidOperationException($"Coef0 must be finite, but is {Coef0}.");
         if (!(Tolerance > 0.0) || double.IsInfinity(Tolerance))
             throw new InvalidOperationException($"Tolerance must be positive and finite, but is {Tolerance}.");
         if (MaxIterations < 1 && MaxIterations != -1)

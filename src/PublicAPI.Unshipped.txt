@@ -31020,7 +31020,6 @@ AiDotNet.Models.Options.SupportVectorRegressionOptions.Shrinking.get -> bool
 AiDotNet.Models.Options.SupportVectorRegressionOptions.Shrinking.set -> void
 AiDotNet.Models.Options.SupportVectorRegressionOptions.CacheSize.get -> double
 AiDotNet.Models.Options.SupportVectorRegressionOptions.CacheSize.set -> void
-AiDotNet.Models.Options.SupportVectorRegressionOptions.Validate() -> void
 override AiDotNet.Regression.SupportVectorRegression<T>.SupportsSampleWeights.get -> bool
 override AiDotNet.Regression.SupportVectorRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
 AiDotNet.Regression.SupportVectorRegression<T>.IterationCount.get -> int?
@@ -31133,8 +31132,6 @@ AiDotNet.Enums.KernelGammaMode.Auto = 1 -> AiDotNet.Enums.KernelGammaMode
 AiDotNet.Enums.KernelGammaMode.Scale = 0 -> AiDotNet.Enums.KernelGammaMode
 AiDotNet.Models.Options.SVMOptions<T>.GammaMode.get -> AiDotNet.Enums.KernelGammaMode
 AiDotNet.Models.Options.SVMOptions<T>.GammaMode.set -> void
-AiDotNet.Models.Options.SupportVectorRegressionOptions.GammaMode.get -> AiDotNet.Enums.KernelGammaMode
-AiDotNet.Models.Options.SupportVectorRegressionOptions.GammaMode.set -> void
 *REMOVED*AiDotNet.Classification.Linear.PassiveAggressiveOptions<T>.C.get -> double
 *REMOVED*AiDotNet.Models.Options.LinearClassifierOptions<T>.LearningRate.get -> double
 *REMOVED*AiDotNet.Models.Options.LinearClassifierOptions<T>.LearningRate.set -> void
@@ -31252,3 +31249,11 @@ AiDotNet.Classification.Linear.LinearClassifierBase<T>.StopReason.get -> AiDotNe
 AiDotNet.Classification.Linear.LinearClassifierBase<T>.StopMessage.get -> string?
 AiDotNet.Classification.Linear.LinearClassifierBase<T>.ObjectiveHistory.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
 override AiDotNet.Classification.Linear.LinearClassifierBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*AiDotNet.Models.Options.NonLinearRegressionOptions.Gamma.get -> double
+*REMOVED*AiDotNet.Models.Options.NonLinearRegressionOptions.Gamma.set -> void
+AiDotNet.Models.Options.NonLinearRegressionOptions.Gamma.get -> double?
+AiDotNet.Models.Options.NonLinearRegressionOptions.Gamma.set -> void
+AiDotNet.Models.Options.NonLinearRegressionOptions.GammaMode.get -> AiDotNet.Enums.KernelGammaMode
+AiDotNet.Models.Options.NonLinearRegressionOptions.GammaMode.set -> void
+virtual AiDotNet.Models.Options.NonLinearRegressionOptions.Validate() -> void
+override AiDotNet.Models.Options.SupportVectorRegressionOptions.Validate() -> void

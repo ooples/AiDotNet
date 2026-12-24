@@ -190,7 +190,7 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
         }
 
         // Sync Gamma with LengthScale for the RBF kernel: gamma = 1/(2*lengthScale²)
-        Options.Gamma = 1.0 / (2.0 * Options.LengthScale * Options.LengthScale);
+        FittedGamma = 1.0 / (2.0 * Options.LengthScale * Options.LengthScale);
 
         int n = x.Rows;
 
@@ -210,7 +210,7 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
             // The weights must be solved against the kernel of the optimized hyperparameters, the ones Predict uses
             ls = Options.LengthScale;
             sv = Options.SignalVariance;
-            Options.Gamma = 1.0 / (2.0 * ls * ls);
+            FittedGamma = 1.0 / (2.0 * ls * ls);
             _kernelMatrix = Engine.MatrixAdd(
                 RBFKernelMatrix(x, x, ls, sv), Matrix<T>.CreateDiagonal(Engine.Fill(n, noise)));
         }

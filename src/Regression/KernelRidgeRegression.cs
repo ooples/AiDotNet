@@ -182,27 +182,6 @@ public partial class KernelRidgeRegression<T> : NonLinearRegressionBase<T>
         _yMean = NumOps.Divide(engine.Sum(y), NumOps.FromDouble(n));
         var yCentered = engine.Subtract(y, engine.Fill(n, _yMean));
 
-        // Auto-tune Gamma if using the default value and RBF/Laplacian kernel.
-        // The default Gamma=1.0 is too large for features with range >> 1, causing
-        // the kernel matrix to collapse to near-identity. Use 1/(n_features * Var(X))
-        // following the scikit-learn "scale" convention.
-        if (Options.KernelType is KernelType.RBF or KernelType.Laplacian && Math.Abs(Options.Gamma - 1.0) < 1e-12)
-        {
-            // Sum over features of the population variance of each column (two-pass: mean, then deviations)
-            var xTensor = Tensor<T>.FromMatrix(X);
-            var columnMeans = engine.ReduceMean(xTensor, new[] { 0 }, keepDims: true);
-            var deviations = engine.TensorSubtract(xTensor, engine.TensorBroadcastTo(columnMeans, new[] { n, X.Columns }));
-            var columnVariances = engine.TensorDivideScalar(
-                engine.ReduceSum(engine.TensorSquare(deviations), new[] { 0 }, keepDims: false), NumOps.FromDouble(n));
-            T totalVariance = engine.TensorSum(columnVariances);
-
-            if (NumOps.GreaterThan(totalVariance, NumOps.FromDouble(1e-10)))
-            {
-                // Gamma is a double-valued option, so the scalar result is converted once here.
-                Options.Gamma = 1.0 / NumOps.ToDouble(totalVariance);
-            }
-        }
-
         // Compute the Gram matrix
         _gramMatrix = KernelMatrix(X, X);
 
