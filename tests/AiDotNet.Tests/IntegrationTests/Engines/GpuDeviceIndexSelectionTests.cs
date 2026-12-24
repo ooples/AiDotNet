@@ -34,20 +34,26 @@ public class GpuDeviceIndexSelectionTests
     private sealed class CallerEngine : CpuEngine { }
 
     private static NeuralNetwork<float> Model()
+        => new(ProbeArchitecture(), lossFunction: new MeanSquaredErrorLoss<float>());
+
+    private static NeuralNetworkArchitecture<float> ProbeArchitecture()
     {
         var layers = new List<ILayer<float>>
         {
             new DenseLayer<float>(4, (IActivationFunction<float>)new TanhActivation<float>()),
             new DenseLayer<float>(2, (IActivationFunction<float>)new IdentityActivation<float>())
         };
-        var architecture = new NeuralNetworkArchitecture<float>(
+        return new NeuralNetworkArchitecture<float>(
             inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
             complexity: NetworkComplexity.Simple, inputSize: 3, outputSize: 2, layers: layers);
-        return new NeuralNetwork<float>(architecture, lossFunction: new MeanSquaredErrorLoss<float>());
     }
 
     private static IAiModelBuilder<float, Tensor<float>, Tensor<float>> Build(
         NeuralNetwork<float> model, GpuAccelerationConfig config, Func<Task> observe)
+        => ConfigureLoader(new AiModelBuilder<float, Tensor<float>, Tensor<float>>().ConfigureModel(model), config, observe);
+
+    private static IAiModelBuilder<float, Tensor<float>, Tensor<float>> ConfigureLoader(
+        IAiModelBuilder<float, Tensor<float>, Tensor<float>> builder, GpuAccelerationConfig config, Func<Task> observe)
     {
         var loader = new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(8, async (i, _) =>
         {
@@ -55,8 +61,7 @@ public class GpuDeviceIndexSelectionTests
             return (new Tensor<float>(new[] { 3 }, new Vector<float>(new float[] { i, 1 - i, 0.5f * i })),
                 new Tensor<float>(new[] { 2 }, new Vector<float>(new float[] { 0.1f * i, -0.1f * i })));
         }, 4);
-        return new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
-            .ConfigureModel(model)
+        return builder
             .ConfigureLossFunction(new MeanSquaredErrorLoss<float>())
             .ConfigureDataLoader(loader, new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 1 })
             .ConfigureGpuAcceleration(config);
@@ -119,7 +124,174 @@ public class GpuDeviceIndexSelectionTests
     {
         if (!CudaBackend.IsCudaAvailable) return false;
         using var probe = new CudaBackend(1);
-        return probe.IsAvailable;
+        return probe.IsAvailable && probe.DeviceOrdinal == 1;
+    }
+
+    // Check engine selection inside the actual dense network as well as the data loader.
+    private sealed class DeviceNetwork : NeuralNetwork<float>
+    {
+        private readonly int _ordinal;
+        internal DirectGpuTensorEngine DeviceEngine { get; }
+        internal IEngine? DisposedOn { get; private set; }
+        internal bool Trained { get; private set; }
+        internal int Predictions { get; private set; }
+        internal InvalidOperationException? Failure { get; set; }
+
+        internal DeviceNetwork(int ordinal)
+            : base(ProbeArchitecture(), lossFunction: new MeanSquaredErrorLoss<float>())
+        {
+            _ordinal = ordinal;
+            DeviceEngine = Assert.IsType<DirectGpuTensorEngine>(AiDotNetEngine.Current);
+            VerifyDevice();
+        }
+
+        internal void VerifyDevice()
+        {
+            Assert.Same(DeviceEngine, AiDotNetEngine.Current);
+            Assert.Equal(_ordinal, GpuDeviceSelection.CurrentCudaDeviceOrdinal());
+        }
+
+        public override void Train(Tensor<float> input, Tensor<float> expectedOutput)
+        {
+            VerifyDevice();
+            base.Train(input, expectedOutput);
+            VerifyDevice();
+            Trained = true;
+        }
+
+        public override Tensor<float> Predict(Tensor<float> input)
+        {
+            VerifyDevice();
+            if (Failure is { } failure) throw failure;
+            Predictions++;
+            return base.Predict(input);
+        }
+
+        protected override IFullModel<float, Tensor<float>, Tensor<float>> CreateNewInstance()
+        {
+            VerifyDevice();
+            return new DeviceNetwork(_ordinal);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) DisposedOn = AiDotNetEngine.Current;
+            base.Dispose(disposing);
+        }
+    }
+
+    [SkippableFact]
+    public async Task TwoCudaDevices_KeepFactoryTrainingPredictionAndCloneOnTheirOwnEngine()
+    {
+        Skip.IfNot(HasSecondCudaDevice(), "Needs two visible CUDA devices.");
+        // TestAssemblyDeterminismInit forces CPU for every test. This nonparallel collection
+        // can lift that default for the two-device case without changing CUDA visibility.
+        var disabled = Environment.GetEnvironmentVariable("AIDOTNET_DISABLE_GPU");
+        var baseline = AiDotNetEngine.Current;
+        try
+        {
+            Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", null);
+            await VerifyTwoCudaDevices();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", disabled);
+        }
+        Assert.Same(baseline, AiDotNetEngine.Current);
+    }
+
+    private static async Task VerifyTwoCudaDevices()
+    {
+        var caller = new CallerEngine();
+        using var scope = AiDotNetEngine.UseInCurrentContext(caller);
+
+        async Task<AiModelResult<float, Tensor<float>, Tensor<float>>> TrainOn(int ordinal)
+        {
+            DeviceNetwork? created = null;
+            var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+                .ConfigureModelFactory(() => created = new DeviceNetwork(ordinal))
+                .ConfigureCompilation(CompilationOptions.Eager);
+            var config = new GpuAccelerationConfig
+            {
+                UsageLevel = GpuUsageLevel.AlwaysGpu,
+                DeviceType = GpuDeviceType.CUDA,
+                DeviceIndex = ordinal
+            };
+            var result = await ConfigureLoader(builder, config, async () =>
+            {
+                await Task.Yield();
+                Assert.NotNull(created);
+                created.VerifyDevice();
+            }).BuildAsync();
+            try
+            {
+                Assert.NotNull(created);
+                Assert.True(created.Trained);
+                Assert.Same(caller, AiDotNetEngine.Current);
+                return result;
+            }
+            catch
+            {
+                result.Dispose();
+                throw;
+            }
+        }
+
+        using var first = await TrainOn(0);
+        using var second = await TrainOn(1);
+        var zero = Assert.IsType<DeviceNetwork>(first.Model);
+        var one = Assert.IsType<DeviceNetwork>(second.Model);
+        Assert.NotSame(zero.DeviceEngine, one.DeviceEngine);
+        var firstBackend = Assert.IsType<CudaBackend>(zero.DeviceEngine.GetBackend());
+        var secondBackend = Assert.IsType<CudaBackend>(one.DeviceEngine.GetBackend());
+
+        static Tensor<float> Input() => new(new float[] { 1, 2, 3 }, new[] { 1, 3 });
+        float[] Predict(AiModelResult<float, Tensor<float>, Tensor<float>> model, DeviceNetwork network)
+        {
+            int before = network.Predictions;
+            var output = model.Predict(Input()).ToArray();
+            Assert.True(network.Predictions > before);
+            Assert.Same(caller, AiDotNetEngine.Current);
+            return output;
+        }
+
+        var outputs = await Task.WhenAll(
+            Task.Run(() => Predict(first, zero)),
+            Task.Run(() => Predict(second, one)));
+        Assert.All(outputs, output =>
+        {
+            Assert.Equal(2, output.Length);
+            Assert.All(output, value => Assert.False(float.IsNaN(value) || float.IsInfinity(value)));
+        });
+
+        using (first.EnterModelEngine())
+        {
+            var failure = new InvalidOperationException("Second device prediction failed");
+            one.Failure = failure;
+            Assert.Same(failure, Assert.Throws<InvalidOperationException>(() => second.Predict(Input())));
+            one.Failure = null;
+            zero.VerifyDevice();
+        }
+        Assert.Same(caller, AiDotNetEngine.Current);
+
+        using var copy = Assert.IsType<AiModelResult<float, Tensor<float>, Tensor<float>>>(second.DeepCopy());
+        var clone = Assert.IsType<DeviceNetwork>(copy.Model);
+        Assert.NotSame(one, clone);
+        Assert.Same(one.DeviceEngine, clone.DeviceEngine);
+        first.Dispose();
+        Assert.Same(zero.DeviceEngine, zero.DisposedOn);
+        Assert.True(zero.DeviceEngine.IsDisposed);
+        Assert.False(firstBackend.IsAvailable);
+        second.Dispose();
+        Assert.Same(one.DeviceEngine, one.DisposedOn);
+        Assert.False(one.DeviceEngine.IsDisposed);
+        Assert.True(secondBackend.IsAvailable);
+        Assert.Equal(outputs[1], Predict(copy, clone));
+        copy.Dispose();
+        Assert.Same(one.DeviceEngine, clone.DisposedOn);
+        Assert.True(one.DeviceEngine.IsDisposed);
+        Assert.False(secondBackend.IsAvailable);
+        Assert.Same(caller, AiDotNetEngine.Current);
     }
 
     [SkippableFact]
