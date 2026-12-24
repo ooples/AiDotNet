@@ -38,7 +38,23 @@ internal sealed class ModelEngineLease : IDisposable
     }
 
     internal static ModelEngineLease? Current => Ambient.Value;
-    internal static IDisposable EnterCpu() => Cpu.Value.Enter();
+    internal static IDisposable EnterCpu()
+    {
+        // An ordinary CPU engine may have been installed by the caller. Preserve its
+        // identity while pinning it to this operation, even if another task changes
+        // the process default. Derived engines can dispatch work to the GPU.
+        var engine = AiDotNetEngine.Current;
+        if (engine is null || engine.GetType() != typeof(CpuEngine))
+            return Cpu.Value.Enter();
+
+        var ambient = Current;
+        if (ambient is not null && ReferenceEquals(ambient.Engine, engine) && ambient._shared.Options is null)
+            return ambient.Enter();
+
+        using var borrowed = Create(engine, ownsEngine: false);
+        return borrowed.Enter();
+    }
+
     internal static GpuExecutionOptions? CurrentOptions => Current?._shared.Options;
     internal IEngine Engine => _shared.Engine;
 
