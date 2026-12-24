@@ -1,2 +1,2 @@
-# Defaults explained by a test (ADNTEST001), counted per member.
+# Defaults explained by a test (ADNDEFAULT001), counted per member.
 # Shrink-only: replace the default with the paper's or the reference implementation's value and lower or remove its line.

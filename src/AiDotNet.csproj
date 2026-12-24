@@ -405,7 +405,7 @@
 	  <!-- The element-wise gate's shrink-only inventory (ADNELEM001-003). ElementWiseRecord=true leaves it out so every
 	       occurrence is reported; tools/ElementWise/Update-ElementWiseBaseline.ps1 rewrites the file from that report. -->
 	  <AdditionalFiles Include="ElementWiseBaseline.txt" Condition="'$(ElementWiseRecord)' != 'true' And Exists('ElementWiseBaseline.txt')" />
-	  <!-- The shrink-only inventory of defaults explained by a test (ADNTEST001-002). -->
+	  <!-- The shrink-only inventory of defaults explained by a test (ADNDEFAULT001-002). -->
 	  <AdditionalFiles Include="TestJustifiedDefaultBaseline.txt" />
 	  <!-- The gate runs only where this is set; other projects that load the generators (the tests) are not gated. -->
 	  <CompilerVisibleProperty Include="ElementWiseGate" />

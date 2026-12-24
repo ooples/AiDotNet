@@ -113,5 +113,5 @@ ADNOPT004 | AiDotNet.OptionsFidelity | Error | OptionsFidelityAnalyzer, [OptionB
 ADNOPT005 | AiDotNet.OptionsFidelity | Error | OptionsFidelityAnalyzer, Options fidelity baseline entry is stale
 ADN0065 | AiDotNet.Performance | Error | ActivationCacheGuardAnalyzer, Backward-activation cache written without a training-pass guard (fields baselined in ModelDefectBaselines.UnguardedActivationCaches; a stale entry is ADNDEF004)
 ADN0068 | AiDotNet.Performance | Error | ActivationCacheGuardAnalyzer, [KeepsActivation] declared without a reason
-ADNTEST001 | AiDotNet.PaperFidelity | Error | TestJustifiedDefaultAnalyzer, A default is explained by one of our tests or a test time limit (counted in TestJustifiedDefaultBaseline.txt)
-ADNTEST002 | AiDotNet.PaperFidelity | Error | TestJustifiedDefaultAnalyzer, Test-justified default baseline must shrink
+ADNDEFAULT001 | AiDotNet.PaperFidelity | Error | TestJustifiedDefaultAnalyzer, A default is explained by one of our tests or a test time limit (counted in TestJustifiedDefaultBaseline.txt)
+ADNDEFAULT002 | AiDotNet.PaperFidelity | Error | TestJustifiedDefaultAnalyzer, Test-justified default baseline must shrink

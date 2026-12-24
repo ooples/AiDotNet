@@ -12,7 +12,7 @@ using Microsoft.CodeAnalysis.Diagnostics;
 namespace AiDotNet.Generators;
 
 /// <summary>
-/// Forbids a default that is explained by one of our own tests or by a test time limit (ADNTEST001).
+/// Forbids a default that is explained by one of our own tests or by a test time limit (ADNDEFAULT001).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -27,7 +27,7 @@ namespace AiDotNet.Generators;
 /// </para>
 /// <para>
 /// Existing occurrences are counted per member in <c>TestJustifiedDefaultBaseline.txt</c>, one
-/// <c>count&lt;TAB&gt;member</c> line each, which may only shrink (ADNTEST002).
+/// <c>count&lt;TAB&gt;member</c> line each, which may only shrink (ADNDEFAULT002).
 /// </para>
 /// </remarks>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
@@ -36,7 +36,7 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
     internal const string BaselineFile = "TestJustifiedDefaultBaseline.txt";
 
     internal static readonly DiagnosticDescriptor TestJustifiedDefault = new(
-        "ADNTEST001", "A default is explained by a test",
+        "ADNDEFAULT001", "A default is explained by a test",
         "The default set in {0} is explained by a test ('{1}'). Use the value of the paper or the reference "
         + "implementation and name that source; if a test then fails, repair the model or the test.",
         "AiDotNet.PaperFidelity", DiagnosticSeverity.Error, isEnabledByDefault: true,
@@ -44,7 +44,7 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
                      + ", which may only shrink.");
 
     internal static readonly DiagnosticDescriptor BaselineChanged = new(
-        "ADNTEST002", "Test-justified default baseline must shrink",
+        "ADNDEFAULT002", "Test-justified default baseline must shrink",
         "{0}",
         "AiDotNet.PaperFidelity", DiagnosticSeverity.Error, isEnabledByDefault: true,
         description: BaselineFile + " is an exact, shrink-only inventory of the test-justified defaults that existed "

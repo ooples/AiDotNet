@@ -10,7 +10,7 @@ using Xunit;
 namespace AiDotNet.Tests.Generators;
 
 /// <summary>
-/// ADNTEST001 (a default explained by a test) and ADNTEST002 (its shrink-only list), and in particular the comments that
+/// ADNDEFAULT001 (a default explained by a test) and ADNDEFAULT002 (its shrink-only list), and in particular the comments that
 /// name a test without explaining a default.
 /// </summary>
 public sealed class TestJustifiedDefaultAnalyzerTests
@@ -48,7 +48,7 @@ public sealed class TestJustifiedDefaultAnalyzerTests
     public async Task ADefaultExplainedByATest_IsAnError(string members, string member)
     {
         var diagnostic = Assert.Single(await RunAsync(members));
-        Assert.Equal("ADNTEST001", diagnostic.Id);
+        Assert.Equal("ADNDEFAULT001", diagnostic.Id);
         Assert.Equal(DiagnosticSeverity.Error, diagnostic.Severity);
         Assert.Contains("N.Model`1." + member + " ", diagnostic.GetMessage());
     }
@@ -67,14 +67,14 @@ public sealed class TestJustifiedDefaultAnalyzerTests
         const string two = "public Model()\n{\n    // MoreData\n    _a = new AdamOptions();\n    // MoreData\n    _b = new AdamOptions();\n}\nprivate object _a, _b;";
         const string baseline = "# header\n1\tN.Model`1.ctor\n";
         Assert.Empty(await RunAsync(one, baseline));
-        Assert.Equal(2, (await RunAsync(two, baseline)).Count(d => d.Id == "ADNTEST001"));
+        Assert.Equal(2, (await RunAsync(two, baseline)).Count(d => d.Id == "ADNDEFAULT001"));
     }
 
     [Fact]
     public async Task ARepairedDefault_MustLeaveTheList()
     {
         var diagnostic = Assert.Single(await RunAsync("public int Epochs { get; set; } = 200;", "1\tN.Model`1.Epochs\n"));
-        Assert.Equal("ADNTEST002", diagnostic.Id);
+        Assert.Equal("ADNDEFAULT002", diagnostic.Id);
     }
 
     [Fact]
