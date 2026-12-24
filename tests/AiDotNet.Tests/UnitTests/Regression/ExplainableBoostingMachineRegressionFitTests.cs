@@ -33,6 +33,21 @@ public class ExplainableBoostingMachineRegressionFitTests
     }
 
     /// <summary>
+    /// Without a feature only the intercept is left: the mean of every target. It was the average of the bags' training
+    /// means, because the correction over all rows went through the rows of the first feature.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void WithoutFeatures_PredictsTheMeanOfEveryTarget()
+    {
+        double[] y = Enumerable.Range(0, 20).Select(i => (double)(i * i)).ToArray();
+        var model = new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions { Seed = 1 });
+        model.Train(new Matrix<double>(y.Length, 0), new Vector<double>(y));
+
+        Assert.All(Predict(model, new Matrix<double>(3, 0)), value => Assert.Equal(y.Average(), value, 9));
+    }
+
+    /// <summary>
     /// (a) A pure interaction y = 10 (x0 - 1/2)(x1 - 1/2): the pair term was fitted on one cell layout (bins modulo the
     /// grid) and predicted from another (bins clamped), so adding it made the training fit worse (R^2 0.066 -> -0.003).
     /// With one shared map the pair term captures the interaction (R^2 0.93 in the reference port; 0.30 without it).

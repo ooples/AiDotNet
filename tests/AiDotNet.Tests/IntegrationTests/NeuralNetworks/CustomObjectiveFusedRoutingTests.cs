@@ -3,13 +3,16 @@ using System.Linq;
 using System.Reflection;
 using AiDotNet.Enums;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.DistributedTraining;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Training;
 using Xunit;
 
 namespace AiDotNetTests.IntegrationTests.NeuralNetworks;
@@ -45,13 +48,13 @@ public class CustomObjectiveFusedRoutingTests
         internal int DeclaredObjectiveEvaluations { get; private set; }
         protected override double GradientValueClip => ClipComponents ? 0.01 : base.GradientValueClip;
 
-        internal ObjectiveNetwork(AdamOptimizer<float, Tensor<float>, Tensor<float>> optimizer) : base(
+        internal ObjectiveNetwork(AdamOptimizer<float, Tensor<float>, Tensor<float>> optimizer, ILossFunction<float>? loss = null) : base(
             new NeuralNetworkArchitecture<float>(inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
                 complexity: NetworkComplexity.Simple, inputSize: 6, outputSize: 2)
             {
                 RandomSeed = 42
             },
-            optimizer, new MeanSquaredErrorLoss<float>())
+            optimizer, loss ?? new MeanSquaredErrorLoss<float>())
         {
             Layers.Add(_hostReadLayer);
         }
@@ -60,6 +63,15 @@ public class CustomObjectiveFusedRoutingTests
         internal float ArgumentObjectiveStep(Tensor<float> x, Tensor<float> y)
             => TrainWithCustomObjective(x, y, (input, target) =>
                 new MeanSquaredErrorLoss<float>().ComputeTapeLoss(ForwardForTraining(input), target));
+
+        // Two loss terms, differentiated one after the other: both with a gradient of zeros, or both without a path to a weight.
+        internal float SummedStep(Tensor<float> x, Tensor<float> y, bool reaches)
+        {
+            Tensor<float> Term() => reaches
+                ? Engine.TensorMultiplyScalar(new MeanSquaredErrorLoss<float>().ComputeTapeLoss(ForwardForTraining(x), y), 0f)
+                : Engine.ReduceSum(Engine.TensorMultiply(y, y), null);
+            return TrainWithSummedCustomObjectives(x, y, new Func<Tensor<float>>[] { Term, Term });
+        }
 
         // A second objective on the same optimizer: same shapes, a different loss.
         internal float SecondObjectiveStep(Tensor<float> x, Tensor<float> y)
@@ -176,6 +188,102 @@ public class CustomObjectiveFusedRoutingTests
                 typeof(Func<System.Collections.Generic.IReadOnlyList<Tensor<float>>>), typeof(bool),
                 typeof(Func<Tensor<float>>), typeof(bool), typeof(MethodInfo), typeof(Func<float>), typeof(bool),
             }, null) ?? throw new InvalidOperationException("TrainCustomTapeStep's private overload was not found.");
+    }
+
+    /// <summary>A loss whose gradient is zero, either because it is scaled by 0 or because it never uses the prediction.</summary>
+    private sealed class ZeroGradientLoss(bool reaches) : MeanSquaredErrorLoss<float>
+    {
+        internal override bool KeepsResultsBetweenCalls => false;
+        internal override bool ReadsTargetOnHost => false;
+
+        public override Tensor<float> ComputeTapeLoss(Tensor<float> predicted, Tensor<float> target)
+        {
+            var engine = AiDotNetEngine.Current;
+            return reaches
+                ? engine.TensorMultiplyScalar(base.ComputeTapeLoss(predicted, target), 0f)
+                : engine.ReduceSum(engine.TensorMultiply(target, target), null);
+        }
+    }
+
+    /// <summary>
+    /// Compiled steps count as training without a gradient when the loss reaches no weight, and only then: a gradient of
+    /// zeros that did reach the weights is a model at a minimum. The compiled plan holds zeros in both cases.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async System.Threading.Tasks.Task ACompiledStep_RecordsWhetherTheLossReachesAWeight(bool reaches)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var model = new ObjectiveNetwork(NewOptimizer(), new ZeroGradientLoss(reaches));
+        var options = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
+        bool saved = options.EnableCompilation;
+        try
+        {
+            options.EnableCompilation = true;
+            model.Predict(Batch(0, 4, 6, 1.0));
+            var log = EagerTrainingLog.Collect();
+            for (int s = 0; s < Steps; s++) model.Train(Batch(s, 4, 6, 1.0), Batch(s + 100, 4, 2, 0.5));
+
+            Assert.True(log.StepCount == 0, $"{log.StepCount} steps ran on the eager tape: {log.Reason}");
+            Assert.Equal(reaches ? 0 : Steps, log.StepsOfTrainingWithoutGradient);
+        }
+        finally { options.EnableCompilation = saved; }
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async System.Threading.Tasks.Task ASummedMixedPrecisionStep_RecordsWhetherTheLossReachesAWeight(bool reaches)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var model = new ObjectiveNetwork(NewOptimizer());
+        model.Predict(Batch(0, 4, 6, 1.0));
+        model.EnableMixedPrecision();
+        var log = EagerTrainingLog.Collect();
+        for (int s = 0; s < 2; s++) model.SummedStep(Batch(s, 4, 6, 1.0), Batch(s + 100, 4, 2, 0.5), reaches);
+
+        Assert.Equal(reaches ? 0 : 2, log.StepsOfTrainingWithoutGradient);
+    }
+
+    /// <summary>One rank whose loss reaches a weight is enough, and every rank records the same answer.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async System.Threading.Tasks.Task DistributedSteps_AgreeOnWhetherTheLossReachesAWeight(bool reachesOnTheSecondRank)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        string session = "reach_" + Guid.NewGuid().ToString("N");
+        var backends = Enumerable.Range(0, 2).Select(r => new InMemoryCommunicationBackend<float>(r, 2, session)).ToArray();
+        try
+        {
+            var ranks = Enumerable.Range(0, 2).Select(rank => System.Threading.Tasks.Task.Run(() =>
+            {
+                backends[rank].Initialize();
+                using var coordinator = new DistributedTapeCoordinator<float>(backends[rank], DistributedStrategy.DDP);
+                var model = new ObjectiveNetwork(NewOptimizer());
+                model.Predict(Batch(0, 4, 6, 1.0));
+                model.DistributedCoordinator = coordinator;
+                try
+                {
+                    var log = EagerTrainingLog.Collect();
+                    for (int s = 0; s < 2; s++)
+                        model.SummedStep(Batch(s, 4, 6, 1.0), Batch(s + 100, 4, 2, 0.5), rank == 1 && reachesOnTheSecondRank);
+                    return log.StepsOfTrainingWithoutGradient;
+                }
+                finally { model.DistributedCoordinator = null; }
+            })).ToArray();
+            int[] withoutGradient = await System.Threading.Tasks.Task.WhenAll(ranks);
+            int expected = reachesOnTheSecondRank ? 0 : 2;
+            Assert.Equal(new[] { expected, expected }, withoutGradient);
+        }
+        finally
+        {
+            foreach (var backend in backends)
+            {
+                try { if (backend.IsInitialized) backend.Shutdown(); } catch (InvalidOperationException) { }
+            }
+        }
     }
 
     private static Tensor<float> Batch(int step, int rows, int cols, double scale)

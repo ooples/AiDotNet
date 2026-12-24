@@ -320,6 +320,33 @@ public class TreeRegressionReferenceTests
     }
 
     /// <summary>
+    /// A file without the entry that marks a fit of 0.236.1 holds no such fit. The instance used to keep the mark of the
+    /// file it had loaded before, and then refused distributions.
+    /// </summary>
+    [Fact]
+    public async Task NGBoost_forgets_the_file_of_0_236_1_when_it_loads_one_without_that_entry()
+    {
+        var x = ReleasedInputs();
+        var current = new NGBoostRegression<double>(new NGBoostRegressionOptions<double> { NumberOfIterations = 3 });
+        current.Train(x, new Vector<double>(Enumerable.Range(0, x.Rows).Select(i => x[i, 0] - x[i, 1]).ToArray()));
+
+        // The reader skips an entry whose name it does not know. The new name has the same length, so the file stays valid.
+        const string entry = "NGBoostRegression._standardizedTargets";
+        var bytes = System.Text.Encoding.GetEncoding("iso-8859-1");
+        string file = bytes.GetString(current.Serialize());
+        int at = file.IndexOf(entry, StringComparison.Ordinal);
+        Assert.True(at >= 0);
+        byte[] without = bytes.GetBytes(file.Substring(0, at) + entry.Replace("_standardized", "_unknownEntry") + file.Substring(at + entry.Length));
+
+        var model = new NGBoostRegression<double>(new NGBoostRegressionOptions<double> { NumberOfIterations = 3 });
+        model.Deserialize(Unzip(Reference.Value.Released["NGBoostRegression"].File));
+        model.Deserialize(without);
+
+        Assert.Equal(x.Rows, (await model.PredictDistributionsAsync(x)).Length);
+        Assert.Equal(current.Predict(x).ToArray(), model.Predict(x).ToArray());
+    }
+
+    /// <summary>
     /// Both explainable boosting models of 0.236.1 left their pairs out of the file. They load, also when saved again, but
     /// neither predict nor explain until they are trained again.
     /// </summary>
