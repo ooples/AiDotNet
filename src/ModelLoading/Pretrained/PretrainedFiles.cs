@@ -131,7 +131,7 @@ internal sealed class PretrainedFiles
         }
 
         var files = new PretrainedFiles(source, handler: handler);
-        if (HasTokenizer(files.Directory)) return HuggingFaceTokenizerLoader.LoadFromDirectory(files.Directory);
+        if (HasTokenizer(files.Directory)) return HuggingFaceTokenizerLoader.LoadFromDirectory(files.FetchTokenizer());
         var sibling = files.TokenizerSibling();
         if (sibling is not null && HasTokenizer(sibling.Directory))
             return HuggingFaceTokenizerLoader.LoadFromDirectory(sibling.Directory);
@@ -186,11 +186,16 @@ internal sealed class PretrainedFiles
 
     private static bool HasTokenizer(string directory) =>
         HuggingFaceTokenizerLoader.HasCompleteTokenizer(directory)
-        || (File.Exists(Path.Combine(directory, "vocab.json")) && File.Exists(Path.Combine(directory, "merges.txt")));
+        || (File.Exists(Path.Combine(directory, "tokenizer_config.json"))
+            && File.Exists(Path.Combine(directory, "vocab.json")) && File.Exists(Path.Combine(directory, "merges.txt")));
 
     private string FetchTokenizer()
     {
-        if (_repository is not null && !HasTokenizer(Directory)) Download(TokenizerFiles);
+        if (_repository is not null)
+        {
+            if (!HasTokenizer(Directory)) Download(TokenizerFiles);
+            else FetchAll(TokenizerFiles.Where(name => File.Exists(Path.Combine(Directory, name))).ToArray());
+        }
         return Directory;
     }
 
