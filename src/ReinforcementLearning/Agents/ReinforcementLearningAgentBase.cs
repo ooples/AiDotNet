@@ -489,7 +489,11 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
         // StoreExperience can apply an update — without this, the very first
         // Train(state, target) call after construction silently returns without
         // touching weights.
-        SelectAction(state, training: true);
+        var policyAction = SelectAction(state, training: true);
+        // A generic supervised target may have a different width from the action space.
+        // In that case attribute its reward to the valid action already drawn by the policy.
+        if (this is OffPolicyAgentBase<T> && policyAction.Length != actionVec.Length)
+            actionVec = policyAction;
 
         // Treat as a single terminal transition: nextState = state, done = true. This
         // collapses the Bellman update to Q(s,a) ← Q(s,a) + α·(r − Q(s,a)) which is

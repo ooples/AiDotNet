@@ -72,21 +72,6 @@ public partial class RainbowDQNAgent<T> : DeepQAgentBase<T>
     [ExternalState]
     private readonly List<Experience<T, Vector<T>, Vector<T>>> _pending = new();
 
-    /// <inheritdoc/>
-    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
-    {
-        base.RegisterState(state);
-        ReplayBufferPersistence.Declare(state, "RainbowDQNAgent.pending", _pending);
-        // The noise goes on where it was, as the agent's other random draws do.
-        var streams = new[] { OnlineNetwork, TargetNetwork }
-            .SelectMany(network => network.Layers.OfType<DuelingCombinationLayer<T>>()).ToList();
-        for (int i = 0; i < streams.Count; i++)
-        {
-            var layer = streams[i];
-            state.DeclareRandom($"RainbowDQNAgent.noise{i}", () => layer.NoiseRandom);
-        }
-    }
-
     /// <summary>Initializes an agent for four state values and two actions.</summary>
     public RainbowDQNAgent() : this(new RainbowDQNOptions<T>())
     {
@@ -98,6 +83,18 @@ public partial class RainbowDQNAgent<T> : DeepQAgentBase<T>
         : base(Validated(options), agent => ((RainbowDQNAgent<T>)agent).CreateRainbowNetwork(options))
     {
         _options = options;
+    }
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        ReplayBufferPersistence.Declare(state, "RainbowDQNAgent.pending", _pending);
+        // Both heads draw noise while computing the training targets, from independent streams.
+        OnlineNetwork.Layers.OfType<DuelingCombinationLayer<T>>().Single()
+            .RegisterNoiseState(state, "RainbowDQNAgent.onlineNoise");
+        TargetNetwork.Layers.OfType<DuelingCombinationLayer<T>>().Single()
+            .RegisterNoiseState(state, "RainbowDQNAgent.targetNoise");
     }
 
     private static RainbowDQNOptions<T> Validated(RainbowDQNOptions<T> options)

@@ -5,8 +5,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.VideoLanguage;
@@ -21,6 +19,10 @@ namespace AiDotNet.VisionLanguage.VideoLanguage;
 /// exceeding one hour in duration. It uses multi-modal sequence parallelism to distribute
 /// long video frame sequences across multiple GPUs and extends the context window to handle
 /// thousands of frames for long-form video understanding and temporal reasoning.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "LongVILA: Scaling Long-Context Visual Language Models for Long Videos" (NVIDIA, 2024)</item></list></para>
@@ -39,7 +41,7 @@ namespace AiDotNet.VisionLanguage.VideoLanguage;
 /// var model = new LongVILA&lt;double&gt;(architecture, new LongVILAOptions());
 /// var frames = new List&lt;Tensor&lt;double&gt;&gt;();
 /// for (int i = 0; i &lt; 8; i++) frames.Add(Tensor&lt;double&gt;.CreateRandom(3, 224, 224));   // 8 frames, [3, H, W] each
-/// Tensor&lt;double&gt; answer = model.GenerateFromVideo(frames, "What happens in this clip?");
+/// Tensor&lt;double&gt; features = model.EncodeImage(frames[0]);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -61,7 +63,6 @@ public partial class LongVILA<T> : VisionLanguageModelBase<T>, IVideoLanguageMod
     private readonly LongVILAOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -86,7 +87,6 @@ public partial class LongVILA<T> : VisionLanguageModelBase<T>, IVideoLanguageMod
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -120,7 +120,6 @@ public partial class LongVILA<T> : VisionLanguageModelBase<T>, IVideoLanguageMod
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -150,131 +149,19 @@ public partial class LongVILA<T> : VisionLanguageModelBase<T>, IVideoLanguageMod
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates from a single image using LongVILA's MM-SP single-chunk processing.
-    /// For a single image, the Multi-Modal Sequence Parallelism reduces to a single chunk
-    /// with local self-attention over visual features. Text tokens are fused via cross-attention
-    /// to condition the generation. No hierarchical temporal attention needed for single frames.
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        // Step 1: Vision encoder
-        var encoderOut = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            encoderOut = Layers[i].Forward(encoderOut);
-
-        // Step 2: Tokenize prompt
-        Tensor<T>? promptTokens = null;
-        if (prompt is not null)
-        {
-            promptTokens = TokenizeText(prompt);
-        }
-
-        // Step 3: Single-chunk local self-attention + text cross-attention
-        // The encoder ends in the MLP projection to the LLM width (the connector); the decoder reads its tokens
-        // followed by the embedded prompt.
-        var decoderInput = VisualDecoderSequence(encoderOut, promptTokens);
-
-        // Step 4: LLM decoder
-        var output = decoderInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
-    /// <summary>
-    /// Generates output from video frames using LongVILA's chunked multi-modal sequence
-    /// processing for long videos (1hr+). Per the paper (NVIDIA 2024), the system uses
-    /// Multi-Modal Sequence Parallelism (MM-SP): video frames are divided into temporal
-    /// chunks, each chunk is encoded independently, then chunk representations are aggregated
-    /// using hierarchical temporal attention. Within each chunk, a local context window
-    /// maintains fine-grained temporal details. Across chunks, a global summary captures
-    /// long-range temporal dependencies. This enables processing of 1000+ frames.
-    /// </summary>
-    public Tensor<T> GenerateFromVideo(IReadOnlyList<Tensor<T>> frames, string? prompt = null)
-    {
-        ThrowIfDisposed();
-        int count = Math.Min(frames.Count, _options.MaxFrames);
-        if (count == 0)
-            throw new ArgumentException("At least one frame is required.", nameof(frames));
-
-        int dim = 0;
-
-        // Step 1: Divide video into temporal chunks for MM-SP
-        int chunkSize = 16; // Frames per chunk (local context window)
-        int numChunks = (count + chunkSize - 1) / chunkSize;
-
-        // Step 2: Process each chunk independently (local temporal processing)
-        var engine = Engine;
-        T attnFloor = NumOps.FromDouble(1e-8);
-        var unitSum = Tensor<T>.CreateDefault([1], NumOps.One);
-        var chunkSummaries = new Tensor<T>[numChunks];
-        for (int c = 0; c < numChunks; c++)
-        {
-            int chunkStart = c * chunkSize;
-            int chunkEnd = Math.Min(chunkStart + chunkSize, count);
-            int chunkFrames = chunkEnd - chunkStart;
-
-            // Local temporal attention within chunk: weight = exp(rms magnitude), normalized when the
-            // weights sum above 1e-8, otherwise uniform.
-            // Encode frames in this chunk; the feature width comes from the first chunk whose first
-            // frame is non-empty.
-            var chunkFeatures = new Tensor<T>[chunkFrames];
-            for (int f = 0; f < chunkFrames; f++)
-                chunkFeatures[f] = EncodeImage(frames[chunkStart + f]);
-            if (dim == 0)
-                dim = chunkFeatures[0].Length;
-
-            var stacked = StackLeading(chunkFeatures, chunkFrames, dim);
-            // magnitude / dim, with dim as a [1] tensor.
-            var chunkDim = engine.TensorBroadcastTo(engine.TensorArange<T>(dim, dim + 1, 1), [chunkFrames]);
-            var attnWeights = engine.TensorExp(engine.TensorSqrt(engine.TensorDivide(
-                engine.ReduceSum(engine.TensorMultiply(stacked, stacked), [1], false), chunkDim)));
-            var attnSum = engine.ReduceSum(attnWeights, [0], true);
-            var normalize = engine.TensorBroadcastTo(engine.TensorGreaterThan(attnSum, attnFloor), [chunkFrames]);
-            var normalized = engine.TensorDivide(
-                attnWeights, engine.TensorBroadcastTo(engine.TensorWhere(engine.TensorGreaterThan(attnSum, attnFloor), attnSum, unitSum), [chunkFrames]));
-            var ones = Tensor<T>.CreateDefault([chunkFrames], NumOps.One);
-            var uniform = engine.TensorDivideScalar(ones, engine.TensorSum(ones));
-            var weights = engine.TensorWhere(normalize, normalized, uniform);
-
-            // Normalize and aggregate
-            chunkSummaries[c] = engine.TensorMatMul(weights.Reshape([1, chunkFrames]), stacked);
-        }
-
-        T invDim = NumOps.FromDouble(1.0 / dim);
-
-        // Step 3: Hierarchical temporal attention across chunks (global aggregation)
-        // Each chunk summary attends to all other chunks based on temporal distance
-        var summaries = engine.TensorConcatenate(chunkSummaries, 0);
-        // V-shaped attention: attend more to beginning and end of video:
-        // bias[c] = 1 + 0.5 * (cos(2 pi c / max(1, numChunks - 1)) + 1) / 2
-        var temporalPos = engine.TensorMultiplyScalar(
-            engine.TensorArange<T>(0, numChunks, 1), NumOps.FromDouble(Math.PI * 2.0 / Math.Max(1, numChunks - 1)));
-        var positionalBias = engine.TensorAddScalar(
-            engine.TensorMultiplyScalar(engine.TensorAddScalar(engine.TensorCos(temporalPos), NumOps.One), NumOps.FromDouble(0.25)),
-            NumOps.One);
-        var chunkMagnitude = engine.TensorSqrt(engine.TensorMultiplyScalar(
-            engine.ReduceSum(engine.TensorMultiply(summaries, summaries), [1], false), invDim));
-        var chunkAttnWeights = engine.TensorExp(engine.TensorMultiply(chunkMagnitude, positionalBias));
-        T chunkAttnSum = engine.TensorSum(chunkAttnWeights);
-        var chunkWeights = NumOps.GreaterThan(chunkAttnSum, NumOps.FromDouble(1e-8))
-            ? engine.TensorDivideScalar(chunkAttnWeights, chunkAttnSum)
-            : Tensor<T>.CreateDefault([numChunks], NumOps.FromDouble(1.0 / numChunks));
-        var globalOutput = engine.TensorMatMul(chunkWeights.Reshape([1, numChunks]), summaries).Reshape([dim]);
-
-        // Step 4: Decode through LLM layers
-        // The decoder reads the pooled visual features as decoder-width tokens, followed by the embedded prompt.
-        var output = VisualDecoderSequence(globalOutput, prompt is null ? null : TokenizeText(prompt));
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
-    }
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">Always, until the published architecture is implemented.</exception>
+    public Tensor<T> GenerateFromVideo(IReadOnlyList<Tensor<T>> frames, string? prompt = null) =>
+        throw NotImplementedToPaper(nameof(GenerateFromVideo));
 
     protected override void InitializeLayers()
     {
@@ -320,14 +207,6 @@ public partial class LongVILA<T> : VisionLanguageModelBase<T>, IVideoLanguageMod
         _encoderLayerEnd = 2 + _options.NumVisionLayers * perBlock + 2;
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

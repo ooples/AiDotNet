@@ -319,6 +319,29 @@ public partial class NormedConv1DLayer<T> : LayerBase<T>, IShapeContract
     }
 
     /// <summary>
+    /// Loads a <c>torch.nn.utils.spectral_norm</c> convolution: the kernel <paramref name="weightName"/>
+    /// (<c>weight_orig</c>), the bias, and the stored singular-vector estimates <paramref name="uName"/> (one per row) and
+    /// <paramref name="vName"/> (one per column).
+    /// </summary>
+    internal void LoadSpectralTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string weightName, int[] weightShape,
+        string biasName, string uName, string vName)
+    {
+        if (_normalization != ConvolutionNormalization.Spectral)
+            throw new InvalidOperationException("Singular-vector estimates load only into a spectrally normalized convolution.");
+        if (!_useBias) throw new InvalidOperationException("The checkpoint has a bias but this convolution has none.");
+        source.CopyTo(weightName, weightShape, _direction);
+        source.CopyTo(biasName, new[] { _bias.Length }, _bias);
+        source.CopyTo(uName, new[] { _u.Length }, _u);
+        source.CopyTo(vName, new[] { _v.Length }, _v);
+        foreach (var tensor in new[] { _direction, _bias, _u, _v })
+        {
+            tensor.IncrementVersion();
+            Engine.InvalidatePersistentTensor(tensor);
+        }
+        InvalidateDerivedParameterCaches();
+    }
+
+    /// <summary>
     /// Loads a PyTorch convolution's parameters: the weight in <see cref="TorchWeightShape"/> order (weight_norm's
     /// <c>weight_v</c> when <paramref name="gain"/> is given), the weight-norm gain <c>weight_g</c> (one per row), and the
     /// bias. Without a gain a weight-normalized layer takes the weight as its direction with gain ‖V‖, so W = V.
@@ -450,8 +473,9 @@ public partial class NormedConv1DLayer<T> : LayerBase<T>, IShapeContract
         int rows = _direction.Shape[0], per = _direction.Length / rows;
         var v = Engine.Reshape(_direction, new[] { rows, per });
 
-        // The order of torch.nn.utils.spectral_norm, which the GAN vocoders' official code uses: v from the stored u,
-        // then u from the new v. (torch.nn.utils.parametrizations.spectral_norm does the opposite and warms both up.)
+        // Miyato et al. 2018, Algorithm 1, as torch.nn.utils.spectral_norm (which HiFi-GAN's released code uses): v from
+        // the stored u first, then u from the new v. torch.nn.utils.parametrizations.spectral_norm uses the opposite
+        // order; the two disagree after a weight update.
         // Both vectors are kept; σ = uᵀ V v with u and v held constant. Evaluation uses the stored state unchanged.
         Tensor<T> uT, vT;
         // Power iteration treats u/v as state, not differentiable functions of the weights. Keep the matrix and

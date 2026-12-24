@@ -1,0 +1,88 @@
+{
+  "model": "AiDotNet.TextToSpeech.CodecBased.Vevo`1",
+  "status": "NotYetVerified",
+  "done": false,
+  "points": {
+    "output": {
+      "proven": true,
+      "tests": [
+        "AiDotNet.Tests.TextToSpeech.VevoPaperTests.Model_MatchesTheRelease"
+      ],
+      "fixtures": [
+        {
+          "path": "tests/AiDotNet.Tests/TextToSpeech/ReferenceData/vevo_reference.json",
+          "sha256": "1465e1db37c2bb6f5dd811619cd40cef2e7911092c358d718feb961747149d56",
+          "referenceKind": "official"
+        }
+      ]
+    },
+    "trainingStep": {
+      "proven": true,
+      "tests": [
+        "AiDotNet.Tests.TextToSpeech.VevoTrainingReferenceTests.EveryStage_MatchesTheReleasedTrainers"
+      ],
+      "fixtures": [
+        {
+          "path": "tests/AiDotNet.Tests/TextToSpeech/ReferenceData/vevo_training_reference.json",
+          "sha256": "caa125a19d0eabd349a068f8aebdff52ec8d7958da38259d543143f5949e21d0",
+          "referenceKind": "official"
+        }
+      ]
+    },
+    "options": {
+      "proven": false,
+      "missing": [
+        "Language: not measured",
+        "ModelPath: not measured",
+        "OnnxOptions: not measured",
+        "OpenJTalkDictionaryPath: not measured",
+        "PolyphoneModelPath: not measured"
+      ],
+      "exempt": [
+        "DropoutRate",
+        "MaxMelLength"
+      ]
+    },
+    "features": {
+      "proven": false,
+      "missing": [
+        "ConvertStyle: no test",
+        "ConvertTimbre: no test",
+        "ConvertVoice: no test",
+        "CreateVoice: no test",
+        "LoadReferenceWeights: no test",
+        "MaxTextLength: no test",
+        "Phonemize: no test",
+        "TimbreReference: no test"
+      ]
+    },
+    "builder": {
+      "proven": true,
+      "tests": [
+        "AiDotNet.Tests.ModelDone.NetworkModelDoneTests.Vevo_Builder"
+      ]
+    },
+    "speed": {
+      "proven": false,
+      "missing": [
+        "no signed speed receipt"
+      ]
+    },
+    "lists": {
+      "proven": true
+    },
+    "start": {
+      "proven": true,
+      "tests": [
+        "AiDotNet.Tests.TextToSpeech.VevoTrainingReferenceTests.Weights_StartAsTheReleasedTrainersStartThem"
+      ],
+      "fixtures": [
+        {
+          "path": "tests/AiDotNet.Tests/TextToSpeech/ReferenceData/vevo_training_reference.json",
+          "sha256": "caa125a19d0eabd349a068f8aebdff52ec8d7958da38259d543143f5949e21d0",
+          "referenceKind": "official"
+        }
+      ]
+    }
+  }
+}

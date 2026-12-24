@@ -60,6 +60,17 @@ public class PrioritizedReplayBuffer<T> : IReplayBuffer<T, Vector<T>, Vector<T>>
     /// <summary>How strongly priorities count at the moment.</summary>
     internal double Alpha => _alpha;
 
+    // New entries inherit the largest priority ever observed, even if that slot was overwritten.
+    internal double MaximumPriority => _maxPriority;
+
+    internal void SetAlpha(double alpha)
+    {
+        if (alpha == _alpha) return;
+        CheckAlpha(alpha);
+        _alpha = alpha;
+        Rebuild();
+    }
+
     /// <inheritdoc/>
     public int Count => _buffer.Count;
 
@@ -99,12 +110,7 @@ public class PrioritizedReplayBuffer<T> : IReplayBuffer<T, Vector<T>, Vector<T>>
     public (List<Experience<T, Vector<T>, Vector<T>>> Batch, List<int> Indices, List<double> Weights) Sample(
         int batchSize, double alpha, double beta)
     {
-        if (alpha != _alpha)
-        {
-            CheckAlpha(alpha);
-            _alpha = alpha;
-            Rebuild();
-        }
+        SetAlpha(alpha);
 
         var slots = DrawSlots(batchSize);
         // The largest weight belongs to the least likely transition; N and the total cancel out of the ratio.
@@ -150,11 +156,22 @@ public class PrioritizedReplayBuffer<T> : IReplayBuffer<T, Vector<T>, Vector<T>>
 
     void IReplayBufferState<T, Vector<T>, Vector<T>>.Restore(
         IEnumerable<Experience<T, Vector<T>, Vector<T>>> entries, int cursor)
+        => Restore(entries, cursor, maximum: null);
+
+    internal void Restore(
+        IEnumerable<Experience<T, Vector<T>, Vector<T>>> entries, int cursor, double? maximum)
     {
+        var restored = entries.ToList();
+        if (restored.Count > Capacity || cursor < 0 || cursor >= Capacity
+            || restored.Any(entry => !(entry.Priority > 0.0) || double.IsInfinity(entry.Priority)))
+            throw new InvalidDataException("The saved prioritized replay entries or cursor are invalid.");
+        double currentMax = restored.Aggregate(1.0, (max, entry) => Math.Max(max, entry.Priority));
+        if (maximum is { } saved && (!(saved >= currentMax) || double.IsInfinity(saved)))
+            throw new InvalidDataException("The saved maximum replay priority is invalid.");
         Clear();
-        _buffer.AddRange(entries);
+        _buffer.AddRange(restored);
         _position = cursor;
-        _maxPriority = _buffer.Aggregate(1.0, (max, entry) => Math.Max(max, entry.Priority));
+        _maxPriority = maximum ?? currentMax;
         Rebuild();
     }
 

@@ -440,6 +440,48 @@ public class RLTrainingLoopTests
     }
 
     [Fact]
+    public async Task FacadeSaveLoad_RestoresFittedObservationNormalization()
+    {
+        using var agent = new DQNAgent<double>(SmallDqn());
+        var trained = await Build(agent, new RLTrainingOptions<double>
+        {
+            Environment = new ScriptedEnvironment(4), Episodes = 3, LogFrequency = 0, NormalizeObservations = true,
+        });
+        var builder = new AiModelBuilder<double, Vector<double>, Vector<double>>();
+        string key = AiDotNet.Tests.Helpers.LicenseTestSupport.ValidOfflineKey("rl-observations");
+        builder.ConfigureLicenseKey(new AiDotNet.Models.AiDotNetLicenseKey(key));
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".aimf");
+        try
+        {
+#if NET471
+            Assert.Throws<PlatformNotSupportedException>(() => builder.SaveModel(trained, path));
+            Assert.False(File.Exists(path));
+#else
+            builder.SaveModel(trained, path);
+            var loaded = builder.LoadModel(path);
+            var raw = new Vector<double>(new[] { 110.0, Math.Sin(1) });
+            Assert.NotNull(loaded.PreprocessingInfo);
+            Assert.True(loaded.PreprocessingInfo.IsFitted);
+            Assert.Equal(trained.PreprocessingInfo!.TransformFeatures(raw).ToArray(),
+                loaded.PreprocessingInfo.TransformFeatures(raw).ToArray());
+            Assert.Equal(trained.Predict(raw).ToArray(), loaded.Predict(raw).ToArray());
+
+            // The agent alone would act on raw observations.
+            foreach (Action load in new Action[]
+            {
+                () => AiDotNet.Helpers.ModelLoader.Load<double>(path, key),
+                () => AiDotNet.Helpers.ModelLoader.LoadFromBytes<double>(File.ReadAllBytes(path), key),
+            })
+                Assert.Contains("AiModelBuilder.LoadModel", Assert.Throws<InvalidOperationException>(load).Message);
+#endif
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
     public async Task Seed_ReachesTheEnvironment()
     {
         var environment = new ScriptedEnvironment(2);
@@ -480,6 +522,24 @@ public class RLTrainingLoopTests
         Assert.NotNull(summary);
         Assert.True(summary.EarlyStopTriggered);
         Assert.Equal(expectedEpisodes, summary.TotalEpisodes);
+    }
+
+    [Theory]
+    [InlineData(0.0, 4)]
+    [InlineData(null, 6)]
+    public async Task EvaluationStopping_WaitsForTheFirstBaseline(double? threshold, int expected)
+    {
+        RLTrainingSummary<double>? summary = null;
+        await Build(new DQNAgent<double>(SmallDqn()), new RLTrainingOptions<double>
+        {
+            Environment = new ScriptedEnvironment(3), Episodes = 12, LogFrequency = 0,
+            EvaluationConfig = new RLEvaluationConfig { EvaluateEveryEpisodes = 4, EvaluationEpisodes = 1 },
+            EarlyStoppingConfig = new RLEarlyStoppingConfig<double> { RewardThreshold = threshold, PatienceEpisodes = 2 },
+            OnTrainingComplete = s => summary = s,
+        });
+        Assert.NotNull(summary);
+        Assert.True(summary.EarlyStopTriggered);
+        Assert.Equal(expected, summary.TotalEpisodes);
     }
 
     [Fact]
@@ -552,8 +612,18 @@ public class RLTrainingLoopTests
     {
         string before = Directory.GetCurrentDirectory();
         var existing = Directory.GetFileSystemEntries(before).Length;
+        var checkpoints = Path.Combine(before, "checkpoints");
+        var snapshot = Snapshot();
         await Build(new DQNAgent<double>(SmallDqn()),
             new RLTrainingOptions<double> { Environment = new ScriptedEnvironment(3), Episodes = 3, LogFrequency = 0 });
         Assert.Equal(existing, Directory.GetFileSystemEntries(before).Length);
+        var after = Snapshot();
+        Assert.Equal(snapshot.Keys.OrderBy(path => path), after.Keys.OrderBy(path => path));
+        foreach (var file in snapshot) Assert.Equal(file.Value, after[file.Key]);
+
+        Dictionary<string, byte[]> Snapshot() => Directory.Exists(checkpoints)
+            ? Directory.EnumerateFileSystemEntries(checkpoints, "*", SearchOption.AllDirectories)
+                .ToDictionary(path => path, path => Directory.Exists(path) ? Array.Empty<byte>() : File.ReadAllBytes(path))
+            : new Dictionary<string, byte[]>();
     }
 }

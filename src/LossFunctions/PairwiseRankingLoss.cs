@@ -258,7 +258,7 @@ public class PairwiseRankingLoss<T> : LossFunctionBase<T>
     /// <para>
     /// <c>W</c> depends only on the targets -- it is the tail weight where <c>a_i &gt; a_j</c> and zero
     /// elsewhere, so ties and reversed pairs drop out -- which makes it a constant with respect to the
-    /// predictions and therefore safe to materialize outside the tape.
+    /// predictions, computed outside the tape once per batch.
     /// </para>
     /// <para>
     /// Normalization is per ITEM (divide by n), not per pair. Dividing by the pair count (~n^2) shrinks
@@ -268,8 +268,7 @@ public class PairwiseRankingLoss<T> : LossFunctionBase<T>
     /// </remarks>
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
-        var targetVec = target.ToVector();
-        int n = targetVec.Length;
+        int n = target.Length;
 
         if (predicted.Length != n)
         {
@@ -278,8 +277,13 @@ public class PairwiseRankingLoss<T> : LossFunctionBase<T>
                 nameof(predicted));
         }
 
-        // Pair weights are a function of the targets alone, so they are a tape constant.
-        var weights = ComputePairWeights(targetVec.AsTensor());
+        // Pair weights are a function of the targets alone: no gradient reaches them, but a compiled plan has to
+        // compute them again from every batch's targets. The loss goes in as the owner, not as a captured object: a plan
+        // for a closure objective is refused when it holds an object it cannot compare.
+        var weights = Training.CompiledStepHostValue<T>.ComputeStateful("PairwiseRankingWeights", this, 0,
+            new[] { target }, new[] { n, n },
+            static (loss, _, values, result) => loss.ComputePairWeights(values[0].ToVector().AsTensor())
+                .AsSpan().CopyTo(result.AsWritableSpan()));
 
         var onesRow = Tensor<T>.CreateDefault(new[] { 1, n }, NumOps.One);
         var onesCol = Tensor<T>.CreateDefault(new[] { n, 1 }, NumOps.One);
