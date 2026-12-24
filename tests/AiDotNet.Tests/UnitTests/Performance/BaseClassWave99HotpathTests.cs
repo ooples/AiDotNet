@@ -347,42 +347,61 @@ public class BaseClassWave99HotpathTests
     {
         var x = MakeSignalDataDouble(512, 64, 707);
 
-        RunBench("HaralickSelector", 5, () =>
+        RunBench("HaralickSelector", 5, x.Rows, 12, () =>
         {
             var sel = new HaralickSelector<double>(nFeaturesToSelect: 12, nLevels: 16);
             sel.Fit(x);
             return sel.Transform(x);
         });
 
-        RunBench("LocalBinaryPatternSelector", 5, () =>
+        RunBench("LocalBinaryPatternSelector", 5, x.Rows, 12, () =>
         {
             var sel = new LocalBinaryPatternSelector<double>(nFeaturesToSelect: 12, neighborhoodSize: 5);
             sel.Fit(x);
             return sel.Transform(x);
         });
 
-        RunBench("WaveletEntropySelector", 5, () =>
+        RunBench("WaveletEntropySelector", 5, x.Rows, 12, () =>
         {
             var sel = new WaveletEntropySelector<double>(nFeaturesToSelect: 12, decompositionLevel: 4);
             sel.Fit(x);
             return sel.Transform(x);
         });
 
-        RunBench("MADSelector", 5, () =>
+        RunBench("MADSelector", 5, x.Rows, 12, () =>
         {
             var sel = new MADSelector<double>(nFeaturesToSelect: 12);
             sel.Fit(x);
             return sel.Transform(x);
         });
 
-        RunBench("MaximalVariance", 5, () =>
+        RunBench("MaximalVariance", 5, x.Rows, 12, () =>
         {
             var sel = new MaximalVariance<double>(nFeaturesToSelect: 12, normalize: true);
             sel.Fit(x);
             return sel.Transform(x);
         });
 
-        RunBench("CorrelationRemovalSelector", 5, () =>
+        var corrCheck = new CorrelationRemovalSelector<double>(threshold: 0.85);
+        corrCheck.Fit(x);
+        var corrOut = corrCheck.Transform(x);
+        var corrSelected = corrCheck.SelectedIndices;
+        Assert.NotNull(corrSelected);
+        if (corrSelected is not null)
+        {
+            Assert.InRange(corrSelected.Length, 1, x.Columns);
+            Assert.Equal(x.Rows, corrOut.Rows);
+            Assert.Equal(corrSelected.Length, corrOut.Columns);
+            for (int i = 0; i < corrOut.Rows; i++)
+            {
+                for (int j = 0; j < corrOut.Columns; j++)
+                {
+                    Assert.Equal(x[i, corrSelected[j]], corrOut[i, j]);
+                }
+            }
+        }
+
+        RunBench("CorrelationRemovalSelector", 5, x.Rows, corrOut.Columns, () =>
         {
             var sel = new CorrelationRemovalSelector<double>(threshold: 0.85);
             sel.Fit(x);
@@ -390,10 +409,11 @@ public class BaseClassWave99HotpathTests
         });
     }
 
-    private void RunBench(string name, int iterations, Func<Matrix<double>> action)
+    private void RunBench(string name, int iterations, int expectedRows, int expectedColumns, Func<Matrix<double>> action)
     {
         var warm = action();
-        Assert.True(warm.Rows > 0);
+        Assert.Equal(expectedRows, warm.Rows);
+        Assert.Equal(expectedColumns, warm.Columns);
 
         var timesMs = new double[iterations];
         long totalAlloc = 0;
@@ -405,9 +425,13 @@ public class BaseClassWave99HotpathTests
             long t1 = Stopwatch.GetTimestamp();
             long allocAfter = AllocationMeter.GetAllocatedBytes();
 
-            Assert.True(res.Columns > 0);
+            Assert.Equal(expectedRows, res.Rows);
+            Assert.Equal(expectedColumns, res.Columns);
             timesMs[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
-            totalAlloc += (allocAfter - allocBefore);
+            long iterAlloc = allocAfter - allocBefore;
+            Assert.True(timesMs[i] >= 0.0);
+            Assert.True(iterAlloc >= 0);
+            totalAlloc += iterAlloc;
         }
 
         Array.Sort(timesMs);

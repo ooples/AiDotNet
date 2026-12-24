@@ -141,8 +141,9 @@ public class IQRSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixedCo
                     double q3 = colBuf[q3Lo] + q3Frac * (colBuf[q3Hi] - colBuf[q3Lo]);
                     double q1 = colBuf[q1Lo] + q1Frac * (colBuf[q1Hi] - colBuf[q1Lo]);
                     double val = q3 - q1;
-                    scores[j] = val;
-                    Unsafe.Add(ref dstRef, j) = (float)val;
+                    float storedValue = (float)val;
+                    scores[j] = storedValue;
+                    Unsafe.Add(ref dstRef, j) = storedValue;
                 }
             }
 

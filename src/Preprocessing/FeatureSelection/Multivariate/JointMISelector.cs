@@ -190,10 +190,14 @@ public class JointMISelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
             {
                 ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
                 double tMin = Unsafe.Add(ref tRef, 0);
+                if (double.IsNaN(tMin) || double.IsInfinity(tMin))
+                    return false;
                 double tMax = tMin;
                 for (int i = 1; i < n; i++)
                 {
                     double tv = Unsafe.Add(ref tRef, i);
+                    if (double.IsNaN(tv) || double.IsInfinity(tv))
+                        return false;
                     if (tv < tMin) tMin = tv;
                     if (tv > tMax) tMax = tv;
                 }
@@ -212,10 +216,14 @@ public class JointMISelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
                 for (int j = 0; j < p; j++)
                 {
                     double fMin = Unsafe.Add(ref dRef, j);
+                    if (double.IsNaN(fMin) || double.IsInfinity(fMin))
+                        return false;
                     double fMax = fMin;
                     for (int i = 1; i < n; i++)
                     {
                         double v = Unsafe.Add(ref dRef, i * p + j);
+                        if (double.IsNaN(v) || double.IsInfinity(v))
+                            return false;
                         if (v < fMin) fMin = v;
                         if (v > fMax) fMax = v;
                     }
@@ -245,10 +253,14 @@ public class JointMISelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
             {
                 ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
                 float tMin = Unsafe.Add(ref tRef, 0);
+                if (float.IsNaN(tMin) || float.IsInfinity(tMin))
+                    return false;
                 float tMax = tMin;
                 for (int i = 1; i < n; i++)
                 {
                     float tv = Unsafe.Add(ref tRef, i);
+                    if (float.IsNaN(tv) || float.IsInfinity(tv))
+                        return false;
                     if (tv < tMin) tMin = tv;
                     if (tv > tMax) tMax = tv;
                 }
@@ -267,10 +279,14 @@ public class JointMISelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
                 for (int j = 0; j < p; j++)
                 {
                     float fMin = Unsafe.Add(ref dRef, j);
+                    if (float.IsNaN(fMin) || float.IsInfinity(fMin))
+                        return false;
                     float fMax = fMin;
                     for (int i = 1; i < n; i++)
                     {
                         float v = Unsafe.Add(ref dRef, i * p + j);
+                        if (float.IsNaN(v) || float.IsInfinity(v))
+                            return false;
                         if (v < fMin) fMin = v;
                         if (v > fMax) fMax = v;
                     }
@@ -454,6 +470,14 @@ public class JointMISelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
             int rows = data.Rows;
             int srcCols = data.Columns;
             int dstCols = _selectedIndices.Length;
+            if (rows > 0)
+            {
+                for (int k = 0; k < dstCols; k++)
+                {
+                    if ((uint)_selectedIndices[k] >= (uint)srcCols)
+                        throw new ArgumentOutOfRangeException(nameof(data), $"Column index {_selectedIndices[k]} is out of range [0, {srcCols}).");
+                }
+            }
             var result = new Matrix<T>(rows, dstCols);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();

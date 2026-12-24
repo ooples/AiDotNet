@@ -371,57 +371,68 @@ public class BaseClassWave95HotpathTests
         var dcorData = CreateDataDouble(192, 32, 9597);
         var dcorTarget = CreateContinuousTargetDouble(dcorData, 9596);
 
-        RunBench("ModalitySelector.FitTransform", 5, () =>
+        RunBench("ModalitySelector.FitTransform", 5, 512, 16, () =>
         {
             var s = new ModalitySelector<double>(nFeaturesToSelect: 16, nBins: 30, targetModality: 2);
-            s.FitTransform(data);
+            return s.FitTransform(data);
         });
 
-        RunBench("MutualInformationSelector.FitTransform", 5, () =>
+        RunBench("MutualInformationSelector.FitTransform", 5, 512, 16, () =>
         {
             var s = new MutualInformationSelector<double>(nFeaturesToSelect: 16, nBins: 10);
-            s.FitTransform(data, contTarget);
+            return s.FitTransform(data, contTarget);
         });
 
-        RunBench("Nonparametric.DistanceCorrelationSelector.FitTransform", 3, () =>
+        RunBench("Nonparametric.DistanceCorrelationSelector.FitTransform", 3, 192, 16, () =>
         {
             var s = new NonparametricDcor.DistanceCorrelationSelector<double>(nFeaturesToSelect: 16);
-            s.FitTransform(dcorData, dcorTarget);
+            return s.FitTransform(dcorData, dcorTarget);
         });
 
-        RunBench("CorrelationClusterSelector.FitTransform", 5, () =>
+        RunBench("CorrelationClusterSelector.FitTransform", 5, 512, 16, () =>
         {
             var s = new CorrelationClusterSelector<double>(nFeaturesToSelect: 16, correlationThreshold: 0.8);
-            s.FitTransform(data, contTarget);
+            return s.FitTransform(data, contTarget);
         });
 
-        RunBench("ClassWeightedFS.FitTransform", 5, () =>
+        RunBench("ClassWeightedFS.FitTransform", 5, 512, 16, () =>
         {
             var s = new ClassWeightedFS<double>(nFeaturesToSelect: 16);
-            s.FitTransform(data, clsTarget);
+            return s.FitTransform(data, clsTarget);
         });
 
-        RunBench("SpectralEntropySelector.FitTransform", 5, () =>
+        RunBench("SpectralEntropySelector.FitTransform", 5, 512, 16, () =>
         {
             var s = new SpectralEntropySelector<double>(nFeaturesToSelect: 16, windowSize: 32);
-            s.FitTransform(data);
+            return s.FitTransform(data);
         });
     }
 
-    private void RunBench(string name, int iters, Action action)
+    private void RunBench(string name, int iters, int expectedRows, int expectedColumns, Func<Matrix<double>> action)
     {
-        action(); // warmup
+        var warmup = action();
+        Assert.Equal(expectedRows, warmup.Rows);
+        Assert.Equal(expectedColumns, warmup.Columns);
 
         var timesMs = new double[iters];
+        var results = new Matrix<double>[iters];
         long allocBefore = AllocationMeter.GetAllocatedBytes();
         for (int i = 0; i < iters; i++)
         {
             long t0 = Stopwatch.GetTimestamp();
-            action();
+            results[i] = action();
             long t1 = Stopwatch.GetTimestamp();
             timesMs[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
         }
         long allocTotal = AllocationMeter.GetAllocatedBytes() - allocBefore;
+
+        for (int i = 0; i < iters; i++)
+        {
+            Assert.Equal(expectedRows, results[i].Rows);
+            Assert.Equal(expectedColumns, results[i].Columns);
+            Assert.True(timesMs[i] >= 0.0);
+        }
+        Assert.True(allocTotal >= 0);
 
         Array.Sort(timesMs);
         double medianMs = timesMs[iters / 2];

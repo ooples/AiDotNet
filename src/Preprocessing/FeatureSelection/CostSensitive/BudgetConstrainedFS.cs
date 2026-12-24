@@ -98,6 +98,9 @@ public class BudgetConstrainedFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
 
     private void FitWithCosts(Matrix<T> data, Vector<T> target, Vector<T> costs)
     {
+        if (target.Length != data.Rows)
+            throw new ArgumentException("Target length must match rows in data.", nameof(target));
+
         if (TryFitDirectCpu(data, target, costs))
         {
             IsFitted = true;
@@ -322,16 +325,35 @@ public class BudgetConstrainedFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
 
             double used = 0.0;
             int selCount = 0;
-            double budget = isDouble ? _budget : (float)_budget;
-            for (int k = 0; k < p; k++)
+            if (isDouble)
             {
-                int j = order[k];
-                double next = used + costVals[j];
-                if (next <= budget)
+                double budget = _budget;
+                for (int k = 0; k < p; k++)
                 {
-                    used = next;
-                    selBuf[selCount++] = j;
+                    int j = order[k];
+                    double next = used + costVals[j];
+                    if (next <= budget)
+                    {
+                        used = next;
+                        selBuf[selCount++] = j;
+                    }
                 }
+            }
+            else
+            {
+                float usedF = 0f;
+                float budgetF = (float)_budget;
+                for (int k = 0; k < p; k++)
+                {
+                    int j = order[k];
+                    float nextF = usedF + (float)costVals[j];
+                    if (nextF <= budgetF)
+                    {
+                        usedF = nextF;
+                        selBuf[selCount++] = j;
+                    }
+                }
+                used = usedF;
             }
 
             var selected = new int[selCount];
@@ -365,6 +387,12 @@ public class BudgetConstrainedFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("BudgetConstrainedFS has not been fitted.");
+
+        foreach (int column in _selectedIndices)
+        {
+            if ((uint)column >= (uint)data.Columns)
+                throw new ArgumentOutOfRangeException(nameof(data), $"Selected feature index {column} is outside the input columns [0, {data.Columns}).");
+        }
 
         if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null &&
             (typeof(T) == typeof(double) || typeof(T) == typeof(float)))

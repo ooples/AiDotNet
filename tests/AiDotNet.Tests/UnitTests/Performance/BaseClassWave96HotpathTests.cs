@@ -348,57 +348,112 @@ public class BaseClassWave96HotpathTests
         var smallData = CreateDataDouble(256, 32, 9697);
         var smallTarget = CreateTargetDouble(smallData, 9696);
 
-        RunBench("ErosionDilationSelector.FitTransform", 5, () =>
+        var edCheck = new ErosionDilationSelector<double>(nFeaturesToSelect: 16, windowSize: 5);
+        var edOut = edCheck.FitTransform(data);
+        AssertSelectedColumnsMatch(data, edOut, edCheck.SelectedIndices, expectedColumns: 16);
+
+        RunBench("ErosionDilationSelector.FitTransform", 5, data.Rows, 16, () =>
         {
             var s = new ErosionDilationSelector<double>(nFeaturesToSelect: 16, windowSize: 5);
-            s.FitTransform(data);
+            return s.FitTransform(data);
         });
 
-        RunBench("GranulometrySelector.FitTransform", 5, () =>
+        var granCheck = new GranulometrySelector<double>(nFeaturesToSelect: 16, maxWindowSize: 5);
+        var granOut = granCheck.FitTransform(data);
+        AssertSelectedColumnsMatch(data, granOut, granCheck.SelectedIndices, expectedColumns: 16);
+
+        RunBench("GranulometrySelector.FitTransform", 5, data.Rows, 16, () =>
         {
             var s = new GranulometrySelector<double>(nFeaturesToSelect: 16, maxWindowSize: 5);
-            s.FitTransform(data);
+            return s.FitTransform(data);
         });
 
-        RunBench("Regression.ElasticNetSelector.FitTransform", 3, () =>
+        var regEnCheck = new RegFs.ElasticNetSelector<double>(nFeaturesToSelect: 16, alpha: 0.2, l1Ratio: 0.5, maxIterations: 50, tolerance: 1e-4);
+        var regEnOut = regEnCheck.FitTransform(smallData, smallTarget);
+        AssertSelectedColumnsMatch(smallData, regEnOut, regEnCheck.SelectedIndices, expectedColumns: 16);
+
+        RunBench("Regression.ElasticNetSelector.FitTransform", 3, smallData.Rows, 16, () =>
         {
             var s = new RegFs.ElasticNetSelector<double>(nFeaturesToSelect: 16, alpha: 0.2, l1Ratio: 0.5, maxIterations: 50, tolerance: 1e-4);
-            s.FitTransform(smallData, smallTarget);
+            return s.FitTransform(smallData, smallTarget);
         });
 
-        RunBench("RidgeImportanceSelector.FitTransform", 5, () =>
+        var ridgeCheck = new RegFs.RidgeImportanceSelector<double>(nFeaturesToSelect: 16, alpha: 1.0);
+        var ridgeOut = ridgeCheck.FitTransform(data, target);
+        AssertSelectedColumnsMatch(data, ridgeOut, ridgeCheck.SelectedIndices, expectedColumns: 16);
+
+        RunBench("RidgeImportanceSelector.FitTransform", 5, data.Rows, 16, () =>
         {
             var s = new RegFs.RidgeImportanceSelector<double>(nFeaturesToSelect: 16, alpha: 1.0);
-            s.FitTransform(data, target);
+            return s.FitTransform(data, target);
         });
 
-        RunBench("L1RegularizationSelector.FitTransform", 3, () =>
+        var l1Check = new SparsityFs.L1RegularizationSelector<double>(nFeaturesToSelect: 16, alpha: 0.15, maxIterations: 200);
+        var l1Out = l1Check.FitTransform(smallData, smallTarget);
+        AssertSelectedColumnsMatch(smallData, l1Out, l1Check.SelectedIndices, expectedColumns: 16);
+
+        RunBench("L1RegularizationSelector.FitTransform", 3, smallData.Rows, 16, () =>
         {
             var s = new SparsityFs.L1RegularizationSelector<double>(nFeaturesToSelect: 16, alpha: 0.15, maxIterations: 200);
-            s.FitTransform(smallData, smallTarget);
+            return s.FitTransform(smallData, smallTarget);
         });
 
-        RunBench("Sparsity.ElasticNetSelector.FitTransform", 3, () =>
+        var spEnCheck = new SparsityFs.ElasticNetSelector<double>(nFeaturesToSelect: 16, alpha: 0.2, l1Ratio: 0.5, maxIterations: 200);
+        var spEnOut = spEnCheck.FitTransform(smallData, smallTarget);
+        AssertSelectedColumnsMatch(smallData, spEnOut, spEnCheck.SelectedIndices, expectedColumns: 16);
+
+        RunBench("Sparsity.ElasticNetSelector.FitTransform", 3, smallData.Rows, 16, () =>
         {
             var s = new SparsityFs.ElasticNetSelector<double>(nFeaturesToSelect: 16, alpha: 0.2, l1Ratio: 0.5, maxIterations: 200);
-            s.FitTransform(smallData, smallTarget);
+            return s.FitTransform(smallData, smallTarget);
         });
     }
 
-    private void RunBench(string name, int iters, Action action)
+    private static void AssertSelectedColumnsMatch(Matrix<double> source, Matrix<double> result, int[]? selectedIndices, int expectedColumns)
     {
-        action(); // warmup
+        Assert.NotNull(selectedIndices);
+        if (selectedIndices is null)
+        {
+            return;
+        }
+
+        Assert.Equal(expectedColumns, selectedIndices.Length);
+        Assert.Equal(source.Rows, result.Rows);
+        Assert.Equal(expectedColumns, result.Columns);
+        for (int i = 0; i < result.Rows; i++)
+        {
+            for (int j = 0; j < result.Columns; j++)
+            {
+                Assert.Equal(source[i, selectedIndices[j]], result[i, j]);
+            }
+        }
+    }
+
+    private void RunBench(string name, int iters, int expectedRows, int expectedColumns, Func<Matrix<double>> action)
+    {
+        var warmup = action();
+        Assert.Equal(expectedRows, warmup.Rows);
+        Assert.Equal(expectedColumns, warmup.Columns);
 
         var timesMs = new double[iters];
+        var results = new Matrix<double>[iters];
         long allocBefore = AllocationMeter.GetAllocatedBytes();
         for (int i = 0; i < iters; i++)
         {
             long t0 = Stopwatch.GetTimestamp();
-            action();
+            results[i] = action();
             long t1 = Stopwatch.GetTimestamp();
             timesMs[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
         }
         long allocTotal = AllocationMeter.GetAllocatedBytes() - allocBefore;
+
+        for (int i = 0; i < iters; i++)
+        {
+            Assert.Equal(expectedRows, results[i].Rows);
+            Assert.Equal(expectedColumns, results[i].Columns);
+            Assert.True(timesMs[i] >= 0.0);
+        }
+        Assert.True(allocTotal >= 0);
 
         Array.Sort(timesMs);
         double medianMs = timesMs[iters / 2];

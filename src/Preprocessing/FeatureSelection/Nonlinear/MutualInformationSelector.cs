@@ -137,7 +137,7 @@ public class MutualInformationSelector<T> : TransformerBase<T, Matrix<T>, Matrix
                     if (v > yMax) yMax = v;
                 }
                 double yRange = yMax - yMin;
-                if (yRange <= 0.0)
+                if (yRange <= 1e-10)
                 {
                     for (int i = 0; i < n; i++) yBins[i] = 0;
                     yCounts[0] = n;
@@ -173,7 +173,7 @@ public class MutualInformationSelector<T> : TransformerBase<T, Matrix<T>, Matrix
                     }
 
                     double xRange = xMax - xMin;
-                    if (xRange <= 0.0 || yRange <= 0.0)
+                    if (xRange <= 1e-10 || yRange <= 1e-10)
                     {
                         scores[j] = 0.0;
                         Unsafe.Add(ref dstRef, j) = 0.0;
@@ -211,7 +211,7 @@ public class MutualInformationSelector<T> : TransformerBase<T, Matrix<T>, Matrix
                     if (v > yMax) yMax = v;
                 }
                 double yRange = yMax - yMin;
-                if (yRange <= 0.0)
+                if ((float)yRange <= 1e-10f)
                 {
                     for (int i = 0; i < n; i++) yBins[i] = 0;
                     yCounts[0] = n;
@@ -247,7 +247,7 @@ public class MutualInformationSelector<T> : TransformerBase<T, Matrix<T>, Matrix
                     }
 
                     double xRange = xMax - xMin;
-                    if (xRange <= 0.0 || yRange <= 0.0)
+                    if ((float)xRange <= 1e-10f || (float)yRange <= 1e-10f)
                     {
                         scores[j] = 0.0;
                         Unsafe.Add(ref dstRef, j) = 0.0f;

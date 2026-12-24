@@ -348,57 +348,68 @@ public class BaseClassWave92HotpathTests
         var data = CreateDataDouble(512, 64, 9299);
         var target = CreateTargetDouble(data, 9298);
 
-        RunBench("JaccardSimilaritySelector.FitTransform", 5, () =>
+        RunBench("JaccardSimilaritySelector.FitTransform", 5, 512, 16, () =>
         {
             var s = new JaccardSimilaritySelector<double>(nFeaturesToSelect: 16);
-            s.FitTransform(data, target);
+            return s.FitTransform(data, target);
         });
 
-        RunBench("PearsonCorrelationSelector.FitTransform", 5, () =>
+        RunBench("PearsonCorrelationSelector.FitTransform", 5, 512, 16, () =>
         {
             var s = new PearsonCorrelationSelector<double>(nFeaturesToSelect: 16);
-            s.FitTransform(data, target);
+            return s.FitTransform(data, target);
         });
 
-        RunBench("SpearmanCorrelationSelector.FitTransform", 5, () =>
+        RunBench("SpearmanCorrelationSelector.FitTransform", 5, 512, 16, () =>
         {
             var s = new SpearmanCorrelationSelector<double>(nFeaturesToSelect: 16);
-            s.FitTransform(data, target);
+            return s.FitTransform(data, target);
         });
 
-        RunBench("MADBasedSelector.FitTransform", 5, () =>
+        RunBench("MADBasedSelector.FitTransform", 5, 512, 16, () =>
         {
             var s = new MADBasedSelector<double>(nFeaturesToSelect: 16);
-            s.FitTransform(data);
+            return s.FitTransform(data);
         });
 
-        RunBench("TrimmedMeanSelector.FitTransform", 5, () =>
+        RunBench("TrimmedMeanSelector.FitTransform", 5, 512, 16, () =>
         {
             var s = new TrimmedMeanSelector<double>(nFeaturesToSelect: 16);
-            s.FitTransform(data);
+            return s.FitTransform(data);
         });
 
-        RunBench("WinsorizedSelector.FitTransform", 5, () =>
+        RunBench("WinsorizedSelector.FitTransform", 5, 512, 16, () =>
         {
             var s = new WinsorizedSelector<double>(nFeaturesToSelect: 16);
-            s.FitTransform(data, target);
+            return s.FitTransform(data, target);
         });
     }
 
-    private void RunBench(string name, int iters, Action action)
+    private void RunBench(string name, int iters, int expectedRows, int expectedColumns, Func<Matrix<double>> action)
     {
-        action(); // warmup
+        var warmup = action();
+        Assert.Equal(expectedRows, warmup.Rows);
+        Assert.Equal(expectedColumns, warmup.Columns);
 
         var timesMs = new double[iters];
+        var results = new Matrix<double>[iters];
         long allocBefore = AllocationMeter.GetAllocatedBytes();
         for (int i = 0; i < iters; i++)
         {
             long t0 = Stopwatch.GetTimestamp();
-            action();
+            results[i] = action();
             long t1 = Stopwatch.GetTimestamp();
             timesMs[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
         }
         long allocTotal = AllocationMeter.GetAllocatedBytes() - allocBefore;
+
+        for (int i = 0; i < iters; i++)
+        {
+            Assert.Equal(expectedRows, results[i].Rows);
+            Assert.Equal(expectedColumns, results[i].Columns);
+            Assert.True(timesMs[i] >= 0.0);
+        }
+        Assert.True(allocTotal >= 0);
 
         Array.Sort(timesMs);
         double medianMs = timesMs[iters / 2];

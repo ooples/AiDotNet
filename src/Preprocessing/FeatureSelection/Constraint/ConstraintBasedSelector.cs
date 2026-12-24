@@ -199,6 +199,7 @@ public class ConstraintBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
         int[] order = ArrayPool<int>.Shared.Rent(p);
         byte[] selectedMask = ArrayPool<byte>.Shared.Rent(p);
         byte[] forbiddenMask = ArrayPool<byte>.Shared.Rent(p);
+        int[] groupStamp = ArrayPool<int>.Shared.Rent(p);
 
         try
         {
@@ -307,6 +308,9 @@ public class ConstraintBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
             Array.Clear(forbiddenMask, 0, p);
             int selCount = 0;
 
+            Array.Clear(groupStamp, 0, p);
+            int stamp = 0;
+
             if (_mandatoryFeatures is not null)
             {
                 for (int i = 0; i < _mandatoryFeatures.Length; i++)
@@ -314,7 +318,7 @@ public class ConstraintBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
                     int idx = _mandatoryFeatures[i];
                     if (idx >= 0 && idx < p && selectedMask[idx] == 0)
                     {
-                        selectedMask[idx] = 1;
+                        selectedMask[idx] = 2;
                         selCount++;
                     }
                 }
@@ -335,7 +339,7 @@ public class ConstraintBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
             for (int k = 0; k < p && selCount < _nFeaturesToSelect; k++)
             {
                 int cand = order[k];
-                if (selectedMask[cand] != 0 || forbiddenMask[cand] != 0)
+                if (selectedMask[cand] == 2 || forbiddenMask[cand] != 0)
                 {
                     continue;
                 }
@@ -361,19 +365,15 @@ public class ConstraintBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
 
                 if (group is not null)
                 {
+                    stamp++;
                     int toAdd = 0;
                     for (int m = 0; m < group.Length; m++)
                     {
                         int f = group[m];
-                        if (f >= 0 && f < p && selectedMask[f] == 0 && forbiddenMask[f] == 0)
+                        if (f >= 0 && f < p && selectedMask[f] == 0 && forbiddenMask[f] == 0 && groupStamp[f] != stamp)
                         {
-                            bool dup = false;
-                            for (int prev = 0; prev < m; prev++)
-                            {
-                                if (group[prev] == f) { dup = true; break; }
-                            }
-
-                            if (!dup) toAdd++;
+                            groupStamp[f] = stamp;
+                            toAdd++;
                         }
                     }
 
@@ -390,7 +390,7 @@ public class ConstraintBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
                         }
                     }
                 }
-                else
+                else if (selectedMask[cand] == 0)
                 {
                     selectedMask[cand] = 1;
                     selCount++;
@@ -418,6 +418,7 @@ public class ConstraintBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
             ArrayPool<int>.Shared.Return(order);
             ArrayPool<byte>.Shared.Return(selectedMask);
             ArrayPool<byte>.Shared.Return(forbiddenMask);
+            ArrayPool<int>.Shared.Return(groupStamp);
         }
     }
 
@@ -433,6 +434,12 @@ public class ConstraintBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("ConstraintBasedSelector has not been fitted.");
+
+        foreach (int column in _selectedIndices)
+        {
+            if ((uint)column >= (uint)data.Columns)
+                throw new ArgumentOutOfRangeException(nameof(data), $"Selected feature index {column} is outside the input columns [0, {data.Columns}).");
+        }
 
         if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null &&
             (typeof(T) == typeof(double) || typeof(T) == typeof(float)))

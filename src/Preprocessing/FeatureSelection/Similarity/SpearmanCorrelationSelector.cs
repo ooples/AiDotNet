@@ -195,8 +195,9 @@ public class SpearmanCorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matr
 
                     double denom = Math.Sqrt(sxx * syy);
                     double s = denom > 1e-10 ? Math.Abs(sxy / denom) : 0.0;
-                    scores[j] = s;
-                    Unsafe.Add(ref dstRef, j) = (float)s;
+                    float sf = (float)s;
+                    scores[j] = sf;
+                    Unsafe.Add(ref dstRef, j) = sf;
                 }
             }
 

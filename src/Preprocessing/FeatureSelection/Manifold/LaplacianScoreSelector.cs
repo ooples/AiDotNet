@@ -442,6 +442,11 @@ public class LaplacianScoreSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>
         int rows = data.Rows;
         int srcCols = data.Columns;
         int dstCols = columns.Length;
+        for (int k = 0; k < dstCols; k++)
+        {
+            if ((uint)columns[k] >= (uint)srcCols)
+                throw new ArgumentOutOfRangeException(nameof(data), $"Column index {columns[k]} is out of range [0, {srcCols}).");
+        }
         var result = new Matrix<T>(rows, dstCols);
         if (rows == 0 || dstCols == 0)
             return result;

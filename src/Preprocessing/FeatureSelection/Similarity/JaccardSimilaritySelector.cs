@@ -132,7 +132,7 @@ public class JaccardSimilaritySelector<T> : TransformerBase<T, Matrix<T>, Matrix
                 for (int i = 0; i < n; i++)
                     colBuf[i] = Unsafe.Add(ref yRef, i);
                 Array.Sort(colBuf, 0, n);
-                double yMed = colBuf[medLo] + medFrac * (colBuf[medHi] - colBuf[medLo]);
+                double yMed = (1.0 - medFrac) * colBuf[medLo] + medFrac * colBuf[medHi];
                 for (int i = 0; i < n; i++)
                     yBin[i] = Unsafe.Add(ref yRef, i) >= yMed;
 
@@ -148,7 +148,7 @@ public class JaccardSimilaritySelector<T> : TransformerBase<T, Matrix<T>, Matrix
                         idx += p;
                     }
                     Array.Sort(colBuf, 0, n);
-                    double xMed = colBuf[medLo] + medFrac * (colBuf[medHi] - colBuf[medLo]);
+                    double xMed = (1.0 - medFrac) * colBuf[medLo] + medFrac * colBuf[medHi];
 
                     int inter = 0;
                     int uni = 0;
@@ -204,8 +204,9 @@ public class JaccardSimilaritySelector<T> : TransformerBase<T, Matrix<T>, Matrix
                     }
 
                     double s = uni > 0 ? (double)inter / uni : 0.0;
-                    scores[j] = s;
-                    Unsafe.Add(ref dstRef, j) = (float)s;
+                    float sf = (float)s;
+                    scores[j] = sf;
+                    Unsafe.Add(ref dstRef, j) = sf;
                 }
             }
 

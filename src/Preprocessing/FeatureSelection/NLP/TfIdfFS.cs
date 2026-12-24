@@ -179,7 +179,7 @@ public class TfIdfFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixedCountF
                 for (int j = 0; j < p; j++)
                 {
                     int df = docFreq[j];
-                    double ratio = df * invN;
+                    double ratio = df / nd;
                     double s = 0.0;
                     if (df > 0 && ratio >= _minDf && ratio <= _maxDf)
                     {
@@ -192,19 +192,23 @@ public class TfIdfFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixedCountF
             }
             else
             {
+                float nf = n;
+                float minDfF = (float)_minDf;
+                float maxDfF = (float)_maxDf;
                 ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoreSpan));
                 for (int j = 0; j < p; j++)
                 {
                     int df = docFreq[j];
-                    double ratio = df * invN;
+                    float ratio = df / nf;
                     double s = 0.0;
-                    if (df > 0 && ratio >= _minDf && ratio <= _maxDf)
+                    if (df > 0 && ratio >= minDfF && ratio <= maxDfF)
                     {
                         double idf = Math.Log(nd / df) + 1.0;
                         s = (tfSums[j] * invN) * idf;
                     }
-                    scores[j] = s;
-                    Unsafe.Add(ref dstRef, j) = (float)s;
+                    float roundedScore = (float)s;
+                    scores[j] = roundedScore;
+                    Unsafe.Add(ref dstRef, j) = roundedScore;
                 }
             }
 

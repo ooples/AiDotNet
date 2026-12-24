@@ -156,8 +156,9 @@ public class PercentileRangeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
                     double uVal = colBuf[upperLo] + upperFrac * (colBuf[upperHi] - colBuf[upperLo]);
                     double lVal = colBuf[lowerLo] + lowerFrac * (colBuf[lowerHi] - colBuf[lowerLo]);
                     double val = uVal - lVal;
-                    scores[j] = val;
-                    Unsafe.Add(ref dstRef, j) = (float)val;
+                    float storedValue = (float)val;
+                    scores[j] = storedValue;
+                    Unsafe.Add(ref dstRef, j) = storedValue;
                 }
             }
 

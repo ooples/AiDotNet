@@ -203,6 +203,11 @@ public class QuantileDispersionSelector<T> : TransformerBase<T, Matrix<T>, Matri
             int rows = data.Rows;
             int srcCols = data.Columns;
             int dstCols = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)srcCols)
+                    throw new ArgumentException($"Selected column {index} is outside the {srcCols}-column input.", nameof(data));
+            }
             var result = new Matrix<T>(rows, dstCols);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();

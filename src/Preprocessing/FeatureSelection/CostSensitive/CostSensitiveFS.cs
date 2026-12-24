@@ -369,6 +369,11 @@ public class CostSensitiveFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
             (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
             var span = _featureCosts.AsSpan();
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)span.Length)
+                    throw new InvalidOperationException("Selected feature indices do not match the feature costs.");
+            }
             double sum = 0.0;
             if (typeof(T) == typeof(double))
             {
@@ -404,6 +409,12 @@ public class CostSensitiveFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("CostSensitiveFS has not been fitted.");
+
+        foreach (int column in _selectedIndices)
+        {
+            if ((uint)column >= (uint)data.Columns)
+                throw new ArgumentOutOfRangeException(nameof(data), $"Selected feature index {column} is outside the input columns [0, {data.Columns}).");
+        }
 
         if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null &&
             (typeof(T) == typeof(double) || typeof(T) == typeof(float)))

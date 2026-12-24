@@ -272,8 +272,9 @@ public class WinsorizedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
                     }
 
                     double s = sxx > 1e-10 ? Math.Abs(sxy / Math.Sqrt(sxx * syy)) : 0.0;
-                    scores[j] = s;
-                    Unsafe.Add(ref dstRef, j) = (float)s;
+                    float sf = (float)s;
+                    scores[j] = sf;
+                    Unsafe.Add(ref dstRef, j) = sf;
                 }
             }
 

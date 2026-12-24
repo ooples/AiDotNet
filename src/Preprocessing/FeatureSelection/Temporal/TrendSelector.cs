@@ -205,7 +205,8 @@ public class TrendSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixed
                 {
                     if (yVar[j] >= 1e-10)
                     {
-                        double r2 = (covTY[j] * covTY[j]) / (tVar * yVar[j]);
+                        double correlation = (covTY[j] / Math.Sqrt(yVar[j])) / Math.Sqrt(tVar);
+                        double r2 = correlation * correlation;
                         scores[j] = r2 > 0.0 ? r2 : 0.0;
                     }
                 }

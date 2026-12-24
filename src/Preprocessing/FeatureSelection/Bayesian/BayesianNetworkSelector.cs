@@ -507,6 +507,11 @@ public class BayesianNetworkSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
         if (_selectedIndices is null)
             throw new InvalidOperationException("BayesianNetworkSelector has not been fitted.");
 
+        foreach (int column in _selectedIndices)
+        {
+            if ((uint)column >= (uint)data.Columns)
+                throw new ArgumentOutOfRangeException(nameof(data), $"Selected feature index {column} is outside the input columns [0, {data.Columns}).");
+        }
         if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null &&
             (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {

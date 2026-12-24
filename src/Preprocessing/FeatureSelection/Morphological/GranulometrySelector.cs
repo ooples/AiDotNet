@@ -193,8 +193,9 @@ public class GranulometrySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                     }
 
                     double sc = ComputeGranulometryEntropy(colBuf, minBuf, openBuf, deque, spectrum, n, maxWs, minV, maxV, invLog2);
-                    scores[j] = sc;
-                    Unsafe.Add(ref dstRef, j) = (float)sc;
+                    float storedScore = (float)sc;
+                    scores[j] = storedScore;
+                    Unsafe.Add(ref dstRef, j) = storedScore;
                 }
             }
 
@@ -422,6 +423,11 @@ public class GranulometrySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
             int rows = data.Rows;
             int srcCols = data.Columns;
             int dstCols = _selectedIndices.Length;
+            for (int k = 0; k < dstCols; k++)
+            {
+                if ((uint)_selectedIndices[k] >= (uint)srcCols)
+                    throw new ArgumentOutOfRangeException(nameof(data), $"Column index {_selectedIndices[k]} is out of range [0, {srcCols}).");
+            }
             var result = new Matrix<T>(rows, dstCols);
             if (rows == 0 || dstCols == 0)
                 return result;

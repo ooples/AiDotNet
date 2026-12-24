@@ -175,8 +175,9 @@ public class CosineSimilaritySelector<T> : TransformerBase<T, Matrix<T>, Matrix<
                 {
                     double xNorm = Math.Sqrt(sumSq[j]);
                     double s = (yValid && xNorm > 1e-10) ? Math.Abs(dots[j] / (xNorm * yNorm)) : 0.0;
-                    scores[j] = s;
-                    Unsafe.Add(ref dstRef, j) = (float)s;
+                    float storedValue = (float)s;
+                    scores[j] = storedValue;
+                    Unsafe.Add(ref dstRef, j) = storedValue;
                 }
             }
 

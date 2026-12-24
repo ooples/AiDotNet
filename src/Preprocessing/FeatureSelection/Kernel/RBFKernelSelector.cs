@@ -166,7 +166,10 @@ public class RBFKernelSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IS
                 double yi = yVals[i];
                 for (int k = i + 1; k < n; k++)
                 {
-                    simUpper[pairIdx++] = Math.Abs(yi - yVals[k]) < 0.5 ? (sbyte)1 : (sbyte)-1;
+                    double gap = isDouble
+                        ? Math.Abs(yi - yVals[k])
+                        : Math.Abs((float)yi - (float)yVals[k]);
+                    simUpper[pairIdx++] = gap < 0.5 ? (sbyte)1 : (sbyte)-1;
                 }
             }
 
@@ -197,6 +200,8 @@ public class RBFKernelSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IS
                     }
 
                     double std = Math.Sqrt(ss * invN);
+                    if (double.IsInfinity(std))
+                        return false;
                     if (std > 1e-10)
                     {
                         double invStd = 1.0 / std;
@@ -357,6 +362,14 @@ public class RBFKernelSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IS
             int rows = data.Rows;
             int srcCols = data.Columns;
             int dstCols = _selectedIndices.Length;
+            if (rows > 0)
+            {
+                for (int k = 0; k < dstCols; k++)
+                {
+                    if ((uint)_selectedIndices[k] >= (uint)srcCols)
+                        throw new ArgumentOutOfRangeException(nameof(data), $"Column index {_selectedIndices[k]} is out of range [0, {srcCols}).");
+                }
+            }
             var result = new Matrix<T>(rows, dstCols);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();

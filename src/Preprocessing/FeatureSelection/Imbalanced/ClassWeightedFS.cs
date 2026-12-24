@@ -334,8 +334,9 @@ public class ClassWeightedFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
                     }
 
                     double sc = withinVar > 1e-10 ? (betweenVar / withinVar) : 0.0;
-                    scores[j] = sc;
-                    Unsafe.Add(ref dstRef, j) = (float)sc;
+                    float storedScore = (float)sc;
+                    scores[j] = storedScore;
+                    Unsafe.Add(ref dstRef, j) = storedScore;
                 }
             }
 
@@ -482,6 +483,12 @@ public class ClassWeightedFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("ClassWeightedFS has not been fitted.");
+
+        foreach (int column in _selectedIndices)
+        {
+            if ((uint)column >= (uint)data.Columns)
+                throw new ArgumentOutOfRangeException(nameof(data), $"Selected feature index {column} is outside the input columns [0, {data.Columns}).");
+        }
 
         if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
         {

@@ -278,7 +278,7 @@ public class TextFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                             }
                         }
 
-                        double df = docCount * invN;
+                        double df = docCount / (double)n;
                         Unsafe.Add(ref dfRef, j) = df;
                         bool inBand = df >= minDf && df <= maxDf;
                         candMask[j] = inBand ? (byte)1 : (byte)0;
@@ -319,7 +319,7 @@ public class TextFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                             xSum += v;
                         }
 
-                        double df = docCount * invN;
+                        double df = docCount / (double)n;
                         Unsafe.Add(ref dfRef, j) = df;
                         bool inBand = df >= minDf && df <= maxDf;
                         candMask[j] = inBand ? (byte)1 : (byte)0;

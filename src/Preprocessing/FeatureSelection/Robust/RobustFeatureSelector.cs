@@ -275,8 +275,9 @@ public class RobustFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                         }
 
                         double s = sxx > 1e-10 ? (sxy / Math.Sqrt(sxx * syy)) : 0.0;
-                        absScores[j] = Math.Abs(s);
-                        Unsafe.Add(ref dstRef, j) = (float)s;
+                        float sf = (float)s;
+                        absScores[j] = Math.Abs(sf);
+                        Unsafe.Add(ref dstRef, j) = sf;
                     }
                 }
             }

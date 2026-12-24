@@ -382,50 +382,52 @@ public class BaseClassWave89HotpathTests
         var yKernelCont = MakeContinuousTarget(xKernel, 8997);
         var xMoment = MakeFeatureMatrix(256, 32, 8996);
 
-        RunBench("MMDBasedSelector(128x16,3cls)", () =>
+        RunBench("MMDBasedSelector(128x16,3cls)", 128, 6, () =>
         {
             var sel = new MMDBasedSelector<double>(nFeaturesToSelect: 6, gamma: 0.5);
-            return sel.FitTransform(xKernel, yKernelCls).Rows;
+            return sel.FitTransform(xKernel, yKernelCls);
         });
 
-        RunBench("PolynomialKernelSelector(128x16,d=3)", () =>
+        RunBench("PolynomialKernelSelector(128x16,d=3)", 128, 6, () =>
         {
             var sel = new PolynomialKernelSelector<double>(nFeaturesToSelect: 6, degree: 3, coef0: 1.0);
-            return sel.FitTransform(xKernel, yKernelCont).Rows;
+            return sel.FitTransform(xKernel, yKernelCont);
         });
 
-        RunBench("RBFKernelSelector(128x16)", () =>
+        RunBench("RBFKernelSelector(128x16)", 128, 6, () =>
         {
             var sel = new RBFKernelSelector<double>(nFeaturesToSelect: 6, gamma: 0.5);
-            return sel.FitTransform(xKernel, yKernelCls).Rows;
+            return sel.FitTransform(xKernel, yKernelCls);
         });
 
-        RunBench("CoefOfVariationSelector(256x32)", () =>
+        RunBench("CoefOfVariationSelector(256x32)", 256, 8, () =>
         {
             var sel = new CoefOfVariationSelector<double>(nFeaturesToSelect: 8, preferHighCV: true);
-            return sel.FitTransform(xMoment).Rows;
+            return sel.FitTransform(xMoment);
         });
 
-        RunBench("KurtosisSelector(256x32)", () =>
+        RunBench("KurtosisSelector(256x32)", 256, 8, () =>
         {
             var sel = new KurtosisSelector<double>(nFeaturesToSelect: 8, preferHighKurtosis: true);
-            return sel.FitTransform(xMoment).Rows;
+            return sel.FitTransform(xMoment);
         });
 
-        RunBench("SkewnessSelector(256x32)", () =>
+        RunBench("SkewnessSelector(256x32)", 256, 8, () =>
         {
             var sel = new SkewnessSelector<double>(nFeaturesToSelect: 8, preferHighSkewness: true);
-            return sel.FitTransform(xMoment).Rows;
+            return sel.FitTransform(xMoment);
         });
     }
 
-    private void RunBench(string name, Func<int> action)
+    private void RunBench(string name, int expectedRows, int expectedColumns, Func<Matrix<double>> action)
     {
         const int warmup = 2;
         const int runs = 7;
         for (int i = 0; i < warmup; i++)
         {
-            Assert.True(action() > 0);
+            var warm = action();
+            Assert.Equal(expectedRows, warm.Rows);
+            Assert.Equal(expectedColumns, warm.Columns);
         }
 
         var ms = new double[runs];
@@ -434,12 +436,15 @@ public class BaseClassWave89HotpathTests
         {
             long allocBefore = AllocationMeter.GetAllocatedBytes();
             long t0 = Stopwatch.GetTimestamp();
-            int sink = action();
+            var result = action();
             long t1 = Stopwatch.GetTimestamp();
             long allocAfter = AllocationMeter.GetAllocatedBytes();
-            Assert.True(sink > 0);
+            Assert.Equal(expectedRows, result.Rows);
+            Assert.Equal(expectedColumns, result.Columns);
             ms[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
             bytes[i] = allocAfter - allocBefore;
+            Assert.True(ms[i] >= 0.0);
+            Assert.True(bytes[i] >= 0);
         }
 
         Array.Sort(ms);

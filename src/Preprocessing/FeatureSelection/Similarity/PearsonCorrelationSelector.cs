@@ -104,6 +104,7 @@ public class PearsonCorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matri
         var targetSpan = target.AsSpan();
 
         double[] xMeans = ArrayPool<double>.Shared.Rent(p);
+        double[] xScales = ArrayPool<double>.Shared.Rent(p);
         double[] sxx = ArrayPool<double>.Shared.Rent(p);
         double[] sxy = ArrayPool<double>.Shared.Rent(p);
         double[] scores = ArrayPool<double>.Shared.Rent(p);
@@ -111,11 +112,13 @@ public class PearsonCorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matri
         try
         {
             Array.Clear(xMeans, 0, p);
+            Array.Clear(xScales, 0, p);
             Array.Clear(sxx, 0, p);
             Array.Clear(sxy, 0, p);
 
             double invN = 1.0 / n;
             double yMean = 0.0;
+            double yScale = 0.0;
             double syy = 0.0;
 
             if (typeof(T) == typeof(double))
@@ -137,14 +140,34 @@ public class PearsonCorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matri
 
                 for (int i = 0; i < n; i++)
                 {
-                    double dy = Unsafe.Add(ref yRef, i) - yMean;
-                    syy += dy * dy;
+                    double ady = Math.Abs(Unsafe.Add(ref yRef, i) - yMean);
+                    if (ady > yScale) yScale = ady;
                     int rowBase = i * p;
                     for (int j = 0; j < p; j++)
                     {
-                        double dx = Unsafe.Add(ref xRef, rowBase + j) - xMeans[j];
-                        sxx[j] += dx * dx;
-                        sxy[j] += dx * dy;
+                        double adx = Math.Abs(Unsafe.Add(ref xRef, rowBase + j) - xMeans[j]);
+                        if (adx > xScales[j]) xScales[j] = adx;
+                    }
+                }
+
+                if (yScale > 0.0)
+                {
+                    double invYScale = 1.0 / yScale;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dy = (Unsafe.Add(ref yRef, i) - yMean) * invYScale;
+                        syy += dy * dy;
+                        int rowBase = i * p;
+                        for (int j = 0; j < p; j++)
+                        {
+                            double xScale = xScales[j];
+                            if (xScale > 0.0)
+                            {
+                                double dx = (Unsafe.Add(ref xRef, rowBase + j) - xMeans[j]) / xScale;
+                                sxx[j] += dx * dx;
+                                sxy[j] += dx * dy;
+                            }
+                        }
                     }
                 }
             }
@@ -167,19 +190,39 @@ public class PearsonCorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matri
 
                 for (int i = 0; i < n; i++)
                 {
-                    double dy = Unsafe.Add(ref yRef, i) - yMean;
-                    syy += dy * dy;
+                    double ady = Math.Abs(Unsafe.Add(ref yRef, i) - yMean);
+                    if (ady > yScale) yScale = ady;
                     int rowBase = i * p;
                     for (int j = 0; j < p; j++)
                     {
-                        double dx = Unsafe.Add(ref xRef, rowBase + j) - xMeans[j];
-                        sxx[j] += dx * dx;
-                        sxy[j] += dx * dy;
+                        double adx = Math.Abs(Unsafe.Add(ref xRef, rowBase + j) - xMeans[j]);
+                        if (adx > xScales[j]) xScales[j] = adx;
+                    }
+                }
+
+                if (yScale > 0.0)
+                {
+                    double invYScale = 1.0 / yScale;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dy = (Unsafe.Add(ref yRef, i) - yMean) * invYScale;
+                        syy += dy * dy;
+                        int rowBase = i * p;
+                        for (int j = 0; j < p; j++)
+                        {
+                            double xScale = xScales[j];
+                            if (xScale > 0.0)
+                            {
+                                double dx = (Unsafe.Add(ref xRef, rowBase + j) - xMeans[j]) / xScale;
+                                sxx[j] += dx * dx;
+                                sxy[j] += dx * dy;
+                            }
+                        }
                     }
                 }
             }
 
-            double yStd = Math.Sqrt(syy * invN);
+            double yStd = yScale * Math.Sqrt(syy * invN);
             bool yValid = yStd >= 1e-10;
 
             var scoreVec = new Vector<T>(p);
@@ -191,9 +234,9 @@ public class PearsonCorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matri
                 for (int j = 0; j < p; j++)
                 {
                     double s = 0.0;
-                    if (yValid)
+                    if (yValid && xScales[j] > 0.0)
                     {
-                        double xStd = Math.Sqrt(sxx[j] * invN);
+                        double xStd = xScales[j] * Math.Sqrt(sxx[j] * invN);
                         if (xStd >= 1e-10)
                             s = Math.Abs(sxy[j] / Math.Sqrt(sxx[j] * syy));
                     }
@@ -207,14 +250,15 @@ public class PearsonCorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matri
                 for (int j = 0; j < p; j++)
                 {
                     double s = 0.0;
-                    if (yValid)
+                    if (yValid && xScales[j] > 0.0)
                     {
-                        double xStd = Math.Sqrt(sxx[j] * invN);
+                        double xStd = xScales[j] * Math.Sqrt(sxx[j] * invN);
                         if (xStd >= 1e-10)
                             s = Math.Abs(sxy[j] / Math.Sqrt(sxx[j] * syy));
                     }
-                    scores[j] = s;
-                    Unsafe.Add(ref dstRef, j) = (float)s;
+                    float sf = (float)s;
+                    scores[j] = sf;
+                    Unsafe.Add(ref dstRef, j) = sf;
                 }
             }
 
@@ -225,6 +269,7 @@ public class PearsonCorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matri
         finally
         {
             ArrayPool<double>.Shared.Return(xMeans);
+            ArrayPool<double>.Shared.Return(xScales);
             ArrayPool<double>.Shared.Return(sxx);
             ArrayPool<double>.Shared.Return(sxy);
             ArrayPool<double>.Shared.Return(scores);

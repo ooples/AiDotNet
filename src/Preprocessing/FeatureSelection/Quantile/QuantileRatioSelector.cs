@@ -139,8 +139,8 @@ public class QuantileRatioSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     }
 
                     Array.Sort(colBuf, 0, n);
-                    double uVal = colBuf[upperLo] + upperFrac * (colBuf[upperHi] - colBuf[upperLo]);
-                    double lVal = colBuf[lowerLo] + lowerFrac * (colBuf[lowerHi] - colBuf[lowerLo]);
+                    double uVal = colBuf[upperLo] * (1.0 - upperFrac) + colBuf[upperHi] * upperFrac;
+                    double lVal = colBuf[lowerLo] * (1.0 - lowerFrac) + colBuf[lowerHi] * lowerFrac;
                     double absL = Math.Abs(lVal);
                     double rVal = absL < 1e-10 ? (uVal - lVal) : (Math.Abs(uVal) / absL);
                     scores[j] = rVal;
@@ -166,8 +166,9 @@ public class QuantileRatioSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     double lVal = colBuf[lowerLo] + lowerFrac * (colBuf[lowerHi] - colBuf[lowerLo]);
                     double absL = Math.Abs(lVal);
                     double rVal = absL < 1e-10 ? (uVal - lVal) : (Math.Abs(uVal) / absL);
-                    scores[j] = rVal;
-                    Unsafe.Add(ref dstRef, j) = (float)rVal;
+                    float storedValue = (float)rVal;
+                    scores[j] = storedValue;
+                    Unsafe.Add(ref dstRef, j) = storedValue;
                 }
             }
 

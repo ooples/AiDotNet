@@ -374,57 +374,112 @@ public class BaseClassWave93HotpathTests
         var target = CreateTargetDouble(data, 9398);
         var termData = CreateSparseTermDataDouble(512, 64, 9397);
 
-        RunBench("HuberCorrelationSelector.FitTransform", 5, () =>
+        var hcCheck = new HuberCorrelationSelector<double>(nFeaturesToSelect: 16);
+        var hcOut = hcCheck.FitTransform(data, target);
+        AssertSelectedColumnsMatch(data, hcOut, hcCheck.SelectedIndices, expectedColumns: 16);
+
+        RunBench("HuberCorrelationSelector.FitTransform", 5, data.Rows, 16, () =>
         {
             var s = new HuberCorrelationSelector<double>(nFeaturesToSelect: 16);
-            s.FitTransform(data, target);
+            return s.FitTransform(data, target);
         });
 
-        RunBench("RobustFeatureSelector.FitTransform", 5, () =>
+        var rfCheck = new RobustFeatureSelector<double>(nFeaturesToSelect: 16);
+        var rfOut = rfCheck.FitTransform(data, target);
+        AssertSelectedColumnsMatch(data, rfOut, rfCheck.SelectedIndices, expectedColumns: 16);
+
+        RunBench("RobustFeatureSelector.FitTransform", 5, data.Rows, 16, () =>
         {
             var s = new RobustFeatureSelector<double>(nFeaturesToSelect: 16);
-            s.FitTransform(data, target);
+            return s.FitTransform(data, target);
         });
 
-        RunBench("HuberRobustSelector.FitTransform", 5, () =>
+        var hrCheck = new HuberRobustSelector<double>(nFeaturesToSelect: 16);
+        var hrOut = hrCheck.FitTransform(data, target);
+        AssertSelectedColumnsMatch(data, hrOut, hrCheck.SelectedIndices, expectedColumns: 16);
+
+        RunBench("HuberRobustSelector.FitTransform", 5, data.Rows, 16, () =>
         {
             var s = new HuberRobustSelector<double>(nFeaturesToSelect: 16);
-            s.FitTransform(data, target);
+            return s.FitTransform(data, target);
         });
 
-        RunBench("OutlierRobustSelector.FitTransform", 5, () =>
+        var orCheck = new OutlierRobustSelector<double>(nFeaturesToSelect: 16);
+        var orOut = orCheck.FitTransform(data, target);
+        AssertSelectedColumnsMatch(data, orOut, orCheck.SelectedIndices, expectedColumns: 16);
+
+        RunBench("OutlierRobustSelector.FitTransform", 5, data.Rows, 16, () =>
         {
             var s = new OutlierRobustSelector<double>(nFeaturesToSelect: 16);
-            s.FitTransform(data, target);
+            return s.FitTransform(data, target);
         });
 
-        RunBench("DocumentFrequencyFS.FitTransform", 5, () =>
+        var dfCheck = new DocumentFrequencyFS<double>(nFeaturesToSelect: 16, minDf: 5, maxDf: 480);
+        var dfOut = dfCheck.FitTransform(termData);
+        AssertSelectedColumnsMatch(termData, dfOut, dfCheck.SelectedIndices, expectedColumns: 16);
+
+        RunBench("DocumentFrequencyFS.FitTransform", 5, termData.Rows, 16, () =>
         {
             var s = new DocumentFrequencyFS<double>(nFeaturesToSelect: 16, minDf: 5, maxDf: 480);
-            s.FitTransform(termData);
+            return s.FitTransform(termData);
         });
 
-        RunBench("TfIdfFS.FitTransform", 5, () =>
+        var tfidfCheck = new TfIdfFS<double>(nFeaturesToSelect: 16, minDf: 0.05, maxDf: 0.90);
+        var tfidfOut = tfidfCheck.FitTransform(termData);
+        AssertSelectedColumnsMatch(termData, tfidfOut, tfidfCheck.SelectedIndices, expectedColumns: 16);
+
+        RunBench("TfIdfFS.FitTransform", 5, termData.Rows, 16, () =>
         {
             var s = new TfIdfFS<double>(nFeaturesToSelect: 16, minDf: 0.05, maxDf: 0.90);
-            s.FitTransform(termData);
+            return s.FitTransform(termData);
         });
     }
 
-    private void RunBench(string name, int iters, Action action)
+    private static void AssertSelectedColumnsMatch(Matrix<double> source, Matrix<double> result, int[]? selectedIndices, int expectedColumns)
     {
-        action(); // warmup
+        Assert.NotNull(selectedIndices);
+        if (selectedIndices is null)
+        {
+            return;
+        }
+
+        Assert.Equal(expectedColumns, selectedIndices.Length);
+        Assert.Equal(source.Rows, result.Rows);
+        Assert.Equal(expectedColumns, result.Columns);
+        for (int i = 0; i < result.Rows; i++)
+        {
+            for (int j = 0; j < result.Columns; j++)
+            {
+                Assert.Equal(source[i, selectedIndices[j]], result[i, j]);
+            }
+        }
+    }
+
+    private void RunBench(string name, int iters, int expectedRows, int expectedColumns, Func<Matrix<double>> action)
+    {
+        var warmup = action();
+        Assert.Equal(expectedRows, warmup.Rows);
+        Assert.Equal(expectedColumns, warmup.Columns);
 
         var timesMs = new double[iters];
+        var results = new Matrix<double>[iters];
         long allocBefore = AllocationMeter.GetAllocatedBytes();
         for (int i = 0; i < iters; i++)
         {
             long t0 = Stopwatch.GetTimestamp();
-            action();
+            results[i] = action();
             long t1 = Stopwatch.GetTimestamp();
             timesMs[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
         }
         long allocTotal = AllocationMeter.GetAllocatedBytes() - allocBefore;
+
+        for (int i = 0; i < iters; i++)
+        {
+            Assert.Equal(expectedRows, results[i].Rows);
+            Assert.Equal(expectedColumns, results[i].Columns);
+            Assert.True(timesMs[i] >= 0.0);
+        }
+        Assert.True(allocTotal >= 0);
 
         Array.Sort(timesMs);
         double medianMs = timesMs[iters / 2];

@@ -353,8 +353,9 @@ public class OutlierRobustSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
                     double stability = 1.0 - Math.Abs(corrAll - corrFilt);
                     double sc = Math.Abs(corrAll) * stability;
-                    scores[j] = sc;
-                    Unsafe.Add(ref dstRef, j) = (float)sc;
+                    float scf = (float)sc;
+                    scores[j] = scf;
+                    Unsafe.Add(ref dstRef, j) = scf;
                 }
             }
 

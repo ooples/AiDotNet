@@ -367,50 +367,52 @@ public class BaseClassWave90HotpathTests
         var yPair = MakeContinuousTarget(xPair, 9096);
         var xQuant = MakeFeatureMatrix(256, 32, 9095);
 
-        RunBench("CMIMSelector(256x24,bins=6,k=6)", () =>
+        RunBench("CMIMSelector(256x24,bins=6,k=6)", 256, 6, () =>
         {
             var sel = new CMIMSelector<double>(nFeaturesToSelect: 6, nBins: 6);
-            return sel.FitTransform(xMi, yMi).Rows;
+            return sel.FitTransform(xMi, yMi);
         });
 
-        RunBench("JointMISelector(256x24,bins=6,k=6)", () =>
+        RunBench("JointMISelector(256x24,bins=6,k=6)", 256, 6, () =>
         {
             var sel = new JointMISelector<double>(nFeaturesToSelect: 6, nBins: 6, redundancyPenalty: 1.0);
-            return sel.FitTransform(xMi, yMi).Rows;
+            return sel.FitTransform(xMi, yMi);
         });
 
-        RunBench("DistanceCorrelationSelector(128x16)", () =>
+        RunBench("DistanceCorrelationSelector(128x16)", 128, 6, () =>
         {
             var sel = new AiDotNet.Preprocessing.FeatureSelection.Nonlinear.DistanceCorrelationSelector<double>(nFeaturesToSelect: 6);
-            return sel.FitTransform(xPair, yPair).Rows;
+            return sel.FitTransform(xPair, yPair);
         });
 
-        RunBench("HilbertSchmidtSelector(128x16)", () =>
+        RunBench("HilbertSchmidtSelector(128x16)", 128, 6, () =>
         {
             var sel = new HilbertSchmidtSelector<double>(nFeaturesToSelect: 6, kernelWidth: 1.0);
-            return sel.FitTransform(xPair, yPair).Rows;
+            return sel.FitTransform(xPair, yPair);
         });
 
-        RunBench("KendallTauSelector(128x16)", () =>
+        RunBench("KendallTauSelector(128x16)", 128, 6, () =>
         {
             var sel = new KendallTauSelector<double>(nFeaturesToSelect: 6);
-            return sel.FitTransform(xPair, yPair).Rows;
+            return sel.FitTransform(xPair, yPair);
         });
 
-        RunBench("QuantileDispersionSelector(256x32)", () =>
+        RunBench("QuantileDispersionSelector(256x32)", 256, 8, () =>
         {
             var sel = new QuantileDispersionSelector<double>(nFeaturesToSelect: 8);
-            return sel.FitTransform(xQuant).Rows;
+            return sel.FitTransform(xQuant);
         });
     }
 
-    private void RunBench(string name, Func<int> action)
+    private void RunBench(string name, int expectedRows, int expectedColumns, Func<Matrix<double>> action)
     {
         const int warmup = 2;
         const int runs = 7;
         for (int i = 0; i < warmup; i++)
         {
-            Assert.True(action() > 0);
+            var warm = action();
+            Assert.Equal(expectedRows, warm.Rows);
+            Assert.Equal(expectedColumns, warm.Columns);
         }
 
         var ms = new double[runs];
@@ -419,12 +421,15 @@ public class BaseClassWave90HotpathTests
         {
             long allocBefore = AllocationMeter.GetAllocatedBytes();
             long t0 = Stopwatch.GetTimestamp();
-            int sink = action();
+            var result = action();
             long t1 = Stopwatch.GetTimestamp();
             long allocAfter = AllocationMeter.GetAllocatedBytes();
-            Assert.True(sink > 0);
+            Assert.Equal(expectedRows, result.Rows);
+            Assert.Equal(expectedColumns, result.Columns);
             ms[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
             bytes[i] = allocAfter - allocBefore;
+            Assert.True(ms[i] >= 0.0);
+            Assert.True(bytes[i] >= 0);
         }
 
         Array.Sort(ms);

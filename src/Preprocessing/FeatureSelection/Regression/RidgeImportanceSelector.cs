@@ -230,9 +230,9 @@ public class RidgeImportanceSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
                 ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(coefSpan));
                 for (int j = 0; j < p; j++)
                 {
-                    double c = rhs[j];
-                    absScores[j] = Math.Abs(c);
-                    Unsafe.Add(ref dstRef, j) = (float)c;
+                    float cf = (float)rhs[j];
+                    absScores[j] = Math.Abs(cf);
+                    Unsafe.Add(ref dstRef, j) = cf;
                 }
             }
 
@@ -270,7 +270,8 @@ public class RidgeImportanceSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
 
                     if (i == j)
                     {
-                        if (sum <= 1e-14)
+                        double diagOrig = a[iRow + i];
+                        if (sum <= 0.0 || sum <= 1e-14 * diagOrig)
                             return false;
                         l[iRow + j] = Math.Sqrt(sum);
                     }
@@ -310,59 +311,72 @@ public class RidgeImportanceSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
 
     private static void SolveGaussianElimination(double[] a, double[] b, int p)
     {
-        for (int col = 0; col < p; col++)
+        double[] diagScales = ArrayPool<double>.Shared.Rent(p);
+        try
         {
-            int pivot = col;
-            double maxAbs = Math.Abs(a[col * p + col]);
-            for (int r = col + 1; r < p; r++)
+            for (int i = 0; i < p; i++)
+                diagScales[i] = Math.Abs(a[i * p + i]);
+
+            for (int col = 0; col < p; col++)
             {
-                double av = Math.Abs(a[r * p + col]);
-                if (av > maxAbs)
+                int pivot = col;
+                double maxAbs = Math.Abs(a[col * p + col]);
+                for (int r = col + 1; r < p; r++)
                 {
-                    maxAbs = av;
-                    pivot = r;
+                    double av = Math.Abs(a[r * p + col]);
+                    if (av > maxAbs)
+                    {
+                        maxAbs = av;
+                        pivot = r;
+                    }
+                }
+
+                if (pivot != col)
+                {
+                    int pRow = pivot * p;
+                    int cRow = col * p;
+                    for (int k = col; k < p; k++)
+                    {
+                        double tmp = a[cRow + k];
+                        a[cRow + k] = a[pRow + k];
+                        a[pRow + k] = tmp;
+                    }
+                    double tb = b[col];
+                    b[col] = b[pivot];
+                    b[pivot] = tb;
+                }
+
+                double diag = a[col * p + col];
+                double tol = 1e-14 * diagScales[col];
+                if (diag == 0.0 || Math.Abs(diag) < tol)
+                    continue;
+
+                double invDiag = 1.0 / diag;
+                for (int r = col + 1; r < p; r++)
+                {
+                    int rRow = r * p;
+                    double factor = a[rRow + col] * invDiag;
+                    int cRow = col * p;
+                    for (int k = col + 1; k < p; k++)
+                        a[rRow + k] -= factor * a[cRow + k];
+                    b[r] -= factor * b[col];
                 }
             }
 
-            if (pivot != col)
+            for (int i = p - 1; i >= 0; i--)
             {
-                int pRow = pivot * p;
-                int cRow = col * p;
-                for (int k = col; k < p; k++)
-                {
-                    double tmp = a[cRow + k];
-                    a[cRow + k] = a[pRow + k];
-                    a[pRow + k] = tmp;
-                }
-                double tb = b[col];
-                b[col] = b[pivot];
-                b[pivot] = tb;
-            }
-
-            double diag = a[col * p + col];
-            if (Math.Abs(diag) < 1e-14)
-                continue;
-
-            double invDiag = 1.0 / diag;
-            for (int r = col + 1; r < p; r++)
-            {
-                int rRow = r * p;
-                double factor = a[rRow + col] * invDiag;
-                int cRow = col * p;
-                for (int k = col + 1; k < p; k++)
-                    a[rRow + k] -= factor * a[cRow + k];
-                b[r] -= factor * b[col];
+                int iRow = i * p;
+                double sum = b[i];
+                for (int k = i + 1; k < p; k++)
+                    sum -= a[iRow + k] * b[k];
+                double diag = a[iRow + i];
+                double tol = 1e-14 * diagScales[i];
+                b[i] = (diag != 0.0 && Math.Abs(diag) > tol) ? (sum / diag) : 0.0;
             }
         }
-
-        for (int i = p - 1; i >= 0; i--)
+        finally
         {
-            int iRow = i * p;
-            double sum = b[i];
-            for (int k = i + 1; k < p; k++)
-                sum -= a[iRow + k] * b[k];
-            double diag = a[iRow + i];
-            b[i] = Math.Abs(diag) > 1e-14 ? (sum / diag) : 0.0;
+            ArrayPool<double>.Shared.Return(diagScales);
         }
     }
 

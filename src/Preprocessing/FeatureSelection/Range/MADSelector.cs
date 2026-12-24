@@ -144,8 +144,9 @@ public class MADSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixedCo
 
                     Array.Sort(colBuf, 0, n);
                     double madVal = colBuf[medLo] + medFrac * (colBuf[medHi] - colBuf[medLo]);
-                    scores[j] = madVal;
-                    Unsafe.Add(ref dstRef, j) = (float)madVal;
+                    float storedValue = (float)madVal;
+                    scores[j] = storedValue;
+                    Unsafe.Add(ref dstRef, j) = storedValue;
                 }
             }
 
@@ -251,6 +252,12 @@ public class MADSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixedCo
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();
             int[] cols = _selectedIndices;
+
+            for (int j = 0; j < dstCols; j++)
+            {
+                if ((uint)cols[j] >= (uint)srcCols)
+                    throw new ArgumentOutOfRangeException(nameof(data), $"Column index {cols[j]} is out of range [0, {srcCols}).");
+            }
 
             for (int i = 0; i < rows; i++)
             {

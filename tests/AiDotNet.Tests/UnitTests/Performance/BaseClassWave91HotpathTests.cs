@@ -343,57 +343,142 @@ public class BaseClassWave91HotpathTests
         var data = CreateDataDouble(512, 64, 9199);
         var target = CreateTargetDouble(data, 9198);
 
-        RunBench("QuantileRatioSelector.FitTransform", 5, () =>
+        QuantileRatioSelector<double>? qrSel = null;
+        Matrix<double>? qrRes = null;
+        RunBench("QuantileRatioSelector.FitTransform", 5, data.Rows, 16, () =>
         {
-            var s = new QuantileRatioSelector<double>(nFeaturesToSelect: 16);
-            s.FitTransform(data);
+            qrSel = new QuantileRatioSelector<double>(nFeaturesToSelect: 16);
+            qrRes = qrSel.FitTransform(data);
+            return qrRes;
         });
+        Assert.NotNull(qrSel);
+        Assert.NotNull(qrRes);
+        if (qrSel is not null && qrRes is not null)
+        {
+            AssertSelectedColumnsMatch(data, qrRes, qrSel.SelectedIndices, expectedColumns: 16);
+        }
 
-        RunBench("IQRSelector.FitTransform", 5, () =>
+        IQRSelector<double>? iqrSel = null;
+        Matrix<double>? iqrRes = null;
+        RunBench("IQRSelector.FitTransform", 5, data.Rows, 16, () =>
         {
-            var s = new IQRSelector<double>(nFeaturesToSelect: 16);
-            s.FitTransform(data);
+            iqrSel = new IQRSelector<double>(nFeaturesToSelect: 16);
+            iqrRes = iqrSel.FitTransform(data);
+            return iqrRes;
         });
+        Assert.NotNull(iqrSel);
+        Assert.NotNull(iqrRes);
+        if (iqrSel is not null && iqrRes is not null)
+        {
+            AssertSelectedColumnsMatch(data, iqrRes, iqrSel.SelectedIndices, expectedColumns: 16);
+        }
 
-        RunBench("MADSelector.FitTransform", 5, () =>
+        MADSelector<double>? madSel = null;
+        Matrix<double>? madRes = null;
+        RunBench("MADSelector.FitTransform", 5, data.Rows, 16, () =>
         {
-            var s = new MADSelector<double>(nFeaturesToSelect: 16);
-            s.FitTransform(data);
+            madSel = new MADSelector<double>(nFeaturesToSelect: 16);
+            madRes = madSel.FitTransform(data);
+            return madRes;
         });
+        Assert.NotNull(madSel);
+        Assert.NotNull(madRes);
+        if (madSel is not null && madRes is not null)
+        {
+            AssertSelectedColumnsMatch(data, madRes, madSel.SelectedIndices, expectedColumns: 16);
+        }
 
-        RunBench("PercentileRangeSelector.FitTransform", 5, () =>
+        PercentileRangeSelector<double>? prSel = null;
+        Matrix<double>? prRes = null;
+        RunBench("PercentileRangeSelector.FitTransform", 5, data.Rows, 16, () =>
         {
-            var s = new PercentileRangeSelector<double>(nFeaturesToSelect: 16);
-            s.FitTransform(data);
+            prSel = new PercentileRangeSelector<double>(nFeaturesToSelect: 16);
+            prRes = prSel.FitTransform(data);
+            return prRes;
         });
+        Assert.NotNull(prSel);
+        Assert.NotNull(prRes);
+        if (prSel is not null && prRes is not null)
+        {
+            AssertSelectedColumnsMatch(data, prRes, prSel.SelectedIndices, expectedColumns: 16);
+        }
 
-        RunBench("MinimalRedundancySelector.FitTransform", 5, () =>
+        MinimalRedundancySelector<double>? mrmrSel = null;
+        Matrix<double>? mrmrRes = null;
+        RunBench("MinimalRedundancySelector.FitTransform", 5, data.Rows, 16, () =>
         {
-            var s = new MinimalRedundancySelector<double>(nFeaturesToSelect: 16);
-            s.FitTransform(data, target);
+            mrmrSel = new MinimalRedundancySelector<double>(nFeaturesToSelect: 16);
+            mrmrRes = mrmrSel.FitTransform(data, target);
+            return mrmrRes;
         });
+        Assert.NotNull(mrmrSel);
+        Assert.NotNull(mrmrRes);
+        if (mrmrSel is not null && mrmrRes is not null)
+        {
+            AssertSelectedColumnsMatch(data, mrmrRes, mrmrSel.SelectedIndices, expectedColumns: 16);
+        }
 
-        RunBench("CosineSimilaritySelector.FitTransform", 5, () =>
+        CosineSimilaritySelector<double>? cosSel = null;
+        Matrix<double>? cosRes = null;
+        RunBench("CosineSimilaritySelector.FitTransform", 5, data.Rows, 16, () =>
         {
-            var s = new CosineSimilaritySelector<double>(nFeaturesToSelect: 16);
-            s.FitTransform(data, target);
+            cosSel = new CosineSimilaritySelector<double>(nFeaturesToSelect: 16);
+            cosRes = cosSel.FitTransform(data, target);
+            return cosRes;
         });
+        Assert.NotNull(cosSel);
+        Assert.NotNull(cosRes);
+        if (cosSel is not null && cosRes is not null)
+        {
+            AssertSelectedColumnsMatch(data, cosRes, cosSel.SelectedIndices, expectedColumns: 16);
+        }
     }
 
-    private void RunBench(string name, int iters, Action action)
+    private static void AssertSelectedColumnsMatch(Matrix<double> source, Matrix<double> result, int[]? selectedIndices, int expectedColumns)
     {
-        action(); // warmup
+        Assert.NotNull(selectedIndices);
+        if (selectedIndices is null)
+        {
+            return;
+        }
+
+        Assert.Equal(expectedColumns, selectedIndices.Length);
+        Assert.Equal(source.Rows, result.Rows);
+        Assert.Equal(expectedColumns, result.Columns);
+        for (int i = 0; i < result.Rows; i++)
+        {
+            for (int j = 0; j < result.Columns; j++)
+            {
+                Assert.Equal(source[i, selectedIndices[j]], result[i, j]);
+            }
+        }
+    }
+
+    private void RunBench(string name, int iters, int expectedRows, int expectedColumns, Func<Matrix<double>> action)
+    {
+        var warmup = action();
+        Assert.Equal(expectedRows, warmup.Rows);
+        Assert.Equal(expectedColumns, warmup.Columns);
 
         var timesMs = new double[iters];
+        var results = new Matrix<double>[iters];
         long allocBefore = AllocationMeter.GetAllocatedBytes();
         for (int i = 0; i < iters; i++)
         {
             long t0 = Stopwatch.GetTimestamp();
-            action();
+            results[i] = action();
             long t1 = Stopwatch.GetTimestamp();
             timesMs[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
         }
         long allocTotal = AllocationMeter.GetAllocatedBytes() - allocBefore;
+
+        for (int i = 0; i < iters; i++)
+        {
+            Assert.Equal(expectedRows, results[i].Rows);
+            Assert.Equal(expectedColumns, results[i].Columns);
+            Assert.True(timesMs[i] >= 0.0);
+        }
+        Assert.True(allocTotal >= 0);
 
         Array.Sort(timesMs);
         double medianMs = timesMs[iters / 2];

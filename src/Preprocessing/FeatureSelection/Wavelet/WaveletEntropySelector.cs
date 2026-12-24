@@ -130,7 +130,13 @@ public class WaveletEntropySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>
     {
         var bufA = ArrayPool<double>.Shared.Rent(n);
         var bufB = ArrayPool<double>.Shared.Rent(Math.Max(1, n >> 1));
-        int maxBands = Math.Max(1, _decompositionLevel + 1);
+        int maxBands = 1;
+        for (int remaining = n, level = 0;
+             level < _decompositionLevel && remaining >= 2;
+             level++, remaining >>= 1)
+        {
+            maxBands++;
+        }
         var energies = ArrayPool<double>.Shared.Rent(maxBands);
         var scores = ArrayPool<double>.Shared.Rent(p);
 
@@ -317,6 +323,12 @@ public class WaveletEntropySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>
         var result = new Matrix<T>(rows, dstCols);
         if (rows == 0 || dstCols == 0)
             return result;
+
+        for (int j = 0; j < dstCols; j++)
+        {
+            if ((uint)columns[j] >= (uint)srcCols)
+                throw new ArgumentOutOfRangeException(nameof(columns), $"Column index {columns[j]} is out of range [0, {srcCols}).");
+        }
 
         var srcSpan = data.AsSpan();
         var dstSpan = result.AsWritableSpan();

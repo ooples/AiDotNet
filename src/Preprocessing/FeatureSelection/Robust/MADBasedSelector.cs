@@ -140,8 +140,9 @@ public class MADBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFi
 
                     Array.Sort(colBuf, 0, n);
                     double madVal = colBuf[medLo] + medFrac * (colBuf[medHi] - colBuf[medLo]);
-                    scores[j] = madVal;
-                    Unsafe.Add(ref dstRef, j) = (float)madVal;
+                    float madFloat = (float)madVal;
+                    scores[j] = madFloat;
+                    Unsafe.Add(ref dstRef, j) = madFloat;
                 }
             }
 

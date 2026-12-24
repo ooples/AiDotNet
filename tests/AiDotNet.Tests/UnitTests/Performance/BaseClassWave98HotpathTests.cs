@@ -397,42 +397,42 @@ public class BaseClassWave98HotpathTests
         var (xCls, yCls) = MakeClassDataDouble(512, 64, 4, 809);
         var xTemp = MakeTemporalDataDouble(512, 64, 909);
 
-        RunBench("ReliefMLC", 3, () =>
+        RunBench("ReliefMLC", 3, xMl.Rows, 8, () =>
         {
             var sel = new ReliefMLC<double>(nFeaturesToSelect: 8, nNeighbors: 5, nIterations: 48, randomState: 42);
             sel.Fit(xMl, yMl);
             return sel.Transform(xMl);
         });
 
-        RunBench("HotellingT2Selector", 5, () =>
+        RunBench("HotellingT2Selector", 5, xBin.Rows, 12, () =>
         {
             var sel = new HotellingT2Selector<double>(nFeaturesToSelect: 12);
             sel.Fit(xBin, yBin);
             return sel.Transform(xBin);
         });
 
-        RunBench("MANOVASelector", 5, () =>
+        RunBench("MANOVASelector", 5, xCls.Rows, 12, () =>
         {
             var sel = new MANOVASelector<double>(nFeaturesToSelect: 12);
             sel.Fit(xCls, yCls);
             return sel.Transform(xCls);
         });
 
-        RunBench("AutocorrelationSelector", 5, () =>
+        RunBench("AutocorrelationSelector", 5, xTemp.Rows, 12, () =>
         {
             var sel = new AutocorrelationSelector<double>(nFeaturesToSelect: 12, maxLag: 12);
             sel.Fit(xTemp);
             return sel.Transform(xTemp);
         });
 
-        RunBench("SeasonalitySelector", 5, () =>
+        RunBench("SeasonalitySelector", 5, xTemp.Rows, 12, () =>
         {
             var sel = new SeasonalitySelector<double>(nFeaturesToSelect: 12, minPeriod: 2, maxPeriod: 16);
             sel.Fit(xTemp);
             return sel.Transform(xTemp);
         });
 
-        RunBench("TrendSelector", 5, () =>
+        RunBench("TrendSelector", 5, xTemp.Rows, 12, () =>
         {
             var sel = new TrendSelector<double>(nFeaturesToSelect: 12);
             sel.Fit(xTemp);
@@ -440,10 +440,11 @@ public class BaseClassWave98HotpathTests
         });
     }
 
-    private void RunBench(string name, int iterations, Func<Matrix<double>> action)
+    private void RunBench(string name, int iterations, int expectedRows, int expectedColumns, Func<Matrix<double>> action)
     {
         var warm = action();
-        Assert.True(warm.Rows > 0);
+        Assert.Equal(expectedRows, warm.Rows);
+        Assert.Equal(expectedColumns, warm.Columns);
 
         var timesMs = new double[iterations];
         long totalAlloc = 0;
@@ -455,9 +456,13 @@ public class BaseClassWave98HotpathTests
             long t1 = Stopwatch.GetTimestamp();
             long allocAfter = AllocationMeter.GetAllocatedBytes();
 
-            Assert.True(res.Columns > 0);
+            Assert.Equal(expectedRows, res.Rows);
+            Assert.Equal(expectedColumns, res.Columns);
             timesMs[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
-            totalAlloc += (allocAfter - allocBefore);
+            long iterAlloc = allocAfter - allocBefore;
+            Assert.True(timesMs[i] >= 0.0);
+            Assert.True(iterAlloc >= 0);
+            totalAlloc += iterAlloc;
         }
 
         Array.Sort(timesMs);

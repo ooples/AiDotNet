@@ -400,42 +400,42 @@ public class BaseClassWave97HotpathTests
 
         var (xMl, yMl) = MakeMultiLabelDataDouble(512, 64, 6, 808);
 
-        RunBench("GroupLassoSelector", 3, () =>
+        RunBench("GroupLassoSelector", 3, xReg.Rows, 8, () =>
         {
             var sel = new GroupLassoSelector<double>(nFeaturesToSelect: 8, alpha: 0.1, groupAssignments: groups, maxIterations: 40);
             sel.Fit(xReg, yReg);
             return sel.Transform(xReg);
         });
 
-        RunBench("SparseGroupLassoSelector", 3, () =>
+        RunBench("SparseGroupLassoSelector", 3, xReg.Rows, 8, () =>
         {
             var sel = new SparseGroupLassoSelector<double>(nFeaturesToSelect: 8, alpha: 0.1, groupRatio: 0.5, groupIndices: groups);
             sel.Fit(xReg, yReg);
             return sel.Transform(xReg);
         });
 
-        RunBench("SparseGroupLasso", 3, () =>
+        RunBench("SparseGroupLasso", 3, xReg.Rows, 8, () =>
         {
             var sel = new SparseGroupLasso<double>(nFeaturesToSelect: 8, alpha: 0.1, l1Ratio: 0.5, groups: groups, maxIterations: 40);
             sel.Fit(xReg, yReg);
             return sel.Transform(xReg);
         });
 
-        RunBench("LaplacianScoreSelector", 3, () =>
+        RunBench("LaplacianScoreSelector", 3, xReg.Rows, 8, () =>
         {
             var sel = new LaplacianScoreSelector<double>(nFeaturesToSelect: 8, nNeighbors: 10, sigma: 1.5);
             sel.Fit(xReg);
             return sel.Transform(xReg);
         });
 
-        RunBench("MLMI", 5, () =>
+        RunBench("MLMI", 5, xMl.Rows, 12, () =>
         {
             var sel = new MLMI<double>(nFeaturesToSelect: 12, nBins: 10, considerLabelCorrelations: true);
             sel.Fit(xMl, yMl);
             return sel.Transform(xMl);
         });
 
-        RunBench("MultiLabelMutualInformation", 5, () =>
+        RunBench("MultiLabelMutualInformation", 5, xMl.Rows, 12, () =>
         {
             var sel = new MultiLabelMutualInformation<double>(
                 nFeaturesToSelect: 12, nBins: 10, aggregation: MultiLabelMutualInformation<double>.AggregationMethod.Average);
@@ -444,11 +444,12 @@ public class BaseClassWave97HotpathTests
         });
     }
 
-    private void RunBench(string name, int iterations, Func<Matrix<double>> action)
+    private void RunBench(string name, int iterations, int expectedRows, int expectedColumns, Func<Matrix<double>> action)
     {
         // Warmup
         var warm = action();
-        Assert.True(warm.Rows > 0);
+        Assert.Equal(expectedRows, warm.Rows);
+        Assert.Equal(expectedColumns, warm.Columns);
 
         var timesMs = new double[iterations];
         long totalAlloc = 0;
@@ -460,9 +461,13 @@ public class BaseClassWave97HotpathTests
             long t1 = Stopwatch.GetTimestamp();
             long allocAfter = AllocationMeter.GetAllocatedBytes();
 
-            Assert.True(res.Columns > 0);
+            Assert.Equal(expectedRows, res.Rows);
+            Assert.Equal(expectedColumns, res.Columns);
             timesMs[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
-            totalAlloc += (allocAfter - allocBefore);
+            long iterAlloc = allocAfter - allocBefore;
+            Assert.True(timesMs[i] >= 0.0);
+            Assert.True(iterAlloc >= 0);
+            totalAlloc += iterAlloc;
         }
 
         Array.Sort(timesMs);

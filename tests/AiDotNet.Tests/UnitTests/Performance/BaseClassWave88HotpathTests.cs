@@ -380,50 +380,52 @@ public class BaseClassWave88HotpathTests
         var yKernelCont = MakeContinuousTarget(xKernel, 8896);
         var yKernelCls = MakeClassTarget(128, 3, 8895);
 
-        RunBench("ConditionalEntropySelector(256x24,bins=10)", () =>
+        RunBench("ConditionalEntropySelector(256x24,bins=10)", 256, 6, () =>
         {
             var sel = new ConditionalEntropySelector<double>(nFeaturesToSelect: 6, nBins: 10);
-            return sel.FitTransform(xLarge, yCont).Rows;
+            return sel.FitTransform(xLarge, yCont);
         });
 
-        RunBench("InteractionInformationSelector(256x24,bins=6)", () =>
+        RunBench("InteractionInformationSelector(256x24,bins=6)", 256, 6, () =>
         {
             var sel = new InteractionInformationSelector<double>(nFeaturesToSelect: 6, nBins: 6);
-            return sel.FitTransform(xLarge, yCont).Rows;
+            return sel.FitTransform(xLarge, yCont);
         });
 
-        RunBench("SynergySelector(256x24,bins=5)", () =>
+        RunBench("SynergySelector(256x24,bins=5)", 256, 6, () =>
         {
             var sel = new SynergySelector<double>(nFeaturesToSelect: 6, nBins: 5);
-            return sel.FitTransform(xLarge, yCont).Rows;
+            return sel.FitTransform(xLarge, yCont);
         });
 
-        RunBench("InteractionStrengthSelector(256x24,top=5)", () =>
+        RunBench("InteractionStrengthSelector(256x24,top=5)", 256, 6, () =>
         {
             var sel = new InteractionStrengthSelector<double>(nFeaturesToSelect: 6, topInteractions: 5);
-            return sel.FitTransform(xLarge, yCont).Rows;
+            return sel.FitTransform(xLarge, yCont);
         });
 
-        RunBench("HSICSelector(128x16)", () =>
+        RunBench("HSICSelector(128x16)", 128, 6, () =>
         {
             var sel = new HSICSelector<double>(nFeaturesToSelect: 6, gammaX: 0.5, gammaY: 0.5);
-            return sel.FitTransform(xKernel, yKernelCont).Rows;
+            return sel.FitTransform(xKernel, yKernelCont);
         });
 
-        RunBench("KernelFisherSelector(128x16)", () =>
+        RunBench("KernelFisherSelector(128x16)", 128, 6, () =>
         {
             var sel = new KernelFisherSelector<double>(nFeaturesToSelect: 6, gamma: 0.5);
-            return sel.FitTransform(xKernel, yKernelCls).Rows;
+            return sel.FitTransform(xKernel, yKernelCls);
         });
     }
 
-    private void RunBench(string name, Func<int> action)
+    private void RunBench(string name, int expectedRows, int expectedColumns, Func<Matrix<double>> action)
     {
         const int warmup = 2;
         const int runs = 7;
         for (int i = 0; i < warmup; i++)
         {
-            Assert.True(action() > 0);
+            var warm = action();
+            Assert.Equal(expectedRows, warm.Rows);
+            Assert.Equal(expectedColumns, warm.Columns);
         }
 
         var ms = new double[runs];
@@ -432,12 +434,15 @@ public class BaseClassWave88HotpathTests
         {
             long allocBefore = AllocationMeter.GetAllocatedBytes();
             long t0 = Stopwatch.GetTimestamp();
-            int sink = action();
+            var result = action();
             long t1 = Stopwatch.GetTimestamp();
             long allocAfter = AllocationMeter.GetAllocatedBytes();
-            Assert.True(sink > 0);
+            Assert.Equal(expectedRows, result.Rows);
+            Assert.Equal(expectedColumns, result.Columns);
             ms[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
             bytes[i] = allocAfter - allocBefore;
+            Assert.True(ms[i] >= 0.0);
+            Assert.True(bytes[i] >= 0);
         }
 
         Array.Sort(ms);

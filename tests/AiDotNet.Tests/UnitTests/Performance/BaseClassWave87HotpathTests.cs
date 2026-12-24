@@ -449,50 +449,115 @@ public class BaseClassWave87HotpathTests
         var xText = MakeTextMatrix(256, 32, 8796);
         var yCls = MakeClassTarget(256, 4, 8795);
 
-        RunBench("BayesianNetworkSelector(256x32)", () =>
+        var bnCheck = new BayesianNetworkSelector<double>(nFeaturesToSelect: 8);
+        var bnOut = bnCheck.FitTransform(xLarge, yCont);
+        AssertSelectedColumnsMatch(xLarge, bnOut, bnCheck.SelectedIndices, expectedColumns: 8);
+
+        RunBench("BayesianNetworkSelector(256x32)", xLarge.Rows, 8, () =>
         {
             var sel = new BayesianNetworkSelector<double>(nFeaturesToSelect: 8);
-            return sel.FitTransform(xLarge, yCont).Rows;
+            return sel.FitTransform(xLarge, yCont);
         });
 
-        RunBench("BudgetConstrainedFS(256x32)", () =>
+        var budgetCheck = new BudgetConstrainedFS<double>(budget: 45.0, featureCosts: costs);
+        var budgetOut = budgetCheck.FitTransform(xLarge, yCont);
+        var budgetSelected = budgetCheck.SelectedIndices;
+        Assert.NotNull(budgetSelected);
+        if (budgetSelected is not null)
+        {
+            Assert.True(budgetSelected.Length > 0);
+            AssertSelectedColumnsMatch(xLarge, budgetOut, budgetSelected, expectedColumns: budgetSelected.Length);
+            double totalCost = 0.0;
+            for (int j = 0; j < budgetSelected.Length; j++)
+            {
+                totalCost += costs[budgetSelected[j]];
+            }
+            Assert.True(totalCost <= 45.0 + 1e-10);
+            Assert.True(budgetCheck.UsedBudget <= 45.0 + 1e-10);
+            Assert.True(Math.Abs(budgetCheck.UsedBudget - totalCost) <= 1e-10);
+        }
+
+        RunBench("BudgetConstrainedFS(256x32)", xLarge.Rows, budgetOut.Columns, () =>
         {
             var sel = new BudgetConstrainedFS<double>(budget: 45.0, featureCosts: costs);
-            return sel.FitTransform(xLarge, yCont).Rows;
+            return sel.FitTransform(xLarge, yCont);
         });
 
-        RunBench("CostSensitiveFS(256x32)", () =>
+        var csCheck = new CostSensitiveFS<double>(nFeaturesToSelect: 8, costWeight: 0.4, featureCosts: costs);
+        var csOut = csCheck.FitTransform(xLarge, yCont);
+        AssertSelectedColumnsMatch(xLarge, csOut, csCheck.SelectedIndices, expectedColumns: 8);
+
+        RunBench("CostSensitiveFS(256x32)", xLarge.Rows, 8, () =>
         {
             var sel = new CostSensitiveFS<double>(nFeaturesToSelect: 8, costWeight: 0.4, featureCosts: costs);
-            return sel.FitTransform(xLarge, yCont).Rows;
+            return sel.FitTransform(xLarge, yCont);
         });
 
-        RunBench("FairFeatureSelector(256x32)", () =>
+        var fairCheck = new FairFeatureSelector<double>(nFeaturesToSelect: 8, protectedAttributeIndex: 1, fairnessWeight: 0.5);
+        var fairOut = fairCheck.FitTransform(xLarge, yCont);
+        AssertSelectedColumnsMatch(xLarge, fairOut, fairCheck.SelectedIndices, expectedColumns: 8);
+
+        RunBench("FairFeatureSelector(256x32)", xLarge.Rows, 8, () =>
         {
             var sel = new FairFeatureSelector<double>(nFeaturesToSelect: 8, protectedAttributeIndex: 1, fairnessWeight: 0.5);
-            return sel.FitTransform(xLarge, yCont).Rows;
+            return sel.FitTransform(xLarge, yCont);
         });
 
-        RunBench("ConstraintBasedSelector(256x32)", () =>
+        var cbCheck = new ConstraintBasedSelector<double>(nFeaturesToSelect: 8, mandatoryFeatures: new[] { 2 }, forbiddenFeatures: new[] { 0 }, featureGroups: new[] { new[] { 4, 5 } });
+        var cbOut = cbCheck.FitTransform(xLarge, yCont);
+        AssertSelectedColumnsMatch(xLarge, cbOut, cbCheck.SelectedIndices, expectedColumns: 8);
+        if (cbCheck.SelectedIndices is not null)
+        {
+            Assert.Contains(2, cbCheck.SelectedIndices);
+            Assert.DoesNotContain(0, cbCheck.SelectedIndices);
+        }
+
+        RunBench("ConstraintBasedSelector(256x32)", xLarge.Rows, 8, () =>
         {
             var sel = new ConstraintBasedSelector<double>(nFeaturesToSelect: 8, mandatoryFeatures: new[] { 2 }, forbiddenFeatures: new[] { 0 }, featureGroups: new[] { new[] { 4, 5 } });
-            return sel.FitTransform(xLarge, yCont).Rows;
+            return sel.FitTransform(xLarge, yCont);
         });
 
-        RunBench("TextFeatureSelector(256x32,chi2)", () =>
+        var textCheck = new TextFeatureSelector<double>(nFeaturesToSelect: 8, minDocumentFrequency: 0.05, maxDocumentFrequency: 0.95, useChiSquare: true);
+        var textOut = textCheck.FitTransform(xText, yCls);
+        AssertSelectedColumnsMatch(xText, textOut, textCheck.SelectedIndices, expectedColumns: 8);
+
+        RunBench("TextFeatureSelector(256x32,chi2)", xText.Rows, 8, () =>
         {
             var sel = new TextFeatureSelector<double>(nFeaturesToSelect: 8, minDocumentFrequency: 0.05, maxDocumentFrequency: 0.95, useChiSquare: true);
-            return sel.FitTransform(xText, yCls).Rows;
+            return sel.FitTransform(xText, yCls);
         });
     }
 
-    private void RunBench(string name, Func<int> action)
+    private static void AssertSelectedColumnsMatch(Matrix<double> source, Matrix<double> result, int[]? selectedIndices, int expectedColumns)
+    {
+        Assert.NotNull(selectedIndices);
+        if (selectedIndices is null)
+        {
+            return;
+        }
+
+        Assert.Equal(expectedColumns, selectedIndices.Length);
+        Assert.Equal(source.Rows, result.Rows);
+        Assert.Equal(expectedColumns, result.Columns);
+        for (int i = 0; i < result.Rows; i++)
+        {
+            for (int j = 0; j < result.Columns; j++)
+            {
+                Assert.Equal(source[i, selectedIndices[j]], result[i, j]);
+            }
+        }
+    }
+
+    private void RunBench(string name, int expectedRows, int expectedColumns, Func<Matrix<double>> action)
     {
         const int warmup = 2;
         const int runs = 7;
         for (int i = 0; i < warmup; i++)
         {
-            Assert.True(action() > 0);
+            var warm = action();
+            Assert.Equal(expectedRows, warm.Rows);
+            Assert.Equal(expectedColumns, warm.Columns);
         }
 
         var ms = new double[runs];
@@ -501,12 +566,15 @@ public class BaseClassWave87HotpathTests
         {
             long allocBefore = AllocationMeter.GetAllocatedBytes();
             long t0 = Stopwatch.GetTimestamp();
-            int sink = action();
+            var result = action();
             long t1 = Stopwatch.GetTimestamp();
             long allocAfter = AllocationMeter.GetAllocatedBytes();
-            Assert.True(sink > 0);
+            Assert.Equal(expectedRows, result.Rows);
+            Assert.Equal(expectedColumns, result.Columns);
             ms[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
             bytes[i] = allocAfter - allocBefore;
+            Assert.True(ms[i] >= 0.0);
+            Assert.True(bytes[i] >= 0);
         }
 
         Array.Sort(ms);

@@ -377,57 +377,112 @@ public class BaseClassWave94HotpathTests
         var tauData = CreateTimeSeriesDouble(256, 32, 9497);
         var tauTarget = CreateContinuousTargetDouble(tauData, 9496);
 
-        RunBench("AutocorrelationFS.FitTransform", 5, () =>
+        var acCheck = new AutocorrelationFS<double>(nFeaturesToSelect: 16, maxLag: 10);
+        var acOut = acCheck.FitTransform(data);
+        AssertSelectedColumnsMatch(data, acOut, acCheck.SelectedIndices, expectedColumns: 16);
+
+        RunBench("AutocorrelationFS.FitTransform", 5, data.Rows, 16, () =>
         {
             var s = new AutocorrelationFS<double>(nFeaturesToSelect: 16, maxLag: 10);
-            s.FitTransform(data);
+            return s.FitTransform(data);
         });
 
-        RunBench("LaggedCorrelationSelector.FitTransform", 5, () =>
+        var lcCheck = new LaggedCorrelationSelector<double>(nFeaturesToSelect: 16, minLag: 0, maxLag: 10);
+        var lcOut = lcCheck.FitTransform(data, contTarget);
+        AssertSelectedColumnsMatch(data, lcOut, lcCheck.SelectedIndices, expectedColumns: 16);
+
+        RunBench("LaggedCorrelationSelector.FitTransform", 5, data.Rows, 16, () =>
         {
             var s = new LaggedCorrelationSelector<double>(nFeaturesToSelect: 16, minLag: 0, maxLag: 10);
-            s.FitTransform(data, contTarget);
+            return s.FitTransform(data, contTarget);
         });
 
-        RunBench("SeasonalityFS.FitTransform", 5, () =>
+        var seaCheck = new SeasonalityFS<double>(nFeaturesToSelect: 16);
+        var seaOut = seaCheck.FitTransform(data);
+        AssertSelectedColumnsMatch(data, seaOut, seaCheck.SelectedIndices, expectedColumns: 16);
+
+        RunBench("SeasonalityFS.FitTransform", 5, data.Rows, 16, () =>
         {
             var s = new SeasonalityFS<double>(nFeaturesToSelect: 16);
-            s.FitTransform(data);
+            return s.FitTransform(data);
         });
 
-        RunBench("ANOVASelector.FitTransform", 5, () =>
+        var anovaCheck = new ANOVASelector<double>(nFeaturesToSelect: 16);
+        var anovaOut = anovaCheck.FitTransform(data, clsTarget);
+        AssertSelectedColumnsMatch(data, anovaOut, anovaCheck.SelectedIndices, expectedColumns: 16);
+
+        RunBench("ANOVASelector.FitTransform", 5, data.Rows, 16, () =>
         {
             var s = new ANOVASelector<double>(nFeaturesToSelect: 16);
-            s.FitTransform(data, clsTarget);
+            return s.FitTransform(data, clsTarget);
         });
 
-        RunBench("KendallTauSelector.FitTransform", 3, () =>
+        var tauCheck = new KendallTauSelector<double>(nFeaturesToSelect: 16);
+        var tauOut = tauCheck.FitTransform(tauData, tauTarget);
+        AssertSelectedColumnsMatch(tauData, tauOut, tauCheck.SelectedIndices, expectedColumns: 16);
+
+        RunBench("KendallTauSelector.FitTransform", 3, tauData.Rows, 16, () =>
         {
             var s = new KendallTauSelector<double>(nFeaturesToSelect: 16);
-            s.FitTransform(tauData, tauTarget);
+            return s.FitTransform(tauData, tauTarget);
         });
 
-        RunBench("Statistical.SpearmanCorrelationSelector.FitTransform", 5, () =>
+        var spCheck = new SpearmanCorrelationSelector<double>(nFeaturesToSelect: 16);
+        var spOut = spCheck.FitTransform(data, contTarget);
+        AssertSelectedColumnsMatch(data, spOut, spCheck.SelectedIndices, expectedColumns: 16);
+
+        RunBench("Statistical.SpearmanCorrelationSelector.FitTransform", 5, data.Rows, 16, () =>
         {
             var s = new SpearmanCorrelationSelector<double>(nFeaturesToSelect: 16);
-            s.FitTransform(data, contTarget);
+            return s.FitTransform(data, contTarget);
         });
     }
 
-    private void RunBench(string name, int iters, Action action)
+    private static void AssertSelectedColumnsMatch(Matrix<double> source, Matrix<double> result, int[]? selectedIndices, int expectedColumns)
     {
-        action(); // warmup
+        Assert.NotNull(selectedIndices);
+        if (selectedIndices is null)
+        {
+            return;
+        }
+
+        Assert.Equal(expectedColumns, selectedIndices.Length);
+        Assert.Equal(source.Rows, result.Rows);
+        Assert.Equal(expectedColumns, result.Columns);
+        for (int i = 0; i < result.Rows; i++)
+        {
+            for (int j = 0; j < result.Columns; j++)
+            {
+                Assert.Equal(source[i, selectedIndices[j]], result[i, j]);
+            }
+        }
+    }
+
+    private void RunBench(string name, int iters, int expectedRows, int expectedColumns, Func<Matrix<double>> action)
+    {
+        var warmup = action();
+        Assert.Equal(expectedRows, warmup.Rows);
+        Assert.Equal(expectedColumns, warmup.Columns);
 
         var timesMs = new double[iters];
+        var results = new Matrix<double>[iters];
         long allocBefore = AllocationMeter.GetAllocatedBytes();
         for (int i = 0; i < iters; i++)
         {
             long t0 = Stopwatch.GetTimestamp();
-            action();
+            results[i] = action();
             long t1 = Stopwatch.GetTimestamp();
             timesMs[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
         }
         long allocTotal = AllocationMeter.GetAllocatedBytes() - allocBefore;
+
+        for (int i = 0; i < iters; i++)
+        {
+            Assert.Equal(expectedRows, results[i].Rows);
+            Assert.Equal(expectedColumns, results[i].Columns);
+            Assert.True(timesMs[i] >= 0.0);
+        }
+        Assert.True(allocTotal >= 0);
 
         Array.Sort(timesMs);
         double medianMs = timesMs[iters / 2];

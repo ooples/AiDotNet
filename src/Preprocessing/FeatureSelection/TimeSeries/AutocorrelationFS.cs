@@ -213,17 +213,19 @@ public class AutocorrelationFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IF
                         }
                     }
 
-                    scores[j] = best;
-                    Unsafe.Add(ref dstRef, j) = (float)best;
+                    float bestF = (float)best;
+                    scores[j] = bestF;
+                    Unsafe.Add(ref dstRef, j) = bestF;
                 }
             }
 
             _autocorrelationScores = scoreVec;
 
+            double minThreshold = typeof(T) == typeof(float) ? (float)_minAutocorrelation : _minAutocorrelation;
             int eligCount = 0;
             for (int j = 0; j < p; j++)
             {
-                if (scores[j] >= _minAutocorrelation)
+                if (scores[j] >= minThreshold)
                     eligible[eligCount++] = j;
             }
 
@@ -328,30 +330,6 @@ public class AutocorrelationFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IF
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("AutocorrelationFS has not been fitted.");
-
-        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
-        {
-            int rows = data.Rows;
-            int srcCols = data.Columns;
-            int dstCols = _selectedIndices.Length;
-            var result = new Matrix<T>(rows, dstCols);
-            if (rows == 0 || dstCols == 0)
-                return result;
-
-            var srcSpan = data.AsSpan();
-            var dstSpan = result.AsWritableSpan();
-            int[] cols = _selectedIndices;
-
-            for (int i = 0; i < rows; i++)
-            {
-                int srcRow = i * srcCols;
-                int dstRow = i * dstCols;
-                for (int j = 0; j < dstCols; j++)
-                    dstSpan[dstRow + j] = srcSpan[srcRow + cols[j]];
-            }
-
-            return result;
-        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

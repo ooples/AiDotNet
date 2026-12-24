@@ -271,7 +271,13 @@ public class ReliefMLC<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixedCoun
             for (int j = 0; j < p; j++)
             {
                 double r = maxVals[j] - minVals[j];
-                minVals[j] = r >= 1e-10 ? 1.0 / r : 0.0;
+                double cutoff = 1e-10;
+                if (typeof(T) == typeof(float))
+                {
+                    r = (float)r;
+                    cutoff = (float)cutoff;
+                }
+                minVals[j] = r >= cutoff ? 1.0 / r : 0.0;
             }
 
             for (int i = 0; i < n; i++)

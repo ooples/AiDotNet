@@ -181,8 +181,9 @@ public class TrimmedMeanSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                         }
 
                         double v = sumSq * invDenom;
-                        scores[j] = v;
-                        Unsafe.Add(ref dstRef, j) = (float)v;
+                        float vf = (float)v;
+                        scores[j] = vf;
+                        Unsafe.Add(ref dstRef, j) = vf;
                     }
                 }
             }

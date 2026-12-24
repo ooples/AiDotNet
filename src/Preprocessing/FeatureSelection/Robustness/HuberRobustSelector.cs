@@ -284,9 +284,9 @@ public class HuberRobustSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                 ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(coeffSpan));
                 for (int j = 0; j < p; j++)
                 {
-                    double c = Math.Abs(weights[j]);
-                    scores[j] = c;
-                    Unsafe.Add(ref dstRef, j) = (float)c;
+                    float cf = (float)Math.Abs(weights[j]);
+                    scores[j] = cf;
+                    Unsafe.Add(ref dstRef, j) = cf;
                 }
             }
 

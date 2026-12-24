@@ -259,8 +259,9 @@ public class HuberCorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
 
                     double denom = Math.Sqrt(sumWx2 * sumWy2);
                     double s = denom > 1e-10 ? Math.Abs(sumWxy / denom) : 0.0;
-                    scores[j] = s;
-                    Unsafe.Add(ref dstRef, j) = (float)s;
+                    float sf = (float)s;
+                    scores[j] = sf;
+                    Unsafe.Add(ref dstRef, j) = sf;
                 }
             }
 

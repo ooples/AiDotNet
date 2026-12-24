@@ -417,6 +417,12 @@ public class HotellingT2Selector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         if (rows == 0 || dstCols == 0)
             return result;
 
+        for (int j = 0; j < dstCols; j++)
+        {
+            if ((uint)columns[j] >= (uint)srcCols)
+                throw new ArgumentOutOfRangeException(nameof(columns), $"Column index {columns[j]} is out of range [0, {srcCols}).");
+        }
+
         var srcSpan = data.AsSpan();
         var dstSpan = result.AsWritableSpan();
         for (int i = 0; i < rows; i++)

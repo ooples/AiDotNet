@@ -179,7 +179,7 @@ public class LocalBinaryPatternSelector<T> : TransformerBase<T, Matrix<T>, Matri
                         for (int k = halfNeighbor; k >= -halfNeighbor; k--)
                         {
                             if (k == 0) continue;
-                            code = (code << 1) | (colVals[centerIdx + k] >= centerVal ? 1 : 0);
+                            code = (code << 1) | (colVals[centerIdx + k] < centerVal ? 0 : 1);
                         }
                         counts[code]++;
                     }

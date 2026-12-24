@@ -118,7 +118,6 @@ public class L1RegularizationSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
         double[] coef = ArrayPool<double>.Shared.Rent(p);
         double[] mom = ArrayPool<double>.Shared.Rent(p);
         double[] next = ArrayPool<double>.Shared.Rent(p);
-        double[] eigVec = ArrayPool<double>.Shared.Rent(p);
         double[] absScores = ArrayPool<double>.Shared.Rent(p);
 
         try
@@ -247,7 +246,7 @@ public class L1RegularizationSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
                 }
             }
 
-            double lipschitz = EstimateLargestEigenvalue(hessian, eigVec, next, p);
+            double lipschitz = ComputeLargestEigenvalue(hessian, p);
             if (lipschitz > 0.0)
             {
                 double step = 1.0 / (lipschitz * (1.0 + 1e-10));
@@ -339,47 +338,24 @@ public class L1RegularizationSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
             ArrayPool<double>.Shared.Return(coef);
             ArrayPool<double>.Shared.Return(mom);
             ArrayPool<double>.Shared.Return(next);
-            ArrayPool<double>.Shared.Return(eigVec);
             ArrayPool<double>.Shared.Return(absScores);
         }
     }
 
-    private static double EstimateLargestEigenvalue(double[] h, double[] v, double[] w, int p)
+    private static double ComputeLargestEigenvalue(double[] h, int p)
     {
-        double invSqrtP = 1.0 / Math.Sqrt(p);
+        var hTensor = new Tensor<double>(new[] { p, p });
+        h.AsSpan(0, p * p).CopyTo(hTensor.AsWritableSpan());
+        var (values, _) = PreprocessingTensorOps.SymmetricEigh(hTensor);
+        var valSpan = values.AsSpan();
+        double maxEig = 0.0;
         for (int i = 0; i < p; i++)
-            v[i] = invSqrtP;
-
-        double prevLambda = 0.0;
-        for (int iter = 0; iter < 80; iter++)
         {
-            double normSq = 0.0;
-            double rayleigh = 0.0;
-            for (int i = 0; i < p; i++)
-            {
-                int row = i * p;
-                double sum = 0.0;
-                for (int k = 0; k < p; k++)
-                    sum += h[row + k] * v[k];
-                w[i] = sum;
-                normSq += sum * sum;
-                rayleigh += v[i] * sum;
-            }
-
-            double norm = Math.Sqrt(normSq);
-            if (norm <= 1e-14)
-                return 0.0;
-
-            double invNorm = 1.0 / norm;
-            for (int i = 0; i < p; i++)
-                v[i] = w[i] * invNorm;
-
-            if (iter > 4 && Math.Abs(rayleigh - prevLambda) <= 1e-12 * Math.Max(1.0, Math.Abs(rayleigh)))
-                return rayleigh;
-            prevLambda = rayleigh;
+            double v = valSpan[i];
+            if (v > maxEig)
+                maxEig = v;
         }
-
-        return prevLambda;
+        return maxEig;
     }
 
     private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k)
@@ -460,30 +436,6 @@ public class L1RegularizationSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("L1RegularizationSelector has not been fitted.");
-
-        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
-        {
-            int rows = data.Rows;
-            int srcCols = data.Columns;
-            int dstCols = _selectedIndices.Length;
-            var result = new Matrix<T>(rows, dstCols);
-            if (rows == 0 || dstCols == 0)
-                return result;
-
-            var srcSpan = data.AsSpan();
-            var dstSpan = result.AsWritableSpan();
-            int[] cols = _selectedIndices;
-
-            for (int i = 0; i < rows; i++)
-            {
-                int srcRow = i * srcCols;
-                int dstRow = i * dstCols;
-                for (int j = 0; j < dstCols; j++)
-                    dstSpan[dstRow + j] = srcSpan[srcRow + cols[j]];
-            }
-
-            return result;
-        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

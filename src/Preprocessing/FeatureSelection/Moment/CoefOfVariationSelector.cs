@@ -259,6 +259,11 @@ public class CoefOfVariationSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
             int rows = data.Rows;
             int srcCols = data.Columns;
             int dstCols = _selectedIndices.Length;
+            for (int k = 0; k < dstCols; k++)
+            {
+                if ((uint)_selectedIndices[k] >= (uint)srcCols)
+                    throw new ArgumentOutOfRangeException(nameof(data), $"Column index {_selectedIndices[k]} is out of range [0, {srcCols}).");
+            }
             var result = new Matrix<T>(rows, dstCols);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();

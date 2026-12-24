@@ -137,18 +137,24 @@ public class SkewnessSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFi
                     for (int i = 0; i < n; i++) sum += Unsafe.Add(ref dRef, i * p + j);
                     double mean = sum * invN;
                     double m2 = 0.0;
-                    double m3 = 0.0;
                     for (int i = 0; i < n; i++)
                     {
                         double dx = Unsafe.Add(ref dRef, i * p + j) - mean;
-                        double d2 = dx * dx;
-                        m2 += d2;
-                        m3 += d2 * dx;
+                        m2 += dx * dx;
                     }
 
                     m2 *= invN;
                     double std = Math.Sqrt(m2);
-                    double skew = std < 1e-10 ? 0.0 : (m3 * invN) / (std * m2);
+                    double skew = 0.0;
+                    if (!(std < 1e-10))
+                    {
+                        for (int i = 0; i < n; i++)
+                        {
+                            double z = (Unsafe.Add(ref dRef, i * p + j) - mean) / std;
+                            skew += z * z * z;
+                        }
+                        skew *= invN;
+                    }
                     Unsafe.Add(ref sRef, j) = skew;
                     absVals[j] = Math.Abs(skew);
                     order[j] = j;
@@ -165,18 +171,25 @@ public class SkewnessSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFi
                     for (int i = 0; i < n; i++) sum += Unsafe.Add(ref dRef, i * p + j);
                     double mean = sum * invN;
                     double m2 = 0.0;
-                    double m3 = 0.0;
                     for (int i = 0; i < n; i++)
                     {
                         double dx = Unsafe.Add(ref dRef, i * p + j) - mean;
-                        double d2 = dx * dx;
-                        m2 += d2;
-                        m3 += d2 * dx;
+                        m2 += dx * dx;
                     }
 
                     m2 *= invN;
                     double std = Math.Sqrt(m2);
-                    float skew = std < 1e-10 ? 0f : (float)((m3 * invN) / (std * m2));
+                    float skew = 0f;
+                    if (!(std < 1e-10))
+                    {
+                        double standardizedMoment3 = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double z = (Unsafe.Add(ref dRef, i * p + j) - mean) / std;
+                            standardizedMoment3 += z * z * z;
+                        }
+                        skew = (float)(standardizedMoment3 * invN);
+                    }
                     Unsafe.Add(ref sRef, j) = skew;
                     absVals[j] = Math.Abs((double)skew);
                     order[j] = j;
@@ -234,6 +247,11 @@ public class SkewnessSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFi
             int rows = data.Rows;
             int srcCols = data.Columns;
             int dstCols = _selectedIndices.Length;
+            for (int k = 0; k < dstCols; k++)
+            {
+                if ((uint)_selectedIndices[k] >= (uint)srcCols)
+                    throw new ArgumentOutOfRangeException(nameof(data), $"Column index {_selectedIndices[k]} is out of range [0, {srcCols}).");
+            }
             var result = new Matrix<T>(rows, dstCols);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();
