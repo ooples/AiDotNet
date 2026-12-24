@@ -1581,11 +1581,19 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         }
 
         Vector<T> window = history.GetSubVector(history.Length - lookback, lookback);
+        // ForecastWindowDirect takes a window to end where training ended. This one ends later when the history runs past
+        // the training series, and each further block ends later still: the trend fitted since then is taken out of what
+        // the model reads and put back into what it answers, so it never sees a level above the one it was trained at.
+        int end = EndOf(history.Length);
+        double trainedOffset = TrendOffsetAt(EndOf(lookback));
         var blocks = new List<Vector<T>>();
         int produced = 0;
         while (produced < steps)
         {
-            Vector<T> block = GuardPredictions(Tensor<T>.FromVector(ForecastWindowDirect(window)));
+            T later = NumOps.FromDouble(TrendOffsetAt(end + produced) - trainedOffset);
+            Vector<T> block = GuardPredictions(Tensor<T>.FromVector(ForecastWindowDirect(
+                (Vector<T>)Engine.Subtract(window, Engine.Fill(window.Length, later)))));
+            block = (Vector<T>)Engine.Add(block, Engine.Fill(block.Length, later));
             int taken = Math.Min(block.Length, steps - produced);
             if (taken <= 0) throw new InvalidOperationException("The model produced no forecast to continue from.");
             Vector<T> kept = block.GetSubVector(0, taken);
