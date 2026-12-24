@@ -55,7 +55,18 @@ internal static class ReplayBufferPersistence
                 if (entries.Count > layout[4]) throw new InvalidDataException("Saved replay exceeds its capacity.");
                 if (replace is null)
                 {
-                    Owned()?.Restore(entries, layout[0]);
+                    if (buffer()?.Capacity != layout[4] || Owned() is not { } target)
+                        throw new InvalidDataException("The saved replay configuration does not match this agent.");
+                    if (target is PrioritizedReplayBuffer<T> prioritized && layout[5] == Prioritized)
+                    {
+                        prioritized.SetAlpha(priorities[0]);
+                        prioritized.Restore(entries, layout[0], priorities[1]);
+                    }
+                    else if (target is UniformReplayBuffer<T, Vector<T>, Vector<T>> uniform
+                        && layout[5] == (uniform.SampleWithReplacement ? WithReplacement : Uniform))
+                        target.Restore(entries, layout[0]);
+                    else
+                        throw new InvalidDataException("The saved replay type does not match this agent.");
                 }
                 else if (layout[5] == Prioritized)
                 {

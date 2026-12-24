@@ -59,6 +59,14 @@ public class AgentReplayAfterCloneTests
         var actual = replay.Sample(32, replay.Alpha, 0.5);
         Assert.Equal(expected.Indices, actual.Indices);
         Assert.Equal(expected.Weights, actual.Weights);
+
+        var fixedReplay = new PrioritizedReplayBuffer<float>(3, seed: 9, alpha: 0.2);
+        var inPlace = new ModelStateRegistry<float>();
+        ReplayBufferPersistence.Declare(inPlace, "replay", () => fixedReplay);
+        source.UpdatePriorities([2], [0.5], 0.0); // the maximum is historical again
+        CopyState(saved, inPlace);
+        Assert.Equal(source.Alpha, fixedReplay.Alpha);
+        Assert.Equal(maximum, fixedReplay.MaximumPriority);
     }
 
     [Fact]
@@ -75,13 +83,45 @@ public class AgentReplayAfterCloneTests
         Assert.Equal(original.Step(value, 1.1), resumed.Step(value, 1.1));
     }
 
-    private static void CopyState(ModelStateRegistry<float> saved, ModelStateRegistry<float> restored)
+    private static void CopyState<T>(ModelStateRegistry<T> saved, ModelStateRegistry<T> restored)
     {
         using var stream = new MemoryStream();
         using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true)) saved.WriteAll(writer);
         stream.Position = 0;
         using var reader = new BinaryReader(stream);
         restored.ReadAll(reader);
+    }
+
+    private sealed class EpisodeTarget : QMIXAgent<double>
+    {
+        internal EpisodeTarget() : base(new QMIXOptions<double>
+        {
+            NumAgents = 2, StateSize = 3, ActionSize = 2, GlobalStateSize = 4, RnnHiddenDim = 8,
+            MixingEmbedDim = 4, BatchSize = 2, ReplayBufferSize = 4, Seed = 5,
+        }) { }
+
+        internal ModelStateRegistry<double> EpisodeState => DeclaredState;
+    }
+
+    [Fact]
+    public void Qmix_RejectsInvalidActionsAndUnconsumedRows()
+    {
+        using var agent = new EpisodeTarget();
+        void Restore(int action, int rowCount)
+        {
+            // One terminal transition for two agents, followed by the final observation.
+            int[]? layout = [1, 1, 0, action];
+            Tensor<double>? rows = new Tensor<double>(new[] { rowCount, 2 * 3 + 4 + 1 });
+            var payload = new ModelStateRegistry<double>();
+            payload.Declare("QMIXAgent.episodeLayout", () => layout, saved => layout = saved);
+            payload.Declare("QMIXAgent.episodeRows", () => rows, saved => rows = saved);
+            CopyState(payload, agent.EpisodeState);
+        }
+
+        Restore(1, 2);
+        Assert.Throws<InvalidDataException>(() => Restore(-1, 2));
+        Assert.Throws<InvalidDataException>(() => Restore(2, 2));
+        Assert.Throws<InvalidDataException>(() => Restore(1, 3));
     }
 
     private static RainbowDQNOptions<double> Rainbow(int nSteps) => new()

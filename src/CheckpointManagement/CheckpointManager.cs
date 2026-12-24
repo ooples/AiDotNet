@@ -100,6 +100,7 @@ public class CheckpointManager<T, TInput, TOutput> : CheckpointManagerBase<T, TI
     internal string SaveWithTrainingState<TMetadata>(
         IModel<TInput, TOutput, TMetadata> model, IOptimizer<T, TInput, TOutput> optimizer,
         int epoch, int step, Dictionary<string, T> metrics, Dictionary<string, object>? metadata, Action<Stream> writer)
+        where TMetadata : class
         => Save(new Checkpoint<T, TInput, TOutput>(model, optimizer, epoch, step, metrics, metadata), model, writer);
 
     /// <summary>
@@ -549,6 +550,7 @@ public class CheckpointManager<T, TInput, TOutput> : CheckpointManagerBase<T, TI
         IModel<TInput, TOutput, TMetadata> model, IOptimizer<T, TInput, TOutput> optimizer,
         int epoch, int step, Dictionary<string, T> metrics, double? metricValue, bool shouldMinimize,
         Dictionary<string, object>? metadata, Action<Stream>? writer)
+        where TMetadata : class
     {
         if (model == null)
             throw new ArgumentNullException(nameof(model));
