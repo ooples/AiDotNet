@@ -359,6 +359,11 @@ jobs:
 
   build:
     name: Build
+    # Sibling runners on one Linux host can otherwise borrow each other's MSBuild
+    # workers and compiler server. Each job cleans up its own processes on exit.
+    env:
+      MSBUILDDISABLENODEREUSE: '1'
+      UseSharedCompilation: 'false'
     # A free self-hosted aidotnet-cpu runner when select-shards, the job this needs, found one seconds ago (its step
     # "Route builds"); else hosted. Hosted capacity is shared by every run, and this job and build-compat gate them all.
     runs-on: ${{ fromJSON(needs.select-shards.outputs.build_runs_on || '"ubuntu-latest"') }}
@@ -653,6 +658,11 @@ jobs:
   # ci-gate.
   build-compat:
     name: Build (compat frameworks + pack)
+    # Sibling runners on one Linux host can otherwise borrow each other's MSBuild
+    # workers and compiler server. Each job cleans up its own processes on exit.
+    env:
+      MSBUILDDISABLENODEREUSE: '1'
+      UseSharedCompilation: 'false'
     # Routed with build: a second free aidotnet-cpu runner, else hosted (select-shards' step "Route builds").
     runs-on: ${{ fromJSON(needs.select-shards.outputs.build_compat_runs_on || '"ubuntu-latest"') }}
     timeout-minutes: 45
