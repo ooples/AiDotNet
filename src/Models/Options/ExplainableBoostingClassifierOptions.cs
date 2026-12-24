@@ -1,3 +1,5 @@
+using Newtonsoft.Json;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -21,7 +23,7 @@ namespace AiDotNet.Models.Options;
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-public class ExplainableBoostingClassifierOptions<T> : ClassifierOptions<T>
+public class ExplainableBoostingClassifierOptions<T> : ClassifierOptions<T>, IConfigurationCopyCompletion
 {
     /// <summary>
     /// Gets or sets the maximum number of bins for continuous features.
@@ -157,17 +159,35 @@ public class ExplainableBoostingClassifierOptions<T> : ClassifierOptions<T>
     public double EarlyStoppingTolerance { get; set; } = 1e-5;
 
     /// <summary>
-    /// Gets or sets how many feature pairs are fitted, or null to derive it from <see cref="InteractionsPerFeature"/>.
+    /// Gets or sets a fixed limit on the number of feature pairs to fit.
     /// </summary>
-    /// <value>Default is null. 0 fits no pairs (a pure additive model).</value>
+    /// <value>
+    /// Until set, this returns <see cref="int.MaxValue"/> and the model derives its count from
+    /// <see cref="InteractionsPerFeature"/>. Setting zero fits no pairs. Explicitly setting
+    /// <see cref="int.MaxValue"/> allows every candidate pair.
+    /// </value>
     /// <remarks>
     /// Every outer bag ranks the pairs on its own training rows, the ranks are averaged over the bags, and this many pairs
     /// of best mean rank are fitted in every bag. Fewer pairs make the model easier to read.
     /// </remarks>
-    public int? MaxInteractions { get; set; }
+    [JsonIgnore]
+    public int MaxInteractions
+    {
+        get => ConfiguredMaxInteractions ?? int.MaxValue;
+        set => ConfiguredMaxInteractions = value;
+    }
+
+    // Preserve the integer property used by existing callers and files. Omit an
+    // automatic setting so saving it cannot turn it into a fixed count on load.
+    [JsonProperty(nameof(MaxInteractions), NullValueHandling = NullValueHandling.Ignore)]
+    internal int? ConfiguredMaxInteractions { get; set; }
+
+    // Copying the public getter alone would make the automatic count explicit.
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+        => ConfiguredMaxInteractions = ((ExplainableBoostingClassifierOptions<T>)source).ConfiguredMaxInteractions;
 
     /// <summary>
-    /// Gets or sets how many pairs are fitted per feature when <see cref="MaxInteractions"/> is null, rounded up over all
+    /// Gets or sets how many pairs are fitted per feature when <see cref="MaxInteractions"/> is unset, rounded up over all
     /// features.
     /// </summary>
     /// <value>Default is 3, InterpretML's interactions='3x' for classification.</value>

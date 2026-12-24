@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.Classification.Boosting;
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -237,6 +238,66 @@ public class ExplainableBoostingPenaltyTests
     {
         Matrix<double> actual = PairClassifier(pairs, greedyRatio, rounds, minSamplesLeaf).PredictProbabilities(PairData().X);
         for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i, 1], 6);
+    }
+
+    [Theory]
+    [InlineData(null, 1)]
+    [InlineData(0, 0)]
+    [InlineData(2, 2)]
+    [InlineData(int.MaxValue, 3)]
+    public void ClassifierPreservesAutomaticAndExplicitInteractionCounts(int? count, int expectedPairs)
+    {
+        var options = new ExplainableBoostingClassifierOptions<double>
+        {
+            OuterBags = 1, ValidationSize = 0, EarlyStoppingRounds = 0, MaxRounds = 2,
+            SmoothingRounds = 0, InteractionSmoothingRounds = 0, Seed = 1
+        };
+        Assert.Equal(3d, options.InteractionsPerFeature);
+        Assert.Equal(int.MaxValue, options.MaxInteractions);
+        Assert.Null(options.ConfiguredMaxInteractions);
+        // Three features at a quarter of a pair each yield one automatic pair.
+        // Asking for MaxValue explicitly must still fit all three pairs.
+        options.InteractionsPerFeature = 0.25;
+        if (count.HasValue) options.MaxInteractions = count.Value;
+        var json = Newtonsoft.Json.JsonConvert.SerializeObject(options);
+        var restored = Newtonsoft.Json.JsonConvert.DeserializeObject<ExplainableBoostingClassifierOptions<double>>(json);
+        Assert.NotNull(restored);
+        var (x, y) = PairData();
+        var labels = new Vector<double>(y.Select(v => v > 6 ? 1.0 : 0.0).ToArray());
+        foreach (var copy in new[] { options.Clone(), restored })
+        {
+            Assert.Equal(count, copy.ConfiguredMaxInteractions);
+            Assert.Equal(count ?? int.MaxValue, copy.MaxInteractions);
+            var model = new ExplainableBoostingClassifier<double>(copy);
+            model.Train(x, labels);
+            Assert.Equal(expectedPairs, model.InteractionTerms.Count);
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(int.MaxValue)]
+    [InlineData(0)]
+    [InlineData(2)]
+    public void SavedClassifierRetainsItsInteractionSettingForRetraining(int? count)
+    {
+        var (x, y) = PairData();
+        var labels = new Vector<double>(y.Select(v => v > 6 ? 1.0 : 0.0).ToArray());
+        var options = new ExplainableBoostingClassifierOptions<double>
+        {
+            InteractionsPerFeature = 0.25, OuterBags = 1, ValidationSize = 0, EarlyStoppingRounds = 0,
+            MaxRounds = 2, SmoothingRounds = 0, InteractionSmoothingRounds = 0, Seed = 1
+        };
+        if (count.HasValue) options.MaxInteractions = count.Value;
+        var model = new ExplainableBoostingClassifier<double>(options);
+        model.Train(x, labels);
+        var loaded = new ExplainableBoostingClassifier<double>();
+        loaded.Deserialize(model.Serialize());
+        var saved = Assert.IsType<ExplainableBoostingClassifierOptions<double>>(loaded.GetOptions());
+        Assert.Equal(count, saved.ConfiguredMaxInteractions);
+        Assert.Equal(model.PredictProbabilities(x).ToArray(), loaded.PredictProbabilities(x).ToArray());
+        loaded.Train(x, labels);
+        Assert.Equal(model.InteractionTerms.Count, loaded.InteractionTerms.Count);
     }
 
     /// <summary>The pairs were left out of saved classifiers, which then predicted without them.</summary>

@@ -29395,8 +29395,6 @@ AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MaxLeaves.get ->
 AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MaxLeaves.set -> void
 AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.InteractionsPerFeature.get -> double
 AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.InteractionsPerFeature.set -> void
-*REMOVED*AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MaxInteractions.get -> int
-AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MaxInteractions.get -> int?
 AiDotNet.Models.Options.DARTClassifierOptions<T>.MaxBins.get -> int
 AiDotNet.Models.Options.DARTClassifierOptions<T>.MaxBins.set -> void
 AiDotNet.Models.Options.DARTClassifierOptions<T>.MaxDrop.get -> int

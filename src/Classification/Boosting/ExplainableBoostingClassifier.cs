@@ -324,7 +324,7 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
     {
         var binCounts = _binEdges.Select(edges => edges.Length + 1).ToArray();
         var splits = Enumerable.Range(0, Math.Max(1, _options.OuterBags)).Select(_ => SplitRows(targets)).ToList();
-        int pairCount = AdditiveModelFitter.PairCount(_options.MaxInteractions, _options.InteractionsPerFeature, _numFeatures);
+        int pairCount = AdditiveModelFitter.PairCount(_options.ConfiguredMaxInteractions, _options.InteractionsPerFeature, _numFeatures);
         var fit = AdditiveModelFitter.Fit(bins, binCounts, targets, splits,
             BoostingSettings(_options.SmoothingRounds, _options.ShapeSmoothing),
             BoostingSettings(_options.InteractionSmoothingRounds, shapeSmoothing: 0), pairCount,
@@ -390,7 +390,7 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
             nameof(o.EarlyStoppingTolerance), o.EarlyStoppingTolerance, "finite");
         AdditiveModelFitter.Require(o.MaxLeaves >= 2, nameof(o.MaxLeaves), o.MaxLeaves, "at least 2");
         AdditiveModelFitter.Require(o.MaxInteractionBins >= 2, nameof(o.MaxInteractionBins), o.MaxInteractionBins, "at least 2");
-        AdditiveModelFitter.Require(o.MaxInteractions is not < 0, nameof(o.MaxInteractions), o.MaxInteractions, "at least 0, or null");
+        AdditiveModelFitter.Require(o.MaxInteractions >= 0, nameof(o.MaxInteractions), o.MaxInteractions, "at least 0");
         AdditiveModelFitter.Require(o.InteractionsPerFeature >= 0 && !double.IsInfinity(o.InteractionsPerFeature),
             nameof(o.InteractionsPerFeature), o.InteractionsPerFeature, "finite and at least 0");
     }
@@ -399,6 +399,14 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
+        // The generated scalar settings carry the public integer, including
+        // MaxValue. Preserve whether it was supplied by the caller as well.
+        state.DeclareBoolean("ExplainableBoostingClassifier.$automaticInteractions",
+            () => !_options.ConfiguredMaxInteractions.HasValue,
+            automatic =>
+            {
+                if (automatic) _options.ConfiguredMaxInteractions = null;
+            });
         const string termsEntry = "ExplainableBoostingClassifier._interactionTerms";
         state.DeclarePairs(termsEntry, () => _interactionTerms,
             terms => _interactionTerms = terms ?? new Dictionary<(int, int), Matrix<T>>());
@@ -413,7 +421,7 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
 
             // With these settings a version before 0.238.0 always fitted a pair, for InnerBags rounds, and it saved none.
             _interactionTermsNotInFile = _interactionTermsNotInFile && _options.InnerBags > 0
-                && _options.MaxInteractions is null or > 0
+                && _options.MaxInteractions > 0
                 && Math.Min(_numFeatures, _options.MaxInteractionFeatures) > 1;
             // It is the number of bags inside an outer bag now.
             _options.InnerBags = new ExplainableBoostingClassifierOptions<T>().InnerBags;
