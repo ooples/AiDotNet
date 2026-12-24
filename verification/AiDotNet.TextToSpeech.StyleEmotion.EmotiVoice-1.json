@@ -1,0 +1,93 @@
+{
+  "model": "AiDotNet.TextToSpeech.StyleEmotion.EmotiVoice`1",
+  "status": "NotYetVerified",
+  "done": false,
+  "points": {
+    "output": {
+      "proven": true,
+      "tests": [
+        "AiDotNet.Tests.TextToSpeech.EmotiVoicePaperTests.Inference_MatchesJetsGenerator"
+      ],
+      "fixtures": [
+        {
+          "path": "tests/AiDotNet.Tests/TextToSpeech/ReferenceData/emotivoice_reference.json",
+          "sha256": "450a54dbf64e06adb0d178ec1a2e5adbe28195b8a8fd344d153e11693b9fba7f",
+          "referenceKind": "official"
+        }
+      ]
+    },
+    "trainingStep": {
+      "proven": true,
+      "tests": [
+        "AiDotNet.Tests.TextToSpeech.EmotiVoicePaperTests.TwoUpdates_MatchTheReleasedTrainingScript"
+      ],
+      "fixtures": [
+        {
+          "path": "tests/AiDotNet.Tests/TextToSpeech/ReferenceData/emotivoice_training_reference.json",
+          "sha256": "234090bb74c23a3691ad9a298b47da66fbc5f2c28e4cd513b062bba021cfe3ce",
+          "referenceKind": "official"
+        }
+      ]
+    },
+    "options": {
+      "proven": false,
+      "missing": [
+        "defaults: not shown to match the paper",
+        "ModelPath: not measured",
+        "OnnxOptions: not measured",
+        "ResBlockDilations: not measured"
+      ],
+      "exempt": [
+        "HopSize",
+        "MaxMelLength",
+        "MaxTextLength",
+        "NumDecoderLayers",
+        "NumEncoderLayers",
+        "NumHeads",
+        "WeightDecay"
+      ]
+    },
+    "features": {
+      "proven": false,
+      "missing": [
+        "CreateVoice: no test",
+        "HiddenDim: no test",
+        "LoadReferenceWeights: no test",
+        "LoadStyleEncoderWeights: no test",
+        "MaxTextLength: no test",
+        "NumFlowSteps: no test",
+        "StyleTokenizer: no test",
+        "TrainingUpdates: no test",
+        "TrainStyleEncoder: no test"
+      ],
+      "tests": [
+        "AiDotNet.Tests.TextToSpeech.EmotiVoicePaperTests.StyleEncoder_MatchesBertPooler",
+        "AiDotNet.Tests.TextToSpeech.EmotiVoicePaperTests.StyleTokens_MatchSimBertTokenizer"
+      ]
+    },
+    "builder": {
+      "proven": true,
+      "tests": [
+        "AiDotNet.Tests.ModelDone.NetworkModelDoneTests.EmotiVoice_Builder"
+      ]
+    },
+    "speed": {
+      "proven": false,
+      "missing": [
+        "no signed speed receipt"
+      ]
+    },
+    "lists": {
+      "proven": false,
+      "missing": [
+        "OptionsFidelityBaselines.cs: 1 for EmotiVoiceOptions"
+      ]
+    },
+    "start": {
+      "proven": false,
+      "missing": [
+        "no measurement"
+      ]
+    }
+  }
+}

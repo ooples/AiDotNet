@@ -275,6 +275,10 @@ public partial class WavLM<T> : AudioNeuralNetworkBase<T>, IAudioFoundationModel
         var c = input; foreach (var l in Layers) c = l.Forward(c); return c;
     }
 
+    /// <inheritdoc />
+    /// <remarks>True when LayerDrop is positive: a skipped layer is not stepped that step.</remarks>
+    private protected override bool TrainingForwardSkipsLayersPerStep => _network is not null && _options.LayerDrop > 0;
+
     /// <inheritdoc/>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
         => _network is null ? base.ForwardForTraining(input) : States(input, _options.ToRegularization(_random), _options.NumLayers);

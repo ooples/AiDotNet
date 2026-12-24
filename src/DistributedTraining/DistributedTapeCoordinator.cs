@@ -154,6 +154,11 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
     /// </summary>
     public ICommunicationBackend<T> Backend { get; }
 
+    /// <summary>The shared memory the processes exchange through, or null when they use another backend.</summary>
+    internal SharedMemoryCommunicationBackend<T>? SharedMemory => Backend is FailureSharingBackend<T> sharing
+        ? sharing.SharedMemory
+        : Backend as SharedMemoryCommunicationBackend<T>;
+
     /// <summary>
     /// Gets the active distributed training strategy.
     /// </summary>

@@ -58,26 +58,20 @@ internal sealed class FusedParameterGroupPolicy<T>
 {
     private readonly GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> _optimizer;
     private readonly NeuralNetworkBase<T>? _network;
-    private readonly double _weightDecay;
-    private readonly bool _exempts;
-    private readonly bool _gradientDecay;
 
     private FusedParameterGroupPolicy(
         GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer, NeuralNetworkBase<T>? network,
-        double weightDecay, bool exempts, bool gradientDecay, (double, bool, double, long) key)
+        (double, bool, bool, double, long) key)
     {
         _optimizer = optimizer;
         _network = network;
-        _weightDecay = weightDecay;
-        _exempts = exempts;
-        _gradientDecay = gradientDecay;
         Key = key;
     }
 
     /// <summary>
     /// Equal keys on an unchanged parameter set give equal groups, so a steady-state step does not walk the layers again.
     /// </summary>
-    internal (double RateDecay, bool Exempts, double WeightDecay, long LayerRateEpoch) Key { get; }
+    internal (double RateDecay, bool ExemptsVectors, bool GradientDecay, double WeightDecay, long LayerRateEpoch) Key { get; }
 
     /// <summary>The policy of a step, or null when every parameter trains alike.</summary>
     /// <param name="optimizer">The step's optimizer.</param>
@@ -90,12 +84,12 @@ internal sealed class FusedParameterGroupPolicy<T>
     {
         if (optimizer is not GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> source) return null;
         double decay = source.LayerwiseLearningRateDecay;
-        bool exempts = gradientDecay || (source.ExcludesBiasAndNormFromWeightDecay && weightDecay != 0.0);
+        bool exemptsVectors = source.ExcludesBiasAndNormFromWeightDecay && (gradientDecay || weightDecay != 0.0);
         long epoch = network is null ? 0 : NeuralNetworks.Layers.LayerBase<T>.LearningRatePolicyEpoch;
-        return decay == 1.0 && !exempts && epoch == 0
+        return decay == 1.0 && !gradientDecay && !exemptsVectors && epoch == 0
             ? null
-            : new FusedParameterGroupPolicy<T>(source, network, weightDecay, exempts, gradientDecay,
-                (decay, exempts, weightDecay, epoch));
+            : new FusedParameterGroupPolicy<T>(source, network,
+                (decay, exemptsVectors, gradientDecay, weightDecay, epoch));
     }
 
     /// <summary>The factor of every parameter that does not train at the optimizer's own rate, or null when all do.</summary>
@@ -110,8 +104,7 @@ internal sealed class FusedParameterGroupPolicy<T>
     internal FusedParameterGroups? Resolve(IReadOnlyList<Tensor<T>> parameters)
     {
         var factors = RateFactors();
-        var excluded = _exempts ? _network?.DecayExcludedParameters(_optimizer) : null;
-        bool exemptsVectors = _exempts && _optimizer.ExcludesBiasAndNormFromWeightDecay;
+        var excluded = Key.GradientDecay || Key.ExemptsVectors ? _network?.DecayExcludedParameters(_optimizer) : null;
         var groups = new Dictionary<(double Factor, double Decay), int>();
         var assignments = new int[parameters.Count];
         bool uniform = true;
@@ -119,15 +112,15 @@ internal sealed class FusedParameterGroupPolicy<T>
         {
             var parameter = parameters[i];
             double factor = factors is not null && factors.TryGetValue(parameter, out double own) ? own : 1.0;
-            bool exempt = (exemptsVectors && parameter.Rank <= 1) || excluded?.Contains(parameter) == true;
-            var key = (factor, exempt ? 0.0 : _weightDecay);
+            bool exempt = (Key.ExemptsVectors && parameter.Rank <= 1) || excluded?.Contains(parameter) == true;
+            var key = (factor, exempt ? 0.0 : Key.WeightDecay);
             if (!groups.TryGetValue(key, out int group)) groups[key] = group = groups.Count;
             assignments[i] = group;
             uniform &= factor == 1.0 && !exempt;
         }
 
         // The groups alone carry a decay that replaces the L2 term, so without exempt parameters one is still needed.
-        if (uniform && !_gradientDecay) return null;
+        if (uniform && !Key.GradientDecay) return null;
         var rates = new double[groups.Count];
         var decays = new double[groups.Count];
         foreach (var entry in groups)

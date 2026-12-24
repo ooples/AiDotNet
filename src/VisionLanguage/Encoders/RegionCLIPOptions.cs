@@ -16,8 +16,12 @@ namespace AiDotNet.VisionLanguage.Encoders;
 /// for tasks like object detection, where you need to understand individual objects in an image.
 /// </para>
 /// </remarks>
-public class RegionCLIPOptions : ContrastiveEncoderOptions
+public class RegionCLIPOptions : ContrastiveEncoderOptions, AiDotNet.Optimizers.IModelTrainingDefaults
 {
+    internal const double DefaultSgdLearningRate = 0.002;
+
+    double AiDotNet.Optimizers.IModelTrainingDefaults.DefaultLearningRate => DefaultSgdLearningRate;
+
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
@@ -100,7 +104,7 @@ public class RegionCLIPOptions : ContrastiveEncoderOptions
         TextEmbeddingDim = 512;
         ProjectionDim = 512;
         Temperature = 0.01;
-        LearningRate = 0.002;
+        LearningRate = DefaultSgdLearningRate;
         WeightDecay = 0.0;
     }
 }

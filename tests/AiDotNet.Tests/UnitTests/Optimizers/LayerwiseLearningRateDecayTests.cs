@@ -458,7 +458,7 @@ public class LayerwiseLearningRateDecayTests
 
     private sealed class SmallFinBert() : AiDotNet.Finance.NLP.FinBERT<double>(
         new NeuralNetworkArchitecture<double>(
-            InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification, inputSize: 4, outputSize: 3),
+            InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification, inputSize: 8, outputSize: 3),
         new FinBERTOptions<double>
         {
             MaxSequenceLength = 8, VocabularySize = 16, HiddenDimension = 8, NumAttentionHeads = 2, IntermediateDimension = 16,
@@ -503,7 +503,7 @@ public class LayerwiseLearningRateDecayTests
     [InlineData("MPLUGOwl2 without dropout", 0.9, Blocks)]
     public void PaperDecay_ReachesEveryBlockOfTheModel(string name, double decay, int blocks)
     {
-        NeuralNetworkBase<double> model = name switch
+        using NeuralNetworkBase<double> model = name switch
         {
             "SAM" => new SmallSam(),
             "SAM encoder" => new SmallSamEncoder(),
@@ -515,17 +515,22 @@ public class LayerwiseLearningRateDecayTests
             _ => new SmallMplugOwl2(0.0),
         };
 
+        // Materialize lazy parameters using token IDs for FinBERT and embedded vision tokens for the VLMs.
+        if (model is SmallFinBert)
+            model.Predict(new Tensor<double>(new[] { 1, 8 }));
+        else if (model is SmallQwenVL or SmallMplugOwl2)
+            model.Predict(new Tensor<double>(new[] { 1, 4, 8 }));
+
         Assert.Equal(decay, PaperOptimizerFactory.Find(model)?.LayerwiseLearningRateDecay);
-        Assert.Equal(blocks + 1, ((IDepthGroups)model).Groups().Count);
+        var groups = ((IDepthGroups)model).Groups();
+        Assert.Equal(blocks + 1, groups.Count);
+        Assert.All(groups, group => Assert.NotEmpty(group));
 
         var factors = model.LearningRateDepthFactors(decay)
             ?? throw new InvalidOperationException($"{name} declares no depth groups.");
         Assert.All(factors.Values, factor => Assert.InRange(factor, Math.Pow(decay, blocks + 1) * (1 - 1e-12), decay * (1 + 1e-12)));
+        Assert.Equal(blocks + 1, factors.Values.Distinct().Count());
         if (name is "SAM" or "SAM encoder" or "VisionMamba")
-        {
-            // Every layer is sized at construction here, so each depth has parameters, and the neck and heads have none of these rates.
-            Assert.Equal(blocks + 1, factors.Values.Distinct().Count());
             Assert.True(factors.Count < model.Layers.SelectMany(TensorsOf).Count());
-        }
     }
 }

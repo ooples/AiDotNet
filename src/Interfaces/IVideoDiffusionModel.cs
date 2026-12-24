@@ -126,7 +126,7 @@ public interface IVideoDiffusionModel<T> : IDiffusionModel<T>
     /// <param name="height">Video height in pixels.</param>
     /// <param name="numFrames">Number of frames to generate.</param>
     /// <param name="fps">Target frames per second.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">The number of denoising steps, or null for the options' or the published number.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Generated video tensor [batch, numFrames, channels, height, width].</returns>
@@ -144,7 +144,7 @@ public interface IVideoDiffusionModel<T> : IDiffusionModel<T>
         int height = 512,
         int? numFrames = null,
         int? fps = null,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double guidanceScale = 7.5,
         int? seed = null);
 
