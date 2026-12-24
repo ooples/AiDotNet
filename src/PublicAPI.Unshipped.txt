@@ -31445,146 +31445,6 @@ AiDotNet.Audio.Classification.PANNsOptions.TimeMaskWidth.set -> void
 *REMOVED*AiDotNet.Audio.MusicAnalysis.CREPEOptions.HopLength.set -> void
 *REMOVED*AiDotNet.Audio.Foundations.Data2Vec2Options.SampleRate.get -> int
 *REMOVED*AiDotNet.Audio.Foundations.Data2Vec2Options.SampleRate.set -> void
-*REMOVED*AiDotNet.Configuration.YamlModelConfig.Gpt4VisionModel.get -> AiDotNet.Configuration.YamlTypeSection?
-*REMOVED*AiDotNet.Configuration.YamlModelConfig.Gpt4VisionModel.set -> void
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.AnalyzeChart(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! chartImage) -> (string! ChartType, System.Collections.Generic.Dictionary<string!, object!>! Data, string! Interpretation)
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.AnalyzeDocument(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! documentImage, string! analysisType = "summary", string? additionalPrompt = null) -> string!
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.AnswerVisualQuestion(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! question) -> (string! Answer, T Confidence)
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IEnumerable<(string! Role, string! Content)>! conversationHistory, string! userMessage, int maxTokens = 1024) -> string!
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.CompareImages(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image1, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image2, string! comparisonType = "detailed") -> string!
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.ContextWindowSize.get -> int
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.DescribeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! style = "factual", string! detailLevel = "medium") -> string!
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.DetectObjects(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? objectQuery = null) -> System.Collections.Generic.IEnumerable<(string! Label, T Confidence, int X, int Y, int Width, int Height)>!
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.EvaluateImageQuality(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> (System.Collections.Generic.Dictionary<string!, T>! QualityScores, System.Collections.Generic.IEnumerable<string!>! Suggestions)
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.ExtractStructuredData(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! schema) -> string!
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.ExtractText(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, bool preserveLayout = false) -> (string! Text, System.Collections.Generic.Dictionary<string!, object!>? LayoutInfo)
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.Generate(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! prompt, int maxTokens = 1024, double temperature = 0.7) -> string!
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.GenerateCodeFromUI(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! uiScreenshot, string! targetFramework = "html_css", string? additionalInstructions = null) -> string!
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.GenerateEditInstructions(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! editRequest) -> string!
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.GenerateFromMultipleImages(System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images, string! prompt, int maxTokens = 1024, double temperature = 0.7) -> string!
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.GenerateStory(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! genre = "general", string! length = "medium") -> string!
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.GetAttentionMap(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! prompt) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.MaxImageResolution.get -> (int Width, int Height)
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.MaxImagesPerRequest.get -> int
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.SafetyCheck(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> System.Collections.Generic.Dictionary<string!, (bool IsFlagged, T Confidence)>!
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.SupportedDetailLevels.get -> System.Collections.Generic.IReadOnlyList<string!>!
-*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.VisualReasoning(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! reasoningTask, string! question) -> (string! Answer, string! Explanation)
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.AnalyzeChart(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! chartImage) -> (string! ChartType, System.Collections.Generic.Dictionary<string!, object!>! Data, string! Interpretation)
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.AnalyzeDocument(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! documentImage, string! analysisType = "summary", string? additionalPrompt = null) -> string!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.AnswerVisualQuestion(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! question) -> (string! Answer, T Confidence)
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IEnumerable<(string! Role, string! Content)>! conversationHistory, string! userMessage, int maxTokens = 1024) -> string!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.CompareImages(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image1, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image2, string! comparisonType = "detailed") -> string!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ComputeSimilarity(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! text) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ComputeSimilarity(AiDotNet.Tensors.LinearAlgebra.Vector<T>! textEmbedding, AiDotNet.Tensors.LinearAlgebra.Vector<T>! imageEmbedding) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ContextWindowSize.get -> int
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.DescribeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! style = "factual", string! detailLevel = "medium") -> string!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.DetectObjects(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? objectQuery = null) -> System.Collections.Generic.IEnumerable<(string! Label, T Confidence, int X, int Y, int Width, int Height)>!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.EmbeddingDimension.get -> int
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.EncodeImage(double[]! imageData) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.EncodeImageBatch(System.Collections.Generic.IEnumerable<double[]!>! imageDataBatch) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.EncodeText(string! text) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.EncodeTextBatch(System.Collections.Generic.IEnumerable<string!>! texts) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.EvaluateImageQuality(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> (System.Collections.Generic.Dictionary<string!, T>! QualityScores, System.Collections.Generic.IEnumerable<string!>! Suggestions)
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ExtractStructuredData(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! schema) -> string!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ExtractText(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, bool preserveLayout = false) -> (string! Text, System.Collections.Generic.Dictionary<string!, object!>? LayoutInfo)
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.Generate(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! prompt, int maxTokens = 1024, double temperature = 0.7) -> string!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GenerateCodeFromUI(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! uiScreenshot, string! targetFramework = "html_css", string? additionalInstructions = null) -> string!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GenerateEditInstructions(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! editRequest) -> string!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GenerateFromMultipleImages(System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images, string! prompt, int maxTokens = 1024, double temperature = 0.7) -> string!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GenerateStory(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! genre = "general", string! length = "medium") -> string!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetAttentionMap(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! prompt) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetImageEmbedding(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetImageEmbeddings(System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images) -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetTextEmbedding(string! text) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetTextEmbeddings(System.Collections.Generic.IEnumerable<string!>! texts) -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.Gpt4VisionNeuralNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions? options = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.Gpt4VisionNeuralNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! visionEncoderPath, string! languageModelPath, AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions? options = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ImageEmbeddingDimension.get -> int
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ImageSize.get -> int
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.MaxImageResolution.get -> (int Width, int Height)
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.MaxImagesPerRequest.get -> int
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.MaxSequenceLength.get -> int
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.RetrieveImages(string! query, System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images, int topK = 5) -> System.Collections.Generic.IEnumerable<(int Index, T Score)>!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.RetrieveTexts(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IEnumerable<string!>! texts, int topK = 5) -> System.Collections.Generic.IEnumerable<(int Index, T Score)>!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.SafetyCheck(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> System.Collections.Generic.Dictionary<string!, (bool IsFlagged, T Confidence)>!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.SupportedDetailLevels.get -> System.Collections.Generic.IReadOnlyList<string!>!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.TextEmbeddingDimension.get -> int
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.VisualReasoning(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! reasoningTask, string! question) -> (string! Answer, string! Explanation)
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ZeroShotClassify(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IEnumerable<string!>! labels) -> System.Collections.Generic.Dictionary<string!, T>!
-*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ZeroShotClassify(double[]! imageData, System.Collections.Generic.IEnumerable<string!>! labels) -> System.Collections.Generic.Dictionary<string!, T>!
-*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions
-*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.ContextWindowSize.get -> int
-*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.ContextWindowSize.set -> void
-*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.Gpt4VisionOptions() -> void
-*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.MaxImagesPerRequest.get -> int
-*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.MaxImagesPerRequest.set -> void
-*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.NumLmLayers.get -> int
-*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.NumLmLayers.set -> void
-*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.Validate() -> void
-*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
-*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
-*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.Dispose(bool disposing) -> void
-*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
-*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
-*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
-*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
-*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.InitializeLayers() -> void
-*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
-*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
-*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.TrainingUnavailableReason.get -> string?
-*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateGpt4VisionLayers(int imageSize = 336, int patchSize = 14, int visionEmbeddingDim = 1024, int embeddingDimension = 4096, int hiddenDim = 4096, int numVisionLayers = 24, int numLanguageLayers = 32, int numHeads = 12, int vocabularySize = 100256) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.DetectObjects(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IReadOnlyList<string!>! categories) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.EmbeddingDimension.get -> int
-AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.GroundText(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! textQuery) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.MaxDetections.get -> int
-override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.SetTrainingMode(bool isTraining) -> void
-override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.TrainGrounding(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! caption, System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingBox!>! boxes) -> void
-AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.EvaluateGroundingLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! caption, System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingBox!>! boxes) -> T
-override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
-AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.Ground(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! caption) -> System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingDetection<T>!>!
-AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>
-AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.TextThreshold.get -> double
-AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.TextThreshold.set -> void
-AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneDepths.get -> int[]!
-AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneDepths.set -> void
-AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneHeadDim.get -> int
-AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneHeadDim.set -> void
-*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.DetectObjects(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IReadOnlyList<string!>! categories) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.EmbeddingDimension.get -> int
-*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.GroundText(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! textQuery) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.MaxDetections.get -> int
-*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.Dispose(bool disposing) -> void
-*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.InitializeLayers() -> void
-*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.PostprocessOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! output) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.PreprocessImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.SupportsParameterMutation.get -> bool
-*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.ThrowIfCannotTrain() -> void
-*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
-*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.DetectObjects(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IReadOnlyList<string!>! categories) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.EmbeddingDimension.get -> int
-*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.GroundText(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! textQuery) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.MaxDetections.get -> int
-*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.Dispose(bool disposing) -> void
-*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.InitializeLayers() -> void
-*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.PostprocessOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! output) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.PreprocessImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.SupportsParameterMutation.get -> bool
-*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.ThrowIfCannotTrain() -> void
-*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
-*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.TrainingUnavailableReason.get -> string?
-*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.GroundingDINO15(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options? options = null) -> void
-*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneType.get -> string!
-*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneType.set -> void
 *REMOVED*AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<T>.CLIPTextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions? options = null) -> void
 *REMOVED*AiDotNet.Diffusion.Conditioning.DistilledT5TextConditioner<T>.DistilledT5TextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions? options = null) -> void
 *REMOVED*AiDotNet.Diffusion.Conditioning.SigLIP2TextConditioner<T>.SigLIP2TextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.SigLIP2TextConditionerOptions? options = null) -> void
@@ -31747,6 +31607,540 @@ AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.UseT5.get -> bool
 AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.UseT5.set -> void
 AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.T5SequenceLength.get -> int
 AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.T5SequenceLength.set -> void
+override AiDotNet.Audio.AudioNeuralNetworkBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
+override AiDotNet.Audio.Emotion.Emotion2Vec<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.Audio.Emotion.Emotion2Vec<T>.PreprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rawAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvChannels.get -> int[]!
+AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvChannels.set -> void
+AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvKernels.get -> int[]!
+AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvKernels.set -> void
+AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvStrides.get -> int[]!
+AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvStrides.set -> void
+AiDotNet.Audio.Emotion.Emotion2VecOptions.LayerDropRate.get -> double
+AiDotNet.Audio.Emotion.Emotion2VecOptions.LayerDropRate.set -> void
+AiDotNet.Audio.Emotion.Emotion2VecOptions.NormalizeWaveform.get -> bool
+AiDotNet.Audio.Emotion.Emotion2VecOptions.NormalizeWaveform.set -> void
+AiDotNet.Audio.Emotion.Emotion2VecOptions.NumUtteranceTokens.get -> int
+AiDotNet.Audio.Emotion.Emotion2VecOptions.NumUtteranceTokens.set -> void
+AiDotNet.Audio.Emotion.Emotion2VecOptions.PositionalGroups.get -> int
+AiDotNet.Audio.Emotion.Emotion2VecOptions.PositionalGroups.set -> void
+AiDotNet.Audio.Emotion.Emotion2VecOptions.PositionalKernelSize.get -> int
+AiDotNet.Audio.Emotion.Emotion2VecOptions.PositionalKernelSize.set -> void
+override AiDotNet.Audio.Emotion.Emotion2Vec<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.Audio.Emotion.Emotion2Vec<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.Audio.Emotion.Emotion2Vec<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.Audio.Emotion.Emotion2Vec<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+AiDotNet.Audio.Emotion.HuBERTSEROptions.FeatureEncoderDim.get -> int
+AiDotNet.Audio.Emotion.HuBERTSEROptions.FeatureEncoderDim.set -> void
+AiDotNet.Audio.Emotion.HuBERTSEROptions.LayerDropRate.get -> double
+AiDotNet.Audio.Emotion.HuBERTSEROptions.LayerDropRate.set -> void
+AiDotNet.Audio.Emotion.HuBERTSEROptions.MaskTimeProbability.get -> double
+AiDotNet.Audio.Emotion.HuBERTSEROptions.MaskTimeProbability.set -> void
+AiDotNet.Audio.Emotion.WavLMSEROptions.ClassifierHiddenDim.get -> int
+AiDotNet.Audio.Emotion.WavLMSEROptions.ClassifierHiddenDim.set -> void
+AiDotNet.Audio.Emotion.WavLMSEROptions.LayerDropRate.get -> double
+AiDotNet.Audio.Emotion.WavLMSEROptions.LayerDropRate.set -> void
+AiDotNet.Audio.Emotion.WavLMSEROptions.MaskTimeProbability.get -> double
+AiDotNet.Audio.Emotion.WavLMSEROptions.MaskTimeProbability.set -> void
+AiDotNet.Audio.Speaker.WavLMSpeakerOptions.DelayWidths.get -> int[]!
+AiDotNet.Audio.Speaker.WavLMSpeakerOptions.DelayWidths.set -> void
+AiDotNet.Audio.Speaker.WavLMSpeakerOptions.LayerDropRate.get -> double
+AiDotNet.Audio.Speaker.WavLMSpeakerOptions.LayerDropRate.set -> void
+AiDotNet.Audio.Speaker.WavLMSpeakerOptions.MaskTimeProbability.get -> double
+AiDotNet.Audio.Speaker.WavLMSpeakerOptions.MaskTimeProbability.set -> void
+override AiDotNet.Audio.Emotion.HuBERTSER<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+AiDotNet.Audio.Speaker.WavLMSpeaker<T>.LoadTorchWeights(System.Func<string!, int[]!, double[]!>! read) -> void
+AiDotNet.Audio.Speaker.WavLMSpeaker<T>.LoadTorchWeights(System.Func<string!, int[]!, double[]!>! read, System.Func<string!, bool>? has) -> void
+override AiDotNet.Audio.Speaker.WavLMSpeaker<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.Audio.Emotion.HuBERTSER<T>.PreprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rawAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.Speaker.WavLMSpeaker<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Audio.Emotion.Emotion2VecOptions.NumMels.get -> int
+*REMOVED*AiDotNet.Audio.Emotion.Emotion2VecOptions.NumMels.set -> void
+*REMOVED*AiDotNet.Audio.Emotion.Emotion2VecOptions.FftSize.get -> int
+*REMOVED*AiDotNet.Audio.Emotion.Emotion2VecOptions.FftSize.set -> void
+*REMOVED*AiDotNet.Audio.Emotion.Emotion2VecOptions.HopLength.get -> int
+*REMOVED*AiDotNet.Audio.Emotion.Emotion2VecOptions.HopLength.set -> void
+*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.NumMels.get -> int
+*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.NumMels.set -> void
+*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.FftSize.set -> void
+*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.FftSize.get -> int
+*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.HopLength.get -> int
+*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.HopLength.set -> void
+*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.NumMels.set -> void
+*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.NumMels.get -> int
+*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.FftSize.get -> int
+*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.FftSize.set -> void
+*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.HopLength.get -> int
+*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.HopLength.set -> void
+*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.FeatureLayerIndex.get -> int
+*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.FeatureLayerIndex.set -> void
+*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.NumMels.set -> void
+*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.NumMels.get -> int
+*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.FftSize.get -> int
+*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.FftSize.set -> void
+*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.HopLength.set -> void
+*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.HopLength.get -> int
+*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.PoolingStrategy.set -> void
+*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.PoolingStrategy.get -> string!
+*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.Variant.get -> string!
+*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.Variant.set -> void
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultEmotion2VecLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Emotion.Emotion2VecOptions? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultHuBERTSERLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Emotion.HuBERTSEROptions? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultWavLMSERLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Emotion.WavLMSEROptions? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultWavLMSpeakerLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Speaker.WavLMSpeakerOptions? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.Enums.ModelVerificationStatus
+AiDotNet.Enums.ModelVerificationStatus.Approximation = 4 -> AiDotNet.Enums.ModelVerificationStatus
+AiDotNet.Enums.ModelVerificationStatus.NotYetVerified = 0 -> AiDotNet.Enums.ModelVerificationStatus
+AiDotNet.Enums.ModelVerificationStatus.VerifiedAgainstIndependentCode = 2 -> AiDotNet.Enums.ModelVerificationStatus
+AiDotNet.Enums.ModelVerificationStatus.VerifiedAgainstOfficialCode = 1 -> AiDotNet.Enums.ModelVerificationStatus
+AiDotNet.Enums.ModelVerificationStatus.VerifiedAgainstPaperOnly = 3 -> AiDotNet.Enums.ModelVerificationStatus
+AiDotNet.Models.ModelMetadata<T>.VerificationStatus.get -> AiDotNet.Enums.ModelVerificationStatus
+AiDotNet.Models.Results.FoldResult<T, TInput, TOutput>.Predict(TInput input) -> TOutput
+override AiDotNet.NeuralNetworks.SyntheticData.PATEGANGenerator<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Models.Options.AIMOptions<T>.AllowNonPrivateTraining.get -> bool
+AiDotNet.Models.Options.AIMOptions<T>.AllowNonPrivateTraining.set -> void
+AiDotNet.Models.Options.BayesianNetworkSynthOptions<T>.AllowNonPrivateTraining.get -> bool
+AiDotNet.Models.Options.BayesianNetworkSynthOptions<T>.AllowNonPrivateTraining.set -> void
+AiDotNet.Models.Options.DPCTGANOptions<T>.AllowNonPrivateTraining.get -> bool
+AiDotNet.Models.Options.DPCTGANOptions<T>.AllowNonPrivateTraining.set -> void
+AiDotNet.Models.Options.MedGANOptions<T>.AllowNonPrivateTraining.get -> bool
+AiDotNet.Models.Options.MedGANOptions<T>.AllowNonPrivateTraining.set -> void
+AiDotNet.Models.Options.PATEGANOptions<T>.AllowNonPrivateTraining.get -> bool
+AiDotNet.Models.Options.PATEGANOptions<T>.AllowNonPrivateTraining.set -> void
+AiDotNet.Models.Options.PATEGANOptions<T>.DomainLowerBounds.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Models.Options.PATEGANOptions<T>.DomainLowerBounds.set -> void
+AiDotNet.Models.Options.PATEGANOptions<T>.DomainUpperBounds.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Models.Options.PATEGANOptions<T>.DomainUpperBounds.set -> void
+*REMOVED*AiDotNet.Interfaces.ILatentDiffusionModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Interfaces.ILatentDiffusionModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.8, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Interfaces.ILatentDiffusionModel<T>.Inpaint(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, string! prompt, string? negativePrompt = null, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.Control.ControlNetUnionModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 25, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.Control.ControlNetXSModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 20, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.Control.InstantIDModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 30, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.Control.IPAdapterFaceIDModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 30, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.Control.PhotoMakerModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 30, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.Control.T2IAdapterModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 30, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.Control.T2IAdapterModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 30, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.Control.UniControlNetModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 20, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.FastGeneration.AuraFlowModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 25, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.FastGeneration.ConsistencyModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 2, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.FastGeneration.LatentConsistencyModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 4, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.FastGeneration.LatentConsistencyModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.5, int numInferenceSteps = 4, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.FastGeneration.SDTurboModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 1, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.FastGeneration.SDTurboModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.5, int numInferenceSteps = 2, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.BlendedDiffusionModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.BlendedDiffusionModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.DiffEditModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.DiffEditModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.ImagicModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.ImagicModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.InstructPix2PixModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 20, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.LEDITSPPModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.LEDITSPPModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.MagicBrushModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.MagicBrushModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.NullTextInversionModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.NullTextInversionModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.PaintByExampleModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.PaintByExampleModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.PromptToPromptModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.SDEditModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.SDEditModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.SuperResolution.DiffBIRModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.SuperResolution.DiffBIRModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.5, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.SuperResolution.SDUpscalerModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 75, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.SuperResolution.SDUpscalerModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 75, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.SuperResolution.StableSRModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 200, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.SuperResolution.StableSRModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.5, int numInferenceSteps = 200, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.SuperResolution.SUPIRModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.SuperResolution.SUPIRModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.5, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.CogView4Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 30, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.CogView4Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 30, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.DallE2Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 64, int height = 64, int numInferenceSteps = 64, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.DallE2Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 64, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.DeepFloydIFModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 64, int height = 64, int numInferenceSteps = 100, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.DeepFloydIFModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 100, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.EDiffIModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.Flux1Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.Flux1Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.Flux2Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 28, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.Flux2Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 28, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.HiDreamModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.HiDreamModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.HunyuanDiTModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 30, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.Ideogram3Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 30, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.Ideogram3Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 30, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.Imagen2Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.Imagen3Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.Imagen3Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.ImagenModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 64, int height = 64, int numInferenceSteps = 100, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.ImagenModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 100, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.KandinskyModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.KandinskyModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.KolorsModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 25, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.LuminaImage2Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 30, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.LuminaImage2Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 30, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.LuminaT2XModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 30, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.LuminaT2XModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 30, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.MeissonicModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 18, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.MeissonicModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 18, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.MidJourneyV7Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.MidJourneyV7Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.OmniGenModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.PixArtDeltaModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 4, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.PixArtModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 20, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.PixArtModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.8, int numInferenceSteps = 20, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.PixArtSigmaModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 20, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.PlaygroundV25Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.PlaygroundV25Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.PlaygroundV3Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 25, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.PlaygroundV3Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 25, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.RAPHAELModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 30, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.RecraftV3Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 30, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.RecraftV3Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 30, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.SANAModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 20, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.SANAModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 20, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 30, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 30, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.StableDiffusion15Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.StableDiffusion15Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.StableDiffusion2Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 768, int height = 768, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.StableDiffusion2Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.StableDiffusion35Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 28, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.StableDiffusion35Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 28, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.StableDiffusion3Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 28, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.TextToImage.StableDiffusion3Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int numInferenceSteps = 28, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.Video.AnimateDiffModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numFrames = null, int? fps = null, int numInferenceSteps = 50, double guidanceScale = 7.5, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.Video.LuminaT2XModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 30, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.Video.VideoCrafterModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 576, int? numFrames = null, int? fps = null, int numInferenceSteps = 50, double guidanceScale = 7.5, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*virtual AiDotNet.Diffusion.AudioDiffusionModelBase<T>.GenerateFromText(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int numInferenceSteps = 100, double guidanceScale = 3, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*virtual AiDotNet.Diffusion.LatentDiffusionModelBase<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*virtual AiDotNet.Diffusion.LatentDiffusionModelBase<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.8, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*virtual AiDotNet.Diffusion.LatentDiffusionModelBase<T>.Inpaint(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, string! prompt, string? negativePrompt = null, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*virtual AiDotNet.Diffusion.VideoDiffusionModelBase<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numFrames = null, int? fps = null, int numInferenceSteps = 50, double guidanceScale = 7.5, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Interfaces.ILatentDiffusionModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Interfaces.ILatentDiffusionModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.8, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Interfaces.ILatentDiffusionModel<T>.Inpaint(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, string! prompt, string? negativePrompt = null, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Control.ControlNetUnionModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Control.ControlNetXSModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Control.InstantIDModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Control.IPAdapterFaceIDModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Control.PhotoMakerModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Control.T2IAdapterModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Control.T2IAdapterModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Control.UniControlNetModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.FastGeneration.AuraFlowModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.FastGeneration.ConsistencyModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.FastGeneration.LatentConsistencyModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.FastGeneration.LatentConsistencyModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.5, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.FastGeneration.SDTurboModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.FastGeneration.SDTurboModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.5, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.ImageEditing.BlendedDiffusionModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.ImageEditing.BlendedDiffusionModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.ImageEditing.DiffEditModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.ImageEditing.DiffEditModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.ImageEditing.ImagicModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.ImageEditing.ImagicModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.ImageEditing.InstructPix2PixModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.ImageEditing.LEDITSPPModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.ImageEditing.LEDITSPPModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.ImageEditing.MagicBrushModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.ImageEditing.MagicBrushModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.ImageEditing.NullTextInversionModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.ImageEditing.NullTextInversionModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.ImageEditing.PaintByExampleModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.ImageEditing.PaintByExampleModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.ImageEditing.PromptToPromptModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.ImageEditing.SDEditModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.ImageEditing.SDEditModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.SuperResolution.DiffBIRModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.SuperResolution.DiffBIRModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.5, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.SuperResolution.SDUpscalerModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.SuperResolution.SDUpscalerModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.SuperResolution.StableSRModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.SuperResolution.StableSRModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.5, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.SuperResolution.SUPIRModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.SuperResolution.SUPIRModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.5, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.CogView4Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.CogView4Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.DallE2Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 64, int height = 64, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.DallE2Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.DeepFloydIFModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 64, int height = 64, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.DeepFloydIFModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.EDiffIModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.Flux1Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.Flux1Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.Flux2Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.Flux2Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.HiDreamModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.HiDreamModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.HunyuanDiTModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.Ideogram3Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.Ideogram3Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.Imagen2Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.Imagen3Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.Imagen3Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.ImagenModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 64, int height = 64, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.ImagenModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.KandinskyModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.KandinskyModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.KolorsModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.LuminaImage2Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.LuminaImage2Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.LuminaT2XModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.LuminaT2XModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.MeissonicModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.MeissonicModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.MidJourneyV7Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.MidJourneyV7Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.OmniGenModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.PixArtDeltaModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.PixArtModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.PixArtModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.8, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.PixArtSigmaModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.PlaygroundV25Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.PlaygroundV25Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.PlaygroundV3Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.PlaygroundV3Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.RAPHAELModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.RecraftV3Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.RecraftV3Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.SANAModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.SANAModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.StableDiffusion15Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.StableDiffusion15Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.StableDiffusion2Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 768, int height = 768, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.StableDiffusion2Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.StableDiffusion35Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.StableDiffusion35Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.StableDiffusion3Model<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.StableDiffusion3Model<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.75, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Video.AnimateDiffModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numFrames = null, int? fps = null, int? numInferenceSteps = null, double guidanceScale = 7.5, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Video.LuminaT2XModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Video.VideoCrafterModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 1024, int height = 576, int? numFrames = null, int? fps = null, int? numInferenceSteps = null, double guidanceScale = 7.5, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.AudioDiffusionModelBase<T>.GenerateFromText(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int? numInferenceSteps = null, double guidanceScale = 3, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.LatentDiffusionModelBase<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.LatentDiffusionModelBase<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.8, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.LatentDiffusionModelBase<T>.Inpaint(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, string! prompt, string? negativePrompt = null, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.VideoDiffusionModelBase<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numFrames = null, int? fps = null, int? numInferenceSteps = null, double guidanceScale = 7.5, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Interfaces.IAudioDiffusionModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int numInferenceSteps = 100, double guidanceScale = 3, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Interfaces.IAudioDiffusionModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int? numInferenceSteps = null, double guidanceScale = 3, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Interfaces.IVideoDiffusionModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numFrames = null, int? fps = null, int numInferenceSteps = 50, double guidanceScale = 7.5, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Interfaces.IVideoDiffusionModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numFrames = null, int? fps = null, int? numInferenceSteps = null, double guidanceScale = 7.5, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.LatentDiffusionModelBase<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.AudioDiffusionModelBase<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.Control.ControlNetUnionModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.Control.InstantIDModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.Control.IPAdapterFaceIDModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.Control.T2IAdapterModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.ConsistencyModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.DMD2Model<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.EasyConsistencyModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.FlashDiffusionModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.FlowMapModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.FluxSchnellModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.HyperSDModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.ImprovedConsistencyModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.LatentConsistencyModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.MultiStepConsistencyModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.MultistepLCModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.OSDSModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.PCMModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.PeRFlowModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.PixArtDeltaLCMModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.SANASprintModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.SCottModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.SD3FlashModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.SD3TurboModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.SDTurboModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.SDXLLightningModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.SDXLTurboModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.SiDDiTModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.SiDModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.SwiftBrushModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.TrainingEfficientLCM<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.ImageEditing.CycleGANTurboModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.ImageEditing.ImagicModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.ImageEditing.InstructPix2PixModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.ImageEditing.MagicBrushModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.ImageEditing.SDEditModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.ImageEditing.Step1XEditModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.SuperResolution.SDUpscalerModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.SuperResolution.StableSRModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.SuperResolution.TSDSRModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.CogView4Model<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.DallE2Model<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.DeepFloydIFModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.EDiffIModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.Flux1Model<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.Flux2Model<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.HiDreamModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.Ideogram3Model<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.Imagen2Model<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.Imagen3Model<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.ImagenModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.KandinskyModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.LuminaImage2Model<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.LuminaT2XModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.MeissonicModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.MidJourneyV7Model<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.PixArtDeltaModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.PixArtModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.PixArtSigmaModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.PlaygroundV3Model<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.RAPHAELModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.RecraftV3Model<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.SANAModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.StableDiffusion35Model<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.TextToImage.StableDiffusion3Model<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.Video.LuminaT2XModel<T>.PublishedInferenceSteps.get -> int
+AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.get -> bool
+AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.set -> void
+AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.get -> int
+AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.set -> void
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.Gpt4VisionModel.get -> AiDotNet.Configuration.YamlTypeSection?
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.Gpt4VisionModel.set -> void
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.AnalyzeChart(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! chartImage) -> (string! ChartType, System.Collections.Generic.Dictionary<string!, object!>! Data, string! Interpretation)
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.AnalyzeDocument(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! documentImage, string! analysisType = "summary", string? additionalPrompt = null) -> string!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.AnswerVisualQuestion(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! question) -> (string! Answer, T Confidence)
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IEnumerable<(string! Role, string! Content)>! conversationHistory, string! userMessage, int maxTokens = 1024) -> string!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.CompareImages(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image1, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image2, string! comparisonType = "detailed") -> string!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.ContextWindowSize.get -> int
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.DescribeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! style = "factual", string! detailLevel = "medium") -> string!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.DetectObjects(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? objectQuery = null) -> System.Collections.Generic.IEnumerable<(string! Label, T Confidence, int X, int Y, int Width, int Height)>!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.EvaluateImageQuality(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> (System.Collections.Generic.Dictionary<string!, T>! QualityScores, System.Collections.Generic.IEnumerable<string!>! Suggestions)
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.ExtractStructuredData(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! schema) -> string!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.ExtractText(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, bool preserveLayout = false) -> (string! Text, System.Collections.Generic.Dictionary<string!, object!>? LayoutInfo)
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.Generate(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! prompt, int maxTokens = 1024, double temperature = 0.7) -> string!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.GenerateCodeFromUI(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! uiScreenshot, string! targetFramework = "html_css", string? additionalInstructions = null) -> string!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.GenerateEditInstructions(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! editRequest) -> string!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.GenerateFromMultipleImages(System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images, string! prompt, int maxTokens = 1024, double temperature = 0.7) -> string!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.GenerateStory(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! genre = "general", string! length = "medium") -> string!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.GetAttentionMap(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! prompt) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.MaxImageResolution.get -> (int Width, int Height)
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.MaxImagesPerRequest.get -> int
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.SafetyCheck(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> System.Collections.Generic.Dictionary<string!, (bool IsFlagged, T Confidence)>!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.SupportedDetailLevels.get -> System.Collections.Generic.IReadOnlyList<string!>!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.VisualReasoning(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! reasoningTask, string! question) -> (string! Answer, string! Explanation)
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.AnalyzeChart(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! chartImage) -> (string! ChartType, System.Collections.Generic.Dictionary<string!, object!>! Data, string! Interpretation)
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.AnalyzeDocument(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! documentImage, string! analysisType = "summary", string? additionalPrompt = null) -> string!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.AnswerVisualQuestion(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! question) -> (string! Answer, T Confidence)
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IEnumerable<(string! Role, string! Content)>! conversationHistory, string! userMessage, int maxTokens = 1024) -> string!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.CompareImages(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image1, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image2, string! comparisonType = "detailed") -> string!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ComputeSimilarity(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! text) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ComputeSimilarity(AiDotNet.Tensors.LinearAlgebra.Vector<T>! textEmbedding, AiDotNet.Tensors.LinearAlgebra.Vector<T>! imageEmbedding) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ContextWindowSize.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.DescribeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! style = "factual", string! detailLevel = "medium") -> string!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.DetectObjects(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? objectQuery = null) -> System.Collections.Generic.IEnumerable<(string! Label, T Confidence, int X, int Y, int Width, int Height)>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.EncodeImage(double[]! imageData) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.EncodeImageBatch(System.Collections.Generic.IEnumerable<double[]!>! imageDataBatch) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.EncodeText(string! text) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.EncodeTextBatch(System.Collections.Generic.IEnumerable<string!>! texts) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.EvaluateImageQuality(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> (System.Collections.Generic.Dictionary<string!, T>! QualityScores, System.Collections.Generic.IEnumerable<string!>! Suggestions)
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ExtractStructuredData(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! schema) -> string!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ExtractText(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, bool preserveLayout = false) -> (string! Text, System.Collections.Generic.Dictionary<string!, object!>? LayoutInfo)
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.Generate(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! prompt, int maxTokens = 1024, double temperature = 0.7) -> string!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GenerateCodeFromUI(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! uiScreenshot, string! targetFramework = "html_css", string? additionalInstructions = null) -> string!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GenerateEditInstructions(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! editRequest) -> string!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GenerateFromMultipleImages(System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images, string! prompt, int maxTokens = 1024, double temperature = 0.7) -> string!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GenerateStory(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! genre = "general", string! length = "medium") -> string!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetAttentionMap(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! prompt) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetImageEmbedding(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetImageEmbeddings(System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images) -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetTextEmbedding(string! text) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetTextEmbeddings(System.Collections.Generic.IEnumerable<string!>! texts) -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.Gpt4VisionNeuralNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions? options = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.Gpt4VisionNeuralNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! visionEncoderPath, string! languageModelPath, AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions? options = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ImageEmbeddingDimension.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ImageSize.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.MaxImageResolution.get -> (int Width, int Height)
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.MaxImagesPerRequest.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.MaxSequenceLength.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.RetrieveImages(string! query, System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images, int topK = 5) -> System.Collections.Generic.IEnumerable<(int Index, T Score)>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.RetrieveTexts(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IEnumerable<string!>! texts, int topK = 5) -> System.Collections.Generic.IEnumerable<(int Index, T Score)>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.SafetyCheck(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> System.Collections.Generic.Dictionary<string!, (bool IsFlagged, T Confidence)>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.SupportedDetailLevels.get -> System.Collections.Generic.IReadOnlyList<string!>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.TextEmbeddingDimension.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.VisualReasoning(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! reasoningTask, string! question) -> (string! Answer, string! Explanation)
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ZeroShotClassify(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IEnumerable<string!>! labels) -> System.Collections.Generic.Dictionary<string!, T>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ZeroShotClassify(double[]! imageData, System.Collections.Generic.IEnumerable<string!>! labels) -> System.Collections.Generic.Dictionary<string!, T>!
+*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions
+*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.ContextWindowSize.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.ContextWindowSize.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.Gpt4VisionOptions() -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.MaxImagesPerRequest.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.MaxImagesPerRequest.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.NumLmLayers.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.NumLmLayers.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.Validate() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.TrainingUnavailableReason.get -> string?
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateGpt4VisionLayers(int imageSize = 336, int patchSize = 14, int visionEmbeddingDim = 1024, int embeddingDimension = 4096, int hiddenDim = 4096, int numVisionLayers = 24, int numLanguageLayers = 32, int numHeads = 12, int vocabularySize = 100256) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.DetectObjects(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IReadOnlyList<string!>! categories) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.EmbeddingDimension.get -> int
+AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.GroundText(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! textQuery) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.MaxDetections.get -> int
+override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.SetTrainingMode(bool isTraining) -> void
+override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.TrainGrounding(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! caption, System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingBox!>! boxes) -> void
+AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.EvaluateGroundingLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! caption, System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingBox!>! boxes) -> T
+override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.Ground(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! caption) -> System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingDetection<T>!>!
+AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.TextThreshold.get -> double
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.TextThreshold.set -> void
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneDepths.get -> int[]!
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneDepths.set -> void
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneHeadDim.get -> int
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneHeadDim.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.DetectObjects(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IReadOnlyList<string!>! categories) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.GroundText(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! textQuery) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.MaxDetections.get -> int
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.PostprocessOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! output) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.PreprocessImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.SupportsParameterMutation.get -> bool
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.DetectObjects(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IReadOnlyList<string!>! categories) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.GroundText(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! textQuery) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.MaxDetections.get -> int
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.PostprocessOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! output) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.PreprocessImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.SupportsParameterMutation.get -> bool
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.TrainingUnavailableReason.get -> string?
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.GroundingDINO15(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options? options = null) -> void
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneType.get -> string!
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneType.set -> void
 AiDotNet.VisionLanguage.Grounding.GroundingSample<T>
 AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.GroundingSample(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Image, string! Caption, System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingBox!>! Boxes) -> void
 AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.<Clone>$() -> AiDotNet.VisionLanguage.Grounding.GroundingSample<T>!
@@ -31813,6 +32207,14 @@ override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.GetNamedLayerActivations(AiD
 *REMOVED*AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.GenerateFromImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.PointLLM(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.ThreeD.PointLLMOptions? options = null) -> void
 *REMOVED*override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.TrainingUnavailableReason.get -> string?
+*REMOVED*override AiDotNet.Document.PixelToSequence.Dessurt<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.Document.PixelToSequence.Dessurt<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.Document.PixelToSequence.Dessurt<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.Document.PixelToSequence.Dessurt<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+*REMOVED*override AiDotNet.Document.PixelToSequence.MATCHA<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.Document.PixelToSequence.MATCHA<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.Document.PixelToSequence.MATCHA<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.Document.PixelToSequence.MATCHA<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 AiDotNet.VisionLanguage.VisualConversationTurn<T>
 AiDotNet.VisionLanguage.VisualConversationTurn<T>.VisualConversationTurn(string! Question, string! Answer, System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? Inputs = null) -> void
 AiDotNet.VisionLanguage.VisualConversationTurn<T>.<Clone>$() -> AiDotNet.VisionLanguage.VisualConversationTurn<T>!
@@ -31852,6 +32254,7 @@ override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.GetGeneratedAdditionalLayerG
 override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
 override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.Deserialize(System.IO.Stream! source) -> void
 *REMOVED*AiDotNet.VisionLanguage.Grounding.DINOX<T>.DetectObjects(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IReadOnlyList<string!>! categories) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.VisionLanguage.Grounding.DINOX<T>.DINOX(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.Grounding.DINOXOptions? options = null) -> void
 *REMOVED*AiDotNet.VisionLanguage.Grounding.DINOX<T>.EmbeddingDimension.get -> int
@@ -32186,89 +32589,7 @@ AiDotNet.VisionLanguage.Grounding.GroundingKeypoint.Visible.get -> bool
 AiDotNet.VisionLanguage.Grounding.GroundingKeypoint.Visible.init -> void
 AiDotNet.Models.Options.AdafactorOptimizerOptions<T, TInput, TOutput>.MaxBeta2.get -> double
 AiDotNet.Models.Options.AdafactorOptimizerOptions<T, TInput, TOutput>.MaxBeta2.set -> void
-override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.Deserialize(System.IO.Stream! source) -> void
 AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Masks.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
 AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Masks.init -> void
 AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Keypoints.get -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingKeypoint!>!>?
 AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Keypoints.init -> void
-override AiDotNet.Audio.AudioNeuralNetworkBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
-override AiDotNet.Audio.Emotion.Emotion2Vec<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
-override AiDotNet.Audio.Emotion.Emotion2Vec<T>.PreprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rawAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvChannels.get -> int[]!
-AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvChannels.set -> void
-AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvKernels.get -> int[]!
-AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvKernels.set -> void
-AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvStrides.get -> int[]!
-AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvStrides.set -> void
-AiDotNet.Audio.Emotion.Emotion2VecOptions.LayerDropRate.get -> double
-AiDotNet.Audio.Emotion.Emotion2VecOptions.LayerDropRate.set -> void
-AiDotNet.Audio.Emotion.Emotion2VecOptions.NormalizeWaveform.get -> bool
-AiDotNet.Audio.Emotion.Emotion2VecOptions.NormalizeWaveform.set -> void
-AiDotNet.Audio.Emotion.Emotion2VecOptions.NumUtteranceTokens.get -> int
-AiDotNet.Audio.Emotion.Emotion2VecOptions.NumUtteranceTokens.set -> void
-AiDotNet.Audio.Emotion.Emotion2VecOptions.PositionalGroups.get -> int
-AiDotNet.Audio.Emotion.Emotion2VecOptions.PositionalGroups.set -> void
-AiDotNet.Audio.Emotion.Emotion2VecOptions.PositionalKernelSize.get -> int
-AiDotNet.Audio.Emotion.Emotion2VecOptions.PositionalKernelSize.set -> void
-override AiDotNet.Audio.Emotion.Emotion2Vec<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
-override AiDotNet.Audio.Emotion.Emotion2Vec<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
-override AiDotNet.Audio.Emotion.Emotion2Vec<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
-override AiDotNet.Audio.Emotion.Emotion2Vec<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
-AiDotNet.Audio.Emotion.HuBERTSEROptions.FeatureEncoderDim.get -> int
-AiDotNet.Audio.Emotion.HuBERTSEROptions.FeatureEncoderDim.set -> void
-AiDotNet.Audio.Emotion.HuBERTSEROptions.LayerDropRate.get -> double
-AiDotNet.Audio.Emotion.HuBERTSEROptions.LayerDropRate.set -> void
-AiDotNet.Audio.Emotion.HuBERTSEROptions.MaskTimeProbability.get -> double
-AiDotNet.Audio.Emotion.HuBERTSEROptions.MaskTimeProbability.set -> void
-AiDotNet.Audio.Emotion.WavLMSEROptions.ClassifierHiddenDim.get -> int
-AiDotNet.Audio.Emotion.WavLMSEROptions.ClassifierHiddenDim.set -> void
-AiDotNet.Audio.Emotion.WavLMSEROptions.LayerDropRate.get -> double
-AiDotNet.Audio.Emotion.WavLMSEROptions.LayerDropRate.set -> void
-AiDotNet.Audio.Emotion.WavLMSEROptions.MaskTimeProbability.get -> double
-AiDotNet.Audio.Emotion.WavLMSEROptions.MaskTimeProbability.set -> void
-AiDotNet.Audio.Speaker.WavLMSpeakerOptions.DelayWidths.get -> int[]!
-AiDotNet.Audio.Speaker.WavLMSpeakerOptions.DelayWidths.set -> void
-AiDotNet.Audio.Speaker.WavLMSpeakerOptions.LayerDropRate.get -> double
-AiDotNet.Audio.Speaker.WavLMSpeakerOptions.LayerDropRate.set -> void
-AiDotNet.Audio.Speaker.WavLMSpeakerOptions.MaskTimeProbability.get -> double
-AiDotNet.Audio.Speaker.WavLMSpeakerOptions.MaskTimeProbability.set -> void
-override AiDotNet.Audio.Emotion.HuBERTSER<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
-AiDotNet.Audio.Speaker.WavLMSpeaker<T>.LoadTorchWeights(System.Func<string!, int[]!, double[]!>! read) -> void
-AiDotNet.Audio.Speaker.WavLMSpeaker<T>.LoadTorchWeights(System.Func<string!, int[]!, double[]!>! read, System.Func<string!, bool>? has) -> void
-override AiDotNet.Audio.Speaker.WavLMSpeaker<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
-override AiDotNet.Audio.Emotion.HuBERTSER<T>.PreprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rawAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-override AiDotNet.Audio.Speaker.WavLMSpeaker<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.Audio.Emotion.Emotion2VecOptions.NumMels.get -> int
-*REMOVED*AiDotNet.Audio.Emotion.Emotion2VecOptions.NumMels.set -> void
-*REMOVED*AiDotNet.Audio.Emotion.Emotion2VecOptions.FftSize.get -> int
-*REMOVED*AiDotNet.Audio.Emotion.Emotion2VecOptions.FftSize.set -> void
-*REMOVED*AiDotNet.Audio.Emotion.Emotion2VecOptions.HopLength.get -> int
-*REMOVED*AiDotNet.Audio.Emotion.Emotion2VecOptions.HopLength.set -> void
-*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.NumMels.get -> int
-*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.NumMels.set -> void
-*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.FftSize.set -> void
-*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.FftSize.get -> int
-*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.HopLength.get -> int
-*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.HopLength.set -> void
-*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.NumMels.set -> void
-*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.NumMels.get -> int
-*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.FftSize.get -> int
-*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.FftSize.set -> void
-*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.HopLength.get -> int
-*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.HopLength.set -> void
-*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.FeatureLayerIndex.get -> int
-*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.FeatureLayerIndex.set -> void
-*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.NumMels.set -> void
-*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.NumMels.get -> int
-*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.FftSize.get -> int
-*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.FftSize.set -> void
-*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.HopLength.set -> void
-*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.HopLength.get -> int
-*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.PoolingStrategy.set -> void
-*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.PoolingStrategy.get -> string!
-*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.Variant.get -> string!
-*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.Variant.set -> void
-static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultEmotion2VecLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Emotion.Emotion2VecOptions? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultHuBERTSERLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Emotion.HuBERTSEROptions? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultWavLMSERLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Emotion.WavLMSEROptions? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultWavLMSpeakerLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Speaker.WavLMSpeakerOptions? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!

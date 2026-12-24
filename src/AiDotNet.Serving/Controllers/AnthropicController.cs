@@ -215,50 +215,35 @@ public sealed class AnthropicController : ControllerBase
 
         await WriteAnthropicEventAsync("ping", new { type = "ping" }, ct).ConfigureAwait(false);
 
-        var ids = new List<int>();
-        string prev = string.Empty;
-        string lastFull = string.Empty;
+        var decoder = new IncrementalTokenDecoder(ctx.Tokenizer, skipSpecialTokens: true);
         bool streamStopped = false;
         string? streamMatchedStop = null;
         double? ttftSeconds = null;
 
         try
         {
-            foreach (int tok in _textGeneration.GenerateStream(ctx.ModelName, ctx.NumericType, sdr, ct))
+            await foreach (int tok in _textGeneration.GenerateStreamAsync(ctx.ModelName, ctx.NumericType, sdr, ct))
             {
                 ttftSeconds ??= sw.Elapsed.TotalSeconds;
-                ids.Add(tok);
-                string full = ctx.Tokenizer.Decode(ids, skipSpecialTokens: true);
-                lastFull = full;
-
-                int stopAt = StopSequenceMatcher.FindStop(full, stops, out streamMatchedStop);
-                if (stopAt >= 0)
+                string delta = decoder.AppendAndGetDelta(tok, stops, out streamStopped, out streamMatchedStop);
+                if (delta.Length > 0)
                 {
-                    string delta = stopAt > prev.Length ? full.Substring(prev.Length, stopAt - prev.Length) : string.Empty;
-                    if (delta.Length > 0)
-                    {
-                        await WriteTextDeltaAsync(delta, ct).ConfigureAwait(false);
-                    }
-                    prev = full.Substring(0, stopAt);
-                    streamStopped = true;
-                    break;
-                }
-
-                // Hold back any suffix that could still grow into a stop string: streamed text cannot be
-                // retracted, so "EN" of stop "END" must not reach the client before "D" settles the match.
-                int safeLen = full.Length - StopSequenceMatcher.PendingPrefixLength(full, stops);
-                if (safeLen > prev.Length)
-                {
-                    string delta = full.Substring(prev.Length, safeLen - prev.Length);
-                    prev = full.Substring(0, safeLen);
                     await WriteTextDeltaAsync(delta, ct).ConfigureAwait(false);
+                }
+                if (streamStopped)
+                {
+                    break;
                 }
             }
 
             // No stop matched: the held-back tail turned out to be ordinary text, so flush it.
-            if (!streamStopped && lastFull.Length > prev.Length)
+            if (!streamStopped)
             {
-                await WriteTextDeltaAsync(lastFull.Substring(prev.Length), ct).ConfigureAwait(false);
+                string tail = decoder.FlushRemaining();
+                if (tail.Length > 0)
+                {
+                    await WriteTextDeltaAsync(tail, ct).ConfigureAwait(false);
+                }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -266,7 +251,7 @@ public sealed class AnthropicController : ControllerBase
             // message_start is already on the wire, so an HTTP error status is no longer possible. Report the
             // failure in-band as Anthropic's `error` SSE event and end the stream without a normal completion.
             _logger.LogError(ex, "Anthropic streaming generation failed for model {ModelName}", ctx.ModelName);
-            ServingMetrics.RecordRequest(false, ctx.PromptTokenCount, ids.Count, sw.Elapsed.TotalSeconds);
+            ServingMetrics.RecordRequest(false, ctx.PromptTokenCount, decoder.TokenCount, sw.Elapsed.TotalSeconds);
             if (!HttpContext.RequestAborted.IsCancellationRequested)
             {
                 await WriteAnthropicEventAsync("error", new
@@ -278,7 +263,7 @@ public sealed class AnthropicController : ControllerBase
             return new EmptyResult();
         }
 
-        string finalStopReason = streamStopped ? "stop_sequence" : (ids.Count >= sdr.MaxNewTokens ? "max_tokens" : "end_turn");
+        string finalStopReason = streamStopped ? "stop_sequence" : (decoder.TokenCount >= sdr.MaxNewTokens ? "max_tokens" : "end_turn");
 
         await WriteAnthropicEventAsync("content_block_stop", new
         {
@@ -296,7 +281,7 @@ public sealed class AnthropicController : ControllerBase
             },
             usage = new
             {
-                output_tokens = ids.Count
+                output_tokens = decoder.TokenCount
             }
         }, ct).ConfigureAwait(false);
 
@@ -306,8 +291,8 @@ public sealed class AnthropicController : ControllerBase
         }, ct).ConfigureAwait(false);
 
         double totalSec = sw.Elapsed.TotalSeconds;
-        double? tpot = (ttftSeconds is { } t && ids.Count > 1) ? (totalSec - t) / (ids.Count - 1) : null;
-        ServingMetrics.RecordRequest(true, ctx.PromptTokenCount, ids.Count, totalSec, ttftSeconds, tpot);
+        double? tpot = (ttftSeconds is { } t && decoder.TokenCount > 1) ? (totalSec - t) / (decoder.TokenCount - 1) : null;
+        ServingMetrics.RecordRequest(true, ctx.PromptTokenCount, decoder.TokenCount, totalSec, ttftSeconds, tpot);
         return new EmptyResult();
     }
 

@@ -74,8 +74,6 @@ public partial class MATCHA<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>, I
     private readonly int _maxPatchesPerImage;
 
     // Native mode layers
-    private readonly List<ILayer<T>> _encoderLayersList = [];
-    private readonly List<ILayer<T>> _decoderLayersList = [];
     private bool _nativeLayersInitialized;
 
     // Learnable embeddings
@@ -234,8 +232,6 @@ public partial class MATCHA<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>, I
             vocabSize: _vocabSize,
             maxPatchesPerImage: _maxPatchesPerImage);
 
-        _encoderLayersList.AddRange(encoderLayers);
-        _decoderLayersList.AddRange(decoderLayers);
         Layers.AddRange(encoderLayers);
         Layers.AddRange(decoderLayers);
     }
@@ -263,25 +259,10 @@ public partial class MATCHA<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>, I
     }
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">Always: this network has no input for the question.</exception>
     public DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question, int maxAnswerLength, double temperature = 0.0)
     {
-        ValidateImageShape(documentImage);
-        var startTime = DateTime.UtcNow;
-
-        var preprocessed = PreprocessDocument(documentImage);
-        var output = _useNativeMode
-            ? ForwardAfterNativeInitialization(preprocessed)
-            : RunOnnxInference(preprocessed);
-
-        var (answer, confidence) = DecodeOutput(output, maxAnswerLength, temperature);
-
-        return new DocumentQAResult<T>
-        {
-            Answer = answer,
-            Confidence = confidence,
-            Question = question,
-            ProcessingTimeMs = (DateTime.UtcNow - startTime).TotalMilliseconds
-        };
+        throw QuestionsNotRead(nameof(MATCHA<T>));
     }
 
     /// <inheritdoc/>
@@ -300,207 +281,41 @@ public partial class MATCHA<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>, I
         return results;
     }
 
-    /// <summary>
-    /// Decodes the answer rows: greedy at temperature 0, sampled otherwise. The confidence is the mean softmax
-    /// probability of the tokens kept in the answer (0 when none is).
-    /// </summary>
-    private (string Text, T Confidence) DecodeOutput(Tensor<T> output, int maxLength, double temperature)
-    {
-        var tokens = new List<int>();
-        var probabilities = new List<T>();
-        var (steps, stepProbabilities) = DocumentTensorOps.DecodeRows(Engine, output, maxLength, temperature, RandomHelper.Shared.Next());
-        for (int step = 0; step < steps.Length; step++)
-        {
-            int maxIdx = steps[step];
-            // Special tokens: 0=PAD, 1=BOS, 2=EOS
-            if (maxIdx == 2) break; // EOS token
-            if (maxIdx <= 2) continue; // Skip special tokens
-            tokens.Add(maxIdx);
-            probabilities.Add(stepProbabilities[step]);
-        }
-
-        return (DecodeTokensToText(tokens), DocumentTensorOps.Mean(Engine, probabilities.ToArray()));
-    }
-
-    /// <summary>
-    /// Converts token IDs to text using character-level decoding.
-    /// </summary>
-    private static string DecodeTokensToText(List<int> tokens)
-    {
-        if (tokens.Count == 0) return string.Empty;
-
-        var sb = new System.Text.StringBuilder();
-        foreach (int token in tokens)
-        {
-            char c = token switch
-            {
-                >= 3 and <= 34 => (char)(token - 3 + 32),   // Space, punctuation, digits
-                >= 35 and <= 60 => (char)(token - 35 + 65), // A-Z
-                >= 61 and <= 86 => (char)(token - 61 + 97), // a-z
-                >= 87 and <= 214 => (char)(token - 87 + 128), // Extended ASCII
-                _ => '?' // Unknown token
-            };
-            sb.Append(c);
-        }
-
-        return sb.ToString();
-    }
-
     #endregion
 
     #region ITableExtractor Implementation
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">Always: this network has no table output.</exception>
     public IEnumerable<TableRegion<T>> DetectTables(Tensor<T> documentImage)
     {
-        ValidateImageShape(documentImage);
-        var preprocessed = PreprocessDocument(documentImage);
-        var output = _useNativeMode
-            ? ForwardAfterNativeInitialization(preprocessed)
-            : RunOnnxInference(preprocessed);
-
-        // MATCHA detects chart/table regions
-        yield return new TableRegion<T>
-        {
-            BoundingBox = new Vector<T>([
-                NumOps.FromDouble(0),
-                NumOps.FromDouble(0),
-                NumOps.FromDouble(ImageSize),
-                NumOps.FromDouble(ImageSize)
-            ]),
-            Image = documentImage,
-            Confidence = NumOps.FromDouble(0.9),
-            PageIndex = 0,
-            TableIndex = 0
-        };
+        throw TablesNotRead();
     }
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">Always: this network has no table output.</exception>
     public TableStructureResult<T> RecognizeStructure(Tensor<T> tableImage)
     {
-        ValidateImageShape(tableImage);
-        var preprocessed = PreprocessDocument(tableImage);
-        var output = _useNativeMode
-            ? ForwardAfterNativeInitialization(preprocessed)
-            : RunOnnxInference(preprocessed);
-
-        // MATCHA can derender charts to data tables
-        var cells = ExtractChartData(output, 0.5);
-
-        return new TableStructureResult<T>
-        {
-            Cells = cells,
-            NumRows = cells.Count > 0 ? cells.Max(c => c.Row) + 1 : 0,
-            NumColumns = cells.Count > 0 ? cells.Max(c => c.Column) + 1 : 0,
-            Confidence = NumOps.FromDouble(0.85)
-        };
+        throw TablesNotRead();
     }
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">Always: this network has no table output.</exception>
     public IEnumerable<List<List<string>>> ExtractTableContent(Tensor<T> documentImage)
     {
-        var tables = DetectTables(documentImage);
-        foreach (var table in tables)
-        {
-            var structure = RecognizeStructure(table.Image ?? documentImage);
-            yield return structure.ToStringGrid();
-        }
+        throw TablesNotRead();
     }
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">Always: this network has no table output.</exception>
     public string ExportTables(Tensor<T> documentImage, TableExportFormat format)
     {
-        var tables = DetectTables(documentImage).ToList();
-        if (tables.Count == 0)
-            return string.Empty;
-
-        var structure = RecognizeStructure(tables[0].Image ?? documentImage);
-        return format switch
-        {
-            TableExportFormat.CSV => ExportToCsv(structure),
-            TableExportFormat.JSON => ExportToJson(structure),
-            TableExportFormat.HTML => ExportToHtml(structure),
-            TableExportFormat.Markdown => ExportToMarkdown(structure),
-            TableExportFormat.Excel => ExportToHtml(structure), // Simplified: use HTML for Excel
-            _ => throw new ArgumentException($"Unsupported format: {format}")
-        };
+        throw TablesNotRead();
     }
 
-    private List<TableCell<T>> ExtractChartData(Tensor<T> output, double threshold)
-    {
-        throw new NotSupportedException(
-            "MATCHA chart data extraction requires a task-specific decoder and is not implemented for raw output tensors.");
-    }
-
-    private string ExportToCsv(TableStructureResult<T> table)
-    {
-        var sb = new System.Text.StringBuilder();
-        var grouped = table.Cells.GroupBy(c => c.Row).OrderBy(g => g.Key);
-        foreach (var row in grouped)
-        {
-            var values = row.OrderBy(c => c.Column).Select(c => c.Text);
-            sb.AppendLine(string.Join(",", values));
-        }
-        return sb.ToString();
-    }
-
-    private string ExportToJson(TableStructureResult<T> table)
-    {
-        var rows = new List<Dictionary<string, string>>();
-        var headers = table.Cells.Where(c => c.IsHeader).OrderBy(c => c.Column).Select(c => c.Text).ToList();
-        var dataRows = table.Cells.Where(c => !c.IsHeader).GroupBy(c => c.Row).OrderBy(g => g.Key);
-
-        foreach (var row in dataRows)
-        {
-            var rowDict = new Dictionary<string, string>();
-            foreach (var cell in row.OrderBy(c => c.Column))
-            {
-                string header = cell.Column < headers.Count ? headers[cell.Column] : $"Col{cell.Column}";
-                rowDict[header] = cell.Text;
-            }
-            rows.Add(rowDict);
-        }
-
-        return System.Text.Json.JsonSerializer.Serialize(rows);
-    }
-
-    private string ExportToHtml(TableStructureResult<T> table)
-    {
-        var sb = new System.Text.StringBuilder();
-        sb.AppendLine("<table>");
-        var grouped = table.Cells.GroupBy(c => c.Row).OrderBy(g => g.Key);
-        foreach (var row in grouped)
-        {
-            sb.AppendLine("<tr>");
-            foreach (var cell in row.OrderBy(c => c.Column))
-            {
-                string tag = cell.IsHeader ? "th" : "td";
-                sb.AppendLine($"<{tag}>{cell.Text}</{tag}>");
-            }
-            sb.AppendLine("</tr>");
-        }
-        sb.AppendLine("</table>");
-        return sb.ToString();
-    }
-
-    private string ExportToMarkdown(TableStructureResult<T> table)
-    {
-        var sb = new System.Text.StringBuilder();
-        var grouped = table.Cells.GroupBy(c => c.Row).OrderBy(g => g.Key).ToList();
-        bool headerDone = false;
-
-        foreach (var row in grouped)
-        {
-            var values = row.OrderBy(c => c.Column).Select(c => c.Text);
-            sb.AppendLine("| " + string.Join(" | ", values) + " |");
-            if (!headerDone && row.Any(c => c.IsHeader))
-            {
-                sb.AppendLine("| " + string.Join(" | ", row.Select(_ => "---")) + " |");
-                headerDone = true;
-            }
-        }
-        return sb.ToString();
-    }
+    // The network does not generate text step by step, so there is no table text to read.
+    private static NotSupportedException TablesNotRead() => new(
+        "MATCHA cannot read tables yet: this network does not generate the text a table would be read from.");
 
     #endregion
 

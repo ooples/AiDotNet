@@ -29,5 +29,30 @@ public class LoadModelRequest
     /// can be served through the OpenAI-compatible API (<c>/v1/chat/completions</c>, <c>/v1/completions</c>).
     /// </summary>
     public string? TokenizerPath { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether this model should be loaded as an autoregressive text-generation model
+    /// with the KV-cached incremental generation path enabled. Default is <c>false</c>.
+    /// </summary>
+    public bool EnableTextGeneration { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether to enable int8 weight-only quantization for KV-cached incremental
+    /// generation. Only takes effect when <see cref="EnableTextGeneration"/> is <c>true</c>.
+    /// </summary>
+    public bool QuantizeKvCacheWeights { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether to enable paged KV cache allocation when
+    /// <see cref="EnableTextGeneration"/> is <c>true</c>. Default is <c>true</c>.
+    /// </summary>
+    public bool EnablePagedKvCache { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the paged KV cache block size (in tokens) when
+    /// <see cref="EnableTextGeneration"/> and <see cref="EnablePagedKvCache"/> are <c>true</c>.
+    /// Default is 16.
+    /// </summary>
+    public int PagedKvCacheBlockSize { get; set; } = 16;
 }
 

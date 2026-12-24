@@ -166,9 +166,9 @@ public class ModelsController : ControllerBase
             {
                 loadedModelInfo = request.NumericType switch
                 {
-                    NumericType.Float => LoadTypedModel<float>(request.Name, candidatePath, NumericType.Float),
-                    NumericType.Decimal => LoadTypedModel<decimal>(request.Name, candidatePath, NumericType.Decimal),
-                    _ => LoadTypedModel<double>(request.Name, candidatePath, NumericType.Double)
+                    NumericType.Float => LoadTypedModel<float>(request, candidatePath, NumericType.Float),
+                    NumericType.Decimal => LoadTypedModel<decimal>(request, candidatePath, NumericType.Decimal),
+                    _ => LoadTypedModel<double>(request, candidatePath, NumericType.Double)
                 };
             }
             catch (Exception ex)
@@ -441,12 +441,44 @@ public class ModelsController : ControllerBase
         }
     }
 
-    private ModelInfo LoadTypedModel<T>(string name, string path, NumericType numericType)
+    private ModelInfo LoadTypedModel<T>(LoadModelRequest request, string path, NumericType numericType)
     {
-        var model = PredictionModelFile.Register<T>(_modelRepository, name, path, _logger);
+        IServableModel<T> model;
+        if (request.EnableTextGeneration)
+        {
+            using var _ = Helpers.ModelPersistenceGuard.InternalOperation();
+            var servingConfig = new AiDotNet.Configuration.InferenceOptimizationConfig
+            {
+                EnablePagedKVCache = request.EnablePagedKvCache,
+                PagedKVCacheBlockSize = request.PagedKvCacheBlockSize,
+            };
+
+            var servableModel = ServableModelWrapper<T>.LoadServable(
+                path,
+                request.Name,
+                enableBatching: true,
+                enableSpeculativeDecoding: false,
+                licenseKey: null,
+                decryptionToken: null,
+                enableTextGeneration: true,
+                quantizeKvCacheWeights: request.QuantizeKvCacheWeights,
+                servingInferenceConfig: servingConfig);
+
+            if (!_modelRepository.LoadModel(request.Name, servableModel, path))
+            {
+                throw new InvalidOperationException($"A model with name '{request.Name}' already exists");
+            }
+
+            model = servableModel;
+        }
+        else
+        {
+            model = PredictionModelFile.Register<T>(_modelRepository, request.Name, path, _logger);
+        }
+
         var info = new ModelInfo
         {
-            Name = name,
+            Name = request.Name,
             SourcePath = path,
             NumericType = numericType,
             LoadedAt = DateTime.UtcNow

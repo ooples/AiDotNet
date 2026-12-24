@@ -265,23 +265,10 @@ public partial class DocOwl<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>, I
     }
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">Always: this network has no input for the question.</exception>
     public DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question, int maxAnswerLength, double temperature = 0.0)
     {
-        ValidateImageShape(documentImage);
-        var startTime = DateTime.UtcNow;
-
-        var preprocessed = PreprocessDocument(documentImage);
-        var output = _useNativeMode ? Forward(preprocessed) : RunOnnxInference(preprocessed);
-
-        var (answer, confidence) = DecodeOutput(output, maxAnswerLength, temperature);
-
-        return new DocumentQAResult<T>
-        {
-            Answer = answer,
-            Confidence = confidence,
-            Question = question,
-            ProcessingTimeMs = (DateTime.UtcNow - startTime).TotalMilliseconds
-        };
+        throw QuestionsNotRead(nameof(DocOwl<T>));
     }
 
     /// <inheritdoc/>
@@ -300,52 +287,6 @@ public partial class DocOwl<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>, I
         return results;
     }
 
-    /// <summary>
-    /// Decodes the answer rows: greedy at temperature 0, sampled otherwise. The confidence is the mean softmax
-    /// probability of the tokens kept in the answer (0 when none is).
-    /// </summary>
-    private (string Text, T Confidence) DecodeOutput(Tensor<T> output, int maxLength, double temperature)
-    {
-        var tokens = new List<int>();
-        var probabilities = new List<T>();
-        var (steps, stepProbabilities) = DocumentTensorOps.DecodeRows(Engine, output, maxLength, temperature, RandomHelper.Shared.Next());
-        for (int step = 0; step < steps.Length; step++)
-        {
-            int maxIdx = steps[step];
-            // Special tokens: 0=PAD, 1=BOS, 2=EOS
-            if (maxIdx == 2) break; // EOS token
-            if (maxIdx <= 2) continue; // Skip special tokens
-            tokens.Add(maxIdx);
-            probabilities.Add(stepProbabilities[step]);
-        }
-
-        return (DecodeTokensToText(tokens), DocumentTensorOps.Mean(Engine, probabilities.ToArray()));
-    }
-
-    /// <summary>
-    /// Converts token IDs to text using character-level decoding.
-    /// </summary>
-    private static string DecodeTokensToText(List<int> tokens)
-    {
-        if (tokens.Count == 0) return string.Empty;
-
-        var sb = new System.Text.StringBuilder();
-        foreach (int token in tokens)
-        {
-            char c = token switch
-            {
-                >= 3 and <= 34 => (char)(token - 3 + 32),   // Space, punctuation, digits
-                >= 35 and <= 60 => (char)(token - 35 + 65), // A-Z
-                >= 61 and <= 86 => (char)(token - 61 + 97), // a-z
-                >= 87 and <= 214 => (char)(token - 87 + 128), // Extended ASCII
-                _ => '?' // Unknown token
-            };
-            sb.Append(c);
-        }
-
-        return sb.ToString();
-    }
-
     #endregion
 
     #region ILayoutDetector Implementation
@@ -357,38 +298,10 @@ public partial class DocOwl<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>, I
     }
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">Always: this network predicts no boxes.</exception>
     public DocumentLayoutResult<T> DetectLayout(Tensor<T> documentImage, double confidenceThreshold)
     {
-        ValidateImageShape(documentImage);
-        var startTime = DateTime.UtcNow;
-
-        var preprocessed = PreprocessDocument(documentImage);
-        var output = _useNativeMode ? Forward(preprocessed) : RunOnnxInference(preprocessed);
-
-        var regions = ParseLayoutOutput(output, confidenceThreshold);
-
-        return new DocumentLayoutResult<T>
-        {
-            Regions = regions,
-            ProcessingTimeMs = (DateTime.UtcNow - startTime).TotalMilliseconds
-        };
-    }
-
-    /// <summary>
-    /// The rows whose first value reaches <paramref name="threshold"/>, as text regions. DocOwl's output holds no
-    /// coordinates, so the regions carry no box (<see cref="LayoutRegion{T}.HasBoundingBox"/> is false) rather than an
-    /// invented one.
-    /// </summary>
-    private List<LayoutRegion<T>> ParseLayoutOutput(Tensor<T> output, double threshold)
-    {
-        var (rows, scores) = DocumentTensorOps.RowsAtLeast(Engine, output, 100, 0, NumOps.FromDouble(threshold));
-        return rows.Select((row, k) => new LayoutRegion<T>
-        {
-            ElementType = LayoutElementType.Text,
-            Confidence = scores[k],
-            Index = row,
-            BoundingBox = Vector<T>.Empty()
-        }).ToList();
+        throw RegionsNotLocated(nameof(DocOwl<T>));
     }
 
     #endregion
