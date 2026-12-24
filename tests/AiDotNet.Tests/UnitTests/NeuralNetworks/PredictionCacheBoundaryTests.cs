@@ -1,4 +1,5 @@
 using System.Reflection;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.ReinforcementLearning.Agents.DuelingDQN;
 using Xunit;
 

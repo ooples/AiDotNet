@@ -17263,6 +17263,8 @@ public static partial class LayerHelper<T>
     /// <remarks>
     /// Joseph and Raj 2022, "GANDALF: Gated Adaptive Network for Deep Automated Learning of Features", as in the authors'
     /// <c>pytorch_tabular</c> package.
+    /// <para><b>For Beginners:</b> The encoder turns a table row into numbers. Each stage learns which features to
+    /// combine and how much of the previous result to keep. The final layers turn that result into a prediction.</para>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultGANDALFLayers(
         NeuralNetworkArchitecture<T> architecture, AiDotNet.Models.Options.GANDALFOptions<T>? options = null)
@@ -17270,17 +17272,24 @@ public static partial class LayerHelper<T>
         options ??= new AiDotNet.Models.Options.GANDALFOptions<T>();
         int columns = architecture.CalculatedInputSize;
         options.Validate(columns);
+        // Combine numeric columns with one learned vector per category value.
         var encoder = new TabularFeatureEncoderLayer<T>(columns, options.CategoricalColumns, options.CategoricalCardinalities,
             options.CategoricalEmbeddingDimensions, options.UseInputBatchNorm, options.VirtualBatchSize ?? 0, options.EmbeddingDropoutRate);
         int features = encoder.FeatureColumns.Length;
         yield return encoder;
+
+        // The gates select features and update the representation at each stage.
         yield return new GandalfGFLULayer<T>(features, options.NumStages, options.DropoutRate, options.InitialFeatureSparsity,
             options.LearnSparsity);
+
+        // Project the learned features to one score per output and add the learned offset.
         var head = new DenseLayer<T>(architecture.OutputSize, (IActivationFunction<T>)new IdentityActivation<T>(),
             new KaimingNormalInitializationStrategy<T>(), BiasMode.Always);
         head.ResolveFromShape(new[] { features });
         yield return head;
         yield return new OutputOffsetLayer<T>(architecture.OutputSize);
+
+        // Classification converts scores to probabilities. Regression uses the scores directly.
         var activation = GetTabularOutputActivation(architecture);
         if (activation is not IdentityActivation<T>) yield return new ActivationLayer<T>(activation);
     }
@@ -17321,6 +17330,8 @@ public static partial class LayerHelper<T>
     /// <returns>The layers in order.</returns>
     /// <remarks>
     /// Song et al. 2019, "AutoInt: Automatic Feature Interaction Learning via Self-Attentive Neural Networks".
+    /// <para><b>For Beginners:</b> A column can have a different meaning depending on the other values in its row.
+    /// AutoInt uses attention to learn which combinations of columns help predict the outcome.</para>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultAutoIntLayers(
         NeuralNetworkArchitecture<T> architecture, AiDotNet.Models.Options.AutoIntOptions<T>? options = null)
@@ -17328,11 +17339,15 @@ public static partial class LayerHelper<T>
         options ??= new AiDotNet.Models.Options.AutoIntOptions<T>();
         int columns = architecture.CalculatedInputSize;
         options.Validate(columns);
+        // AutoInt embeds each column and learns interactions between them. Its prediction combines those
+        // interactions with the optional first-order and deep branches, all reading the same row.
         yield return new AutoIntLayer<T>(columns, architecture.OutputSize, options.EmbeddingDimension, options.NumLayers,
             options.NumHeads, options.AttentionDimension, options.CategoricalColumns, options.CategoricalCardinalities,
             options.UseResidual, options.AttentionDropoutRate, options.EmbeddingDropoutRate, options.EmbeddingInitScale,
             options.UseFirstOrderTerm, options.DeepHiddenDimensions, options.DeepDropoutRate,
             options.UseDeepBatchNorm ? options.DeepBatchNormDecay : 0.0);
+
+        // Apply the task's activation once, after summing the branches' scores.
         var activation = GetTabularOutputActivation(architecture);
         if (activation is not IdentityActivation<T>) yield return new ActivationLayer<T>(activation);
     }
@@ -17534,6 +17549,8 @@ public static partial class LayerHelper<T>
     /// <remarks>
     /// Gorishniy et al. 2021, "Revisiting Deep Learning Models for Tabular Data", as in the authors'
     /// <c>rtdl_revisiting_models</c> package.
+    /// <para><b>For Beginners:</b> Each column becomes a short list of numbers called a token. A separate token
+    /// gathers information from all the columns so the network can make a prediction for the row.</para>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultFTTransformerLayers(
         NeuralNetworkArchitecture<T> architecture, AiDotNet.Models.Options.FTTransformerOptions<T>? options = null)
@@ -17543,9 +17560,11 @@ public static partial class LayerHelper<T>
         options.Validate(columns);
         int compressed = options.KeyValueCompressionRatio is double ratio ? Math.Max((int)(tokens * ratio), 1) : 0;
 
+        // Embed the numeric and categorical values and put the row's [CLS] token first.
         yield return new TabularTokenizerLayer<T>(columns, width, options.CategoricalColumns, options.CategoricalCardinalities,
             prependClassToken: true, options.UseNumericalBias, options.UseCategoricalBias, options.EmbeddingInitScale);
 
+        // Attention mixes information across columns. Only the [CLS] output of the last block is needed.
         for (int i = 0; i < options.NumLayers; i++)
         {
             yield return new TabularTransformerBlockLayer<T>(width, options.NumHeads, options.FeedForwardDimension,
@@ -17555,6 +17574,7 @@ public static partial class LayerHelper<T>
                 options.UsePreLayerNorm, firstTokenOnly: i == options.NumLayers - 1);
         }
 
+        // Read the [CLS] token and map it to the task's outputs through the prediction head.
         yield return new SequenceTokenSliceLayer<T>(SequenceTokenSliceLayer<T>.Position.First);
         if (options.UsePreLayerNorm) yield return new LayerNormalizationLayer<T>(width, options.LayerNormEpsilon);
         yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());

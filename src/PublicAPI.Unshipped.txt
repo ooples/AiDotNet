@@ -29864,8 +29864,6 @@ AiDotNet.Document.Options.LayoutXLMOptions.PackedLayoutRows.get -> bool
 AiDotNet.Document.Options.LayoutXLMOptions.PackedLayoutRows.set -> void
 AiDotNet.Document.Options.LiLTOptions.PackedLayoutRows.get -> bool
 AiDotNet.Document.Options.LiLTOptions.PackedLayoutRows.set -> void
-override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.Generate(int[]! shape, int numInferenceSteps = 50, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.GenerateAsync(int[]! shape, int numInferenceSteps = 50, int? seed = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
 override AiDotNet.Diffusion.Schedulers.FlowMatchingScheduler<T>.LoadState(System.Collections.Generic.Dictionary<string!, object!>! state) -> void
 override AiDotNet.Document.PixelToSequence.Donut<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Document.LayoutAware.LayoutLMv3<T>.ResolveLazyLayerShapes() -> void
@@ -31537,20 +31535,12 @@ AiDotNet.Audio.Classification.PANNsOptions.TimeMaskWidth.set -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultFTTransformerLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures = 50, int embeddingDimension = 192, int numHeads = 8, int numLayers = 3, int numClasses = 2, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>
 AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
-override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
-override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
 override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
-override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.HasCompleteConstructionObjectState.get -> bool
 override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.ResetState() -> void
-override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.ReturnPooledParameters() -> void
-override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
 override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.SupportsTraining.get -> bool
 override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
 override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
-override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.ZeroGrad() -> void
-virtual AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
 AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.TabularTokenizerLayer(int columnCount, int embeddingDimension, int[]? categoricalColumns = null, int[]? categoricalCardinalities = null, bool prependClassToken = false, bool useNumericalBias = true, bool useCategoricalBias = true, double initializationScale = 1, bool normalInitialization = false) -> void
 AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>
 AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
@@ -31690,7 +31680,6 @@ AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.InteractingLayer(int embeddin
 AiDotNet.NeuralNetworks.Tabular.AutoIntNetwork<T>.GetAttentionMaps(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rows) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]!
 override AiDotNet.Models.Options.AutoIntOptions<T>.Validate(int columnCount) -> void
 override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
-override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.DeclaredSubLayerShapes() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.NeuralNetworks.Layers.LayerBase<T>? Child, AiDotNet.Tensors.LinearAlgebra.TensorShape InputShape)>!
 override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.EnsureInitialized() -> void
 override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
@@ -31808,7 +31797,6 @@ override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.WriteConstructionSt
 override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.ZeroGrad() -> void
 virtual AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
 override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
-override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.DeclaredSubLayerShapes() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.NeuralNetworks.Layers.LayerBase<T>? Child, AiDotNet.Tensors.LinearAlgebra.TensorShape InputShape)>!
 override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.EnsureInitialized() -> void
 override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
@@ -32895,7 +32883,6 @@ virtual AiDotNet.Diffusion.VideoDiffusionModelBase<T>.GenerateFromText(string! p
 AiDotNet.Interfaces.IAudioDiffusionModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int? numInferenceSteps = null, double guidanceScale = 3, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.Interfaces.IVideoDiffusionModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numFrames = null, int? fps = null, int numInferenceSteps = 50, double guidanceScale = 7.5, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.Interfaces.IVideoDiffusionModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numFrames = null, int? fps = null, int? numInferenceSteps = null, double guidanceScale = 7.5, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-virtual AiDotNet.Diffusion.LatentDiffusionModelBase<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.AudioDiffusionModelBase<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.Control.ControlNetUnionModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.Control.InstantIDModel<T>.PublishedInferenceSteps.get -> int
@@ -32985,3 +32972,45 @@ AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.set -> voi
 *REMOVED*AiDotNet.Models.Options.VaROptions<T>.NumFeatures.set -> void
 *REMOVED*AiDotNet.Models.Options.VaROptions<T>.Validate() -> void
 *REMOVED*AiDotNet.Models.Options.VaROptions<T>.VaROptions() -> void
+override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.Generate(int[]! shape, int? numInferenceSteps = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.GenerateAsync(int[]! shape, int? numInferenceSteps = null, int? seed = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
+virtual AiDotNet.Diffusion.DiffusionModelBase<T>.PublishedInferenceSteps.get -> int
+*REMOVED*AiDotNet.Interfaces.IAudioDiffusionModel<T>.GenerateMusic(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int numInferenceSteps = 100, double guidanceScale = 3, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Interfaces.IDiffusionModel<T>.Generate(int[]! shape, int numInferenceSteps = 50, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.Audio.AudioLDM2Model<T>.GenerateMusic(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int numInferenceSteps = 200, double guidanceScale = 4.5, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.Audio.AudioLDMModel<T>.GenerateMusic(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int numInferenceSteps = 200, double guidanceScale = 4, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.LatentDiffusionModelBase<T>.Generate(int[]! shape, int numInferenceSteps = 50, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.LatentDiffusionModelBase<T>.GenerateAsync(int[]! shape, int numInferenceSteps = 50, int? seed = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
+*REMOVED*virtual AiDotNet.Diffusion.AudioDiffusionModelBase<T>.GenerateMusic(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int numInferenceSteps = 100, double guidanceScale = 3, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*virtual AiDotNet.Diffusion.DiffusionModelBase<T>.Generate(int[]! shape, int numInferenceSteps = 50, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*virtual AiDotNet.Diffusion.DiffusionModelBase<T>.GenerateAsync(int[]! shape, int numInferenceSteps = 50, int? seed = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
+*REMOVED*virtual AiDotNet.Diffusion.TextToImage.PixArtModel<T>.GenerateVariations(string! prompt, string? negativePrompt = null, int count = 4, int width = 1024, int height = 1024, int numInferenceSteps = 20, double? guidanceScale = null, int? baseSeed = null) -> System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*virtual AiDotNet.Diffusion.TextToImage.PixArtModel<T>.GenerateWithAspectRatio(string! prompt, string! aspectRatio = "1:1", string? negativePrompt = null, int baseResolution = 1024, int numInferenceSteps = 20, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*virtual AiDotNet.Diffusion.TextToImage.StableDiffusion15Model<T>.GenerateVariations(string! prompt, string? negativePrompt = null, int count = 4, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, int? baseSeed = null) -> System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+AiDotNet.Interfaces.IAudioDiffusionModel<T>.GenerateMusic(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int? numInferenceSteps = null, double guidanceScale = 3, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Interfaces.IDiffusionModel<T>.Generate(int[]! shape, int? numInferenceSteps = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Audio.AudioLDM2Model<T>.GenerateMusic(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int? numInferenceSteps = null, double guidanceScale = 4.5, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Audio.AudioLDMModel<T>.GenerateMusic(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int? numInferenceSteps = null, double guidanceScale = 4, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.LatentDiffusionModelBase<T>.Generate(int[]! shape, int? numInferenceSteps = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.LatentDiffusionModelBase<T>.GenerateAsync(int[]! shape, int? numInferenceSteps = null, int? seed = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
+virtual AiDotNet.Diffusion.AudioDiffusionModelBase<T>.GenerateMusic(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int? numInferenceSteps = null, double guidanceScale = 3, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.DiffusionModelBase<T>.Generate(int[]! shape, int? numInferenceSteps = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.DiffusionModelBase<T>.GenerateAsync(int[]! shape, int? numInferenceSteps = null, int? seed = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
+virtual AiDotNet.Diffusion.TextToImage.PixArtModel<T>.GenerateVariations(string! prompt, string? negativePrompt = null, int count = 4, int width = 1024, int height = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? baseSeed = null) -> System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+virtual AiDotNet.Diffusion.TextToImage.PixArtModel<T>.GenerateWithAspectRatio(string! prompt, string! aspectRatio = "1:1", string? negativePrompt = null, int baseResolution = 1024, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.TextToImage.StableDiffusion15Model<T>.GenerateVariations(string! prompt, string? negativePrompt = null, int count = 4, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? baseSeed = null) -> System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*virtual AiDotNet.Diffusion.DiffusionModelBase<T>.Generate(int[]! shape, int numInferenceSteps, int? seed, AiDotNet.Tensors.LinearAlgebra.Vector<T>? initialSample) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.DiffusionModelBase<T>.GenerateCore(int[]! shape, int numInferenceSteps, int? seed, AiDotNet.Tensors.LinearAlgebra.Vector<T>? initialSample) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*static AiDotNet.Diffusion.Extensions.AiModelResultDiffusionExtensions.Generate<T, TInput, TOutput>(this AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>! result, int[]! shape, int numInferenceSteps = 50, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*static AiDotNet.Diffusion.Extensions.AiModelResultDiffusionExtensions.GenerateAsync<T, TInput, TOutput>(this AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>! result, int[]! shape, int numInferenceSteps = 50, int? seed = null, System.IProgress<double>? progress = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*static AiDotNet.Diffusion.Extensions.AiModelResultDiffusionExtensions.GenerateBatch<T, TInput, TOutput>(this AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>! result, int[]! shape, int batchCount, int numInferenceSteps = 50, int[]? seeds = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]!
+*REMOVED*virtual AiDotNet.Diffusion.Audio.AudioLDMModel<T>.GenerateAudio(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int numInferenceSteps = 100, double guidanceScale = 3.5, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+static AiDotNet.Diffusion.Extensions.AiModelResultDiffusionExtensions.Generate<T, TInput, TOutput>(this AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>! result, int[]! shape, int? numInferenceSteps = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+static AiDotNet.Diffusion.Extensions.AiModelResultDiffusionExtensions.GenerateAsync<T, TInput, TOutput>(this AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>! result, int[]! shape, int? numInferenceSteps = null, int? seed = null, System.IProgress<double>? progress = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+static AiDotNet.Diffusion.Extensions.AiModelResultDiffusionExtensions.GenerateBatch<T, TInput, TOutput>(this AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>! result, int[]! shape, int batchCount, int? numInferenceSteps = null, int[]? seeds = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]!
+virtual AiDotNet.Diffusion.Audio.AudioLDMModel<T>.GenerateAudio(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int? numInferenceSteps = null, double guidanceScale = 3.5, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*virtual AiDotNet.Diffusion.Audio.AudioLDM2Model<T>.GenerateAudio(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int numInferenceSteps = 150, double guidanceScale = 4, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.Audio.AudioLDM2Model<T>.GenerateAudio(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int? numInferenceSteps = null, double guidanceScale = 4, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.TrainWithGradientAccumulation(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target, int batchSize) -> void
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.IsShapePreserving.get -> bool
+AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
