@@ -6519,6 +6519,9 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                     // need the original components when their dimensions differ from the defaults.
                     using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
                         Model.Deserialize(modelBytes);
+                    // A model can have something to say about an older file it just loaded
+                    if (Model is ITrainingNoticeSource source)
+                        TrainingNotices = TrainingNotices.Union(source.TrainingNotices).ToArray();
                 }
 
                 if (Model != null)

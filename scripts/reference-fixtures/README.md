@@ -86,6 +86,21 @@ exact results option by option (given centers for k-means, every metric for DBSC
 PCA, both weight priors of the Bayesian mixture), and the inertias of 1000 k-means seeds. It needs scikit-learn, scipy and
 numpy at the versions above.
 
+## Anomaly detection: `anomaly_detectors.py`
+
+Writes `tests/AiDotNet.Tests/UnitTests/AnomalyDetection/ReferenceData/anomaly_detector_reference.json`: thresholds,
+scores and labels of the tabular detectors from scikit-learn, PyOD, SciPy and numpy (the papers' definitions where no
+library follows them: COF, SOS, LOCI, INFLO, LoOP and the weighted ABOD), on plain, constant-column,
+duplicated, high-dimensional and missing-value data. The isolation forest is stored as the mean and standard deviation of
+each row's score over 50 seeds. `AnomalyDetectorLibraryReferenceTests` compares every case.
+
+```sh
+python -m venv .venv-anomaly
+.venv-anomaly/Scripts/pip install numpy==2.5.5 scipy==1.18.1 scikit-learn==1.10.0 pyod==3.6.10 hdbscan==0.8.44
+.venv-anomaly/Scripts/python -I scripts/reference-fixtures/anomaly_detectors.py --write   # rewrite the JSON (minutes)
+.venv-anomaly/Scripts/python -I scripts/reference-fixtures/anomaly_detectors.py           # verify the stored JSON
+```
+
 ## Clustering evaluation
 
 `clustering_evaluation.py` writes `clustering_evaluation_reference.json` to
