@@ -112,11 +112,24 @@ def transitions(gen, discrete):
     return (torch.randn(n, S, generator=gen), actions, torch.randn(n, generator=gen) * 2, torch.randn(n, S, generator=gen), done)
 
 
+class AgentRandom(DotNetRandom):
+    """Match RLTensorOps.NormalRandom's MathHelper.GetNormalRandom transform.
+
+    FinancialSAC uses the other Box-Muller output. Here both uniforms are
+    complemented and the angle uses sine, with two draws per action coordinate.
+    """
+
+    def standard_normal(self):
+        u1 = 1.0 - self.next_double()
+        u2 = 1.0 - self.next_double()
+        return math.sqrt(-2.0 * math.log(u1)) * math.sin(2.0 * math.pi * u2)
+
+
 class Case:
     def __init__(self, name, seed, discrete):
         self.name, self.gen = name, torch.Generator().manual_seed(seed)
         self.data = transitions(self.gen, discrete)
-        self.random, self.replay = DotNetRandom(AGENT_SEED), DotNetRandom(REPLAY_SEED)
+        self.random, self.replay = AgentRandom(AGENT_SEED), DotNetRandom(REPLAY_SEED)
         self.initial, self.losses = {}, []
 
     def batches(self):

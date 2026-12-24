@@ -332,8 +332,9 @@ public partial class CQLAgent<T> : ContinuousOffPolicyAgentBase<T>
         {
             var (actions, logProbabilities) = Sample(output, Engine.TensorSlice(data, [0, states], [count, size]), count);
             var (means, logStds) = GaussianParameters(output, count, LogStdMin, LogStdMax);
-            var imitation = PolicyDistributionHelper<T>.ComputeSquashedGaussianLogProb(
-                Engine, means, logStds, Engine.TensorSlice(data, [0, states + size + 1], [count, size]), 1.0);
+            var observed = Engine.TensorSlice(data, [0, states + size + 1], [count, size]);
+            var imitation = SquashedLogProbability(logStds, observed,
+                Engine.TensorDivide(Engine.TensorSubtract(observed, means), Engine.TensorExp(logStds)));
             var pairs = StateActions(Engine.TensorSlice(data, [0, 0], [count, states]), actions);
             var improvement = Engine.TensorMin(_critic1.ForwardForTraining(pairs), _critic2.ForwardForTraining(pairs));
             var mask = Engine.TensorSlice(data, [0, states + 2 * size + 1], [count, 1]);

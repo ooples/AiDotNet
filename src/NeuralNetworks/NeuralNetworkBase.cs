@@ -18450,6 +18450,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         return result;
     }
 
+    // Keep the objective closures out of the normal training path when the probe is not armed.
+    private T StepOnProbedTape(
+        Tensor<T> input, Tensor<T> target, Func<Tensor<T>, Tensor<T>> forward,
+        Func<Tensor<T>, Tensor<T>, Tensor<T>> loss, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer,
+        bool clipCustomObjective)
+        => StepOnSharedTape(() => loss(forward(input), target), optimizer, input, target, (x, _) => forward(x), loss,
+            clipCustomObjective);
+
     private T TrainCustomTapeStepCore(
         Tensor<T> input,
         Tensor<T> target,
@@ -18515,6 +18523,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             {
                 SetTrainingMode(wasTraining);
             }
+        }
+
+        // A compiled plan reports gradients only for the tensors it updates. A probe can also ask about a
+        // second network read by the loss (e.g. SAC's critics). Use the shared tape, which differentiates
+        // the requested sources but updates only this model. Never switch away from a committed optimizer.
+        if (!session.IsCommitted && parameterProvider is null && eagerFallback is null && closureObjective is null
+            && TapeReachabilityProbe<T>.Current is { Requested.Count: > 0 })
+        {
+            session.Disable("the reachability probe needs gradients outside the optimizer's trained set");
+            CustomEagerStepCount++;
+            return StepOnProbedTape(input, target, forward, loss, resolvedOptimizer, clipCustomObjective);
         }
 
         var parameters = parameterProvider is not null ? parameterProvider() : CollectModelTrainableTensors();

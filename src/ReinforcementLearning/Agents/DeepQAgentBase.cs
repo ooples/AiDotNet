@@ -23,7 +23,7 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
     [ParameterAlias(OnlineNetworkId)]
     private readonly NeuralNetwork<T> _onlineNetwork;
     [Buffer]
-    private readonly NeuralNetwork<T> _targetNetwork;
+    private readonly INeuralNetwork<T> _targetNetwork;
 
     private int _targetUpdateFrequency;
     private double _epsilonStart;
@@ -52,7 +52,9 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
 
     private protected NeuralNetwork<T> OnlineNetwork => _onlineNetwork;
 
-    private protected NeuralNetwork<T> TargetNetwork => _targetNetwork;
+    // The registry discovers the buffer through INeuralNetwork. The factory always builds
+    // a NeuralNetwork, whose training-mode forward Rainbow needs for noisy evaluation.
+    private protected NeuralNetwork<T> TargetNetwork => (NeuralNetwork<T>)_targetNetwork;
 
     /// <summary>Whether the online network picks the next action the target network values (van Hasselt et al., 2016).</summary>
     private protected virtual bool UsesDoubleQ => false;
@@ -76,6 +78,8 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
         {
             InitialLearningRate = NumOps.ToDouble(LearningRate),
             UseAdaptiveLearningRate = false,
+            InitialMomentum = 0.0,
+            UseAdaptiveMomentum = false,
             Decay = 0.95,
             Epsilon = 0.01,
             Centered = true,
@@ -143,7 +147,7 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
     private protected override T Update(ReplaySample<T> sample)
     {
         int count = sample.Count, actions = _qOptions.ActionSize;
-        var nextValues = QValues(Evaluate(_targetNetwork, sample.NextStates));
+        var nextValues = QValues(Evaluate(TargetNetwork, sample.NextStates));
         var chosen = NextActions(UsesDoubleQ ? QValues(Evaluate(_onlineNetwork, sample.NextStates)) : nextValues, count);
         var targets = sample.Targets(RLTensorOps.PickPerRow(nextValues, count, actions, chosen));
         var taken = sample.TakenActions;
