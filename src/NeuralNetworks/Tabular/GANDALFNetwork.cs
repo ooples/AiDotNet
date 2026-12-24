@@ -139,12 +139,34 @@ public partial class GANDALFNetwork<T> : TabularNeuralNetworkBase<T>
     protected override void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
     {
         base.OnTrainingStepStarting(input, target);
-        if (_startedFromTargetMean) return;
-        _startedFromTargetMean = true;
-        if (!_options.StartFromTargetMean || Architecture.TaskType != NeuralNetworkTaskType.Regression) return;
+        InitializeTargetMean(input, target);
+    }
+
+    /// <inheritdoc/>
+    public override void TrainWithGradientAccumulation(Tensor<T> input, Tensor<T> target, int batchSize)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (target is null) throw new ArgumentNullException(nameof(target));
+
+        // A split step bypasses Train and its starting hook. Use all rows before the first
+        // chunk. Unbatched input and batches that fit go through the ordinary hook instead.
+        if (input.Rank > 1 && target.Rank > 0 && input.Shape[0] == target.Shape[0] && input.Shape[0] > Math.Max(1, batchSize))
+            InitializeTargetMean(input, target);
+        base.TrainWithGradientAccumulation(input, target, batchSize);
+    }
+
+    private void InitializeTargetMean(Tensor<T> input, Tensor<T> target)
+    {
+        if (_startedFromTargetMean || !_options.StartFromTargetMean || Architecture.TaskType != NeuralNetworkTaskType.Regression)
+            return;
+        int outputs = Architecture.OutputSize;
+        if (outputs <= 0 || target.Length == 0 || target.Length % outputs != 0
+            || (input.Rank > 1 && target.Length / outputs != input.Shape[0])) return;
+
         var offset = Layers.OfType<OutputOffsetLayer<T>>().LastOrDefault();
-        if (offset is null || target.Length % Architecture.OutputSize != 0) return;
+        if (offset is null) return;
         offset.SetToMean(target);
+        _startedFromTargetMean = true;
         InvalidateWeightCachesAfterSuccessfulWeightUpdate();
     }
 

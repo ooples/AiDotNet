@@ -7922,6 +7922,11 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         writer.Write(0); writer.Write(0); writer.Write(0); writer.Write(0); writer.Write(0);
     }
 
+    /// <summary>Rejects incompatible saved shapes before any slots or child layers are rebound.</summary>
+    internal virtual void ValidateParameterLayout(ParameterLayoutNode layout)
+    {
+    }
+
     /// <summary>
     /// Materializes this layer so its parameter slots match the shapes recorded by
     /// <see cref="WriteParameterLayout"/>, then leaves the values to <see cref="SetParameters"/>.
@@ -7933,6 +7938,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// </remarks>
     internal void ApplyParameterLayout(ParameterLayoutNode layout)
     {
+        ValidateParameterLayout(layout);
         EnsureMaterializedForParameterSurface();
 
         // A restore is a VALUE boundary, so it needs storage, not merely a known shape.
