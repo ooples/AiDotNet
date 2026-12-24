@@ -4,7 +4,6 @@
 1	AiDotNet.Audio.Emotion.SpeechEmotionRecognizer`1.ctor
 1	AiDotNet.Audio.Multimodal.MusicFlamingo`1.ctor
 1	AiDotNet.Audio.MusicAnalysis.MadmomBeatTrackerOptions.LearningRate
-1	AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model`1.ctor
 1	AiDotNet.CausalDiscovery.ContinuousOptimization.CORLAlgorithm`1.DefaultRandomSeed
 1	AiDotNet.CausalDiscovery.ContinuousOptimization.NOTEARSSobolev`1.DefaultRandomSeed
 1	AiDotNet.CausalDiscovery.DeepLearning.CGNNAlgorithm`1.DefaultRandomSeed
