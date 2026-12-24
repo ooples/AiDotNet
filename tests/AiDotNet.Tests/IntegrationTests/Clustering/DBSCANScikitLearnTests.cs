@@ -122,12 +122,8 @@ public class DBSCANScikitLearnTests
 
         var loaded = new DBSCAN<double>();
         loaded.Deserialize(model.Serialize());
-        // A border row that two clusters reach belongs to the first one. A file without the training rows cannot recognise that row.
-        Assert.Equal(Labels(model.Predict(shifted)), Labels(loaded.Predict(shifted)));
-        ((DBSCANOptions<double>)model.GetOptions()).SaveTrainingRows = true;
-        var withRows = new DBSCAN<double>();
-        withRows.Deserialize(model.Serialize());
-        foreach (var copy in new[] { withRows, model.DeepCopy(), model.Clone() })
+        Assert.Equal(Labels(model.Labels), Labels(model.Predict(data)));
+        foreach (var copy in new[] { loaded, model.DeepCopy(), model.Clone() })
         {
             Assert.Equal(Labels(model.Predict(shifted)), Labels(copy.Predict(shifted)));
             Assert.Equal(Labels(model.Predict(data)), Labels(copy.Predict(data)));

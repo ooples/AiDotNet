@@ -141,30 +141,21 @@ public class SavedDistanceMetricTests
         Assert.Empty(UnsavedOptions.Set(new KMedoidsOptions<double> { DistanceMetric = new ManhattanDistance<double>() }));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void DbscanBorderRowBetweenTwoClusters_IsReported_OnlyWithoutTrainingRows(bool saveRows)
+    [Fact]
+    public void DbscanBorderRowBetweenTwoClusters_KeepsItsClusterAfterLoading()
     {
         // 0..3 and 5.5..8.5 are dense. 4.4 is not, reaches 3 and 5.5, and is nearer to the second cluster, which came later.
         double[] values = { 0, 0.5, 1, 1.5, 2, 2.5, 3, 5.5, 6, 6.5, 7, 7.5, 8, 8.5, 4.4 };
         var data = new Matrix<double>(values.Length, 1);
         for (int i = 0; i < values.Length; i++) data[i, 0] = values[i];
-        var model = new AiDotNet.Clustering.Density.DBSCAN<double>(
-            new DBSCANOptions<double> { Epsilon = 1.45, MinPoints = 4, SaveTrainingRows = saveRows });
+        var model = new AiDotNet.Clustering.Density.DBSCAN<double>(new DBSCANOptions<double> { Epsilon = 1.45, MinPoints = 4 });
         model.Train(data, new Vector<double>(data.Rows));
-        Assert.Equal((0.0, 1.0), (model.Predict(data)[14], model.Predict(data)[13]));
+        Assert.Equal(0.0, (model.Labels ?? throw new InvalidOperationException("No labels."))[14]);
+        Assert.Equal(model.Labels.ToArray(), model.Predict(data).ToArray());
 
         var loaded = new AiDotNet.Clustering.Density.DBSCAN<double>();
-        byte[] file = model.Serialize();
-        var output = Console.Out;
-        using var written = new System.IO.StringWriter();
-        Console.SetOut(written);
-        try { loaded.Deserialize(file); }
-        finally { Console.SetOut(output); }
-
-        Assert.Equal(saveRows ? 0.0 : 1.0, loaded.Predict(data)[14]);
-        Assert.Equal(!saveRows, written.ToString().Contains("DBSCAN: Training rows on the border of several clusters: 1."));
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(model.Labels.ToArray(), loaded.Predict(data).ToArray());
     }
 
     [Fact]

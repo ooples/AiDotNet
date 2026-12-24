@@ -81,13 +81,11 @@ public partial class DBSCAN<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
     public override ModelOptions GetOptions() => _options;
     private bool[]? _corePointMask;
 
-    // The core points (in the space Epsilon is measured in) and their clusters: a new point joins the cluster of the
-    // nearest core point within Epsilon, otherwise it is noise (issue #2822)
+    // The core points (in the space Epsilon is measured in) and their clusters. A point belongs to the first cluster with a core point
+    // within Epsilon, because the fit grows one cluster after the other, and otherwise it is noise (issue #2822). So Predict gives
+    // training rows their fitted label without having them.
     private Matrix<T>? _corePoints;
     private int[]? _coreLabels;
-
-    [AiDotNet.Attributes.Scratch] // declared in RegisterState, with whether the file has the training rows
-    private int _sharedBorderRows;
 
     // Feature normalization state for scale-invariant distance computation
     [AiDotNet.Attributes.FittedParameter]
@@ -150,23 +148,9 @@ public partial class DBSCAN<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
     }
 
     /// <inheritdoc/>
-    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    private protected override void RegisterOlderFiles(AiDotNet.Models.ModelStateRegistry<T> state)
     {
-        base.RegisterState(state);
-        state.Declare(
-            "DBSCAN.SharedBorderRows",
-            () => new[] { _sharedBorderRows, WritesTrainingRows && TrainingDataRef is not null ? 1 : 0 },
-            values =>
-            {
-                _sharedBorderRows = values is { Length: 2 } ? values[0] : 0;
-                if (values is { Length: 2 } && values[0] > 0 && values[1] == 0)
-                {
-                    NoticeAfterLoading(
-                        $"Training rows on the border of several clusters: {values[0]}. The file does not contain them, so Predict can " +
-                        "put them in another cluster than the fit did. Set SaveTrainingRows before you save the model to avoid this; the " +
-                        "file then contains the training data.");
-                }
-            });
+        ClearInOlderFiles(state, "DBSCAN._corePoints", () => _corePoints = null);
     }
 
     /// <inheritdoc />
@@ -210,7 +194,8 @@ public partial class DBSCAN<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
         // depend on the scale of each feature.
         if (_options.AutoEpsilon)
         {
-            x = ClusteringTensorOps.StandardizeColumns(x, out var featureMeans, out var featureStds);
+            ClusteringTensorOps.StandardizeColumns(x, out var featureMeans, out var featureStds);
+            x = ClusteringTensorOps.Standardize(x, featureMeans, featureStds); // exactly as Predict does it
             _featureMeans = featureMeans;
             _featureStds = featureStds;
         }
@@ -267,10 +252,6 @@ public partial class DBSCAN<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
             ExpandCluster(i, neighbors, labels, currentCluster);
             currentCluster++;
         }
-
-        // Border points that core points of several clusters reach: the first of them got the point
-        _sharedBorderRows = Enumerable.Range(0, n).Count(i => !_corePointMask[i] && labels[i] >= 0
-            && neighbors[i].Any(neighbor => _corePointMask[neighbor] && labels[neighbor] != labels[i]));
 
         // Convert to Vector<T>
         Labels = ClusteringTensorOps.FromIntArray<T>(labels);
@@ -375,14 +356,14 @@ public partial class DBSCAN<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
         ValidateIsTrained();
         ValidatePredictInput(x);
 
-        // A training row keeps its fitted label (a border point reached by two clusters belongs to the one that
-        // expanded first); any other row joins the cluster of the nearest core point within Epsilon, or is noise
-        return PredictKeepingTrainingLabels(x, AssignByCorePoints);
+        return _corePoints is null
+            ? PredictByCenters(x, _featureMeans, _featureStds, _normalizedClusterCenters, 2 * NumOps.ToDouble(_fittedEpsilon))
+            : ClusteringTensorOps.FromIntArray<T>(AssignByCorePoints(x));
     }
 
     /// <summary>
     /// DBSCAN's rule for a new point (Ester et al. 1996): it is directly density-reachable from a core point within
-    /// Epsilon and joins that core point's cluster (the nearest such core point); with none it is noise.
+    /// Epsilon and joins that core point's cluster, the first of them if there are several; with none it is noise.
     /// </summary>
     private int[] AssignByCorePoints(Matrix<T> x)
     {
@@ -398,10 +379,12 @@ public partial class DBSCAN<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
             : x;
         var index = RowIndex.Create(_corePoints, _options.DistanceMetric ?? new EuclideanDistance<T>(), _options.Algorithm, _options.LeafSize);
         var queries = RowMetric.ToRowMajor(rows);
+        var reaching = new List<int>();
         for (int i = 0; i < assigned.Length; i++)
         {
-            int nearest = index.NearestWithin(queries, i * rows.Columns, Radius);
-            if (nearest >= 0) assigned[i] = _coreLabels[nearest];
+            reaching.Clear();
+            index.WithinRadius(queries, i * rows.Columns, Radius, reaching);
+            if (reaching.Count > 0) assigned[i] = reaching.Min(core => _coreLabels[core]);
         }
 
         return assigned;
