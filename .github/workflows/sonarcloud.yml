@@ -4874,7 +4874,7 @@ jobs:
           }
           try {
             dotnet vstest tests/AiDotNet.Tests/bin/Release/net10.0/AiDotNetTests.dll `
-              '--TestCaseFilter:FullyQualifiedName~AiDotNet.Tests.IntegrationTests.DistributedTraining.MultiProcessGpuDistributedAcceptanceTests' `
+              '--TestCaseFilter:FullyQualifiedName~AiDotNet.Tests.IntegrationTests.DistributedTraining.MultiProcessGpuDistributedAcceptanceTests|FullyQualifiedName~AiDotNet.Tests.IntegrationTests.Engines.GpuDeviceIndexSelectionTests' `
               '--logger:trx;LogFileName=two-gpu.trx' '--logger:console;verbosity=normal' '--ResultsDirectory:two-gpu-results' `
               '--Blame:CollectHangDump;HangDumpType=None;TestTimeout=15m'
           } finally {
@@ -4887,6 +4887,10 @@ jobs:
           Write-Host "Executed $($results.Count) tests; not passed: $($skipped.Count)"
           $skipped | ForEach-Object { Write-Host "  $($_.outcome): $($_.testName)" }
           if ($results.Count -eq 0 -or $skipped.Count -gt 0) { throw 'Every two-GPU acceptance test must run and pass on this runner.' }
+          if (!($results.testName -match 'MultiProcessGpuDistributedAcceptanceTests')) { throw 'The distributed tests were not discovered.' }
+          if (!($results.testName -match 'TwoCudaDevices_KeepFactoryTrainingPredictionAndCloneOnTheirOwnEngine')) {
+            throw 'The two-device model isolation test was not discovered.'
+          }
       - name: Measure PyTorch DDP (gloo) on the same two GPUs
         if: steps.acceptance.outcome == 'success'
         timeout-minutes: 30

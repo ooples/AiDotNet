@@ -183,7 +183,6 @@ public class GpuDeviceIndexSelectionTests
     [SkippableFact]
     public async Task TwoCudaDevices_KeepFactoryTrainingPredictionAndCloneOnTheirOwnEngine()
     {
-        Skip.IfNot(HasSecondCudaDevice(), "Needs two visible CUDA devices.");
         // TestAssemblyDeterminismInit forces CPU for every test. This nonparallel collection
         // can lift that default for the two-device case without changing CUDA visibility.
         var disabled = Environment.GetEnvironmentVariable("AIDOTNET_DISABLE_GPU");
@@ -191,6 +190,7 @@ public class GpuDeviceIndexSelectionTests
         try
         {
             Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", null);
+            Skip.IfNot(HasSecondCudaDevice(), "Needs two visible CUDA devices.");
             await VerifyTwoCudaDevices();
         }
         finally
@@ -297,11 +297,11 @@ public class GpuDeviceIndexSelectionTests
     [SkippableFact]
     public async Task DeviceIndexOne_TrainsOnTheSecondDevice()
     {
-        Skip.IfNot(HasSecondCudaDevice(), "Needs two CUDA devices.");
         var disableGpu = Environment.GetEnvironmentVariable("AIDOTNET_DISABLE_GPU");
         try
         {
             Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", null);
+            Skip.IfNot(HasSecondCudaDevice(), "Needs two CUDA devices.");
             var caller = AiDotNetEngine.Current;
             using var model = Model();
             int? observed = null;
@@ -326,11 +326,11 @@ public class GpuDeviceIndexSelectionTests
     [SkippableFact]
     public void MissingDevice_FallsBackToFirstWithoutChangingCaller()
     {
-        Skip.IfNot(CudaBackend.IsCudaAvailable, "Needs CUDA.");
         var disabled = Environment.GetEnvironmentVariable("AIDOTNET_DISABLE_GPU");
         try
         {
             Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", null);
+            Skip.IfNot(CudaBackend.IsCudaAvailable, "Needs CUDA.");
             var caller = AiDotNetEngine.Current;
             using var selected = GpuDeviceSelection.Acquire(
                 new GpuAccelerationConfig { DeviceIndex = 64, DeviceType = GpuDeviceType.CUDA });
