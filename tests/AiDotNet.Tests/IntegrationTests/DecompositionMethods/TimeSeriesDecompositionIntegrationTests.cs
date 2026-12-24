@@ -452,6 +452,30 @@ public class TimeSeriesDecompositionIntegrationTests
 
     #region SEATSDecomposition Tests
 
+    [Fact]
+    public void SEATS_differencing_read_off_the_series_gives_the_trend_of_the_same_order_set_by_hand()
+    {
+        // Twice summed noise needs two differences, after which a constant would be a quadratic trend.
+        var random = new Random(4);
+        var y = new Vector<double>(150);
+        double slope = 0.0, level = 0.0;
+        for (int t = 0; t < y.Length; t++)
+        {
+            slope += random.NextDouble() - 0.4;
+            level += slope;
+            y[t] = level;
+        }
+
+        double[] Trend(int d) => new SEATSDecomposition<double>(y, new SARIMAOptions<double>
+        {
+            P = 0, D = d, Q = 1, SeasonalP = 0, SeasonalD = 0, SeasonalQ = 0, SeasonalPeriod = 0,
+        }).GetComponentAsVector(DecompositionComponentType.Trend).ToArray();
+
+        Assert.Equal(Trend(2), Trend(-1));
+        Assert.NotEqual(Trend(1), Trend(-1));
+    }
+
+
     [Fact(Timeout = 120000)]
     public async Task SEATS_Construction_DoesNotThrow()
     {
