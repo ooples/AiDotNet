@@ -51,7 +51,8 @@ internal sealed class BayesianLinearFit
 
     /// <param name="priorPrecision">The precision of the coefficients' prior, or null to estimate it.</param>
     /// <param name="noisePrecision">The precision of the noise, or null to estimate it.</param>
-    /// <param name="decomposition">How the posterior precision matrix is inverted.</param>
+    /// <param name="decomposition">How to invert ordinary full-rank systems. A poorly scaled or rank-deficient
+    /// design uses the singular basis directly to preserve the prior.</param>
     public static BayesianLinearFit Fit<T>(Matrix<T> x, Vector<T> y, bool fitIntercept, Vector<T>? weights,
         double? priorPrecision, double? noisePrecision, int maxIterations, double tolerance, MatrixDecompositionType decomposition)
     {
@@ -97,16 +98,46 @@ internal sealed class BayesianLinearFit
             if (priorPrecision is null)
                 prior = (effective + (2 * GammaPrior)) / (coefficients.Sum(value => value * value) + (2 * GammaPrior));
             if (noisePrecision is null)
-                noise = (total - effective + (2 * GammaPrior)) / (errors + (2 * GammaPrior));
+            {
+                // With fractional weights the effective degrees of freedom can exceed the total weight.
+                // In that case take an EM step, including posterior uncertainty in the expected residual.
+                double candidate = (total - effective + (2 * GammaPrior)) / (errors + (2 * GammaPrior));
+                noise = candidate > 0.0 && !double.IsInfinity(candidate)
+                    ? candidate
+                    : (total + (2 * GammaPrior)) / (errors + effective / noise + (2 * GammaPrior));
+                if (!(noise > 0.0) || double.IsInfinity(noise))
+                    throw new InvalidOperationException("The estimated noise precision must be positive and finite.");
+            }
             converged = previous is not null
                 && previous.Zip(coefficients, (before, now) => Math.Abs(before - now)).Sum() < tolerance;
             previous = coefficients;
         }
 
         double[] result = Mean().ToArray();
-        var precision = RegressionEngineOps2.AddDiagonal(transposed.Multiply(matrix).Multiply(noise), prior);
-        var covariance = MatrixHelper<double>.InvertUsingDecomposition(
-            MatrixDecompositionFactory.CreateDecomposition(precision, decomposition));
+        Matrix<double> covariance;
+        double largest = squares.Length == 0 ? 0.0 : squares.Max();
+        if (squares.Length == columns && columns > 0 && squares.Min() > MachineEpsilon * largest
+            && prior > Math.Sqrt(MachineEpsilon) * noise * largest)
+        {
+            var precision = RegressionEngineOps2.AddDiagonal(transposed.Multiply(matrix).Multiply(noise), prior);
+            covariance = MatrixHelper<double>.InvertUsingDecomposition(
+                MatrixDecompositionFactory.CreateDecomposition(precision, decomposition));
+        }
+        else
+        {
+            // In the singular basis a large eigenvalue cannot erase the prior on another axis.
+            var variances = new Vector<double>(squares.Select(square => 1.0 / (prior + noise * square)).ToArray());
+            var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+            var scaled = engine.TensorMultiply(right, engine.TensorBroadcastTo(
+                new Tensor<double>(new[] { basis.Rows, 1 }, variances), new[] { basis.Rows, columns }));
+            covariance = basisTransposed.Multiply(scaled.ToMatrix());
+            if (basis.Rows < columns)
+            {
+                // Reduced V' omits part of the nullspace on wide designs. Its projector is I - V V'.
+                var omitted = RegressionEngineOps2.AddDiagonal(basisTransposed.Multiply(basis).Multiply(-1.0), 1.0);
+                covariance = engine.MatrixAdd(covariance, omitted.Multiply(1.0 / prior));
+            }
+        }
         double intercept = fitIntercept ? targetMean - means.Zip(result, (mean, value) => mean * value).Sum() : 0.0;
         return new BayesianLinearFit(result, intercept, means, covariance, prior, noise, iteration, converged);
     }
