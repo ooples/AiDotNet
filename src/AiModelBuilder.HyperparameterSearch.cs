@@ -88,11 +88,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         (IFullModel<T, TInput, TOutput> Model, IOptimizer<T, TInput, TOutput> Optimizer)? installed = null;
+        int? keptSeed = null;
         var installNew = install;
         install = values =>
         {
             var made = installNew(values);
             installed = made;
+            if (keptSeed is int seed) SeedTrial(seed, made.Item1, made.Item2, newWeights: assignment is not { ChangesModel: false });
             ShareStartingWeights(processes, made.Item1);
             return made;
         };
@@ -123,6 +125,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (goesOn) RequireCopyableOptimizer(optimizer, model);
 
         using var journal = OpenJournal(search, searchSpace, options, model, optimizer, data);
+        keptSeed = journal?.Seed;
 
         ExceptionDispatchInfo? firstFailure = null;
         bool stopped = false;
@@ -268,7 +271,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             // Every trial trained a copy, so the configured model still has its starting weights.
             _model = model;
-            return (result, model, InstallTrialOptimizer(model, optimizer, unchanged, result.BestParameters));
+            var final = InstallTrialOptimizer(model, optimizer, unchanged, result.BestParameters);
+            if (keptSeed is int seed) SeedTrial(seed, model, final, newWeights: false);
+            return (result, model, final);
         }
 
         var (winner, winnerOptimizer) = install(result.BestParameters);
@@ -357,6 +362,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         _trainedInSearch = null;
         if (_configuredBeforeSearch is not { } configured) return;
         _model = configured.Model;
+        if (configured.Optimizer is ITakesRunSeed lent) lent.RunSeed = null;
 
         // The network's own optimizer is only held for the length of the build, which has ended.
         if (_optimizer is not null) _optimizer = configured.Optimizer;

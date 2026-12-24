@@ -2,6 +2,13 @@ using AiDotNet.Models;
 
 namespace AiDotNet.Helpers;
 
+/// <summary>Something that draws a random seed for each run, unless its options or the run it is part of give one.</summary>
+internal interface ITakesRunSeed
+{
+    /// <summary>The seed to use when the options give none, or null to draw one.</summary>
+    int? RunSeed { get; set; }
+}
+
 /// <summary>
 /// The seed of one fit: the configured one, or a random one the model records so that the fit can be repeated.
 /// </summary>

@@ -22,6 +22,9 @@ namespace AiDotNet.HyperparameterOptimization;
 /// </remarks>
 internal sealed class SearchJournal : IDisposable
 {
+    /// <summary>The name of the setting that identifies the weights a network starts from.</summary>
+    public const string StartingWeights = "model weights";
+
     private const string HeaderName = "search.json";
     private readonly string _folder;
     private readonly FileStream _lock;
@@ -48,13 +51,14 @@ internal sealed class SearchJournal : IDisposable
     public int Replayed { get; private set; }
 
     /// <summary>Opens a folder: a new or empty one, or that of an earlier search with the same settings.</summary>
-    /// <param name="settings">Everything that decides what the trials do.</param>
+    /// <param name="describe">Everything that decides what the trials do, given the seed of the search.</param>
     /// <param name="seed">The seed for a new search.</param>
     /// <param name="splits">The cross-validator whose random splits go on where they stopped, or null.</param>
     /// <exception cref="InvalidOperationException">
     /// The folder belongs to a search with other settings, or another search is using it.
     /// </exception>
-    public static SearchJournal Open(string folder, IReadOnlyDictionary<string, string> settings, int seed, ISplitState? splits = null)
+    public static SearchJournal Open(
+        string folder, Func<int, IReadOnlyDictionary<string, string>> describe, int seed, ISplitState? splits = null)
     {
         folder = Path.GetFullPath(folder);
         Directory.CreateDirectory(folder);
@@ -81,17 +85,19 @@ internal sealed class SearchJournal : IDisposable
                         "Choose an empty folder.");
                 }
 
+                var described = describe(seed);
                 Write(path, new Header
                 {
                     Seed = seed,
                     Splits = splits?.Save(),
-                    Settings = settings.ToDictionary(entry => entry.Key, entry => entry.Value),
+                    Settings = described.ToDictionary(entry => entry.Key, entry => entry.Value),
                 });
                 return new SearchJournal(folder, folderLock, seed, splits);
             }
 
             var header = Read<Header>(path) ?? throw new InvalidOperationException(
                 $"{path} is damaged, so the search cannot be continued. Choose an empty folder.");
+            var settings = describe(header.Seed);
             var different = settings.Keys.Union(header.Settings.Keys, StringComparer.Ordinal)
                 .Where(name => !settings.TryGetValue(name, out string? now)
                     || !header.Settings.TryGetValue(name, out string? before) || now != before)
@@ -102,7 +108,9 @@ internal sealed class SearchJournal : IDisposable
                     $"The folder {folder} belongs to a hyperparameter search with other settings, so its trials do not compare " +
                     $"with new ones. Different: {string.Join("; ", different.Take(5).Select(Difference))}" +
                     $"{(different.Count > 5 ? $"; and {different.Count - 5} more" : string.Empty)}. Choose an empty folder, or " +
-                    "restore the settings.");
+                    "restore the settings." + (different.Contains(StartingWeights)
+                        ? " To continue with the saved search, give the network the weights that search started from."
+                        : string.Empty));
             }
 
             if (header.Splits is { } state) splits?.Restore(state);

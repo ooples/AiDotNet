@@ -84,11 +84,14 @@ public class HyperparameterSearchOptions<T, TInput, TOutput> : ModelOptions
     /// <para><b>For Beginners:</b> A search can take hours. Name a folder here, and when the program stops, run the same
     /// build again: trials that had finished are not trained again, and the search goes on after them.</para>
     /// <para>The search, the model, the optimizer, the data and all other settings must be the same. The folder holds a
-    /// hash or the value of each; when one differs, the build stops and names it. A network needs the same starting
-    /// weights, so give its architecture a random seed. A search without a seed of its own gets one, which the folder
-    /// keeps.</para>
+    /// hash or the value of each; when one differs, the build stops and names it. A search without a seed of its own gets
+    /// one, which the folder keeps.</para>
+    /// <para>A network with random weights that nobody chose takes them from that seed. Weights that were loaded, trained
+    /// or set, and those of layers you built yourself, are never replaced: they must be the ones the saved search started
+    /// from. Otherwise the build stops; give the network those weights, or name another folder. For layers of your own,
+    /// set a random seed before the first run.</para>
     /// <para>The result equals that of an uninterrupted search when training is deterministic: the same machine and number
-    /// of threads, and seeds for whatever draws random numbers. A trial of ASHA or Hyperband that is promoted after the
+    /// of threads, and seeds for models other than networks that draw random numbers. A trial of ASHA or Hyperband that is promoted after the
     /// interruption goes on with its training, including the optimizer's state and the random numbers of dropout. Where
     /// that cannot be saved, the trial starts again and the build says why.</para>
     /// <para><b>What the folder reveals:</b> the settings and score of each trial, the row numbers of cross-validation

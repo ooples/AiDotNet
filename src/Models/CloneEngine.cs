@@ -327,7 +327,9 @@ public static partial class CloneEngine
             if (!usable) continue;
             try
             {
-                return constructor.Invoke(arguments);
+                object copy = constructor.Invoke(arguments);
+                if (optimizer is ITakesRunSeed source && copy is ITakesRunSeed seeded) seeded.RunSeed = source.RunSeed;
+                return copy;
             }
             catch (TargetInvocationException)
             {

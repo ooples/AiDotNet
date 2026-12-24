@@ -34,6 +34,8 @@ public sealed class SearchResumeTests : IDisposable
     private const int Rows = 40;
     private readonly string _folder = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
     private bool _dropout;
+    private int? _optimizerSeed = 4;
+    private Func<FeedForwardNeuralNetwork<double>>? _createNetwork;
     private readonly FeedForwardNeuralNetwork<double> _network = new(new NeuralNetworkArchitecture<double>(
         InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 1,
         layers: new List<ILayer<double>>
@@ -80,16 +82,16 @@ public sealed class SearchResumeTests : IDisposable
         y[Rows - 1, 0] += lastTarget;
         var space = new HyperparameterSearchSpace();
         space.AddContinuous("learningrate", 0.001, highestRate, logScale: true);
-        var network = _dropout ? WithDropout() : Assert.IsType<FeedForwardNeuralNetwork<double>>(_network.DeepCopy());
+        var network = _createNetwork is { } create ? create() : _dropout ? WithDropout() : Assert.IsType<FeedForwardNeuralNetwork<double>>(_network.DeepCopy());
         return new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
             .ConfigureModel(network)
             .ConfigureOptimizer(new AdamOptimizer<double, Tensor<double>, Tensor<double>>(network,
-                new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { MaxIterations = 9, BatchSize = 8, Seed = 4, UseEarlyStopping = false }))
+                new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { MaxIterations = 9, BatchSize = 8, Seed = _optimizerSeed, UseEarlyStopping = false }))
             .ConfigureHyperparameterOptimizer(search, space, trials, options)
             .BuildAsync(x, y);
     }
 
-    private static FeedForwardNeuralNetwork<double> WithDropout() => new(new NeuralNetworkArchitecture<double>(
+    private static FeedForwardNeuralNetwork<double> WithDropout(int? seed = 7) => new(new NeuralNetworkArchitecture<double>(
         InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 1,
         layers: new List<ILayer<double>>
         {
@@ -97,7 +99,7 @@ public sealed class SearchResumeTests : IDisposable
             new DenseLayer<double>(8, activationFunction: new TanhActivation<double>()),
             new DropoutLayer<double>(0.25),
             new DenseLayer<double>(1, activationFunction: new IdentityActivation<double>()),
-        }) { RandomSeed = 7 });
+        }) { RandomSeed = seed });
 
     private static HyperparameterOptimizationResult<double> SearchOf(AiModelResult<double, Tensor<double>, Tensor<double>> result)
         => result.HyperparameterOptimizationResult ?? throw new InvalidOperationException("The search left no result.");
@@ -305,6 +307,60 @@ public sealed class SearchResumeTests : IDisposable
         var first = await Run(Unseeded(), Kept());
         AssertSame(first, await Run(Unseeded(), Kept()));
         Assert.Equal(0, _scored);
+    }
+
+    // Trials 0 and 4 have to be trained again, and get the scores they had.
+    private async Task TrainAgain()
+    {
+        _optimizerSeed = null;
+        var whole = await Run(Create("random"), Kept());
+        File.Delete(Path.Combine(_folder, "trial-00000.json"));
+        File.Delete(Path.Combine(_folder, "trial-00004.json"));
+        AssertSame(whole, await Run(Create("random"), Kept()));
+        Assert.Equal(2, _scored);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ANetworkWithoutASeed_TakesItsWeightsFromTheFolder()
+    {
+        _createNetwork = () => new FeedForwardNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 1));
+        await TrainAgain();
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALoadedNetwork_KeepsItsWeights_AndDrawsTheSameMasks(bool cloned)
+    {
+        byte[] saved = Saved();
+        _createNetwork = () => Loaded(saved, cloned);
+        await TrainAgain();
+
+        byte[] other = Saved();
+        _createNetwork = () => Loaded(other, cloned);
+        double[] weights = Loaded(other, cloned).GetParameters().ToArray();
+        var network = Loaded(other, cloned);
+        _createNetwork = () => network;
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => Run(Create("random"), Kept()));
+        Assert.Contains("model weights", refused.Message);
+        Assert.Contains("Choose an empty folder", refused.Message);
+        Assert.Contains("the weights that search started from", refused.Message);
+        Assert.Equal(weights, network.GetParameters().ToArray());
+
+        static byte[] Saved()
+        {
+            var network = WithDropout(seed: null);
+            network.GetParameters();
+            return network.Serialize();
+        }
+
+        static FeedForwardNeuralNetwork<double> Loaded(byte[] saved, bool cloned)
+        {
+            var network = WithDropout(seed: null);
+            network.Deserialize(saved);
+            return cloned ? Assert.IsType<FeedForwardNeuralNetwork<double>>(network.DeepCopy()) : network;
+        }
     }
 
     [Theory(Timeout = 300000)]

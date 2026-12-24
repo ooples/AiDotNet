@@ -36,7 +36,7 @@ namespace AiDotNet.Optimizers;
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
 /// <typeparam name="TInput">The type of input data for the model.</typeparam>
 /// <typeparam name="TOutput">The type of output data for the model.</typeparam>
-public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOptimizer<T, TInput, TOutput>, IModelShape
+public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, AiDotNet.Helpers.ITakesRunSeed, IOptimizer<T, TInput, TOutput>, IModelShape
 {
     /// <summary>
     /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
@@ -45,6 +45,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run. It is saved and loaded with the rest of the state.
     /// </remarks>
     public int? UsedSeed { get; private protected set; }
+
+    int? AiDotNet.Helpers.ITakesRunSeed.RunSeed { get; set; }
 
     // --- declared state (ModelStateRegistry) ---
     // Optimizers are not model parameters, but their algorithmic history is state: moment vectors,
@@ -3962,7 +3964,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// </summary>
     private protected Random StartRunSeed()
     {
-        int? configured = Options.Seed ?? (AiDotNet.Tensors.Engines.AiDotNetEngine.DeterministicMode ? 0 : (int?)null);
+        int? configured = Options.Seed ?? ((AiDotNet.Helpers.ITakesRunSeed)this).RunSeed ?? (AiDotNet.Tensors.Engines.AiDotNetEngine.DeterministicMode ? 0 : (int?)null);
         var random = AiDotNet.Helpers.FitSeed.Start(configured, out int usedSeed);
         UsedSeed = usedSeed;
         return random;

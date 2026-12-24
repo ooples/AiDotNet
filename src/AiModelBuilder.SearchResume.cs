@@ -29,7 +29,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         RequireLabel(search, options, optimizer);
         var random = search as HyperparameterOptimizerBase<T, TInput, TOutput>;
         var journal = SearchJournal.Open(
-            folder, DescribeSearch(search, searchSpace, options, model, optimizer, data).Values,
+            folder,
+            seed =>
+            {
+                // Random weights that nobody chose come from the folder's seed. Others are compared with those of the folder.
+                (model as NeuralNetworkBase<T>)?.TryAdoptRunSeed(FitSeed.Derive(seed, StartingWeightsSeed));
+                return DescribeSearch(search, searchSpace, options, model, optimizer, data).Values;
+            },
             random?.Seed ?? RandomHelper.CreateSecureRandom().Next(),
             options.CrossValidator is CrossValidators.CrossValidatorBase<T, TInput, TOutput> validator
                 ? new ValidatorSplits(validator)
@@ -38,6 +44,25 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Also without a folder of an earlier search: a search object that was used before has drawn already.
         random?.StartDrawing(journal.Seed);
         return journal;
+    }
+
+    private const string StartingWeightsSeed = "search/weights";
+
+    /// <summary>
+    /// Gives a trial the seed of the kept search wherever nobody chose one, so that a trial that has to be trained again
+    /// ends as it did before.
+    /// </summary>
+    /// <param name="newWeights">Whether the model was built for the trial, rather than copied with its weights.</param>
+    private static void SeedTrial(
+        int seed, IFullModel<T, TInput, TOutput> model, IOptimizer<T, TInput, TOutput> optimizer, bool newWeights)
+    {
+        if (model is NeuralNetworkBase<T> network)
+        {
+            if (newWeights) network.TryAdoptRunSeed(FitSeed.Derive(seed, StartingWeightsSeed));
+            network.SeedUnchosenDraws(FitSeed.Derive(seed, "search/draws"));
+        }
+
+        if (optimizer is ITakesRunSeed run) run.RunSeed = FitSeed.Derive(seed, "search/optimizer");
     }
 
     /// <summary>A cross-validator keeps drawing from one stream, so trials that are not run again have to move it.</summary>
@@ -132,7 +157,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // Trials of a network start from its weights. A copy is read, because reading creates weights that do not exist yet.
         if (model is not NeuralNetworkBase<T> network || network.DeepCopy() is not NeuralNetworkBase<T> copy) return;
-        settings.Add("model weights (set a RandomSeed to get the same starting weights in every run)", copy.GetParameters());
+        settings.Add(SearchJournal.StartingWeights, copy.GetParameters());
         for (int i = 0; i < copy.Layers.Count; i++)
         {
             settings.Add($"model layer {i}", copy.Layers[i].GetType());

@@ -11216,6 +11216,25 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         return true;
     }
 
+    /// <summary>
+    /// Gives the random draws of training, such as dropout masks, a seed when nobody chose one. The weights stay as they
+    /// are, so that a network with loaded weights trains the same way each time.
+    /// </summary>
+    internal void SeedUnchosenDraws(int seed)
+    {
+        if (!SeedIsUnchosen) return;
+        var layers = CollectStochasticLayers();
+        for (int i = 0; i < layers.Count; i++)
+        {
+            if (LayerSeedIsUnchosen(layers[i]))
+            {
+                layers[i].StochasticFallbackSeed = AiDotNet.Helpers.FitSeed.Derive(seed, $"layer/{i}");
+            }
+        }
+
+        _modelRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(AiDotNet.Helpers.FitSeed.Derive(seed, "network"));
+    }
+
     private List<Tensor<T>> ExistingParameterTensors()
     {
         var tensors = new List<Tensor<T>>();
