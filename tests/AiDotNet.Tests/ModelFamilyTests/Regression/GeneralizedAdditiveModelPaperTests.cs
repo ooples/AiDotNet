@@ -1,5 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Text;
+using AiDotNet.LossFunctions;
+using AiDotNet.Models;
+using Newtonsoft.Json.Linq;
 using System.Linq;
 using System.Text.Json;
 using AiDotNet.Enums;
@@ -168,6 +173,160 @@ public class GeneralizedAdditiveModelPaperTests
             down[j] -= 1e-5;
             Assert.Equal((HalfMeanSquare(up) - HalfMeanSquare(down)) / 2e-5, gradient[j], 5);
         }
+    }
+
+    [Fact]
+    public void OptionsCopy_ClonesTheSmoothingGridAndKeepsTheInheritedSettings()
+    {
+        var options = new GeneralizedAdditiveModelOptions<double>
+        {
+            Seed = 11, UseIntercept = false, NumSplines = 9, Degree = 2, Smoothing = null,
+            SmoothingCandidates = new[] { 1.0, 2.0 }, SelectionPenalty = 1.2, PenaltyOrder = 1,
+            Distribution = AdditiveModelDistribution.Binomial, Link = AdditiveModelLink.Logit,
+            MaxIterations = 80, Tolerance = 2e-7,
+        };
+        var copy = new GeneralizedAdditiveModelOptions<double>(options);
+        Assert.Equal(options.Seed, copy.Seed);
+        Assert.False(copy.UseIntercept);
+        Assert.Equal(options.NumSplines, copy.NumSplines);
+        Assert.Equal(options.Degree, copy.Degree);
+        Assert.Null(copy.Smoothing);
+        Assert.Equal(options.SelectionPenalty, copy.SelectionPenalty);
+        Assert.Equal(options.PenaltyOrder, copy.PenaltyOrder);
+        Assert.Equal(options.Distribution, copy.Distribution);
+        Assert.Equal(options.Link, copy.Link);
+        Assert.Equal(options.MaxIterations, copy.MaxIterations);
+        Assert.Equal(options.Tolerance, copy.Tolerance);
+        copy.SmoothingCandidates[0] = 3.0;
+        Assert.Equal(1.0, options.SmoothingCandidates[0]);
+        Assert.Throws<ArgumentNullException>(() => new GeneralizedAdditiveModelOptions<double>(null!));
+    }
+
+    [Theory]
+    [InlineData(AdditiveModelLink.Identity)]
+    [InlineData(AdditiveModelLink.Log)]
+    [InlineData(AdditiveModelLink.Inverse)]
+    public void Binomial_RejectsLinksThatCanLeaveTheProbabilityRange(AdditiveModelLink link)
+    {
+        var options = new GeneralizedAdditiveModelOptions<double> { Distribution = AdditiveModelDistribution.Binomial, Link = link };
+        Assert.Throws<ArgumentException>(options.Validate);
+        options.Link = AdditiveModelLink.Logit;
+        options.Validate();
+        options.Link = AdditiveModelLink.Automatic;
+        options.Validate();
+    }
+
+    [Fact]
+    public void UndefinedSelectionScores_DoNotSilentlyPickTheFirstCandidate()
+    {
+        var (x, y) = Data("Normal");
+        var options = new GeneralizedAdditiveModelOptions<double>
+        {
+            Smoothing = null, SelectionPenalty = 1000, SmoothingCandidates = new[] { 0.01, 2.0 },
+        };
+        Assert.Throws<InvalidOperationException>(() => new GeneralizedAdditiveModel<double>(options).Train(x, y));
+        options.Smoothing = 2.0;
+        var fixedSmoothing = new GeneralizedAdditiveModel<double>(options);
+        fixedSmoothing.Train(x, y);
+        Assert.Equal(2.0, fixedSmoothing.Smoothing);
+    }
+
+    [Fact]
+    public void ExplicitMeanSquaredLoss_DifferentiatesItsOwnReduction()
+    {
+        var (x, y) = Data("Poisson");
+        var model = new GeneralizedAdditiveModel<double>(new() { Distribution = AdditiveModelDistribution.Poisson, NumSplines = 6 });
+        model.Train(x, y);
+        var half = model.ComputeGradients(x, y).ToArray();
+        var full = model.ComputeGradients(x, y, new MeanSquaredErrorLoss<double>()).ToArray();
+        Assert.Contains(half, value => Math.Abs(value) > 1e-6);
+        Close(half.Select(value => 2 * value).ToArray(), full, 1e-8, "full mean squared loss");
+    }
+
+    [Fact]
+    public void SinglePrecisionIntervals_AgreeWithDoublePrecision()
+    {
+        var (x, y) = Data("Normal");
+        var xf = Tensor<double>.FromMatrix(x).Cast<float>().ToMatrix();
+        var yf = y.AsTensor().Cast<float>().ToVector();
+        var single = new GeneralizedAdditiveModel<float>();
+        var reference = new GeneralizedAdditiveModel<double>();
+        single.Train(xf, yf);
+        reference.Train(x, y);
+        var (low, high) = single.PredictMeanInterval(xf);
+        var (expectedLow, expectedHigh) = reference.PredictMeanInterval(x);
+        Close(expectedLow.ToArray(), low.AsTensor().Cast<double>().ToArray(), 1e-3, "float lower");
+        Close(expectedHigh.ToArray(), high.AsTensor().Cast<double>().ToArray(), 1e-3, "float upper");
+    }
+
+    [Fact]
+    public void StrongSmoothing_PreservesTheSlopeDirection()
+    {
+        var x = new Matrix<double>(20, 1);
+        for (int i = 0; i < x.Rows; i++) x[i, 0] = 0.5 * i;
+        var y = new Vector<double>(Enumerable.Range(0, 20).Select(i => 3.0 - i + 0.1 * (i % 2)).ToArray());
+        var model = new GeneralizedAdditiveModel<double>(new() { Smoothing = 1e12 });
+        model.Train(x, y);
+        Assert.InRange(model.EffectiveDegreesOfFreedom, 1.95, 2.05);
+        var (lower, upper) = model.PredictMeanInterval(x);
+        Assert.True(upper[0] - lower[0] > upper[10] - lower[10]);
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.NegativeInfinity)]
+    [InlineData(double.PositiveInfinity)]
+    public void NonFiniteSplineInputs_AreRejectedBeforeIndexing(double value)
+    {
+        var (x, y) = Data("Normal");
+        var model = new GeneralizedAdditiveModel<double>();
+        model.Train(x, y);
+        var bad = new Matrix<double>(new double[,] { { value, 0.0 } });
+        Assert.ThrowsAny<ArgumentException>(() => model.Predict(bad));
+        Assert.ThrowsAny<ArgumentException>(() => model.PredictMeanInterval(bad));
+        Assert.ThrowsAny<ArgumentException>(() => model.PartialEffect(0, new Vector<double>(new[] { value })));
+    }
+
+    [Fact]
+    public void FeatureSelection_ValidatesTheWholeRequestBeforeChangingACoefficient()
+    {
+        var (x, y) = Data("Normal");
+        var model = new GeneralizedAdditiveModel<double>();
+        model.SetActiveFeatureIndices(new[] { 0 });
+        model.Train(x, y);
+        var before = model.GetParameters().ToArray();
+        Assert.Throws<ArgumentOutOfRangeException>(() => model.SetActiveFeatureIndices(new[] { 0, x.Columns }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => model.SetActiveFeatureIndices(new[] { -1 }));
+        Assert.Equal(before, model.GetParameters().ToArray());
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void ReleasedModels_RequireMatchingScalesAndCannotChangeFeatures(int scaleCount)
+    {
+        var state = new ModelStateRegistry<double>();
+        state.Declare("GeneralizedAdditiveModel._coefficients", () => new Vector<double>(new[] { 1.0, 2.0 }), _ => { });
+        state.Declare("GeneralizedAdditiveModel._basisScales", () => new Vector<double>(Enumerable.Repeat(2.0, scaleCount).ToArray()), _ => { });
+        state.Declare("GeneralizedAdditiveModel._trainingKnots", () => new List<Vector<double>> { new(new[] { 0.0 }) }, _ => { });
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true)) state.WriteAll(writer);
+        var inner = new JObject
+        {
+            ["Coefficients"] = new JArray(0.0), ["Intercept"] = 0.0,
+            ["RegularizationOptions"] = JObject.FromObject(new RegularizationOptions()),
+            ["DeclaredState"] = Convert.ToBase64String(stream.ToArray()),
+        };
+        var data = new JObject { ["ModelData"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(inner.ToString())) };
+        var model = new GeneralizedAdditiveModel<double>();
+        model.Deserialize(Encoding.UTF8.GetBytes(data.ToString()));
+        var row = new Matrix<double>(new double[,] { { 1.0 } });
+        if (scaleCount == 1)
+            Assert.Throws<InvalidDataException>(() => model.Predict(row));
+        else
+            Assert.Equal(scaleCount == 0 ? 3.0 : 1.5, model.Predict(row)[0], 10);
+        Assert.Throws<InvalidOperationException>(() => model.SetActiveFeatureIndices(Array.Empty<int>()));
     }
 
     [Fact]
