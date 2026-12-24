@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using System.Text.RegularExpressions;
@@ -22,7 +23,9 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// same value, or when TrainingDefaults.tsv records it with a source. Anything else is a gap.
 /// </para>
 /// <para>
-/// Not covered: a default that exists only inside a constructor or a training loop and shows in neither object.
+/// A model that can be built without any argument is read as its constructor leaves it. A network needs an architecture
+/// and the fixture's is a small one with settings of its own, so there the options are read as they ship: a value that
+/// only a network's constructor writes into its options is not covered, and neither is one inside a training loop.
 /// </para>
 /// </remarks>
 internal static class TrainingDefaultsGate
@@ -49,21 +52,49 @@ internal static class TrainingDefaultsGate
         var declared = new HashSet<string>(StringComparer.Ordinal);
         var optimizer = network.ResolveTrainingOptimizer();
         var optimizerOptions = optimizer.GetOptions();
-        settings["Optimizer"] = DescribeOptimizer(optimizer, optimizerOptions);
-        if (IsDeclaredRecipe(network.GetType(), optimizer, optimizerOptions)) declared.Add("Optimizer");
-        AddOptions(network.GetOptions(), NetworkTrainingSetting.IsMatch, settings, declared);
+        if (DeclaredRecipe(network.GetType(), optimizer, optimizerOptions) is { } stated)
+        {
+            // The declaration is a source for the values it states only; the others need one of their own.
+            settings["Optimizer"] = DescribeOptimizer(optimizer, optimizerOptions, stated.Contains);
+            settings["OptimizerSettingsWithoutDeclaration"] = DescribeOptimizer(optimizer, optimizerOptions, name => !stated.Contains(name));
+            declared.Add("Optimizer");
+        }
+        else
+        {
+            settings["Optimizer"] = DescribeOptimizer(optimizer, optimizerOptions, _ => true);
+        }
+
+        AddOptions(network.GetOptions(), shipped: null, NetworkTrainingSetting.IsMatch, settings, declared);
         Check(fixture, testMethod, network.GetType(), settings, declared);
     }
 
     /// <summary>Checks a model whose options hold nothing but its training settings: every one of them.</summary>
     internal static void CheckModel(Type fixture, string testMethod, object model)
     {
-        if (model is not IConfigurableModel<double> && model is not IConfigurableModel<float>) return;
-        var options = model is IConfigurableModel<double> inDouble ? inDouble.GetOptions() : ((IConfigurableModel<float>)model).GetOptions();
+        if (OptionsOf(model) is not { } options) return;
         var settings = new SortedDictionary<string, string>(StringComparer.Ordinal);
         var declared = new HashSet<string>(StringComparer.Ordinal);
-        AddOptions(options, _ => true, settings, declared);
+        AddOptions(options, OptionsWithoutArguments(model.GetType()), _ => true, settings, declared);
         Check(fixture, testMethod, model.GetType(), settings, declared);
+    }
+
+    private static ModelOptions? OptionsOf(object model) => model switch
+    {
+        IConfigurableModel<double> inDouble => inDouble.GetOptions(),
+        IConfigurableModel<float> inFloat => inFloat.GetOptions(),
+        _ => null,
+    };
+
+    /// <summary>The options of a model built without any argument, or null when it cannot be built that way.</summary>
+    private static ModelOptions? OptionsWithoutArguments(Type model)
+    {
+        var constructor = model.GetConstructors().Where(c => c.GetParameters().All(p => p.IsOptional))
+            .OrderBy(c => c.GetParameters().Length).FirstOrDefault();
+        if (constructor is null) return null;
+        var arguments = constructor.GetParameters().Select(_ => Type.Missing).ToArray();
+        var built = constructor.Invoke(BindingFlags.OptionalParamBinding, null, arguments, CultureInfo.InvariantCulture);
+        try { return OptionsOf(built); }
+        finally { (built as IDisposable)?.Dispose(); }
     }
 
     private static void Check(Type fixture, string testMethod, Type modelType,
@@ -102,25 +133,25 @@ internal static class TrainingDefaultsGate
         });
     }
 
-    private static void AddOptions(ModelOptions? live, Func<string, bool> include,
+    private static void AddOptions(ModelOptions? live, ModelOptions? shipped, Func<string, bool> include,
         SortedDictionary<string, string> settings, HashSet<string> declared)
     {
         if (live is null) return;
         var type = live.GetType();
-        var shipped = Shipped(type);
+        object? defaults = shipped is not null && type.IsInstanceOfType(shipped) ? shipped : Shipped(type);
         var paper = PaperDefaultsHarness.Declarations(type).ToDictionary(d => d.Property.Name, d => d.Declaration.Value, StringComparer.Ordinal);
         foreach (var property in type.GetProperties(BindingFlags.Instance | BindingFlags.Public)
             .Where(p => p.CanRead && p.SetMethod is { IsPublic: true } && p.GetIndexParameters().Length == 0
                 && p.Name != nameof(ModelOptions.Seed) && include(p.Name))
             .GroupBy(p => p.Name, StringComparer.Ordinal).Select(g => g.First()))
         {
-            object? value = property.GetValue(shipped ?? live);
+            object? value = property.GetValue(defaults ?? live);
             string? text = Describe(value);
             if (text is null) continue;
             string name = "Options." + property.Name;
             settings[name] = text;
             // GeneratedPaperDefaultsTests holds a [PaperDefault] to its value; here it only counts as the source.
-            if (shipped is not null && paper.TryGetValue(property.Name, out var stated) && PaperDefaultsHarness.Matches(stated, value))
+            if (defaults is not null && paper.TryGetValue(property.Name, out var stated) && PaperDefaultsHarness.Matches(stated, value))
                 declared.Add(name);
         }
     }
@@ -132,10 +163,10 @@ internal static class TrainingDefaultsGate
         return Activator.CreateInstance(options);
     }
 
-    private static string DescribeOptimizer(object optimizer, object options)
+    private static string DescribeOptimizer(object optimizer, object options, Func<string, bool> include)
     {
         var parts = new List<string>();
-        foreach (string name in OptimizerSettings)
+        foreach (string name in OptimizerSettings.Where(include))
         {
             var property = options.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public)
                 .Where(p => p.Name == name && p.CanRead && p.GetIndexParameters().Length == 0)
@@ -155,27 +186,35 @@ internal static class TrainingDefaultsGate
         return depth;
     }
 
-    /// <summary>Whether a cited <c>[PaperOptimizer]</c> of the model states every value it declares as the optimizer has it.</summary>
-    private static bool IsDeclaredRecipe(Type model, object optimizer, object options)
+    /// <summary>The settings that a cited <c>[PaperOptimizer]</c> of the model states as the optimizer has them, or null
+    /// when no declaration fits the optimizer.</summary>
+    private static HashSet<string>? DeclaredRecipe(Type model, object optimizer, object options)
     {
         string kind = SimpleName(optimizer.GetType());
         if (kind.EndsWith("Optimizer", StringComparison.Ordinal)) kind = kind.Substring(0, kind.Length - "Optimizer".Length);
-        return model.GetCustomAttributes<PaperOptimizerAttribute>(inherit: true).Any(recipe =>
-            !string.IsNullOrWhiteSpace(recipe.Source)
-            && string.Equals(recipe.Optimizer.ToString(), kind, StringComparison.OrdinalIgnoreCase)
+        foreach (var recipe in model.GetCustomAttributes<PaperOptimizerAttribute>(inherit: true))
+        {
             // A recipe that names only the optimizer says nothing about the rate, so it is no source for it.
-            && !double.IsNaN(recipe.LearningRate)
-            && States(options, recipe.LearningRate, "InitialLearningRate")
-            && States(options, recipe.WeightDecay, "WeightDecay")
-            && States(options, recipe.Beta1, "Beta1")
-            && States(options, recipe.Beta2, "Beta2")
-            && States(options, recipe.Epsilon, "Epsilon")
-            && States(options, recipe.Momentum, "Momentum", "InitialMomentum"));
+            if (string.IsNullOrWhiteSpace(recipe.Source) || double.IsNaN(recipe.LearningRate)
+                || !string.Equals(recipe.Optimizer.ToString(), kind, StringComparison.OrdinalIgnoreCase)) continue;
+            var values = new (double Declared, string[] Names)[]
+            {
+                (recipe.LearningRate, new[] { "InitialLearningRate" }),
+                (recipe.WeightDecay, new[] { "WeightDecay" }),
+                (recipe.Beta1, new[] { "Beta1" }),
+                (recipe.Beta2, new[] { "Beta2" }),
+                (recipe.Epsilon, new[] { "Epsilon" }),
+                (recipe.Momentum, new[] { "Momentum", "InitialMomentum" }),
+            }.Where(value => !double.IsNaN(value.Declared)).ToList();
+            if (values.All(value => States(options, value.Declared, value.Names)))
+                return new HashSet<string>(values.SelectMany(value => value.Names), StringComparer.Ordinal);
+        }
+
+        return null;
     }
 
     private static bool States(object options, double declared, params string[] names)
     {
-        if (double.IsNaN(declared)) return true;
         foreach (string name in names)
         {
             object? value = options.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public)

@@ -125,15 +125,24 @@ for ($i = 0; $i -lt $classes.Count; $i += $ChunkSize) {
     if (Test-Path -LiteralPath $env:AIDOTNET_LIFECYCLE_DIRECTORY) {
         Write-Host "::group::$label, saved models in a new process"
         $env:AIDOTNET_LIFECYCLE_PHASE = 'load'
+        # The first pass was admitted with one cap to spare; the load pass gets what is left of the slice's budget, so
+        # that the two together never outlast it.
+        $loadCapMinutes = [int][Math]::Floor([Math]::Min($ChunkCapMinutes, $BudgetMinutes - ((Get-Date) - $sliceStarted).TotalMinutes))
         try {
-            & timeout --kill-after=60s "$($ChunkCapMinutes)m" `
-                dotnet test $project -c Release --framework $framework --no-build --no-restore `
-                --blame-hang --blame-hang-timeout "$($HangTimeoutMinutes)m" --blame-hang-dump-type none `
-                --filter ($filter + '&FullyQualifiedName~AnswersLikeTheOriginal') `
-                --logger "trx;LogFileName=$label-load.trx" `
-                --logger 'console;verbosity=normal' `
-                --results-directory $resultsRoot
-            if ($LASTEXITCODE -ne 0 -and $exit -eq 0) { $exit = $LASTEXITCODE }
+            if ($loadCapMinutes -lt 1) {
+                Write-Host "::error::${label}: the slice's $BudgetMinutes-minute budget is spent, so the saved models were not loaded"
+                if ($exit -eq 0) { $exit = 4 }
+            }
+            else {
+                & timeout --kill-after=60s "$($loadCapMinutes)m" `
+                    dotnet test $project -c Release --framework $framework --no-build --no-restore `
+                    --blame-hang --blame-hang-timeout "$($HangTimeoutMinutes)m" --blame-hang-dump-type none `
+                    --filter ($filter + '&FullyQualifiedName~AnswersLikeTheOriginal') `
+                    --logger "trx;LogFileName=$label-load.trx" `
+                    --logger 'console;verbosity=normal' `
+                    --results-directory $resultsRoot
+                if ($LASTEXITCODE -ne 0 -and $exit -eq 0) { $exit = $LASTEXITCODE }
+            }
         }
         finally {
             Remove-Item Env:AIDOTNET_LIFECYCLE_PHASE
@@ -143,7 +152,7 @@ for ($i = 0; $i -lt $classes.Count; $i += $ChunkSize) {
     }
     $seconds = [int]((Get-Date) - $started).TotalSeconds
     # 124: timeout stopped the chunk at its cap; 137: SIGKILL (the kill-after escalation or the OOM killer).
-    $described = switch ($exit) { 0 { '0' } 3 { 'no tests matched' } 124 { "timeout after $ChunkCapMinutes min" } 137 { 'SIGKILL (timeout escalation or OOM)' } default { [string] $exit } }
+    $described = switch ($exit) { 0 { '0' } 3 { 'no tests matched' } 4 { 'saved models not loaded (budget)' } 124 { "timeout after $ChunkCapMinutes min" } 137 { 'SIGKILL (timeout escalation or OOM)' } default { [string] $exit } }
     if ($exit -ne 0) { $failed++ }
     $rows.Add([pscustomobject]@{ chunk = $label; classes = $chunk; exit = $described; seconds = $seconds })
     Write-Host "$label -> exit $described in ${seconds}s"

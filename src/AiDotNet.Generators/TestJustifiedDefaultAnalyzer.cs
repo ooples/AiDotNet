@@ -53,6 +53,7 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
     // Names of our checks, and the ways a comment refers to them or to their time limit.
     private static readonly Regex TestReference = new(
         @"\w+_Should[A-Z]\w*"
+        + @"|\b\w+_(?:AnswersLikeTheOriginal|HaveASource|ReachesTheCompiledStep)\b"
         + @"|\b[A-Z]\w+(?:Tests|TestBase)\b"
         + @"|\b(?:MoreData|ScaledInput|DifferentInputs|LossStrictlyDecreases\w*|TrainingError)\b"
         + @"|\b(?i:unit|integration|generated|scaffold|scaffolded|model-family|invariant|conformance|memorization|training)[ -](?i:tests?|probes?|fixtures?|invariants?)\b"
@@ -145,6 +146,10 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
         if (!leading && token.Kind() is SyntaxKind.CommaToken or SyntaxKind.SemicolonToken or SyntaxKind.CloseBraceToken)
             token = token.GetPreviousToken();
         if (token.Parent is null) return null;
+        // After a signature's closing parenthesis, the comment speaks of the default values inside it.
+        if (!leading && token.Parent is ParameterListSyntax signature && token == signature.CloseParenToken
+            && signature.Parameters.LastOrDefault(p => p.Default is { } value && IsNumberOrSettings(value.Value)) is { } parameter)
+            return parameter;
 
         var units = token.Parent.AncestorsAndSelf().Where(IsUnit).ToList();
         // A comment above a member or statement is about all of it; one inside an expression is about the smallest part.
@@ -193,6 +198,8 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
     private static bool IsSettingValue(ExpressionSyntax value)
         => value is LiteralExpressionSyntax or MemberAccessExpressionSyntax || IsNumber(value) || BuildsSettings(value);
 
+    private static bool IsNumberOrSettings(ExpressionSyntax value) => IsNumber(value) || BuildsSettings(value);
+
     private static bool IsNumber(ExpressionSyntax value) => value switch
     {
         LiteralExpressionSyntax literal => literal.IsKind(SyntaxKind.NumericLiteralExpression),
@@ -207,12 +214,26 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
 
     private static bool IsSettingsCreation(BaseObjectCreationExpressionSyntax creation)
     {
-        // A target-typed new() names no type; the settings it sets are then judged by the statement around it.
-        if (creation is not ObjectCreationExpressionSyntax named) return false;
-        var type = named.Type is QualifiedNameSyntax qualified ? qualified.Right : named.Type;
+        // A target-typed new() takes its type from the declaration around it. Where the syntax does not state one (an
+        // assignment, an argument), the statement around it decides.
+        var type = creation is ObjectCreationExpressionSyntax named ? named.Type : DeclaredType(creation);
+        if (type is NullableTypeSyntax nullable) type = nullable.ElementType;
+        if (type is QualifiedNameSyntax qualified) type = qualified.Right;
         return type is SimpleNameSyntax name
             && SettingTypeSuffixes.Any(suffix => name.Identifier.ValueText.EndsWith(suffix, StringComparison.Ordinal));
     }
+
+    /// <summary>The type written in the declaration that a target-typed <c>new()</c> gives its value to, if there is one.</summary>
+    private static TypeSyntax? DeclaredType(ExpressionSyntax creation) => creation.Parent switch
+    {
+        EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax variable } } => variable.Type,
+        EqualsValueClauseSyntax { Parent: PropertyDeclarationSyntax property } => property.Type,
+        EqualsValueClauseSyntax { Parent: ParameterSyntax parameter } => parameter.Type,
+        ArrowExpressionClauseSyntax { Parent: PropertyDeclarationSyntax property } => property.Type,
+        ArrowExpressionClauseSyntax { Parent: MethodDeclarationSyntax method } => method.ReturnType,
+        ReturnStatementSyntax statement => statement.FirstAncestorOrSelf<MethodDeclarationSyntax>()?.ReturnType,
+        _ => null,
+    };
 
     /// <summary>Namespace, types and member around a node, for example <c>AiDotNet.NeuralNetworks.GRUNeuralNetwork.ctor</c>.</summary>
     private static string MemberName(SyntaxNode node)

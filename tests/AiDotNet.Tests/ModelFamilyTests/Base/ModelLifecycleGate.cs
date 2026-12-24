@@ -37,6 +37,8 @@ internal static class ModelLifecycleGate
     internal const string DirectoryVariable = "AIDOTNET_LIFECYCLE_DIRECTORY";
     internal const string PhaseVariable = "AIDOTNET_LIFECYCLE_PHASE";
 
+    private const string NoAnswers = "the model returned no values, so nothing can be compared";
+
     private static readonly string[] FallbackWarnings = { "JIT fallback for ", "JIT disabled for ", "Program tier disabled for " };
 
     /// <summary>Whether this run only loads what an earlier run saved.</summary>
@@ -104,7 +106,7 @@ internal static class ModelLifecycleGate
 
             result = await new AiModelBuilder<T, TInput, TOutput>().ConfigureDataLoader(loader).ConfigureModel(create()).BuildAsync();
             answers = Values<T, TOutput>(result.Predict(probe));
-            return null;
+            return answers.Length == 0 ? NoAnswers : null;
         });
         if (result is null || run.HasFailed)
         {
@@ -117,7 +119,10 @@ internal static class ModelLifecycleGate
         {
             if (trained.Model is not { } model) return "the result holds no model";
             if (startWeights is { Length: > 0 } && Weights(model) is { } weights && weights.SequenceEqual(startWeights)) return "training changed no weight";
-            return untrained is not null && model.Serialize().SequenceEqual(untrained) ? "the trained model is byte for byte the untrained one" : null;
+            // A model that refused to be saved before training has gained a state when it can be saved now; one that
+            // still refuses throws here, and the step fails.
+            var state = model.Serialize();
+            return untrained is not null && state.SequenceEqual(untrained) ? "the trained model is byte for byte the untrained one" : null;
         });
         run.Attempt("Reload", () => run.InTemporaryFile(path =>
         {
@@ -184,7 +189,7 @@ internal static class ModelLifecycleGate
         run.Attempt("Predict", () =>
         {
             answers = Answers(trained);
-            return null;
+            return answers.Length == 0 ? NoAnswers : null;
         });
         if (answers.Length > 0)
         {

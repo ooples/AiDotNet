@@ -45,6 +45,12 @@ public sealed class TestJustifiedDefaultAnalyzerTests
     [InlineData("public Model()\n{\n    _o = new AdamOptimizerOptions<T> { Beta1 = 0.5, // fits the test budget\n    };\n}\nprivate object _o;", "ctor")]
     [InlineData("/// <summary>SGD, because the memorization test stalls with Adam.</summary>\nprotected object GetOrCreateBaseOptimizer() => new SgdOptimizer<T>();", "GetOrCreateBaseOptimizer")]
     [InlineData("public void Fit(\n    // the CI time limit\n    int epochs = 2) { }", "Fit")]
+    [InlineData("public void Fit(int epochs = 1) // unit test budget\n{ }", "Fit")]
+    [InlineData("// Keep this small for SavedModel_AnswersLikeTheOriginal\npublic int Epochs { get; set; } = 3;", "Epochs")]
+    [InlineData("// TrainingDefaults_HaveASource wants this.\npublic int Epochs { get; set; } = 3;", "Epochs")]
+    [InlineData("private FooOptions _o = new(); // unit test budget", "_o")]
+    [InlineData("private FooOptions? _o = new() { Budget = 5 }; // unit test budget", "_o")]
+    [InlineData("public void Fit()\n{\n    // unit test budget\n    FooOptions o = new() { Budget = 5 };\n}", "Fit")]
     public async Task ADefaultExplainedByATest_IsAnError(string members, string member)
     {
         var diagnostic = Assert.Single(await RunAsync(members));
@@ -61,6 +67,8 @@ public sealed class TestJustifiedDefaultAnalyzerTests
     [InlineData("/// <summary>256 made the training probes slow.</summary>\n[PaperDefault(64, Source = \"Section 3\")]\npublic int Width { get; set; } = 64;")]
     [InlineData("/// <summary>Lower it for a fast smoke test.</summary>\npublic int Depth { get; set; } = 6;")]
     [InlineData("// Three times the usual 10-second limit.\npublic const double MaxDuration = 30.0;")]
+    [InlineData("private List<int> _seen = new(); // unit test budget")]
+    [InlineData("public void Fit(object? data = null) // unit test budget\n{ }")]
     [InlineData("// Seconds before the request times out.\npublic int TimeoutSeconds { get; set; } = 30;")]
     public async Task OtherComments_AreNotReported(string members) => Assert.Empty(await RunAsync(members));
 
