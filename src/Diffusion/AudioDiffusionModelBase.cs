@@ -216,7 +216,7 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
         string prompt,
         string? negativePrompt = null,
         double? durationSeconds = null,
-        int numInferenceSteps = 100,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.0,
         int? seed = null)
     {
