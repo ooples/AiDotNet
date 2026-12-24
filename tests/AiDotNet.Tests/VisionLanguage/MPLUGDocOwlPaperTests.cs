@@ -208,6 +208,9 @@ public sealed class MPLUGDocOwlPaperTests
         var before = model.Predict(batch).ToArray();
         var target = new Tensor<double>(Enumerable.Range(0, 32).Select(i => i == 3 ? 1.0 : 0.0).ToArray(), new[] { 1, 32 });
         model.Train(batch, target);
+        double peak = before.Max();
+        double expectedLoss = peak + Math.Log(before.Sum(x => Math.Exp(x - peak))) - before[3];
+        Assert.InRange(Math.Abs(expectedLoss - model.GetLastLoss()), 0, 1e-10);
         var after = Inference(model).Predict(batch).ToArray();
         Assert.All(after, x => Assert.True(!double.IsInfinity(x) && !double.IsNaN(x)));
         Assert.False(before.SequenceEqual(after));

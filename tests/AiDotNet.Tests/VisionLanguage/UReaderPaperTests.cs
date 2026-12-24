@@ -217,6 +217,30 @@ public sealed class UReaderPaperTests
     }
 
     [Fact]
+    public void FirstAnswerToken_LossGradientsAndAdamWUpdateMatchPyTorch()
+    {
+        using var reference = new VisualChatReference("ureader_reference.json");
+        var settings = Settings();
+        using var model = new UReader<double>(Architecture(32), settings);
+        model.RequireNetwork().LoadWeights(TorchTensorSource.From(MPLUGDocOwlPaperTests.Parameter));
+        var input = Page().Reshape(new[] { 1, 3, 37, 73 });
+        var target = new Tensor<double>(Enumerable.Range(0, 32).Select(i => i == 3 ? 1.0 : 0.0).ToArray(), new[] { 1, 32 });
+        var expected = Assert.Single(VisualChatReference.Values(reference.Fixture, "loss"));
+        void CheckVector(string name, double[] actual) =>
+            VisualChatReference.Same(VisualChatReference.Values(reference.Fixture, name),
+                new Tensor<double>(actual, new[] { actual.Length }), name);
+
+        CheckVector("gradients", model.ComputeGradients(input, target).ToArray());
+        Assert.InRange(Math.Abs(expected - model.GetLastLoss()), 0, 1e-10);
+        model.Train(input, target);
+        Assert.InRange(Math.Abs(expected - model.GetLastLoss()), 0, 1e-10);
+        CheckVector("updated", model.GetParameters().ToArray());
+        var result = Inference(model);
+        CheckVector("trained", result.Predict(input).ToArray());
+        CheckVector("trained", result.Clone().Predict(input).ToArray());
+    }
+
+    [Fact]
     public void FittingFirstTokenScores_ChangesTheSameOutputUsedForGeneration()
     {
         var settings = Settings();

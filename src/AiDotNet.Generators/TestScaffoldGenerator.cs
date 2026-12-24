@@ -15044,18 +15044,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine("{");
         sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestContext.Enter(typeof({testClassName}));");
 
-        if ((model.ClassName is "MPLUGDocOwl" or "UReader") && typeName.StartsWith("AiDotNet.VisionLanguage.Document.", System.StringComparison.Ordinal))
-        {
-            // First-token scores cannot expose how many pages the model accepts or how many tokens it writes.
-            sb.AppendLine("    protected override void AssertOptionChangesObservableBehaviour(string option)");
-            sb.AppendLine("    {");
-            sb.AppendLine($"        if (!AiDotNet.Tests.VisionLanguage.VisualChatReference.CheckGeneratedOption(GetType(), typeof({typeName}<>), option,");
-            sb.AppendLine($"                AiDotNet.Tests.VisionLanguage.{model.ClassName}PaperTests.CheckVisualOption))");
-            sb.AppendLine("            base.AssertOptionChangesObservableBehaviour(option);");
-            sb.AppendLine("    }");
-        }
-
-        if (model.ClassName is "GOTOCR2" or "LLaVANeXT" or "Qwen2VL")
+        bool owlReader = (model.ClassName is "MPLUGDocOwl" or "UReader")
+            && typeName.StartsWith("AiDotNet.VisionLanguage.Document.", System.StringComparison.Ordinal);
+        if (owlReader || model.ClassName is "GOTOCR2" or "LLaVANeXT" or "Qwen2VL")
         {
             // Train on a distribution over the first token. Keep the random target dense so
             // the saved-example check can still distinguish it from model state.
@@ -15063,11 +15054,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override bool PreservesCategoricalTargets => true;");
             sb.AppendLine($"    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<{element}> CreateRandomTargetTensor(int[] shape, System.Random rng)");
             sb.AppendLine("        => AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorSoftmax(base.CreateRandomTargetTensor(shape, rng), shape.Length - 1);");
-            sb.AppendLine($"    protected override void PrepareRebuiltNetwork(AiDotNet.Interfaces.INeuralNetworkModel<{element}> network)");
-            sb.AppendLine("    {");
-            sb.AppendLine("        base.PrepareRebuiltNetwork(network);");
-            sb.AppendLine($"        ((AiDotNet.VisionLanguage.VisualChatModelBase<{element}>)network).TrainOnFirstTokenScores = true;");
-            sb.AppendLine("    }");
+            if (!owlReader)
+            {
+                sb.AppendLine($"    protected override void PrepareRebuiltNetwork(AiDotNet.Interfaces.INeuralNetworkModel<{element}> network)");
+                sb.AppendLine("    {");
+                sb.AppendLine("        base.PrepareRebuiltNetwork(network);");
+                sb.AppendLine($"        ((AiDotNet.VisionLanguage.VisualChatModelBase<{element}>)network).TrainOnFirstTokenScores = true;");
+                sb.AppendLine("    }");
+            }
             // Chat limits, coupled dimensions and fixed architectures need a legal prompt or a
             // paired configuration. Keep every other option on the shared train-and-compare probe.
             sb.AppendLine("    protected override void AssertOptionChangesObservableBehaviour(string option)");

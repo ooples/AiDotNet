@@ -28,7 +28,8 @@ namespace AiDotNet.VisionLanguage.Document;
 /// for efficient document VQA, information extraction, and document classification.
 /// </para>
 /// <para>
-/// Native prediction and supervised training use one row of next-token scores per image.
+/// Native prediction produces one row of next-token logits per image. Supervised training
+/// defaults to cross-entropy on the first answer token, using one target distribution per image.
 /// The document methods return the scores for each generated token. Configure the tokenizer paired
 /// with the weights for text questions and answers. Random initial weights need training before use.
 /// A custom architecture continues to run its own feature layers. An ONNX graph receives only the image.
@@ -110,7 +111,8 @@ public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnder
 
     internal MPLUGDocOwl(NeuralNetworkArchitecture<T> architecture, MPLUGDocOwlOptions? options,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer, TorchTensorSource? weights)
-        : base(architecture)
+        : base(architecture, architecture?.Layers is { Count: > 0 }
+            ? null : new LossFunctions.CrossEntropyWithLogitsLoss<T>(classAxis: 1))
     {
         _options = Snapshot(options);
         Options = _options;
