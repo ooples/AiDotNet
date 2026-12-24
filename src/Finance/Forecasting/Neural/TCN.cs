@@ -96,6 +96,11 @@ public partial class TCN<T> : ForecastingModelBase<T>
     #endregion
 
 
+    // Projections alias the first and last canonical layers. The residual blocks
+    // between them are traversed directly so checkpoint loads can change their count.
+    private ILayer<T>? _inputProjection;
+    private ILayer<T>? _outputProjection;
+
     #region Shared Fields
 
     /// <summary>
@@ -325,6 +330,11 @@ public partial class TCN<T> : ForecastingModelBase<T>
             Layers.AddRange(LayerHelper<T>.CreateDefaultTCNLayers(
                 _lookbackWindow, _forecastHorizon, _numFeatures,
                 _numChannels, _kernelSize, _numLayers, _dropout, _useResidualConnections));
+        }
+        if (Layers.Count >= 2)
+        {
+            _inputProjection = Layers[0];
+            _outputProjection = Layers[Layers.Count - 1];
         }
     }
 
@@ -585,7 +595,7 @@ public partial class TCN<T> : ForecastingModelBase<T>
 
         // Use the canonical layers directly. A saved model can have a different number of
         // blocks or dropout layers than the temporary architecture used to load it.
-        current = Layers[0].Forward(current);
+        current = (_inputProjection ?? Layers[0]).Forward(current);
         activations?.Add("InputProjection", current.Clone());
 
         // Bai et al. (2018), Fig. 1b. Each block has two causal convolutions,
@@ -614,7 +624,7 @@ public partial class TCN<T> : ForecastingModelBase<T>
             activations?.Add($"TemporalBlock_{blockIndex}", current.Clone());
         }
 
-        current = Layers[output].Forward(current);
+        current = (_outputProjection ?? Layers[output]).Forward(current);
 
         // The head maps every step to the horizon; the forecast is the last step's, whose causal receptive field
         // 1 + 2(k - 1)(2^n - 1) covers the window.
