@@ -63,14 +63,14 @@ public class Emotion2VecPaperTests
             var field = typeof(Emotion2Vec<double>).GetField("_optimizer",
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
             var optimizer = Assert.IsAssignableFrom<IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>>(field?.GetValue(model));
-            return Assert.IsAssignableFrom<GradientBasedOptimizerOptions<double, Tensor<double>, Tensor<double>>>(optimizer.GetOptions())
+            return Assert.IsAssignableFrom<AiDotNet.Models.Options.GradientBasedOptimizerOptions<double, Tensor<double>, Tensor<double>>>(optimizer.GetOptions())
                 .EnableGradientClipping;
         }
 
         using var own = Create();
         Assert.False(Clips(own));
-        using var given = Create(new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(null,
-            new AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>> { EnableGradientClipping = true }));
+        using var given = Create(new AiDotNet.Optimizers.AdamWOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new AiDotNet.Models.Options.AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>> { EnableGradientClipping = true }));
         Assert.True(Clips(given));
     }
 
