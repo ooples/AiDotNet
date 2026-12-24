@@ -440,10 +440,10 @@ internal sealed class LpcmciSearch
         {
             var shorter = set.Where(node => !ancestors.Contains(node)).OrderBy(node => node)
                 .Select(node => set.Where(other => other != node).ToArray())
-                .Select(rest => (Rest: rest, _tests.Test(a, b, rest).PValue))
+                .Select(rest => (Nodes: rest, _tests.Test(a, b, rest).PValue))
                 .Where(option => option.PValue > _level).OrderByDescending(option => option.PValue).ToArray();
             if (shorter.Length == 0) return set;
-            set = shorter[0].Rest;
+            set = shorter[0].Nodes;
         }
     }
 
