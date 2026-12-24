@@ -17,7 +17,7 @@ public abstract partial class NeuralNetworkBase<T>
 
     /// <summary>The parameters the eager tape step trains through the optimizer (the step's <c>trainableParams</c>).</summary>
     private IReadOnlyList<Tensor<T>> VarianceReductionParameters()
-        => CollectLayerOwnedTrainableTensors(CollectModelTrainableTensors());
+        => CollectLayerOwnedTrainableTensorsForClipping(CollectModelTrainableTensors());
 
     /// <summary>
     /// The training objective of the eager tape step (forward, target alignment, loss, declared composite objective),

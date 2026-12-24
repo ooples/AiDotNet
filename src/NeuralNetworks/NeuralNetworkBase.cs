@@ -5958,7 +5958,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// Not the scope of the model's gradient clip: that is one norm over every trained parameter, as in the compiled plan
     /// and in torch's <c>clip_grad_norm_(model.parameters())</c>.
     /// </remarks>
-    internal IReadOnlyList<Tensor<T>> CollectLayerOwnedTrainableTensors(
+    internal IReadOnlyList<Tensor<T>> CollectLayerOwnedTrainableTensorsForClipping(
         IReadOnlyList<Tensor<T>> selectedParameters)
     {
         var selectedSet = new HashSet<Tensor<T>>(
@@ -18975,7 +18975,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             }
             else
             {
-                trainableParams = CollectLayerOwnedTrainableTensors(selectedParameters);
+                trainableParams = CollectLayerOwnedTrainableTensorsForClipping(selectedParameters);
                 if (trainableParams.Count == selectedParameters.Count)
                 {
                     extraTrainableTensors = Array.Empty<Tensor<T>>();
@@ -19852,7 +19852,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// recipe whose optimizer brings its own clip (VoxtLM).
     /// </summary>
     private double CustomObjectiveClipNorm(IReadOnlyList<Tensor<T>> trained, double maxNorm)
-        => CollectLayerOwnedTrainableTensors(trained).Count > 0 ? maxNorm : double.PositiveInfinity;
+        => CollectLayerOwnedTrainableTensorsForClipping(trained).Count > 0 ? maxNorm : double.PositiveInfinity;
 
     private void ApplyGradientClipping(
         Dictionary<Tensor<T>, Tensor<T>> grads, double maxNorm,
@@ -21075,7 +21075,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             // The eager step's order: the layers' parameters, then the model-owned ones.
             var selected = CollectModelTrainableTensors();
-            var layerOwned = CollectLayerOwnedTrainableTensors(selected);
+            var layerOwned = CollectLayerOwnedTrainableTensorsForClipping(selected);
             var owned = new HashSet<Tensor<T>>(layerOwned, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
             restoredEager.BindPendingTapeState(layerOwned.Concat(selected.Where(p => !owned.Contains(p))).ToList());
         }

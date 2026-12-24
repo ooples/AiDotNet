@@ -405,7 +405,7 @@ public class ParameterGradientPublicationTests
         public IReadOnlyList<Tensor<float>> TrainableTensors => CollectModelTrainableTensors();
 
         public IReadOnlyList<Tensor<float>> LayerOwnedTensors
-            => CollectLayerOwnedTrainableTensors(TrainableTensors);
+            => CollectLayerOwnedTrainableTensorsForClipping(TrainableTensors);
 
         public IReadOnlyList<Tensor<float>> ExtraLayerTensors => _extraLayer.GetTrainableParameters();
 
