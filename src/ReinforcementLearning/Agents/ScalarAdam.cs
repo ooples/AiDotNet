@@ -14,6 +14,14 @@ internal sealed class ScalarAdam
     private double _secondMoment;
     private int _step;
 
+    /// <summary>Continue bias correction and moment estimates from the same update.</summary>
+    internal void RegisterState<T>(AiDotNet.Models.ModelStateRegistry<T> state, string name)
+    {
+        state.DeclareDouble($"{name}.firstMoment", () => _firstMoment, value => _firstMoment = value);
+        state.DeclareDouble($"{name}.secondMoment", () => _secondMoment, value => _secondMoment = value);
+        state.DeclareInt32($"{name}.step", () => _step, value => _step = value);
+    }
+
     /// <summary>
     /// Creates the optimizer with zeroed moment estimates.
     /// </summary>
@@ -32,18 +40,6 @@ internal sealed class ScalarAdam
         _beta1 = beta1;
         _beta2 = beta2;
         _epsilon = epsilon;
-    }
-
-    /// <summary>The running averages and the number of steps, which a saved agent goes on from.</summary>
-    internal double[]? Averages
-    {
-        get => [_firstMoment, _secondMoment, _step];
-        set
-        {
-            if (value is null) return;
-            if (value.Length != 3) throw new ArgumentException($"Expected 3 values, got {value.Length}.", nameof(value));
-            (_firstMoment, _secondMoment, _step) = (value[0], value[1], (int)value[2]);
-        }
     }
 
     /// <summary>Returns <paramref name="value"/> after one Adam descent step along <paramref name="gradient"/>.</summary>

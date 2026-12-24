@@ -91,8 +91,8 @@ public partial class CQLAgent<T> : ContinuousOffPolicyAgentBase<T>
     {
         _options = options;
         _logAlpha = Math.Log(NumOps.ToDouble(options.InitialTemperature));
-        if (options.AutoTuneTemperature) _alphaOptimizer = CreateScalarOptimizer(options.AlphaLearningRate);
-        if (options.CQLLagrange) _multiplierOptimizer = CreateScalarOptimizer(options.QLearningRate);
+        if (options.AutoTuneTemperature) _alphaOptimizer = new ScalarAdam(NumOps.ToDouble(options.AlphaLearningRate));
+        if (options.CQLLagrange) _multiplierOptimizer = new ScalarAdam(NumOps.ToDouble(options.QLearningRate));
 
         _actor = CreateMlp(
             options.StateSize, options.PolicyHiddenLayers, 2 * options.ActionSize, new IdentityActivation<T>(),
@@ -121,6 +121,14 @@ public partial class CQLAgent<T> : ContinuousOffPolicyAgentBase<T>
     private NeuralNetwork<T> CreateCritic() => CreateMlp(
         _options.StateSize + _options.ActionSize, _options.QHiddenLayers, 1, new IdentityActivation<T>(),
         CreateNetworkOptimizer(_options.QLearningRate));
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        _alphaOptimizer?.RegisterState(state, "CQLAgent.alphaOptimizer");
+        _multiplierOptimizer?.RegisterState(state, "CQLAgent.multiplierOptimizer");
+    }
 
     /// <inheritdoc/>
     protected override void RegisterComponents()
@@ -304,8 +312,7 @@ public partial class CQLAgent<T> : ContinuousOffPolicyAgentBase<T>
     private T TrainPolicy(ReplaySample<T> sample, Tensor<T> noise)
     {
         int count = sample.Count, states = _options.StateSize, size = _options.ActionSize;
-        // A compiled step replays the operations of its first run, so the switch from imitation has to be data.
-        T imitates = CompletedUpdates < _options.BehaviorCloningSteps ? NumOps.One : NumOps.Zero;
+        bool imitates = CompletedUpdates < _options.BehaviorCloningSteps;
 
         // atanh of the dataset actions, kept just inside the open interval.
         T edge = NumOps.FromDouble(1.0 - 1e-6);
@@ -317,24 +324,26 @@ public partial class CQLAgent<T> : ContinuousOffPolicyAgentBase<T>
             NumOps.FromDouble(0.5));
         var temperatures = Engine.Reshape(
             Vector<T>.CreateDefault(count, NumOps.FromDouble(EntropyTemperature)).AsTensor(), [count, 1]);
-        var imitation = Engine.Reshape(Vector<T>.CreateDefault(count, imitates).AsTensor(), [count, 1]);
-        var packed = Engine.TensorConcatenate([sample.States, noise, temperatures, raw, imitation], 1);
+        // A compiled step reuses the graph traced on its first batch. Supply the phase
+        // with every batch so the same graph can move past behavior cloning.
+        var phase = Engine.Reshape(Vector<T>.CreateDefault(count, imitates ? NumOps.One : NumOps.Zero).AsTensor(), [count, 1]);
+        var packed = Engine.TensorConcatenate([sample.States, noise, temperatures, raw, phase], 1);
         return _actor.TrainCustomTapeStep(sample.States, packed, _actor.ForwardForTraining, (output, data) =>
         {
             var (actions, logProbabilities) = Sample(output, Engine.TensorSlice(data, [0, states], [count, size]), count);
             var (means, logStds) = GaussianParameters(output, count, LogStdMin, LogStdMax);
-            var likelihood = PolicyDistributionHelper<T>.ComputeSquashedGaussianLogProb(
-                Engine, means, logStds, Engine.TensorSlice(data, [0, states + size + 1], [count, size]), 1.0);
+            var observed = Engine.TensorSlice(data, [0, states + size + 1], [count, size]);
+            var imitation = SquashedLogProbability(logStds, observed,
+                Engine.TensorDivide(Engine.TensorSubtract(observed, means), Engine.TensorExp(logStds)));
             var pairs = StateActions(Engine.TensorSlice(data, [0, 0], [count, states]), actions);
-            var smaller = Engine.TensorMin(_critic1.ForwardForTraining(pairs), _critic2.ForwardForTraining(pairs));
-            var share = Engine.Reshape(Engine.TensorSlice(data, [0, states + 2 * size + 1], [count, 1]), [count]);
-            var value = Engine.TensorAdd(
-                Engine.TensorMultiply(share, Engine.Reshape(likelihood, [count])),
-                Engine.TensorMultiply(Engine.TensorAddScalar(Engine.TensorNegate(share), NumOps.One), Engine.Reshape(smaller, [count])));
+            var improvement = Engine.TensorMin(_critic1.ForwardForTraining(pairs), _critic2.ForwardForTraining(pairs));
+            var mask = Engine.TensorSlice(data, [0, states + 2 * size + 1], [count, 1]);
+            var value = Engine.TensorWhere(mask, Engine.Reshape(imitation, [count, 1]), Engine.Reshape(improvement, [count, 1]));
+
             var cost = Engine.TensorMultiply(
                 Engine.Reshape(logProbabilities, [count]),
                 Engine.Reshape(Engine.TensorSlice(data, [0, states + size], [count, 1]), [count]));
-            return Engine.ReduceMean(Engine.TensorSubtract(cost, value), [0], keepDims: false);
+            return Engine.ReduceMean(Engine.TensorSubtract(cost, Engine.Reshape(value, [count])), [0], keepDims: false);
         });
     }
 

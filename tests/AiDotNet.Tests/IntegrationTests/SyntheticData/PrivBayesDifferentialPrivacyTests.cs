@@ -75,6 +75,9 @@ public class PrivBayesDifferentialPrivacyTests
     private static Matrix<double> FitAndGenerate(BayesianNetworkSynthOptions<double> options, int samples = 100)
     {
         var (data, columns) = CreateData();
+        // The public domain of CreateData: every column is in [0, 1].
+        options.DomainLowerBounds ??= new Vector<double>(Cols);
+        options.DomainUpperBounds ??= new Vector<double>(Enumerable.Repeat(1.0, Cols).ToArray());
         var generator = new BayesianNetworkSynthGenerator<double>(options);
         generator.Fit(data, columns, 1);
         return generator.Generate(samples);
@@ -347,7 +350,12 @@ public class PrivBayesDifferentialPrivacyTests
             columns.Add(new ColumnMetadata($"c{j}", ColumnDataType.Continuous));
 
         var generator = new BayesianNetworkSynthGenerator<double>(
-            new BayesianNetworkSynthOptions<double> { Seed = 3, MaxParents = 2, NumBins = 4 });
+            new BayesianNetworkSynthOptions<double>
+            {
+                Seed = 3, MaxParents = 2, NumBins = 4,
+                DomainLowerBounds = new Vector<double>(Cols),
+                DomainUpperBounds = new Vector<double>(Enumerable.Repeat(1.0, Cols).ToArray()),
+            });
         generator.Fit(data, columns, 1);
         var m = generator.Generate(10);
 

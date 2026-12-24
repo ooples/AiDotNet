@@ -253,8 +253,10 @@ public class DeclaredStateOwnershipTests
     public void DuelingDqn_SaveThenLoad_RestoresTheTargetNetworkOnce()
     {
         var source = SmallDuelingAgent();
-        Randomize(source, seed: 23); // the agent's surface includes the target network, as a buffer
-        var targetValues = ((IParameterSource<double>)GetField(source, "_targetNetwork")).GetParameters();
+        Randomize(source, seed: 23);
+        var target = (IParameterSource<double>)GetField(source, "_targetNetwork");
+        Randomize(target, seed: 29); // A delayed target must not be replaced by the online weights.
+        var targetValues = target.GetParameters();
 
         Assert.DoesNotContain("DeepQAgentBase._targetNetwork", DeclaredEntryNames(source));
 

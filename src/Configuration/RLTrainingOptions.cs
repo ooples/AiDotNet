@@ -351,6 +351,8 @@ public class RLTrainingOptions<T>
     /// <remarks>
     /// <b>For Beginners:</b> Prioritized replay samples important experiences more often.
     /// "Important" usually means experiences with high TD-error (surprising outcomes).
+    /// Enabling this on an existing agent preserves transitions in built-in replay buffers.
+    /// A nonempty custom buffer cannot be converted because its entries are private.
     /// This can speed up learning but adds computational overhead.
     /// Default: false (uniform sampling).
     /// </remarks>

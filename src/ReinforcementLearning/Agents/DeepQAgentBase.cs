@@ -17,12 +17,14 @@ namespace AiDotNet.ReinforcementLearning.Agents;
 public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IActionValueProvider<T>, IGradientComputable<T, Vector<T>, Vector<T>>
 {
     private const string OnlineNetworkId = "deep-q/online-network";
+    // Preserve the ID and position previously assigned by the generated buffer registration.
+    private const string TargetNetworkId = "AiDotNet.ReinforcementLearning.Agents.DeepQAgentBase<T>::_targetNetwork";
 
     private readonly DeepQOptions<T> _qOptions;
 
     [ParameterAlias(OnlineNetworkId)]
     private readonly NeuralNetwork<T> _onlineNetwork;
-    [Buffer]
+    [ParameterAlias(TargetNetworkId)]
     private readonly NeuralNetwork<T> _targetNetwork;
 
     private int _targetUpdateFrequency;
@@ -58,7 +60,13 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
     private protected virtual bool UsesDoubleQ => false;
 
     /// <inheritdoc/>
-    protected override void RegisterComponents() => RegisterParameterComponent(OnlineNetworkId, _onlineNetwork);
+    protected override void RegisterComponents()
+    {
+        // The agent saves both networks in its parameter vector. A target is a buffer, so the
+        // optimizer sees only the online network and declared state never saves a second copy.
+        RegisterParameterComponent(TargetNetworkId, _targetNetwork, AiDotNet.Models.Parameters.ParameterSlotRole.Buffer);
+        RegisterParameterComponent(OnlineNetworkId, _onlineNetwork);
+    }
 
     /// <inheritdoc/>
     protected override void OnParametersRestored()
@@ -76,10 +84,11 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
         {
             InitialLearningRate = NumOps.ToDouble(LearningRate),
             UseAdaptiveLearningRate = false,
+            InitialMomentum = 0.0,
+            UseAdaptiveMomentum = false,
             Decay = 0.95,
             Epsilon = 0.01,
             Centered = true,
-            InitialMomentum = 0.0,
             EpsilonInsideRoot = true,
             EnableGradientClipping = _qOptions.MaxGradientNorm > 0.0,
             GradientClippingMethod = GradientClippingMethod.ByNorm,
@@ -144,7 +153,7 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
     private protected override T Update(ReplaySample<T> sample)
     {
         int count = sample.Count, actions = _qOptions.ActionSize;
-        var nextValues = QValues(Evaluate(_targetNetwork, sample.NextStates));
+        var nextValues = QValues(Evaluate(TargetNetwork, sample.NextStates));
         var chosen = NextActions(UsesDoubleQ ? QValues(Evaluate(_onlineNetwork, sample.NextStates)) : nextValues, count);
         var targets = sample.Targets(RLTensorOps.PickPerRow(nextValues, count, actions, chosen));
         var taken = sample.TakenActions;

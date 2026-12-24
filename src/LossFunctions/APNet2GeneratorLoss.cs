@@ -335,8 +335,7 @@ public sealed partial class APNet2GeneratorLoss<T> : LossFunctionBase<T>
                 NumOps.FromDouble(0.5), Engine.TensorMultiplyScalar(Engine.TensorCos(angle), NumOps.FromDouble(0.5)));
         }
 
-        _window = window;
-        return window;
+        return _window = Owned(window);
     }
 
     /// <summary>Builds the real and imaginary DFT bases once, shaped <c>[nFft, bins]</c>.</summary>
@@ -427,9 +426,8 @@ public sealed partial class APNet2GeneratorLoss<T> : LossFunctionBase<T>
             transposed = Engine.TensorTranspose(Engine.Reshape(filterbank, new[] { _melChannels, bins })).Contiguous();
         }
 
-        _melTransposed = transposed;
         _melTransposedBins = bins;
-        return transposed;
+        return _melTransposed = Owned(transposed);
     }
 
     /// <summary>A scalar-shaped tensor, used when a term does not apply.</summary>

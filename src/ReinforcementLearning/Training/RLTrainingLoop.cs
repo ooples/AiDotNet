@@ -106,7 +106,7 @@ internal sealed class RLTrainingLoop<T>
             throw new InvalidOperationException(
                 "An exploration strategy replaces the agent's own exploration, so RLTrainingOptions.ExplorationSchedule would have no effect. Set one of them.");
 
-        if (exploration is { UsesActionValues: true })
+        if (exploration is IActionValueExploration { UsesActionValues: true })
             _actionValues = agent as IActionValueProvider<T> ?? throw new NotSupportedException(
                 $"{exploration.GetType().Name} needs the value of every action, which {agent.GetType().Name} does not provide.");
         _explorationRandom = exploration is null
@@ -219,7 +219,7 @@ internal sealed class RLTrainingLoop<T>
     {
         var raw = _environment.Reset();
         _agent.ResetEpisode();
-        _exploration?.StartEpisode();
+        if (_exploration is IEpisodeAwareExploration episodic) episodic.StartEpisode();
         _curiosity?.Reset();
         _discountedReturn = 0.0;
         var played = new Episode(Observe(raw, learn: true));
@@ -238,7 +238,7 @@ internal sealed class RLTrainingLoop<T>
         // An environment's time limit, or the step cap, cuts an episode off in a state that still has a value.
         bool truncated = EnvironmentInfoKeys.IsTruncated(info) || (!ended && played.Steps >= _options.MaxStepsPerEpisode);
         bool terminated = ended && !truncated;
-        _exploration?.ObserveReward(action, reward);
+        if (_exploration is IRewardAwareExploration<T> observer) observer.ObserveReward(action, reward);
 
         var next = Observe(rawNext, learn: true);
         double learned = LearnedReward(_numOps.ToDouble(reward));
@@ -296,8 +296,9 @@ internal sealed class RLTrainingLoop<T>
                 + (evaluated is double score ? FormattableString.Invariant($" | evaluation {score:F2}") : string.Empty));
 
         // Improvement is judged on the evaluation reward when there is one, else on the recent average.
-        bool improved = Improves(evaluated ?? (_options.EvaluationConfig is null ? recent : null));
-        _stopped = ShouldStop(evaluated ?? recent);
+        double? stoppingScore = _options.EvaluationConfig is null ? recent : evaluated;
+        bool improved = Improves(stoppingScore);
+        _stopped = ShouldStop(stoppingScore);
         SaveCheckpoints(recent, improved, last: _stopped || _episode >= episodes);
         _options.OnEpisodeComplete?.Invoke(new RLEpisodeMetrics<T>
         {
@@ -398,10 +399,10 @@ internal sealed class RLTrainingLoop<T>
         return true;
     }
 
-    private bool ShouldStop(double score)
+    private bool ShouldStop(double? score)
         => _options.EarlyStoppingConfig is { } stopping
-            && ((stopping.RewardThreshold is double threshold && score >= threshold)
-                || _episode - _bestEpisode >= stopping.PatienceEpisodes);
+            && ((score is double value && stopping.RewardThreshold is double threshold && value >= threshold)
+                || (_bestEpisode > 0 && _episode - _bestEpisode >= stopping.PatienceEpisodes));
 
     private void SaveCheckpoints(double recent, bool improved, bool last)
     {
@@ -409,16 +410,8 @@ internal sealed class RLTrainingLoop<T>
         var config = _options.CheckpointConfig ?? new RLCheckpointConfig();
         if (!last && _episode % config.SaveEveryEpisodes != 0 && !(improved && config.SaveOnBestReward)) return;
 
-        _checkpoints.TrainingStateWriter = WriteTrainingState;
-        try
-        {
-            _savedHere.Add(_checkpoints.SaveModelCheckpoint(
-                _agent, _episode, _steps, new Dictionary<string, T> { [RewardMetric] = _numOps.FromDouble(recent) }));
-        }
-        finally
-        {
-            _checkpoints.TrainingStateWriter = null;
-        }
+        _savedHere.Add(_checkpoints.SaveModelCheckpoint(
+            _agent, _episode, _steps, new Dictionary<string, T> { [RewardMetric] = _numOps.FromDouble(recent) }, WriteTrainingState));
 
         // Keep the best ones and the newest; files from other runs are not touched.
         var rewards = _checkpoints.ListCheckpoints()
@@ -521,4 +514,38 @@ internal sealed class RLTrainingLoop<T>
     {
         if (value <= 0) throw new ArgumentOutOfRangeException(name, value, $"{name} must be positive.");
     }
+}
+
+/// <summary>What the training loop collects before it asks an agent to learn.</summary>
+internal enum LearningUnit
+{
+    /// <summary>One transition. The agent itself skips the calls its warm-up or update frequency rule out.</summary>
+    Step,
+
+    /// <summary>A fixed number of transitions.</summary>
+    Rollout,
+
+    /// <summary>A whole episode.</summary>
+    Episode,
+}
+
+/// <summary>When an agent learns: after every step, after a rollout of n steps, or after an episode.</summary>
+/// <param name="Unit">What is collected.</param>
+/// <param name="Steps">The rollout length; unused for the other units.</param>
+/// <param name="EndsWithEpisode">Whether the end of an episode also ends a rollout.</param>
+internal readonly record struct LearningSchedule(LearningUnit Unit, int Steps = 1, bool EndsWithEpisode = false)
+{
+    /// <summary>Learn after every step.</summary>
+    internal static LearningSchedule EveryStep => new(LearningUnit.Step);
+
+    /// <summary>Learn when an episode has ended.</summary>
+    internal static LearningSchedule EveryEpisode => new(LearningUnit.Episode);
+
+    /// <summary>Whether to learn now, <paramref name="collected"/> transitions after the last time.</summary>
+    internal bool IsDue(int collected, bool episodeEnded) => Unit switch
+    {
+        LearningUnit.Step => true,
+        LearningUnit.Rollout => collected >= Steps || (EndsWithEpisode && episodeEnded && collected > 0),
+        _ => episodeEnded && collected > 0,
+    };
 }

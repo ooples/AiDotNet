@@ -1,4 +1,6 @@
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.Diffusion.Conditioning;
@@ -12,7 +14,7 @@ namespace AiDotNet.Diffusion.Conditioning;
 /// advertised no configuration surface and nothing could be set through an options object.
 /// </para>
 /// </remarks>
-public class CLIPTextConditionerOptions : TextConditionerOptions
+public class CLIPTextConditionerOptions : TextConditionerOptions, IClipTextOptions
 {
     /// <summary>
     /// Gets or sets which published size of the model to build. Default: <c>CLIPVariant.ViTL14</c>.
@@ -25,19 +27,55 @@ public class CLIPTextConditionerOptions : TextConditionerOptions
     /// gets built, not merely how it is labelled.
     /// </para>
     /// </remarks>
+    [PaperDefault(CLIPVariant.ViTL14, Source = "Radford et al. 2021, Sec. 2.5: results reported as CLIP use ViT-L/14.")]
     public CLIPVariant Variant { get; set; } = CLIPVariant.ViTL14;
+
+    /// <summary>
+    /// The published encoder to load: its configuration, weights and, unless the constructor gets one, tokenizer. Null, the
+    /// default, starts from random weights.
+    /// </summary>
+    /// <remarks>
+    /// <para>The checkpoint's configuration then replaces the sizes <see cref="Variant"/> stands for. A size set here still
+    /// wins, and must fit the stored weights.</para>
+    /// <para><b>For Beginners:</b> A new encoder knows nothing and its output is noise. Set this to use one that is already
+    /// trained, for example <c>PretrainedSource.HuggingFace("openai/clip-vit-large-patch14")</c>.</para>
+    /// </remarks>
+    public PretrainedSource? Pretrained { get; set; }
+
+    /// <summary>The feed-forward width. Null keeps the published four times the hidden width.</summary>
+    public int? IntermediateSize { get; set; }
+
+    /// <summary>The width of the pooled embedding. Null keeps the variant's value.</summary>
+    public int? ProjectionSize { get; set; }
+
+    /// <summary>Rows of the token table; at least the tokenizer's vocabulary. Null keeps the published 49408.</summary>
+    public int? VocabularySize { get; set; }
+
+    /// <summary>The number of positions, which every prompt is padded or cut to. Null keeps the published 77.</summary>
+    public int? MaxSequenceLength { get; set; }
+
+    /// <summary>The LayerNorm epsilon. Null keeps the published 1e-5.</summary>
+    public double? LayerNormEpsilon { get; set; }
+
+    /// <summary>Dropout on the attention weights while training. Null keeps the published 0.</summary>
+    public double? AttentionDropout { get; set; }
+
+    bool IPretrainedTextOptions.FromCheckpoint => HasCheckpoint;
 
     /// <summary>
     /// Throws when a value on this instance cannot produce a working conditioner.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// <see cref="Variant"/> is an enum, so every value it can hold is buildable. The dimension
-    /// overrides are checked: each one that is set must be positive.
-    /// </para>
+    /// <para>Every size that is set must be positive, and a dropout rate must lie in [0, 1).</para>
     /// </remarks>
     public void Validate()
     {
         ValidateDimensionOverrides();
+        RequireIfSet(IntermediateSize, nameof(IntermediateSize));
+        RequireIfSet(ProjectionSize, nameof(ProjectionSize));
+        RequireIfSet(VocabularySize, nameof(VocabularySize));
+        RequireIfSet(MaxSequenceLength, nameof(MaxSequenceLength));
+        if (LayerNormEpsilon is double epsilon) Require(epsilon, nameof(LayerNormEpsilon));
+        if (AttentionDropout is double dropout) RequireDecayCoefficient(dropout, nameof(AttentionDropout));
     }
 }
