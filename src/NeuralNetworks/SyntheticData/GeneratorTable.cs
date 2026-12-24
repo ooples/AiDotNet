@@ -291,4 +291,10 @@ internal interface IFitsTable<T>
 {
     /// <summary>Fits the table, with the column types from the options or, without them, from the data.</summary>
     void FitTable(Matrix<T> table, CancellationToken cancellationToken);
+
+    /// <summary>Whether <see cref="FitStream"/> works.</summary>
+    bool ReadsStreams { get; }
+
+    /// <summary>Fits a table that is read several times instead of being held in memory.</summary>
+    void FitStream(StreamedTable<T> table, CancellationToken cancellationToken);
 }

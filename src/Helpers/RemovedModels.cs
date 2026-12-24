@@ -28,6 +28,7 @@ internal static class RemovedModels
         ["SAINTBase"] = "SAINTNetwork<T>",
         ["SAINTClassifier"] = "SAINTNetwork<T>",
         ["SAINTRegression"] = "SAINTNetwork<T>",
+        ["TabFlowGenerator"] = "TabDDPMGenerator<T> with Process = TabularGenerationProcess.VariationalFlowMatching",
         ["TabMBase"] = "TabMNetwork<T>",
         ["TabMClassifier"] = "TabMNetwork<T>",
         ["TabMRegression"] = "TabMNetwork<T>",
@@ -40,6 +41,7 @@ internal static class RemovedModels
         ["TabTransformerBase"] = "TabTransformerNetwork<T>",
         ["TabTransformerClassifier"] = "TabTransformerNetwork<T>",
         ["TabTransformerRegression"] = "TabTransformerNetwork<T>",
+        ["TabTransformerGenGenerator"] = "TabDDPMGenerator<T>",
     };
 
     /// <summary>What to do about a saved model of a removed class, or null when the class is not one of those.</summary>

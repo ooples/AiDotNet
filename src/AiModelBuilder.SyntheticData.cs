@@ -25,11 +25,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new InvalidOperationException(
                 $"{name} learns from a table. Call Build(table), or configure a data loader that holds one.");
         }
-        if (_dataLoader is not IInputOutputDataLoader<T, TInput, TOutput> loader)
+        var stream = _dataLoader as IStreamingDataLoader<T, TInput, TOutput>;
+        var loader = _dataLoader as IInputOutputDataLoader<T, TInput, TOutput>;
+        if (loader is null && (stream is null || !generator.ReadsStreams))
         {
             throw new NotSupportedException(
-                $"{name} reads the whole table before it trains, for the column types and their statistics, and "
-                + $"{_dataLoader.GetType().Name.Split('`')[0]} hands it out in batches. Call Build(table) with the table in memory.");
+                $"{name} needs the whole table in memory, and {_dataLoader.GetType().Name.Split('`')[0]} hands it out in batches. "
+                + "Call Build(table), or use TabDDPMGenerator, which reads a streaming loader's table in several passes.");
         }
 
         var profilerSession = CreateProfilerSession();
@@ -37,8 +39,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         ApplyGpuConfiguration();
         ApplyMemoryConfiguration();
 
-        if (!loader.IsLoaded) await loader.LoadAsync(cancellationToken).ConfigureAwait(false);
+        if (!_dataLoader.IsLoaded) await _dataLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
+
+        if (loader is null)
+        {
+            if (stream is null) throw new InvalidOperationException("The data loader hands out no rows.");
+            ThrowIfStreamingTrainingConfigured($"the build of a {name}, which trains itself with its own options");
+            generator.FitStream(new StreamedTable<T>(stream.SampleCount, seed => StreamedRows(stream, seed, name)), cancellationToken);
+            return CreateOwnObjectiveResult(
+                new OptimizationResult<T, TInput, TOutput> { BestSolution = model },
+                preprocessingInfo: null, quantizationInfo: null, profilerSession);
+        }
 
         var table = AsTable(loader.Features)
             ?? throw new NotSupportedException(
@@ -56,6 +68,37 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             new OptimizationResult<T, TInput, TOutput> { BestSolution = model },
             preprocessingInfo: null, quantizationInfo: null, profilerSession);
     }
+
+    // Each sample of the loader is one row of the table, and its own target.
+    private static IEnumerable<Vector<T>> StreamedRows(IStreamingDataLoader<T, TInput, TOutput> stream, int? seed, string generator)
+    {
+        foreach (var (inputs, outputs) in stream.GetBatches(shuffle: seed is not null, dropLast: false, seed: seed))
+        {
+            for (int i = 0; i < inputs.Length; i++)
+            {
+                var row = AsRow(inputs[i])
+                    ?? throw new NotSupportedException($"{generator} needs one row of the table per sample: a tensor of shape [columns].");
+                if (!ReferenceEquals(inputs[i], outputs[i])
+                    && !(AsRow(outputs[i]) is { } target && target.Length == row.Length && target.AsSpan().SequenceEqual(row.AsSpan())))
+                {
+                    throw new InvalidOperationException(
+                        $"{generator} has no separate target: it learns all columns together. Add the target as a column of the "
+                        + "table and hand out each row as its own target.");
+                }
+
+                yield return row;
+            }
+        }
+    }
+
+    private static Vector<T>? AsRow(object? values) => values switch
+    {
+        Vector<T> vector => vector,
+        Tensor<T> { Rank: 1 } tensor => tensor.ToVector(),
+        Tensor<T> { Rank: 2 } tensor when tensor.Shape[0] == 1 => tensor.ToVector(),
+        Matrix<T> { Rows: 1 } matrix => matrix.GetRow(0),
+        _ => null,
+    };
 
     private static Matrix<T>? AsTable(object? values) => values switch
     {

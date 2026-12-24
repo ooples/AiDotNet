@@ -29919,7 +29919,6 @@ virtual AiDotNet.Diffusion.Control.ControlNetUnionModel<T>.GenerateWithMultiCont
 override AiDotNet.Audio.MusicGen.MusicGenModel<T>.TryCountParametersBeforeBuild(out long count) -> bool
 virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.TryCountParametersBeforeBuild(out long count) -> bool
 static AiDotNet.Models.AiDotNetLicenseKey.GetMachineIdHash() -> string!
-override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.OnMutableConstructorConfigurationRestored() -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateSegFormerDecoderLayers(int encoderOutputChannels, int decoderDim = 256, int numClasses = 150, int featureHeight = 128, int featureWidth = 128) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateInternImageDecoderLayers(int encoderOutputChannels, int decoderDim = 512, int numClasses = 150, int featureHeight = 16, int featureWidth = 16) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateViTAdapterDecoderLayers(int encoderOutputChannels, int decoderDim = 512, int numClasses = 150, int featureHeight = 16, int featureWidth = 16) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
@@ -33567,10 +33566,6 @@ override AiDotNet.NeuralNetworks.SyntheticData.TabDDPMGenerator<T>.FitInternal(A
 override AiDotNet.NeuralNetworks.SyntheticData.TabDDPMGenerator<T>.GenerateInternal(int numSamples, AiDotNet.Tensors.LinearAlgebra.Vector<T>? conditionColumn, AiDotNet.Tensors.LinearAlgebra.Vector<T>? conditionValue) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 override AiDotNet.NeuralNetworks.SyntheticData.TabDDPMGenerator<T>.DefaultEpochs.get -> int
 override AiDotNet.NeuralNetworks.SyntheticData.TabDDPMGenerator<T>.GeneratorOptions.get -> AiDotNet.Models.Options.SyntheticDataGeneratorOptions<T>!
-override AiDotNet.NeuralNetworks.SyntheticData.TabFlowGenerator<T>.FitInternal(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! data, System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.SyntheticData.ColumnMetadata!>! columns, int epochs, System.Threading.CancellationToken cancellationToken) -> void
-override AiDotNet.NeuralNetworks.SyntheticData.TabFlowGenerator<T>.GenerateInternal(int numSamples, AiDotNet.Tensors.LinearAlgebra.Vector<T>? conditionColumn, AiDotNet.Tensors.LinearAlgebra.Vector<T>? conditionValue) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
-override AiDotNet.NeuralNetworks.SyntheticData.TabFlowGenerator<T>.DefaultEpochs.get -> int
-override AiDotNet.NeuralNetworks.SyntheticData.TabFlowGenerator<T>.GeneratorOptions.get -> AiDotNet.Models.Options.SyntheticDataGeneratorOptions<T>!
 override AiDotNet.NeuralNetworks.SyntheticData.TableGANGenerator<T>.FitInternal(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! data, System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.SyntheticData.ColumnMetadata!>! columns, int epochs, System.Threading.CancellationToken cancellationToken) -> void
 override AiDotNet.NeuralNetworks.SyntheticData.TableGANGenerator<T>.GenerateInternal(int numSamples, AiDotNet.Tensors.LinearAlgebra.Vector<T>? conditionColumn, AiDotNet.Tensors.LinearAlgebra.Vector<T>? conditionValue) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 override AiDotNet.NeuralNetworks.SyntheticData.TableGANGenerator<T>.DefaultEpochs.get -> int
@@ -33583,10 +33578,6 @@ override AiDotNet.NeuralNetworks.SyntheticData.TabSynGenerator<T>.FitInternal(Ai
 override AiDotNet.NeuralNetworks.SyntheticData.TabSynGenerator<T>.GenerateInternal(int numSamples, AiDotNet.Tensors.LinearAlgebra.Vector<T>? conditionColumn, AiDotNet.Tensors.LinearAlgebra.Vector<T>? conditionValue) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 override AiDotNet.NeuralNetworks.SyntheticData.TabSynGenerator<T>.DefaultEpochs.get -> int
 override AiDotNet.NeuralNetworks.SyntheticData.TabSynGenerator<T>.GeneratorOptions.get -> AiDotNet.Models.Options.SyntheticDataGeneratorOptions<T>!
-override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.FitInternal(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! data, System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.SyntheticData.ColumnMetadata!>! columns, int epochs, System.Threading.CancellationToken cancellationToken) -> void
-override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.GenerateInternal(int numSamples, AiDotNet.Tensors.LinearAlgebra.Vector<T>? conditionColumn, AiDotNet.Tensors.LinearAlgebra.Vector<T>? conditionValue) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
-override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.DefaultEpochs.get -> int
-override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.GeneratorOptions.get -> AiDotNet.Models.Options.SyntheticDataGeneratorOptions<T>!
 override AiDotNet.NeuralNetworks.SyntheticData.TimeGANGenerator<T>.FitInternal(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! data, System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.SyntheticData.ColumnMetadata!>! columns, int epochs, System.Threading.CancellationToken cancellationToken) -> void
 override AiDotNet.NeuralNetworks.SyntheticData.TimeGANGenerator<T>.GenerateInternal(int numSamples, AiDotNet.Tensors.LinearAlgebra.Vector<T>? conditionColumn, AiDotNet.Tensors.LinearAlgebra.Vector<T>? conditionValue) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 override AiDotNet.NeuralNetworks.SyntheticData.TimeGANGenerator<T>.DefaultEpochs.get -> int
@@ -33597,3 +33588,102 @@ override AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator<T>.GenerateInternal
 override AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator<T>.DefaultEpochs.get -> int
 override AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator<T>.GeneratorOptions.get -> AiDotNet.Models.Options.SyntheticDataGeneratorOptions<T>!
 override AiDotNet.NeuralNetworks.SyntheticData.SyntheticTabularGeneratorBase<T>.Serialize() -> byte[]!
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>.BatchSize.get -> int
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>.BatchSize.set -> void
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>.DropoutRate.get -> double
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>.DropoutRate.set -> void
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>.Epochs.get -> int
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>.Epochs.set -> void
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>.LearningRate.get -> double
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>.LearningRate.set -> void
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>.MLPDimensions.get -> int[]!
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>.MLPDimensions.set -> void
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>.NumSteps.get -> int
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>.NumSteps.set -> void
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>.Sigma.get -> double
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>.Sigma.set -> void
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>.Solver.get -> string!
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>.Solver.set -> void
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>.TabFlowOptions() -> void
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>.TimeEmbeddingDimension.get -> int
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>.TimeEmbeddingDimension.set -> void
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>.VGMModes.get -> int
+*REMOVED*AiDotNet.Models.Options.TabFlowOptions<T>.VGMModes.set -> void
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.BatchSize.get -> int
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.BatchSize.set -> void
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.DropoutRate.get -> double
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.DropoutRate.set -> void
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.EmbeddingDimension.set -> void
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.Epochs.get -> int
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.Epochs.set -> void
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.FeedForwardDimension.get -> int
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.FeedForwardDimension.set -> void
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.GenerationSteps.get -> int
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.GenerationSteps.set -> void
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.LearningRate.get -> double
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.LearningRate.set -> void
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.MaskRatio.get -> double
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.MaskRatio.set -> void
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.NumHeads.get -> int
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.NumHeads.set -> void
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.NumLayers.get -> int
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.NumLayers.set -> void
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.TabTransformerGenOptions() -> void
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.VGMModes.get -> int
+*REMOVED*AiDotNet.Models.Options.TabTransformerGenOptions<T>.VGMModes.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.SyntheticData.TabFlowGenerator<T>
+*REMOVED*AiDotNet.NeuralNetworks.SyntheticData.TabFlowGenerator<T>.Options.get -> AiDotNet.Models.Options.TabFlowOptions<T>!
+*REMOVED*AiDotNet.NeuralNetworks.SyntheticData.TabFlowGenerator<T>.TabFlowGenerator() -> void
+*REMOVED*AiDotNet.NeuralNetworks.SyntheticData.TabFlowGenerator<T>.TabFlowGenerator(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.TabFlowOptions<T>? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>
+*REMOVED*AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.TabTransformerGenGenerator() -> void
+*REMOVED*AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.TabTransformerGenGenerator(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.TabTransformerGenOptions<T>? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.TransformerOptions.get -> AiDotNet.Models.Options.TabTransformerGenOptions<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.TabFlowGenerator<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.TabFlowGenerator<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.TabFlowGenerator<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.TabFlowGenerator<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.TabFlowGenerator<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.TabFlowGenerator<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.TabFlowGenerator<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.TabFlowGenerator<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.TabFlowGenerator<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.TryGetArchitectureInputShape() -> int[]?
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTabDDPMDenoiserLayers(int inputDim, int[]! hiddenDims, double dropoutRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTabFlowTimeProjectionLayers(int timeEmbDim) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTabFlowVelocityLayers(int inputDim, int outputDim, int[]! hiddenDims, double dropoutRate = 0) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*AiDotNet.Models.Options.TabDDPMOptions<T>.BetaSchedule.get -> string!
+*REMOVED*AiDotNet.Models.Options.TabDDPMOptions<T>.Epochs.get -> int
+*REMOVED*AiDotNet.Models.Options.TabDDPMOptions<T>.Epochs.set -> void
+*REMOVED*AiDotNet.Models.Options.TabDDPMOptions<T>.NumCategoricalDiffusionSteps.get -> int
+*REMOVED*AiDotNet.Models.Options.TabDDPMOptions<T>.NumCategoricalDiffusionSteps.set -> void
+AiDotNet.Enums.TabularGenerationProcess
+AiDotNet.Enums.TabularGenerationProcess.Diffusion = 0 -> AiDotNet.Enums.TabularGenerationProcess
+AiDotNet.Enums.TabularGenerationProcess.VariationalFlowMatching = 1 -> AiDotNet.Enums.TabularGenerationProcess
+AiDotNet.Models.Options.TabDDPMOptions<T>.BetaSchedule.get -> AiDotNet.Enums.BetaSchedule
+AiDotNet.Models.Options.TabDDPMOptions<T>.Process.get -> AiDotNet.Enums.TabularGenerationProcess
+AiDotNet.Models.Options.TabDDPMOptions<T>.Process.set -> void
+AiDotNet.Models.Options.TabDDPMOptions<T>.TabDDPMOptions(AiDotNet.Models.Options.TabDDPMOptions<T>! other) -> void
+AiDotNet.Models.Options.TabDDPMOptions<T>.TargetColumn.get -> int?
+AiDotNet.Models.Options.TabDDPMOptions<T>.TargetColumn.set -> void
+AiDotNet.Models.Options.TabDDPMOptions<T>.TrainingSteps.get -> int
+AiDotNet.Models.Options.TabDDPMOptions<T>.TrainingSteps.set -> void
+AiDotNet.Models.Options.TabDDPMOptions<T>.Validate() -> void
+AiDotNet.Models.Options.TabDDPMOptions<T>.WeightDecay.get -> double
+AiDotNet.Models.Options.TabDDPMOptions<T>.WeightDecay.set -> void
+override AiDotNet.NeuralNetworks.SyntheticData.TabDDPMGenerator<T>.SupportsConditions.get -> bool
+override AiDotNet.NeuralNetworks.SyntheticData.TabDDPMGenerator<T>.CheckFit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! data, System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.SyntheticData.ColumnMetadata!>! columns, int epochs) -> void
+override AiDotNet.NeuralNetworks.SyntheticData.TabDDPMGenerator<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

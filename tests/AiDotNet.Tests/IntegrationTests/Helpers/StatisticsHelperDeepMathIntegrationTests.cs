@@ -786,23 +786,6 @@ public class ElementwiseSweepRegressionTests
     }
 
     [Fact]
-    public void HalfTabDDPM_ConstantNumericalColumnNormalizesToZero()
-    {
-        using var model = new TabDDPMGenerator<Half>(
-            new NeuralNetworkArchitecture<Half>(inputType: AiDotNet.Enums.InputType.OneDimensional,
-                taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1),
-            new TabDDPMOptions<Half> { NumTimesteps = 2, NumCategoricalDiffusionSteps = 2,
-                MLPDimensions = new[] { 4 }, TimestepEmbeddingDimension = 4, Seed = 7 });
-        var columns = new[] { new ColumnMetadata("constant", ColumnDataType.Continuous) };
-        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
-        Required(typeof(TabDDPMGenerator<Half>).GetMethod("AnalyzeColumns", flags)).Invoke(model, new object[] { columns });
-        var data = new Matrix<Half>(new[,] { { (Half)5 }, { (Half)5 }, { (Half)5 }, { (Half)5 } });
-        var prepared = (ValueTuple<Matrix<Half>, Matrix<Half>>)Required(Required(typeof(TabDDPMGenerator<Half>)
-            .GetMethod("PreprocessData", flags)).Invoke(model, new object[] { data, columns }));
-        Assert.All(prepared.Item1.AsSpan().ToArray(), value => Assert.Equal((Half)0, value));
-    }
-
-    [Fact]
     public void HalfNormClipping_LargeFiniteVector_UsesWideAccumulation()
     {
         const int count = 70000;
@@ -870,32 +853,24 @@ public class ElementwiseSweepRegressionTests
     }
 
     [Fact]
-    public void TabDDPMCheckpoint_RestoresFittedNormalizationAndReconstructionRange()
+    public void TabDDPMCheckpoint_RestoresTheValuesOfTheTable()
     {
         TabDDPMGenerator<double> Create(int seed) => new(
             new NeuralNetworkArchitecture<double>(inputType: AiDotNet.Enums.InputType.OneDimensional,
                 taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1),
-            new TabDDPMOptions<double> { NumTimesteps = 2, NumCategoricalDiffusionSteps = 2,
-                MLPDimensions = new[] { 4 }, TimestepEmbeddingDimension = 4, BatchSize = 4, Epochs = 1, Seed = seed });
+            new TabDDPMOptions<double> { NumTimesteps = 2, MLPDimensions = new[] { 4 }, TimestepEmbeddingDimension = 4,
+                BatchSize = 4, TrainingSteps = 1, Seed = seed });
         using var source = Create(7);
         using var restored = Create(19);
         var columns = new[] { new ColumnMetadata("value", ColumnDataType.Continuous) };
         source.Fit(new Matrix<double>(new[,] { { 10.0 }, { 20.0 }, { 30.0 }, { 40.0 } }), columns, epochs: 1);
         restored.Fit(new Matrix<double>(new[,] { { -40.0 }, { -30.0 }, { -20.0 }, { -10.0 } }), columns, epochs: 1);
         restored.Deserialize(source.Serialize());
-        // Standardized 0 and 1 map back to the source mean 25 and 25 + its sample std sqrt(500 / 3), inside
-        // the [10, 40] clamp, so a restored range with a stale mean or std is caught.
-        var probe = (Matrix<double>)Required(Required(typeof(TabDDPMGenerator<double>)
-            .GetMethod("ReconstructData", PrivateInstance)).Invoke(restored, new object[]
-            {
-                new Matrix<double>(new[,] { { 0.0 }, { 1.0 } }), new Matrix<double>(2, 0), 2,
-            }));
-        Assert.Equal(25.0, probe[0, 0], 10);
-        Assert.Equal(25.0 + Math.Sqrt(500.0 / 3), probe[1, 0], 10);
         var generated = restored.Generate(3);
         Assert.Equal(3, generated.Rows);
         Assert.Equal(1, generated.Columns);
-        Assert.All(generated.AsSpan().ToArray(), value => Assert.InRange(value, 10, 40));
+        // The four whole values of the source table, none of the restored model's own.
+        Assert.All(generated.AsSpan().ToArray(), value => Assert.Contains(value, new[] { 10.0, 20.0, 30.0, 40.0 }));
     }
 
     [Fact]
@@ -1026,36 +1001,6 @@ public class ElementwiseSweepRegressionTests
         AssertSinusoid(DiffusionNoiseHelper<Half>.ComputeTimestepEmbedding(999, 16).ToArray(), 999, 8, Math.Log(10000.0) / 7);
     }
 
-    private static TabDDPMGenerator<Half> CreateHalfTabDDPM(int timestepDim = 4) => new(
-        new NeuralNetworkArchitecture<Half>(inputType: AiDotNet.Enums.InputType.OneDimensional,
-            taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1),
-        new TabDDPMOptions<Half> { NumTimesteps = 2, NumCategoricalDiffusionSteps = 2,
-            MLPDimensions = new[] { 4 }, TimestepEmbeddingDimension = timestepDim, Seed = 7 });
-
-    [Fact]
-    public void HalfTabDDPMTimestepEmbedding_FormsTheAnglesWide()
-    {
-        using var model = CreateHalfTabDDPM(timestepDim: 16);
-        var embedding = (Tensor<Half>)Required(Required(typeof(TabDDPMGenerator<Half>)
-            .GetMethod("BuildRawTimestepEmbedding", PrivateInstance)).Invoke(model, new object[] { 999 }));
-        AssertSinusoid(embedding.ToArray(), 999, 8, Math.Log(10000.0) / 8);
-    }
-
-    [Fact]
-    public void HalfTabFlowTimeEmbedding_FormsTheAnglesWide()
-    {
-        using var model = new TabFlowGenerator<Half>(
-            new NeuralNetworkArchitecture<Half>(inputType: AiDotNet.Enums.InputType.OneDimensional,
-                taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1),
-            new TabFlowOptions<Half> { TimeEmbeddingDimension = 16, Seed = 7 });
-        // Without the projection layers the embedding is the raw [sin | cos] of 1000 t * f_i.
-        ((System.Collections.IList)Required(typeof(TabFlowGenerator<Half>)
-            .GetField("_timeProjectionLayers", PrivateInstance)?.GetValue(model))).Clear();
-        var embedding = (Vector<Half>)Required(Required(typeof(TabFlowGenerator<Half>)
-            .GetMethod("CreateTimeEmbedding", PrivateInstance)).Invoke(model, new object[] { 0.999 }));
-        AssertSinusoid(embedding.ToArray(), 999, 8, Math.Log(10000.0) / 8);
-    }
-
     private static REaLTabFormerGenerator<Half> CreateHalfREaLTabFormer(int d = 8) => new(
         new NeuralNetworkArchitecture<Half>(AiDotNet.Enums.InputType.OneDimensional,
             AiDotNet.Enums.NeuralNetworkTaskType.Generative, inputSize: d, outputSize: d),
@@ -1085,21 +1030,6 @@ public class ElementwiseSweepRegressionTests
         GeneratorTable<Half>.ComputeStatistics(data, 0, meta);
         Assert.Equal(30008.0, meta.Mean);
         Assert.InRange(meta.Std, Math.Sqrt(256.0 / 3) - 1e-3, Math.Sqrt(256.0 / 3) + 1e-3);
-    }
-
-    [Fact]
-    public void HalfTabDDPMPreprocessing_StdPastTheHalfRangeStandardizes()
-    {
-        using var model = CreateHalfTabDDPM();
-        var columns = new[] { new ColumnMetadata("value", ColumnDataType.Continuous) };
-        Required(typeof(TabDDPMGenerator<Half>).GetMethod("AnalyzeColumns", PrivateInstance)).Invoke(model, new object[] { columns });
-        // Deviations of +/-300 over 4 rows: the squares sum to 360000 and the sample std is 346.41.
-        var data = new Matrix<Half>(new[,] { { (Half)300 }, { (Half)300 }, { (Half)(-300) }, { (Half)(-300) } });
-        var prepared = (ValueTuple<Matrix<Half>, Matrix<Half>>)Required(Required(typeof(TabDDPMGenerator<Half>)
-            .GetMethod("PreprocessData", PrivateInstance)).Invoke(model, new object[] { data, columns }));
-        double expected = 300 / Math.Sqrt(360000.0 / 3);
-        Assert.InRange((double)prepared.Item1[0, 0], expected - 2e-3, expected + 2e-3);
-        Assert.InRange((double)prepared.Item1[3, 0], -expected - 2e-3, -expected + 2e-3);
     }
 
     [Fact]
@@ -1239,21 +1169,6 @@ public class ElementwiseSweepRegressionTests
             .Invoke(model, new object[] { input, input });
         // GPU caches key on Version, so an in-place write that leaves it unchanged serves stale weights.
         Assert.True(weights.Version > before, "The learning rule wrote the weights without marking them modified.");
-    }
-
-    [Fact]
-    public void HalfTabFlowRk4Step_WeightedStageSumPastTheHalfRangeStaysFinite()
-    {
-        using var model = new TabFlowGenerator<Half>(
-            new NeuralNetworkArchitecture<Half>(inputType: AiDotNet.Enums.InputType.OneDimensional,
-                taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1),
-            new TabFlowOptions<Half> { TimeEmbeddingDimension = 16, Seed = 7 });
-        // k1 + 2 k2 + 2 k3 + k4 = 72000 overflows Half; the step x + dt / 6 * 72000 is 120.
-        var x = new Vector<Half>(new[] { (Half)0 });
-        var k = new Vector<Half>(new[] { (Half)12000 });
-        var next = (Vector<Half>)Required(Required(typeof(TabFlowGenerator<Half>)
-            .GetMethod("Rk4Combine", PrivateInstance)).Invoke(model, new object[] { x, k, k, k, k, 0.01 }));
-        Assert.Equal(120.0, (double)next[0]);
     }
 
     [Fact]

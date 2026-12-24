@@ -25,6 +25,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <c>GenerateSamples</c> on the result writes new rows. It is fitted to every row: the builder's usual split into training,
     /// validation and test rows does not apply, so set real rows aside yourself if you want to compare them with the generated
     /// ones. The column types come from the generator's <c>Columns</c> option, or from the data when that is not set.
+    /// A table too large for memory goes to <c>TabDDPMGenerator</c> through <c>ConfigureDataLoader</c> and <c>BuildAsync</c>: a
+    /// streaming loader whose samples are the table's rows, each one its own target.
     /// </para>
     /// <para>
     /// The assignments come off the result afterwards through <c>GetClusterLabels</c>, and a row the

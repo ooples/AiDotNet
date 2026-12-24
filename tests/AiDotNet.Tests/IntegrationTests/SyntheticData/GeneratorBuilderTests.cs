@@ -49,8 +49,8 @@ public class GeneratorBuilderTests
             "TimestepEmbeddingDimension", "TimeEmbeddingDimension", "BatchSize" }) Set(name, 8);
         foreach (string name in new[] { "NumLayers", "NumHeads", "PacSize", "DiscriminatorSteps", "OdeSolverSteps", "SearchTrials",
             "TrialEpochs", "NumGNNLayers" }) Set(name, 1);
-        foreach (string name in new[] { "Epochs", "VAEEpochs", "DiffusionEpochs", "VGMModes", "GenerationSteps", "NumTeachers" }) Set(name, 2);
-        foreach (string name in new[] { "NumTimesteps", "MaxTimesteps", "DiffusionSteps", "NumCategoricalDiffusionSteps", "NumSteps",
+        foreach (string name in new[] { "Epochs", "TrainingSteps", "VAEEpochs", "DiffusionEpochs", "VGMModes", "GenerationSteps", "NumTeachers" }) Set(name, 2);
+        foreach (string name in new[] { "NumTimesteps", "MaxTimesteps", "DiffusionSteps", "NumSteps",
             "NumBins", "SequenceLength" }) Set(name, 6);
         Set("AllowNonPrivateTraining", true);
         if (learningRate is { } rate)
@@ -79,10 +79,8 @@ public class GeneratorBuilderTests
             "REaLTabFormer" => new REaLTabFormerGenerator<double>(architecture, Small(new REaLTabFormerOptions<double>(), learningRate)),
             "TVAE" => new TVAEGenerator<double>(architecture, Small(new TVAEOptions<double>(), learningRate)),
             "TabDDPM" => new TabDDPMGenerator<double>(architecture, Small(new TabDDPMOptions<double>(), learningRate)),
-            "TabFlow" => new TabFlowGenerator<double>(architecture, Small(new TabFlowOptions<double>(), learningRate)),
             "TabLLMGen" => new TabLLMGenGenerator<double>(architecture, Small(new TabLLMGenOptions<double>(), learningRate)),
             "TabSyn" => new TabSynGenerator<double>(architecture, Small(new TabSynOptions<double>(), learningRate)),
-            "TabTransformerGen" => new TabTransformerGenGenerator<double>(architecture, Small(new TabTransformerGenOptions<double>(), learningRate)),
             "TableGAN" => new TableGANGenerator<double>(architecture, Small(new TableGANOptions<double>(), learningRate)),
             "TimeGAN" => new TimeGANGenerator<double>(architecture, Small(new TimeGANOptions<double>(), learningRate)),
             _ => throw new ArgumentOutOfRangeException(nameof(name), name, null),
@@ -114,10 +112,8 @@ public class GeneratorBuilderTests
     [InlineData("REaLTabFormer")]
     [InlineData("TVAE")]
     [InlineData("TabDDPM")]
-    [InlineData("TabFlow")]
     [InlineData("TabLLMGen")]
     [InlineData("TabSyn")]
-    [InlineData("TabTransformerGen")]
     [InlineData("TableGAN")]
     [InlineData("TimeGAN")]
     public async Task A_network_generator_learns_through_the_builder(string name)

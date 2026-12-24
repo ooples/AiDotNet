@@ -99,6 +99,12 @@ public class QuantileTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         _nQuantiles = nQuantiles;
     }
 
+    /// <summary>A fitted transformer with known quantiles.</summary>
+    /// <param name="outputDistribution">The target distribution.</param>
+    /// <param name="quantiles">The quantiles of each column, in ascending order.</param>
+    internal static QuantileTransformer<T> FromQuantiles(OutputDistributionType outputDistribution, IEnumerable<T[]> quantiles)
+        => new(outputDistribution) { _quantiles = quantiles.ToList(), IsFitted = true };
+
     /// <summary>
     /// Computes the quantiles for each feature from the training data.
     /// </summary>

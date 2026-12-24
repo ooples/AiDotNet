@@ -18159,65 +18159,6 @@ public static partial class LayerHelper<T>
     #region Synthetic Tabular Data Generation
 
     /// <summary>
-    /// Creates default velocity MLP layers for a TabFlow generator.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The velocity MLP takes concatenated [data, time_embedding] as input and predicts
-    /// the velocity field v(x, t) that defines the ODE dx/dt = v(x, t).
-    /// Architecture: Dense(SiLU) → [Dropout] → ... → Dense(Identity)
-    /// </para>
-    /// <para>
-    /// Reference: "Flow Matching for Tabular Data" (2024)
-    /// </para>
-    /// </remarks>
-    /// <param name="inputDim">Input dimension (dataWidth + timeEmbeddingDim).</param>
-    /// <param name="outputDim">Output dimension (dataWidth).</param>
-    /// <param name="hiddenDims">Hidden layer dimensions.</param>
-    /// <param name="dropoutRate">Dropout rate between hidden layers.</param>
-    /// <returns>A collection of layers forming the velocity MLP.</returns>
-    public static IEnumerable<ILayer<T>> CreateDefaultTabFlowVelocityLayers(
-        int inputDim,
-        int outputDim,
-        int[] hiddenDims,
-        double dropoutRate = 0.0)
-    {
-        var silu = (IActivationFunction<T>)new SiLUActivation<T>();
-        int prevDim = inputDim;
-
-        for (int i = 0; i < hiddenDims.Length; i++)
-        {
-            yield return new DenseLayer<T>(hiddenDims[i], silu);
-
-            if (dropoutRate > 0)
-            {
-                yield return new DropoutLayer<T>(dropoutRate);
-            }
-
-            prevDim = hiddenDims[i];
-        }
-
-        yield return new DenseLayer<T>(outputDim, (IActivationFunction<T>)new IdentityActivation<T>());
-    }
-
-    /// <summary>
-    /// Creates default time projection layers for a TabFlow generator.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Projects sinusoidal time embeddings through a learnable SiLU layer
-    /// before concatenation with data features.
-    /// </para>
-    /// </remarks>
-    /// <param name="timeEmbDim">Time embedding dimension.</param>
-    /// <returns>A collection of layers for time projection.</returns>
-    public static IEnumerable<ILayer<T>> CreateDefaultTabFlowTimeProjectionLayers(
-        int timeEmbDim)
-    {
-        yield return new DenseLayer<T>(timeEmbDim, (IActivationFunction<T>)new SiLUActivation<T>());
-    }
-
-    /// <summary>
     /// Creates default denoiser MLP layers for a FinDiff financial diffusion generator.
     /// </summary>
     /// <remarks>
@@ -19093,24 +19034,14 @@ public static partial class LayerHelper<T>
 
     #region TabDDPM Layer Factory Methods
 
-    /// <summary>
-    /// Creates default TabDDPM denoiser MLP layers: SiLU hidden layers with optional dropout.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateDefaultTabDDPMDenoiserLayers(
-        int inputDim, int[] hiddenDims, double dropoutRate)
+    /// <summary>TabDDPM's network as one layer.</summary>
+    /// <param name="rowWidth">The number of values of an encoded row.</param>
+    /// <param name="classCount">The number of classes that steer the rows, or 0 for none.</param>
+    /// <param name="options">The settings of the generator.</param>
+    internal static IEnumerable<ILayer<T>> CreateDefaultTabDDPMLayers(int rowWidth, int classCount, TabDDPMOptions<T> options)
     {
-        var silu = new SiLUActivation<T>() as IActivationFunction<T>;
-        int prevDim = inputDim;
-
-        for (int i = 0; i < hiddenDims.Length; i++)
-        {
-            yield return new DenseLayer<T>(hiddenDims[i], silu);
-            if (dropoutRate > 0)
-            {
-                yield return new DropoutLayer<T>(dropoutRate);
-            }
-            prevDim = hiddenDims[i];
-        }
+        yield return new TabularDenoiserLayer<T>(
+            rowWidth, options.MLPDimensions, classCount, options.TimestepEmbeddingDimension, options.DropoutRate);
     }
 
     #endregion

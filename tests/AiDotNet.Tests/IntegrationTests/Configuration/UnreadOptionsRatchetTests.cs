@@ -125,7 +125,7 @@ public class UnreadOptionsRatchetTests
     /// </para>
     /// <para>
     /// <b>Epochs, 21 synthetic-data generators.</b> Each declared a per-model published value
-    /// (TimeGAN 2000, MedGAN and TabDDPM 1000, TabFlow 500, AutoDiffTab 200, three at 100, the rest
+    /// (TimeGAN 2000, MedGAN 1000, AutoDiffTab 200, three at 100, the rest
     /// 300) while <c>Fit</c> and <c>FitAsync</c> took <c>epochs</c> as a REQUIRED argument, so none
     /// of them could ever apply -- the doc examples showed both at once. The parameter is now
     /// <c>int? epochs = null</c> resolving to the options value. Deliberately not a sentinel
@@ -244,10 +244,8 @@ public class UnreadOptionsRatchetTests
     /// Wired: <c>GOGGLE</c> KLWeight (the ELBO's KL term entered the loss at weight 1.0 while the
     /// options declared 0.1) and BatchSize; <c>MedGAN</c> BatchNormDecay (the generator's
     /// BatchNorms took the layer's 0.9 default, not the paper's declared 0.99);
-    /// <c>OCTGAN</c> GradientPenaltyWeight; <c>TabFlow</c> Sigma (the probability path was built
-    /// with sigma implicitly 0); <c>AutoDiffTab</c> BetaSchedule; <c>TabLLMGen</c>,
-    /// <c>REaLTabFormer</c> and <c>TabTransformerGen</c> DropoutRate, plus TabTransformerGen
-    /// BatchSize; <c>ProgressiveGAN</c> InitialLearningRate and LearningRateDecay (both were
+    /// <c>OCTGAN</c> GradientPenaltyWeight; <c>AutoDiffTab</c> BetaSchedule; <c>TabLLMGen</c>
+    /// and <c>REaLTabFormer</c> DropoutRate; <c>ProgressiveGAN</c> InitialLearningRate and LearningRateDecay (both were
     /// private consts shadowing the options that already declared them); <c>LiquidStateMachine</c>
     /// ReadoutLearningRate (its Adam was built BARE, and in an LSM the readout is the only trained
     /// part, so that rate is the whole of what training responds to).

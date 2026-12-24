@@ -85,6 +85,11 @@ public abstract partial class SyntheticTabularGeneratorBase<T> : ModelBase<T, Ma
     void IFitsTable<T>.FitTable(Matrix<T> table, CancellationToken cancellationToken)
         => FitCore(table, GeneratorOptions.Columns ?? GeneratorTable<T>.DetectColumns(table), null, cancellationToken);
 
+    bool IFitsTable<T>.ReadsStreams => false;
+
+    void IFitsTable<T>.FitStream(StreamedTable<T> table, CancellationToken cancellationToken)
+        => throw new NotSupportedException($"{GetType().Name.Split('`')[0]} needs the whole table in memory.");
+
     /// <inheritdoc />
     public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
     {

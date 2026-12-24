@@ -343,7 +343,7 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     /// this override, ResolveLazyLayerShapes locks Layer[0] to InputWidth
     /// and every Train() call fails with "Matrix dimensions incompatible:
     /// [1, latent] × [InputWidth, hidden]". Same pattern as MisGAN /
-    /// AutoDiffTabGenerator / TabTransformerGen.
+    /// AutoDiffTabGenerator.
     /// </summary>
     protected override int[]? TryGetArchitectureInputShape()
     {

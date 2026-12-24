@@ -15,8 +15,8 @@ namespace AiDotNet.Tests.IntegrationTests.SyntheticData;
 /// Issues #2982 (items 10-12) and #3003 (item 9): Discrete columns decode to integers inside the training range (as
 /// SDV's rdt FloatFormatter does for integer columns: clip to [min, max] with enforce_min_max_values, then round),
 /// TimeGAN min-max scales each feature in and out (the TimeGAN reference utils.MinMaxScaler), REaLTabFormer trains by
-/// teacher-forced next-token cross entropy and samples column c from the earlier columns, and the AutoDiffTab, GOGGLE
-/// and TabTransformerGen generators predict [batch, width] row by row.
+/// teacher-forced next-token cross entropy and samples column c from the earlier columns, and the AutoDiffTab
+/// and GOGGLE generators predict [batch, width] row by row.
 /// </summary>
 public class SyntheticSchemaAndRowwiseFixTests
 {
@@ -386,17 +386,14 @@ public class SyntheticSchemaAndRowwiseFixTests
     {
         yield return new object[] { "AutoDiffTab" };
         yield return new object[] { "GOGGLE" };
-        yield return new object[] { "TabTransformerGen" };
     }
 
     private static NeuralNetworkBase<double> CreateRowwise(string kind, int width) => kind switch
     {
         "AutoDiffTab" => new AutoDiffTabGenerator<double>(Architecture(width),
             new AutoDiffTabOptions<double> { Seed = 7, MLPDimensions = [32, 32], TimestepEmbeddingDimension = 8 }),
-        "GOGGLE" => new GOGGLEGenerator<double>(Architecture(width),
+        _ => new GOGGLEGenerator<double>(Architecture(width),
             new GOGGLEOptions<double> { Seed = 7, HiddenDimension = 16, LatentDimension = 4, NumGNNLayers = 2 }),
-        _ => new TabTransformerGenGenerator<double>(Architecture(width),
-            new TabTransformerGenOptions<double> { Seed = 7, EmbeddingDimension = 8, NumHeads = 2, NumLayers = 1, FeedForwardDimension = 16 }),
     };
 
     [Theory(Timeout = 120000)]

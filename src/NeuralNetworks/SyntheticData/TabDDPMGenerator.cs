@@ -1,86 +1,54 @@
-using AiDotNet.LearningRateSchedulers;
+using System.Collections.Generic;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
+using AiDotNet.Preprocessing.PowerTransforms;
 using AiDotNet.Tensors.Engines.Autodiff;
-using AiDotNet.Tensors.Helpers;
-using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Training;
 
 namespace AiDotNet.NeuralNetworks.SyntheticData;
 
 /// <summary>
-/// TabDDPM (Tabular Denoising Diffusion Probabilistic Model) for generating synthetic tabular data.
+/// TabDDPM: writes new rows of a table by starting from noise and removing it step by step.
 /// </summary>
 /// <remarks>
 /// <para>
-/// TabDDPM applies diffusion models to tabular data with separate processes for different feature types:
-/// - <b>Gaussian diffusion</b> for continuous/numerical features (noise prediction)
-/// - <b>Multinomial diffusion</b> for categorical features (category probability prediction)
-/// - <b>Shared MLP denoiser</b> with sinusoidal timestep embedding processes both types jointly
-/// - <b>Simple preprocessing</b>: Quantile normalization for continuous, integer encoding for categorical
+/// Kotelnikov et al. 2023, "TabDDPM: Modelling Tabular Data with Diffusion Models", as in the authors' code. Numeric columns are
+/// mapped to a normal distribution by their quantiles and get Gaussian noise; categorical columns are redrawn at random. One
+/// network of plain linear layers learns to undo both, on whole batches of rows. Numeric columns with at most 32 different
+/// values, all whole, only take values that the table holds.
 /// </para>
 /// <para>
-/// This implementation follows the standard neural network architecture pattern with:
-/// - Proper inheritance from NeuralNetworkBase
-/// - Layer-based architecture using ILayer components
-/// - Engine-based tensor operations for CPU/GPU acceleration
-/// - Full autodiff and JIT compilation support
+/// <see cref="TabDDPMOptions{T}.Process"/> switches to variational flow matching (TabbyFlow, Guzman-Cordero et al. 2025), which
+/// writes rows in far fewer passes through the network. <see cref="TabDDPMOptions{T}.TargetColumn"/> names a class that steers
+/// the other columns; <c>Generate</c> can then write rows of a chosen class.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> TabDDPM generates data by learning to "undo noise."
-///
-/// <b>Training:</b>
-/// <code>
-/// 1. Take a real data row
-/// 2. Pick a random noise level (timestep t)
-/// 3. Add noise: numbers get Gaussian noise, categories get randomly flipped
-/// 4. Feed noisy data + timestep to the MLP
-/// 5. MLP predicts: what noise was added (for numbers) / what original category (for categories)
-/// 6. Compare predictions to truth and update the MLP
-/// </code>
-///
-/// <b>Generation:</b>
-/// <code>
-/// 1. Start with pure random noise (numbers = random, categories = random)
-/// 2. For t = T, T-1, T-2, ..., 1, 0:
-///    a. Feed noisy data + timestep to MLP
-///    b. MLP predicts the noise/categories
-///    c. Remove a small amount of noise
-/// 3. Final result is a clean, realistic data row
-/// </code>
-///
-/// If you provide custom layers in the architecture, those will be used directly
-/// for the denoiser MLP. If not, the network creates industry-standard
-/// TabDDPM layers based on the original research paper specifications.
-///
-/// Example usage:
-/// <code>
-/// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
-///     inputFeatures: 10,
-///     outputSize: 10
-/// );
-/// var options = new TabDDPMOptions&lt;double&gt;
-/// {
-///     NumTimesteps = 1000,
-///     MLPDimensions = new[] { 256, 256, 256 },
-///     BatchSize = 4096,
-///     Epochs = 1000
-/// };
-/// var tabddpm = new TabDDPMGenerator&lt;double&gt;(architecture, options);
-/// tabddpm.Fit(data, columns, epochs: 1000);
-/// var synthetic = tabddpm.Generate(1000);
-/// </code>
-///
-/// TabDDPM often produces higher-quality synthetic data than CTGAN/TVAE, especially
-/// for complex distributions, at the cost of slower generation (many denoising steps).
+/// A table too large for memory can come from a streaming data loader through <c>AiModelBuilder</c>: each sample is one row and
+/// its own target. The generator first reads the columns, a few at a time if they don't all fit, and then trains on batches.
 /// </para>
 /// <para>
-/// Reference: "TabDDPM: Modelling Tabular Data with Diffusion Models" (Kotelnikov et al., ICML 2023)
+/// Your own layers in the architecture replace the hidden layers. They take rows of the noisy values, a code of the time
+/// (<see cref="TabDDPMOptions{T}.TimestepEmbeddingDimension"/> values) and, with a target column, the one-hot code of the class;
+/// one linear layer is added after them. <c>Predict</c> answers with the network's output for noisy rows: the values of a
+/// row (numeric ones first, then a one-hot code per category), optionally followed by the time and the class code. Without
+/// these the time is 0.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> Think of a photo that gets grainier until only static is left. The network practises the way back, and
+/// then turns fresh static into a new photo. Here the photo is a row of your table.
+/// <code>
+/// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(inputFeatures: 3, outputSize: 3);
+/// var generator = new TabDDPMGenerator&lt;double&gt;(architecture, new TabDDPMOptions&lt;double&gt; { TrainingSteps = 5000 });
+/// generator.Fit(table, columns);
+/// var rows = generator.Generate(1000);
+/// </code>
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
@@ -94,85 +62,44 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
     "https://arxiv.org/abs/2209.15421",
     Year = 2023,
     Authors = "Akim Kotelnikov, Dmitry Baranchuk, Ivan Rubachev, Artem Babenko")]
-[PaperOptimizer(OptimizerKind.AdamW, Provenance = RecipeProvenance.Searched,
-                Source = "Kotelnikov et al. 2023: the learning rate is drawn from LogUniform[1e-5, 1e-2] and the weight decay from {0, LogUniform[1e-6, 1e-3]} by hyperparameter search, so the paper states a space rather than a value and none is declared. Built by the model rather than by the factory because it constructs explicit options; the declaration verifies those values instead of replacing them.")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-3, WeightDecay = 1e-5, ReferenceBatchSize = 4096,
+    Source = "The authors' starting configuration, exp/*/config.toml of yandex-research/tab-ddpm: AdamW, learning rate 0.001, weight "
+        + "decay 0.00001, batches of 4096. The paper searches all three for each table.")]
 public partial class TabDDPMGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 {
-    // Held across Train calls. The fused plan owns the optimizer state, so a step object built per call
-    // re-traced and recompiled every call and restarted the optimizer at t = 1 (Adam ~ lr*sign(g)).
-    private AiDotNet.Training.MultiSlotFusedStep<T>? _fusedMultiSlotStep;
-
-    /// <inheritdoc/>
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
-            _fusedMultiSlotStep?.Dispose();
-            _fusedMultiSlotStep = null;
-        }
-        base.Dispose(disposing);
-    }
+    // The most different whole values of a numeric column that new rows copy instead of filling the gaps between them.
+    private const int FewValues = 32;
 
     private readonly TabDDPMOptions<T> _options;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
-    private ILossFunction<T> _lossFunction;
-
+    private readonly bool _ownsOptimizer;
     private Random _random;
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
 
-    // Diffusion processes
-    private GaussianDiffusion<T>? _gaussianDiffusion;
-    private MultinomialDiffusion<T>? _multinomialDiffusion;
-
-    // Output heads (auxiliary, not user-overridable)
-    private FullyConnectedLayer<T>? _numericalOutputHead;
-    private FullyConnectedLayer<T>? _categoricalOutputHead;
-
-    // Timestep embedding layer (auxiliary)
-    private FullyConnectedLayer<T>? _timestepProjection;
-
-    // Feature dimensions
-    private int _numNumericalFeatures;
-    private int _numCategoricalFeatures;
-    private int _totalCategoricalWidth;
-    private int _inputWidth;
-    private int _lastHiddenDim;
+    // Kept across the steps of a fit: its plan holds the optimizer's state.
     [Scratch]
-    private Tensor<T>? _lastMLPOutput;
+    private MultiSlotFusedStep<T>? _fusedMultiSlotStep;
 
-    // Column layout tracking
-    private readonly List<int> _numericalColumnIndices = new();
-    private readonly List<int> _categoricalColumnIndices = new();
-    private readonly List<int> _categoricalColumnWidths = new();
+    [Scratch]
+    private TabularNoiseProcess<T>? _process;
 
-    // Preprocessing stats
-    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
-    private Tensor<T> _quantileMeans = new Tensor<T>(new[] { 1, 0 });
-    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
-    private Tensor<T> _quantileStds = new Tensor<T>(new[] { 1, 0 });
-    // Per numerical column [1, J]: the fitted data's minimum and maximum (the clamp range of the reconstruction).
-    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
-    private Tensor<T> _numericalMins = new Tensor<T>(new[] { 1, 0 });
-    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
-    private Tensor<T> _numericalMaxs = new Tensor<T>(new[] { 1, 0 });
+    // The quantiles of each numeric column, [columns, quantiles].
+    [FittedParameter(InputSized = true)]
+    private Tensor<T> _quantiles = new(new[] { 0, 0 });
 
-    // Whether custom layers are being used
-    private bool _usingCustomLayers;
+    // How many values a numeric column has when new rows copy them, otherwise 0, [1, columns]; and those values, [columns, 32].
+    [FittedParameter(InputSized = true)]
+    private Tensor<T> _valueCounts = new(new[] { 1, 0 });
+    [FittedParameter(InputSized = true)]
+    private Tensor<T> _values = new(new[] { 0, FewValues });
 
-    /// <summary>
-    /// Gets the TabDDPM-specific options.
-    /// </summary>
+    // The share of each class in the table, [1, classes].
+    [FittedParameter(InputSized = true)]
+    private Tensor<T> _classShares = new(new[] { 1, 0 });
+
+    /// <summary>The settings of the generator.</summary>
     public new TabDDPMOptions<T> Options => _options;
 
-    /// <summary>
-    /// Initializes a new TabDDPM generator with the specified architecture.
-    /// </summary>
-    /// <param name="architecture">The neural network architecture defining input/output dimensions and optional custom layers.</param>
-    /// <param name="options">TabDDPM-specific options for diffusion and MLP configuration.</param>
-    /// <param name="optimizer">Gradient-based optimizer (defaults to Adam).</param>
-    /// <param name="lossFunction">Loss function (defaults based on task type).</param>
-    /// <summary>
-    /// Initializes a new instance with default architecture settings.
-    /// </summary>
+    /// <summary>Creates a generator with the authors' starting configuration.</summary>
     public TabDDPMGenerator()
         : this(new NeuralNetworkArchitecture<T>(
             inputType: Enums.InputType.OneDimensional,
@@ -182,173 +109,219 @@ public partial class TabDDPMGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     {
     }
 
+    /// <summary>Creates a generator.</summary>
+    /// <param name="architecture">The number of columns, and your own hidden layers if you want any.</param>
+    /// <param name="options">The settings, or null for the authors' starting configuration.</param>
+    /// <param name="optimizer">The optimizer, or null for the authors' AdamW with a learning rate that falls to 0.</param>
+    /// <param name="lossFunction">Not used by the training, whose loss belongs to the method.</param>
+    /// <exception cref="ArgumentException">A setting has a value the generator can't work with.</exception>
     public TabDDPMGenerator(NeuralNetworkArchitecture<T> architecture,
         TabDDPMOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
         : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new TabDDPMOptions<T>()).MaxGradNorm)
     {
+        options.Validate();
         _options = options;
-        _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
-        _optimizer = PaperOptimizerFactory.VerifyHandBuilt(this,
-            optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-                new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                {
-                    InitialLearningRate = _options.LearningRate
-                }));
-
-        int? seed = _options.Seed;
-        _random = seed.HasValue
-            ? RandomHelper.CreateSeededRandom(seed.Value)
-            : RandomHelper.CreateSecureRandom();
-
+        base.Options = _options;
+        _random = LayerInitializationSeedScope.CreateComponentRandom(_options.Seed);
         InitializeLayers();
+        _ownsOptimizer = optimizer is null;
+        _optimizer = optimizer ?? CreateOptimizer(_options.TrainingSteps);
     }
 
-    #region Layer Initialization (GANDALF Pattern)
+    /// <inheritdoc/>
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _fusedMultiSlotStep?.Dispose();
+            _fusedMultiSlotStep = null;
+        }
+
+        base.Dispose(disposing);
+    }
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateOptimizer(int steps)
+    {
+        bool clips = _options.MaxGradNorm > 0;
+        var settings = new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        {
+            InitialLearningRate = _options.LearningRate,
+            WeightDecay = _options.WeightDecay,
+            UseAdaptiveLearningRate = false,
+            UseAdaptiveBetas = false,
+            EnableGradientClipping = clips,
+            // The authors lower the rate after each step by the number of steps before it, so the first two steps share a rate.
+            LearningRateScheduler = new SequentialLRScheduler(
+                new ILearningRateScheduler[]
+                {
+                    new ConstantLRScheduler(_options.LearningRate),
+                    new PolynomialLRScheduler(_options.LearningRate, steps),
+                },
+                new[] { 1 }),
+            SchedulerStepMode = SchedulerStepMode.StepPerBatch,
+        };
+        if (clips) settings.MaxGradientNorm = _options.MaxGradNorm;
+        return PaperOptimizerFactory.VerifyHandBuilt(this, new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, settings));
+    }
 
     /// <inheritdoc/>
-    protected override void InitializeLayers()
+    protected override void InitializeLayers() => BuildLayers(Architecture.CalculatedInputSize, 0);
+
+    private bool HasCustomLayers => Architecture.Layers is { Count: > 0 };
+
+    private void BuildLayers(int rowWidth, int classCount)
     {
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
+        Layers.Clear();
+        if (Architecture.Layers is { Count: > 0 } custom)
         {
-            Layers.AddRange(Architecture.Layers);
-            _usingCustomLayers = true;
+            Layers.AddRange(custom);
+            Layers.Add(new DenseLayer<T>(rowWidth, new IdentityActivation<T>() as IActivationFunction<T>));
         }
         else
         {
-            // Create default denoiser MLP layers
-            int inputDim = Architecture.CalculatedInputSize + _options.TimestepEmbeddingDimension;
-            Layers.AddRange(LayerHelper<T>.CreateDefaultTabDDPMDenoiserLayers(
-                inputDim, _options.MLPDimensions, _options.DropoutRate));
-            _usingCustomLayers = false;
-        }
-
-        // Timestep projection is always internal, and maps TimestepEmbeddingDimension onto itself.
-        // Both widths are declared for the same reason as TabSynGenerator: the (outputSize,
-        // activation) overload leaves the input at -1, and a lazily-bound layer permanently takes
-        // the width of the first tensor that reaches it -- which is not necessarily the sinusoidal
-        // embedding it is meant to project.
-        int timestepEmbeddingDimension = _options.TimestepEmbeddingDimension;
-        _timestepProjection = new FullyConnectedLayer<T>(
-            timestepEmbeddingDimension,
-            timestepEmbeddingDimension,
-            new SiLUActivation<T>() as IActivationFunction<T>);
-    }
-
-    /// <summary>
-    /// Rebuilds denoiser layers with actual data dimensions discovered during Fit().
-    /// </summary>
-    private void RebuildLayersWithActualDimensions()
-    {
-        _inputWidth = _numNumericalFeatures + _totalCategoricalWidth + _options.TimestepEmbeddingDimension;
-        _lastHiddenDim = _options.MLPDimensions.Length > 0
-            ? _options.MLPDimensions[^1]
-            : _inputWidth;
-
-        if (!_usingCustomLayers)
-        {
-            Layers.Clear();
-            Layers.AddRange(LayerHelper<T>.CreateDefaultTabDDPMDenoiserLayers(
-                _inputWidth, _options.MLPDimensions, _options.DropoutRate));
-        }
-
-        // Always rebuild output heads with actual dimensions
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-        int lastHidden = _usingCustomLayers
-            ? GetLastLayerOutputSize()
-            : _lastHiddenDim;
-
-        // lastHidden is the INPUT width and was already being computed above -- the comment says
-        // "with actual dimensions" -- but both heads were constructed through the
-        // (outputSize, activation) overload, discarding it and leaving the input at -1 for lazy
-        // inference. A lazily-bound layer keeps the width of the first tensor that reaches it, so a
-        // head bound to a narrow probe and then rejected the real MLP hidden state:
-        // "Matrix dimensions incompatible: [1,64] x [3,5]".
-        if (_numNumericalFeatures > 0)
-        {
-            _numericalOutputHead = new FullyConnectedLayer<T>(lastHidden, _numNumericalFeatures, identity);
-        }
-
-        if (_totalCategoricalWidth > 0)
-        {
-            _categoricalOutputHead = new FullyConnectedLayer<T>(lastHidden, _totalCategoricalWidth, identity);
+            Layers.AddRange(LayerHelper<T>.CreateDefaultTabDDPMLayers(rowWidth, classCount, _options));
         }
     }
-
-    private int GetLastLayerOutputSize()
-    {
-        if (Layers.Count == 0) return _inputWidth;
-        var shape = Layers[^1].GetOutputShape();
-        if (shape is not null && shape.Length > 0) return shape[0];
-        return _options.MLPDimensions.Length > 0 ? _options.MLPDimensions[^1] : _inputWidth;
-    }
-
-    #endregion
-
-    #region Neural Network Methods (GANDALF Pattern)
 
     /// <inheritdoc/>
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
+    protected override int DefaultEpochs => 0;
 
-        Tensor<T> current = input;
-        foreach (var layer in Layers)
-        {
-            current = layer.Forward(current);
-        }
-        return current;
-    }
-
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
-    #endregion
-
-    #region ISyntheticTabularGenerator<T> Implementation
-
-    /// <inheritdoc />
-    protected override int DefaultEpochs => _options.Epochs;
-
-    /// <inheritdoc />
+    /// <inheritdoc/>
     protected override SyntheticDataGeneratorOptions<T> GeneratorOptions => _options;
 
-    /// <inheritdoc />
+    /// <inheritdoc/>
+    protected override bool SupportsConditions => _options.TargetColumn is not null;
+
+    private int ClassCount => Columns.Count > 0 && _options.TargetColumn is { } target ? Columns[target].NumCategories : 0;
+
+    /// <summary>The way from noise to rows of the fitted table.</summary>
+    internal TabularNoiseProcess<T> Process => _process ??= CreateProcess(
+        Columns.Count(column => column.IsNumerical), CategoricalColumns().Select(column => Columns[column].NumCategories).ToArray());
+
+    private TabularNoiseProcess<T> CreateProcess(int numbers, int[] cardinalities)
+        => _options.Process == TabularGenerationProcess.VariationalFlowMatching
+            ? new TabularFlowMatching<T>(numbers, cardinalities)
+            : new TabularDiffusion<T>(numbers, cardinalities, _options.NumTimesteps, _options.BetaSchedule, _options.BetaStart, _options.BetaEnd);
+
+    private int[] NumericColumns() => Enumerable.Range(0, Columns.Count).Where(column => Columns[column].IsNumerical).ToArray();
+
+    // Without the class, which the network is told and doesn't write.
+    private int[] CategoricalColumns() => Enumerable.Range(0, Columns.Count)
+        .Where(column => Columns[column].IsCategorical && column != _options.TargetColumn).ToArray();
+
+    /// <inheritdoc/>
+    protected override void CheckFit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs)
+    {
+        CheckTarget(columns);
+    }
+
+    private void CheckTarget(IReadOnlyList<ColumnMetadata> columns)
+    {
+        if (_options.TargetColumn is not { } target) return;
+        if (target >= columns.Count)
+            throw new ArgumentException(
+                $"{nameof(TabDDPMOptions<T>.TargetColumn)} is {target}, but the table has {columns.Count} columns, counted from 0.", nameof(columns));
+        if (!columns[target].IsCategorical)
+            throw new ArgumentException(
+                $"{nameof(TabDDPMOptions<T>.TargetColumn)} names column '{columns[target].Name}', which is numeric. Only a categorical "
+                + "column can steer the others; leave the setting out and the column is learned with them.", nameof(columns));
+        if (columns.Count == 1)
+            throw new ArgumentException("The table needs another column besides the target column.", nameof(columns));
+    }
+
+    /// <inheritdoc/>
     protected override void FitInternal(
         Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
     {
-        // Step 1: Analyze column layout
-        AnalyzeColumns(columns);
+        LearnColumns(0, data, columns);
+        var table = WithMappedNumbers(Tensor<T>.FromMatrix(data));
+        Train(data.Rows, epochs, Batches, cancellationToken);
 
-        // Step 2: Preprocess data
-        var (numericalData, categoricalData) = PreprocessData(data, columns);
+        IEnumerable<(Tensor<T>, int)> Batches(int size)
+        {
+            var order = Enumerable.Range(0, data.Rows).OrderBy(_ => _random.Next()).ToArray();
+            for (int first = 0; first < order.Length; first += size)
+            {
+                int count = Math.Min(size, order.Length - first);
+                var rows = new int[size];
+                Array.Copy(order, first, rows, 0, count);
+                yield return (Engine.TensorIndexSelect(table, new Tensor<int>(rows, new[] { size }), 0).Contiguous(), count);
+            }
+        }
+    }
 
-        // Step 3: Initialize diffusion processes
-        _gaussianDiffusion = new GaussianDiffusion<T>(
-            _options.NumTimesteps, _options.BetaStart, _options.BetaEnd,
-            _options.BetaSchedule, _random);
+    /// <inheritdoc/>
+    private protected override bool ReadsStreams => true;
 
-        _multinomialDiffusion = new MultinomialDiffusion<T>(
-            _options.NumCategoricalDiffusionSteps, _options.BetaStart, _options.BetaEnd, _random);
+    /// <inheritdoc/>
+    private protected override void LearnColumns(int first, Matrix<T> cells, IReadOnlyList<ColumnMetadata> columns)
+    {
+        if (first == 0)
+        {
+            _quantiles = new Tensor<T>(new[] { 0, 0 });
+            _valueCounts = new Tensor<T>(new[] { 1, 0 });
+            _values = new Tensor<T>(new[] { 0, FewValues });
+            _classShares = new Tensor<T>(new[] { 1, 0 });
+        }
 
-        // Step 4: Build layers with actual dimensions
-        BuildFromConstructionSequence(() => RebuildLayersWithActualDimensions());
+        var numeric = Enumerable.Range(0, columns.Count).Where(column => columns[column].IsNumerical).ToArray();
+        if (numeric.Length > 0) LearnNumbers(Pick(Tensor<T>.FromMatrix(cells), numeric).ToMatrix());
+        int target = (_options.TargetColumn ?? -1) - first;
+        if (target < 0 || target >= columns.Count || !columns[target].IsCategorical) return;
+        var classes = Codes(Tensor<T>.FromMatrix(cells), target, columns[target].NumCategories);
+        _classShares = Engine.Reshape(Engine.ReduceMean(classes, new[] { 0 }, keepDims: true), new[] { 1, classes.Shape[1] }).Contiguous();
+    }
 
-        // Step 5: Training loop
-        int batchSize = Math.Min(_options.BatchSize, data.Rows);
-        int numBatches = Math.Max(1, data.Rows / batchSize);
-        T scaledLr = NumOps.FromDouble(_options.LearningRate / batchSize);
+    /// <inheritdoc/>
+    private protected override void FitStreamInternal(StreamedTable<T> table, CancellationToken cancellationToken)
+    {
+        CheckTarget(Columns);
+        Train(table.Rows, 0, Batches, cancellationToken);
+
+        IEnumerable<(Tensor<T>, int)> Batches(int size)
+        {
+            foreach (var block in table.Batches(size, _random.Next()))
+            {
+                var rows = Tensor<T>.FromMatrix(GeneratorTable<T>.Encode(block, Columns, allowMissing: false));
+                if (block.Rows < size)
+                    rows = Engine.TensorIndexSelect(rows, new Tensor<int>(
+                        Enumerable.Range(0, size).Select(row => row < block.Rows ? row : 0).ToArray(), new[] { size }), 0).Contiguous();
+                yield return (WithMappedNumbers(rows), block.Rows);
+            }
+        }
+    }
+
+    // Trains on batches of rows with mapped numbers and category numbers. A pass hands out every row once. Every batch has the
+    // same size, so one compiled plan serves them all: the last one of a pass is filled up with rows that don't count.
+    private void Train(int rowCount, int epochs, Func<int, IEnumerable<(Tensor<T> Rows, int Count)>> pass, CancellationToken cancellationToken)
+    {
+        var numericColumns = NumericColumns();
+        var categoricalColumns = CategoricalColumns();
+        _process = CreateProcess(numericColumns.Length, categoricalColumns.Select(column => Columns[column].NumCategories).ToArray());
+        BuildFromConstructionSequence(() => BuildLayers(_process.NumberCount + _process.CategoryWidth, ClassCount));
+
+        int batchSize = Math.Min(_options.BatchSize, rowCount);
+        int batches = (rowCount + batchSize - 1) / batchSize;
+        int steps = epochs == 0 ? _options.TrainingSteps : checked(epochs * batches);
+        int passes = (steps + batches - 1) / batches;
+        StartTraining(steps);
 
         SetTrainingMode(true);
         try
         {
-            for (int epoch = 0; epoch < epochs; epoch++)
+            int step = 0;
+            for (int passed = 0; passed < passes; passed++)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                for (int batch = 0; batch < numBatches; batch++)
+                foreach (var (rows, count) in pass(batchSize))
                 {
-                    int startRow = batch * batchSize;
-                    int endRow = Math.Min(startRow + batchSize, data.Rows);
-                    TrainBatch(numericalData, categoricalData, startRow, endRow, scaledLr);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var weights = Enumerable.Range(0, batchSize).Select(row => row < count ? 1.0 / count : 0.0).ToArray();
+                    var numbers = numericColumns.Length == 0 ? new Tensor<T>(new[] { batchSize, 0 }) : Pick(rows, numericColumns);
+                    var drawn = _process.Draw(numbers, CategoryCodes(rows, categoricalColumns), weights, (double)passed / passes, _random);
+                    TrainStep(drawn, _options.TargetColumn is { } target ? Codes(rows, target, ClassCount) : null);
+                    if (++step == steps) break;
                 }
             }
         }
@@ -358,696 +331,253 @@ public partial class TabDDPMGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         }
     }
 
-    /// <inheritdoc />
+    private Tensor<T> Pick(Tensor<T> table, int[] columns)
+        => Engine.TensorIndexSelect(table, new Tensor<int>(columns, new[] { columns.Length }), 1).Contiguous();
+
+    private Tensor<T> WithMappedNumbers(Tensor<T> table)
+    {
+        var numericColumns = NumericColumns();
+        if (numericColumns.Length == 0) return table;
+        var parts = Enumerable.Range(0, Columns.Count).Select(column => Engine.TensorNarrow(table, 1, column, 1)).ToArray();
+        var mapped = MapNumbers(Pick(table, numericColumns));
+        for (int i = 0; i < numericColumns.Length; i++) parts[numericColumns[i]] = Engine.TensorNarrow(mapped, 1, i, 1);
+        return Engine.TensorConcatenate(parts, axis: 1);
+    }
+
+    /// <summary>Starts the optimizer afresh for a number of steps.</summary>
+    internal void StartTraining(int steps)
+    {
+        _fusedMultiSlotStep?.Dispose();
+        _fusedMultiSlotStep = null;
+        if (_ownsOptimizer) _optimizer = CreateOptimizer(steps);
+    }
+
+    /// <summary>One step of the optimizer on the loss of the network's answer.</summary>
+    internal void TrainStep(TabularNoiseProcess<T>.TrainingBatch batch, Tensor<T>? classes)
+    {
+        var input = NetworkInput(batch.Rows, batch.Times, classes);
+        var process = Process;
+        if (DistributedCoordinator is null && TryMapToFusedOptimizerConfig(_optimizer, out _))
+        {
+            var slots = new List<Tensor<T>>(batch.Targets.Length + 1) { input };
+            slots.AddRange(batch.Targets);
+            _fusedMultiSlotStep ??= new MultiSlotFusedStep<T>(this);
+            if (_fusedMultiSlotStep.TryStep(CollectModelTrainableTensors, null, slots, tensors => Run(tensors[0]),
+                    (output, tensors) => process.Loss(output, tensors.Skip(1).ToArray()), _optimizer, out _))
+                return;
+        }
+
+        DistributedCoordinator?.EnsureInitialParametersSynchronized(CollectModelTrainableTensors(), InvalidateLayerWeightCaches);
+        using var tape = new GradientTape<T>();
+        BackwardAndStepOnPrecomputedLoss(tape, process.Loss(Run(input), batch.Targets), _optimizer);
+    }
+
+    private Tensor<T> Run(Tensor<T> input)
+    {
+        foreach (var layer in Layers) input = layer.Forward(input);
+        return input;
+    }
+
+    // What the layers take: the row, the time and the class code; own layers get the time as its code.
+    private Tensor<T> NetworkInput(Tensor<T> rows, Tensor<T> times, Tensor<T>? classes)
+    {
+        int width = _options.TimestepEmbeddingDimension;
+        var time = HasCustomLayers
+            ? TabularDenoiserLayer<T>.TimeCode(Engine, times, TabularDenoiserLayer<T>.TimeFrequencies(Engine, width), width)
+            : times;
+        return Engine.TensorConcatenate(classes is null ? new[] { rows, time } : new[] { rows, time, classes }, axis: 1);
+    }
+
+    /// <inheritdoc/>
+    protected override Tensor<T> PredictCore(Tensor<T> input)
+    {
+        var rows = input.Rank == 1 ? Engine.Reshape(input, new[] { 1, input.Shape[0] }) : input;
+        int rowWidth = Columns.Count == 0 ? Architecture.CalculatedInputSize : Process.NumberCount + Process.CategoryWidth;
+        int classCount = ClassCount, width = rows.Shape[rows.Rank - 1], count = rows.Shape[0];
+        if (rows.Rank != 2 || (width != rowWidth && width != rowWidth + 1 + classCount))
+            throw new ArgumentException(
+                $"Expected rows of {rowWidth} values, or of {rowWidth + 1 + classCount} with the time"
+                + (classCount > 0 ? " and the class code" : "") + $"; got [{string.Join(", ", input.Shape.ToArray())}].", nameof(input));
+        var times = width == rowWidth ? new Tensor<T>(new[] { count, 1 }) : Engine.TensorNarrow(rows, 1, rowWidth, 1);
+        var classes = classCount == 0 ? null
+            : width == rowWidth ? new Tensor<T>(new[] { count, classCount })
+            : Engine.TensorNarrow(rows, 1, rowWidth + 1, classCount);
+        var output = Run(NetworkInput(Engine.TensorNarrow(rows, 1, 0, rowWidth), times, classes));
+        return input.Rank == 1 ? Engine.Reshape(output, new[] { output.Length }) : output;
+    }
+
+    /// <inheritdoc/>
     protected override Matrix<T> GenerateInternal(int numSamples, Vector<T>? conditionColumn, Vector<T>? conditionValue)
     {
-        if (_gaussianDiffusion is null || _multinomialDiffusion is null)
+        var chosenClasses = ChosenClasses(numSamples, conditionColumn, conditionValue);
+        bool training = IsTrainingMode;
+        SetTrainingMode(false);
+        try
         {
-            throw new InvalidOperationException("Generator must be fitted before generating data. Call Fit() first.");
-        }
-
-        // Start from pure noise
-        var numericalSamples = new Matrix<T>(numSamples, _numNumericalFeatures);
-        var categoricalSamples = InitializeRandomCategories(numSamples);
-
-        // Initialize numerical features with standard normal noise
-        for (int i = 0; i < numSamples; i++)
-        {
-            for (int j = 0; j < _numNumericalFeatures; j++)
+            using var noGrad = new NoGradScope<T>();
+            var blocks = new List<Tensor<T>>();
+            for (int start = 0; start < numSamples; start += _options.BatchSize)
             {
-                numericalSamples[i, j] = SampleStandardNormal();
+                int count = Math.Min(_options.BatchSize, numSamples - start);
+                var classNumbers = chosenClasses is null
+                    ? null
+                    : new Tensor<int>(chosenClasses.AsSpan(start, count).ToArray(), new[] { count });
+                var classes = classNumbers is null ? null : Engine.TensorOneHot<T>(classNumbers, ClassCount);
+                var (numbers, categories) = Process.Sample(count, (rows, times) => Run(NetworkInput(rows, times, classes)), _random);
+                blocks.Add(Assemble(Tensor<T>.FromMatrix(RestoreNumbers(numbers)), categories, classNumbers));
             }
+
+            return (blocks.Count == 1 ? blocks[0] : Engine.TensorConcatenate(blocks.ToArray(), axis: 0)).ToMatrix();
         }
-
-        // Reverse diffusion: denoise step by step
-        int numSteps = _options.NumTimesteps;
-        int catSteps = _options.NumCategoricalDiffusionSteps;
-
-        for (int t = numSteps - 1; t >= 0; t--)
+        finally
         {
-            for (int i = 0; i < numSamples; i++)
-            {
-                var numFeats = GetMatrixRow(numericalSamples, i);
-                var catFeats = GetMatrixRow(categoricalSamples, i);
-                var timeEmbed = CreateTimestepEmbedding(t);
-
-                var (predictedNoise, predictedLogits) = DenoiserForward(numFeats, catFeats, timeEmbed);
-
-                numericalSamples = SetMatrixRow(numericalSamples, i,
-                    _gaussianDiffusion.DenoisingStep(numFeats, predictedNoise, t));
-
-                int catT = (int)((long)t * catSteps / numSteps);
-                if (catT < catSteps && _totalCategoricalWidth > 0)
-                {
-                    var denoisedCat = DenoiseCategorical(catFeats, predictedLogits, catT);
-                    categoricalSamples = SetMatrixRow(categoricalSamples, i, denoisedCat);
-                }
-            }
+            SetTrainingMode(training);
         }
-
-        return ReconstructData(numericalSamples, categoricalSamples, numSamples);
     }
 
-    #endregion
-
-    #region Column Analysis and Preprocessing
-
-    private void AnalyzeColumns(IReadOnlyList<ColumnMetadata> columns)
+    // The class of each new row: the asked one, or one drawn as often as the table holds it.
+    private int[]? ChosenClasses(int count, Vector<T>? conditionColumn, Vector<T>? conditionValue)
     {
-        _numericalColumnIndices.Clear();
-        _categoricalColumnIndices.Clear();
-        _categoricalColumnWidths.Clear();
-
-        _numNumericalFeatures = 0;
-        _totalCategoricalWidth = 0;
-
-        for (int col = 0; col < columns.Count; col++)
+        if (_options.TargetColumn is not { } target) return null;
+        if (conditionColumn is not null && conditionValue is not null)
         {
-            if (columns[col].IsNumerical)
+            int position = Enumerable.Range(0, target).Count(column => Columns[column].IsCategorical);
+            for (int row = 0; row < count; row++)
             {
-                _numericalColumnIndices.Add(col);
-                _numNumericalFeatures++;
+                if (NumOps.ToInt32(conditionColumn[row]) != position)
+                    throw new NotSupportedException(
+                        $"conditionColumn[{row}] asks for a category of another column than '{Columns[target].Name}'. This generator only "
+                        + $"writes rows for a chosen category of its {nameof(TabDDPMOptions<T>.TargetColumn)}, categorical column {position}.");
             }
-            else if (columns[col].IsCategorical)
-            {
-                _categoricalColumnIndices.Add(col);
-                int numCats = Math.Max(columns[col].NumCategories, 2);
-                _categoricalColumnWidths.Add(numCats);
-                _totalCategoricalWidth += numCats;
-            }
+
+            return Enumerable.Range(0, count).Select(row => NumOps.ToInt32(conditionValue[row])).ToArray();
         }
 
-        _numCategoricalFeatures = _categoricalColumnIndices.Count;
+        var shares = _classShares.Cast<double>().ToArray();
+        double total = shares.Sum();
+        int last = Array.FindLastIndex(shares, share => share > 0);
+        return Enumerable.Range(0, count).Select(_ =>
+        {
+            double draw = _random.NextDouble() * total;
+            int number = 0;
+            while (number < last && (draw -= shares[number]) >= 0) number++;
+            return number;
+        }).ToArray();
     }
 
-    private (Matrix<T> Numerical, Matrix<T> Categorical) PreprocessData(
-        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns)
+    // The parts of the new rows in the order of the table's columns.
+    private Tensor<T> Assemble(Tensor<T> numbers, Tensor<int>[] categories, Tensor<int>? classes)
     {
-        int n = data.Rows;
-
-        var dataTensor = Tensor<T>.FromMatrix(data);
-
-        // Quantile normalization for numerical columns: (x - mean) / std per column, with the sample (n - 1)
-        // std (1 for a single row or a constant column).
-        Matrix<T> numerical;
-        if (_numNumericalFeatures == 0)
+        int numeric = 0, categorical = 0;
+        var parts = new Tensor<T>[Columns.Count];
+        for (int column = 0; column < parts.Length; column++)
         {
-            numerical = new Matrix<T>(n, 0);
-            _quantileMeans = new Tensor<T>(new[] { 1, 0 });
-            _quantileStds = new Tensor<T>(new[] { 1, 0 });
-            _numericalMins = new Tensor<T>(new[] { 1, 0 });
-            _numericalMaxs = new Tensor<T>(new[] { 1, 0 });
-        }
-        else
-        {
-            var columnIds = new Tensor<int>(_numericalColumnIndices.ToArray(), new[] { _numNumericalFeatures });
-            var values = Engine.TensorIndexSelect(dataTensor, columnIds, 1);                      // [n, J]
-
-            // A narrow T (Half, BFloat16) is normalized in float: its sum of squares overflows past 65504.
-            Tensor<T> mean, std, normalized;
-            if (typeof(T) == typeof(Half) || typeof(T) == typeof(AiDotNet.Tensors.NumericOperations.BFloat16))
+            if (Columns[column].IsNumerical)
             {
-                var wide = NormalizeColumns(values.Cast<float>(), n);
-                (mean, std, normalized) = (wide.Mean.Cast<T>(), wide.Std.Cast<T>(), wide.Normalized.Cast<T>());
-            }
-            else
-            {
-                (mean, std, normalized) = NormalizeColumns(values, n);
+                parts[column] = Engine.TensorNarrow(numbers, 1, numeric++, 1);
+                continue;
             }
 
-            _quantileMeans = mean;
-            _quantileStds = std;
-            _numericalMins = Engine.TensorNegate(Engine.ReduceMax(Engine.TensorNegate(values), new[] { 0 }, true));
-            _numericalMaxs = Engine.ReduceMax(values, new[] { 0 }, true);
-            numerical = normalized.ToMatrix();
+            var chosen = column == _options.TargetColumn && classes is not null ? classes : categories[categorical++];
+            parts[column] = Engine.Reshape(chosen.Cast<T>(), new[] { chosen.Length, 1 });
         }
 
-        // One-hot encoding for categorical columns: the rounded (half to even) value selects the category;
-        // values outside [0, numCats) leave the block empty.
-        Matrix<T> categorical;
-        if (_numCategoricalFeatures == 0 || n == 0)
-        {
-            categorical = new Matrix<T>(n, _totalCategoricalWidth);
-        }
-        else
-        {
-            var categoryIds = new Tensor<int>(_categoricalColumnIndices.ToArray(), new[] { _numCategoricalFeatures });
-            var rounded = Engine.TensorRound(Engine.TensorIndexSelect(dataTensor, categoryIds, 1)).Cast<int>();   // [n, Jc]
-            var blocks = new Tensor<T>[_numCategoricalFeatures];
-            for (int j = 0; j < _numCategoricalFeatures; j++)
-            {
-                int numCats = _categoricalColumnWidths[j];
-                var ids = Engine.Reshape(Engine.TensorSlice(rounded, new[] { 0, j }, new[] { n, 1 }), new[] { n });
-                var inRange = Engine.TensorMultiply(
-                    Engine.TensorGreaterThan(ids, -1), Engine.TensorLessThan(ids, numCats));
-                var oneHot = Engine.TensorOneHot<T>(Engine.TensorMultiply(ids, inRange), numCats);
-                blocks[j] = Engine.TensorMultiply(
-                    oneHot, Engine.TensorBroadcastTo(Engine.Reshape(inRange.Cast<T>(), new[] { n, 1 }), new[] { n, numCats }));
-            }
-            categorical = Engine.TensorConcatenate(blocks, 1).ToMatrix();
-        }
-
-        return (numerical, categorical);
+        return Engine.TensorConcatenate(parts, axis: 1);
     }
+
+    private Tensor<T> CategoryCodes(Tensor<T> table, int[] columns)
+    {
+        if (columns.Length == 0) return new Tensor<T>(new[] { table.Shape[0], 0 });
+        var codes = columns.Select(column => Codes(table, column, Columns[column].NumCategories)).ToArray();
+        return codes.Length == 1 ? codes[0] : Engine.TensorConcatenate(codes, axis: 1);
+    }
+
+    private Tensor<T> Codes(Tensor<T> table, int column, int categories) => Engine.TensorOneHot<T>(
+        Engine.Reshape(Engine.TensorNarrow(table, 1, column, 1), new[] { table.Shape[0] }).Contiguous().Cast<int>(), categories);
 
     /// <summary>
-    /// Per column of <c>[n, J]</c> values: the mean, the sample (n - 1) std (1 for a single row or a constant
-    /// column) and the values standardized with them.
+    /// Adds numeric columns to the known ones: as many quantiles as the authors take, and the values of a column with few of them.
     /// </summary>
-    private (Tensor<TValue> Mean, Tensor<TValue> Std, Tensor<TValue> Normalized) NormalizeColumns<TValue>(
-        Tensor<TValue> values, int n)
+    internal void LearnNumbers(Matrix<T> numbers)
     {
-        var ops = MathHelper.GetNumericOperations<TValue>();
-        var shape = values._shape;
-        var mean = Engine.ReduceMean(values, new[] { 0 }, true);                              // [1, J]
-        var centered = Engine.TensorSubtract(values, Engine.TensorBroadcastTo(mean, shape));
-        var ones = Engine.TensorOnesLike(mean);
-        Tensor<TValue> std;
-        if (n > 1)
+        int count = numbers.Columns;
+        var transformer = new QuantileTransformer<T>(OutputDistributionType.Normal, Math.Max(Math.Min(numbers.Rows / 30, 1000), 10));
+        transformer.Fit(numbers);
+        var quantiles = transformer.Quantiles ?? new List<T[]>();
+        var learned = new Tensor<T>(quantiles.SelectMany(column => column).ToArray(), new[] { count, quantiles[0].Length });
+
+        var counts = new double[count];
+        var values = new List<double>(count * FewValues);
+        for (int column = 0; column < count; column++)
         {
-            var variance = Engine.TensorDivideScalar(
-                Engine.ReduceSum(Engine.TensorMultiply(centered, centered), new[] { 0 }, true), ops.FromDouble(n - 1));
-            std = Engine.TensorSqrt(variance);
-            var nearZero = Engine.TensorAdd(Engine.TensorLessThan(std, ops.FromDouble(1e-10)),
-                Engine.TensorEquals(std, ops.Zero));
-            std = Engine.TensorWhere(nearZero, ones, std);
-        }
-        else
-        {
-            std = ones;
+            var distinct = Tensor<T>.FromVector(numbers.GetColumn(column)).Cast<double>().ToArray().Distinct().OrderBy(value => value).ToArray();
+            bool copies = distinct.Length <= FewValues && Array.TrueForAll(distinct, value => Math.Floor(value) == value);
+            counts[column] = copies ? distinct.Length : 0;
+            // A row of the table is filled up with its last value.
+            values.AddRange(Enumerable.Range(0, FewValues).Select(i => copies ? distinct[Math.Min(i, distinct.Length - 1)] : 0.0));
         }
 
-        return (mean, std, Engine.TensorDivide(centered, Engine.TensorBroadcastTo(std, shape)));
+        var learnedCounts = new Tensor<double>(counts, new[] { 1, count }).Cast<T>();
+        var learnedValues = new Tensor<double>(values.ToArray(), new[] { count, FewValues }).Cast<T>();
+        bool first = _quantiles.Shape[0] == 0;
+        _quantiles = first ? learned : Engine.TensorConcatenate(new[] { _quantiles, learned }, axis: 0);
+        _valueCounts = first ? learnedCounts : Engine.TensorConcatenate(new[] { _valueCounts, learnedCounts }, axis: 1);
+        _values = first ? learnedValues : Engine.TensorConcatenate(new[] { _values, learnedValues }, axis: 0);
     }
 
-    #endregion
+    /// <summary>Maps the numeric columns to a normal distribution.</summary>
+    internal Tensor<T> MapNumbers(Tensor<T> numbers) => Tensor<T>.FromMatrix(Transformer().Transform(numbers.ToMatrix()));
 
-    #region Timestep Embedding
-
-    private Vector<T> CreateTimestepEmbedding(int timestep)
+    private QuantileTransformer<T> Transformer()
     {
-        int dim = _options.TimestepEmbeddingDimension;
-        var embedTensor = BuildRawTimestepEmbedding(timestep);
+        int count = _quantiles.Shape[0], quantiles = _quantiles.Shape[1];
+        var table = _quantiles.ToArray();
+        return QuantileTransformer<T>.FromQuantiles(OutputDistributionType.Normal,
+            Enumerable.Range(0, count).Select(column => table.AsSpan(column * quantiles, quantiles).ToArray()));
+    }
 
-        if (_timestepProjection is not null)
+    private Matrix<T> RestoreNumbers(Tensor<T> numbers)
+    {
+        int count = numbers.Shape[1];
+        if (count == 0) return new Matrix<T>(numbers.Shape[0], 0);
+        var restored = Transformer().InverseTransform(numbers.ToMatrix());
+
+        var columns = NumericColumns();
+        for (int column = 0; column < count; column++)
         {
-            var projected = _timestepProjection.Forward(embedTensor);
-            return TensorToVector(projected, dim);
-        }
-
-        return embedTensor.ToVector();
-    }
-
-    /// <summary>
-    /// Tape-connected timestep embedding: the sinusoidal features projected
-    /// through the learnable <see cref="_timestepProjection"/>, returned as a
-    /// <see cref="Tensor{T}"/> so its gradient flows back to the projection
-    /// during training. The Vector-returning <see cref="CreateTimestepEmbedding"/>
-    /// detaches (via TensorToVector) and is kept for sampling/inference.
-    /// </summary>
-    private Tensor<T> CreateTimestepEmbeddingTensor(int timestep)
-    {
-        var embedTensor = BuildRawTimestepEmbedding(timestep);
-        return _timestepProjection is not null
-            ? _timestepProjection.Forward(embedTensor)
-            : embedTensor;
-    }
-
-    #endregion
-
-    #region Denoiser Forward
-
-    private (Vector<T> NoisePred, Vector<T> CatLogits) DenoiserForward(
-        Vector<T> numericalFeatures, Vector<T> categoricalFeatures, Vector<T> timestepEmbed)
-    {
-        // [numerical | categorical | timestep] as one input row.
-        var current = Engine.TensorConcatenate(
-            new[] { VectorToTensor(numericalFeatures), VectorToTensor(categoricalFeatures), VectorToTensor(timestepEmbed) }, 0);
-
-        // Forward through MLP layers
-        foreach (var layer in Layers)
-        {
-            current = layer.Forward(current);
-        }
-        _lastMLPOutput = current;
-
-        // Split output via separate heads (each keeps its leading values, zero-padded to the head width)
-        var noisePred = _numericalOutputHead is not null
-            ? TensorToVector(_numericalOutputHead.Forward(current), _numNumericalFeatures)
-            : new Vector<T>(_numNumericalFeatures);
-        var catLogits = _categoricalOutputHead is not null
-            ? TensorToVector(_categoricalOutputHead.Forward(current), _totalCategoricalWidth)
-            : new Vector<T>(_totalCategoricalWidth);
-
-        return (noisePred, catLogits);
-    }
-
-    #endregion
-
-    #region Training
-
-    private void TrainBatch(Matrix<T> numericalData, Matrix<T> categoricalData,
-        int startRow, int endRow, T scaledLearningRate)
-    {
-        if (_gaussianDiffusion is null || _multinomialDiffusion is null) return;
-
-        // MultiSlotFusedStep cache: reused across rows so the compiled plan
-        // is compiled once (on the first row) and replayed per subsequent row
-        // by refreshing slot data. See ooples/AiDotNet#1846.
-        AiDotNet.Training.MultiSlotFusedStep<T>? multiSlotStep = null;
-        bool fusedMapped = NeuralNetworks.NeuralNetworkBase<T>.TryMapToFusedOptimizerConfig(_optimizer, out _);
-        for (int row = startRow; row < endRow; row++)
-        {
-            int t = _gaussianDiffusion.SampleTimestep();
-            int catT = (int)((long)t * _options.NumCategoricalDiffusionSteps / _options.NumTimesteps);
-
-            var numClean = GetMatrixRow(numericalData, row);
-            var catClean = GetMatrixRow(categoricalData, row);
-
-            Vector<T> numNoisy;
-            Vector<T> actualNoise;
-            if (_numNumericalFeatures > 0)
+            int valueCount = NumOps.ToInt32(_valueCounts[0, column]);
+            var generated = Tensor<T>.FromVector(restored.GetColumn(column));
+            if (valueCount > 0)
             {
-                (numNoisy, actualNoise) = _gaussianDiffusion.AddNoise(numClean, t);
+                // The nearest value of the table, the smaller one of two that are as near.
+                var known = Engine.TensorNarrow(_values, 0, column, 1);
+                var wide = new[] { generated.Length, FewValues };
+                var distances = Engine.TensorAbs(Engine.TensorSubtract(
+                    Engine.TensorBroadcastTo(Engine.Reshape(generated, new[] { generated.Length, 1 }), wide), Engine.TensorBroadcastTo(known, wide)));
+                var nearest = Engine.TensorArgMax(Engine.TensorNegate(distances), 1);
+                restored.SetColumn(column, Engine.TensorIndexSelect(Engine.Reshape(known, new[] { FewValues }).Contiguous(), nearest, 0).ToVector());
             }
-            else
+            else if (Columns[columns[column]].DataType == ColumnDataType.Discrete)
             {
-                numNoisy = numClean;
-                actualNoise = new Vector<T>(0);
-            }
-
-            Vector<T> catNoisy;
-            if (_totalCategoricalWidth > 0 && catT < _multinomialDiffusion.NumTimesteps)
-            {
-                catNoisy = _multinomialDiffusion.AddNoise(catClean, catT);
-            }
-            else
-            {
-                catNoisy = catClean;
-            }
-
-            // Preferred fused path: MultiSlotFusedStep with the raw sinusoidal
-            // timestep encoding as a persistent slot. The learnable
-            // _timestepProjection stays INSIDE the compiled forward closure
-            // (which _plan.Step() replays per row) so its weights participate
-            // in the backward pass. See ooples/AiDotNet#1846.
-            // The fused step resolves lazily created weights itself, so it is tried from the first row: an eager first
-            // row would leave its optimizer moments behind when the plan takes over.
-            if (fusedMapped && DistributedCoordinator is null)
-            {
-                var slots = BuildTabDDPMSlots(numNoisy, actualNoise, catNoisy, catClean, t);
-                if (slots is not null)
-                {
-                    multiSlotStep = _fusedMultiSlotStep ??= new AiDotNet.Training.MultiSlotFusedStep<T>(this);
-                    Tensor<T> ForwardFromSlots(IReadOnlyList<Tensor<T>> s)
-                    {
-                        // s[0] numNoisy, s[1] actualNoise, s[2] catNoisy,
-                        // s[3] catClean, s[4] rawSinusoidalTimeEmbed.
-                        var timeEmbed = _timestepProjection is not null
-                            ? _timestepProjection.Forward(s[4])
-                            : s[4];
-                        var (noisePred, catLogits) = DenoiserForwardFromTensors(s[0], s[2], timeEmbed);
-                        // Concat both heads into a single output tensor so the
-                        // fused-step signature (Tensor<T> forward output) is
-                        // satisfied. Loss closure splits it back.
-                        return Engine.TensorConcatenate(new[] { noisePred, catLogits }, axis: 0);
-                    }
-                    Tensor<T> ComputeLossFromSlots(Tensor<T> pred, IReadOnlyList<Tensor<T>> s)
-                    {
-                        // Split forward output back into (noisePred, catLogits).
-                        int noisePredLen = _numNumericalFeatures > 0 && _numericalOutputHead is not null
-                            ? s[1].Length : 0;
-                        int catLogitsLen = _totalCategoricalWidth > 0 && _categoricalOutputHead is not null
-                            ? s[3].Length : 0;
-                        Tensor<T> noisePredT, catLogitsT;
-                        if (noisePredLen > 0 && catLogitsLen > 0)
-                        {
-                            noisePredT = Engine.TensorSlice(pred, new[] { 0 }, new[] { noisePredLen });
-                            catLogitsT = Engine.TensorSlice(pred, new[] { noisePredLen }, new[] { catLogitsLen });
-                        }
-                        else if (noisePredLen > 0)
-                        {
-                            noisePredT = pred;
-                            catLogitsT = new Tensor<T>(new[] { 0 });
-                        }
-                        else
-                        {
-                            noisePredT = new Tensor<T>(new[] { 0 });
-                            catLogitsT = pred;
-                        }
-                        return ComputeDiffusionLossTapeFromTensors(noisePredT, s[1], catLogitsT, s[3]);
-                    }
-                    if (multiSlotStep.TryStep(
-                            parameterProvider: CollectModelTrainableTensors,
-                            zeroGradAction: null,
-                            freshSlotData: slots,
-                            forward: ForwardFromSlots,
-                            computeLoss: ComputeLossFromSlots,
-                            optimizer: _optimizer,
-                            out T _))
-                    {
-                        continue;
-                    }
-                }
-            }
-
-            // Eager fallback: tape-connected diffusion training step: run the
-            // denoiser forward on the tape, build the TabDDPM hybrid loss
-            // (ε-prediction MSE for the Gaussian-diffused numerical features +
-            // softmax cross-entropy for the multinomial-diffused categorical
-            // features, Kotelnikov et al. 2023), and backpropagate through the
-            // MLP + output heads + timestep projection in one optimizer step.
-            DistributedCoordinator?.EnsureInitialParametersSynchronized(
-                CollectModelTrainableTensors(),
-                InvalidateLayerWeightCaches);
-            using var tape = new GradientTape<T>();
-            var timeEmbed2 = CreateTimestepEmbeddingTensor(t);
-            var (predictedNoise, predictedLogits) = DenoiserForwardTensors(numNoisy, catNoisy, timeEmbed2);
-            var loss = ComputeDiffusionLossTape(predictedNoise, actualNoise, predictedLogits, catClean);
-            BackwardAndStepOnPrecomputedLoss(tape, loss, _optimizer);
-        }
-    }
-
-    /// <summary>Builds the raw sinusoidal timestep encoding (no learnable projection
-    /// applied — that runs INSIDE the compiled forward). Matches the first-half
-    /// of <see cref="CreateTimestepEmbeddingTensor"/>.</summary>
-    private Tensor<T> BuildRawTimestepEmbedding(int timestep)
-    {
-        // [sin(angle_i), cos(angle_i)] with angle_i = timestep * exp(-ln(10000) i / halfDim); an odd dim
-        // leaves the last entry 0.
-        int dim = _options.TimestepEmbeddingDimension;
-        int halfDim = dim / 2;
-        if (halfDim == 0)
-            return new Tensor<T>(new[] { dim });
-        // The angles are formed in double: in a narrow T such as Half, timestep * frequency is off by up to
-        // half a radian.
-        var frequencies = Engine.TensorExp(Engine.TensorMultiplyScalar(
-            Engine.TensorArange<double>(0, halfDim, 1), -Math.Log(10000.0) / halfDim));
-        var angles = Engine.TensorMultiplyScalar(frequencies, (double)timestep);
-        var parts = dim % 2 == 0
-            ? new[] { Engine.TensorSin(angles).Cast<T>(), Engine.TensorCos(angles).Cast<T>() }
-            : new[] { Engine.TensorSin(angles).Cast<T>(), Engine.TensorCos(angles).Cast<T>(), new Tensor<T>(new[] { 1 }) };
-        return Engine.TensorConcatenate(parts, 0);
-    }
-
-    /// <summary>Assembles the persistent-slot data list for the MultiSlotFusedStep
-    /// wire-up. Returns null when any required feature vector's length is zero
-    /// (indicates a degenerate row) so the caller falls back to eager training.</summary>
-    private IReadOnlyList<Tensor<T>>? BuildTabDDPMSlots(
-        Vector<T> numNoisy, Vector<T> actualNoise,
-        Vector<T> catNoisy, Vector<T> catClean, int timestep)
-    {
-        // Degenerate: no features at all — can't run the denoiser.
-        if (numNoisy.Length == 0 && catNoisy.Length == 0) return null;
-
-        // Use zero-length tensors as placeholders for absent modality (matches
-        // the DenoiserForwardTensors branching pattern). MultiSlotFusedStep's
-        // shape-key includes zero-length slots so a shape change in either
-        // modality triggers a plan recompile.
-        return new[]
-        {
-            VectorToTensor(numNoisy),
-            VectorToTensor(actualNoise),
-            VectorToTensor(catNoisy),
-            VectorToTensor(catClean),
-            BuildRawTimestepEmbedding(timestep),
-        };
-    }
-
-    /// <summary>Tensor-input variant of <see cref="DenoiserForwardTensors"/>. Used by the
-    /// MultiSlotFusedStep forward closure so the numerical/categorical/timestep inputs
-    /// are all persistent slots (their references are captured once at trace, their
-    /// data is refreshed per replay).</summary>
-    private (Tensor<T> NoisePred, Tensor<T> CatLogits) DenoiserForwardFromTensors(
-        Tensor<T> numericalNoisy, Tensor<T> categoricalNoisy, Tensor<T> projectedTimeEmbed)
-    {
-        var timeT = projectedTimeEmbed.Rank == 1
-            ? projectedTimeEmbed
-            : Engine.Reshape(projectedTimeEmbed, new[] { projectedTimeEmbed.Length });
-
-        Tensor<T> current;
-        if (numericalNoisy.Length > 0 && categoricalNoisy.Length > 0)
-            current = Engine.TensorConcatenate(new[] { numericalNoisy, categoricalNoisy, timeT }, 0);
-        else if (numericalNoisy.Length > 0)
-            current = Engine.TensorConcatenate(new[] { numericalNoisy, timeT }, 0);
-        else if (categoricalNoisy.Length > 0)
-            current = Engine.TensorConcatenate(new[] { categoricalNoisy, timeT }, 0);
-        else
-            current = timeT;
-
-        foreach (var layer in Layers)
-            current = layer.Forward(current);
-
-        var noisePred = _numericalOutputHead is not null && _numNumericalFeatures > 0
-            ? _numericalOutputHead.Forward(current)
-            : new Tensor<T>(new[] { 0 });
-        var catLogits = _categoricalOutputHead is not null && _totalCategoricalWidth > 0
-            ? _categoricalOutputHead.Forward(current)
-            : new Tensor<T>(new[] { 0 });
-        return (noisePred, catLogits);
-    }
-
-    /// <summary>Tensor-input variant of <see cref="ComputeDiffusionLossTape"/> — target
-    /// noise and target categorical values come in as slot tensors instead of Vector&lt;T&gt;.</summary>
-    private Tensor<T> ComputeDiffusionLossTapeFromTensors(
-        Tensor<T> noisePred, Tensor<T> actualNoise, Tensor<T> catLogits, Tensor<T> catClean)
-    {
-        Tensor<T>? loss = null;
-
-        if (_numNumericalFeatures > 0 && actualNoise.Length > 0)
-        {
-            var pred = noisePred.Rank == 1 ? noisePred : Engine.Reshape(noisePred, new[] { noisePred.Length });
-            var diff = Engine.TensorSubtract(pred, actualNoise);
-            loss = ReduceToScalar(Engine.TensorSquare(diff));
-        }
-
-        if (_totalCategoricalWidth > 0 && catClean.Length > 0)
-        {
-            var logits = catLogits.Rank == 1 ? catLogits : Engine.Reshape(catLogits, new[] { catLogits.Length });
-            int offset = 0;
-            for (int j = 0; j < _numCategoricalFeatures; j++)
-            {
-                int numCats = _categoricalColumnWidths[j];
-                if (numCats > 0)
-                {
-                    var ce = SoftmaxCrossEntropy(logits, catClean, offset, numCats);
-                    loss = loss is null ? ce : Engine.TensorAdd(loss, ce);
-                    offset += numCats;
-                }
+                restored.SetColumn(column, Engine.TensorRound(generated).ToVector());
             }
         }
 
-        return loss ?? ReduceToScalar(Engine.TensorSquare(VectorToTensor(new Vector<T>(1))));
+        return restored;
     }
 
-    /// <summary>
-    /// Tape-connected denoiser forward returning the numerical ε-prediction and
-    /// the categorical logits as <see cref="Tensor{T}"/> outputs (the vector-
-    /// returning <see cref="DenoiserForward"/> is kept for sampling/inference).
-    /// </summary>
-    private (Tensor<T> NoisePred, Tensor<T> CatLogits) DenoiserForwardTensors(
-        Vector<T> numericalFeatures, Vector<T> categoricalFeatures, Tensor<T> timestepEmbed)
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
-        // Build the denoiser input tape-connected. The numerical/categorical
-        // features are leaf data, but the timestep embedding flows through the
-        // learnable _timestepProjection, so CONCATENATE the projected embedding
-        // tensor (rather than flattening everything through a detached Vector) to
-        // keep its gradient path intact — otherwise _timestepProjection never
-        // trains (its forward would happen off-tape).
-        var timeT = timestepEmbed.Rank == 1
-            ? timestepEmbed
-            : Engine.Reshape(timestepEmbed, new[] { timestepEmbed.Length });
-
-        Tensor<T> current;
-        if (numericalFeatures.Length > 0 && categoricalFeatures.Length > 0)
-            current = Engine.TensorConcatenate(new[] { VectorToTensor(numericalFeatures), VectorToTensor(categoricalFeatures), timeT }, 0);
-        else if (numericalFeatures.Length > 0)
-            current = Engine.TensorConcatenate(new[] { VectorToTensor(numericalFeatures), timeT }, 0);
-        else if (categoricalFeatures.Length > 0)
-            current = Engine.TensorConcatenate(new[] { VectorToTensor(categoricalFeatures), timeT }, 0);
-        else
-            current = timeT;
-
-        foreach (var layer in Layers)
+        base.RegisterState(state);
+        // Both were made for the table of the last fit.
+        state.DeclareAfterRestore("TabDDPMGenerator.$process", () =>
         {
-            current = layer.Forward(current);
-        }
-
-        var noisePred = _numericalOutputHead is not null && _numNumericalFeatures > 0
-            ? _numericalOutputHead.Forward(current)
-            : new Tensor<T>([0]);
-        var catLogits = _categoricalOutputHead is not null && _totalCategoricalWidth > 0
-            ? _categoricalOutputHead.Forward(current)
-            : new Tensor<T>([0]);
-        return (noisePred, catLogits);
+            _process = null;
+            _fusedMultiSlotStep?.Dispose();
+            _fusedMultiSlotStep = null;
+        });
     }
-
-    /// <summary>Tape-connected TabDDPM loss: numerical ε-MSE + per-group categorical softmax cross-entropy.</summary>
-    private Tensor<T> ComputeDiffusionLossTape(Tensor<T> noisePred, Vector<T> actualNoise, Tensor<T> catLogits, Vector<T> catClean)
-    {
-        Tensor<T>? loss = null;
-
-        if (_numNumericalFeatures > 0)
-        {
-            var pred = noisePred.Rank == 1 ? noisePred : Engine.Reshape(noisePred, new[] { noisePred.Length });
-            var target = VectorToTensor(actualNoise);
-            var diff = Engine.TensorSubtract(pred, target);
-            loss = ReduceToScalar(Engine.TensorSquare(diff));
-        }
-
-        if (_totalCategoricalWidth > 0)
-        {
-            var logits = catLogits.Rank == 1 ? catLogits : Engine.Reshape(catLogits, new[] { catLogits.Length });
-            var tgt = VectorToTensor(catClean);
-            int offset = 0;
-            for (int j = 0; j < _numCategoricalFeatures; j++)
-            {
-                int numCats = _categoricalColumnWidths[j];
-                if (numCats > 0)
-                {
-                    var ce = SoftmaxCrossEntropy(logits, tgt, offset, numCats);
-                    loss = loss is null ? ce : Engine.TensorAdd(loss, ce);
-                    offset += numCats;
-                }
-            }
-        }
-
-        return loss ?? ReduceToScalar(Engine.TensorSquare(VectorToTensor(new Vector<T>(1))));
-    }
-
-    /// <summary>Tape-connected softmax cross-entropy −Σ target·log(softmax(logit_slice)) over a categorical group.</summary>
-    private Tensor<T> SoftmaxCrossEntropy(Tensor<T> logits, Tensor<T> tgt, int start, int count)
-    {
-        var logitSlice = Engine.TensorSlice(logits, new[] { start }, new[] { count });
-        var tgtSlice = Engine.TensorSlice(tgt, new[] { start }, new[] { count });
-        var logProbs = Engine.TensorLogSoftmax(logitSlice, axis: 0);
-        return Engine.TensorNegate(ReduceToScalar(Engine.TensorMultiply(tgtSlice, logProbs)));
-    }
-
-    /// <summary>Reduces a tensor to a scalar [1] by summing all elements (tape-connected).</summary>
-    private Tensor<T> ReduceToScalar(Tensor<T> t)
-        => Engine.ReduceSum(t, Enumerable.Range(0, t.Shape.Length).ToArray(), keepDims: false);
-
-    #endregion
-
-    #region Backward Pass
-
-    #endregion
-
-    #region Sampling Helpers
-
-    private Matrix<T> InitializeRandomCategories(int numSamples)
-    {
-        // Every category of a column starts at 1 / numCats.
-        if (_totalCategoricalWidth == 0 || numSamples == 0)
-            return new Matrix<T>(numSamples, _totalCategoricalWidth);
-
-        var blockWidth = new int[_totalCategoricalWidth];
-        int offset = 0;
-        foreach (int numCats in _categoricalColumnWidths)
-        {
-            blockWidth.AsSpan(offset, numCats).Fill(numCats);
-            offset += numCats;
-        }
-
-        var uniformRow = Engine.Reshape(
-            Engine.TensorReciprocal(new Tensor<int>(blockWidth, new[] { _totalCategoricalWidth }).Cast<T>()),
-            new[] { 1, _totalCategoricalWidth });
-        return Engine.TensorTile(uniformRow, new[] { numSamples, 1 }).ToMatrix();
-    }
-
-    private Vector<T> DenoiseCategorical(Vector<T> noisyFeats, Vector<T> predictedLogits, int catT)
-    {
-        if (_multinomialDiffusion is null) return noisyFeats;
-
-        // Inputs past the end of either vector read as zero; each block's result is zero-padded to its width.
-        var noisy = PadTo(noisyFeats, _totalCategoricalWidth);
-        var logits = PadTo(predictedLogits, _totalCategoricalWidth);
-        var blocks = new Tensor<T>[_numCategoricalFeatures];
-        int offset = 0;
-
-        for (int j = 0; j < _numCategoricalFeatures; j++)
-        {
-            int numCats = _categoricalColumnWidths[j];
-            var denoised = _multinomialDiffusion.DenoisingStep(
-                noisy.GetSubVector(offset, numCats), logits.GetSubVector(offset, numCats), catT);
-            blocks[j] = Tensor<T>.FromVector(PadTo(denoised, numCats));
-            offset += numCats;
-        }
-
-        return _numCategoricalFeatures == 0
-            ? new Vector<T>(_totalCategoricalWidth)
-            : Engine.TensorConcatenate(blocks, 0).ToVector();
-    }
-
-    #endregion
-
-    #region Data Reconstruction
-
-    private Matrix<T> ReconstructData(Matrix<T> numericalSamples, Matrix<T> categoricalSamples, int numSamples)
-    {
-        if (numSamples == 0 || Columns.Count == 0)
-            return new Matrix<T>(numSamples, Columns.Count);
-
-        // Numerical columns: undo the normalization (x * std + mean), clamp to the fitted range and round
-        // the discrete ones (half to even, as Math.Round).
-        Tensor<T>? numerical = null;
-        if (_numNumericalFeatures > 0)
-        {
-            var shape = new[] { numSamples, _numNumericalFeatures };
-            var restored = Engine.TensorAdd(
-                Engine.TensorMultiply(Tensor<T>.FromMatrix(numericalSamples), Engine.TensorBroadcastTo(_quantileStds, shape)),
-                Engine.TensorBroadcastTo(_quantileMeans, shape));
-            restored = Engine.TensorMax(
-                Engine.TensorBroadcastTo(_numericalMins, shape),
-                Engine.TensorMin(Engine.TensorBroadcastTo(_numericalMaxs, shape), restored));
-            var discrete = Columns.Where(c => c.IsNumerical).Select(c => c.DataType == ColumnDataType.Discrete ? 1 : 0).ToArray();
-            var discreteMask = Engine.TensorBroadcastTo(
-                new Tensor<int>(discrete, new[] { 1, _numNumericalFeatures }).Cast<T>(), shape);
-            numerical = Engine.TensorWhere(discreteMask, Engine.TensorRound(restored), restored);
-        }
-
-        // Categorical columns: the first highest category of each block (NaN never wins).
-        var categoricalTensor = _totalCategoricalWidth > 0 ? Tensor<T>.FromMatrix(categoricalSamples) : null;
-        if (categoricalTensor is not null)
-        {
-            categoricalTensor = Engine.TensorWhere(
-                Engine.TensorIsNan(categoricalTensor),
-                Engine.TensorFullLike(categoricalTensor, NumOps.FromDouble(double.NegativeInfinity)),
-                categoricalTensor);
-        }
-
-        var outputColumns = new Tensor<T>[Columns.Count];
-        int numIdx = 0;
-        int catColIdx = 0;
-        int catOffset = 0;
-        for (int col = 0; col < Columns.Count; col++)
-        {
-            if (Columns[col].IsNumerical && numerical is not null)
-            {
-                outputColumns[col] = Engine.TensorSlice(numerical, new[] { 0, numIdx }, new[] { numSamples, 1 });
-                numIdx++;
-            }
-            else if (Columns[col].IsCategorical && categoricalTensor is not null)
-            {
-                int numCats = _categoricalColumnWidths[catColIdx];
-                var block = Engine.TensorSlice(categoricalTensor, new[] { 0, catOffset }, new[] { numSamples, numCats });
-                outputColumns[col] = Engine.Reshape(Engine.TensorArgMax(block, 1).Cast<T>(), new[] { numSamples, 1 });
-                catOffset += numCats;
-                catColIdx++;
-            }
-            else
-            {
-                outputColumns[col] = new Tensor<T>(new[] { numSamples, 1 });
-            }
-        }
-
-        return Engine.TensorConcatenate(outputColumns, 1).ToMatrix();
-    }
-
-    #endregion
-
-    #region Serialization and Model Metadata (GANDALF Pattern)
 
     /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
@@ -1056,111 +586,14 @@ public partial class TabDDPMGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         {
             AdditionalInfo = new Dictionary<string, object>
             {
+                { "Process", _options.Process.ToString() },
                 { "NumTimesteps", _options.NumTimesteps },
                 { "MLPDimensions", _options.MLPDimensions },
                 { "TimestepEmbeddingDimension", _options.TimestepEmbeddingDimension },
                 { "BatchSize", _options.BatchSize },
-                { "NumNumericalFeatures", _numNumericalFeatures },
-                { "TotalCategoricalWidth", _totalCategoricalWidth },
-                { "DenoiserLayerCount", Layers.Count },
-                { "DenoiserLayerTypes", Layers.Select(l => l.GetType().Name).ToArray() }
+                { "TrainingSteps", _options.TrainingSteps },
             },
-            ModelDataProvider = () => SerializeForMetadata()
+            ModelDataProvider = () => SerializeForMetadata(),
         };
     }
-
-    /// <inheritdoc/>
-
-
-    private static void WriteIntList(BinaryWriter writer, List<int> values)
-    {
-        writer.Write(values.Count);
-        foreach (int value in values) writer.Write(value);
-    }
-
-    private static void ReadIntListInto(BinaryReader reader, List<int> target)
-    {
-        target.Clear();
-        int count = reader.ReadInt32();
-        for (int i = 0; i < count; i++) target.Add(reader.ReadInt32());
-    }
-
-    private static void WriteDoubleArray(BinaryWriter writer, double[] values)
-    {
-        writer.Write(values.Length);
-        foreach (double value in values) writer.Write(value);
-    }
-
-    private static double[] ReadDoubleArray(BinaryReader reader)
-    {
-        int count = reader.ReadInt32();
-        var values = new double[count];
-        for (int i = 0; i < count; i++) values[i] = reader.ReadDouble();
-        return values;
-    }
-
-    /// <inheritdoc/>
-
-
-    #endregion
-
-    #region Input Validation and Column Management
-
-    #endregion
-
-    #region Random Sampling Utilities
-
-    private T SampleStandardNormal()
-    {
-        double u1 = 1.0 - _random.NextDouble();
-        double u2 = _random.NextDouble();
-        double z = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
-        return NumOps.FromDouble(z);
-    }
-
-    #endregion
-
-    #region Helpers
-
-    private static Vector<T> GetMatrixRow(Matrix<T> data, int row)
-        => data.Columns == 0 ? new Vector<T>(0) : data.GetRow(row);
-
-    /// <summary>Overwrites the leading min(columns, values.Length) entries of row <paramref name="row"/>.</summary>
-    private static Matrix<T> SetMatrixRow(Matrix<T> data, int row, Vector<T> values)
-    {
-        int copyLen = Math.Min(data.Columns, values.Length);
-        if (copyLen == 0)
-            return data;
-        var current = data.GetRow(row);
-        var head = values.GetSubVector(0, copyLen);
-        data.SetRow(row, copyLen == data.Columns
-            ? head
-            : AiDotNetEngine.Current.TensorConcatenate(
-                new[] { Tensor<T>.FromVector(head), Tensor<T>.FromVector(current.GetSubVector(copyLen, data.Columns - copyLen)) }, 0)
-                .ToVector());
-        return data;
-    }
-
-    private static Tensor<T> VectorToTensor(Vector<T> v) => Tensor<T>.FromVector(v);
-
-    /// <summary>The first min(length, t.Length) values of <paramref name="t"/>, zero-padded to <paramref name="length"/>.</summary>
-    private static Vector<T> TensorToVector(Tensor<T> t, int length)
-    {
-        int copyLen = Math.Min(length, t.Length);
-        if (copyLen == 0)
-            return new Vector<T>(length);
-        var engine = AiDotNetEngine.Current;
-        var flat = engine.Reshape(t, new[] { t.Length });
-        var head = copyLen == t.Length ? flat : engine.TensorSlice(flat, new[] { 0 }, new[] { copyLen });
-        if (copyLen < length)
-            head = engine.TensorConcatenate(new[] { head, new Tensor<T>(new[] { length - copyLen }) }, 0);
-        return head.ToVector();
-    }
-
-    /// <summary>The first min(length, v.Length) values of <paramref name="v"/>, zero-padded to <paramref name="length"/>.</summary>
-    private static Vector<T> PadTo(Vector<T> v, int length)
-        => v.Length == length ? v : TensorToVector(Tensor<T>.FromVector(v), length);
-
-    #endregion
-
 }

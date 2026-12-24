@@ -1,161 +1,159 @@
+using AiDotNet.Enums;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
-/// Configuration options for TabDDPM (Tabular Denoising Diffusion Probabilistic Model),
-/// a diffusion-based model for generating realistic synthetic tabular data.
+/// Settings of <see cref="AiDotNet.NeuralNetworks.SyntheticData.TabDDPMGenerator{T}"/>, which writes new table rows by removing
+/// noise step by step.
 /// </summary>
 /// <typeparam name="T">The numeric type.</typeparam>
 /// <remarks>
 /// <para>
-/// TabDDPM applies denoising diffusion models to tabular data with separate processes
-/// for numerical and categorical features:
-/// - <b>Gaussian diffusion</b> for continuous/numerical columns (adds Gaussian noise)
-/// - <b>Multinomial diffusion</b> for categorical columns (transitions toward uniform distribution)
-/// - A shared MLP denoiser with timestep embedding predicts the original data from noisy input
+/// Kotelnikov et al. 2023, "TabDDPM: Modelling Tabular Data with Diffusion Models". The paper searches the network and the
+/// training length for each table; the defaults here are the starting configuration the authors ship for their tables
+/// (<c>exp/*/config.toml</c>): two hidden layers of 256, 1000 noise steps with the cosine schedule, 1000 training steps on
+/// batches of 4096 rows, AdamW with a learning rate of 0.001 and a weight decay of 0.00001. Their searches go up to 30000
+/// training steps, so raise <see cref="TrainingSteps"/> first when the rows aren't good enough.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> TabDDPM works by gradually destroying data with noise, then learning
-/// to reverse the process. Think of it like a restoration expert:
-///
-/// <b>Training (learning to restore):</b>
-/// 1. Take a real data row
-/// 2. Add a random amount of noise (more noise = more destroyed)
-/// 3. Tell the model "this was step t out of 1000" and ask it to predict the noise
-/// 4. The model learns to undo any amount of noise
-///
-/// <b>Generation (creating new data):</b>
-/// 1. Start with pure random noise
-/// 2. Ask the model to remove a tiny bit of noise (step 999 to 998)
-/// 3. Repeat 1000 times until you have a clean, realistic row
-///
-/// For numbers: regular Gaussian noise (like static on a TV)
-/// For categories: noise means randomly changing the category toward "equally likely"
-///
-/// Example:
+/// <b>For Beginners:</b> The defaults are a quick start. Rows get better with more training steps and, for a large table, wider
+/// layers.
 /// <code>
-/// var options = new TabDDPMOptions&lt;double&gt;
-/// {
-///     NumTimesteps = 1000,
-///     MLPDimensions = new[] { 256, 256, 256 },
-///     BatchSize = 4096,
-///     Epochs = 1000
-/// };
-/// var tabddpm = new TabDDPMGenerator&lt;double&gt;(options);
+/// var options = new TabDDPMOptions&lt;double&gt; { TrainingSteps = 20000, TargetColumn = 4 };
+/// var generator = new TabDDPMGenerator&lt;double&gt;(architecture, options);
 /// </code>
-/// </para>
-/// <para>
-/// Reference: "TabDDPM: Modelling Tabular Data with Diffusion Models" (Kotelnikov et al., ICML 2023)
 /// </para>
 /// </remarks>
 public class TabDDPMOptions<T> : SyntheticDataGeneratorOptions<T>
 {
+    /// <summary>Creates the authors' starting configuration.</summary>
+    public TabDDPMOptions()
+    {
+        // The authors' training clips no gradients.
+        MaxGradNorm = 0.0;
+    }
+
+    /// <summary>Copies every setting of another instance.</summary>
+    /// <param name="other">The settings to copy.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="other"/> is null.</exception>
+    public TabDDPMOptions(TabDDPMOptions<T> other) : base(other ?? throw new ArgumentNullException(nameof(other)))
+    {
+        Process = other.Process;
+        TargetColumn = other.TargetColumn;
+        MLPDimensions = (int[])other.MLPDimensions.Clone();
+        TimestepEmbeddingDimension = other.TimestepEmbeddingDimension;
+        DropoutRate = other.DropoutRate;
+        NumTimesteps = other.NumTimesteps;
+        BetaSchedule = other.BetaSchedule;
+        BetaStart = other.BetaStart;
+        BetaEnd = other.BetaEnd;
+        TrainingSteps = other.TrainingSteps;
+        BatchSize = other.BatchSize;
+        LearningRate = other.LearningRate;
+        WeightDecay = other.WeightDecay;
+    }
+
+    /// <summary>How noise becomes a row.</summary>
+    /// <value>The paper's diffusion by default.</value>
+    public TabularGenerationProcess Process { get; set; } = TabularGenerationProcess.Diffusion;
+
     /// <summary>
-    /// Gets or sets the number of diffusion timesteps.
+    /// The number of the categorical column that steers the others, counted from 0, or null to treat all columns alike.
     /// </summary>
-    /// <value>The number of timesteps, defaulting to 1000.</value>
+    /// <value>Null by default.</value>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> More timesteps means finer-grained noise addition/removal,
-    /// which generally improves quality but slows down generation. 1000 is standard.
-    /// Fewer steps (100-500) trade quality for speed.
+    /// The paper gives the network the class of a classification table: it learns the other columns for each class, and a new
+    /// row first draws its class as often as the table holds it. This also lets <c>Generate</c> write rows of a chosen class.
+    /// A numeric target needs no setting: as in the paper it is one more numeric column.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> If your table has a column you want to predict later, such as "will leave: yes or no", name it here.
+    /// </para>
+    /// </remarks>
+    public int? TargetColumn { get; set; }
+
+    /// <summary>The widths of the network's hidden layers.</summary>
+    /// <value>256 and 256 by default.</value>
+    public int[] MLPDimensions { get; set; } = [256, 256];
+
+    /// <summary>The length of the vector that tells the network the time, and of the vector a row becomes first.</summary>
+    /// <value>128 by default.</value>
+    public int TimestepEmbeddingDimension { get; set; } = 128;
+
+    /// <summary>The share of values switched off after each hidden layer during training.</summary>
+    /// <value>0 by default.</value>
+    public double DropoutRate { get; set; }
+
+    /// <summary>The number of noise steps, for numbers and categories alike. The flow doesn't use it.</summary>
+    /// <value>1000 by default.</value>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Writing a row takes this many passes through the network, so fewer steps are faster but coarser.
     /// </para>
     /// </remarks>
     public int NumTimesteps { get; set; } = 1000;
 
-    /// <summary>
-    /// Gets or sets the hidden layer sizes for the denoiser MLP.
-    /// </summary>
-    /// <value>Array of layer dimensions. Defaults to [256, 256, 256].</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The denoiser is a multi-layer perceptron (MLP) that predicts
-    /// noise from noisy data + timestep. Wider/deeper networks can learn more complex
-    /// patterns but require more data and compute.
-    /// </para>
-    /// </remarks>
-    public int[] MLPDimensions { get; set; } = [256, 256, 256];
+    /// <summary>How the noise grows from step to step: the cosine schedule, or a straight line. The flow doesn't use it.</summary>
+    /// <value><see cref="Enums.BetaSchedule.SquaredCosine"/> by default.</value>
+    public BetaSchedule BetaSchedule { get; set; } = BetaSchedule.SquaredCosine;
 
-    /// <summary>
-    /// Gets or sets the dropout rate for the denoiser MLP.
-    /// </summary>
-    /// <value>The dropout rate, defaulting to 0.0 (no dropout).</value>
-    public double DropoutRate { get; set; } = 0.0;
-
-    /// <summary>
-    /// Gets or sets the beta (noise variance) schedule type.
-    /// </summary>
-    /// <value>The schedule type: "linear" or "cosine". Defaults to "linear".</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This controls how noise increases over the diffusion steps:
-    /// - <b>"linear"</b>: Noise increases at a constant rate (standard DDPM)
-    /// - <b>"cosine"</b>: Noise increases slowly at first, then accelerates (often better quality)
-    /// </para>
-    /// </remarks>
-    public string BetaSchedule { get; set; } = "linear";
-
-    /// <summary>
-    /// Gets or sets the starting value of the beta schedule.
-    /// </summary>
-    /// <value>The beta start value, defaulting to 1e-4.</value>
+    /// <summary>The noise of the first step of the linear schedule, for 1000 steps.</summary>
+    /// <value>0.0001 by default. With another number of steps it is scaled by 1000 / steps, as the authors do.</value>
     public double BetaStart { get; set; } = 1e-4;
 
-    /// <summary>
-    /// Gets or sets the ending value of the beta schedule.
-    /// </summary>
-    /// <value>The beta end value, defaulting to 0.02.</value>
+    /// <summary>The noise of the last step of the linear schedule, for 1000 steps.</summary>
+    /// <value>0.02 by default. With another number of steps it is scaled by 1000 / steps, as the authors do.</value>
     public double BetaEnd { get; set; } = 0.02;
 
-    /// <summary>
-    /// Gets or sets the training batch size.
-    /// </summary>
-    /// <value>The batch size, defaulting to 4096.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> TabDDPM typically uses larger batch sizes than CTGAN/TVAE
-    /// because diffusion models benefit from batch statistics. Adjust based on your
-    /// available memory and dataset size.
-    /// </para>
-    /// </remarks>
+    /// <summary>The number of training steps, one batch each, of a fit that names no number of epochs.</summary>
+    /// <value>1000 by default.</value>
+    public int TrainingSteps { get; set; } = 1000;
+
+    /// <summary>The number of rows of a training step, and of the rows written at once.</summary>
+    /// <value>4096 by default; a smaller table is one batch.</value>
     public int BatchSize { get; set; } = 4096;
 
-    /// <summary>
-    /// Gets or sets the number of training epochs.
-    /// </summary>
-    /// <value>The number of epochs, defaulting to 1000.</value>
-    public int Epochs { get; set; } = 1000;
-
-    /// <summary>
-    /// Gets or sets the learning rate for the optimizer.
-    /// </summary>
-    /// <value>The learning rate, defaulting to 1e-3.</value>
+    /// <summary>The learning rate of the first step; it falls in a straight line to 0 at the end of the training.</summary>
+    /// <value>0.001 by default.</value>
     public double LearningRate { get; set; } = 1e-3;
 
-    /// <summary>
-    /// Gets or sets the number of diffusion steps for the multinomial (categorical) diffusion process.
-    /// </summary>
-    /// <value>Number of categorical diffusion steps, defaulting to 100.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Categories need fewer steps than numbers because the noise
-    /// process is simpler (gradually mixing toward uniform distribution). Using fewer
-    /// steps for categories speeds up training without losing quality.
-    /// </para>
-    /// </remarks>
-    public int NumCategoricalDiffusionSteps { get; set; } = 100;
+    /// <summary>How strongly AdamW pulls every weight towards zero.</summary>
+    /// <value>0.00001 by default.</value>
+    public double WeightDecay { get; set; } = 1e-5;
 
-    /// <summary>
-    /// Gets or sets the dimension of the timestep embedding.
-    /// </summary>
-    /// <value>The timestep embedding dimension, defaulting to 128.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The model needs to know "how noisy is this input?"
-    /// The timestep is converted to a rich vector representation using sinusoidal
-    /// positional encoding (like in transformers). This dimension controls how
-    /// detailed that representation is.
-    /// </para>
-    /// </remarks>
-    public int TimestepEmbeddingDimension { get; set; } = 128;
+    /// <summary>Checks the settings.</summary>
+    /// <exception cref="ArgumentException">A setting has a value the generator can't work with.</exception>
+    public void Validate()
+    {
+        if (!Enum.IsDefined(typeof(TabularGenerationProcess), Process))
+            throw new ArgumentException($"{nameof(Process)} has the unknown value {(int)Process}.", nameof(Process));
+        if (BetaSchedule != BetaSchedule.SquaredCosine && BetaSchedule != BetaSchedule.Linear)
+            throw new ArgumentException(
+                $"{nameof(BetaSchedule)} is {BetaSchedule}; TabDDPM has the schedules SquaredCosine and Linear.", nameof(BetaSchedule));
+        if (TargetColumn < 0)
+            throw new ArgumentException($"{nameof(TargetColumn)} is {TargetColumn}; columns are counted from 0.", nameof(TargetColumn));
+        if (MLPDimensions is null || MLPDimensions.Length == 0 || Array.Exists(MLPDimensions, width => width <= 0))
+            throw new ArgumentException($"{nameof(MLPDimensions)} needs at least one width, each above 0.", nameof(MLPDimensions));
+        RequirePositive(TimestepEmbeddingDimension, nameof(TimestepEmbeddingDimension), 2);
+        RequirePositive(NumTimesteps, nameof(NumTimesteps), 2);
+        RequirePositive(TrainingSteps, nameof(TrainingSteps), 1);
+        RequirePositive(BatchSize, nameof(BatchSize), 1);
+        if (!(DropoutRate >= 0 && DropoutRate < 1))
+            throw new ArgumentException($"{nameof(DropoutRate)} is {DropoutRate}; it must be at least 0 and below 1.", nameof(DropoutRate));
+        if (!(LearningRate > 0) || double.IsInfinity(LearningRate))
+            throw new ArgumentException($"{nameof(LearningRate)} is {LearningRate}; it must be above 0.", nameof(LearningRate));
+        if (!(WeightDecay >= 0) || double.IsInfinity(WeightDecay))
+            throw new ArgumentException($"{nameof(WeightDecay)} is {WeightDecay}; it must be 0 or more.", nameof(WeightDecay));
+        double scale = 1000.0 / NumTimesteps;
+        if (BetaSchedule == BetaSchedule.Linear && !(BetaStart > 0 && BetaEnd >= BetaStart && scale * BetaEnd < 1))
+            throw new ArgumentException(
+                $"The linear schedule needs 0 < {nameof(BetaStart)} <= {nameof(BetaEnd)} and 1000 / {nameof(NumTimesteps)} * "
+                + $"{nameof(BetaEnd)} below 1; they are {BetaStart}, {BetaEnd} and {scale * BetaEnd}.", nameof(BetaEnd));
+    }
 
+    private static void RequirePositive(int value, string name, int minimum)
+    {
+        if (value < minimum) throw new ArgumentException($"{name} is {value}; it must be at least {minimum}.", name);
+    }
 }

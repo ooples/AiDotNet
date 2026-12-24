@@ -976,14 +976,10 @@ public class SyntheticTabularGeneratorIntegrationTests
         var restored = new TabDDPMGenerator<double>(arch, options);
         restored.Deserialize(bytes);
 
-        // The output heads and timestep projection live outside the base Layers collection;
-        // verify they survive serialization rather than reverting to fresh random weights.
-        AssertAuxLayerPreserved(generator, restored, "_numericalOutputHead");
-        AssertAuxLayerPreserved(generator, restored, "_categoricalOutputHead");
-        AssertAuxLayerPreserved(generator, restored, "_timestepProjection");
+        Assert.Equal(generator.GetParameters().ToArray(), restored.GetParameters().ToArray());
 
         // End-to-end: the restored model must be able to generate valid data, which requires the
-        // column layout, quantile statistics and diffusion processes to have been restored.
+        // column layout, quantiles and values to have been restored.
         var regenerated = restored.Generate(GenSamples);
         ValidateGeneratedData(regenerated, GenSamples, TotalCols, "TabDDPM (restored)");
     }
@@ -1050,29 +1046,6 @@ public class SyntheticTabularGeneratorIntegrationTests
         // yield an empty/garbage result).
         var regenerated = restored.Generate(GenSamples);
         ValidateGeneratedData(regenerated, GenSamples, TotalCols, "TabSyn (restored)");
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task TabFlowGenerator_FitAndGenerate_ProducesValidOutput()
-    {
-        var (data, columns) = CreateTestData();
-        var arch = CreateArchitecture(TotalCols, TotalCols);
-        var options = new TabFlowOptions<double>
-        {
-            Seed = Seed,
-            MLPDimensions = [64, 64],
-            NumSteps = 10,
-            BatchSize = 50,
-            VGMModes = 3
-        };
-
-        var generator = new TabFlowGenerator<double>(arch, options);
-        generator.Fit(data, columns, FewEpochs);
-
-        Assert.True(generator.IsFitted);
-
-        var generated = generator.Generate(GenSamples);
-        ValidateGeneratedData(generated, GenSamples, TotalCols, "TabFlow");
     }
 
     [Fact(Timeout = 120000)]
@@ -1171,30 +1144,6 @@ public class SyntheticTabularGeneratorIntegrationTests
 
         var generated = generator.Generate(GenSamples);
         ValidateGeneratedData(generated, GenSamples, TotalCols, "REaLTabFormer");
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task TabTransformerGenGenerator_FitAndGenerate_ProducesValidOutput()
-    {
-        var (data, columns) = CreateTestData();
-        var arch = CreateArchitecture(TotalCols, TotalCols);
-        var options = new TabTransformerGenOptions<double>
-        {
-            Seed = Seed,
-            EmbeddingDimension = 32,
-            NumHeads = 2,
-            NumLayers = 2,
-            FeedForwardDimension = 64,
-            BatchSize = 50
-        };
-
-        var generator = new TabTransformerGenGenerator<double>(arch, options);
-        generator.Fit(data, columns, FewEpochs);
-
-        Assert.True(generator.IsFitted);
-
-        var generated = generator.Generate(GenSamples);
-        ValidateGeneratedData(generated, GenSamples, TotalCols, "TabTransformerGen");
     }
 
     [Fact(Timeout = 120000)]

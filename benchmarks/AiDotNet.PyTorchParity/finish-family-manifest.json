@@ -5627,10 +5627,6 @@
       "sha256": "2906344049d8bcbec733963b4e17dfbf562fdbd352a708018715015250b86dc6"
     },
     {
-      "path": "src/NeuralNetworks/SyntheticData/TabFlowGenerator.cs",
-      "sha256": "ec30fe05f8bb021d7b9842522f2cff71452c91b0ebebe2fb9bc6659971fb2ef4"
-    },
-    {
       "path": "src/NeuralNetworks/SyntheticData/TableGANGenerator.cs",
       "sha256": "aa565193d8e39dfc6c92020939487dd0bb5c0b80ad1bdbbf0197cc7f0e7edc4f"
     },
@@ -5641,10 +5637,6 @@
     {
       "path": "src/NeuralNetworks/SyntheticData/TabSynGenerator.cs",
       "sha256": "b9e077148418232cc80a5de2f544ef6c1d51d1c8d89655446a41802a0f639764"
-    },
-    {
-      "path": "src/NeuralNetworks/SyntheticData/TabTransformerGenGenerator.cs",
-      "sha256": "5cb303ab0661cbe6f998d4b7202fc34a057acd8d0dbcb0c3fcb8dcea0fc03e3e"
     },
     {
       "path": "src/NeuralNetworks/SyntheticData/TimeGANGenerator.cs",

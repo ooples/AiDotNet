@@ -56,7 +56,7 @@ public abstract partial class NeuralSyntheticTabularGeneratorBase<T> : NeuralNet
     /// <inheritdoc />
     public bool IsFitted { get; private set; }
 
-    /// <summary>The number of epochs of a fit that names none.</summary>
+    /// <summary>The number of epochs of a fit that names none, or 0 when the options count training steps instead.</summary>
     protected abstract int DefaultEpochs { get; }
 
     /// <summary>The generator's own options.</summary>
@@ -92,6 +92,67 @@ public abstract partial class NeuralSyntheticTabularGeneratorBase<T> : NeuralNet
     void IFitsTable<T>.FitTable(Matrix<T> table, CancellationToken cancellationToken)
         => FitCore(table, GeneratorOptions.Columns ?? GeneratorTable<T>.DetectColumns(table), null, cancellationToken);
 
+    bool IFitsTable<T>.ReadsStreams => ReadsStreams;
+
+    void IFitsTable<T>.FitStream(StreamedTable<T> table, CancellationToken cancellationToken)
+    {
+        if (!ReadsStreams)
+            throw new NotSupportedException($"{GetType().Name.Split('`')[0]} needs the whole table in memory.");
+        cancellationToken.ThrowIfCancellationRequested();
+        var given = GeneratorOptions.Columns;
+        if (given is not null) GeneratorTable<T>.Validate(new Matrix<T>(1, table.Columns), given, 1, 1);
+
+        IsFitted = false;
+        _columns = new List<ColumnMetadata>();
+        _isFitting = true;
+        var prepared = new List<ColumnMetadata>(table.Columns);
+        try
+        {
+            foreach (var (first, cells) in table.ColumnGroups())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var group = PrepareColumns(cells, given is null
+                    ? GeneratorTable<T>.DetectColumns(cells)
+                    : given.Skip(first).Take(cells.Columns).ToList());
+                var encoded = GeneratorTable<T>.Encode(cells, group, allowMissing: false);
+                foreach (var column in group)
+                {
+                    column.ColumnIndex += first;
+                    if (given is null) column.Name = $"column_{column.ColumnIndex}";
+                }
+
+                prepared.AddRange(group);
+                LearnColumns(first, encoded, group);
+            }
+
+            _columns = prepared;
+            FitStreamInternal(table, cancellationToken);
+            IsFitted = true;
+        }
+        finally
+        {
+            _isFitting = false;
+            if (!IsFitted) _columns = new List<ColumnMetadata>();
+        }
+    }
+
+    /// <summary>Whether the generator can learn from a table that doesn't fit in memory.</summary>
+    private protected virtual bool ReadsStreams => false;
+
+    /// <summary>Takes what the generator needs to know of some columns before it trains on a stream.</summary>
+    /// <param name="first">The number of the first of them. The groups come in order, starting with column 0.</param>
+    /// <param name="cells">All rows of these columns, with category numbers in the categorical ones.</param>
+    /// <param name="columns">The prepared descriptions of these columns.</param>
+    private protected virtual void LearnColumns(int first, Matrix<T> cells, IReadOnlyList<ColumnMetadata> columns)
+    {
+    }
+
+    /// <summary>Trains on a stream, after <see cref="LearnColumns"/> has seen every column.</summary>
+    /// <param name="table">The caller's table; its blocks need <see cref="GeneratorTable{T}.Encode"/>.</param>
+    /// <param name="cancellationToken">Stops the training between two steps.</param>
+    private protected virtual void FitStreamInternal(StreamedTable<T> table, CancellationToken cancellationToken)
+        => throw new NotSupportedException($"{GetType().Name.Split('`')[0]} needs the whole table in memory.");
+
     /// <inheritdoc />
     public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
     {
@@ -122,7 +183,7 @@ public abstract partial class NeuralSyntheticTabularGeneratorBase<T> : NeuralNet
     /// <summary>Trains the generator.</summary>
     /// <param name="data">The table, with category numbers in the categorical columns.</param>
     /// <param name="columns">The prepared column descriptions, the same as <see cref="Columns"/>.</param>
-    /// <param name="epochs">Number of training epochs.</param>
+    /// <param name="epochs">Number of training epochs, or 0 for the number of training steps in the options.</param>
     /// <param name="cancellationToken">Stops the training between two epochs.</param>
     protected abstract void FitInternal(
         Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken);
@@ -157,7 +218,7 @@ public abstract partial class NeuralSyntheticTabularGeneratorBase<T> : NeuralNet
     {
         cancellationToken.ThrowIfCancellationRequested();
         int epochCount = epochs ?? DefaultEpochs;
-        GeneratorTable<T>.Validate(data, columns, epochCount, MinimumEpochs);
+        GeneratorTable<T>.Validate(data, columns, epochs ?? Math.Max(epochCount, MinimumEpochs), MinimumEpochs);
         CheckFit(data, columns, epochCount);
         var prepared = PrepareColumns(data, columns);
         var table = GeneratorTable<T>.Encode(data, prepared, SupportsMissingValues);

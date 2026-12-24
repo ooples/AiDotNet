@@ -9,7 +9,7 @@ namespace AiDotNet.Tests.IntegrationTests.SyntheticData;
 internal static class SyntheticGanOptionFixture
 {
     internal static bool Handles<T>(INeuralNetworkModel<T> model) => model is CTABGANPlusGenerator<T> or CopulaGANGenerator<T> or CausalGANGenerator<T> or PATEGANGenerator<T>
-        or OCTGANGenerator<T> or DPCTGANGenerator<T>;
+        or OCTGANGenerator<T> or DPCTGANGenerator<T> or TabDDPMGenerator<T>;
 
     internal static void PrepareOptions(ModelOptions options, string option)
     {
@@ -35,6 +35,19 @@ internal static class SyntheticGanOptionFixture
             // The public domain of Data: declared, so the accountant's epsilon can be read.
             type.GetProperty("DomainLowerBounds")?.SetValue(options, Bounds(type, -1));
             type.GetProperty("DomainUpperBounds")?.SetValue(options, Bounds(type, 2));
+            return;
+        }
+        if (definition == typeof(TabDDPMOptions<>))
+        {
+            type.GetProperty("MLPDimensions")?.SetValue(options, new[] { 8 });
+            type.GetProperty("TimestepEmbeddingDimension")?.SetValue(options, 8);
+            type.GetProperty("NumTimesteps")?.SetValue(options, 6);
+            type.GetProperty("TrainingSteps")?.SetValue(options, 4);
+            type.GetProperty("BatchSize")?.SetValue(options, 6);
+            // Only the linear schedule has a start and an end; with 6 steps its end is scaled by 1000 / 6.
+            if (option is not ("BetaStart" or "BetaEnd")) return;
+            type.GetProperty("BetaEnd")?.SetValue(options, 0.001);
+            type.GetProperty("BetaSchedule")?.SetValue(options, BetaSchedule.Linear);
             return;
         }
         if (definition != typeof(CTABGANPlusOptions<>) && definition != typeof(CopulaGANOptions<>) && definition != typeof(CausalGANOptions<>)
@@ -104,6 +117,7 @@ internal static class SyntheticGanOptionFixture
                 FitOrRefuse<T, InvalidOperationException>(pate, data, columns,
                     pate.Options.AllowNonPrivateTraining || pate.Options.DomainLowerBounds is not null);
                 break;
+            case TabDDPMGenerator<T> ddpm: ddpm.Fit(data, columns); break;
             case OCTGANGenerator<T> oct: oct.Fit(data, columns); break;
             case DPCTGANGenerator<T> dp: FitOrRefuse<T, NotSupportedException>(dp, data, columns, dp.Options.AllowNonPrivateTraining); break;
         }
@@ -121,7 +135,7 @@ internal static class SyntheticGanOptionFixture
     {
         var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
         bool fitted = model switch { CTABGANPlusGenerator<T> ctab => ctab.IsFitted, CopulaGANGenerator<T> copula => copula.IsFitted, CausalGANGenerator<T> causal => causal.IsFitted, PATEGANGenerator<T> pate => pate.IsFitted,
-            OCTGANGenerator<T> oct => oct.IsFitted, DPCTGANGenerator<T> dp => dp.IsFitted, _ => false };
+            OCTGANGenerator<T> oct => oct.IsFitted, DPCTGANGenerator<T> dp => dp.IsFitted, TabDDPMGenerator<T> ddpm => ddpm.IsFitted, _ => false };
         if (fitted)
         {
             var rows = ((ISyntheticTabularGenerator<T>)model).Generate(4);

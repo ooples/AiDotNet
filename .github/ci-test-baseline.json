@@ -633,9 +633,6 @@
                          "identity":  "AiDotNet.Tests.ModelFamilyTests.Generated.TabNetTests::AiDotNet.Tests.ModelFamilyTests.Generated.TabNetTests.TrainingStep_ShouldDependOnTheTarget"
                      },
                      {
-                         "identity":  "AiDotNet.Tests.ModelFamilyTests.Generated.TabTransformerGenGeneratorTests::AiDotNet.Tests.ModelFamilyTests.Generated.TabTransformerGenGeneratorTests.Clone_ShouldProduceIdenticalOutput"
-                     },
-                     {
                          "identity":  "AiDotNet.Tests.ModelFamilyTests.Generated.TabTransformerTests::AiDotNet.Tests.ModelFamilyTests.Generated.TabTransformerTests.Gradients_MatchFiniteDifference"
                      },
                      {
