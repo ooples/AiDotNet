@@ -535,7 +535,7 @@ public class SavedModelRowsTests
 
     private static SVMBase<double> SupportVectors(bool nu)
     {
-        var options = new SVMOptions<double> { Kernel = KernelType.RBF };
+        var options = new SVMOptions<double> { Kernel = KernelType.RBF, Probability = true };
         return nu ? new NuSupportVectorClassifier<double>(options, nu: 0.3) : new SupportVectorClassifier<double>(options);
     }
 
