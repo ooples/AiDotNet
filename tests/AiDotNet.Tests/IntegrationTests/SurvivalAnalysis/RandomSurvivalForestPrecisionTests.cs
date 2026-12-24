@@ -1,3 +1,4 @@
+using AiDotNet.Models.Options;
 using System;
 using System.Reflection;
 using AiDotNet.SurvivalAnalysis;
@@ -39,7 +40,7 @@ public class RandomSurvivalForestPrecisionTests
             "ComputeLogRankStatistic", BindingFlags.NonPublic | BindingFlags.Instance);
         Assert.NotNull(method);
 
-        var forest = new RandomSurvivalForest<double>(numTrees: 1, seed: 7);
+        var forest = new RandomSurvivalForest<double>(new RandomSurvivalForestOptions { NumTrees = 1, Seed = 7 });
         object? raw = method?.Invoke(forest, new object[] { times, events, left, right });
         double actual = Assert.IsType<double>(raw);
 
@@ -95,7 +96,7 @@ public class RandomSurvivalForestPrecisionTests
     {
         var (x, times, events, _, _) = ScikitSurvivalToySet();
         var forest = new RandomSurvivalForest<double>(
-            numTrees: 3, maxDepth: 50, minSamplesLeaf: 3, maxFeatures: 2, seed: 0, bootstrap: false);
+            new RandomSurvivalForestOptions { NumTrees = 3, MaxDepth = 50, MinSamplesLeaf = 3, MaxFeatures = 2, Seed = 0, Bootstrap = false });
         forest.FitSurvival(x, times, events);
         return forest;
     }
@@ -119,7 +120,7 @@ public class RandomSurvivalForestPrecisionTests
         // time per block the forest must be the same as with all event times at once.
         var (x, times, events, query, _) = ScikitSurvivalToySet();
         var forest = new RandomSurvivalForest<double>(
-            numTrees: 3, maxDepth: 50, minSamplesLeaf: 3, maxFeatures: 2, seed: 0, bootstrap: false)
+            new RandomSurvivalForestOptions { NumTrees = 3, MaxDepth = 50, MinSamplesLeaf = 3, MaxFeatures = 2, Seed = 0, Bootstrap = false })
         {
             SplitBlockElements = 1,
         };
