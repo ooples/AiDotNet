@@ -241,7 +241,6 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
             // tensors went through one Predict call each, OOM-prone on NN
             // models. NeuralBatchHelper dispatches NN -> PredictInBatches,
             // everything else -> Predict unchanged.
-            var outerValidationY = InputHelper<T, TOutput>.GetBatch(y, validationIndices);
             var validationFeatures = SelectedColumns(prepared.Features(outerValidationX), selectedFeatures);
             var validationPredictions = NeuralBatchHelper.PredictMaybeBatched(bestModel, validationFeatures);
 
