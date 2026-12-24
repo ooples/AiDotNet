@@ -9,6 +9,14 @@ namespace AiDotNet.Models.Options;
 /// <remarks>
 /// <para><b>For Beginners:</b> Each level looks at the series with half the sharpness of the one before. More levels give a
 /// smoother trend.</para>
+/// <para><b>Reference.</b> Mallat (1989) describes the
+/// <a href="https://www.di.ens.fr/~mallat/papiers/MallatTheory89.pdf">multiresolution filter bank</a>.
+/// The configuration defaults below are AiDotNet choices.</para>
+/// <para><b>Architecture and size.</b> Each level filters the approximation into a smoother approximation
+/// and a detail band. For an input of N values and F filter taps, DWT stores floor((N + F − 1) / 2)
+/// values in each band at the first level and repeats on the shorter approximation. SWT and MODWT retain
+/// the full length at every level. With J levels they store N × (J + 1) coefficients across the details
+/// and final approximation. Longer filters require more operations per coefficient.</para>
 /// </remarks>
 public class WaveletDecompositionOptions<T> : ModelOptions
 {
@@ -32,7 +40,7 @@ public class WaveletDecompositionOptions<T> : ModelOptions
     /// <summary>
     /// Gets or sets the wavelet.
     /// </summary>
-    /// <value>The default, null, is the Haar wavelet. It must be a discrete wavelet that can be inverted, such as Haar,
+    /// <value>The default of null selects Haar for its short two-tap filters. Choose an invertible discrete wavelet such as Haar,
     /// Daubechies, Symlet, Coiflet, Fejer-Korovkin or biorthogonal ones.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Haar finds jumps. A Daubechies wavelet of order 8 gives a smoother trend.</para>
@@ -42,7 +50,7 @@ public class WaveletDecompositionOptions<T> : ModelOptions
     /// <summary>
     /// Gets or sets how many levels are split off.
     /// </summary>
-    /// <value>At least 1; 3 by default.</value>
+    /// <value>At least 1. The default of 3 separates three scales of detail while keeping the number of bands small.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> The trend then follows what lasts longer than about 2 to the power of this number
     /// observations: 8 for three levels.</para>
@@ -52,7 +60,7 @@ public class WaveletDecompositionOptions<T> : ModelOptions
     /// <summary>
     /// Gets or sets the kind of transform.
     /// </summary>
-    /// <value>DWT by default.</value>
+    /// <value>DWT by default to keep the coefficient arrays compact through downsampling.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> DWT stores as few numbers as possible, but its parts change when the series is shifted by one
     /// observation. MODWT does not have that problem and suits most analyses of a time series.</para>
@@ -62,7 +70,8 @@ public class WaveletDecompositionOptions<T> : ModelOptions
     /// <summary>
     /// Gets or sets the length of the approximation at which the DWT stops, even if more levels are asked for.
     /// </summary>
-    /// <value>At least 1; 2 by default. The other transforms do not shorten the approximation and do not use it.</value>
+    /// <value>At least 1. The default of 2 stops further splitting once at most a pair of values remains.
+    /// The other transforms do not shorten the approximation and ignore this setting.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Each level of the DWT halves the approximation. This keeps a short series from being halved
     /// until almost nothing is left.</para>

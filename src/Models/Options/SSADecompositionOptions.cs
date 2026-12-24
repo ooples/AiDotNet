@@ -10,6 +10,15 @@ namespace AiDotNet.Models.Options;
 /// <para><b>For Beginners:</b> The defaults work for a first look: the method finds the patterns and sorts them into trend,
 /// seasonal and the rest by itself. To decide yourself, look at the singular values and set <see cref="TrendComponents"/> and
 /// <see cref="SeasonalComponents"/>.</para>
+/// <para><b>Reference.</b> Golyandina, Nekrutkin and Zhigljavsky (2001),
+/// <a href="https://doi.org/10.1201/9781420035841">Analysis of Time Series Structure</a>,
+/// describe the embedding, decomposition, grouping and diagonal averaging steps of basic SSA.</para>
+/// <para><b>Architecture and size.</b> For N observations and a window of length L, the trajectory matrix
+/// contains L × K values with K = N − L + 1. Basic SSA decomposes this matrix into at most min(L, K)
+/// components. Toeplitz SSA uses an L × L lag matrix and has L components. Sequential SSA repeats the
+/// analysis on the detrended series. Each retained component stores a length-L pattern and a length-K
+/// course. A smaller window reduces matrix storage when starting at half the series length. Keeping
+/// fewer components reduces the stored factors after decomposition.</para>
 /// </remarks>
 public class SSADecompositionOptions<T> : ModelOptions
 {
@@ -34,7 +43,8 @@ public class SSADecompositionOptions<T> : ModelOptions
     /// <summary>
     /// Gets or sets how many successive observations the method looks at together.
     /// </summary>
-    /// <value>Between 2 and the length of the series less 1. The default, null, is half the length.</value>
+    /// <value>From 2 to N − 1. With the default of null, AiDotNet uses half the series length rounded down,
+    /// with a minimum of 2, to balance the dimensions of the trajectory matrix.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> A pattern that repeats less often than once per window cannot be told from the trend. For
     /// seasonal data choose a multiple of the season, for example 24 or 36 for monthly data.</para>
@@ -44,7 +54,8 @@ public class SSADecompositionOptions<T> : ModelOptions
     /// <summary>
     /// Gets or sets how many components, the strongest first, are kept apart.
     /// </summary>
-    /// <value>The default, null, keeps 50, or all of them when there are fewer. What the others hold goes into the residual.</value>
+    /// <value>The default of null keeps up to 50 components. This implementation cap bounds the number of
+    /// stored factors. The remaining components contribute to the residual.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> A straight line needs two components and a seasonal wave needs two for each frequency in it,
     /// so most series need fewer than 20.</para>
@@ -54,7 +65,7 @@ public class SSADecompositionOptions<T> : ModelOptions
     /// <summary>
     /// Gets or sets the variant of the method.
     /// </summary>
-    /// <value>Basic by default.</value>
+    /// <value>The default is Basic, the standard SSA method in the reference.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Basic suits most series. Toeplitz is for a series without a trend, whose behaviour does not
     /// change over time. Sequential removes the trend first and looks for the season in what is left, which helps when the
@@ -68,6 +79,7 @@ public class SSADecompositionOptions<T> : ModelOptions
     /// <value>Their indexes, 0 for the strongest. The default, null, takes the components that vary more slowly than once per
     /// window and stand out from noise. An empty array gives a trend of zeros.</value>
     /// <remarks>
+    /// <para>Automatic trend selection is an AiDotNet heuristic for series without an explicit grouping.</para>
     /// <para><b>For Beginners:</b> Look at <c>Reconstruct(0)</c>, <c>Reconstruct(1)</c> and so on, and list the ones that move
     /// slowly.</para>
     /// </remarks>
@@ -79,6 +91,7 @@ public class SSADecompositionOptions<T> : ModelOptions
     /// <value>Their indexes, 0 for the strongest. The default, null, takes every other component that stands out from noise. An
     /// empty array gives a seasonal part of zeros.</value>
     /// <remarks>
+    /// <para>AiDotNet uses this default grouping to leave weak components in the residual.</para>
     /// <para><b>For Beginners:</b> A seasonal wave comes as two components of nearly the same strength; list both. With the
     /// Sequential algorithm these are the components of the series without its trend.</para>
     /// </remarks>
