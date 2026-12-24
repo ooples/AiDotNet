@@ -99,6 +99,7 @@ internal static class DynamicRegressionEstimation
         for (int round = 0; round < MaxAlternations; round++)
         {
             var before = (double[])slopes.Clone();
+            double meanBefore = mean;
             double[][] whitened = Array.ConvertAll(x, column => Whitened(errors, column));
             double[]? whiteOnes = withMean ? Whitened(errors, ones) : null;
             Descend(Whitened(errors, y), whitened, whiteOnes, penalty, slopes, ref mean);
@@ -113,10 +114,12 @@ internal static class DynamicRegressionEstimation
             SarimaxParameters fitted = SarimaxEstimation.Fit(
                 form, rest, Array.Empty<double[]>(), Array.Empty<int>(), maxIterations, tolerance, cancellation);
             errors = new SarimaxParameters(stationary) { Ar = fitted.Ar, Ma = fitted.Ma, Variance = fitted.Variance };
-            double moved = 0.0;
+            double moved = whiteOnes is null ? 0.0 : Math.Abs(mean - meanBefore) * Norm(whiteOnes);
             for (int k = 0; k < slopes.Length; k++) moved = Math.Max(moved, Math.Abs(slopes[k] - before[k]) * Norm(whitened[k]));
             if (form.Coefficients == 0 || cancellation.IsCancellationRequested) break;
-            if (moved <= 1e-10 * Math.Sqrt(y.Length * Math.Max(fitted.Variance, 1e-300))) break;
+            // The first round weighs the rows as if the errors were white, so what it finds has yet to be fitted under the
+            // error model, even where the penalty keeps every slope at zero.
+            if (round > 0 && moved <= 1e-10 * Math.Sqrt(y.Length * Math.Max(fitted.Variance, 1e-300))) break;
         }
 
         return (mean, slopes, errors);
