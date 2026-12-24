@@ -121,7 +121,7 @@ internal abstract class BlockQuantizedStreamingOptimizer<T>
 
     public void SetLearningRate(double learningRate)
     {
-        if (learningRate > 0.0 && !double.IsNaN(learningRate) && !double.IsInfinity(learningRate))
+        if (learningRate >= 0.0 && !double.IsNaN(learningRate) && !double.IsInfinity(learningRate))
         {
             _learningRate = learningRate;
         }

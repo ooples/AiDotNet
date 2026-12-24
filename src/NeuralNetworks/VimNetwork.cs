@@ -74,12 +74,16 @@ internal sealed record VimConfiguration
 internal sealed class VimNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+
+    // A model can be trained on a GPU and asked for CPU predictions later.
+    // Direct calls outside a builder scope keep the engine the caller supplied.
+    internal IEngine Engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _owned = new();
 
     public VimNetwork(IEngine engine, List<LayerBase<T>> layers, VimConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.GridHeight <= 0 || c.GridWidth <= 0)
@@ -158,10 +162,10 @@ internal sealed class VimNetwork<T>
     {
         int batch = x.Shape[0], tokens = x.Shape[1], d = x.Shape[2];
         var shape = new[] { batch, tokens, d };
-        var rotated = _engine.Reshape(_engine.TensorMatMul(_engine.Reshape(x, new[] { batch * tokens, d }), _rotateHalf!), shape);
-        return _engine.TensorAdd(
-            _engine.TensorMultiply(x, Broadcast(_ropeCos!, new[] { 1, tokens, d }, shape)),
-            _engine.TensorMultiply(rotated, Broadcast(_ropeSin!, new[] { 1, tokens, d }, shape)));
+        var rotated = Engine.Reshape(Engine.TensorMatMul(Engine.Reshape(x, new[] { batch * tokens, d }), _rotateHalf!), shape);
+        return Engine.TensorAdd(
+            Engine.TensorMultiply(x, Broadcast(_ropeCos!, new[] { 1, tokens, d }, shape)),
+            Engine.TensorMultiply(rotated, Broadcast(_ropeSin!, new[] { 1, tokens, d }, shape)));
     }
 
     /// <summary>One direction of a bidirectional Mamba mixer: the depthwise convolution's kernel <c>[inner, K]</c> and
@@ -216,7 +220,7 @@ internal sealed class VimNetwork<T>
         => holder.Forward(new Tensor<T>(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One })));
 
     private Tensor<T> Broadcast(Tensor<T> x, int[] shape, int[] target)
-        => _engine.TensorBroadcastTo(_engine.Reshape(x, shape), target);
+        => Engine.TensorBroadcastTo(Engine.Reshape(x, shape), target);
 
     /// <summary>
     /// The normalized token features <c>[B, Tokens, Dim]</c> of an image batch <c>[B, C, H, W]</c>, the class token at
@@ -226,7 +230,7 @@ internal sealed class VimNetwork<T>
     public Tensor<T> Forward(Tensor<T> images, bool training, Random random)
     {
         var (hidden, residual) = Run(images, training, random, null);
-        residual = _engine.TensorAdd(residual, DropPath(hidden, Configuration.DropPathRate, training, random));
+        residual = Engine.TensorAdd(residual, DropPath(hidden, Configuration.DropPathRate, training, random));
         return Normalize(FinalNorm, residual);
     }
 
@@ -242,7 +246,7 @@ internal sealed class VimNetwork<T>
         Run(images, training, random, (i, hidden) =>
         {
             if (!indices.Contains(i)) return;
-            maps.Add(_engine.Reshape(_engine.TensorPermute(hidden, new[] { 0, 2, 1 }),
+            maps.Add(Engine.Reshape(Engine.TensorPermute(hidden, new[] { 0, 2, 1 }),
                 new[] { hidden.Shape[0], c.Dim, c.GridHeight, c.GridWidth }));
         });
         return maps;
@@ -253,18 +257,18 @@ internal sealed class VimNetwork<T>
         var c = Configuration;
         int batch = images.Shape[0];
         var patches = PatchProjection.Forward(images);                                            // [B, D, h, w]
-        var x = _engine.TensorPermute(_engine.Reshape(patches, new[] { batch, c.Dim, c.Patches }), new[] { 0, 2, 1 });
+        var x = Engine.TensorPermute(Engine.Reshape(patches, new[] { batch, c.Dim, c.Patches }), new[] { 0, 2, 1 });
         if (ClassToken is not null)
         {
             var cls = Broadcast(Value(ClassToken), new[] { 1, 1, c.Dim }, new[] { batch, 1, c.Dim });
             int at = c.ClassTokenPosition;
             var parts = new List<Tensor<T>>();
-            if (at > 0) parts.Add(_engine.TensorSlice(x, new[] { 0, 0, 0 }, new[] { batch, at, c.Dim }));
+            if (at > 0) parts.Add(Engine.TensorSlice(x, new[] { 0, 0, 0 }, new[] { batch, at, c.Dim }));
             parts.Add(cls);
-            if (at < c.Patches) parts.Add(_engine.TensorSlice(x, new[] { 0, at, 0 }, new[] { batch, c.Patches - at, c.Dim }));
-            x = _engine.TensorConcatenate(parts.ToArray(), 1);
+            if (at < c.Patches) parts.Add(Engine.TensorSlice(x, new[] { 0, at, 0 }, new[] { batch, c.Patches - at, c.Dim }));
+            x = Engine.TensorConcatenate(parts.ToArray(), 1);
         }
-        x = _engine.TensorAdd(x, Broadcast(Value(PositionTable), new[] { 1, c.Tokens, c.Dim }, new[] { batch, c.Tokens, c.Dim }));
+        x = Engine.TensorAdd(x, Broadcast(Value(PositionTable), new[] { 1, c.Tokens, c.Dim }, new[] { batch, c.Tokens, c.Dim }));
 
         Tensor<T>? residual = null;
         var hidden = x;
@@ -277,7 +281,7 @@ internal sealed class VimNetwork<T>
                 hidden = ApplyRope(hidden);
                 if (residual is not null && c.RopeResidual) residual = ApplyRope(residual);
             }
-            residual = residual is null ? hidden : _engine.TensorAdd(residual, DropPath(hidden, rate, training, random));
+            residual = residual is null ? hidden : Engine.TensorAdd(residual, DropPath(hidden, rate, training, random));
             hidden = Mixer(Layers[i], Normalize(Layers[i].Norm, residual));
             tap?.Invoke(i, hidden);
         }
@@ -288,14 +292,14 @@ internal sealed class VimNetwork<T>
     public Tensor<T> ClassFeatures(Tensor<T> tokens)
     {
         var c = Configuration;
-        return _engine.Reshape(_engine.TensorSlice(tokens, new[] { 0, c.ClassTokenPosition, 0 }, new[] { tokens.Shape[0], 1, c.Dim }),
+        return Engine.Reshape(Engine.TensorSlice(tokens, new[] { 0, c.ClassTokenPosition, 0 }, new[] { tokens.Shape[0], 1, c.Dim }),
             new[] { tokens.Shape[0], c.Dim });
     }
 
     private Tensor<T> Normalize(RMSNormalizationLayer<T> norm, Tensor<T> x)
     {
         int batch = x.Shape[0], tokens = x.Shape[1];
-        return _engine.Reshape(norm.Forward(_engine.Reshape(x, new[] { batch * tokens, x.Shape[2] })), x.Shape.ToArray());
+        return Engine.Reshape(norm.Forward(Engine.Reshape(x, new[] { batch * tokens, x.Shape[2] })), x.Shape.ToArray());
     }
 
     private Tensor<T> DropPath(Tensor<T> x, double rate, bool training, Random random)
@@ -304,14 +308,14 @@ internal sealed class VimNetwork<T>
         var shape = x.Shape.ToArray();
         // The mask is a per-step draw, so a compiled training plan redraws it on every replay.
         var mask = AiDotNet.Training.CompiledStepRandom<T>.InvertedDropoutMask(new[] { shape[0], 1, 1 }, random, rate);
-        return _engine.TensorMultiply(x, _engine.TensorBroadcastTo(mask, shape));
+        return Engine.TensorMultiply(x, Engine.TensorBroadcastTo(mask, shape));
     }
 
     private Tensor<T> Project(LayerBase<T> projection, Tensor<T> x)
     {
         int batch = x.Shape[0], tokens = x.Shape[1];
-        var y = projection.Forward(_engine.Reshape(x, new[] { batch * tokens, x.Shape[2] }));
-        return _engine.Reshape(y, new[] { batch, tokens, y.Shape[1] });
+        var y = projection.Forward(Engine.Reshape(x, new[] { batch * tokens, x.Shape[2] }));
+        return Engine.Reshape(y, new[] { batch, tokens, y.Shape[1] });
     }
 
     /// <summary>The bidirectional ("v2") Mamba mixer on <c>[B, L, Dim]</c>.</summary>
@@ -319,8 +323,8 @@ internal sealed class VimNetwork<T>
     {
         var xz = Project(layer.InputProjection, x);                                               // [B, L, 2·inner]
         var forward = Direction(layer.Forward, xz);
-        var backward = _engine.TensorFlip(Direction(layer.Backward, _engine.TensorFlip(xz, new[] { 1 })), new[] { 1 });
-        var mixed = _engine.TensorMultiplyScalar(_engine.TensorAdd(forward, backward), NumOps.FromDouble(0.5));
+        var backward = Engine.TensorFlip(Direction(layer.Backward, Engine.TensorFlip(xz, new[] { 1 })), new[] { 1 });
+        var mixed = Engine.TensorMultiplyScalar(Engine.TensorAdd(forward, backward), NumOps.FromDouble(0.5));
         return Project(layer.OutputProjection, mixed);
     }
 
@@ -329,32 +333,32 @@ internal sealed class VimNetwork<T>
     {
         var c = Configuration;
         int batch = xz.Shape[0], length = xz.Shape[1], inner = c.InnerDim, n = c.StateDim, k = c.ConvKernel, rank = c.DtRank;
-        var u = _engine.TensorSlice(xz, new[] { 0, 0, 0 }, new[] { batch, length, inner });
-        var z = _engine.TensorSlice(xz, new[] { 0, 0, inner }, new[] { batch, length, inner });
+        var u = Engine.TensorSlice(xz, new[] { 0, 0, 0 }, new[] { batch, length, inner });
+        var z = Engine.TensorSlice(xz, new[] { 0, 0, inner }, new[] { batch, length, inner });
 
         // The causal depthwise convolution: out_t = b + Σ_j w_j · u_{t−(K−1)+j}, zeros before the sequence.
-        var padded = _engine.TensorConcatenate(new[] { new Tensor<T>(new[] { batch, k - 1, inner }), u }, 1);
-        var kernel = _engine.Reshape(Value(branch.ConvKernel), new[] { inner, k });
+        var padded = Engine.TensorConcatenate(new[] { new Tensor<T>(new[] { batch, k - 1, inner }), u }, 1);
+        var kernel = Engine.Reshape(Value(branch.ConvKernel), new[] { inner, k });
         var shape = new[] { batch, length, inner };
         var conv = Broadcast(Value(branch.ConvBias), new[] { 1, 1, inner }, shape);
         for (int j = 0; j < k; j++)
         {
-            var tap = _engine.Reshape(_engine.TensorSlice(kernel, new[] { 0, j }, new[] { inner, 1 }), new[] { 1, 1, inner });
-            conv = _engine.TensorAdd(conv, _engine.TensorMultiply(
-                _engine.TensorSlice(padded, new[] { 0, j, 0 }, new[] { batch, length, inner }), _engine.TensorBroadcastTo(tap, shape)));
+            var tap = Engine.Reshape(Engine.TensorSlice(kernel, new[] { 0, j }, new[] { inner, 1 }), new[] { 1, 1, inner });
+            conv = Engine.TensorAdd(conv, Engine.TensorMultiply(
+                Engine.TensorSlice(padded, new[] { 0, j, 0 }, new[] { batch, length, inner }), Engine.TensorBroadcastTo(tap, shape)));
         }
-        u = _engine.TensorSiLU(conv);
+        u = Engine.TensorSiLU(conv);
 
         var projected = Project(branch.XProjection, u);                                          // [B, L, R + 2N]
-        var dt = _engine.TensorSlice(projected, new[] { 0, 0, 0 }, new[] { batch, length, rank });
-        var bInput = _engine.TensorSlice(projected, new[] { 0, 0, rank }, new[] { batch, length, n });
-        var cInput = _engine.TensorSlice(projected, new[] { 0, 0, rank + n }, new[] { batch, length, n });
-        var delta = _engine.Softplus(Project(branch.DtProjection, dt));                          // [B, L, inner]
+        var dt = Engine.TensorSlice(projected, new[] { 0, 0, 0 }, new[] { batch, length, rank });
+        var bInput = Engine.TensorSlice(projected, new[] { 0, 0, rank }, new[] { batch, length, n });
+        var cInput = Engine.TensorSlice(projected, new[] { 0, 0, rank + n }, new[] { batch, length, n });
+        var delta = Engine.Softplus(Project(branch.DtProjection, dt));                          // [B, L, inner]
         // The selective scan with its skip, as one differentiable op (the reference's selective_scan_ref):
         // h_t = exp(Δ_t·A)·h_{t−1} + Δ_t·B_t·u_t, y_t = C_t·h_t + D·u_t, A = −exp(A_log).
-        var y = _engine.MambaSelectiveScanForward(u, delta, _engine.Reshape(Value(branch.ALog), new[] { inner, n }), bInput, cInput,
-            _engine.Reshape(Value(branch.Skip), new[] { inner }));
-        return _engine.TensorMultiply(y, _engine.TensorSiLU(z));
+        var y = Engine.MambaSelectiveScanForward(u, delta, Engine.Reshape(Value(branch.ALog), new[] { inner, n }), bInput, cInput,
+            Engine.Reshape(Value(branch.Skip), new[] { inner }));
+        return Engine.TensorMultiply(y, Engine.TensorSiLU(z));
     }
 
     // ------------------------------------------------------------------ parameters
@@ -384,7 +388,7 @@ internal sealed class VimNetwork<T>
             Values(branch.ConvKernel, $"{p}.conv1d{suffix}.weight", new[] { inner, 1, k });
             Values(branch.ConvBias, $"{p}.conv1d{suffix}.bias", new[] { inner });
             TorchParameters.Linear(branch.XProjection, inner, projected, source, $"{p}.x_proj{suffix}.weight");
-            TorchParameters.Linear(_engine, branch.DtProjection, rank, inner, source, $"{p}.dt_proj{suffix}.weight", $"{p}.dt_proj{suffix}.bias");
+            TorchParameters.Linear(Engine, branch.DtProjection, rank, inner, source, $"{p}.dt_proj{suffix}.weight", $"{p}.dt_proj{suffix}.bias");
             string a = suffix.Length == 0 ? "A_log" : "A_b_log", d = suffix.Length == 0 ? "D" : "D_b";
             Values(branch.ALog, $"{p}.{a}", new[] { inner, n });
             Values(branch.Skip, $"{p}.{d}", new[] { inner });
@@ -448,7 +452,7 @@ internal sealed class VimNetwork<T>
                 double oneMinus = dt < 1e-5 ? dt - dt * dt / 2 + dt * dt * dt / 6 : 1.0 - Math.Exp(-dt);
                 return dt + Math.Log(oneMinus);
             });
-            TorchParameters.Linear(_engine, branch.DtProjection, rank, inner, Uniform(inner * rank, Math.Pow(rank, -0.5)), dtBias);
+            TorchParameters.Linear(Engine, branch.DtProjection, rank, inner, Uniform(inner * rank, Math.Pow(rank, -0.5)), dtBias);
             LoadValues(branch.ALog, Repeat(inner * n, i => Math.Log(i % n + 1)));
             LoadValues(branch.Skip, Repeat(inner, _ => 1.0));
         }
@@ -492,7 +496,7 @@ internal sealed class VimNetwork<T>
             foreach (var branch in new[] { layer.Forward, layer.Backward })
             {
                 TorchParameters.Linear(branch.XProjection, inner, projected, Truncated(projected * inner));
-                TorchParameters.Linear(_engine, branch.DtProjection, rank, inner, Truncated(inner * rank), new double[inner]);
+                TorchParameters.Linear(Engine, branch.DtProjection, rank, inner, Truncated(inner * rank), new double[inner]);
             }
             TorchParameters.Linear(layer.OutputProjection, inner, c.Dim, Truncated(c.Dim * inner));
         }

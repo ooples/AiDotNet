@@ -364,7 +364,10 @@ internal static class PaperOptimizerFactory
 
             if (!double.IsNaN(recipe.Momentum))
             {
-                options.InitialMomentum = recipe.Momentum;
+                // RMSProp applies the recipe's momentum to the normalized step below.
+                // InitialMomentum would also smooth the raw gradient in the training loop.
+                if (options is not RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>)
+                    options.InitialMomentum = recipe.Momentum;
                 options.UseAdaptiveMomentum = false;
             }
 
@@ -389,9 +392,11 @@ internal static class PaperOptimizerFactory
                 case RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput> rmsProp:
                     if (!double.IsNaN(recipe.Rho)) rmsProp.Decay = recipe.Rho;
                     if (!double.IsNaN(recipe.Epsilon)) rmsProp.Epsilon = recipe.Epsilon;
-                    // "RMSProp with momentum μ" is momentum on the uncentered update; InitialMomentum alone was
-                    // read only by the centered one, so every declared RMSProp momentum was dropped.
                     if (!double.IsNaN(recipe.Momentum)) rmsProp.Momentum = recipe.Momentum;
+                    rmsProp.VelocityIncludesLearningRate = recipe.VelocityIncludesLearningRate;
+                    break;
+                case MomentumOptimizerOptions<T, TInput, TOutput> momentum:
+                    momentum.VelocityIncludesLearningRate = recipe.VelocityIncludesLearningRate;
                     break;
                 case AdagradOptimizerOptions<T, TInput, TOutput> adagrad:
                     if (!double.IsNaN(recipe.Epsilon)) adagrad.Epsilon = recipe.Epsilon;
@@ -782,6 +787,7 @@ internal static class PaperOptimizerFactory
             UseNesterov = child.UseNesterov || parent.UseNesterov,
             ExcludeBiasAndNormFromWeightDecay =
                 child.ExcludeBiasAndNormFromWeightDecay || parent.ExcludeBiasAndNormFromWeightDecay,
+            VelocityIncludesLearningRate = child.VelocityIncludesLearningRate || parent.VelocityIncludesLearningRate,
             WarmupSteps = child.WarmupSteps > 0 ? child.WarmupSteps : parent.WarmupSteps,
             StepSize = child.StepSize > 0 ? child.StepSize : parent.StepSize,
             ReferenceBatchSize = child.ReferenceBatchSize > 0
