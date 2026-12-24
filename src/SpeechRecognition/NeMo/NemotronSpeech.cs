@@ -66,6 +66,18 @@ public partial class NemotronSpeech<T> : AudioNeuralNetworkBase<T>, ISpeechRecog
     private (string Source, SentencePieceModel Model)? _tokenizer;
 
     /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // Older checkpoints predate tokenizer persistence. Their piece IDs must not use this instance's vocabulary.
+        state.ResetWhenAbsent("NemotronSpeech._tokenizerModel", () =>
+        {
+            _tokenizerModel = null;
+            _tokenizer = null;
+        });
+    }
+
+    /// <inheritdoc />
     /// <remarks>The output vocabulary, blank (0) included.</remarks>
     protected override int OutputFeatureWidth => _options.VocabSize;
 

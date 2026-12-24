@@ -85,6 +85,17 @@ public class NemotronSpeechPaperTests
         Assert.Equal(1025, model.Predict(audio).Shape.ToArray().Last());
     }
 
+    private sealed class LegacyRestoreProbe(NemotronSpeechOptions options)
+        : NemotronSpeech<double>(NemotronSpeechPaperTests.Architecture(), options)
+    {
+        public void RestoreBeforeTokenizerSupport()
+        {
+            // A valid name-framed block with zero entries, as read before installing the parameters.
+            using var reader = new BinaryReader(new MemoryStream(new byte[sizeof(int)]));
+            DeclaredState.ReadBeforeParameters(reader);
+        }
+    }
+
     [Fact(Timeout = 120000)]
     public async Task LoadedTokenizer_WritesTheText_AndIsCloned()
     {
@@ -106,6 +117,12 @@ public class NemotronSpeechPaperTests
             using var clone = Assert.IsType<NemotronSpeech<double>>(model.Clone());
             Assert.Equal(3, clone.Tokenizer.Count);
 
+            using var legacy = new LegacyRestoreProbe(options);
+            legacy.LoadTokenizer(path);
+            Assert.Equal(3, legacy.Tokenizer.Count);
+            legacy.RestoreBeforeTokenizerSupport();
+            Assert.Contains("LoadTokenizer", Assert.Throws<InvalidOperationException>(() => legacy.Tokenizer).Message);
+
             options = Tiny();
             using var other = new NemotronSpeech<double>(Architecture(), options);
             Assert.Throws<InvalidDataException>(() => other.LoadTokenizer(path));
@@ -113,13 +130,15 @@ public class NemotronSpeechPaperTests
         finally { File.Delete(path); }
     }
 
-    [Fact(Timeout = 60000)]
+    [SkippableFact(Timeout = 60000)]
     public async Task Tokenizer_IsTheRelease()
     {
         await Task.Yield();
         // nvidia/nemotron-speech-streaming-en-0.6b's tokenizer.model, where AIDOTNET_TOKENIZER_DIR has it.
-        if (Environment.GetEnvironmentVariable("AIDOTNET_TOKENIZER_DIR") is not { Length: > 0 } directory
-            || Path.Combine(directory, "nemotron-speech", "tokenizer.model") is var path && !File.Exists(path)) return;
+        var directory = Environment.GetEnvironmentVariable("AIDOTNET_TOKENIZER_DIR");
+        Skip.If(string.IsNullOrWhiteSpace(directory), "Set AIDOTNET_TOKENIZER_DIR to run the Nemotron tokenizer release check.");
+        var path = Path.Combine(directory!, "nemotron-speech", "tokenizer.model");
+        Skip.IfNot(File.Exists(path), $"The Nemotron release tokenizer was not found at {path}.");
         var tokenizer = new SentencePieceModel(File.ReadAllBytes(path));
         Assert.Equal(1024, tokenizer.Count);
         // Ids from the release's tokenizer.model through Python's sentencepiece.

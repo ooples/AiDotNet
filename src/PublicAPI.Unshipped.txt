@@ -32047,6 +32047,7 @@ AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.set -> voi
 AiDotNet.TextToSpeech.CodecBased.CSM<T>.LoadTokenizer(string! path) -> void
 AiDotNet.SpeechRecognition.NeMo.NemotronSpeech<T>.LoadTokenizer(string! path) -> void
 AiDotNet.SpeechRecognition.NeMo.NemotronSpeech<T>.Tokenizer.get -> AiDotNet.Tokenization.Algorithms.SentencePieceModel!
+override AiDotNet.SpeechRecognition.NeMo.NemotronSpeech<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Audio.Whisper.WhisperModel<T>.MaxGradNormValue.get -> double
 override AiDotNet.Audio.Whisper.WhisperModel<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 *REMOVED*override AiDotNet.Audio.Whisper.WhisperModel<T>.OnTrainingStepEnded(bool succeeded) -> void
