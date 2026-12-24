@@ -161,6 +161,36 @@ public class WavLMSpeakerPaperTests
         }
     }
 
+    [Theory]
+    [InlineData(3)]
+    [InlineData(5)]
+    public void HeldOutSpeakerLabels_UseTheMarginLossWithoutTrainingRegularization(int speakers)
+    {
+        using var model = Create(("Seed", 3), ("NumTrainingSpeakers", speakers),
+            ("DropoutRate", 0.2), ("LayerDropRate", 1.0), ("MaskTimeProbability", 0.3));
+        var input = Clips();
+        var target = speakers == 3 ? Speakers() : Labels();
+        var expected = model.Head.SpeakerLoss(model.Predict(input), target).ToArray()[0];
+
+        model.SetTrainingMode(true);
+        Assert.Equal(expected, model.EvaluateHeldOutLoss(input, target, model.DefaultLossFunction), 9);
+        Assert.True(model.IsTrainingMode);
+        model.SetTrainingMode(false);
+        Assert.Equal(expected, model.EvaluateHeldOutLoss(input, target, model.DefaultLossFunction), 9);
+        Assert.False(model.IsTrainingMode);
+    }
+
+    [Fact]
+    public void HeldOutEmbeddingTargets_StillUseTheEmbeddingLoss()
+    {
+        using var model = Create(("Seed", 3), ("NumTrainingSpeakers", 3), ("DropoutRate", 0.2));
+        var input = Clips();
+        var target = Labels();
+        var loss = model.DefaultLossFunction;
+        var expected = loss.ComputeTapeLoss(model.Predict(input), target).ToArray()[0];
+        Assert.Equal(expected, model.EvaluateHeldOutLoss(input, target, loss), 9);
+    }
+
     [Fact]
     public void SpeakerLabels_TrainOneRecordingAndSurviveACopy()
     {

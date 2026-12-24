@@ -370,11 +370,23 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> target)
     {
         if (!LearningRuleTakesStep(input, target)) return false;
+        TrainWithCustomLoss(input, SpeakerObjective(input, target), _optimizer);
+        return true;
+    }
+
+    /// <inheritdoc />
+    private protected override T HeldOutObjective(Tensor<T> input, Tensor<T> target, ILossFunction<T> loss)
+        => LearningRuleTakesStep(input, target)
+            ? EvaluateOnTrainingForward(input, SpeakerObjective(input, target))
+            : base.HeldOutObjective(input, target, loss);
+
+    // The margin loss is defined on speaker scores, even when the embedding has the same width.
+    private Func<Tensor<T>, Tensor<T>> SpeakerObjective(Tensor<T> input, Tensor<T> target)
+    {
         int rows = input.Rank == 1 ? 1 : input.Shape[0];
         var speakers = Engine.Reshape(target, new[] { rows, _options.NumTrainingSpeakers });
-        TrainWithCustomLoss(input, embeddings => Head.SpeakerLoss(
-            Engine.Reshape(embeddings, new[] { rows, _options.EmbeddingDim }), speakers), _optimizer);
-        return true;
+        return embeddings => Head.SpeakerLoss(
+            Engine.Reshape(embeddings, new[] { rows, _options.EmbeddingDim }), speakers);
     }
 
     /// <inheritdoc />
@@ -392,7 +404,7 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
         ThrowIfDisposed();
-        return IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(input) : Described(input, training: true);
+        return IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(input) : Described(input, training: IsTrainingMode);
     }
 
     /// <inheritdoc />
