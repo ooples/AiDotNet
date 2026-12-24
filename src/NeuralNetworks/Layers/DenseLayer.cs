@@ -1760,7 +1760,7 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
         if (_weightsGradient == null || (UseBias && _biasesGradient == null))
             throw new InvalidOperationException("Backward pass must be called before updating parameters.");
 
-        if (Engine is DirectGpuTensorEngine gpuEngine)
+        if (DeviceKernelEngine is { } gpuEngine)
         {
             float lr = (float)NumOps.ToDouble(learningRate);
 

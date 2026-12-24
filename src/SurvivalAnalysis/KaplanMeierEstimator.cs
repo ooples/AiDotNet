@@ -4,6 +4,7 @@ using AiDotNet.LinearAlgebra;
 using AiDotNet.Tensors.LinearAlgebra;
 
 using AiDotNet.Models.Parameters;
+using AiDotNet.Models.Options;
 
 namespace AiDotNet.SurvivalAnalysis;
 
@@ -74,6 +75,21 @@ namespace AiDotNet.SurvivalAnalysis;
 [ResearchPaper("Nonparametric Estimation from Incomplete Observations", "https://doi.org/10.2307/2281868", Year = 1958, Authors = "Edward L. Kaplan, Paul Meier")]
 public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
 {
+    private readonly KaplanMeierEstimatorOptions _options;
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // Each fit can have a different number of unique event times. Read the new curve
+        // against the restored time axis, even when this instance already holds another fit.
+        state.DeclareAfterRestore("KaplanMeierEstimator.CurveLayout", () =>
+        {
+            _survivalProbabilities = TrainedEventTimes is { } times ? new Vector<T>(times.Length) : null;
+            BaselineSurvivalFunction = _survivalProbabilities;
+        });
+    }
+
 
     /// <inheritdoc />
     /// <remarks>The estimated survival curve. Kaplan-Meier is non-parametric, so the curve IS the fitted state; the hand-written restore also refreshed BaselineSurvivalFunction from it, which is kept.</remarks>
@@ -110,9 +126,11 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
     /// <summary>
     /// Initializes a new instance of the KaplanMeierEstimator class.
     /// </summary>
+    /// <param name="options">The model's settings. The model keeps this object; null means the defaults.</param>
+    /// <exception cref="ArgumentException">A setting is out of range.</exception>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Kaplan-Meier has no parameters to set - it's a non-parametric
+    /// <b>For Beginners:</b> Kaplan-Meier has no parameters to tune - it's a non-parametric
     /// method that estimates the survival curve directly from the data.
     ///
     /// Usage:
@@ -124,8 +142,10 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
     /// </code>
     /// </para>
     /// </remarks>
-    public KaplanMeierEstimator()
+    public KaplanMeierEstimator(KaplanMeierEstimatorOptions? options = null)
+        : base(options ?? new KaplanMeierEstimatorOptions())
     {
+        _options = (KaplanMeierEstimatorOptions)SurvivalOptions;
     }
 
     /// <summary>
@@ -149,14 +169,11 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
 
         if (TrainedEventTimes.Length == 0)
         {
-            // No events - survival is 1.0 everywhere
-            TrainedEventTimes = new Vector<T>(1);
-            TrainedEventTimes[0] = NumOps.FromDouble(1.0);
-            _survivalProbabilities = new Vector<T>(1);
-            _survivalProbabilities[0] = NumOps.One;
+            // No events: the curve has no steps and stays at 1.
+            _survivalProbabilities = new Vector<T>(0);
             BaselineSurvivalFunction = _survivalProbabilities;
-            _numberAtRisk = new Vector<int>(1) { [0] = times.Length };
-            _numberEvents = new Vector<int>(1) { [0] = 0 };
+            _numberAtRisk = new Vector<int>(0);
+            _numberEvents = new Vector<int>(0);
             return;
         }
 
@@ -171,7 +188,11 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
             engine.TensorGreaterThan(atRisk, 0.0),
             engine.TensorDivide(engine.TensorSubtract(atRisk, deaths), atRisk),
             Tensor<double>.CreateDefault(new[] { numTimes }, 1.0));
-        _survivalProbabilities = engine.TensorCumProd(survivalFraction, 0).Cast<T>().ToVector();
+        // Without censoring the fractions telescope. Compute the exact remaining proportion directly
+        // so a median tie stays at one half even when multiplying the individual steps would round up.
+        _survivalProbabilities = (engine.TensorSum(deaths) == times.Length
+            ? engine.TensorDivideScalar(engine.TensorSubtract(atRisk, deaths), (double)times.Length)
+            : engine.TensorCumProd(survivalFraction, 0)).Cast<T>().ToVector();
 
         BaselineSurvivalFunction = _survivalProbabilities;
     }
@@ -196,6 +217,9 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
             baseline.AsTensor().Reshape(new[] { 1, times.Length }),
             new[] { x.Rows, times.Length }).ToMatrix();
     }
+
+    /// <inheritdoc/>
+    private protected override bool UsesCovariates => false;
 
     /// <summary>
     /// Predicts hazard ratios (all 1.0 for Kaplan-Meier since it doesn't use covariates).
@@ -229,34 +253,22 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
     {
         EnsureFitted();
 
-        if (TrainedEventTimes is null || _survivalProbabilities is null)
+        if (TrainedEventTimes is null || GetSurvivalProbabilities() is not Vector<T> probabilities)
         {
             throw new InvalidOperationException("Model has no survival function stored.");
         }
 
         // Find survival at this time (step function - use last event time <= t)
-        return EvaluateStepFunction(times, TrainedEventTimes, _survivalProbabilities, NumOps.One).ToVector();
+        return EvaluateStepFunction(times, TrainedEventTimes, probabilities, NumOps.One).ToVector();
     }
 
     /// <summary>
-    /// Standard prediction - returns survival probability at a reference time.
+    /// Predicts what <see cref="SurvivalModelOptions.PredictionType"/> asks for: the median survival time by default.
     /// </summary>
-    public override Vector<T> Predict(Matrix<T> x)
-    {
-        EnsureFitted();
-
-        // Return survival at median observed time
-        if (TrainedEventTimes is null || TrainedEventTimes.Length == 0)
-        {
-            return Vector<T>.CreateDefault(x.Rows, NumOps.One);
-        }
-
-        int medianIdx = TrainedEventTimes.Length / 2;
-        var time = new Vector<T>(1) { [0] = TrainedEventTimes[medianIdx] };
-        var probs = PredictSurvivalProbability(x, time);
-
-        return probs.GetColumn(0);
-    }
+    /// <remarks>
+    /// <para>There is one curve for all subjects, so every row gets the same value.</para>
+    /// </remarks>
+    public override Vector<T> Predict(Matrix<T> x) => PredictAsConfigured(x);
 
     /// <summary>
     /// Gets the number at risk at each event time.
@@ -287,7 +299,8 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
     /// Gets the survival probability at each event time.
     /// </summary>
     /// <returns>Vector of survival probabilities.</returns>
-    public Vector<T>? GetSurvivalProbabilities() => _survivalProbabilities;
+    public Vector<T>? GetSurvivalProbabilities()
+        => _survivalProbabilities ?? (TrainedEventTimes is { Length: 0 } ? new Vector<T>(0) : null); // no events, no steps
 
     #region IFullModel Implementation
 
@@ -302,7 +315,7 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
     /// </remarks>
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        var newModel = new KaplanMeierEstimator<T>();
+        var newModel = new KaplanMeierEstimator<T>(new KaplanMeierEstimatorOptions(_options));
         newModel.SetParameters(parameters);
         return newModel;
     }

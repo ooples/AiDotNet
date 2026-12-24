@@ -38,7 +38,7 @@ namespace AiDotNet.Kernels;
 /// - Geostatistics (co-kriging for multiple spatial variables)
 /// </para>
 /// </remarks>
-public class LCMKernel<T> : IKernelFunction<T>
+public class LCMKernel<T> : IKernelFunction<T>, IColumnKernel<T>
 {
     /// <summary>
     /// The input kernels for each component.
@@ -220,6 +220,22 @@ public class LCMKernel<T> : IKernelFunction<T>
         if (componentIndex < 0 || componentIndex >= _numComponents)
             throw new ArgumentOutOfRangeException(nameof(componentIndex));
         return _coregMatrices[componentIndex].Clone();
+    }
+
+    /// <inheritdoc/>
+    IKernelFunction<T> IColumnKernel<T>.SelectColumns(int[] active, int inputFeatures)
+    {
+        // The last column says which output a row belongs to; the input kernels never see it.
+        int outputColumn = active[active.Length - 1];
+        if (active.Length < 2 || outputColumn != active.Max() || (inputFeatures > 0 && outputColumn != inputFeatures - 1))
+        {
+            throw new ArgumentException(
+                "LCMKernel reads the output number from the last column: select that column last, after at least one other.");
+        }
+
+        int[] inputs = active.Take(active.Length - 1).ToArray();
+        return new LCMKernel<T>(
+            Array.ConvertAll(_inputKernels, kernel => kernel.SelectColumns(inputs, outputColumn)), _coregMatrices);
     }
 
     /// <summary>
