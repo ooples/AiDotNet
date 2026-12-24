@@ -50,7 +50,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
     /// <param name="network">The forecaster this is a view of. Training the view trains it.</param>
     /// <param name="options">The settings that apply to the series rather than the network.</param>
     public ForecasterTimeSeriesView(ForecastingModelBase<T> network, TimeSeriesRegressionOptions<T> options)
-        : base(options)
+        : base(WithTrainingSeed(network, options))
     {
         if (network.NumFeatures != 1)
             throw new NotSupportedException(
@@ -71,6 +71,20 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
                 $"{nameof(options.SeasonalPeriod)} only helps to fit the trend, and here no trend is taken out of the series.",
                 nameof(options));
         _network = network;
+    }
+
+    // The view shuffles training windows. Unless the caller gives that shuffle its own seed,
+    // use the network's recorded run seed so a seeded model can reproduce the entire fit.
+    private static TimeSeriesRegressionOptions<T> WithTrainingSeed(ForecastingModelBase<T> network, TimeSeriesRegressionOptions<T> options)
+        => options.Seed is null ? new TimeSeriesRegressionOptions<T>(options) { Seed = network.UsedSeed } : options;
+
+    // The parameter generator excludes nested NeuralNetworkBase instances. The live accessor
+    // also covers a network installed later by DeserializeCore, which owns its architecture.
+    protected override void RegisterComponents()
+    {
+        base.RegisterComponents();
+        RegisterParameterComponent("forecaster.network",
+            new AiDotNet.Models.Parameters.ComponentAccessorParameterSource<T>(() => _network, optional: true));
     }
 
     [ParameterAlias(nameof(_network))]
@@ -155,7 +169,6 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         _series = y.Clone();
         _trainedLength = y.Length;
         FitCovariates(x);
-        ModelParameters = new Vector<T>(1);
 
         Vector<T> prepared = y;
         (_mean, _deviation) = (0.0, 1.0);
