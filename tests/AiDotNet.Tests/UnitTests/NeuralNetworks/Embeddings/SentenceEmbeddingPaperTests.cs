@@ -128,7 +128,7 @@ internal static class SentenceEmbeddingReference
             };
         }
 
-        byte[] text = Encoding.UTF8.GetBytes(header.ToString(Newtonsoft.Json.Formatting.None));
+        byte[] text = System.Text.Encoding.UTF8.GetBytes(header.ToString(Newtonsoft.Json.Formatting.None));
         using var file = File.Create(path);
         file.Write(BitConverter.GetBytes((long)text.Length), 0, 8);
         file.Write(text, 0, text.Length);

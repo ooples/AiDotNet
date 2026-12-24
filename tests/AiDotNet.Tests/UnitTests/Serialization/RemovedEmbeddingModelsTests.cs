@@ -26,7 +26,7 @@ public class RemovedEmbeddingModelsTests
         // The class is gone, so the file is written under a name of the same length and renamed afterwards.
         byte[] file = ModelFileHeader.WrapWithHeader(
             new byte[] { 1, 2 }, new XiameseNeuralNetwork(), new[] { 4 }, new[] { 1 }, SerializationFormat.Binary);
-        byte[] written = Encoding.UTF8.GetBytes(nameof(XiameseNeuralNetwork));
+        byte[] written = System.Text.Encoding.UTF8.GetBytes(nameof(XiameseNeuralNetwork));
         int renamed = 0;
         for (int i = 0; i + written.Length <= file.Length; i++)
         {

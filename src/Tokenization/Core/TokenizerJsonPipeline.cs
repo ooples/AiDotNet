@@ -426,6 +426,14 @@ namespace AiDotNet.Tokenization.Core
     internal abstract class TokenDecoderStep
     {
         internal abstract List<string> Apply(List<string> tokens);
+
+        internal static string Decode(List<string> tokens, IReadOnlyList<TokenDecoderStep> stages)
+        {
+            var decoded = new List<string>(tokens);
+            foreach (var step in stages)
+                decoded = step.Apply(decoded);
+            return string.Concat(decoded);
+        }
     }
 
     /// <summary><c>Replace</c> decoder: replaces a pattern in every token.</summary>
@@ -674,6 +682,60 @@ namespace AiDotNet.Tokenization.Core
         MetaspaceSplit
     }
 
+    /// <summary>A Split stage partitions each span left by the preceding stage, keeping normalized-text coordinates.</summary>
+    internal sealed class BpeSplitStage
+    {
+        private readonly Regex _pattern;
+        private readonly string _behavior;
+        private readonly bool _invert;
+
+        internal BpeSplitStage(Regex pattern, string behavior, bool invert)
+        {
+            if (behavior is not ("Removed" or "Isolated" or "MergedWithPrevious" or "MergedWithNext" or "Contiguous"))
+                throw new NotSupportedException($"The tokenizer.json Split behavior '{behavior}' is not supported.");
+            _pattern = pattern;
+            _behavior = behavior;
+            _invert = invert;
+        }
+
+        internal void Apply(string text, int index, int length, List<(int Index, int Length)> output)
+        {
+            int first = output.Count;
+            bool previousDelimiter = false;
+            void Emit(int start, int count, bool matched)
+            {
+                if (count == 0) return;
+                bool delimiter = matched != _invert;
+                if (delimiter && _behavior == "Removed") return;
+                bool merge = _behavior switch
+                {
+                    "MergedWithPrevious" => delimiter && !previousDelimiter,
+                    "MergedWithNext" => !delimiter && previousDelimiter,
+                    "Contiguous" => delimiter == previousDelimiter,
+                    _ => false,
+                };
+                // Never rejoin a boundary introduced by an earlier stage.
+                if (merge && output.Count > first)
+                {
+                    var prior = output[output.Count - 1];
+                    output[output.Count - 1] = (prior.Index, prior.Length + count);
+                }
+                else
+                    output.Add((start, count));
+                previousDelimiter = delimiter;
+            }
+
+            int cursor = index;
+            for (var match = _pattern.Match(text, index, length); match.Success; match = match.NextMatch())
+            {
+                Emit(cursor, match.Index - cursor, matched: false);
+                Emit(match.Index, match.Length, matched: true);
+                cursor = match.Index + match.Length;
+            }
+            Emit(cursor, index + length - cursor, matched: false);
+        }
+    }
+
     /// <summary>
     /// The tokenizer.json stages a <see cref="Algorithms.BpeTokenizer"/> applies around BPE, as the Hugging Face
     /// <c>tokenizers</c> pipeline does: normalizer, pre-tokenization, the model's <c>byte_fallback</c> and
@@ -684,6 +746,10 @@ namespace AiDotNet.Tokenization.Core
         internal IReadOnlyList<TextNormalizerStep> Normalizers { get; set; } = Array.Empty<TextNormalizerStep>();
 
         internal BpePreTokenization PreTokenization { get; set; } = BpePreTokenization.Regex;
+
+        internal IReadOnlyList<BpeSplitStage> SplitStages { get; set; } = Array.Empty<BpeSplitStage>();
+
+        internal string? EndOfWordSuffix { get; set; }
 
         internal string MetaspaceReplacement { get; set; } = "▁";
 
