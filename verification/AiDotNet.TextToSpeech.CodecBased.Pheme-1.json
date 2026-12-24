@@ -1,0 +1,101 @@
+{
+  "model": "AiDotNet.TextToSpeech.CodecBased.Pheme`1",
+  "status": "NotYetVerified",
+  "done": false,
+  "points": {
+    "output": {
+      "proven": true,
+      "tests": [
+        "AiDotNet.Tests.TextToSpeech.PhemeTrainingReferenceTests.BothNetworks_MatchTheReleasedModels"
+      ],
+      "fixtures": [
+        {
+          "path": "tests/AiDotNet.Tests/TextToSpeech/ReferenceData/pheme_s2a_reference.json",
+          "sha256": "dad7b72222a650d2a11904eedb67588d8853249c976ec7496d443982501a3250",
+          "referenceKind": "official"
+        },
+        {
+          "path": "tests/AiDotNet.Tests/TextToSpeech/ReferenceData/pheme_training_reference.json",
+          "sha256": "b49a78cc8aad815bdda4aca00f6906ad0eb94042e6da083d0365cf81cbb5d054",
+          "referenceKind": "official"
+        }
+      ]
+    },
+    "trainingStep": {
+      "proven": true,
+      "tests": [
+        "AiDotNet.Tests.TextToSpeech.PhemeTrainingReferenceTests.BothStages_MatchTheReleasedTrainingCode"
+      ],
+      "fixtures": [
+        {
+          "path": "tests/AiDotNet.Tests/TextToSpeech/ReferenceData/pheme_training_reference.json",
+          "sha256": "b49a78cc8aad815bdda4aca00f6906ad0eb94042e6da083d0365cf81cbb5d054",
+          "referenceKind": "official"
+        }
+      ]
+    },
+    "options": {
+      "proven": false,
+      "missing": [
+        "ModelPath: not measured",
+        "OnnxOptions: not measured",
+        "SpeechTokenizer: not measured"
+      ],
+      "exempt": [
+        "AcousticCodebooks",
+        "CodebookSize",
+        "FftSize",
+        "HopSize",
+        "MelChannels",
+        "SampleRate",
+        "SemanticCodes",
+        "VocabSize"
+      ]
+    },
+    "features": {
+      "proven": false,
+      "missing": [
+        "Codec: no test",
+        "CreateVoice: no test",
+        "EncodePhonemes: no test",
+        "LoadSemanticToAcousticWeights: no test",
+        "LoadSpeakerEncoderWeights: no test",
+        "LoadTextToSemanticWeights: no test",
+        "MaxTextLength: no test",
+        "SemanticToAcousticUpdates: no test",
+        "TextToSemanticUpdates: no test"
+      ],
+      "tests": [
+        "AiDotNet.Tests.TextToSpeech.PhemeTrainingReferenceTests.BothStages_MatchTheReleasedTrainingCode"
+      ]
+    },
+    "builder": {
+      "proven": true,
+      "tests": [
+        "AiDotNet.Tests.ModelDone.NetworkModelDoneTests.Pheme_Builder"
+      ]
+    },
+    "speed": {
+      "proven": false,
+      "missing": [
+        "no signed speed receipt"
+      ]
+    },
+    "lists": {
+      "proven": true
+    },
+    "start": {
+      "proven": true,
+      "tests": [
+        "AiDotNet.Tests.TextToSpeech.PhemeTrainingReferenceTests.Weights_StartAsTheReleasedTrainersStartThem"
+      ],
+      "fixtures": [
+        {
+          "path": "tests/AiDotNet.Tests/TextToSpeech/ReferenceData/pheme_training_reference.json",
+          "sha256": "b49a78cc8aad815bdda4aca00f6906ad0eb94042e6da083d0365cf81cbb5d054",
+          "referenceKind": "official"
+        }
+      ]
+    }
+  }
+}

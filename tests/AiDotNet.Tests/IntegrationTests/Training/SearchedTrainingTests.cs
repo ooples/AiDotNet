@@ -71,13 +71,14 @@ public class SearchedTrainingTests
     }
 
     private static async Task<(HyperparameterOptimizationResult<double> Search, double[] Weights)> SearchAsync(
-        bool maximize, IEnumerable<double> rates)
+        bool maximize, IEnumerable<double> rates, bool direct = false)
     {
         var (x, y) = Data();
         var space = new HyperparameterSearchSpace();
         object[] values = rates.Select(rate => (object)rate).ToArray();
         space.AddCategorical("learning_rate", values);
         var (builder, network) = Configured(0.001);
+        if (direct) builder.ConfigureMemoryManagement(new AiDotNet.Training.Memory.TrainingMemoryConfig());
         var result = await builder.ConfigureHyperparameterOptimizer(
             new GridSearchOptimizer<double, Tensor<double>, Tensor<double>>(maximize), space, values.Length).BuildAsync(x, y);
         return (result.HyperparameterOptimizationResult ?? throw new InvalidOperationException("No search result."),
@@ -108,6 +109,20 @@ public class SearchedTrainingTests
         double[] expected = network.GetParameters().ToArray();
         Assert.Equal(expected.Length, weights.Length);
         for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], weights[i], 10);
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task DirectTraining_InstallsTheWinnerWithItsLiveLearningRate()
+    {
+        var (_, searched) = await SearchAsync(false, new[] { 0.03 }, direct: true);
+        var (x, y) = Data();
+        var (builder, network) = Configured(0.03);
+        builder.ConfigureMemoryManagement(new AiDotNet.Training.Memory.TrainingMemoryConfig());
+        await builder.BuildAsync(x, y);
+
+        var expected = network.GetParameters().ToArray();
+        Assert.Equal(expected.Length, searched.Length);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], searched[i], 10);
     }
 
     [Fact(Timeout = 300000)]

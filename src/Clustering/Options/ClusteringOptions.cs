@@ -53,7 +53,7 @@ public class ClusteringOptions<T> : ModelOptions
     /// <summary>
     /// Gets or sets whether saved files may contain training rows that new predictions do not need.
     /// </summary>
-    /// <value>Default is false, so that sharing a model file does not pass on the training data.</value>
+    /// <value>Defaults to false. Models that need training rows for prediction still save those rows.</value>
     /// <remarks>
     /// <para>
     /// With true, a loaded model can still measure feature importance on its own sample, recognizes training rows and

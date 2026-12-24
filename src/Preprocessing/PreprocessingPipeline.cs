@@ -432,6 +432,11 @@ public class PreprocessingPipeline<T, TInput, TOutput> : IDataTransformer<T, TIn
     // since its fields may hold objects that a copy would share with this one.
     private static IDataTransformer<T, TInput, TTo> CopyTransformer<TTo>(IDataTransformer<T, TInput, TTo> transformer)
     {
+        if (transformer is PreprocessingPipeline<T, TInput, TTo> nested)
+        {
+            return nested.CopyToFit();
+        }
+
         if (transformer.GetType().Assembly != typeof(PreprocessingPipeline<T, TInput, TOutput>).Assembly)
         {
             return (IDataTransformer<T, TInput, TTo>)AiDotNet.Models.CloneEngine.CopyConfiguration(transformer);

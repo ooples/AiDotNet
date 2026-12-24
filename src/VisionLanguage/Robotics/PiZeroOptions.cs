@@ -39,8 +39,6 @@ public class PiZeroOptions : VisionLanguageActionOptions
         ActionDimension = other.ActionDimension;
         LanguageModelName = other.LanguageModelName;
         PredictionHorizon = other.PredictionHorizon;
-        ObservationHistory = other.ObservationHistory;
-        NumFlowSteps = other.NumFlowSteps;
     }
 
     /// <summary>Initializes a new instance with default values.</summary>
@@ -57,7 +55,4 @@ public class PiZeroOptions : VisionLanguageActionOptions
         ActionDimension = 7;
         PredictionHorizon = 16;
     }
-
-    /// <summary>Gets or sets the number of flow matching denoising steps.</summary>
-    public int NumFlowSteps { get; set; } = 10;
 }

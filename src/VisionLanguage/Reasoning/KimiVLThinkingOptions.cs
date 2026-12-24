@@ -40,7 +40,6 @@ public class KimiVLThinkingOptions : ReasoningVLMOptions
         MaxVisualTokens = other.MaxVisualTokens;
         SystemPrompt = other.SystemPrompt;
         ReasoningApproach = other.ReasoningApproach;
-        MaxReasoningTokens = other.MaxReasoningTokens;
         EnableThinkingSteps = other.EnableThinkingSteps;
         TotalParameters = other.TotalParameters;
         ActiveParameters = other.ActiveParameters;
@@ -59,7 +58,6 @@ public class KimiVLThinkingOptions : ReasoningVLMOptions
         VocabSize = 128256;
         LanguageModelName = "MoonshotMoE";
         ReasoningApproach = "RL-CoT";
-        MaxReasoningTokens = 4096;
     }
 
     /// <summary>Gets or sets the total parameter count in billions.</summary>

@@ -10,6 +10,7 @@ using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using AiDotNet.Optimizers;
+using AiDotNet.Preprocessing;
 using AiDotNet.Preprocessing.Scalers;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -80,10 +81,12 @@ public class FoldPreparationTests
             double deviation = scaledTargets ? Math.Sqrt(targets.Average(value => (value - mean) * (value - mean))) : 1.0;
 
             var expected = model.Predict(scaler.Transform(Select(x, heldOut)));
+            var predictions = fold.Predict(Select(x, heldOut));
             for (int i = 0; i < heldOut.Length; i++)
             {
                 Assert.Equal(y[heldOut[i]], fold.ActualValues[i], 10);
                 Assert.Equal((expected[i] * deviation) + mean, fold.PredictedValues[i], 8);
+                Assert.Equal(fold.PredictedValues[i], predictions[i], 8);
             }
         }
     }
@@ -122,19 +125,76 @@ public class FoldPreparationTests
         CheckFolds(folds, x, y, scaledTargets: false);
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task NestedCrossValidation_PreparesEachOuterFold()
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NestedCrossValidation_PreparesEachOuterFold(bool scaleTargets)
     {
         var (x, y) = Data();
         var nested = new NestedCrossValidator<double, Matrix<double>, Vector<double>>(
             KFold(3), KFold(2),
             inner => inner.FoldResults[0].Model ?? throw new InvalidOperationException("No model."));
-        var result = await Builder().ConfigureCrossValidation(nested).BuildAsync(x, y);
+        var builder = Builder().ConfigureCrossValidation(nested);
+        if (scaleTargets) builder.ConfigureTargetScaling();
+        var result = await builder.BuildAsync(x, y);
 
         var folds = result.CrossValidationResult?.FoldResults
             ?? throw new InvalidOperationException("No folds.");
         Assert.Equal(3, folds.Count);
-        CheckFolds(folds, x, y, scaledTargets: false);
+        CheckFolds(folds, x, y, scaleTargets);
+    }
+
+    [Fact]
+    public void ExplicitValidationRows_UseTrainingTransformsWithoutChangingTheOriginalRows()
+    {
+        var (x, y) = Data();
+        int[] training = { 0, 1, 2, 3 };
+        var features = new StandardScaler<double>();
+        var targets = new PreprocessingPipeline<double, Vector<double>, Vector<double>>()
+            .Add(new TargetStandardScaler<double, Vector<double>>());
+        var prepared = new PreparedFold<double, Matrix<double>, Vector<double>>(
+            features.FitTransform(Select(x, training)), targets.FitTransform(Select(y, training)), features.Transform, targets);
+        var rows = new TrainingRowData<double, Matrix<double>, Vector<double>>
+        {
+            ValidationFeatures = Select(x, new[] { 7 }),
+            ValidationLabels = Select(y, new[] { 7 }),
+            ValidationRowData = new() { SampleWeights = new Vector<double>(new[] { 0.5 }) },
+        };
+        var selected = CrossValidatorBase<double, Matrix<double>, Vector<double>>.SelectFoldRows(rows, training, prepared)
+            ?? throw new InvalidOperationException("No validation rows.");
+        Assert.Equal(features.Transform(Select(x, new[] { 7 }))[0, 0], selected.ValidationFeatures![0, 0], 10);
+        Assert.Equal(targets.Transform(Select(y, new[] { 7 }))[0], selected.ValidationLabels![0], 10);
+        Assert.Same(rows.ValidationRowData, selected.ValidationRowData);
+        Assert.Equal(x[7, 0], rows.ValidationFeatures[0, 0]);
+        Assert.Equal(y[7], rows.ValidationLabels[0]);
+    }
+
+    private sealed class CustomScaler : StandardScaler<double>
+    {
+        public CustomScaler() { }
+
+        // Application transformers can be copied by configuration without supporting JSON persistence.
+        [System.Runtime.Serialization.OnSerializing]
+        private void OnSerializing(System.Runtime.Serialization.StreamingContext context)
+            => throw new InvalidOperationException("This transformer does not support JSON persistence.");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CopyToFit_CopiesCustomTransformersInNestedPipelines(bool final)
+    {
+        var scaler = new CustomScaler();
+        var nested = new PreprocessingPipeline<double, Matrix<double>, Matrix<double>>().Add(scaler);
+        var pipeline = new PreprocessingPipeline<double, Matrix<double>, Matrix<double>>();
+        if (final) pipeline.SetFinalTransformer(nested);
+        else pipeline.Add(nested);
+
+        var copy = pipeline.CopyToFit();
+        copy.FitTransform(Data().X);
+        Assert.True(copy.IsFitted);
+        Assert.False(scaler.IsFitted);
+        Assert.False(nested.IsFitted);
     }
 
     [Fact(Timeout = 120000)]
