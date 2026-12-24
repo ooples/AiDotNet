@@ -1168,49 +1168,4 @@ public class ReinforcementLearningOptions<T> : RLAgentOptions<T>
     public ILossFunction<T>? LossFunction { get; init; }
 
     // Note: Seed property is inherited from ModelOptions.
-
-    /// <summary>
-    /// Batch size for training updates.
-    /// </summary>
-    public int BatchSize { get; init; } = 32;
-
-    /// <summary>
-    /// Size of the replay buffer (if applicable).
-    /// </summary>
-    public int ReplayBufferSize { get; init; } = 100000;
-
-    /// <summary>
-    /// Frequency of target network updates (if applicable).
-    /// </summary>
-    public int TargetUpdateFrequency { get; init; } = 100;
-
-    /// <summary>
-    /// Whether to use prioritized experience replay.
-    /// </summary>
-    public bool UsePrioritizedReplay { get; init; } = false;
-
-    /// <summary>
-    /// Initial exploration rate (for epsilon-greedy policies).
-    /// </summary>
-    public double EpsilonStart { get; init; } = 1.0;
-
-    /// <summary>
-    /// Final exploration rate.
-    /// </summary>
-    public double EpsilonEnd { get; init; } = 0.01;
-
-    /// <summary>
-    /// Exploration decay rate.
-    /// </summary>
-    public double EpsilonDecay { get; init; } = 0.995;
-
-    /// <summary>
-    /// Number of warmup steps before training.
-    /// </summary>
-    public int WarmupSteps { get; init; } = 1000;
-
-    /// <summary>
-    /// Maximum gradient norm for clipping (0 = no clipping).
-    /// </summary>
-    public double MaxGradientNorm { get; init; } = 0.5;
 }

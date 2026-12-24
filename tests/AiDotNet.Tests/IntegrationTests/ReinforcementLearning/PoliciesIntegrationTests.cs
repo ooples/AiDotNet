@@ -321,30 +321,12 @@ public class PoliciesIntegrationTests
             DiscountFactor = 0.9,
             LossFunction = loss,
             Seed = 5,
-            BatchSize = 4,
-            ReplayBufferSize = 10,
-            TargetUpdateFrequency = 2,
-            UsePrioritizedReplay = true,
-            EpsilonStart = 0.8,
-            EpsilonEnd = 0.2,
-            EpsilonDecay = 0.5,
-            WarmupSteps = 3,
-            MaxGradientNorm = 1.5
         };
 
         Assert.Equal(0.1, options.LearningRate);
         Assert.Equal(0.9, options.DiscountFactor);
         Assert.Same(loss, options.LossFunction);
         Assert.Equal(5, options.Seed);
-        Assert.Equal(4, options.BatchSize);
-        Assert.Equal(10, options.ReplayBufferSize);
-        Assert.Equal(2, options.TargetUpdateFrequency);
-        Assert.True(options.UsePrioritizedReplay);
-        Assert.Equal(0.8, options.EpsilonStart);
-        Assert.Equal(0.2, options.EpsilonEnd);
-        Assert.Equal(0.5, options.EpsilonDecay);
-        Assert.Equal(3, options.WarmupSteps);
-        Assert.Equal(1.5, options.MaxGradientNorm);
     }
 
     // ===== Options constructors =====

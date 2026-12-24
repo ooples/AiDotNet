@@ -411,14 +411,7 @@ public abstract partial class TradingAgentBase<T> : ReinforcementLearningAgentBa
             LearningRate = options.LearningRate,
             DiscountFactor = options.DiscountFactor,
             LossFunction = options.LossFunction,
-            Seed = options.Seed,
-            BatchSize = options.BatchSize,
-            ReplayBufferSize = options.ReplayBufferSize,
-            TargetUpdateFrequency = options.TargetUpdateFrequency,
-            WarmupSteps = options.WarmupSteps,
-            EpsilonStart = options.EpsilonStart,
-            EpsilonEnd = options.EpsilonEnd,
-            EpsilonDecay = options.EpsilonDecay
+            Seed = options.Seed
         };
     }
 
