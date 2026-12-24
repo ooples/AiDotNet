@@ -381,6 +381,48 @@ public class VideoMaskPropagationTests
         Assert.Equal(new[] { 1, 1, height, width }, model.Predict(frame).Shape.ToArray());
     }
 
+    // DEVA's coarsest features are 16 times smaller than the frame, those of UniVS 32 times. A mask that is resized instead
+    // of padded doesn't line up with the frame.
+    [Theory(Timeout = 600000)]
+    [InlineData(true, 48, 48, 4, 6)]
+    [InlineData(false, 64, 64, 12, 14)]
+    public async Task ModelsThatTrackFrameByFrame_DoNotShiftTheMaskOfAnotherSize(bool deva, int paddedHeight, int paddedWidth, int top, int left)
+    {
+        await Task.Yield();
+        const int height = 40, width = 35;
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.Regression,
+            NetworkComplexity.Deep, 0, 32, 32, 3, 0);
+        // Without merging, DEVA doesn't add objects that it found itself.
+        using NeuralNetworkBase<double> model = deva
+            ? new DEVA<double>(architecture, options: new DEVAOptions { ModelSize = DEVAModelSize.Base, MergeEvery = 0 })
+            : new UniVS<double>(architecture, options: new UniVSOptions { ModelSize = UniVSModelSize.R50 });
+        model.SetTrainingMode(false);
+        var video = new Tensor<double>(new[] { 2, 3, height, width });
+        for (int i = 0; i < video.Length; i++) video[i] = 0.5 + (0.5 * Math.Sin(0.23 * i));
+        var mask = new Tensor<double>(new[] { 1, height, width });
+        for (int y = 8; y < 24; y++)
+            for (int x = 16; x < width; x++) mask[0, y, x] = 1.0;
+
+        // One frame only: later ones also depend on the masks fed back to the memory, which end at the frame's border.
+        Tensor<double> Follow(Tensor<double> frames, Tensor<double> region)
+        {
+            Tensor<double> Frame(int i) => new(Part(frames, i), new[] { 3, frames.Shape[2], frames.Shape[3] });
+            var tracking = (IVideoSegmentation<double>)model;
+            tracking.InitializeTracking(Frame(0), region);
+            var followed = tracking.PropagateToFrame(Frame(1)).Masks;
+            tracking.ResetTracking();
+            return followed;
+        }
+
+        var actual = Follow(video, mask);
+        var expected = Follow(Surround(video, top, left, paddedHeight, paddedWidth), Surround(mask, top, left, paddedHeight, paddedWidth));
+        Assert.Equal(new[] { 1, height, width }, actual.Shape.ToArray());
+        Assert.Equal(new[] { 1, paddedHeight, paddedWidth }, expected.Shape.ToArray());
+        Assert.True(actual.ToArray().Distinct().Count() > 1);
+        for (int y = 0; y < height; y++)
+            for (int x = 0; x < width; x++) Assert.Equal(expected[0, y + top, x + left], actual[0, y, x], 12);
+    }
+
     [Theory(Timeout = 600000)]
     [InlineData("Cutie")]
     [InlineData("XMem")]
