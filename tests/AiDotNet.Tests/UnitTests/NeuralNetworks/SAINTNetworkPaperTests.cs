@@ -334,7 +334,7 @@ public class SAINTNetworkPaperTests
             table[i, 3] = 1000 + i;
         }
         var task = new SAINTPretrainingTask<double>(AiDotNetEngine.Current, (SAINTEncoderLayer<double>)network.Layers[0], options, RandomHelper.CreateSeededRandom(4));
-        var batches = task.Batches(table).ToList();
+        var batches = task.Batches(table, options.PretrainingBatchSize).ToList();
 
         Assert.Equal(new[] { 200, 200, 100 }, batches.Select(batch => batch[0].Shape[0]));
         Assert.Equal(Enumerable.Range(0, rows), batches.SelectMany(batch => Enumerable.Range(0, batch[0].Shape[0]).Select(i => (int)batch[0][i, 1])).OrderBy(i => i));
