@@ -471,6 +471,15 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
                 nameof(sample));
     }
 
+    /// <summary>Builds the negative conditioning for the shared classifier-free guidance paths.</summary>
+    internal virtual Tensor<T> EncodeGuidanceNegative(string? negativePrompt, Tensor<T> promptEmbedding)
+    {
+        var conditioner = Conditioner ?? throw new InvalidOperationException("Guidance requires a conditioning module.");
+        return string.IsNullOrEmpty(negativePrompt)
+            ? conditioner.GetUnconditionalEmbedding(1)
+            : conditioner.EncodeText(conditioner.Tokenize(negativePrompt ?? string.Empty));
+    }
+
     /// <inheritdoc />
     public virtual Tensor<T> DecodeFromLatent(Tensor<T> latent)
     {
@@ -498,19 +507,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var promptTokens = Conditioner.Tokenize(prompt);
         var promptEmbedding = Conditioner.EncodeText(promptTokens);
 
-        Tensor<T>? negativeEmbedding = null;
-        if (useCFG)
-        {
-            if (!string.IsNullOrEmpty(negativePrompt))
-            {
-                var negTokens = Conditioner.Tokenize(negativePrompt ?? string.Empty);
-                negativeEmbedding = Conditioner.EncodeText(negTokens);
-            }
-            else
-            {
-                negativeEmbedding = Conditioner.GetUnconditionalEmbedding(1);
-            }
-        }
+        var negativeEmbedding = useCFG ? EncodeGuidanceNegative(negativePrompt, promptEmbedding) : null;
 
         // Calculate latent dimensions
         var latentHeight = height / VAE.DownsampleFactor;
@@ -588,19 +585,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var promptTokens = Conditioner.Tokenize(prompt);
         var promptEmbedding = Conditioner.EncodeText(promptTokens);
 
-        Tensor<T>? negativeEmbedding = null;
-        if (useCFG)
-        {
-            if (!string.IsNullOrEmpty(negativePrompt))
-            {
-                var negTokens = Conditioner.Tokenize(negativePrompt ?? string.Empty);
-                negativeEmbedding = Conditioner.EncodeText(negTokens);
-            }
-            else
-            {
-                negativeEmbedding = Conditioner.GetUnconditionalEmbedding(1);
-            }
-        }
+        var negativeEmbedding = useCFG ? EncodeGuidanceNegative(negativePrompt, promptEmbedding) : null;
 
         // Calculate starting timestep based on strength
         SetSchedulerTimesteps(numInferenceSteps, latents._shape);
@@ -739,19 +724,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var promptTokens = Conditioner.Tokenize(prompt);
         var promptEmbedding = Conditioner.EncodeText(promptTokens);
 
-        Tensor<T>? negativeEmbedding = null;
-        if (useCFG)
-        {
-            if (!string.IsNullOrEmpty(negativePrompt))
-            {
-                var negTokens = Conditioner.Tokenize(negativePrompt ?? string.Empty);
-                negativeEmbedding = Conditioner.EncodeText(negTokens);
-            }
-            else
-            {
-                negativeEmbedding = Conditioner.GetUnconditionalEmbedding(1);
-            }
-        }
+        var negativeEmbedding = useCFG ? EncodeGuidanceNegative(negativePrompt, promptEmbedding) : null;
 
         // Generate initial noise
         var rng = CreateInferenceRng(seed);
@@ -833,9 +806,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             promptEmbedding = Conditioner.EncodeText(Conditioner.Tokenize(prompt));
             if (effectiveGuidanceScale > 1.0 && NoisePredictor.SupportsCFG)
             {
-                negativeEmbedding = !string.IsNullOrEmpty(negativePrompt)
-                    ? Conditioner.EncodeText(Conditioner.Tokenize(negativePrompt ?? string.Empty))
-                    : Conditioner.GetUnconditionalEmbedding(1);
+                negativeEmbedding = EncodeGuidanceNegative(negativePrompt, promptEmbedding);
             }
         }
 
