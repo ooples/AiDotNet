@@ -37,7 +37,8 @@ internal enum ModelResultFileCompression
 /// depend on.
 /// </summary>
 /// <remarks>
-/// The payload has two sections, the result as JSON and the model's own bytes. Each section is a run of blocks (a
+/// The payload starts with a byte that names its compression. Two sections follow, compressed together: the result as
+/// JSON and the model's own bytes. Each section is a run of blocks (a
 /// 32-bit length and that many bytes) that ends with a length of zero, so neither has to be held in memory to learn
 /// its size.
 /// </remarks>
@@ -62,19 +63,20 @@ internal static class ModelResultFile
         if (model is null) throw new ArgumentNullException(nameof(model));
         if (writeResult is null) throw new ArgumentNullException(nameof(writeResult));
 
-        var codec = CodecFor(compression);
-        void WriteContent(Stream payload) => Compressed(payload, codec, content =>
+        void WriteContent(Stream payload)
         {
+            using var content = new CompressingWriter(payload, compression);
             WriteSection(content, writeResult);
             WriteSection(content, WriterFor(model));
-        });
+            content.Complete();
+        }
 
         if (licenseKey is null)
         {
             StreamingModelPersistence.WriteAtomically(filePath, file =>
             {
                 var positions = ModelFileHeader.WriteResultHeader(file, model, inputShape, outputShape, metadata,
-                    PayloadEncryptionScheme.None, null, null, flags, codec, ChunkSize);
+                    PayloadEncryptionScheme.None, null, null, flags, ChunkSize);
                 long start = file.Position;
                 using var sha = SHA256.Create();
                 using (var hashed = new CryptoStream(PayloadWindowStream.ForWriting(file), sha, CryptoStreamMode.Write))
@@ -98,7 +100,7 @@ internal static class ModelResultFile
             StreamingModelPersistence.WriteAtomically(filePath, file =>
             {
                 var positions = ModelFileHeader.WriteResultHeader(file, model, inputShape, outputShape, metadata,
-                    scheme, salt, noncePrefix, flags, codec, ChunkSize);
+                    scheme, salt, noncePrefix, flags, ChunkSize);
                 long start = file.Position;
                 var associatedData = ModelFileHeader.HashResultHeader(file, positions);
                 file.Position = start;
@@ -142,13 +144,9 @@ internal static class ModelResultFile
         blocks.Complete();
     }
 
-    private static ModelResultFileCompression CodecFor(CompressionConfig? config)
+    // The same algorithms as CompressionHelper uses.
+    private static ModelResultFileCompression CodecFor(CompressionType type)
     {
-        if (config is null || config.Mode == ModelCompressionMode.None) return ModelResultFileCompression.None;
-
-        // The same algorithms as CompressionHelper. Automatic mode chooses by size there; the size isn't known here
-        // before the content has been written, so it takes the choice for large data.
-        var type = config.Mode == ModelCompressionMode.Automatic ? CompressionType.HybridHuffmanClustering : config.Type;
         switch (type)
         {
             case CompressionType.None:
@@ -169,27 +167,96 @@ internal static class ModelResultFile
         }
     }
 
-    private static void Compressed(Stream destination, ModelResultFileCompression codec, Action<Stream> write)
+    /// <summary>
+    /// Writes one byte that names the compression, then the content compressed that way.
+    /// </summary>
+    /// <remarks>
+    /// Automatic mode depends on the size of the content. The first <see cref="CompressionHelper.LargeDataSize"/> bytes
+    /// are held back to find out whether there is less than that; nothing beyond them can change the choice.
+    /// </remarks>
+    private sealed class CompressingWriter : Stream
     {
-        switch (codec)
+        private readonly Stream _destination;
+        private MemoryStream? _held;
+        private Stream? _body;
+
+        internal CompressingWriter(Stream destination, CompressionConfig? config)
         {
-            case ModelResultFileCompression.None:
-                write(destination);
-                return;
-            case ModelResultFileCompression.Deflate:
-                using (var deflate = new DeflateStream(destination, CompressionLevel.Optimal, leaveOpen: true)) write(deflate);
-                return;
-            case ModelResultFileCompression.GZip:
-                using (var gzip = new GZipStream(destination, CompressionLevel.Optimal, leaveOpen: true)) write(gzip);
-                return;
-#if NET6_0_OR_GREATER
-            case ModelResultFileCompression.Brotli:
-                using (var brotli = new BrotliStream(destination, CompressionLevel.Optimal, leaveOpen: true)) write(brotli);
-                return;
-#endif
-            default:
-                throw new PlatformNotSupportedException($"{codec} compression is not available on this version of .NET.");
+            _destination = destination;
+            if (config is null || config.Mode == ModelCompressionMode.None) Start(CompressionType.None);
+            else if (config.Mode == ModelCompressionMode.Automatic) _held = new MemoryStream();
+            else Start(config.Type);
         }
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            if (_held is { } held)
+            {
+                if (held.Length + count < CompressionHelper.LargeDataSize)
+                {
+                    held.Write(buffer, offset, count);
+                    return;
+                }
+
+                Release(held, held.Length + count);
+            }
+
+            Body.Write(buffer, offset, count);
+        }
+
+        /// <summary>Writes what is still held back or buffered. Without it the content is incomplete.</summary>
+        internal void Complete()
+        {
+            if (_held is { } held) Release(held, held.Length);
+            if (!ReferenceEquals(Body, _destination)) Body.Dispose();
+        }
+
+        private Stream Body => _body ?? throw new InvalidOperationException("The compression has not been chosen yet.");
+
+        private void Release(MemoryStream held, long size)
+        {
+            _held = null;
+            Start(CompressionHelper.ChooseOptimalCompression(size));
+            held.Position = 0;
+            held.CopyTo(Body);
+        }
+
+        private void Start(CompressionType type)
+        {
+            var codec = CodecFor(type);
+            _destination.WriteByte((byte)codec);
+            switch (codec)
+            {
+                case ModelResultFileCompression.None:
+                    _body = _destination;
+                    break;
+                case ModelResultFileCompression.Deflate:
+                    _body = new DeflateStream(_destination, CompressionLevel.Optimal, leaveOpen: true);
+                    break;
+                case ModelResultFileCompression.GZip:
+                    _body = new GZipStream(_destination, CompressionLevel.Optimal, leaveOpen: true);
+                    break;
+#if NET6_0_OR_GREATER
+                case ModelResultFileCompression.Brotli:
+                    _body = new BrotliStream(_destination, type == CompressionType.HybridHuffmanClustering
+                        ? CompressionLevel.SmallestSize : CompressionLevel.Optimal, leaveOpen: true);
+                    break;
+#endif
+                default:
+                    throw new PlatformNotSupportedException($"{codec} compression is not available on this version of .NET.");
+            }
+        }
+
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
     }
 
     private sealed class BlockWriter : Stream

@@ -79,7 +79,7 @@ public static class CompressionHelper
 
         // For automatic mode, choose the best compression strategy
         var effectiveType = config.Mode == ModelCompressionMode.Automatic
-            ? ChooseOptimalCompression(data, config)
+            ? ChooseOptimalCompression(data.Length)
             : config.Type;
 
         // Apply compression
@@ -196,19 +196,22 @@ public static class CompressionHelper
         return ApplyDecompression(compressedData, compressionType, originalSize);
     }
 
+    /// <summary>The size from which automatic mode uses the method for large data.</summary>
+    internal const int LargeDataSize = 1024 * 1024;
+
     /// <summary>
     /// Chooses the optimal compression type based on data characteristics.
     /// </summary>
-    private static CompressionType ChooseOptimalCompression(byte[] data, CompressionConfig config)
+    internal static CompressionType ChooseOptimalCompression(long length)
     {
         // For small data, use simple compression
-        if (data.Length < 1024)
+        if (length < 1024)
         {
             return CompressionType.HuffmanEncoding;
         }
 
         // For medium data, use weight clustering
-        if (data.Length < 1024 * 1024) // < 1MB
+        if (length < LargeDataSize) // < 1MB
         {
             return CompressionType.WeightClustering;
         }

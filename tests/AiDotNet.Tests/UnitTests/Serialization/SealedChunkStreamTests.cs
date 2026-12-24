@@ -95,6 +95,46 @@ public class SealedChunkStreamTests
         Assert.ThrowsAny<CryptographicException>(() => Open(Seal(Data(70), complete: false)));
     }
 
+    /// <summary>After a failed write, a retry must not encrypt other data under a nonce that was already used.</summary>
+    [Fact]
+    public void RetryAfterAFailedWrite_UsesANewNonce()
+    {
+        var file = new FailingOnce();
+        using var writer = new SealedChunkWriter(file, Key, Prefix, Header, Chunk);
+        writer.Write(Data(Chunk), 0, Chunk);
+        Assert.Throws<IOException>(() => writer.Write(Data(1), 0, 1));
+        writer.Write(new byte[Chunk + 1], 0, Chunk + 1);
+
+        var nonce = new byte[SealedChunks.NonceSize];
+        SealedChunks.FillNonce(nonce, Prefix, 0, last: false);
+        using var cipher = new AesGcm(Key, SealedChunks.TagSize);
+        var plain = new byte[Chunk];
+        var written = file.Kept.ToArray();
+        Assert.ThrowsAny<CryptographicException>(
+            () => cipher.Decrypt(nonce, written.AsSpan(0, Chunk), written.AsSpan(Chunk, SealedChunks.TagSize), plain, Header));
+        SealedChunks.FillNonce(nonce, Prefix, 1, last: false);
+        cipher.Decrypt(nonce, written.AsSpan(0, Chunk), written.AsSpan(Chunk, SealedChunks.TagSize), plain, Header);
+        Assert.Equal(new byte[Chunk], plain);
+    }
+
+    private sealed class FailingOnce : MemoryStream
+    {
+        private bool _failed;
+
+        internal MemoryStream Kept { get; } = new();
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            if (!_failed)
+            {
+                _failed = true;
+                throw new IOException("The disk is full.");
+            }
+
+            Kept.Write(buffer, offset, count);
+        }
+    }
+
     [Fact]
     public void ChangedHeader_IsRefused()
     {

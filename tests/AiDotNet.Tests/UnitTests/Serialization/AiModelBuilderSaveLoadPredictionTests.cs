@@ -161,6 +161,51 @@ public class AiModelBuilderSaveLoadPredictionTests
         }
     }
 
+    /// <summary>
+    /// The graph a causal discovery run found is part of the result, so both ways to save it keep it. Needs commit
+    /// a6ac3cabe6 (#3219): without it the graph isn't in the saved result.
+    /// </summary>
+    [Theory(Timeout = 300000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task DirectLiNGAMResult_IsKept(bool throughBuilder) => WithFile(async path =>
+    {
+        // Uniform noise: DirectLiNGAM needs noise that isn't Gaussian to find the direction.
+        var random = new Random(17);
+        var x = new Matrix<double>(300, 3);
+        var y = new Vector<double>(300);
+        for (int i = 0; i < 300; i++)
+        {
+            x[i, 0] = random.NextDouble();
+            x[i, 1] = -1.5 * x[i, 0] + random.NextDouble();
+            x[i, 2] = 0.8 * x[i, 1] + random.NextDouble();
+            y[i] = x[i, 1] + 0.5 * x[i, 2] + random.NextDouble();
+        }
+
+        var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
+        builder.ConfigureDataLoader(DataLoaders.FromMatrixVector(x, y));
+        builder.ConfigureModel(new RidgeRegression<double>());
+        builder.ConfigureCausalDiscovery(new CausalDiscoveryOptions
+        {
+            Algorithm = CausalDiscoveryAlgorithmType.DirectLiNGAM,
+            FeatureNames = ["cause", "middle", "effect"],
+        });
+        var result = await builder.BuildAsync();
+        var built = result.CausalDiscoveryResult ?? throw new InvalidOperationException("The build has no causal result.");
+        Assert.True(built.EdgeCount > 0);
+
+        if (throughBuilder) builder.SaveModel(result, path);
+        else result.SaveModel(path);
+
+        var loaded = new AiModelBuilder<double, Matrix<double>, Vector<double>>().LoadModel(path);
+        var restored = loaded.CausalDiscoveryResult ?? throw new InvalidOperationException("The file lost the causal result.");
+        Assert.Equal(CausalDiscoveryAlgorithmType.DirectLiNGAM, restored.AlgorithmUsed);
+        Assert.Equal(built.Graph.FeatureNames, restored.Graph.FeatureNames);
+        for (int i = 0; i < built.Graph.NumVariables; i++)
+            for (int j = 0; j < built.Graph.NumVariables; j++)
+                Assert.Equal(built.Graph.AdjacencyMatrix[i, j], restored.Graph.AdjacencyMatrix[i, j]);
+    });
+
     /// <summary>A network can only be built from an architecture, so loading must rebuild it from what the file holds.</summary>
     [Fact(Timeout = 120000)]
     public Task Network_WithTargetScaling_GivesTheSameAnswers() => WithFile(async path =>

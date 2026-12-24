@@ -464,7 +464,7 @@ public static class ModelFileHeader
 
     /// <summary>
     /// Writes the header of a file that holds a complete result: the fields every AIMF file has, then the content
-    /// version, the flags, the compression, the chunk size and the payload length.
+    /// version, the flags, the chunk size and the payload length.
     /// </summary>
     internal static ResultHeaderPositions WriteResultHeader(
         Stream destination,
@@ -476,7 +476,6 @@ public static class ModelFileHeader
         byte[]? salt,
         byte[]? noncePrefix,
         ModelResultFileFlags flags,
-        ModelResultFileCompression compression,
         int chunkSize)
     {
         bool encrypted = scheme != PayloadEncryptionScheme.None;
@@ -497,7 +496,6 @@ public static class ModelFileHeader
         long? digest = encrypted ? null : destination.Position - PayloadDigestBytes;
         writer.Write(ModelResultFile.ContentVersion);
         writer.Write((int)flags);
-        writer.Write((int)compression);
         writer.Write(chunkSize);
         writer.Flush();
         long payloadLength = destination.Position;

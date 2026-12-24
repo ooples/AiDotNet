@@ -12,7 +12,9 @@ namespace AiDotNet.Helpers;
 /// <remarks>
 /// The nonce of a chunk is a random prefix for the file, the chunk's number and a byte that marks the last chunk.
 /// A chunk that is changed, moved, repeated or missing therefore fails its check, and so does a file cut off at a
-/// chunk boundary. The associated data binds every chunk to the file's header.
+/// chunk boundary. The associated data binds every chunk to the file's header. This is the published STREAM
+/// construction (Hoang, Reyhanitabar, Rogaway and Vizar, "Online Authenticated-Encryption and its Nonce-Reuse
+/// Misuse-Resistance", 2015).
 /// </remarks>
 internal static class SealedChunks
 {
@@ -90,17 +92,20 @@ internal sealed class SealedChunkWriter : Stream
     {
         if (_completed) return;
         Seal(last: true);
-        _completed = true;
     }
 
     private void Seal(bool last)
     {
         SealedChunks.FillNonce(_nonce, _noncePrefix, _number, last);
         _cipher.Encrypt(_nonce, _plain.AsSpan(0, _count), _sealed.AsSpan(0, _count), _tag, _associatedData);
-        _destination.Write(_sealed, 0, _count);
-        _destination.Write(_tag, 0, _tag.Length);
+        int length = _count;
+        // Moved on before anything is written: if the destination fails and the caller tries again, the retry must not
+        // encrypt other data under this nonce.
         _count = 0;
+        _completed = last;
         if (!last) _number = checked(_number + 1);
+        _destination.Write(_sealed, 0, length);
+        _destination.Write(_tag, 0, _tag.Length);
     }
 
     public override void Flush() => _destination.Flush();
