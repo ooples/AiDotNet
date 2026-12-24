@@ -7,6 +7,7 @@ using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.Optimization;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Training;
@@ -98,6 +99,48 @@ public class GanFusedTrainingTests
         {
             TensorCodecOptions.SetCurrent(original);
             CompiledTapeTrainingStep<double>.Invalidate();
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ChangedPenalty_RunsNestedGradientsOnTapeAndKeepsTheOptimizerStep()
+    {
+        await Task.Yield();
+        var original = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+            using var gan = Build();
+            ICompiledTrainingPlanIntrospection<double> RunStep(int step)
+            {
+                gan.Train(Data(8, step), Data(4, 100 + step));
+                var plan = Assert.IsAssignableFrom<ICompiledTrainingPlanIntrospection<double>>(
+                    Assert.Single(CompiledTapeTrainingStep<double>.ConfiguredPlansOf(gan.Discriminator)));
+                Assert.Equal(step, plan.OptimizerStep);
+                return plan;
+            }
+
+            var first = RunStep(1);
+            var generator = Assert.Single(CompiledTapeTrainingStep<double>.ConfiguredPlansOf(gan.Generator));
+            gan.EnableGradientPenalty(false);
+            Assert.Same(first, RunStep(2));
+            Assert.Equal(0, gan.Discriminator.CustomOutsidePlanStepCount);
+            gan.EnableGradientPenalty(true, 2.0);
+            Assert.Same(first, RunStep(3));
+            gan.EnableGradientPenalty(true);
+            Assert.Same(first, RunStep(4));
+            gan.EnableGradientPenalty(true, 5.0);
+            Assert.Same(first, RunStep(5));
+            Assert.Equal(3, gan.Discriminator.CustomOutsidePlanStepCount);
+            gan.EnableGradientPenalty(false);
+            Assert.Same(first, RunStep(6));
+            Assert.Equal(3, gan.Discriminator.CustomOutsidePlanStepCount);
+            Assert.Equal(3, gan.Discriminator.CustomFusedStepCount);
+            Assert.Same(generator, Assert.Single(CompiledTapeTrainingStep<double>.ConfiguredPlansOf(gan.Generator)));
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(original);
         }
     }
 

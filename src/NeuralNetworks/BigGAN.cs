@@ -104,23 +104,23 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
             generatorOptimizer,
             discriminatorOptimizer,
             lossFunction,
-            new GenerativeAdversarialNetworkOptions { MaxGradNorm = options.MaxGradNorm, DiscriminatorSteps = options.CriticIterations },
+            new GenerativeAdversarialNetworkOptions { MaxGradNorm = options.MaxGradNorm, DiscriminatorSteps = options.CriticIterations, Seed = options.Seed },
             OptimizerOptions(options, options.InitialLearningRate),
             OptimizerOptions(options, options.DiscriminatorLearningRate))
     {
         _options = options;
         LatentSize = options.LatentSize;
         NumClasses = options.NumClasses;
-        ((FeedForwardNeuralNetwork<T>)Generator).AcceptAdditionalInputShape([LatentSize + NumClasses]);
         Options = _options;
         _lossFunction = lossFunction;
         UseTruncation = options.UseTruncation;
         TruncationThreshold = options.TruncationThreshold;
-        if (options.AverageDecay > 0.0)
-        {
-            AveragedGenerator = GeneratorAverage<T>.Create(GeneratorArchitecture(options), Generator);
-            ((FeedForwardNeuralNetwork<T>)AveragedGenerator).AcceptAdditionalInputShape([LatentSize + NumClasses]);
-        }
+        if (options.AverageDecay > 0.0) AveragedGenerator = GeneratorAverage<T>.Create(GeneratorArchitecture(options), Generator);
+
+        // The same bodies accept plain noise and noise with a one-hot class appended.
+        int[] conditionalShape = [LatentSize + NumClasses];
+        if (Generator is FeedForwardNeuralNetwork<T> generator) generator.AcceptAdditionalInputShape(conditionalShape);
+        if (AveragedGenerator is FeedForwardNeuralNetwork<T> average) average.AcceptAdditionalInputShape(conditionalShape);
     }
 
     private static AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> OptimizerOptions(BigGANOptions options, double rate)
@@ -136,6 +136,9 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
     private static int PowerIterations(BigGANOptions options) => options.UseSpectralNormalization ? options.PowerIterations : 0;
 
     private static NeuralNetworkArchitecture<T> GeneratorArchitecture(BigGANOptions options)
+        => GanArchitectureSeed.Build(options.Seed, "generator", () => CreateGeneratorArchitecture(options));
+
+    private static NeuralNetworkArchitecture<T> CreateGeneratorArchitecture(BigGANOptions options)
     {
         options.Validate();
         var body = new BigGanGeneratorBody<T>(options.LatentSize, options.NumClasses, options.ClassEmbeddingDim, options.ImageChannels,
@@ -147,6 +150,9 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
     }
 
     private static NeuralNetworkArchitecture<T> DiscriminatorArchitecture(BigGANOptions options)
+        => GanArchitectureSeed.Build(options.Seed, "discriminator", () => CreateDiscriminatorArchitecture(options));
+
+    private static NeuralNetworkArchitecture<T> CreateDiscriminatorArchitecture(BigGANOptions options)
     {
         var body = new BigGanDiscriminatorBody<T>(options.ImageChannels, options.ImageHeight, options.ImageWidth,
             options.DiscriminatorChannels, options.NumClasses, AttentionResolutions(options), options.UseWideDiscriminator,
@@ -417,7 +423,7 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
             : layer.GetSubLayers().Where(part => layer is not BigGanGeneratorBody<T> body || !ReferenceEquals(part, body.ClassEmbedding)).SelectMany(SpectralMaps);
 
     private T Step(NeuralNetworkBase<T> network, Tensor<T> data, Func<Tensor<T>, Tensor<T>> loss)
-        => network.TrainCustomTapeStep(data, StepTarget, loss, static (value, _) => value);
+        => TrainAdversarialStep(network, data, StepTarget, loss);
 
     private static readonly Tensor<T> StepTarget = new([1]);
 

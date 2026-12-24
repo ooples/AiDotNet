@@ -10,6 +10,33 @@ using System.Linq;
 
 namespace AiDotNet.NeuralNetworks;
 
+/// <summary>Gives each GAN component its own stream before its first layer allocates weights.</summary>
+internal static class GanArchitectureSeed
+{
+    internal static int? Component(int? seed, string name) =>
+        seed is int value ? AiDotNet.Helpers.FitSeed.Derive(value, name) : null;
+
+    internal static NeuralNetworkArchitecture<T> Build<T>(int? seed, string name, Func<NeuralNetworkArchitecture<T>> build)
+    {
+        if (Component(seed, name) is not int derived) return build();
+
+        // Constructor arguments build the eager layers before the parent network can read its
+        // options. The wrapper also needs the same seed when it later resolves lazy layers.
+        var previous = Layers.LayerInitializationSeedScope.CaptureScope();
+        Layers.LayerInitializationSeedScope.ResumeSequence(RandomHelper.CreateSeededRandom(derived));
+        try
+        {
+            var architecture = build();
+            architecture.RandomSeed = derived;
+            return architecture;
+        }
+        finally
+        {
+            Layers.LayerInitializationSeedScope.RestoreScope(previous);
+        }
+    }
+}
+
 /// <summary>
 /// Represents a Generative Adversarial Network (GAN), a deep learning architecture that consists of two neural networks
 /// (a generator and a discriminator) competing against each other in a zero-sum game.
@@ -22,6 +49,11 @@ namespace AiDotNet.NeuralNetworks;
 /// to distinguish between real data and the generator's synthetic outputs. As training progresses, the generator 
 /// becomes better at creating realistic data, and the discriminator becomes better at distinguishing real from fake, 
 /// pushing each other to improve in a competitive process.
+/// </para>
+/// <para>
+/// A model file holds both networks and their running statistics. To resume training, save one
+/// optimizer checkpoint for each network at the same step. Restore both optimizer states after
+/// loading the model so that the next update uses the accumulated moments and step counters.
 /// </para>
 /// <para><b>For Beginners:</b> A GAN is like an art forger and an art detective competing against each other.
 /// 
@@ -220,27 +252,16 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// <summary>
     /// Gets or sets whether feature matching is enabled for generator training.
     /// </summary>
-    /// <value>True if feature matching should be used; false otherwise.</value>
+    /// <value><c>true</c> to enable feature matching. The default is <c>false</c>.</value>
     /// <remarks>
-    /// <para>
-    /// Feature matching is a technique from Salimans et al. (2016) that helps stabilize GAN training
-    /// and prevent mode collapse. Instead of training the generator to fool the discriminator directly,
-    /// it trains the generator to match the statistics of real data features at intermediate layers
-    /// of the discriminator.
-    /// </para>
-    /// <para><b>For Beginners:</b> This enables a more stable way of training the generator.
-    ///
-    /// Instead of just trying to fool the discriminator:
-    /// - The generator learns to match the internal patterns of real images
-    /// - This helps create more diverse and realistic outputs
-    /// - It reduces the risk of mode collapse (generating the same image repeatedly)
-    /// - Training tends to be more stable with this enabled
-    /// </para>
-    /// <para><b>Important:</b> When enabled, batches are stored but ComputeFeatureMatchingLoss()
-    /// must be manually called and added to the generator loss in your training loop.
-    /// The base Train() method does not automatically integrate this loss.
-    /// See ComputeFeatureMatchingLoss() documentation for integration examples.
-    /// </para>
+    /// <para>When this setting and <see cref="UseAuxiliaryLoss"/> are both enabled, the generator
+    /// training step automatically adds the feature-matching term to the adversarial loss.
+    /// It scales this term by <see cref="FeatureMatchingWeight"/> and <see cref="AuxiliaryLossWeight"/>.
+    /// Use <see cref="ComputeFeatureMatchingLoss"/> for diagnostics. Adding its result to the training
+    /// loss would count feature matching twice.</para>
+    /// <para><b>For Beginners</b> Feature matching (Salimans et al., 2016) compares the average patterns
+    /// the discriminator sees in real and generated samples. This gives the generator another way to
+    /// improve even when the discriminator can easily tell the two batches apart.</para>
     /// </remarks>
     public bool UseFeatureMatching { get; set; } = false;
 
@@ -298,8 +319,11 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// </summary>
     [Scratch]
     private Tensor<T>? _lastFakeBatch;
+
+    // Some critics accept a different image size in each training phase. Remember which scoring
+    // function those samples need, even if the model has moved on before diagnostics are requested.
     [Scratch]
-    private Func<Tensor<T>, Tensor<T>>? _batchCritic;
+    private Func<Tensor<T>, List<Tensor<T>>?, Tensor<T>>? _lastBatchCritic;
 
     /// <summary>
     /// Stores the last computed gradient penalty value for diagnostics.
@@ -425,15 +449,24 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     }
 
     /// <summary>
-    /// Gets or sets whether to use auxiliary losses (gradient penalty, feature matching) during training.
-    /// Default is true for improved training stability.
+    /// Gets or sets whether training applies the enabled auxiliary losses.
     /// </summary>
+    /// <value>The default is <c>true</c>. Enable gradient penalty and feature matching separately
+    /// with <see cref="EnableGradientPenalty(bool)"/> and <see cref="UseFeatureMatching"/>.</value>
     public bool UseAuxiliaryLoss { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the weight for auxiliary losses (gradient penalty, feature matching).
-    /// Default is 10.0 for gradient penalty (standard for WGAN-GP).
+    /// Gets or sets the shared multiplier for gradient penalty and feature matching during training.
     /// </summary>
+    /// <value>The default is 1.</value>
+    /// <remarks>
+    /// <para>The discriminator multiplies this value by the coefficient configured with
+    /// <see cref="EnableGradientPenalty(bool, double)"/> (default 10). The generator multiplies it
+    /// by <see cref="FeatureMatchingWeight"/> (default 1).</para>
+    /// <para><b>For Beginners</b> With both losses enabled and their individual weights unchanged,
+    /// setting this multiplier to 0.5 gives a gradient penalty weight of 5 and a feature matching
+    /// weight of 0.5.</para>
+    /// </remarks>
     public T AuxiliaryLossWeight { get; set; }
 
     /// <summary>
@@ -568,8 +601,10 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         // though every other piece of plumbing in this file is wired
         // correctly. Pass the user-supplied loss to the Discriminator's
         // CNN ctor so its TrainWithTape sees the right criterion.
-        Generator = CreateNetworkForInputType(generatorArchitecture, null, _options.MaxGradNorm);
-        Discriminator = CreateNetworkForInputType(discriminatorArchitecture, lossFunction, _options.MaxGradNorm);
+        Generator = CreateNetworkForInputType(generatorArchitecture, null, _options.MaxGradNorm,
+            GanArchitectureSeed.Component(_options.Seed, "generator"));
+        Discriminator = CreateNetworkForInputType(discriminatorArchitecture, lossFunction, _options.MaxGradNorm,
+            GanArchitectureSeed.Component(_options.Seed, "discriminator"));
 
         // The generator is a subgraph of the adversarial generator update (TrainCustomTapeStep runs the frozen
         // discriminator on its tape), so it never trains standalone. The discriminator update IS a standalone
@@ -645,12 +680,12 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
 
     /// <summary>The network for an architecture's input: convolutional for images, fully connected otherwise.</summary>
     private static NeuralNetworkBase<T> CreateNetworkForInputType(
-        NeuralNetworkArchitecture<T> architecture, ILossFunction<T>? lossFunction, double maxGradNorm)
+        NeuralNetworkArchitecture<T> architecture, ILossFunction<T>? lossFunction, double maxGradNorm, int? seed)
         => architecture.InputType == InputType.ThreeDimensional
             ? new ConvolutionalNeuralNetwork<T>(architecture, lossFunction: lossFunction,
-                options: new ConvolutionalNeuralNetworkOptions { MaxGradNorm = maxGradNorm })
+                options: new ConvolutionalNeuralNetworkOptions { MaxGradNorm = maxGradNorm, Seed = seed })
             : new FeedForwardNeuralNetwork<T>(architecture, lossFunction: lossFunction,
-                options: new FeedForwardNeuralNetworkOptions { MaxGradNorm = maxGradNorm });
+                options: new FeedForwardNeuralNetworkOptions { MaxGradNorm = maxGradNorm, Seed = seed });
 
     /// <summary>
     /// Performs one step of training for both the generator and discriminator using tensor batches.
@@ -949,7 +984,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
                     images => DiscriminatorLoss(
                         Engine.TensorNarrow(images, 0, 0, batchSize), Engine.TensorNarrow(images, 0, batchSize, batchSize)),
                     static (loss, _) => loss,
-                    out T loss);
+                    out T loss, GradientPenaltyEagerReason);
                 _lastDiscriminatorLoss = loss;
                 // The compiled step reuses its loss tensor, so an unread loss is kept as a copy.
                 if (deferred is not null)
@@ -962,12 +997,13 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     }
 
     /// <summary>Keeps the images the auxiliary losses are reported for.</summary>
-    internal void RememberBatch(Tensor<T> realImages, Tensor<T> fakeImages, Func<Tensor<T>, Tensor<T>>? critic = null)
+    internal void RememberBatch(Tensor<T> realImages, Tensor<T> fakeImages,
+        Func<Tensor<T>, List<Tensor<T>>?, Tensor<T>>? critic = null)
     {
         if (!HasAuxiliaryTerm) return;
         _lastRealBatch = realImages.Clone();
         _lastFakeBatch = fakeImages.Clone();
-        _batchCritic = critic;
+        _lastBatchCritic = critic;
     }
 
     /// <summary>Records the losses of a derived model's own training step.</summary>
@@ -982,6 +1018,18 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     }
 
     private bool HasAuxiliaryTerm => UseAuxiliaryLoss && (_useGradientPenalty || UseFeatureMatching);
+
+    internal string? GradientPenaltyEagerReason => UseAuxiliaryLoss && _useGradientPenalty
+        ? "Gradient penalty differentiates a nested tape (createGraph: true)." : null;
+
+    // A compiled step uses the target shape to distinguish phases, for example a new resolution.
+    // The penalized critic needs a live tape for its inner derivative, even in models that
+    // assemble their own objectives. Its optimizer keeps the moments of earlier compiled steps.
+    internal T TrainAdversarialStep(NeuralNetworkBase<T> network, Tensor<T> data, Tensor<T> target,
+        Func<Tensor<T>, Tensor<T>> objective)
+        => ReferenceEquals(network, Discriminator) && GradientPenaltyEagerReason is { } reason
+            ? network.TrainObjectiveFused(data, objective, eagerReason: reason)
+            : network.TrainCustomTapeStep(data, target, objective, static (value, _) => value);
 
     private Tensor<T> DiscriminatorLoss(Tensor<T> realImages, Tensor<T> fakeImages)
     {
@@ -1028,8 +1076,8 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
             matchFeatures ? StepInputPacking<T>.Pack(noise, realImages) : noise,
             StepTarget,
             data => matchFeatures
-                ? GeneratorLoss(StepInputPacking<T>.Slice(data, 0, noiseShape), StepInputPacking<T>.Slice(data, noise.Length, realShape))
-                : GeneratorLoss(data, null, realShape),
+                ? GeneratorLoss(StepInputPacking<T>.Slice(data, 0, noiseShape), realShape, StepInputPacking<T>.Slice(data, noise.Length, realShape))
+                : GeneratorLoss(data, realShape, null),
             static (loss, _) => loss,
             out T loss);
         _lastGeneratorLoss = loss;
@@ -1048,15 +1096,13 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
 
     // The non-saturating loss -mean log D(G(z)) (Goodfellow et al. 2014, section 3), with the distance between the mean
     // features of real and generated images when that is switched on (Salimans et al. 2016, section 3.1).
-    private Tensor<T> GeneratorLoss(Tensor<T> noise, Tensor<T>? realImages, int[]? imageShape = null)
+    private Tensor<T> GeneratorLoss(Tensor<T> noise, int[] realShape, Tensor<T>? realImages)
     {
         var generated = Generator.ForwardForTraining(noise);
-        if (imageShape is not null && generated.Rank != imageShape.Length)
-            generated = Engine.Reshape(generated, imageShape);
+        if (generated.Rank != realShape.Length) generated = Engine.Reshape(generated, realShape);
         if (realImages is null) return AdversarialLoss(Discriminator.ForwardForTraining(generated), targetIsReal: true);
 
         var layers = FeatureLayers();
-        if (generated.Rank != realImages.Rank) generated = Engine.Reshape(generated, realImages._shape);
         var (scores, fakeFeatures) = DiscriminatorFeatures(generated, layers);
         return WithFeatureMatching(AdversarialLoss(scores, targetIsReal: true), realImages, fakeFeatures);
     }
@@ -1065,6 +1111,9 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     internal Tensor<T> WithFeatureMatching(Tensor<T> loss, Tensor<T> realImages, List<Tensor<T>> fakeFeatures)
     {
         if (!MatchesFeatures) return loss;
+        // The real-image pass only supplies a reference. It must not advance the discriminator's
+        // running statistics a second time or change the features used in the next iteration.
+        using var hold = CompiledStepRandom<T>.HoldStepState();
         var (_, realFeatures) = DiscriminatorFeatures(realImages, FeatureLayers());
         return Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(
             FeatureDistance(realFeatures, fakeFeatures),
@@ -1102,9 +1151,10 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         return Engine.TensorMultiplyScalar(distances.Aggregate((sum, next) => Engine.TensorAdd(sum, next)), NumOps.FromDouble(1.0 / distances.Count));
     }
 
-    internal int[] FeatureLayers()
+    internal int[] FeatureLayers() => FeatureLayers(FeatureLayerCount);
+
+    private int[] FeatureLayers(int count)
     {
-        int count = FeatureLayerCount;
         if (FeatureMatchingLayers is not { Length: > 0 } chosen)
             return new[] { count / 4, count / 2, count * 3 / 4 }.Distinct().ToArray();
         var layers = chosen.Select(layer => layer < 0 ? count + layer : layer).Distinct().ToArray();
@@ -1167,8 +1217,11 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     public Tensor<T> GenerateImages(Tensor<T> noise)
     {
         Generator.SetTrainingMode(false);
-        return Predict(noise);
+        return GenerateImagesCore(noise);
     }
+
+    // Derived conditional generators can also accept a row that already carries the condition.
+    internal virtual Tensor<T> GenerateImagesCore(Tensor<T> noise) => Predict(noise);
 
     /// <summary>
     /// Evaluates how real a batch of images appears to the discriminator.
@@ -1438,10 +1491,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// - Is standard practice in modern GAN training (WGAN-GP)
     /// </para>
     /// </remarks>
-    public void EnableGradientPenalty(bool enable = true)
-    {
-        EnableGradientPenalty(enable, _gradientPenaltyLambda);
-    }
+    public void EnableGradientPenalty(bool enable = true) => EnableGradientPenalty(enable, _gradientPenaltyLambda);
 
     /// <summary>
     /// Enables WGAN-GP gradient penalty and overrides the penalty coefficient.
@@ -1454,10 +1504,15 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// </param>
     public void EnableGradientPenalty(bool enable, double lambda)
     {
-        if (enable && (!(lambda > 0.0) || double.IsInfinity(lambda)))
-            throw new ArgumentOutOfRangeException(nameof(lambda), "The penalty coefficient must be positive and finite.");
+        // Only validate lambda when actually enabling — a caller disabling
+        // the penalty doesn't care about the magnitude argument and should
+        // not be forced to pass a positive sentinel.
+        if (enable && (lambda <= 0 || double.IsNaN(lambda) || double.IsInfinity(lambda)))
+            throw new ArgumentOutOfRangeException(nameof(lambda), "λ must be finite and > 0.");
         if (_useGradientPenalty == enable && (!enable || _gradientPenaltyLambda == lambda)) return;
-        Discriminator.InvalidateCustomTrainingPlan();
+
+        // Penalized steps evaluate the current coefficient on the tape. The plain plan remains
+        // available for its optimizer and for subsequent steps after disabling the penalty.
         if (enable) _gradientPenaltyLambda = lambda;
         _useGradientPenalty = enable;
     }
@@ -1468,8 +1523,8 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// <param name="enable">Whether to enable feature matching.</param>
     /// <remarks>
     /// <para>
-    /// Feature matching encourages the generator to match the statistics of intermediate layer activations
-    /// of real data, rather than directly maximizing the discriminator output. This can improve training stability.
+    /// Sets <see cref="UseFeatureMatching"/>. When <see cref="UseAuxiliaryLoss"/> is also enabled,
+    /// training adds the feature-matching term to the generator's adversarial loss.
     /// </para>
     /// <para><b>For Beginners:</b> This helps the generator create more realistic data.
     ///
@@ -1488,8 +1543,11 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// <summary>
     /// Computes the auxiliary loss for the GAN, which includes gradient penalty and feature matching losses.
     /// </summary>
-    /// <returns>The total auxiliary loss value.</returns>
+    /// <returns>The sum of the enabled terms for the last stored batch, or zero when
+    /// <see cref="UseAuxiliaryLoss"/> is disabled or no batch has been stored.</returns>
     /// <remarks>
+    /// <para>This diagnostic includes each term's individual weight and excludes the shared
+    /// <see cref="AuxiliaryLossWeight"/>. Training applies each term in its own network's step.</para>
     /// <para>
     /// This method computes auxiliary losses that improve GAN training stability:
     /// - Gradient Penalty (WGAN-GP): Penalizes deviations from gradient norm of 1
@@ -1625,9 +1683,9 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         if (real == null || fake == null)
             return NumOps.Zero;
 
-        if (_batchCritic is not { } critic) return ComputeGradientPenalty(real, fake, _gradientPenaltyLambda);
-        return InInferenceMode(() => NumOps.Multiply(NumOps.FromDouble(_gradientPenaltyLambda),
-            WassersteinCriticStep<T>.GradientPenalty(Engine, real, fake, critic, Random)[0]));
+        return _lastBatchCritic is { } critic
+            ? ComputeGradientPenalty(real, fake, _gradientPenaltyLambda, images => critic(images, null))
+            : ComputeGradientPenalty(real, fake, _gradientPenaltyLambda);
     }
 
     /// <summary>
@@ -1669,42 +1727,6 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
             ModelDataProvider = () => SerializeForMetadata()
         };
     }
-
-    /// <summary>
-    /// Serializes GAN-specific data to a binary writer.
-    /// </summary>
-    /// <param name="writer">The binary writer to write to.</param>
-    /// <remarks>
-    /// <para>
-    /// This method saves the state of the GAN to a binary stream. It serializes both the generator and discriminator
-    /// networks, as well as optimizer parameters like momentum and learning rate settings. This allows the GAN to be
-    /// restored later with its full state intact, including both networks and training parameters.
-    /// </para>
-    /// <para><b>For Beginners:</b> This saves the complete state of the GAN to a file.
-    /// 
-    /// When saving the GAN:
-    /// - Both the generator and discriminator networks are saved
-    /// - The optimizer state (momentum, learning rates, etc.) is saved
-    /// - Recent training history is saved
-    /// - All the parameters needed to resume training are preserved
-    /// 
-    /// This allows you to save your progress and continue training later,
-    /// share trained models with others, or deploy them in applications.
-    /// </para>
-    /// </remarks>
-    /// <summary>
-    /// Network-specific binary format version. Bumped whenever the layout
-    /// of <see cref="SerializeNetworkSpecificData"/> /
-    /// <see cref="DeserializeNetworkSpecificData"/> changes so older
-    /// checkpoints can be detected and migrated instead of silently
-    /// mis-aligning into mis-typed reads (a legacy v0 checkpoint without
-    /// the gradient-penalty fields would otherwise read its lossCount
-    /// payload into _useGradientPenalty and cascade-corrupt every
-    /// downstream field).
-    ///
-    /// Version 1: added _useGradientPenalty + _gradientPenaltyLambda.
-    /// </summary>
-    private const int GanSerializationVersion = 1;
 
     /// <summary>
     /// Gets named layer activations from the generator network.
@@ -1762,8 +1784,9 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// <param name="lambda">The weight of the penalty; 10 in the paper.</param>
     /// <returns>The weighted penalty.</returns>
     /// <remarks>
-    /// The discriminator's own step includes this term after <see cref="EnableGradientPenalty(bool, double)"/>; this method
-    /// only reports it, for the discriminator as it is now.
+    /// Training includes the penalty in the discriminator step when both the penalty and
+    /// <see cref="UseAuxiliaryLoss"/> are enabled. This diagnostic uses the current discriminator
+    /// and the supplied <paramref name="lambda"/>, excluding the shared <see cref="AuxiliaryLossWeight"/>.
     /// <para><b>For Beginners:</b> It measures how abruptly the discriminator changes its mind between a real and a generated
     /// image. Keeping that change even makes training steadier.</para>
     /// </remarks>
@@ -1775,18 +1798,22 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         if (fakeSamples is null) throw new ArgumentNullException(nameof(fakeSamples));
         if (realSamples.Shape[0] != fakeSamples.Shape[0] || realSamples.Length != fakeSamples.Length)
             throw new ArgumentException("Real and fake samples must have the same batch size and shape.");
-        return InInferenceMode(() => NumOps.Multiply(NumOps.FromDouble(lambda), WassersteinCriticStep<T>.GradientPenalty(
-            Engine, realSamples, fakeSamples, Discriminator.ForwardFrozenOnTape, Random)[0]));
+        return ComputeGradientPenalty(realSamples, fakeSamples, lambda, Discriminator.ForwardFrozenOnTape);
     }
+
+    private T ComputeGradientPenalty(Tensor<T> realSamples, Tensor<T> fakeSamples, double lambda, Func<Tensor<T>, Tensor<T>> critic)
+        => InInferenceMode(() => NumOps.Multiply(NumOps.FromDouble(lambda), WassersteinCriticStep<T>.GradientPenalty(
+            Engine, realSamples, fakeSamples, critic, Random)[0]));
 
     /// <summary>
     /// The feature-matching loss of the last training batch: the mean squared distance between the discriminator's mean
     /// features of the real and the generated images, times <see cref="FeatureMatchingWeight"/>.
     /// </summary>
-    /// <returns>The loss, or zero before the first training step with feature matching.</returns>
+    /// <returns>The loss, or zero if no batch has been stored.</returns>
     /// <remarks>
-    /// The generator's own step includes this term when <see cref="UseFeatureMatching"/> is on; this method only reports it,
-    /// for the discriminator as it is now.
+    /// Training includes this term in the generator step when <see cref="UseFeatureMatching"/> and
+    /// <see cref="UseAuxiliaryLoss"/> are both enabled. This diagnostic uses the current discriminator
+    /// and excludes the shared <see cref="AuxiliaryLossWeight"/>.
     /// <para><b>For Beginners:</b> It tells you how far the "typical" generated image still is from the typical real one,
     /// seen through the discriminator's eyes.</para>
     /// </remarks>
@@ -1796,10 +1823,18 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         return InInferenceMode(() =>
         {
             using var noGradient = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            var layers = FeatureLayers();
-            var distance = FeatureDistance(DiscriminatorFeatures(real, layers).Features, DiscriminatorFeatures(fake, layers).Features);
+            var distance = FeatureDistance(RememberedFeatures(real), RememberedFeatures(fake));
             return NumOps.Multiply(distance[0], NumOps.FromDouble(FeatureMatchingWeight));
         });
+    }
+
+    private List<Tensor<T>> RememberedFeatures(Tensor<T> images)
+    {
+        if (_lastBatchCritic is not { } critic) return DiscriminatorFeatures(images, FeatureLayers()).Features;
+        var maps = new List<Tensor<T>>();
+        critic(images, maps);
+        var layers = FeatureLayers(maps.Count);
+        return maps.Where((_, index) => Array.IndexOf(layers, index) >= 0).ToList();
     }
 
     private T InInferenceMode(Func<T> read)

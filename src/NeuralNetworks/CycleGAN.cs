@@ -101,17 +101,11 @@ public partial class CycleGAN<T> : ImageTranslationModelLayoutBase<T>
     /// <summary>Gets the discriminator that judges images of domain B.</summary>
     public NeuralNetworkBase<T> DiscriminatorB { get; private set; }
 
-    /// <summary>Creates CycleGAN with the published settings.</summary>
-    public CycleGAN() : this(new CycleGANOptions())
-    {
-    }
+    /// <summary>Creates the published CycleGAN model and its default optimizers.</summary>
+    public CycleGAN() : this(null) { }
 
-    /// <summary>Creates CycleGAN with the networks that <paramref name="options"/> describe, trained by Adam with the configured rates.</summary>
-    /// <param name="options">The settings; the published ones when null.</param>
-    /// <exception cref="ArgumentException">Thrown when a setting is out of its range or the settings do not fit together.</exception>
-    public CycleGAN(CycleGANOptions? options) : this(options, null, null)
-    {
-    }
+    /// <summary>Creates the configured networks and their default Adam optimizers.</summary>
+    public CycleGAN(CycleGANOptions? options) : this(options, null, null) { }
 
     /// <summary>Creates CycleGAN with the networks that <paramref name="options"/> describe.</summary>
     /// <param name="options">The settings; the published ones when null. Domain A has the input channels, domain B the output channels.</param>
@@ -122,10 +116,10 @@ public partial class CycleGAN<T> : ImageTranslationModelLayoutBase<T>
         CycleGANOptions? options,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? generatorOptimizer,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? discriminatorOptimizer)
-        : this(PublishedGenerator(options ??= new CycleGANOptions(), options.InputChannels, options.OutputChannels),
-            PublishedGenerator(options, options.OutputChannels, options.InputChannels),
-            ImageTranslationNetworks<T>.Discriminator(options, options.InputChannels),
-            ImageTranslationNetworks<T>.Discriminator(options, options.OutputChannels),
+        : this(PublishedGenerator(options ??= new CycleGANOptions(), options.InputChannels, options.OutputChannels, "generatorAtoB"),
+            PublishedGenerator(options, options.OutputChannels, options.InputChannels, "generatorBtoA"),
+            ImageTranslationNetworks<T>.Discriminator(options, options.InputChannels, "discriminatorA"),
+            ImageTranslationNetworks<T>.Discriminator(options, options.OutputChannels, "discriminatorB"),
             InputType.ThreeDimensional, options, generatorOptimizer, discriminatorOptimizer)
     {
     }
@@ -187,14 +181,15 @@ public partial class CycleGAN<T> : ImageTranslationModelLayoutBase<T>
         InitializeLayers();
     }
 
-    private static NeuralNetworkArchitecture<T> PublishedGenerator(CycleGANOptions options, int inputChannels, int outputChannels)
+    private static NeuralNetworkArchitecture<T> PublishedGenerator(CycleGANOptions options, int inputChannels, int outputChannels,
+        string component)
     {
         options.Validate();
         if (options.IdentityWeight > 0.0 && inputChannels != outputChannels)
             throw new ArgumentException(
                 $"The identity loss compares images of both domains, which have {inputChannels} and {outputChannels} channels. "
                 + "Set IdentityWeight to 0 or use the same number of channels.", nameof(options));
-        return ImageTranslationNetworks<T>.Generator(options, inputChannels, outputChannels);
+        return ImageTranslationNetworks<T>.Generator(options, inputChannels, outputChannels, component);
     }
 
     /// <summary>Takes one training step on a batch of images from each domain.</summary>

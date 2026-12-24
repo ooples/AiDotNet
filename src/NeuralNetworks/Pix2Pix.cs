@@ -94,17 +94,11 @@ public partial class Pix2Pix<T> : ImageTranslationModelLayoutBase<T>
     /// </remarks>
     public NeuralNetworkBase<T> Discriminator { get; private set; }
 
-    /// <summary>Creates Pix2Pix with the published settings.</summary>
-    public Pix2Pix() : this(new Pix2PixOptions())
-    {
-    }
+    /// <summary>Creates the published Pix2Pix model and its default optimizers.</summary>
+    public Pix2Pix() : this(null) { }
 
-    /// <summary>Creates Pix2Pix with the networks that <paramref name="options"/> describe, trained by Adam with the configured rates.</summary>
-    /// <param name="options">The settings; the published ones when null.</param>
-    /// <exception cref="ArgumentException">Thrown when a setting is out of its range or the settings do not fit together.</exception>
-    public Pix2Pix(Pix2PixOptions? options) : this(options, null, null)
-    {
-    }
+    /// <summary>Creates the configured networks and their default Adam optimizers.</summary>
+    public Pix2Pix(Pix2PixOptions? options) : this(options, null, null) { }
 
     /// <summary>Creates pix2pix with the networks that <paramref name="options"/> describe.</summary>
     /// <param name="options">The settings; the published ones when null.</param>

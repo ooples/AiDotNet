@@ -254,25 +254,32 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
         return Tensor<T>.Stack([.. results]);
     }
 
+    internal override Tensor<T> GenerateImagesCore(Tensor<T> noise)
+    {
+        Guard.NotNull(noise);
+        // GenerateImages historically accepted the generator's complete [noise | condition] rows.
+        // For latent vectors alone Predict appends the default one-hot class.
+        return noise.Rank is 1 or 2 && noise.Shape[noise.Rank - 1] == Generator.Architecture.InputSize
+            ? PredictBatched(Generator, noise)
+            : base.GenerateImagesCore(noise);
+    }
+
     /// <summary>
-    /// Predicts output by treating the input as noise and adding default conditions.
+    /// Generates a sample from latent noise, optionally followed by an explicit condition.
     /// </summary>
-    /// <param name="input">Noise tensor of size <c>latentDim</c> (1D) or <c>[batch, latentDim]</c> (2D).
-    /// This is smaller than the generator's actual input because condition features are appended internally.</param>
+    /// <param name="input">A row or batch of rows with <c>latentDim</c> noise values, optionally
+    /// followed by <c>numConditionClasses</c> condition values.</param>
     /// <remarks>
     /// <para>
-    /// The standard Predict interface accepts noise-only input (latentDim features).
-    /// Conditions (one-hot class 0 by default) are concatenated internally, producing
-    /// a generator input of size <c>latentDim + numConditionClasses</c>.
-    /// To control the class, use <see cref="GenerateConditional"/> instead.
+    /// Noise-only rows receive one-hot class 0. Rows that already contain a condition are
+    /// passed through as supplied. <see cref="GenerateConditional"/> accepts the two tensors separately.
     /// </para>
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        // The inherited generation helpers already supply the full noise and condition row.
-        if (input.Rank is 1 or 2 && input.Shape[input.Rank - 1] == Generator.Architecture.InputSize)
-            return Generator.Predict(input);
         Generator.SetTrainingMode(false);
+        if (input.Rank is 1 or 2 && input.Shape[input.Rank - 1] == Generator.Architecture.InputSize)
+            return PredictBatched(Generator, input);
 
         bool wasSingleSample = input.Rank == 1;
         Tensor<T> noise = input;
@@ -288,11 +295,8 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
         if (latentDim > 0 && noise.Shape[1] != latentDim)
         {
             throw new ArgumentException(
-                $"ConditionalGAN.Predict expects NOISE of latentDim = generator inputSize - numConditionClasses " +
-                $"= {Generator.Architecture.InputSize} - {_numConditionClasses} = {latentDim} features; got {noise.Shape[1]}. " +
-                "Condition features are appended internally (the generator architecture's inputSize is the FULL " +
-                "noise+condition width — see the parameterless ctor's 110 = 100 noise + 10 classes convention). " +
-                "To control the class, use GenerateConditional.",
+                $"ConditionalGAN.Predict expects {latentDim} noise values or {Generator.Architecture.InputSize} " +
+                $"values including the condition. Received {noise.Shape[1]} features.",
                 nameof(input));
         }
 
@@ -455,6 +459,7 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
         {
             Network = Discriminator,
             Optimizer = DiscriminatorOptimizer,
+            EagerReason = GradientPenaltyEagerReason,
             OnLoss = loss => _lastDiscriminatorLoss = loss,
         };
 

@@ -25,7 +25,8 @@ internal enum SpectralMapKind
 /// et al. 2018), as BigGAN-PyTorch's <c>SNConv2d</c>, <c>SNLinear</c> and <c>SNEmbedding</c>.
 /// </summary>
 /// <remarks>
-/// Every pass runs the power iteration from the stored vector; only training passes store the result.
+/// Training advances the stored vector by the configured number of iterations. Evaluation estimates
+/// the norm with one iteration from that vector and leaves it unchanged.
 /// </remarks>
 [TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
@@ -88,7 +89,7 @@ internal sealed partial class SpectralMapLayer<T> : LayerBase<T>, IShapeContract
         if (useBias) RegisterTrainableParameter(_biases, PersistentTensorRole.Biases);
 
         _singularVector = new Tensor<T>(new[] { 1, _weights.Shape[0] });
-        new NormalInitializationStrategy<T>(0.0, 1.0).InitializeWeights(_singularVector, 1, _weights.Shape[0]);
+        new NormalInitializationStrategy<T>(Random, 0.0, 1.0).InitializeWeights(_singularVector, 1, _weights.Shape[0]);
         RegisterBuffer(_singularVector, "singular_vector");
     }
 
@@ -140,7 +141,10 @@ internal sealed partial class SpectralMapLayer<T> : LayerBase<T>, IShapeContract
             var values = Engine.StopGradient(matrix);
             left = _singularVector;
             right = left;
-            for (int i = 0; i < _powerIterations; i++)
+            // BigGAN-PyTorch's SN.W_ reads the stored vector again on every iteration.
+            // Only training updates it, so evaluation repeats the same estimate each time.
+            int iterations = IsTrainingMode ? _powerIterations : 1;
+            for (int i = 0; i < iterations; i++)
             {
                 right = UnitLength(Engine.TensorMatMul(left, values));
                 left = UnitLength(Engine.TensorMatMul(right, Engine.TensorTranspose(values)));
@@ -472,7 +476,9 @@ internal sealed partial class BigGanGeneratorBody<T> : LayerBase<T>, IShapeContr
         }
 
         int last = widths[_stages] * featureMaps;
-        _outputNorm = new BatchNormalizationLayer<T>(last, normalizationEpsilon, 0.9);
+        // BigGAN-PyTorch passes BN_eps to the conditioned blocks. Its final unconditional
+        // normalization uses the batch norm default even when the conditioned epsilon changes.
+        _outputNorm = new BatchNormalizationLayer<T>(last, epsilon: 1e-5, momentum: 0.9);
         RegisterSubLayer(_outputNorm);
         _output = Map(SpectralMapKind.Convolution, last, imageChannels, 3);
     }
@@ -504,7 +510,10 @@ internal sealed partial class BigGanGeneratorBody<T> : LayerBase<T>, IShapeContr
             : _classEmbedding.Forward(Engine.TensorNarrow(rows, 1, _latentSize, _numClasses));
         Tensor<T> Noise(int piece) => Engine.TensorNarrow(rows, 1, piece * _chunk, _chunk);
 
-        var maps = Engine.Reshape(_projection.Forward(Noise(0)), new[] { batch, -1, _imageHeight >> _stages, _imageWidth >> _stages });
+        var projected = _projection.Forward(Noise(0));
+        int height = _imageHeight >> _stages;
+        int width = _imageWidth >> _stages;
+        var maps = Engine.Reshape(projected, new[] { batch, projected.Shape[1] / (height * width), height, width });
         for (int stage = 0; stage < _stages; stage++)
         {
             var condition = _hierarchicalLatent ? Engine.TensorConcatenate(new[] { embedding, Noise(stage + 1) }, 1) : embedding;
@@ -597,7 +606,10 @@ internal sealed partial class BigGanDiscriminatorBody<T> : LayerBase<T>, IShapeC
             if (inputs != outputs || downsample[block])
                 _convolutions[3 * block + 2] = Map(SpectralMapKind.Convolution, inputs, outputs, 1);
             if (downsample[block]) size /= 2;
-            if (Array.IndexOf(attentionResolutions, size) >= 0)
+            // The 32-pixel D_arch table labels all four residual blocks with 16 for
+            // attention, including the blocks after the second spatial reduction.
+            int attentionSize = Math.Min(imageHeight, imageWidth) == 32 ? 16 : size;
+            if (Array.IndexOf(attentionResolutions, attentionSize) >= 0)
             {
                 var attention = new PooledSelfAttentionLayer<T>(outputs, powerIterations, spectralEpsilon, start);
                 _attentions[block] = attention;

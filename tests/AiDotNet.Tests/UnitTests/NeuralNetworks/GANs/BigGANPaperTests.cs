@@ -57,14 +57,12 @@ public class BigGANPaperTests
     private static IEnumerable<SpectralMapLayer<double>> Maps(ILayer<double> layer)
         => layer is SpectralMapLayer<double> map ? new[] { map } : layer.GetSubLayers().SelectMany(Maps);
 
-    // The weights in the authors' order, without the running statistics.
+    // PyTorch walks parameters in submodule registration order, with each block's maps,
+    // normalization and attention together. The serialized vector groups the layer arrays.
     private static List<Tensor<double>> Weights(NeuralNetworkBase<double> network)
     {
         network.MaterializeParameters();
-        var segments = new List<(Tensor<double>? Tensor, int Length, bool IsBuffer)>();
-        ((LayerBase<double>)network.Layers[0]).AppendFlatParameterLayout(segments);
-        return segments.Where(segment => !segment.IsBuffer && segment.Length > 0)
-            .Select(segment => segment.Tensor ?? throw new InvalidOperationException("A weight has no tensor.")).ToList();
+        return network.CollectModelTrainableTensors().ToList();
     }
 
     private static double[] Flat(NeuralNetworkBase<double> network) => Weights(network).SelectMany(w => w.ToArray()).ToArray();
@@ -151,14 +149,56 @@ public class BigGANPaperTests
         Assert.Equal(halvings, downsample.Count(halve => halve));
     }
 
+    [Theory]
+    [InlineData(16, 4)]
+    [InlineData(8, 0)]
+    public void SmallDiscriminator_UsesTheAuthorsAttentionTable(int resolution, int count)
+    {
+        var options = Small();
+        options.LatentSize = 8;
+        options.ImageHeight = options.ImageWidth = 32;
+        options.AttentionResolutions = [resolution];
+        using var model = new BigGAN<double>(options);
+        var discriminator = Assert.IsType<BigGanDiscriminatorBody<double>>(model.Discriminator.Layers[0]);
+        Assert.Equal(count, discriminator.AttentionCount);
+    }
+
     // Counted with the authors' code for 128x128 images, 96 channels and 1000 classes.
     [Fact(Timeout = 900000)]
     public async Task Defaults_AreTheAuthorsImageNetModel()
     {
         await Task.Yield();
         var model = new BigGAN<float>(new BigGANOptions { Initialization = ImageTranslationInitialization.Normal, AverageDecay = 0.0 });
-        Assert.Equal(70_433_988, model.Generator.GetParameterCount());
-        Assert.Equal(87_982_370, model.Discriminator.GetParameterCount());
+        model.Generator.MaterializeParameters();
+        model.Discriminator.MaterializeParameters();
+        Assert.Equal(70_433_988L, model.Generator.TrainableParameterCount);
+        Assert.Equal(87_982_370L, model.Discriminator.TrainableParameterCount);
+    }
+
+    [Fact]
+    public void SpectralNormalization_OnlyTrainingAdvancesTheStoredVector()
+    {
+        var layer = new SpectralMapLayer<double>(SpectralMapKind.Linear, 2, 2, 1, false, 2, 1e-6,
+            BigGanArchitecture.Initialization<double>(ImageTranslationInitialization.Normal));
+        Fill([layer.Weights], [2.0, 0.0, 0.0, 1.0]);
+        Fill([layer.SingularVector], [1.0, 1.0]);
+        var input = new Tensor<double>([1, 2], new Vector<double>(new[] { 1.0, 0.0 }));
+
+        // With W = diag(2, 1) each power iteration multiplies the ratio of the left
+        // vector's coordinates by four. The spectral estimate is the length of W v.
+        layer.SetTrainingMode(false);
+        Assert.Equal(2 * Math.Sqrt(5.0 / 17), layer.Forward(input)[0, 0], 10);
+        Assert.Equal(new[] { 1.0, 1.0 }, layer.SingularVector.ToArray());
+
+        layer.SetTrainingMode(true);
+        Assert.Equal(2 * Math.Sqrt(65.0 / 257), layer.Forward(input)[0, 0], 10);
+        var trained = layer.SingularVector.ToArray();
+        Assert.Equal(16 / Math.Sqrt(257), trained[0], 10);
+        Assert.Equal(1 / Math.Sqrt(257), trained[1], 10);
+
+        layer.SetTrainingMode(false);
+        Assert.Equal(2 * Math.Sqrt(1025.0 / 4097), layer.Forward(input)[0, 0], 10);
+        Assert.Equal(trained, layer.SingularVector.ToArray());
     }
 
     [Fact(Timeout = 120000)]
@@ -204,9 +244,19 @@ public class BigGANPaperTests
         loaded.Deserialize(model.Serialize());
         Assert.Equal(expected, loaded.Predict(input).ToArray());
 
-        // Another step from the same state gives the same model.
+        // The model round trip above is sufficient for inference. Training also needs the
+        // Adam moments and step counter held by each of the two optimizers.
+        static AiDotNet.Models.Checkpoint<double, Tensor<double>, Tensor<double>> Capture(NeuralNetworkBase<double> network)
+            => new(network, network.ResolveTrainingOptimizer(), epoch: 0, step: 2, metrics: new());
+
+        var generatorState = Capture(model.Generator);
+        var discriminatorState = Capture(model.Discriminator);
+        generatorState.RestoreOptimizer(loaded.Generator.ResolveTrainingOptimizer());
+        discriminatorState.RestoreOptimizer(loaded.Discriminator.ResolveTrainingOptimizer());
         foreach (var copy in new[] { model, loaded })
             copy.TrainStep(Random(8, 4, 1, 16, 16), copy.CreateOneHotLabels(4, 0), Random(9, 4, 6), copy.CreateOneHotLabels(4, 1));
+        AssertClose(Flat(model.Discriminator), Flat(loaded.Discriminator), "resumed discriminator weights", 1e-9);
+        AssertClose(Flat(model.Generator), Flat(loaded.Generator), "resumed generator weights", 1e-9);
         AssertClose(model.Predict(input).ToArray(), loaded.Predict(input).ToArray(), "images after a resumed step", 1e-9);
     }
 
@@ -276,11 +326,33 @@ public class BigGANPaperTests
             var options = Small();
             options.Seed = seed;
             var model = new BigGAN<double>(options);
-            return Flat(model.Generator).Concat(Flat(model.Discriminator)).ToArray();
+            var weights = Flat(model.Generator).Concat(Flat(model.Discriminator));
+            var buffers = model.Generator.CollectRegisteredBuffers().Concat(model.Discriminator.CollectRegisteredBuffers());
+            return weights.Concat(buffers.SelectMany(t => t.ToArray())).ToArray();
         }
 
         Assert.Equal(Untrained(4), Untrained(4));
         Assert.NotEqual(Untrained(4), Untrained(5));
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(0.5)]
+    public void ConditionalGeneration_UsesConstructedDimensions(double averageDecay)
+    {
+        var options = Small();
+        options.AverageDecay = averageDecay;
+        var model = new BigGAN<double>(options);
+        options.LatentSize = 12;
+        options.NumClasses = 4;
+        Assert.Equal(6, model.LatentSize);
+        Assert.Equal(3, model.NumClasses);
+        var labels = model.CreateOneHotLabels(2, 2);
+        Assert.Equal(new[] { 2, 3 }, labels.Shape.ToArray());
+        var noise = Random(3, 2, 6);
+        var images = model.GenerateConditional(noise, labels);
+        Assert.Equal(2 * 16 * 16, images.Length);
+        Assert.Throws<ArgumentOutOfRangeException>(() => model.CreateOneHotLabels(2, 3));
     }
 
     [Fact]
@@ -290,6 +362,7 @@ public class BigGANPaperTests
         {
             o => o.LatentSize = 7, o => o.ImageHeight = 18, o => o.ImageWidth = 4, o => o.NumClasses = 0, o => o.PowerIterations = 0,
             o => o.AverageDecay = 1, o => o.TruncationThreshold = 0, o => o.AttentionResolutions = [0], o => o.Beta2 = 1, o => o.CriticIterations = 0,
+            o => o.GeneratorOrthogonalPenalty = double.PositiveInfinity, o => o.DiscriminatorOrthogonalPenalty = double.PositiveInfinity,
         })
         {
             var options = Small();

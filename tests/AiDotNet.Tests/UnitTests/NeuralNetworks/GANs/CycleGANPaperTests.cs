@@ -24,6 +24,36 @@ public class CycleGANPaperTests
         ImageHeight = 16, ImageWidth = 16, GeneratorChannels = 2, ResidualBlocks = 1, DiscriminatorChannels = 2, DiscriminatorLayers = 1,
     };
 
+    [Fact]
+    public void Seed_ReproducesIndependentWeightsForEachDirection()
+    {
+        static double[] Weights(NeuralNetworkBase<double> network)
+        {
+            network.MaterializeParameters();
+            return network.CollectTrainableParameters().SelectMany(parameter => parameter.ToArray()).ToArray();
+        }
+
+        static double[][] Untrained(int seed)
+        {
+            var options = Small();
+            options.Seed = seed;
+            var model = new CycleGAN<double>(options);
+            return [Weights(model.GeneratorAtoB), Weights(model.GeneratorBtoA),
+                Weights(model.DiscriminatorA), Weights(model.DiscriminatorB)];
+        }
+
+        var first = Untrained(17);
+        var other = Untrained(42);
+        var repeat = Untrained(17);
+        Assert.NotEqual(first[0], first[1]);
+        Assert.NotEqual(first[2], first[3]);
+        for (int i = 0; i < first.Length; i++)
+        {
+            Assert.Equal(first[i], repeat[i]);
+            Assert.NotEqual(first[i], other[i]);
+        }
+    }
+
     [Theory(Timeout = 300000)]
     [InlineData("published")]
     [InlineData("weights_no_identity")]
@@ -50,7 +80,7 @@ public class CycleGANPaperTests
             Assert.Equal(step.GetProperty("lossD").GetDouble(), discriminatorLoss, 7);
             Assert.Equal(step.GetProperty("cycle").GetDouble(), cycle, 8);
             foreach (var (name, network) in networks)
-                AssertClose(Values(step.GetProperty("after").GetProperty(name)), network.GetParameters().ToArray(), name + " weights");
+                AssertClose(Values(step.GetProperty("after").GetProperty(name)), TrainableWeights(network), name + " weights");
         }
 
         var image = Images(reference.GetProperty("image"), 1, options.InputChannels, options);

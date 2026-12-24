@@ -117,10 +117,12 @@ public partial class SAGAN<T> : GenerativeAdversarialNetwork<T>
         int[]? attentionLayers = null,
         ILossFunction<T>? lossFunction = null)
         : base(
-            CreateSAGANGeneratorArchitecture(latentSize, imageChannels, imageHeight, imageWidth, options?.GeneratorChannels ?? 64,
-                options?.UseSpectralNormalization ?? true, attentionLayers ?? DefaultAttentionLayers),
-            CreateSAGANDiscriminatorArchitecture(imageChannels, imageHeight, imageWidth, options?.DiscriminatorChannels ?? 64,
-                options?.UseSpectralNormalization ?? true, attentionLayers ?? DefaultAttentionLayers),
+            GanArchitectureSeed.Build(options?.Seed, "generator", () =>
+                CreateSAGANGeneratorArchitecture(latentSize, imageChannels, imageHeight, imageWidth, options?.GeneratorChannels ?? 64,
+                    options?.UseSpectralNormalization ?? true, attentionLayers ?? DefaultAttentionLayers)),
+            GanArchitectureSeed.Build(options?.Seed, "discriminator", () =>
+                CreateSAGANDiscriminatorArchitecture(imageChannels, imageHeight, imageWidth, options?.DiscriminatorChannels ?? 64,
+                    options?.UseSpectralNormalization ?? true, attentionLayers ?? DefaultAttentionLayers)),
             InputType.ThreeDimensional,
             generatorOptimizer: null,
             discriminatorOptimizer: null,
@@ -135,6 +137,7 @@ public partial class SAGAN<T> : GenerativeAdversarialNetwork<T>
             {
                 MaxGradNorm = (options ??= new SAGANOptions()).MaxGradNorm,
                 DiscriminatorSteps = options.CriticIterations,
+                Seed = options.Seed,
             },
             defaultGeneratorOptimizerOptions: CreateAdamOptimizerOptions(0.0001, 0.0, 0.9),
             defaultDiscriminatorOptimizerOptions: CreateAdamOptimizerOptions(0.0004, 0.0, 0.9))

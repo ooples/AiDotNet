@@ -227,7 +227,8 @@ internal sealed partial class ProgressiveGeneratorBody<T> : LayerBase<T>, IShape
             throw new ArgumentException(
                 $"The generator takes [batch, {_latentSize}]; got [{string.Join(", ", latent._shape)}].", nameof(latent));
         if (_normalizeLatent) latent = ProgressiveGanArchitecture.PixelNorm(Engine, latent);
-        var maps = Engine.Reshape(_maps[0].Forward(latent), new[] { latent.Shape[0], -1, 4, 4 });
+        var projected = _maps[0].Forward(latent);
+        var maps = Engine.Reshape(projected, new[] { latent.Shape[0], projected.Shape[1] / 16, 4, 4 });
         maps = Activate(_maps[1].Forward(Activate(maps)));
         Tensor<T>? before = null;
         for (int i = 1; i <= level; i++)
@@ -373,7 +374,8 @@ internal sealed partial class ProgressiveDiscriminatorBody<T> : LayerBase<T>, IS
         if (_minibatchStatistic) maps = WithMinibatchStatistic(maps);
         maps = Activate(_maps[0].Forward(maps));
         features?.Add(maps);
-        return _score.Forward(Engine.Reshape(Activate(_maps[1].Forward(maps)), new[] { batch, -1 }));
+        var activated = Activate(_maps[1].Forward(maps));
+        return _score.Forward(Engine.Reshape(activated, new[] { batch, activated.Length / batch }));
     }
 
     // Section 3: the standard deviation of every value over the batch (or over groups of it), averaged to one number and

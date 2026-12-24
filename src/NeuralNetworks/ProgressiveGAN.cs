@@ -95,7 +95,7 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
                 throw new InvalidOperationException("The model fades new layers in by itself; set ProgressiveGANOptions.AutomaticGrowth to false to do it yourself.");
             if (!(value is >= 0.0 and <= 1.0)) throw new ArgumentOutOfRangeException(nameof(value), value, "Alpha must be from 0 to 1.");
             _alpha = value;
-            SyncBodies();
+            SynchronizeBodyState();
         }
     }
 
@@ -122,7 +122,7 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
             generatorOptimizer,
             discriminatorOptimizer,
             lossFunction,
-            new GenerativeAdversarialNetworkOptions { MaxGradNorm = options.MaxGradNorm, DiscriminatorSteps = options.CriticIterations },
+            new GenerativeAdversarialNetworkOptions { MaxGradNorm = options.MaxGradNorm, DiscriminatorSteps = options.CriticIterations, Seed = options.Seed },
             OptimizerOptions(options),
             OptimizerOptions(options))
     {
@@ -132,7 +132,7 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
         CurrentResolutionLevel = options.StartResolutionLevel;
         EnableGradientPenalty(options.GradientPenaltyWeight > 0.0, options.GradientPenaltyWeight);
         if (options.AverageDecay > 0.0) AveragedGenerator = GeneratorAverage<T>.Create(GeneratorArchitecture(options), Generator);
-        SyncBodies();
+        SynchronizeBodyState();
     }
 
     private static AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> OptimizerOptions(ProgressiveGANOptions options)
@@ -143,6 +143,9 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
     }
 
     private static NeuralNetworkArchitecture<T> GeneratorArchitecture(ProgressiveGANOptions options)
+        => GanArchitectureSeed.Build(options.Seed, "generator", () => CreateGeneratorArchitecture(options));
+
+    private static NeuralNetworkArchitecture<T> CreateGeneratorArchitecture(ProgressiveGANOptions options)
     {
         options.Validate();
         var body = new ProgressiveGeneratorBody<T>(options.LatentSize, options.ImageChannels, options.MaxResolutionLevel,
@@ -154,6 +157,9 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
     }
 
     private static NeuralNetworkArchitecture<T> DiscriminatorArchitecture(ProgressiveGANOptions options)
+        => GanArchitectureSeed.Build(options.Seed, "discriminator", () => CreateDiscriminatorArchitecture(options));
+
+    private static NeuralNetworkArchitecture<T> CreateDiscriminatorArchitecture(ProgressiveGANOptions options)
     {
         var body = new ProgressiveDiscriminatorBody<T>(options.ImageChannels, options.MaxResolutionLevel, options.DiscriminatorChannels,
             options.ChannelBudget, options.LeakySlope, options.UseMinibatchStdDev, options.MinibatchStdDevGroupSize, options.UseEqualizedLearningRate);
@@ -173,7 +179,7 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
             throw new InvalidOperationException($"The networks have reached their final size of {GetCurrentResolution()} pixels.");
         MoveTo(CurrentResolutionLevel + 1);
         _alpha = 0.0;
-        SyncBodies();
+        SynchronizeBodyState();
     }
 
     private void MoveTo(int level)
@@ -197,10 +203,17 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
         bool latest = grown > 0 && start + grown <= MaxResolutionLevel && perLevel > 0;
         long within = latest ? beyondFirst % perLevel : _options.FadeImages;
         _alpha = within < _options.FadeImages ? (double)within / _options.FadeImages : 1.0;
-        SyncBodies();
+        SynchronizeBodyState();
     }
 
-    private void SyncBodies()
+    private protected override void OnDeserialized()
+    {
+        base.OnDeserialized();
+        SynchronizeBodyState();
+    }
+
+    // Inherited prediction and discrimination methods call the inner networks directly.
+    private void SynchronizeBodyState()
     {
         GeneratorBody(Generator);
         if (AveragedGenerator is { } average) GeneratorBody(average);
@@ -281,6 +294,11 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
             : images;
     }
 
+    // Only capture the phase, never a training tensor or its arena. Score at the saved resolution
+    // with the current critic weights even when Grow() has changed the public inference resolution.
+    private Func<Tensor<T>, List<Tensor<T>>?, Tensor<T>> CriticAt(int level, double alpha)
+        => (images, features) => DiscriminatorBody().Score(images, One(alpha), level, alpha < 1.0, features);
+
     private T StepDiscriminator(Tensor<T> realImages, Tensor<T> noise, Tensor<T> alpha)
     {
         int level = CurrentResolutionLevel;
@@ -288,9 +306,7 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
         Tensor<T> fakeImages;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
             fakeImages = Engine.StopGradient(GeneratorBody(Generator).Generate(noise, alpha, level, fading));
-        double batchAlpha = _alpha;
-        RememberBatch(realImages, fakeImages, points =>
-            DiscriminatorBody().Score(points, One(batchAlpha), level, fading, null));
+        RememberBatch(realImages, fakeImages, CriticAt(level, _alpha));
         int[] shape = realImages._shape;
         int length = realImages.Length;
         var body = DiscriminatorBody();
@@ -347,8 +363,8 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
 
     // The target's shape tells the compiled steps of the different sizes apart; its values are not read.
     private T Step(NeuralNetworkBase<T> network, Tensor<T> data, Func<Tensor<T>, Tensor<T>> loss)
-        => network.TrainCustomTapeStep(data, new Tensor<T>([1, 1 + 2 * CurrentResolutionLevel + (_alpha < 1.0 ? 1 : 0)]),
-            loss, static (value, _) => value);
+        => TrainAdversarialStep(network, data,
+            new Tensor<T>([1, 1 + 2 * CurrentResolutionLevel + (_alpha < 1.0 ? 1 : 0)]), loss);
 
     /// <summary>Generates images of the final size, at the detail the networks have grown to.</summary>
     /// <param name="input">The noise, [batch, <see cref="LatentSize"/>] or one row.</param>

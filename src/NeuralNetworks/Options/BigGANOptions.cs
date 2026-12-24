@@ -59,14 +59,16 @@ public class BigGANOptions : GanOptions
     /// <summary>Gets or sets whether weights are divided by their largest singular value. Default: true.</summary>
     public bool UseSpectralNormalization { get; set; } = true;
 
-    /// <summary>Gets or sets how many power iterations estimate the singular value in every pass. Default: 1.</summary>
+    /// <summary>Gets or sets how many power iterations update the singular vector per training pass. The default is 1.</summary>
+    /// <remarks>Evaluation estimates the singular value once from the stored vector and leaves it unchanged.</remarks>
     public int PowerIterations { get; set; } = 1;
 
     /// <summary>Gets or sets the shortest length the power iteration divides by. Default: 0.000001.</summary>
     [OptionBehaviourExempt("Only a weight of almost zero reaches this floor; a healthy network never does.")]
     public double SpectralEpsilon { get; set; } = 1e-6;
 
-    /// <summary>Gets or sets the constant added to the variance in batch normalization. Default: 0.00001.</summary>
+    /// <summary>Gets or sets the constant added to the variance in conditioned batch normalization. Default: 0.00001.</summary>
+    /// <remarks>The generator's final unconditional normalization always uses 0.00001.</remarks>
     public double NormalizationEpsilon { get; set; } = 1e-5;
 
     /// <summary>Gets or sets whether the networks contain self-attention blocks. Default: true.</summary>
@@ -75,7 +77,10 @@ public class BigGANOptions : GanOptions
     /// <summary>
     /// Gets or sets the sizes of the feature maps (their shorter side) that a self-attention block follows. Default: 64.
     /// </summary>
-    /// <remarks>Sizes that a network does not reach are ignored, so 32x32 images get no attention by default.</remarks>
+    /// <remarks>
+    /// Sizes outside the architecture's attention table are ignored. As in BigGAN-PyTorch, the 32x32 discriminator
+    /// uses the size 16 for all four blocks and therefore has no attention at the default setting.
+    /// </remarks>
     public int[] AttentionResolutions { get; set; } = [64];
 
     /// <summary>
