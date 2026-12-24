@@ -179,10 +179,13 @@ public class AdamWOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerO
         {
             if (value is not null)
             {
-                var multipliers = ConversionsHelper.ToDoubles<T>(value.AsSpan());
-                for (int i = 0; i < multipliers.Length; i++)
+                // Read entry by entry: a mask has one entry per scalar parameter, and converting it to a double[] first
+                // allocated a second, twice-as-wide copy of a model-sized vector just to validate it.
+                var ops = MathHelper.GetNumericOperations<T>();
+                var entries = value.AsSpan();
+                for (int i = 0; i < entries.Length; i++)
                 {
-                    double multiplier = multipliers[i];
+                    double multiplier = ops.ToDouble(entries[i]);
                     if (double.IsNaN(multiplier) || double.IsInfinity(multiplier) || multiplier < 0.0 || multiplier > 1.0)
                     {
                         throw new ArgumentOutOfRangeException(
@@ -221,10 +224,13 @@ public class AdamWOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerO
         {
             if (value is not null)
             {
-                var multipliers = ConversionsHelper.ToDoubles<T>(value.AsSpan());
-                for (int i = 0; i < multipliers.Length; i++)
+                // Read entry by entry: a mask has one entry per scalar parameter, and converting it to a double[] first
+                // allocated a second, twice-as-wide copy of a model-sized vector just to validate it.
+                var ops = MathHelper.GetNumericOperations<T>();
+                var entries = value.AsSpan();
+                for (int i = 0; i < entries.Length; i++)
                 {
-                    double multiplier = multipliers[i];
+                    double multiplier = ops.ToDouble(entries[i]);
                     if (double.IsNaN(multiplier) || double.IsInfinity(multiplier) || multiplier < 0.0)
                     {
                         throw new ArgumentOutOfRangeException(

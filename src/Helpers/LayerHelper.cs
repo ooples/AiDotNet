@@ -9952,8 +9952,10 @@ public static partial class LayerHelper<T>
             {
                 yield return new SwinPatchMergingLayer<T>(currentDim, gridH, gridW);
                 currentDim *= 2; // Channels double after each merge
-                gridH /= 2;
-                gridW /= 2;
+                // An odd side is padded before the merge (transformers DonutSwinPatchMerging.maybe_pad), so the next
+                // grid rounds up, as DonutSwinStage's (height + 1) // 2 does.
+                gridH = (gridH + 1) / 2;
+                gridW = (gridW + 1) / 2;
             }
         }
 
