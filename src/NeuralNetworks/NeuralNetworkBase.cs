@@ -8245,6 +8245,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     }
 
     [ThreadStatic] private static bool t_differentiablePredict;
+    internal static bool DifferentiablePrediction => t_differentiablePredict;
 
     private Tensor<T> PredictFunnel(Tensor<T> input, bool differentiable)
     {
@@ -18497,6 +18498,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             SetTrainingMode(false);
             try
             {
+                using (AiDotNet.Training.CompiledStepRandom<T>.HoldStepState())
                 using (new NoGradScope<T>())
                     forward(input);
                 AfterShapeWarmupForward?.Invoke();
@@ -20311,6 +20313,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     internal Training.FusedTrainingSession<T> FusedSession => _fusedSession ??= new Training.FusedTrainingSession<T>(
         this,
         onReset: OnFusedSessionReset);
+
+    internal void InvalidateCustomTrainingPlan()
+    {
+        _fusedSession?.Reset(stickyDisable: FusedTrainingDisabledByConfiguration);
+        if (_objectiveSessions is null) return;
+        foreach (var session in _objectiveSessions.Values)
+            session.Reset(stickyDisable: FusedTrainingDisabledByConfiguration);
+    }
 
     private void OnFusedSessionReset()
     {

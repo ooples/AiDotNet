@@ -1099,6 +1099,8 @@ def parse_arguments(argv=None):
         if args.batch_size is not None and args.batch_size < 1:
             parser.error("--batch-size must be positive.")
         model = args.models[0]
+        if model == "dcgan" and args.batch_size == 1:
+            parser.error("The DCGAN projection uses BatchNorm1d during training. Use --batch-size 2 or larger.")
         if model in ("hifigan-v1", "gat", "faster-rcnn") and args.batch_size is not None and args.batch_size > 1:
             parser.error(f"{model} supports training only at batch size 1.")
         if args.inference_batches is not None:

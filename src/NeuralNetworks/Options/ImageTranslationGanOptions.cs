@@ -150,6 +150,17 @@ public abstract class ImageTranslationGanOptions : ModelHyperparameterOptions
     /// <exception cref="ArgumentException">Thrown when a setting is out of its range.</exception>
     protected void ValidateImageTranslation()
     {
+        RequireThat(Enum.IsDefined(Generator.GetType(), Generator), nameof(Generator), "must be a defined value");
+        RequireThat(Enum.IsDefined(ResidualPadding.GetType(), ResidualPadding), nameof(ResidualPadding), "must be a defined value");
+        RequireThat(Enum.IsDefined(Discriminator.GetType(), Discriminator), nameof(Discriminator), "must be a defined value");
+        RequireThat(Enum.IsDefined(Normalization.GetType(), Normalization), nameof(Normalization), "must be a defined value");
+        RequireThat(Enum.IsDefined(Initialization.GetType(), Initialization), nameof(Initialization), "must be a defined value");
+        RequireThat(Enum.IsDefined(AdversarialLoss.GetType(), AdversarialLoss), nameof(AdversarialLoss), "must be a defined value");
+        if (Generator == ImageTranslationGeneratorType.ResNet)
+        {
+            RequireThat(ImageHeight % 4 == 0, nameof(ImageHeight), "must be divisible by four for ResNet");
+            RequireThat(ImageWidth % 4 == 0, nameof(ImageWidth), "must be divisible by four for ResNet");
+        }
         Require(InputChannels, nameof(InputChannels));
         Require(OutputChannels, nameof(OutputChannels));
         Require(ImageHeight, nameof(ImageHeight));

@@ -21,6 +21,10 @@ def arguments(**overrides):
 
 
 class BenchmarkArgumentTests(unittest.TestCase):
+    def test_dcgan_rejects_singleton_training_batches_before_any_work(self):
+        with self.assertRaisesRegex(ValueError, "BatchNorm1d"):
+            benchmark.run(arguments(models="dcgan", batch_size=1))
+
     def test_hifigan_rejects_other_training_batch_sizes_before_any_work(self):
         with self.assertRaisesRegex(ValueError, "--batch-size 1"):
             benchmark.run(arguments(models="hifigan-v1", batch_size=64))
