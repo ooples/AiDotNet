@@ -263,7 +263,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
         foreach (var cluster in _subspaceClusterInfos.Where(c => _clusterLabels[c.ClusterId] >= 0).OrderByDescending(c => c.Dimensions.Length))
         {
             int size = cluster.Dimensions.Length;
-            var distance = RowDistances.Between(_options.DistanceMetric, size);
+            var distance = ClusterRowDistances.Between(_options.DistanceMetric, size);
             var points = cluster.CorePoints.SelectMany(core => cluster.Dimensions.Select(c => cores[core * d + c])).ToArray();
             Parallel.For(0, labels.Length, row =>
             {

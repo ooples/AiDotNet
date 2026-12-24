@@ -230,7 +230,7 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
         if (_options.Linkage == LinkageMethod.Single)
         {
             return HierarchicalLinkage.SpanningTree(
-                n, RowDistances.Of(x, rows, _options.DistanceMetric), smallerFirst: !RowDistances.IsTreeMetric(_options.DistanceMetric));
+                n, ClusterRowDistances.Of(x, rows, _options.DistanceMetric), smallerFirst: !ClusterRowDistances.IsTreeMetric(_options.DistanceMetric));
         }
 
         return HierarchicalLinkage.Build(
@@ -269,7 +269,7 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
         else if (_options.Connectivity is { } graph) pairs = NonzeroEntries(HostDoubles.Of(graph), n);
         else if (_options.ConnectivityNeighbors is { } count)
         {
-            pairs = RowDistances.Nearest(RowDistances.Of(x, rows, _options.DistanceMetric), n, count)
+            pairs = ClusterRowDistances.Nearest(ClusterRowDistances.Of(x, rows, _options.DistanceMetric), n, count)
                 .SelectMany((others, row) => others.Select(other => (row, other)));
         }
         else return null;

@@ -221,18 +221,18 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
 
             // A row counts as its own first neighbor, as in scikit-learn.
             case AffinityType.PrecomputedNearestNeighbors:
-                return SpectralGraph.FromNeighbors(RowDistances.Nearest(
+                return SpectralGraph.FromNeighbors(ClusterRowDistances.Nearest(
                     (row, target) => Array.Copy(rows, row * n, target, 0, n), n, _options.NumNeighbors - 1));
             case AffinityType.NearestNeighbors:
-                return SpectralGraph.FromNeighbors(RowDistances.Nearest(
-                    RowDistances.Of(x, rows, _options.DistanceMetric), n, _options.NumNeighbors - 1));
+                return SpectralGraph.FromNeighbors(ClusterRowDistances.Nearest(
+                    ClusterRowDistances.Of(x, rows, _options.DistanceMetric), n, _options.NumNeighbors - 1));
         }
 
         var weights = new double[n * n];
         double gamma = _options.Gamma ?? ScaledGamma(rows, n, columns);
         if (_options.Affinity == AffinityType.RBF)
         {
-            var distances = RowDistances.Of(x, rows, _options.DistanceMetric);
+            var distances = ClusterRowDistances.Of(x, rows, _options.DistanceMetric);
             Parallel.For(0, n, () => new double[n], (i, _, row) =>
             {
                 distances(i, row);

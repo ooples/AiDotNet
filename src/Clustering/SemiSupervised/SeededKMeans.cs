@@ -239,7 +239,7 @@ public partial class SeededKMeans<T> : ClusteringBase<T>
 
         // The labels fit the final centers, so Predict returns them for the training rows (except for constrained seeds).
         labels = Assign(centers);
-        var between = RowDistances.Between(_options.DistanceMetric, d);
+        var between = ClusterRowDistances.Between(_options.DistanceMetric, d);
         double inertia = Enumerable.Range(0, n).Sum(i => Math.Pow(between(rows, i * d, centers, labels[i] * d), 2));
         return (HostDoubles.ToMatrix<T>(centers, k, d), labels, inertia);
     }

@@ -227,7 +227,7 @@ public partial class OPTICS<T> : ClusteringBase<T>, ITrainingNoticeSource
     // Walks through the rows, next the one that is easiest to reach, and returns the reachabilities.
     private double[] Order(RowIndex index, double[] rows, double[] core, int n, int d)
     {
-        var distance = RowDistances.Between(_options.DistanceMetric, d);
+        var distance = ClusterRowDistances.Between(_options.DistanceMetric, d);
         var reachability = Enumerable.Repeat(double.PositiveInfinity, n).ToArray();
         _predecessor = Enumerable.Repeat(-1, n).ToArray();
         _ordering = new int[n];
@@ -527,7 +527,7 @@ public partial class OPTICS<T> : ClusteringBase<T>, ITrainingNoticeSource
         if (_clusterPoints is not { Rows: > 0 } || _clusteredCoreDistances is null || _clusteredLabels is not { } labels) return assigned;
         int d = x.Columns;
         double[] rows = HostDoubles.Of(x), points = HostDoubles.Of(_clusterPoints), core = HostDoubles.Of(_clusteredCoreDistances);
-        var distance = RowDistances.Between(_options.DistanceMetric, d);
+        var distance = ClusterRowDistances.Between(_options.DistanceMetric, d);
         Parallel.For(0, assigned.Length, i =>
         {
             double nearest = double.PositiveInfinity;

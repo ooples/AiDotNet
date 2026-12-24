@@ -117,7 +117,7 @@ public partial class KMedoids<T> : ClusteringBase<T>, ITrainingNoticeSource
         var random = FitSeed.Start(_options.Seed, out int seed);
         UsedSeed = seed;
 
-        double[] distances = _options.PrecomputedDistances ? rows : RowDistances.AllPairs(x, rows, _options.DistanceMetric);
+        double[] distances = _options.PrecomputedDistances ? rows : ClusterRowDistances.AllPairs(x, rows, _options.DistanceMetric);
         MedoidSwaps? best = null;
         bool fixedStart = _options.InitialMedoids is not null || _options.Init == KMedoidsInit.Build;
         for (int start = 0; start < (fixedStart ? 1 : _options.NumInitializations); start++)

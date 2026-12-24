@@ -213,7 +213,7 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>, ITrainingNotice
     private double[] Similarities(Matrix<T> x, double[] rows)
     {
         if (!ColumnsAreFeatures) return (double[])rows.Clone();
-        var similarity = RowDistances.AllPairs(x, rows, _options.DistanceMetric);
+        var similarity = ClusterRowDistances.AllPairs(x, rows, _options.DistanceMetric);
         for (int i = 0; i < similarity.Length; i++) similarity[i] = -(similarity[i] * similarity[i]);
         return similarity;
     }

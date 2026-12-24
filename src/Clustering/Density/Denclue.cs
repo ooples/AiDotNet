@@ -412,7 +412,7 @@ public partial class Denclue<T> : ClusteringBase<T>
         var points = HostDoubles.Of(attractors).Concat(HostDoubles.Of(ClusteringTensorOps.SelectRows(data, dense))).ToArray();
         int count = points.Length / d;
         double[] rows = HostDoubles.Of(data);
-        var distance = RowDistances.Between<T>(null, d);
+        var distance = ClusterRowDistances.Between<T>(null, d);
         double step = _bandwidth / 4;
         double twoH2 = 2 * _bandwidth * _bandwidth;
         double least = _minDensity * data.Rows * Math.Pow(Math.PI * twoH2, d / 2.0);

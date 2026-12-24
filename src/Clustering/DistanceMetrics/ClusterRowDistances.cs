@@ -7,7 +7,7 @@ namespace AiDotNet.Clustering.DistanceMetrics;
 /// The distances from one row to all rows in double precision, so that an algorithm that visits row after row needs no
 /// matrix with every pair. The Euclidean, Manhattan and Chebyshev distances are computed here; others by the metric.
 /// </summary>
-internal static class RowDistances
+internal static class ClusterRowDistances
 {
     /// <summary>
     /// Whether scikit-learn's search trees support the metric. It takes a different path for the others, with other

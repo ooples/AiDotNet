@@ -212,7 +212,7 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>, ITrainingNoticeSource
     {
         int k = _options.NumClusters;
         double m = _options.Fuzziness;
-        var distance = RowDistances.Between(_options.DistanceMetric, d);
+        var distance = ClusterRowDistances.Between(_options.DistanceMetric, d);
         var centers = new double[k * d];
         var weights = new double[n * k];
         var distances = new double[n * k];
@@ -310,7 +310,7 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>, ITrainingNoticeSource
         if (ClusterCenters is null) throw new InvalidOperationException("The model has no cluster centers. Train it first.");
         int n = x.Rows, d = x.Columns, k = ClusterCenters.Rows;
         double[] rows = HostDoubles.Of(x), centers = HostDoubles.Of(ClusterCenters);
-        var distance = RowDistances.Between(_options.DistanceMetric, d);
+        var distance = ClusterRowDistances.Between(_options.DistanceMetric, d);
         var distances = new double[n * k];
         var memberships = new double[n * k];
         Parallel.For(0, n, i =>

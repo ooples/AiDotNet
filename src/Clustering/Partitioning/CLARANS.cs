@@ -127,8 +127,8 @@ public partial class CLARANS<T> : ClusteringBase<T>
         UsedSeed = seed;
 
         // Distances are calculated when they are needed, so the memory grows with the rows and not with their square.
-        var between = RowDistances.Between(_options.DistanceMetric, d);
-        var distancesOf = RowDistances.Of(x, rows, _options.DistanceMetric);
+        var between = ClusterRowDistances.Between(_options.DistanceMetric, d);
+        var distancesOf = ClusterRowDistances.Of(x, rows, _options.DistanceMetric);
         long most = _options.MaxNeighbor ?? Math.Max(250, (long)(0.0125 * k * (n - k)));
         var candidate = new double[n];
         MedoidSwaps? best = null;

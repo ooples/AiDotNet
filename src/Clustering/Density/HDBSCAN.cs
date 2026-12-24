@@ -145,10 +145,10 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
         HostDoubles.RequireFinite(rows, "Input data contains NaN or Infinity values.");
         RetainLabelledTrainingRows(x);
 
-        var distances = RowDistances.Of(x, rows, metric);
+        var distances = ClusterRowDistances.Of(x, rows, metric);
         var coreDistances = ComputeCoreDistances(distances, n, minSamples);
         // scikit-learn divides the core distances by alpha only when it computes a whole distance matrix.
-        if (!RowDistances.IsTreeMetric(metric))
+        if (!ClusterRowDistances.IsTreeMetric(metric))
         {
             for (int i = 0; i < n; i++) coreDistances[i] /= _options.Alpha;
         }

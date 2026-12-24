@@ -147,7 +147,7 @@ public partial class CURE<T> : ClusteringBase<T>, ITrainingNoticeSource
 
         var random = FitSeed.Start(_options.Seed, out int seed);
         UsedSeed = seed;
-        var merger = new CureMerger(rows, d, _options.NumRepresentatives, _options.ShrinkFactor, RowDistances.Between(_options.DistanceMetric, d));
+        var merger = new CureMerger(rows, d, _options.NumRepresentatives, _options.ShrinkFactor, ClusterRowDistances.Between(_options.DistanceMetric, d));
         var sample = Sample(n, random);
         var clusters = Cluster(merger, sample);
         _removedRows = sample.Length - clusters.Sum(cluster => cluster.Rows.Length);

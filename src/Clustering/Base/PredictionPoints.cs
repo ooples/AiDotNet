@@ -62,7 +62,7 @@ internal static class PredictionPoints
     {
         int n = x.Rows, d = x.Columns;
         var rows = HostDoubles.Of(x);
-        var distance = RowDistances.Between(metric, d);
+        var distance = ClusterRowDistances.Between(metric, d);
         var all = new List<double>(HostDoubles.Of(points));
         var allOwners = new List<int>(owners);
         // Per row: the nearest point of all, of its own cluster and of the others. The first uses the distances of T that

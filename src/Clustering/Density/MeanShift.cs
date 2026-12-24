@@ -137,7 +137,7 @@ public partial class MeanShift<T> : ClusteringBase<T>
         var labels = ClusteringTensorOps.NearestCenters(Metric, x, ClusterCenters);
         if (!_options.ClusterAll)
         {
-            var distance = RowDistances.Between(_options.DistanceMetric, d);
+            var distance = ClusterRowDistances.Between(_options.DistanceMetric, d);
             for (int row = 0; row < n; row++)
             {
                 if (distance(rows, row * d, centers[labels[row]], 0) > bandwidth) labels[row] = -1;
@@ -186,7 +186,7 @@ public partial class MeanShift<T> : ClusteringBase<T>
     private (double[] Center, int Rows) Climb(
         RowIndex index, double[] rows, double[] seeds, int start, int d, double bandwidth, List<int> near)
     {
-        var distance = RowDistances.Between(_options.DistanceMetric, d);
+        var distance = ClusterRowDistances.Between(_options.DistanceMetric, d);
         var center = new ArraySegment<double>(seeds, start, d).ToArray();
         for (int iteration = 0; ; iteration++)
         {
@@ -211,7 +211,7 @@ public partial class MeanShift<T> : ClusteringBase<T>
     private List<double[]> Merge((double[] Center, int Rows)[] modes, int d, double radius)
     {
         var byCenter = Comparer<double[]>.Create(CompareLexicographic);
-        var distance = RowDistances.Between(_options.DistanceMetric, d);
+        var distance = ClusterRowDistances.Between(_options.DistanceMetric, d);
         var kept = new List<double[]>();
         foreach (var (center, _) in modes.Where(mode => mode.Rows > 0)
             .OrderByDescending(mode => mode.Rows).ThenByDescending(mode => mode.Center, byCenter))
