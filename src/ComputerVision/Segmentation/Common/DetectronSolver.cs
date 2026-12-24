@@ -74,16 +74,18 @@ internal sealed record DetectronSolver(double LearningRate, double WeightDecay, 
         var decays = new Vector<T>(total);
         var rateSpan = rates.AsWritableSpan();
         var decaySpan = decays.AsWritableSpan();
+        T backboneRate = ops.FromDouble(BackboneMultiplier), offsetRate = ops.FromDouble(SamplingOffsetMultiplier);
+        T languageRate = ops.FromDouble(LanguageMultiplier);
         int offset = 0;
         foreach (var p in parameters)
         {
-            double rate = backboneTensors.Contains(p) ? BackboneMultiplier : offsetTensors.Contains(p) ? SamplingOffsetMultiplier
-                : languageTensors.Contains(p) ? LanguageMultiplier : 1.0;
+            T rate = backboneTensors.Contains(p) ? backboneRate : offsetTensors.Contains(p) ? offsetRate
+                : languageTensors.Contains(p) ? languageRate : ops.One;
             // build_optimizer always takes decay off Swin's relative_position_bias_table (and absolute_pos_embed, which
             // the backbones here do not build), whatever WEIGHT_DECAY_NORM and WEIGHT_DECAY_EMBED say.
             bool noDecay = (NoNormDecay && normTensors.Contains(p)) || (NoEmbeddingDecay && embeddingTensors.Contains(p))
                 || positionTables.Contains(p);
-            rateSpan.Slice(offset, p.Length).Fill(ops.FromDouble(rate));
+            rateSpan.Slice(offset, p.Length).Fill(rate);
             decaySpan.Slice(offset, p.Length).Fill(noDecay ? ops.Zero : ops.One);
             offset += p.Length;
         }
