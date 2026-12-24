@@ -95,7 +95,7 @@ public class GraphSAGEReferenceTests
         var right = b.ToArray();
         Assert.All(left, x => Assert.False(double.IsNaN(x) || double.IsInfinity(x)));
         Assert.All(right, x => Assert.False(double.IsNaN(x) || double.IsInfinity(x)));
-        return !a.Shape.SequenceEqual(b.Shape) || left.Zip(right, (x, y) => Math.Abs(x - y)).Any(d => d > 1e-9);
+        return !a.Shape.ToArray().SequenceEqual(b.Shape.ToArray()) || left.Zip(right, (x, y) => Math.Abs(x - y)).Any(d => d > 1e-9);
     }
 
     public static TheoryData<int> NetworkCases() => [.. Enumerable.Range(0, 7)];
