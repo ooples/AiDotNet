@@ -205,7 +205,7 @@ public class CustomObjectiveFusedTrainingTests
             inputSize: 16, outputSize: 4),
         new AiDotNet.Models.Options.TimeDiffOptions<double>
         {
-            ContextLength = 16, ForecastHorizon = 4, HiddenDimension = 8, NumLayers = 1, NumHeads = 2, DiffusionSteps = 10,
+            ContextLength = 16, ForecastHorizon = 4, HiddenDimension = 8, NumLayers = 1, DiffusionSteps = 10,
             TrainingBatchSize = 4, DropoutRate = 0.0, Seed = 17,
         });
 

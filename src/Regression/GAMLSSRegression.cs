@@ -147,7 +147,7 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <param name="options">Configuration options.</param>
     /// <param name="regularization">Optional regularization.</param>
     public GAMLSSRegression(GAMLSSOptions? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(null, regularization)
+        : base(null)
     {
         _yMean = NumOps.Zero;
         _yStd = NumOps.Zero;
@@ -170,6 +170,7 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <inheritdoc />
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
+        ThrowIfSoftTreeUnsupported(Options.UseSoftTree);
         _numFeatures = x.Columns;
         int n = x.Rows;
 
