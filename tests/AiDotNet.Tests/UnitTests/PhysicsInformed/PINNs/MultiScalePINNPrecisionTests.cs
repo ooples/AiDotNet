@@ -47,7 +47,7 @@ public class MultiScalePINNPrecisionTests
         Assert.Equal(1.0, history.Losses[0], 12);
     }
 
-    private static double[] TwoScaleLosses(MultiScalePINNOptions options, int epochs)
+    private static double[] TwoScaleLosses(MultiScalePINNOptions options, int epochs, Action<MultiScalePINNOptions>? update = null)
     {
         options.NumCollocationPointsPerScale = 8;
         var pinn = new MultiScalePINN<double>(
@@ -58,7 +58,22 @@ public class MultiScalePINNPrecisionTests
             optimizer: new Mock<IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>>().Object,
             options: options);
         Assert.Same(options, pinn.GetOptions());
+        update?.Invoke(options);
         return pinn.Solve(epochs, verbose: false).Losses.ToArray();
+    }
+
+    [Fact]
+    public void Solve_UsesAndValidatesCurrentManualWeights()
+    {
+        Assert.Equal(new[] { 16.0 }, TwoScaleLosses(new MultiScalePINNOptions(), 1,
+            o => o.ManualScaleWeights = new[] { 2.0, 5.0 }));
+        Assert.Equal(new[] { 11.0 }, TwoScaleLosses(
+            new MultiScalePINNOptions { ManualScaleWeights = new[] { 2.0, 5.0 } }, 1,
+            o => o.ManualScaleWeights = null));
+        Assert.Throws<ArgumentException>(() => TwoScaleLosses(new MultiScalePINNOptions(), 1,
+            o => o.ManualScaleWeights = new[] { 1.0 }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => TwoScaleLosses(new MultiScalePINNOptions(), 1,
+            o => o.ManualScaleWeights = new[] { 1.0, double.NaN }));
     }
 
     /// <summary>

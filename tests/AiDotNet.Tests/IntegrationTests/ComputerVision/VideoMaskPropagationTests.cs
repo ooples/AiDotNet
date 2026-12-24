@@ -119,6 +119,52 @@ public class VideoMaskPropagationTests
         Assert.Equal(new[] { 3, Side, Side }, one.Shape.ToArray());
     }
 
+    private sealed class CountedFrames(Tensor<double>[] frames) : IReadOnlyList<Tensor<double>>
+    {
+        internal int[] Reads { get; } = new int[frames.Length];
+        public int Count => frames.Length;
+        public Tensor<double> this[int index]
+        {
+            get
+            {
+                Reads[index]++;
+                return frames[index];
+            }
+        }
+
+        public IEnumerator<Tensor<double>> GetEnumerator() => Enumerable.Range(0, Count).Select(i => this[i]).GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [Theory(Timeout = 600000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Sam2Regions_ShareFrameEncodingAndKeepSeparateMemory(bool freshReverse)
+    {
+        await Task.Yield();
+        using var model = Assert.IsType<SAM2<double>>(Create("SAM2"));
+        var runtime = model.Runtime;
+        var video = Video(4);
+        var frames = Enumerable.Range(0, 4).Select(i => new Tensor<double>(
+            Part(video, i), new[] { 1, 3, Side, Side })).ToArray();
+        var counted = new CountedFrames(frames);
+        var masks = Masks(2);
+        runtime.Network.Training = false;
+        var together = runtime.Follow(counted, masks, maskFrame: 2, freshReverse: freshReverse);
+        Assert.Equal(new[] { 1, 1, 1, 1 }, counted.Reads);
+
+        // Compare the probabilities with the independent single-object tracker in both directions.
+        for (int i = 0; i < 2; i++)
+        {
+            var region = new Tensor<double>(Part(masks, i), new[] { Side, Side });
+            var prompts = new Dictionary<int, Sam2Prompt<double>> { [2] = runtime.MaskPrompt(region, Side, Side) };
+            var separate = runtime.Track(frames, prompts, freshReverse);
+            for (int t = 0; t < frames.Length; t++)
+                Assert.Equal(t == 2 ? Part(masks, i) : runtime.VideoProbabilities(separate[t], Side, Side).ToArray(),
+                    Part(together[t], i));
+        }
+    }
+
     [Theory(Timeout = 600000)]
     [InlineData("EfficientTAM")]
     [InlineData("SAM2")]
@@ -256,6 +302,25 @@ public class VideoMaskPropagationTests
 
         var other = Result(new FeedForwardNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(inputFeatures: 4, outputSize: 2)));
         Assert.Throws<NotSupportedException>(() => other.PropagateMask(Video(2), Masks(1)));
+    }
+
+    [Theory(Timeout = 600000)]
+    [InlineData(32, 32)]
+    [InlineData(32, 34)]
+    public async Task Cutie_DecodesAtVideoSizeEvenWhenTheArchitectureDiffers(int height, int width)
+    {
+        await Task.Yield();
+        using var model = Create("Cutie"); // Configured for 64 by 64.
+        var video = new Tensor<double>(new[] { 2, 3, height, width });
+        for (int i = 0; i < video.Length; i++) video[i] = 0.5 + 0.5 * Math.Sin(0.23 * i);
+        var region = new Tensor<double>(new[] { height, width });
+        for (int y = 8; y < 24; y++)
+            for (int x = 16; x < width; x++) region[y, x] = 1.0;
+
+        var masks = Result(model).PropagateMask(video, region);
+        Assert.Equal(new[] { 2, height, width }, masks.Shape.ToArray());
+        Assert.Equal(region.ToArray(), Part(masks, 0));
+        Assert.All(Part(masks, 1), value => Assert.True(value is 0.0 or 1.0));
     }
 
     [Fact]

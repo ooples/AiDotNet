@@ -1098,6 +1098,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         // Compute residual statistics if anomaly detection or prediction intervals are enabled
         // _residualStdDev is needed for both features
         _hasAnomalyThreshold = false;
+        _residualStdDev = NumOps.Zero;
         if (_prophetOptions.EnableAnomalyDetection || _prophetOptions.ComputePredictionIntervals)
         {
             ComputeAnomalyThresholdFromTraining(x, y);
@@ -1119,7 +1120,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     private void ComputeAnomalyThresholdFromTraining(Matrix<T> x, Vector<T> y)
     {
         // Compute predictions for training data
-        Vector<T> predictions = Predict(x);
+        Vector<T> predictions = TimeSeriesEngineOps<T>.PredictRows(x, PredictFittedRow);
 
         if (y.Length == 0)
         {
@@ -1234,6 +1235,12 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
             throw new InvalidOperationException("Model must be trained before making predictions");
         }
 
+        return PredictFittedRow(input);
+    }
+
+    // Calibration runs after fitting, before Train marks the public prediction API available.
+    private T PredictFittedRow(Vector<T> input)
+    {
         // Check if input has the right dimensions
         int expectedLength = 1 + _prophetOptions.RegressorCount; // Time plus regressors
         if (input.Length < expectedLength)
@@ -1294,7 +1301,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         {
             metadata.AdditionalInfo[$"SeasonalPeriod_{i}"] = _prophetOptions.SeasonalPeriods[i];
         }
-        metadata.AdditionalInfo["FourierOrder"] = _prophetOptions.FourierOrder;
+        metadata.AdditionalInfo["FourierOrder"] = _fittedFourierOrder;
         metadata.AdditionalInfo["SeasonalComponentsCount"] = _seasonalComponents.Length;
 
         // Add holiday information

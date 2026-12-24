@@ -361,6 +361,8 @@ internal sealed class Sam2Runtime<T>
     /// probabilities <c>[objects, H, W]</c>.</summary>
     public IReadOnlyList<Tensor<T>> Follow(IReadOnlyList<Tensor<T>> frames, Tensor<T> regions, int maskFrame, bool freshReverse = false)
     {
+        if (frames.Count == 0) throw new ArgumentException("No frames.", nameof(frames));
+        if (maskFrame < 0 || maskFrame >= frames.Count) throw new ArgumentOutOfRangeException(nameof(maskFrame));
         bool training = Network.Training;
         try
         {
