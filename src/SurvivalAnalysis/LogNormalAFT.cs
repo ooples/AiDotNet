@@ -189,9 +189,12 @@ public partial class LogNormalAFT<T> : SurvivalModelBase<T>
     }
 
     /// <summary>
-    /// Gets the standard normal upper tail 1 - Phi(z), accurate to double precision on both sides, so that the curve at a
-    /// predicted time is the asked-for share.
+    /// Computes the standard normal upper tail directly in double precision, including for small survival probabilities.
     /// </summary>
+    /// <remarks>
+    /// Only the training likelihood needs log survival and the inverse Mills ratio. Computing
+    /// erfcx here can overflow decimal for early times even when survival rounds to one.
+    /// </remarks>
     private static Tensor<T> NormalUpperTail(Tensor<T> z)
     {
         double[] survival = Array.ConvertAll(z.Cast<double>().ToArray(), StatisticalSpecialFunctions.NormalSurvival);

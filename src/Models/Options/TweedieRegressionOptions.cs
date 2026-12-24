@@ -31,6 +31,28 @@ namespace AiDotNet.Models.Options;
 /// </remarks>
 public class TweedieRegressionOptions<T> : RegressionOptions<T>
 {
+    /// <summary>Initializes the default settings.</summary>
+    public TweedieRegressionOptions()
+    {
+    }
+
+    /// <summary>Copies the regression settings and model-specific options.</summary>
+    /// <param name="other">The settings to copy.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
+    public TweedieRegressionOptions(TweedieRegressionOptions<T> other)
+    {
+        if (other is null) throw new ArgumentNullException(nameof(other));
+        Seed = other.Seed;
+        DecompositionMethod = other.DecompositionMethod;
+        UseIntercept = other.UseIntercept;
+        PowerParameter = other.PowerParameter;
+        MaxIterations = other.MaxIterations;
+        Tolerance = other.Tolerance;
+        LinkFunction = other.LinkFunction;
+        DecompositionType = other.DecompositionType;
+        Dispersion = other.Dispersion;
+    }
+
     /// <summary>
     /// Gets or sets the power parameter (p) that determines the variance-mean relationship.
     /// </summary>
@@ -78,11 +100,11 @@ public class TweedieRegressionOptions<T> : RegressionOptions<T>
     /// <value>The convergence threshold, defaulting to 1e-6.</value>
     /// <remarks>
     /// <para>
-    /// The algorithm stops when the change in coefficients between iterations is less than
-    /// this value, indicating convergence.
+    /// Training stops when a step changes the linear predictor by less than this, relative to its own size (for the log
+    /// link: in absolute terms, which is a relative change of the predicted mean).
     /// </para>
-    /// <para><b>For Beginners:</b> This determines how precise the solution needs to be.
-    /// The default of 0.000001 is suitable for most applications.
+    /// <para><b>For Beginners:</b> A smaller value gives more exact coefficients and needs a few more steps. The default
+    /// of one millionth is exact enough for almost every use.
     /// </para>
     /// </remarks>
     public double Tolerance { get; set; } = 1e-6;
@@ -114,29 +136,31 @@ public class TweedieRegressionOptions<T> : RegressionOptions<T>
     /// <value>The decomposition type, defaulting to QR.</value>
     /// <remarks>
     /// <para>
-    /// QR decomposition is numerically stable and works well for most cases.
+    /// QR, the default, factorizes the weighted features themselves, which keeps the most digits. Every other choice
+    /// factorizes the normal equations, which is faster on many rows but squares the condition number. With an L2 penalty
+    /// QR stands for the Cholesky solver of ridge regression, and an L1 penalty is solved by coordinate descent whatever
+    /// is set here.
     /// </para>
-    /// <para><b>For Beginners:</b> This controls the mathematical method for solving equations.
-    /// The default QR method works well in most situations.
+    /// <para><b>For Beginners:</b> This is the mathematical method that solves the equations of each step. The default works
+    /// well; you rarely need to change it.
     /// </para>
     /// </remarks>
     public MatrixDecompositionType DecompositionType { get; set; } = MatrixDecompositionType.Qr;
 
     /// <summary>
-    /// Gets or sets the initial dispersion parameter estimate.
+    /// Gets or sets a fixed dispersion, or null to estimate it.
     /// </summary>
-    /// <value>The initial dispersion estimate, defaulting to 1.0.</value>
+    /// <value>The dispersion, defaulting to null.</value>
     /// <remarks>
     /// <para>
-    /// The dispersion parameter φ scales the variance: Var(Y) = φ × μ^p.
-    /// It is estimated during fitting.
+    /// The variance of the target is the dispersion times <c>mu^p</c>. It scales the variance only: the fitted
+    /// coefficients and the predictions do not depend on it. Null estimates it from the Pearson residuals.
     /// </para>
-    /// <para><b>For Beginners:</b> The dispersion parameter measures how spread out the
-    /// data is relative to the mean raised to the power p. It's automatically estimated
-    /// during training, but you can provide an initial guess if you have domain knowledge.
+    /// <para><b>For Beginners:</b> The dispersion says how far the values spread around their average. Leave this at null
+    /// and training works it out from your data. Set it only when you know the value, for example from an earlier study.
     /// </para>
     /// </remarks>
-    public double InitialDispersion { get; set; } = 1.0;
+    public double? Dispersion { get; set; }
 
     /// <summary>
     /// Validates the options, ensuring the power parameter is valid.
