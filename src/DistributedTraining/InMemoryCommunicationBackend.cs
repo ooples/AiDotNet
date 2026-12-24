@@ -22,7 +22,7 @@ namespace AiDotNet.DistributedTraining;
 /// <item>NOT suitable for production multi-process scenarios - use MPI/NCCL backends instead</item>
 /// </list>
 /// <para>
-/// The static state includes: _sharedBuffers, _barrierCounters, _barrierGenerations, _messageQueues.
+/// The static state includes: _sharedBuffers, _openBarriers, _messageQueues.
 /// These are namespaced by environmentId to enable concurrent independent sessions, but tests must ensure
 /// unique environmentIds or run serially.
 /// </para>
@@ -82,7 +82,7 @@ public class InMemoryCommunicationBackend<T> : CommunicationBackendBase<T>
     // IMPORTANT: While these dictionaries are static (shared across all InMemoryCommunicationBackend instances),
     // they are NAMESPACED by _environmentId to enable concurrent, independent distributed training sessions
     // within the same process. Each session uses a unique _environmentId prefix in all dictionary keys
-    // (e.g., "{environmentId}_allreduce_{counter}", "{environmentId}_barrier_{generation}").
+    // (e.g., "{environmentId}_allreduce_{counter}").
     //
     // This design allows:
     // - Multiple unit tests running in parallel without interference
@@ -100,9 +100,18 @@ public class InMemoryCommunicationBackend<T> : CommunicationBackendBase<T>
     private static readonly Dictionary<string, List<Vector<T>>> _sharedBuffers = new();
     private static readonly Dictionary<string, (ReductionOperation Operation, Vector<T> Value)> _completedReductions = new();
     private static readonly Dictionary<string, int> _pendingConsumers = new();
-    private static readonly Dictionary<string, int> _barrierCounters = new();
-    private static readonly Dictionary<string, int> _barrierReleaseCounts = new();
-    private static readonly Dictionary<string, int> _barrierGenerations = new();
+
+    // One meeting of all ranks. A rank waits on the round it joined, so a rank that leaves early and comes back joins the
+    // next round, not the one its peers are still leaving.
+    private sealed class BarrierRound
+    {
+        public int Arrived { get; set; }
+        public bool Complete { get; set; }
+        public bool Abandoned { get; set; }
+    }
+
+    // The round of each environment that ranks are still arriving at; the last rank to arrive removes it.
+    private static readonly Dictionary<string, BarrierRound> _openBarriers = new();
 
     // Point-to-point message queues for Send/Receive operations
     // Key format: "{environmentId}_msg_{sourceRank}_{destRank}_{tag}"
@@ -189,16 +198,6 @@ public class InMemoryCommunicationBackend<T> : CommunicationBackendBase<T>
         _rank = rank;
         _worldSize = worldSize;
         _environmentId = environmentId;
-
-        // Initialize environment-specific counters
-        lock (_globalLock)
-        {
-            // Use ContainsKey check for .NET Framework 4.62 compatibility (TryAdd was added in .NET Core 2.0)
-            if (!_barrierGenerations.ContainsKey(_environmentId))
-            {
-                _barrierGenerations[_environmentId] = 0;
-            }
-        }
     }
 
     /// <inheritdoc/>
@@ -310,10 +309,12 @@ public class InMemoryCommunicationBackend<T> : CommunicationBackendBase<T>
             _completedReductions.Remove(key);
         }
 
-        var barriersToRemove = _barrierCounters.Keys.Where(k => k.StartsWith($"{environmentId}_")).ToList();
-        foreach (var key in barriersToRemove)
+        // A round is dropped only with everything else: a rank that shuts down leaves its peers' open round alone.
+        if (force && _openBarriers.TryGetValue(environmentId, out var openRound))
         {
-            _barrierCounters.Remove(key);
+            openRound.Abandoned = true;
+            _openBarriers.Remove(environmentId);
+            Monitor.PulseAll(_globalLock);
         }
 
         // Remove this environment's point-to-point queues — but NOT any queue still holding an
@@ -346,15 +347,6 @@ public class InMemoryCommunicationBackend<T> : CommunicationBackendBase<T>
         {
             _pendingConsumers.Remove(key);
         }
-
-        var releaseCountsToRemove = _barrierReleaseCounts.Keys.Where(k => k.StartsWith($"{environmentId}_")).ToList();
-        foreach (var key in releaseCountsToRemove)
-        {
-            _barrierReleaseCounts.Remove(key);
-        }
-
-        // Reset environment counters
-        _barrierGenerations[environmentId] = 0;
     }
 
     /// <inheritdoc/>
@@ -366,52 +358,38 @@ public class InMemoryCommunicationBackend<T> : CommunicationBackendBase<T>
 
         lock (_globalLock)
         {
-            // Use shared barrier generation counter so all ranks synchronize on same key
-            int currentGeneration = _barrierGenerations[_environmentId];
-
-            // Use environment-prefixed barrier ID
-            string barrierId = $"{_environmentId}_barrier_{currentGeneration}";
-
-            if (!_barrierCounters.ContainsKey(barrierId))
+            if (!_openBarriers.TryGetValue(_environmentId, out var round))
             {
-                _barrierCounters[barrierId] = 0;
+                round = new BarrierRound();
+                _openBarriers[_environmentId] = round;
             }
 
-            _barrierCounters[barrierId]++;
+            round.Arrived++;
+            if (round.Arrived >= _worldSize)
+            {
+                // The last rank closes the round as it arrives, before any rank can leave and come back.
+                round.Complete = true;
+                _openBarriers.Remove(_environmentId);
+                Monitor.PulseAll(_globalLock);
+            }
 
             var startTime = DateTime.UtcNow;
-
-            try
+            while (!round.Complete)
             {
-                // Wait until all processes have reached the barrier
-                while (_barrierCounters.ContainsKey(barrierId) && _barrierCounters[barrierId] < _worldSize)
+                if (round.Abandoned)
                 {
-                    Monitor.Wait(_globalLock, 10);
-                    if ((DateTime.UtcNow - startTime).TotalMilliseconds > BarrierTimeoutMs)
-                    {
-                        throw new TimeoutException($"Barrier timeout after {BarrierTimeoutMs}ms. Only {_barrierCounters[barrierId]} of {_worldSize} processes reached the barrier.");
-                    }
+                    throw new InvalidOperationException(
+                        $"Environment '{_environmentId}' was cleared while rank {_rank} waited at a barrier.");
                 }
-            }
-            finally
-            {
-                // CRITICAL: Always wake other ranks (especially on timeout for fail-fast)
-                Monitor.PulseAll(_globalLock);
 
-                // Track how many ranks have exited the barrier
-                int released = _barrierReleaseCounts.TryGetValue(barrierId, out var current)
-                    ? current + 1
-                    : 1;
-                _barrierReleaseCounts[barrierId] = released;
-
-                // Only remove the barrier entries when ALL ranks have exited
-                // This prevents KeyNotFoundException when ranks wake up and re-check the while condition
-                if (released == _worldSize)
+                if ((DateTime.UtcNow - startTime).TotalMilliseconds > BarrierTimeoutMs)
                 {
-                    _barrierCounters.Remove(barrierId);
-                    _barrierReleaseCounts.Remove(barrierId);
-                    _barrierGenerations[_environmentId]++;
+                    int arrived = round.Arrived;
+                    round.Arrived--;
+                    throw new TimeoutException($"Barrier timeout after {BarrierTimeoutMs}ms. Only {arrived} of {_worldSize} processes reached the barrier.");
                 }
+
+                Monitor.Wait(_globalLock, 10);
             }
         }
 
