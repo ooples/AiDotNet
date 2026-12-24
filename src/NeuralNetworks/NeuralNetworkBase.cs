@@ -713,14 +713,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     /// <remarks>
     /// <para>
-    /// This combines layer support with GPU engine availability.
+    /// This combines layer support with GPU engine availability. It is false for <c>double</c>, which the GPU
+    /// kernels would compute in single precision.
     /// </para>
     /// <para>
-    /// <b>For Beginners:</b> Check this before calling TrainBatchGpu(). If false,
-    /// use the standard TrainBatch() method instead.
+    /// <b>For Beginners:</b> Train() uses the GPU by itself when it can; this only tells you whether every layer can
+    /// update its parameters there.
     /// </para>
     /// </remarks>
-    public virtual bool CanTrainOnGpu => SupportsGpuTraining && AiDotNetEngine.Current is DirectGpuTensorEngine;
+    public virtual bool CanTrainOnGpu => SupportsGpuTraining && AiDotNetEngine.Current is DirectGpuTensorEngine
+        && !GpuTensorHelper.NarrowsToSinglePrecision<T>();
 
     /// <summary>
     /// Gets the GPU tensor engine when available, or null if not using GPU.
@@ -2196,149 +2198,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     }
 
     /// <summary>
-    /// Performs a complete training step (forward + backward + update) on GPU with deferred execution.
-    /// </summary>
-    /// <param name="input">The GPU-resident input batch.</param>
-    /// <param name="target">The GPU-resident target batch.</param>
-    /// <param name="config">The GPU optimizer configuration.</param>
-    /// <param name="options">Optional GPU execution options for deferred execution.</param>
-    /// <returns>The loss value for this batch.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method wraps forward, backward, and update in a deferred execution scope, allowing the GPU
-    /// to optimize the entire training step as a single execution graph. This provides significant
-    /// performance improvements through:
-    /// - Kernel fusion
-    /// - Memory optimization
-    /// - Stream parallelization
-    /// - Reduced synchronization overhead
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This is the fastest way to train on GPU. Instead of executing each
-    /// operation immediately, it records all operations and executes them as one optimized graph.
-    /// Think of it like batch processing - more efficient than doing things one at a time.
-    /// </para>
-    /// </remarks>
-    public virtual T TrainBatchGpuDeferred(
-        Tensor<T> input,
-        Tensor<T> target,
-        IGpuOptimizerConfig config,
-        GpuExecutionOptions? options = null)
-    {
-        if (!CanTrainOnGpu)
-        {
-            throw new InvalidOperationException(
-                "GPU training is not supported. Check CanTrainOnGpu before calling this method.");
-        }
-
-        if (Engine is not DirectGpuTensorEngine gpuEngine)
-        {
-            throw new InvalidOperationException("GPU training requires a GPU engine.");
-        }
-
-        options ??= new GpuExecutionOptions
-        {
-            EnableGraphCompilation = true,
-            EnableAutoFusion = true,
-            EnableGpuResidency = true
-        };
-
-        T lossValue = NumOps.Zero;
-
-        var backend = gpuEngine.GetBackend() as IAsyncGpuBackend;
-        if (backend == null)
-        {
-            throw new InvalidOperationException("GPU training requires an async GPU backend.");
-        }
-
-        // Execute the entire training step as a deferred graph
-        backend.ExecuteDeferred(
-            scope =>
-            {
-                // Forward pass
-                var output = ForwardGpu(input);
-
-                // Compute loss
-                var lossResult = LossFunction.CalculateLossAndGradientGpu(output, target);
-                lossValue = lossResult.Loss;
-
-                // Backward pass
-
-                // Update parameters
-                UpdateParametersGpu(config);
-            },
-            options);
-
-        return lossValue;
-    }
-
-    /// <summary>
-    /// Performs a complete training step (forward + backward + update) on GPU with deferred execution asynchronously.
-    /// </summary>
-    /// <param name="input">The GPU-resident input batch.</param>
-    /// <param name="target">The GPU-resident target batch.</param>
-    /// <param name="config">The GPU optimizer configuration.</param>
-    /// <param name="options">Optional GPU execution options for deferred execution.</param>
-    /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>The loss value for this batch.</returns>
-    public virtual async Task<T> TrainBatchGpuDeferredAsync(
-        Tensor<T> input,
-        Tensor<T> target,
-        IGpuOptimizerConfig config,
-        GpuExecutionOptions? options = null,
-        CancellationToken cancellationToken = default)
-    {
-        if (!CanTrainOnGpu)
-        {
-            throw new InvalidOperationException(
-                "GPU training is not supported. Check CanTrainOnGpu before calling this method.");
-        }
-
-        if (Engine is not DirectGpuTensorEngine gpuEngine)
-        {
-            throw new InvalidOperationException("GPU training requires a GPU engine.");
-        }
-
-        options ??= new GpuExecutionOptions
-        {
-            EnableGraphCompilation = true,
-            EnableAutoFusion = true,
-            EnableGpuResidency = true
-        };
-
-        T lossValue = NumOps.Zero;
-
-        var backend = gpuEngine.GetBackend() as IAsyncGpuBackend;
-        if (backend == null)
-        {
-            throw new InvalidOperationException("GPU training requires an async GPU backend.");
-        }
-
-        // Execute the entire training step as a deferred graph asynchronously
-        await backend.ExecuteDeferredAsync(
-            scope =>
-            {
-                // Forward pass
-                var output = ForwardGpu(input);
-
-                // Compute loss
-                var lossResult = LossFunction.CalculateLossAndGradientGpu(output, target);
-                lossValue = lossResult.Loss;
-
-                // Backward pass
-
-                // Update parameters
-                UpdateParametersGpu(config);
-
-                return lossValue;
-            },
-            options,
-            cancellationToken).ConfigureAwait(false);
-
-        return lossValue;
-    }
-
-    /// <summary>
     /// Uploads all layer weights to GPU for GPU-resident training.
     /// </summary>
     /// <remarks>
@@ -2634,7 +2493,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // activations stay on the GPU between layers. No intermediate is disposed here: a layer may keep its
         // input for its backward pass, and the per-layer GPU overrides that managed their own buffers computed
         // different outputs from Forward, which is why they were removed.
-        var current = gpuEngine.UploadToGpu(input, GpuTensorRole.Activation);
+        // A double input is not uploaded: the upload would reduce it to single precision, and the engine computes
+        // double on the CPU.
+        var current = GpuTensorHelper.NarrowsToSinglePrecision<T>()
+            ? input
+            : gpuEngine.UploadToGpu(input, GpuTensorRole.Activation);
         foreach (var layer in Layers)
             current = layer.Forward(current);
         return current;
@@ -2673,9 +2536,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     public virtual Tensor<T> ForwardDeferred(Tensor<T> input)
     {
         // Check if we have a DirectGpuTensorEngine
-        if (Engine is not DirectGpuTensorEngine gpuEngine)
+        if (Engine is not DirectGpuTensorEngine gpuEngine || GpuTensorHelper.NarrowsToSinglePrecision<T>())
         {
-            // Fall back to regular predict if no GPU engine
+            // Fall back to regular predict without a GPU engine, and for double, which the device would narrow
             return Predict(input);
         }
 
@@ -2790,10 +2653,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </remarks>
     public virtual async Task<Tensor<T>> ForwardDeferredAsync(Tensor<T> input, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         // Check if we have a DirectGpuTensorEngine
-        if (Engine is not DirectGpuTensorEngine gpuEngine)
+        if (Engine is not DirectGpuTensorEngine gpuEngine || GpuTensorHelper.NarrowsToSinglePrecision<T>())
         {
-            // Fall back to regular predict if no GPU engine
+            // Fall back to regular predict without a GPU engine, and for double, which the device would narrow
             return Predict(input);
         }
 
@@ -2971,6 +2835,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 Engine.GetType().Name);
         }
 
+        // The context stores single precision, so a double tensor stays where it is and the engine computes it on the CPU.
+        Tensor<T> ToContext(Tensor<T> tensor) => GpuTensorHelper.NarrowsToSinglePrecision<T>()
+            ? tensor
+            : ctx.Upload(tensor, GpuTensorRole.Activation);
+
         // Use context's size threshold for GPU decision
         int inputElements = input.Data.Length;
 
@@ -2978,11 +2847,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             // Context says stay on CPU - wrap result in GPU tensor for API consistency
             var cpuResult = Predict(input);
-            return ctx.Upload(cpuResult, GpuTensorRole.Activation);
+            return ToContext(cpuResult);
         }
 
         // Upload input to GPU using context (tracked in registry)
-        Tensor<T> current = ctx.Upload(input, GpuTensorRole.Activation);
+        Tensor<T> current = ToContext(input);
 
         try
         {
@@ -3009,7 +2878,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     var cpuOutput = layer.Forward(cpuInput);
 
                     // Upload result back using context
-                    current = ctx.Upload(cpuOutput, GpuTensorRole.Activation);
+                    current = ToContext(cpuOutput);
                 }
             }
 
@@ -9024,6 +8893,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 return;
             }
 
+            using var eagerStep = Training.EagerTrainingLog.Step(LastCompiledAccumulationMiss);
+
             // A non-backprop credit rule supplies each micro-batch's gradients exactly as TrainWithTape does for one batch.
             // Back-propagating the loss here would silently train a different rule than the one configured.
             if (_creditRule is { IsExactBackprop: false } accumulatedRule)
@@ -10756,6 +10627,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             return;
         }
 
+        using var eagerStep = Training.EagerTrainingLog.Step("gradient accumulation runs on the eager tape");
         var loss = LossFunction as LossFunctions.LossFunctionBase<T>
             ?? throw new InvalidOperationException(
                 "TrainWithGradientAccumulation requires a LossFunctionBase<T> for ComputeTapeLoss.");
@@ -12806,6 +12678,19 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 $"ConsumeAuxiliaryTapeLoss must return a scalar loss; {GetType().Name} returned {term.Length} values.");
     }
 
+    // Most segment losses add directly. Models with a global normalization can
+    // instead export additive statistics, then reduce the sum on the outer tape.
+    internal virtual Tensor<T>? ConsumeCheckpointAuxiliary(out double count)
+    {
+        count = 0;
+        var term = ConsumeAuxiliaryTapeLoss();
+        if (term is null) return null;
+        RequireScalarAuxiliary(term);
+        return Engine.Reshape(term, [1]);
+    }
+
+    internal virtual Tensor<T> FinalizeCheckpointAuxiliary(Tensor<T> total, double count) => total;
+
     private static Tensor<T> AllocateOwnedCheckpointAccumulator(Tensor<T> source, IEngine engine)
     {
         using var suspendScope = TensorScope.Suspend();
@@ -12834,6 +12719,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         out Tensor<T>? auxiliaryLoss)
     {
         auxiliaryLoss = null;
+        double totalCount = 0;
         if (functions.Count == 0) return input;
         var tape = AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current;
         if (tape is null)
@@ -12920,6 +12806,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             }
             Tensor<T> segmentOutput;
             Tensor<T>? segmentAuxiliary = null;
+            double segmentCount;
             IReadOnlyList<Tensor<T>> selected;
             using (var segmentGpuScope = TensorScope.Begin())
             using (AiDotNet.Tensors.Helpers.TensorArena.Create(poolWhenNested: true))
@@ -12933,9 +12820,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     segmentOutput = functions[i](segmentOutput);
                 segmentOutput = segmentGpuScope.Keep(CloneCheckpointBoundary(segmentOutput, engine));
 
-                if (ConsumeAuxiliaryTapeLoss() is { } term)
+                if (ConsumeCheckpointAuxiliary(out segmentCount) is { } term)
                 {
-                    RequireScalarAuxiliary(term);
+                    totalCount += segmentCount;
                     segmentAuxiliary = segmentGpuScope.Keep(CloneCheckpointBoundary(term, engine));
                 }
 
@@ -12963,7 +12850,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             int capturedStart = startIdx;
             int capturedEnd = endIdx;
             var capturedFunctions = functions;
-            bool capturedHasAuxiliary = segmentAuxiliary is not null;
+            int? capturedAuxiliaryLength = segmentAuxiliary?.Length;
+            bool capturedHasAuxiliary = capturedAuxiliaryLength.HasValue;
             var auxiliaryGradient = new Tensor<T>?[1];
 
             AiDotNet.Tensors.Engines.Autodiff.BackwardFunction<T> backward = (gradOutput, inputs, output, savedState, eng, grads) =>
@@ -12987,7 +12875,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                         {
                             for (int i = capturedStart; i < capturedEnd; i++)
                                 reOutput = capturedFunctions[i](reOutput);
-                            reAuxiliary = ConsumeAuxiliaryTapeLoss();
+                            reAuxiliary = ConsumeCheckpointAuxiliary(out double replayCount);
+                            if (reAuxiliary is not null && capturedHasAuxiliary &&
+                                (segmentCount != replayCount || reAuxiliary.Length != capturedAuxiliaryLength))
+                                throw new InvalidOperationException(
+                                    $"Checkpoint segment {capturedSeg} changed the size or count of its auxiliary term on replay.");
                         }
                         if (!ReferenceEquals(reOutput, reInputDetached))
                             AiDotNet.Tensors.Engines.Autodiff.LayerStatisticsCapture<T>.RegisterAlias(reOutput, output);
@@ -13237,8 +13129,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 AiDotNet.Tensors.Engines.Autodiff.DifferentiableOps.RecordIfActive<T>(
                     $"Checkpoint_seg{seg}_auxiliary", segmentAuxiliary, new[] { segmentOutput }, auxiliaryBackward);
                 auxiliaryLoss = auxiliaryLoss is null
-                    ? Engine.Reshape(segmentAuxiliary, [1])
-                    : Engine.TensorAdd(auxiliaryLoss, Engine.Reshape(segmentAuxiliary, [1]));
+                    ? segmentAuxiliary
+                    : Engine.TensorAdd(auxiliaryLoss, segmentAuxiliary);
             }
             current = segmentOutput;
         }
@@ -13249,6 +13141,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             RebuildCheckpointParameterMetadata(layerCount, segmentSize);
         }
 
+        if (auxiliaryLoss is not null)
+        {
+            auxiliaryLoss = FinalizeCheckpointAuxiliary(auxiliaryLoss, totalCount);
+            RequireScalarAuxiliary(auxiliaryLoss);
+        }
         return current;
     }
 
@@ -18513,6 +18410,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     + "trains on its eager step: " + ex.GetType().Name + ": " + ex.Message);
                 SetTrainingMode(wasTraining);
                 CustomEagerStepCount++;
+                using var warmupFallback = Training.EagerTrainingLog.Step(session.LastMissReason);
                 var fallbackLoss = eagerFallback();
                 LastLoss = fallbackLoss;
                 return fallbackLoss;
@@ -18594,7 +18492,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
         if (outcome == Training.FusedStepOutcome.Stepped)
         {
-            if (session.LastStepRanOutsidePlan) CustomOutsidePlanStepCount++;
+            if (session.LastStepRanOutsidePlan)
+            {
+                CustomOutsidePlanStepCount++;
+                using (Training.EagerTrainingLog.Step(session.LastMissReason)) { }
+            }
             else CustomFusedStepCount++;
             InvalidateWeightCachesAfterSuccessfulWeightUpdate(updatedOnDevice: true);
             if (lossTensor is not null)
@@ -18617,6 +18519,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             if (outcome == Training.FusedStepOutcome.CommittedFailure)
                 session.DropAfterCommittedFailure();
             CustomEagerStepCount++;
+            using var eagerStep = Training.EagerTrainingLog.Step(
+                parameters.Count == 0 ? "the step trains no parameters yet" : session.LastMissReason);
             if (eagerFallback is not null)
             {
                 // The caller's own eager step (its contracts: a finite check before any mutation, re-evaluation for line
@@ -18733,6 +18637,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (!creditRuleActive && !varianceReductionActive && ShouldUseStreamingTraining())
         {
             LastTrainingRoute = "memory-bounded streaming (optimizer-in-backward)";
+            using var streamedStep = Training.EagerTrainingLog.Step(StreamingTraining == StreamingTrainingMode.ForceOn
+                ? Training.EagerTrainingLog.ChosenPrefix + "streaming training is turned on"
+                : "memory-bounded streaming training: the full training state would not fit in memory, or the streaming clip mode needs it");
             TrainWithTapeStreaming(input, expected, resolvedOptimizer, useStreamingDefaults);
             return;
         }
@@ -18767,6 +18674,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             && !varianceReductionActive
             && TryTrainWithFusedOptimizer(input, expected, resolvedOptimizer, useStreamingDefaults, out bool streamedAfterOom, out retry))
         {
+            if (streamedAfterOom)
+                using (Training.EagerTrainingLog.Step("the compiled plan ran out of device memory; the step continued as streaming training")) { }
+            else if (FusedSession.LastStepRanOutsidePlan)
+                using (Training.EagerTrainingLog.Step(FusedSession.LastMissReason)) { }
             // A committed plan that ran out of device memory finished the step on the streaming path, not the plan.
             LastTrainingRoute = streamedAfterOom
                 ? "memory-bounded streaming (committed fused plan OOM)"
@@ -18777,6 +18688,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
         // The fused path declined (or ran the step outside its plan and returned false): the eager tape below runs
         // it, and records its route once the tape has actually started.
+        if (_pendingFusedMissReason is { } missReason)
+            Configuration.TrainingDiagnosticsConfig.RecordFusedOptimizerPath(hit: false, missReason);
+        using var eagerStep = Training.EagerTrainingLog.Step(_pendingFusedMissReason
+            ?? (creditRuleActive ? "the credit rule has no compiled form" : null));
         using var retryDraws = retry?.BeginEagerRetry();
 
         // Loud one-time fallback warning. The fused path above is the fast path;
@@ -20921,7 +20836,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     "The compiled plan's optimizer moments cannot move to the eager optimizer, so the switch would change the " +
                     "training trajectory. Set it before the first Train call.");
             return EmitFusedMissAndFallback(
-                $"disabled by {GetType().Name}'s configuration (FusedTrainingDisabledByConfiguration), not by a fallback");
+                $"{Training.EagerTrainingLog.DisabledByModelConfiguration}{GetType().Name}'s configuration (FusedTrainingDisabledByConfiguration), not by a fallback");
         }
         if (FusedSession.IsDisabled)
         {
@@ -20934,7 +20849,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 : sticky + ": " + prior);
         }
         if (!AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current.EnableCompilation)
-            return EmitFusedMissAndFallback("TensorCodecOptions.EnableCompilation = false");
+            return EmitFusedMissAndFallback(Training.EagerTrainingLog.CompilationTurnedOff);
         // The compiled training cache currently owns persistent storage and shape keys only for
         // the primary input and target. Capturing AuxiliaryInput in the trace would therefore
         // freeze the first auxiliary tensor into the replayed graph, and an auxiliary shape change
@@ -23242,6 +23157,32 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     // Instance identity through object: the optimizer is interface-typed, and ReferenceEquals on an interface that a
     // struct could implement is always false for boxed copies (CodeQL cs/reference-equality-on-valuetypes).
     private static bool IsSameInstance(object? left, object? right) => ReferenceEquals(left, right);
+
+    /// <summary>Runs a stage with its own optimizer and restores both optimizer ownership and scheduling.</summary>
+    private protected void WithTemporaryTrainOptimizer(
+        Func<IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> create, Action train)
+    {
+        // Swapping optimizers invalidates the compiled plan. Its moments live in the plan itself.
+        if (_fusedSession is { IsCommitted: true } || ObjectiveSessionCommitted)
+            throw new InvalidOperationException(
+                "Cannot switch optimizers after fused training has committed. Discarding the plan's optimizer " +
+                "moments would change the training trajectory. Run fine-tuning before the first fused training step.");
+
+        var previous = _baseTrainOptimizer;
+        bool explicitlyConfigured = _baseTrainOptimizerExplicitlyConfigured;
+        var learningRate = _baseTrainOptimizerLearningRate;
+        try
+        {
+            SetBaseTrainOptimizer(create());
+            train();
+        }
+        finally
+        {
+            SetBaseTrainOptimizer(previous);
+            _baseTrainOptimizerExplicitlyConfigured = explicitlyConfigured;
+            _baseTrainOptimizerLearningRate = learningRate;
+        }
+    }
 
     internal virtual void SetBaseTrainOptimizer(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
     {

@@ -34,24 +34,25 @@ namespace AiDotNet.Models.Options;
 /// https://arxiv.org/abs/2508.02739
 /// </para>
 /// </remarks>
-public class KronosOptions<T> : TimeSeriesRegressionOptions<T>
+public class KronosOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance with default values.
     /// </summary>
-    public KronosOptions() { }
+    public KronosOptions()
+    {
+        DropoutRate = 0.1;
+    }
 
     /// <summary>
     /// Initializes a new instance by copying from another instance.
     /// </summary>
     /// <param name="other">The instance to copy from.</param>
-    public KronosOptions(KronosOptions<T> other)
+    public KronosOptions(KronosOptions<T> other) : base(other)
     {
-        if (other == null) throw new ArgumentNullException(nameof(other));
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
@@ -59,7 +60,6 @@ public class KronosOptions<T> : TimeSeriesRegressionOptions<T>
         NumLayers = other.NumLayers;
         NumHeads = other.NumHeads;
         IntermediateSize = other.IntermediateSize;
-        DropoutRate = other.DropoutRate;
         ModelSize = other.ModelSize;
         NumCandlestickFeatures = other.NumCandlestickFeatures;
     }
@@ -131,15 +131,6 @@ public class KronosOptions<T> : TimeSeriesRegressionOptions<T>
     /// inside each transformer block. Typically 4x the hidden dimension.</para>
     /// </remarks>
     public int IntermediateSize { get; set; } = 3072;
-
-    /// <summary>
-    /// Gets or sets the dropout rate for regularization.
-    /// </summary>
-    /// <value>Defaults to 0.1 (10%).</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Prevents overfitting to training patterns.</para>
-    /// </remarks>
-    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>
     /// Gets or sets the model size variant.

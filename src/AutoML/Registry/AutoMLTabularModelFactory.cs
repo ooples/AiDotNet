@@ -94,7 +94,9 @@ internal static class AutoMLTabularModelFactory<T>
             new MultilayerPerceptronOptions<T, Matrix<T>, Vector<T>>(), p),
 
         [typeof(TimeSeriesRegression<>)] = p => CreateWithOptions(
-            (ARIMAOptions<T> o) => new TimeSeriesRegression<T>(o), new ARIMAOptions<T>(), p),
+            (ARIMAOptions<T> o) => new TimeSeriesRegression<T>(o),
+            // No trial names the orders, so the errors get an ARMA(1,1) and the differencing and season are read off the data.
+            new ARIMAOptions<T> { P = 1, D = -1, Q = 1, SeasonalP = 1, SeasonalD = -1, SeasonalQ = 1, AutoDetectSeasonality = true }, p),
 
         [typeof(NeuralNetworkRegression<>)] = p => CreateWithOptions(
             (NeuralNetworkRegressionOptions<T, Matrix<T>, Vector<T>> o) => new NeuralNetworkRegression<T>(o),

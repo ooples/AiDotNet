@@ -21,22 +21,6 @@ namespace AiDotNet.Models.Options;
 public class DynamicRegressionWithARIMAErrorsOptions<T> : TimeSeriesRegressionOptions<T>
 {
     /// <summary>
-    /// Gets or sets the number of external regressor variables to use in the model.
-    /// </summary>
-    /// <value>The number of external regressors, defaulting to 1.</value>
-    /// <remarks>
-    /// <para>
-    /// External regressors are independent variables that help explain the behavior of the target variable.
-    /// This setting determines how many such variables will be included in the regression component of the model.
-    /// </para>
-    /// <para><b>For Beginners:</b> This controls how many outside factors your model will consider when making
-    /// predictions. With the default value of 1, the model will use one external factor (like temperature when
-    /// predicting ice cream sales). If you have multiple factors that might influence your prediction (like
-    /// temperature, day of week, and whether it's a holiday), you would increase this number accordingly.</para>
-    /// </remarks>
-    public int ExternalRegressors { get; set; } = 1;
-
-    /// <summary>
     /// Gets or sets the AutoRegressive (AR) order for the ARIMA component.
     /// </summary>
     /// <value>The AR order, defaulting to 1.</value>
@@ -85,22 +69,6 @@ public class DynamicRegressionWithARIMAErrorsOptions<T> : TimeSeriesRegressionOp
     /// Think of it as focusing on the rate of change rather than the absolute values.</para>
     /// </remarks>
     public int DifferenceOrder { get; set; } = 0;
-
-    /// <summary>
-    /// Gets or sets the matrix decomposition method used for solving the regression equations.
-    /// </summary>
-    /// <value>The matrix decomposition type, defaulting to LU decomposition.</value>
-    /// <remarks>
-    /// <para>
-    /// Different matrix decomposition methods offer trade-offs between numerical stability, computational efficiency,
-    /// and accuracy. LU decomposition is a good general-purpose choice for many problems.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is a technical setting that controls how the math behind the model is solved.
-    /// The default (LU decomposition) works well for most situations. You typically won't need to change this unless
-    /// you're dealing with special cases like highly correlated variables or numerical precision issues.
-    /// Think of it as selecting which mathematical technique the computer uses to solve the equations in your model.</para>
-    /// </remarks>
-    public MatrixDecompositionType DecompositionType { get; set; } = MatrixDecompositionType.Lu;
 
     /// <summary>
     /// Gets or sets the regularization method used to prevent overfitting in the regression component.

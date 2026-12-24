@@ -93,6 +93,12 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
         _decompositionType = decompositionType;
     }
 
+    /// <inheritdoc/>
+    private protected override void ValidateKernelSelection(int[] active, int width)
+    {
+        Kernels.KernelColumnSelection.SelectColumns(_kernel, active, width);
+    }
+
     /// <summary>
     /// Trains the Gaussian Process model on the provided data.
     /// </summary>
@@ -114,7 +120,7 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
     /// but it also means they can become slow with very large datasets.
     /// </para>
     /// </remarks>
-    public override void Fit(Matrix<T> X, Vector<T> y)
+    protected override void FitCore(Matrix<T> X, Vector<T> y)
     {
         _X = X;
         _y = y;
@@ -160,7 +166,7 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
     /// compared to many other machine learning methods.
     /// </para>
     /// </remarks>
-    public override (T mean, T variance) Predict(Vector<T> x)
+    protected override (T mean, T variance) PredictCore(Vector<T> x)
     {
         var k = CalculateKernelVector(_X, x);
 
@@ -172,7 +178,7 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
 
         // Solve _K * v = k
         var v = SolveWithFallback(_K, k);
-        var variance = _numOps.Subtract(_kernel.Calculate(x, x), k.DotProduct(v));
+        var variance = _numOps.Subtract(OnSelection(_kernel).Calculate(x, x), k.DotProduct(v));
 
         // Add observation noise variance to predictive variance
         // The full predictive variance is: σ²(x) = k(x,x) - k'K⁻¹k + σ²_n
@@ -224,11 +230,12 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
     /// </remarks>
     public override void UpdateKernel(IKernelFunction<T> kernel)
     {
+        ResetSelectedKernels();
         _kernel = kernel;
         // Fresh models hold empty training buffers; only refit an existing set of observations.
-        if (_X != null && _y != null && _X.Rows > 0)
+        if (TrainingDataIsCurrent && _X != null && _y != null && _X.Rows > 0)
         {
-            Fit(_X, _y);
+            FitCore(_X, _y);
         }
     }
 
@@ -257,11 +264,12 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
     private Matrix<T> CalculateKernelMatrix(Matrix<T> X1, Matrix<T> X2)
     {
         var K = new Matrix<T>(X1.Rows, X2.Rows);
+        var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < X1.Rows; i++)
         {
             for (int j = 0; j < X2.Rows; j++)
             {
-                K[i, j] = _kernel.Calculate(X1.GetRow(i), X2.GetRow(j));
+                K[i, j] = selectedKernel.Calculate(X1.GetRow(i), X2.GetRow(j));
             }
         }
 
@@ -298,9 +306,10 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
     private Vector<T> CalculateKernelVector(Matrix<T> X, Vector<T> x)
     {
         var k = new Vector<T>(X.Rows);
+        var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < X.Rows; i++)
         {
-            k[i] = _kernel.Calculate(X.GetRow(i), x);
+            k[i] = selectedKernel.Calculate(X.GetRow(i), x);
         }
 
         return k;

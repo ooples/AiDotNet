@@ -6407,6 +6407,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         if (data is null || data.Length == 0)
             throw new ArgumentException("Deserialization data cannot be null or empty.", nameof(data));
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        var resolver = new AiModelResultContractResolver(skipsModel: hasFactoryModel || Model is not null);
         try
         {
             // Decompress if needed (CompressionHelper automatically detects compressed data)
@@ -6420,7 +6421,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 TypeNameHandling = TypeNameHandling.Auto,
                 SerializationBinder = new SafeSerializationBinder(),
                 Converters = JsonConverterRegistry.GetAllConverters(),
-                ContractResolver = new AiModelResultContractResolver(skipsModel: hasFactoryModel || Model is not null)
+                ContractResolver = resolver
             };
 
             // Deserialize the object
@@ -6501,7 +6502,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
                 if (Model != null && modelBytes.Length > 0)
                 {
-                    // Model is the JSON skeleton built from the type's defaults, so it adopts the saved architecture.
+                    // Neural network descriptors can restore an architecture. Diffusion checkpoints
+                    // need the original components when their dimensions differ from the defaults.
                     using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
                         Model.Deserialize(modelBytes);
                 }
@@ -6552,7 +6554,11 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         }
         catch (Exception ex)
         {
-            throw new InvalidOperationException($"Failed to deserialize the model: {ex.Message}", ex);
+            var hint = !hasFactoryModel && (Model is IDiffusionModel<T> || resolver.HasDiffusionContract)
+                ? " If the diffusion model used injected components, use AiModelResult.LoadModel(filePath, modelFactory) " +
+                  "with a factory that supplies the original noise predictor, VAE and conditioner architecture."
+                : string.Empty;
+            throw new InvalidOperationException($"Failed to deserialize the model: {ex.Message}{hint}", ex);
         }
     }
 
