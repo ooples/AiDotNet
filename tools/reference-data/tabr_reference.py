@@ -128,15 +128,15 @@ def order(model):
         second = model.num_embeddings[1]
         yield from linear(second) if isinstance(second, nn.Linear) else (second.weight, second.bias)
     yield from linear(model.linear)
-    for layers in model.blocks0:
-        yield from block(layers)
     if model.normalization is not None:
         yield from block([model.normalization])
     yield from linear(model.K)
     yield from block(model.T)
-    for layers in model.blocks1:
+    # The library lists the blocks after the encoder's other layers, and the output layer after the encoder.
+    yield from block(model.head[:-1])
+    for layers in (*model.blocks0, *model.blocks1):
         yield from block(layers)
-    yield from block(model.head)
+    yield from block(model.head[-1:])
 
 
 def run(case, model_type):

@@ -282,6 +282,29 @@ public class TabRNetworkPaperTests
         Assert.NotEqual(without.Loss, with.Loss, 6);
     }
 
+    [Theory(Timeout = 60000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StepInParts_GivesTheSameWeightsAndKnownRows(bool streaming)
+    {
+        await Task.Yield();
+        // No known rows are set, so each step also has to add its own rows to them.
+        var (x, y) = Table(9);
+        var whole = Classifier();
+        var split = Classifier();
+        for (int step = 0; step < 2; step++)
+        {
+            whole.Train(x, y);
+            if (streaming)
+                split.TrainWithTapeAccumulated([(Rows(x, 0, 1, 2, 3, 4), Rows(y, 0, 1, 2, 3, 4)), (Rows(x, 5, 6, 7, 8), Rows(y, 5, 6, 7, 8))]);
+            else
+                split.TrainWithGradientAccumulation(x, y, batchSize: 4);
+        }
+        Assert.Equal(9, split.CandidateCount);
+        AssertClose(TrainedWeights(whole), TrainedWeights(split), 1e-9, "weights");
+        AssertClose(Predicted(whole, x), Predicted(split, x), 1e-9, "output");
+    }
+
     [Fact(Timeout = 60000)]
     public async Task MemorySettings_ChangeTheBlocksAndNotTheResult()
     {
