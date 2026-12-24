@@ -62,7 +62,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelTask(ModelTask.Forecasting)]
 [ModelTask(ModelTask.AnomalyDetection)]
 [ModelComplexity(ModelComplexity.High)]
-[ResearchPaper("TOTO: Time-Series Optimized Transformer for Observability", "https://arxiv.org/abs/2407.07874")]
+[ResearchPaper("Toto: Time Series Optimized Transformer for Observability", "https://arxiv.org/abs/2407.07874", Year = 2024, Authors = "Ben Cohen, Emaad Khwaja, Kan Wang, Charles Masson, Elise Ramé, Youssef Doubli, Othmane Abou-Amal")]
     [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
 {
@@ -110,8 +110,8 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
     public override bool IsChannelIndependent => true;
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
-    /// <inheritdoc/>
-    public override FoundationModelSize ModelSize => _modelSize;
+    /// <summary>The published size this model is configured as.</summary>
+    public FoundationModelSize ModelSize => _modelSize;
     /// <inheritdoc/>
     public override int MaxContextLength => _contextLength;
     /// <inheritdoc/>

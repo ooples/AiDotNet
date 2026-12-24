@@ -146,9 +146,11 @@
     <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="ModelLoading\ReferenceData\TinyLlama\*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="IntegrationTests\Clustering\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="IntegrationTests\DecompositionMethods\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="IntegrationTests\Preprocessing\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="ModelFamilyTests\Clustering\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="IntegrationTests\ScikitLearnParity\ReferenceData\*.csv" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="IntegrationTests\Regression\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="ModelFamilyTests\Classification\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="ModelFamilyTests\Regression\ReferenceData\*.csv;ModelFamilyTests\Regression\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="IntegrationTests\Regression\ReferenceData\saved-0.236.1\*" CopyToOutputDirectory="PreserveNewest" />
@@ -171,6 +173,7 @@
     <Content Include="NeuralNetworks\ReferenceData\vision_tower_reference.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="NeuralNetworks\ReferenceData\dinov2_reference.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="UnitTests\CausalInference\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="UnitTests\Finance\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="ModelFamilyTests\TimeSeries\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

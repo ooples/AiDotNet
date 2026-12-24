@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.TreeBoosting;
 
 namespace AiDotNet.Regression;
 
@@ -78,6 +79,8 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     /// </remarks>
     private readonly M5ModelTreeOptions _options;
 
+    private readonly IRegularization<T, Matrix<T>, Vector<T>> _regularization;
+
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
 
@@ -102,15 +105,24 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     /// </para>
     /// </remarks>
     public M5ModelTree(M5ModelTreeOptions? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        : base(options)
     {
         _options = options ?? new M5ModelTreeOptions();
+        _regularization = regularization ?? new NoRegularization<T, Matrix<T>, Vector<T>>();
     }
 
     /// <summary>
     /// Per leaf, in depth-first order, the smoothed linear model <c>[intercept, coefficient_0, ...]</c> it predicts with.
     /// </summary>
     private List<Vector<T>> _leafModels = new List<Vector<T>>();
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// With <see cref="AsyncDecisionTreeRegressionBase{T}.UseSoftTree"/> set, a row reaches every leaf with the
+    /// product of the sigmoid gates on its path and the prediction is the gate-weighted sum of the leaves' smoothed
+    /// linear models, so it varies smoothly across a split instead of jumping between two linear models.
+    /// </remarks>
+    private protected override bool SupportsSoftTree => true;
 
     /// <summary>Training-time facts about one node of the growing tree.</summary>
     private sealed class M5NodeInfo
@@ -178,6 +190,7 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
 
         _leafModels = new List<Vector<T>>();
         CompileLeaves(Root, info, null, x.Columns);
+        RecordColumnSpreads(columns);
         CalculateFeatureImportancesAsync(x.Columns).GetAwaiter().GetResult();
         return Task.CompletedTask;
     }
@@ -202,6 +215,17 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     private double[] PredictRows(double[][] columns, int rows, Dictionary<DecisionTreeNode<T>, int> leafNumbers, double[][] models)
     {
         var result = new double[rows];
+        if (UseSoftTree)
+        {
+            GateTemperatures gates = SoftOptions.Gates();
+            for (int r = 0; r < rows; r++)
+            {
+                result[r] = SoftPredictRow(Root, columns, r, leafNumbers, models, gates);
+            }
+
+            return result;
+        }
+
         for (int r = 0; r < rows; r++)
         {
             var node = Root;
@@ -221,6 +245,40 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
             result[r] = value;
         }
 
+        return result;
+    }
+
+    /// <summary>
+    /// The soft-tree prediction of row <paramref name="r"/>: each child of a split weighted by its sigmoid gate, each
+    /// leaf contributing its linear model.
+    /// </summary>
+    private double SoftPredictRow(
+        DecisionTreeNode<T>? node, double[][] columns, int r, Dictionary<DecisionTreeNode<T>, int> leafNumbers,
+        double[][] models, GateTemperatures gates)
+    {
+        if (node is null)
+        {
+            throw new InvalidOperationException("The model tree has not been trained.");
+        }
+
+        if (node.IsLeaf)
+        {
+            if (!leafNumbers.TryGetValue(node, out int leaf) || leaf >= models.Length)
+            {
+                throw new InvalidOperationException("The model tree has not been trained.");
+            }
+
+            var model = models[leaf];
+            double value = model[0];
+            for (int j = 0; j < columns.Length; j++) value += model[j + 1] * columns[j][r];
+            return value;
+        }
+
+        double left = SoftSplit.LeftWeight(
+            NumOps.ToDouble(node.SplitValue), columns[node.FeatureIndex][r], gates.Of(node.FeatureIndex), missingGoesLeft: false);
+        double result = 0.0;
+        if (left > 0) result += left * SoftPredictRow(node.Left, columns, r, leafNumbers, models, gates);
+        if (left < 1) result += (1.0 - left) * SoftPredictRow(node.Right, columns, r, leafNumbers, models, gates);
         return result;
     }
 
@@ -593,7 +651,7 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
                 { "UsePruning", _options.UsePruning },
                 { "SmoothingConstant", _options.SmoothingConstant },
                 { "FeatureImportances", FeatureImportances },
-                { "Regularization", Regularization.GetType().Name }
+                { "Regularization", _regularization.GetType().Name }
             }
         };
     }
