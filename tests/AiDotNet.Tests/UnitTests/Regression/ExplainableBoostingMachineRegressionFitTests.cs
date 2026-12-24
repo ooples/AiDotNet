@@ -17,6 +17,39 @@ public class ExplainableBoostingMachineRegressionFitTests
     private static double[] Predict(ExplainableBoostingMachineRegression<double> model, Matrix<double> x)
         => model.Predict(x).ToArray();
 
+    [Fact]
+    public void InterceptOnlyFitUsesAllRowsAfterTheValidationSplit()
+    {
+        var x = new Matrix<double>(2, 0);
+        var model = new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions
+        {
+            Seed = 1, OuterBags = 1, ValidationFraction = 0.5, NumberOfOuterIterations = 2
+        });
+        model.Train(x, new Vector<double>(new[] { 0.0, 2.0 }));
+
+        Assert.Empty(model.ShapeFunctions);
+        Assert.Equal(1.0, model.Intercept);
+        Assert.Equal(new[] { 1.0, 1.0 }, Predict(model, x));
+    }
+
+    [Theory]
+    [InlineData(1.0)]
+    [InlineData(double.NaN)]
+    public void PlotReturnsTheSingleBinWhenThereAreNoEdges(double alternate)
+    {
+        var x = new Matrix<double>(new[,] { { alternate }, { 1.0 }, { alternate }, { 1.0 } });
+        var model = new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions
+        {
+            Seed = 1, OuterBags = 1, ValidationFraction = 0, NumberOfOuterIterations = 2
+        });
+        model.Train(x, new Vector<double>(new[] { 0.0, 2.0, 0.0, 2.0 }));
+
+        Assert.Equal(0, model.BinEdges[0].Length);
+        var (centers, values) = model.GetShapeFunctionForPlot(0);
+        Assert.Equal(new[] { 0.0 }, centers.ToArray());
+        Assert.Equal(model.ShapeFunctions[0].ToArray(), values.ToArray());
+    }
+
     // n rows of (sin(3 x0) + x1^2) + 0.5 N(0, 1), x uniform on [-1, 1]^2; the noise-free part has R^2 0.71 of the total.
     private static (Matrix<double> X, double[] Y) Smooth(ReferenceLcg rng, int n)
     {

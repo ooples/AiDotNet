@@ -361,6 +361,8 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
     private AdditiveBoostingSettings BoostingSettings(int smoothingRounds, double shapeSmoothing) => new()
     {
         LogLoss = true,
+        // Pure cyclic boosting visits terms in order. A greedy stage still shuffles its gain scans.
+        FixedOrder = true,
         LearningRate = _options.LearningRate,
         MaxLeaves = _options.MaxLeaves,
         MinSamplesLeaf = _options.MinSamplesLeaf,
