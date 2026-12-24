@@ -85,6 +85,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     private ProphetDesign? _design;
 
     private T _anomalyThreshold;
+    private bool _hasAnomalyThreshold;
     private T _residualStdDev;
     private T _residualMean;
 
@@ -337,6 +338,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         (_residualMean, _residualStdDev) = AbsoluteResidualStatistics(ArimaEstimation.ToVector<T>(residuals));
         _anomalyThreshold = NumOps.Add(
             _residualMean, NumOps.Multiply(NumOps.FromDouble(_prophetOptions.AnomalyThresholdSigma), _residualStdDev));
+        _hasAnomalyThreshold = true;
     }
 
     /// <summary>
@@ -388,7 +390,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     /// <exception cref="InvalidOperationException"><c>EnableAnomalyDetection</c> is off, or the model is not trained.</exception>
     public T GetAnomalyThreshold()
     {
-        if (!_prophetOptions.EnableAnomalyDetection)
+        if (!_prophetOptions.EnableAnomalyDetection || !_hasAnomalyThreshold)
         {
             throw new InvalidOperationException("Anomaly detection was not enabled. Set EnableAnomalyDetection = true in ProphetOptions and train the model.");
         }
@@ -401,7 +403,19 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     /// Sets the distance from the prediction above which a value counts as an anomaly, in place of the learned one.
     /// </summary>
     /// <param name="threshold">The distance, in the units of the series.</param>
-    public void SetAnomalyThreshold(T threshold) => _anomalyThreshold = threshold;
+    public void SetAnomalyThreshold(T threshold)
+    {
+        _anomalyThreshold = threshold;
+        _hasAnomalyThreshold = true;
+    }
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // A file saved before the flag existed must not inherit a previous fit's threshold.
+        state.ResetWhenAbsent("ProphetModel._hasAnomalyThreshold", () => _hasAnomalyThreshold = false);
+    }
 
     /// <inheritdoc/>
     public override void Reset()
@@ -416,6 +430,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         _noise = 0.0;
         _curvature = Array.Empty<double>();
         _design = null;
+        _hasAnomalyThreshold = false;
         _anomalyThreshold = NumOps.Zero;
         _residualStdDev = NumOps.Zero;
         _residualMean = NumOps.Zero;

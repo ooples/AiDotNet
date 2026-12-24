@@ -25,6 +25,34 @@ namespace AiDotNet.Tests.IntegrationTests.TimeSeries;
 public class ArimaReferenceTests
 {
     [Fact]
+    public void AnomalyThreshold_BelongsToTheCurrentFit()
+    {
+        const int count = 42;
+        var x = Times(0, count);
+        var y = new Vector<double>(Enumerable.Range(0, count).Select(i => 10 + Math.Sin(i)).ToArray());
+        var model = new ARIMAModel<double>();
+        var options = Assert.IsType<ARIMAOptions<double>>(model.GetOptions());
+        options.EnableAnomalyDetection = true;
+        model.Train(x, y);
+        Assert.True(model.GetAnomalyThreshold() > 0);
+        model.SetAnomalyThreshold(0);
+        Assert.Equal(0d, model.GetAnomalyThreshold());
+        Assert.Equal(count, model.DetectAnomalies(y).Length);
+
+        options.EnableAnomalyDetection = false;
+        model.Train(x, y);
+        options.EnableAnomalyDetection = true;
+        Assert.Throws<InvalidOperationException>(() => model.GetAnomalyThreshold());
+        Assert.Throws<InvalidOperationException>(() => model.DetectAnomalies(y));
+        Assert.Throws<InvalidOperationException>(() => model.DetectAnomaliesDetailed(y));
+
+        model.SetAnomalyThreshold(0);
+        Assert.Equal(0d, model.GetAnomalyThreshold());
+        model.Reset();
+        Assert.Throws<InvalidOperationException>(() => model.GetAnomalyThreshold());
+    }
+
+    [Fact]
     public void Garch_FitsOnlyObservedShocks_AfterDifferencing()
     {
         double[] shocks = { -3, 2, 5, -1, 1, 6, -2, 1, -4, 3, -1, 2, -3, -1, 1, 2 };
@@ -190,6 +218,11 @@ public class ArimaReferenceTests
         TimeSeriesModelBase<double> model = Trained(c);
         Matrix<double> future = Input(y.Length, 24, Regressors(c), value => value);
         var expected = Intervals(model, future, 0.8);
+        if (model is ARIMAModel<double> arima)
+        {
+            Assert.IsType<ARIMAOptions<double>>(arima.GetOptions()).EnableAnomalyDetection = true;
+            arima.SetAnomalyThreshold(0.125);
+        }
 
         // The file carries the options too: the model it is loaded into has the defaults.
         TimeSeriesModelBase<double> loaded = model is ARIMAModel<double> ? new ARIMAModel<double>() : new SARIMAModel<double>();
@@ -198,6 +231,7 @@ public class ArimaReferenceTests
 
         foreach (TimeSeriesModelBase<double> copy in new[] { loaded, clone })
         {
+            if (copy is ARIMAModel<double> restored) Assert.Equal(0.125, restored.GetAnomalyThreshold());
             var actual = Intervals(copy, future, 0.8);
             Assert.Equal(expected.Predictions.ToArray(), actual.Predictions.ToArray());
             Assert.Equal(expected.LowerBound.ToArray(), actual.LowerBound.ToArray());
