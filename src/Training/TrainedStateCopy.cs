@@ -40,6 +40,7 @@ internal sealed class TrainedStateCopy<T>
 
         public int[][] Shapes { get; }
         public T[]?[] Values { get; }
+        public Dictionary<int, Tensor<T>>? Aliases { get; set; }
     }
 
     private readonly NeuralNetworkBase<T> _network;
@@ -83,13 +84,23 @@ internal sealed class TrainedStateCopy<T>
         Run(Pass.Check);
         if (_checked != _values.Count) throw Changed(_network);
 
-        foreach (var network in _networks.ToArray()) network.BeginTrainedStateRestore();
-        Run(Pass.Restore);
-        // Nested networks first, so the outer one rebuilds what it derives from finished parts.
-        for (int i = _networks.Count - 1; i >= 0; i--)
+        var restoring = _networks.ToArray();
+        foreach (var network in restoring) network.BeginTrainedStateRestore();
+        int pending = restoring.Length;
+        try
         {
-            foreach (var entry in _networks[i].TrainedStateDeclarations.LiveStates()) entry.RefreshDerived?.Invoke();
-            _networks[i].EndTrainedStateRestore();
+            Run(Pass.Restore);
+            // Nested networks first, so the outer one rebuilds what it derives from finished parts.
+            while (pending > 0)
+            {
+                restoring[pending - 1].TrainedStateDeclarations.RefreshAfterLiveRestore();
+                restoring[--pending].EndTrainedStateRestore();
+            }
+        }
+        finally
+        {
+            // A failed repair must not leave any model with caches for the previous weights.
+            while (pending > 0) restoring[--pending].EndTrainedStateRestore();
         }
     }
 
@@ -110,7 +121,7 @@ internal sealed class TrainedStateCopy<T>
 
         foreach (var entry in network.TrainedStateDeclarations.LiveStates())
         {
-            if (entry.RefreshDerived is not null || entry.Object is not null) continue;
+            if (entry.Object is not null) continue;
             try
             {
                 entry.Check(entry.Write());
@@ -171,10 +182,7 @@ internal sealed class TrainedStateCopy<T>
         int index = 0;
         foreach (var tensor in network.TrainedStateTensors().ToArray()) LiveTensor(network, index++, tensor);
         foreach (var component in network.TrainedStateComponents()) Component(component);
-        foreach (var entry in network.TrainedStateDeclarations.LiveStates())
-        {
-            if (entry.RefreshDerived is null) Declared(entry);
-        }
+        foreach (var entry in network.TrainedStateDeclarations.LiveStates()) Declared(entry);
     }
 
     /// <returns>The number of values the layer and the layers inside it hold.</returns>
@@ -255,9 +263,14 @@ internal sealed class TrainedStateCopy<T>
     private void Declared(ModelStateRegistry<T>.LiveState entry)
     {
         object? live = entry.Object;
-        if (live is Tensor<T> or List<Tensor<T>>)
+        if (live is Tensor<T> or List<Tensor<T>> || (_pass == Pass.Check && live is null))
         {
-            DeclaredTensorsOf(entry, live is Tensor<T> single ? new[] { single } : ((List<Tensor<T>>)live).ToArray());
+            DeclaredTensorsOf(entry, live switch
+            {
+                Tensor<T> single => new[] { single },
+                List<Tensor<T>> tensors => tensors.ToArray(),
+                _ => Array.Empty<Tensor<T>>()
+            });
             return;
         }
 
@@ -311,20 +324,41 @@ internal sealed class TrainedStateCopy<T>
         if (_pass == Pass.Capture)
         {
             var values = new T[]?[live.Length];
+            var captured = new DeclaredTensors(Array.ConvertAll(live, tensor => tensor?.Shape.ToArray() ?? Array.Empty<int>()), values);
             for (int i = 0; i < live.Length; i++)
             {
-                if (!own[i]) continue;
+                if (!own[i])
+                {
+                    if (live[i] is { } alias)
+                        (captured.Aliases ??= new Dictionary<int, Tensor<T>>()).Add(i, alias);
+                    continue;
+                }
                 var slot = Slot(live[i]);
                 var copy = new T[slot.ScalarCount];
                 slot.CopyTo(copy);
                 values[i] = copy;
             }
 
-            _declared[entry] = new DeclaredTensors(Array.ConvertAll(live, tensor => tensor?.Shape.ToArray() ?? Array.Empty<int>()), values);
+            _declared[entry] = captured;
             return;
         }
 
-        if (_pass != Pass.Restore || !_declared.TryGetValue(entry, out object? kept)) return;
+        if (!_declared.TryGetValue(entry, out object? kept)) return;
+        if (_pass == Pass.Check)
+        {
+            // Aliases have no independent payload. Reject a broken tie before writing any part of the network.
+            if (kept is DeclaredTensors { Aliases: { } aliases })
+            {
+                foreach (var alias in aliases)
+                {
+                    if (alias.Key >= live.Length || own[alias.Key] || !ReferenceEquals(live[alias.Key], alias.Value))
+                        throw new InvalidOperationException(
+                            $"The best epoch cannot be put back: '{entry.Name}' no longer shares tensor {alias.Key}.");
+                }
+            }
+            return;
+        }
+
         if (kept is byte[] saved)
         {
             // There was no tensor then.

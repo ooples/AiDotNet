@@ -6715,18 +6715,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         // Train with current hyperparameters
                         RequireOptimizerTrainsObjective(trialOptimizer, trialModel, XTrain, yTrain);
 #pragma warning disable CS8604 // XVal/yVal/XTest/yTest assigned by DataSplitter.Split
+                        var trialData = OptimizerHelper<T, TInput, TOutput>.CreateOptimizationInputData(
+                            XTrain, yTrain, XVal, yVal, XTest, yTest);
+#pragma warning restore CS8604
                         OptimizationResult<T, TInput, TOutput> trialResult;
                         // Zero-alloc training scope (#1804): reuse Engine-op scratch across the trial's steps.
                         using (var __trainArena = AiDotNet.Tensors.Helpers.TensorArena.Create())
                         {
-                            trialResult = trialOptimizer.Optimize(
-                                OptimizerHelper<T, TInput, TOutput>.CreateOptimizationInputData(
-                                    XTrain, yTrain, XVal, yVal, XTest, yTest));
+                            trialResult = trialOptimizer.Optimize(trialData);
                         }
-#pragma warning restore CS8604
 
-                        // The trial optimizer knows which fitness or validation loss selected its best epoch.
-                        if (UnwrapOptimizer(trialOptimizer) is { } scoring && scoring.TryGetRunError(trialResult, out var trialError))
+                        // Only a score for the returned model is comparable across trials.
+                        if (UnwrapOptimizer(trialOptimizer) is { } scoring
+                            && scoring.TryGetRunError(trialResult, out var trialError, trialData))
                         {
                             return Score(trialError);
                         }
