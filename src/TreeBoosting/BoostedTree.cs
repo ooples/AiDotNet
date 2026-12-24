@@ -273,13 +273,36 @@ internal sealed class BoostedTreeModel
     public static BoostedTreeModel FromBytes(byte[] data)
     {
         using var reader = new BinaryReader(new MemoryStream(data));
+        try
+        {
+            return ReadModel(reader);
+        }
+        catch (EndOfStreamException ex)
+        {
+            throw new InvalidDataException("Truncated boosted tree model.", ex);
+        }
+    }
+
+    private const int BytesPerNode = 5 * sizeof(int) + 2 * sizeof(double) + sizeof(bool);
+
+    private static BoostedTreeModel ReadModel(BinaryReader reader)
+    {
         int featureCount = reader.ReadInt32();
+        // Each feature has a category flag and two spread values, even for numeric columns.
+        if (featureCount <= 0 || featureCount > (reader.BaseStream.Length - reader.BaseStream.Position)
+            / (sizeof(bool) + 2 * sizeof(double)))
+            throw new InvalidDataException("Invalid boosted tree feature count.");
         double[] scores = ReadDoubles(reader);
+        if (scores.Length == 0) throw new InvalidDataException("Missing initial boosted tree scores.");
         var categories = new double[]?[featureCount];
         for (int f = 0; f < featureCount; f++) categories[f] = reader.ReadBoolean() ? ReadDoubles(reader) : null;
 
-        ColumnSpreads spreads = ColumnSpreads.Read(reader);
+        ColumnSpreads spreads = ColumnSpreads.Read(reader, featureCount);
         int iterations = reader.ReadInt32();
+        // Each score needs a tree with at least one node and two counts.
+        long minimumBytes = (long)scores.Length * (BytesPerNode + 2 * sizeof(int));
+        if (iterations < 0 || iterations > (reader.BaseStream.Length - reader.BaseStream.Position) / minimumBytes)
+            throw new InvalidDataException("Invalid boosted tree iteration count.");
         var trees = new List<BoostedTree[]>(iterations);
         for (int i = 0; i < iterations; i++)
         {
@@ -317,8 +340,7 @@ internal sealed class BoostedTreeModel
     private static BoostedTree ReadTree(BinaryReader reader, double[]?[] categories)
     {
         int count = reader.ReadInt32();
-        const int bytesPerNode = 5 * sizeof(int) + 2 * sizeof(double) + sizeof(bool);
-        if (count <= 0 || count > (reader.BaseStream.Length - reader.BaseStream.Position) / bytesPerNode)
+        if (count <= 0 || count > (reader.BaseStream.Length - reader.BaseStream.Position) / BytesPerNode)
             throw new InvalidDataException("Invalid boosted tree node count.");
         var nodes = new BoostedTree.Node[count];
         var reached = new bool[count];
@@ -387,7 +409,10 @@ internal sealed class BoostedTreeModel
 
     private static double[] ReadDoubles(BinaryReader reader)
     {
-        var values = new double[reader.ReadInt32()];
+        int count = reader.ReadInt32();
+        if (count < 0 || count > (reader.BaseStream.Length - reader.BaseStream.Position) / sizeof(double))
+            throw new InvalidDataException("Invalid boosted tree value count.");
+        var values = new double[count];
         for (int i = 0; i < values.Length; i++) values[i] = reader.ReadDouble();
         return values;
     }

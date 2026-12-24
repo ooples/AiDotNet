@@ -19,6 +19,78 @@ namespace AiDotNet.Tests.IntegrationTests.Regression;
 
 public class ClassicalTreeReviewTests
 {
+    [Theory]
+    [InlineData(-1e16, 10000000000000002d, 1)]
+    [InlineData(-1e308, 1e308, 0)]
+    [InlineData(1e308, 1e308, 1e308)]
+    public void LeafMeanRetainsSmallResidualsAndAvoidsOverflow(double first, double second, double expected)
+    {
+        var tree = new DecisionTreeRegression<double>(new DecisionTreeOptions { MinSamplesSplit = 3 });
+        var x = new Matrix<double>(2, 1);
+        x[1, 0] = 1;
+        tree.Train(x, new Vector<double>(new[] { first, second }));
+        Assert.Equal(new[] { expected, expected }, tree.Predict(x).ToArray());
+    }
+
+    [Theory]
+    [InlineData(2, double.NaN)]
+    [InlineData(2, 2)]
+    [InlineData(2, -0.1)]
+    [InlineData(3, 0.3)]
+    public void PredictionChecksTheCurrentThreshold(int classes, double invalid)
+    {
+        var options = new HistGradientBoostingClassifierOptions<double> { NumberOfIterations = 1, MinSamplesLeaf = 1 };
+        var classifier = new HistGradientBoostingClassifier<double>(options);
+        var x = new Matrix<double>(6, 1);
+        classifier.Train(x, new Vector<double>(Enumerable.Range(0, 6).Select(i => (double)(i % classes)).ToArray()));
+        options.DecisionThreshold = invalid;
+        Assert.Throws<InvalidOperationException>(() => classifier.Predict(x));
+        options.DecisionThreshold = classes == 2 ? 0 : 0.5;
+        var restored = classifier.Predict(x);
+        if (classes == 2) Assert.All(restored.ToArray(), label => Assert.Equal(1d, label));
+        else Assert.Equal(x.Rows, restored.Length);
+    }
+
+    [Fact]
+    public void SavedTreeRejectsSharedChildren()
+    {
+        var tree = new BoostedTree(new[]
+        {
+            new BoostedTree.Node { Feature = 0, Left = 1, Right = 2, CategorySet = -1 },
+            new BoostedTree.Node { Feature = 0, Left = 2, Right = 3, CategorySet = -1 },
+            new BoostedTree.Node { Feature = -1 },
+            new BoostedTree.Node { Feature = -1 },
+        }, Array.Empty<ulong[]>());
+        var model = new BoostedTreeModel(1, new[] { 0.0 }, new() { new[] { tree } }, new double[]?[1], ColumnSpreads.Empty(1));
+        Assert.Throws<InvalidDataException>(() => BoostedTreeModel.FromBytes(model.ToBytes()));
+    }
+
+    [Fact]
+    public void SavedModelCountsAreBoundedByTheRemainingPayload()
+    {
+        var model = new BoostedTreeModel(1, new[] { 0.0 }, new(), new double[]?[] { new[] { 7.0 } }, ColumnSpreads.Empty(1));
+        byte[] valid = model.ToBytes();
+        Assert.Equal(valid, BoostedTreeModel.FromBytes(valid).ToBytes());
+        // One categorical feature, one initial score, one known category, two spread values and no iterations.
+        const int features = 0, scores = sizeof(int), categories = scores + sizeof(int) + sizeof(double) + sizeof(bool);
+        const int spreads = categories + sizeof(int) + sizeof(double), iterations = spreads + sizeof(int) + 2 * sizeof(double);
+        foreach (int offset in new[] { features, scores, categories, spreads, iterations })
+        {
+            foreach (int count in new[] { -1, int.MaxValue, 2 })
+            {
+                byte[] corrupt = (byte[])valid.Clone();
+                using var writer = new BinaryWriter(new MemoryStream(corrupt));
+                writer.BaseStream.Position = offset;
+                writer.Write(count);
+                Assert.Throws<InvalidDataException>(() => BoostedTreeModel.FromBytes(corrupt));
+            }
+        }
+        foreach (int length in Enumerable.Range(0, valid.Length))
+            Assert.Throws<InvalidDataException>(() => BoostedTreeModel.FromBytes(valid.Take(length).ToArray()));
+        Array.Clear(valid, scores, sizeof(int));
+        Assert.Throws<InvalidDataException>(() => BoostedTreeModel.FromBytes(valid));
+    }
+
     [Fact]
     public void SplitCannotTakeChildrenFromTheNextTreeBlock()
     {

@@ -126,14 +126,14 @@ public partial class DecisionTreeRegression<T>
     }
 
     /// <summary>The totals of one node.</summary>
-    private readonly struct NodeTotals(double weight, double sum, double sumSquares, double impurity, double value, double origin = 0)
+    private readonly struct NodeTotals(double weight, double sum, double sumSquares, double impurity, double median = 0, double origin = 0)
     {
         public double Weight { get; } = weight;
         public double Origin { get; } = origin;
         public double Sum { get; } = sum;
         public double SumSquares { get; } = sumSquares;
         public double Impurity { get; } = impurity;
-        public double Value { get; } = value;
+        public double Median { get; } = median;
     }
 
     /// <summary>The best split found so far in a node.</summary>
@@ -153,7 +153,7 @@ public partial class DecisionTreeRegression<T>
         int minLeaf = Math.Max(1, _options.MinSamplesLeaf);
         if (depth >= _options.MaxDepth || count < _options.MinSamplesSplit)
         {
-            return MakeLeaf(totals);
+            return MakeLeaf(fit, rows, totals);
         }
 
         int numFeatures = fit.Columns.Length;
@@ -166,7 +166,7 @@ public partial class DecisionTreeRegression<T>
         // arbitrary splits.
         if (totals.Impurity <= PureNodeImpurity || count < 2 * minLeaf)
         {
-            return MakeLeaf(totals);
+            return MakeLeaf(fit, rows, totals);
         }
 
         // Constant features cannot be split, so they do not use up the draw unless something else was found:
@@ -186,7 +186,7 @@ public partial class DecisionTreeRegression<T>
         if (best.Feature == -1
             || (totals.Weight / fit.TotalWeight * best.Reduction) + PureNodeImpurity < _options.MinImpurityDecrease)
         {
-            return MakeLeaf(totals);
+            return MakeLeaf(fit, rows, totals);
         }
 
         // Stable partition of the segment: the left rows first, each side in its original order.
@@ -203,7 +203,7 @@ public partial class DecisionTreeRegression<T>
         // A side is empty only when nothing moved.
         if (leftCount == 0 || rightCount == 0)
         {
-            return MakeLeaf(totals);
+            return MakeLeaf(fit, rows, totals);
         }
 
         new ReadOnlySpan<int>(fit.Right, 0, rightCount).CopyTo(segment.Slice(leftCount));
@@ -260,13 +260,38 @@ public partial class DecisionTreeRegression<T>
         }
 
         double mean = sum / weight;
-        return new NodeTotals(weight, sum, squares, (squares / weight) - (mean * mean), origin + mean, origin);
+        return new NodeTotals(weight, sum, squares, (squares / weight) - (mean * mean), origin: origin);
     }
 
-    private DecisionTreeNode<T> MakeLeaf(NodeTotals totals) => new()
+    // Subtracting a large opposite-signed origin can round away the entire mean. Sum the
+    // original targets with compensation only at leaves, keeping split scans centered.
+    private static double LeafMean(TreeFit fit, ReadOnlySpan<int> rows, double weight)
+    {
+        double sum = 0, correction = 0;
+        foreach (int row in rows)
+        {
+            double term = fit.WeightOf(row) * fit.Target[row];
+            double next = sum + term;
+            correction += Math.Abs(sum) >= Math.Abs(term) ? (sum - next) + term : (term - next) + sum;
+            sum = next;
+        }
+
+        double mean = (sum + correction) / weight;
+        if (!double.IsInfinity(mean) && !double.IsNaN(mean)) return mean;
+
+        // A finite mean can still have an overflowing weighted sum.
+        double scale = 0;
+        foreach (int row in rows) scale = Math.Max(scale, Math.Abs(fit.Target[row]));
+        if (scale == 0) return 0;
+        sum = 0;
+        foreach (int row in rows) sum += fit.WeightOf(row) * (fit.Target[row] / scale);
+        return scale * (sum / weight);
+    }
+
+    private DecisionTreeNode<T> MakeLeaf(TreeFit fit, ReadOnlySpan<int> rows, NodeTotals totals) => new()
     {
         IsLeaf = true,
-        Prediction = NumOps.FromDouble(totals.Value),
+        Prediction = NumOps.FromDouble(fit.Absolute is null ? LeafMean(fit, rows, totals.Weight) : totals.Median),
         NodeImpurity = NumOps.FromDouble(totals.Impurity),
     };
 
