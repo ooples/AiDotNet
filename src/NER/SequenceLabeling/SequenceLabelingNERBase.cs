@@ -62,6 +62,9 @@ namespace AiDotNet.NER.SequenceLabeling;
 /// </remarks>
 public abstract partial class SequenceLabelingNERBase<T> : NERNeuralNetworkBase<T>
 {
+    /// <summary>One sample is one sentence, <c>[tokens, features]</c>, whatever input type the architecture names.</summary>
+    private protected override int? SampleRank => 2;
+
     /// <summary>
     /// Gets or sets whether to use CRF (Conditional Random Field) decoding for label sequence prediction.
     /// </summary>

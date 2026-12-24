@@ -1001,10 +1001,10 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     }
 
     // The loss in chunks of EvaluationBatchSize rows, as predictions are made, so its memory is that of one chunk.
-    private T MeanHeldOutLoss(
+    internal T MeanHeldOutLoss(
         NeuralNetworks.NeuralNetworkBase<T> network, ILossFunction<T> loss, Tensor<T> input, Tensor<T> target)
     {
-        int rows = input.Rank > 1 ? input.Shape[0] : 1;
+        int rows = input.Rank > 1 && !network.IsOneSample(input) ? input.Shape[0] : 1;
         bool splits = rows > 1 && target.Rank > 0 && target.Shape[0] == rows;
         while (true)
         {
@@ -3421,8 +3421,26 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     protected virtual IFullModel<T, TInput, TOutput> InitializeWorkingSolution(TInput trainingData)
     {
         var solution = PrepareWorkingSolution(trainingData);
-        DataParallel?.Begin(solution, trainingData, ShuffleSeed);
+        // Processes share out whole samples, so one sample is one row for them.
+        DataParallel?.Begin(solution, OneSampleOf(trainingData) is { } sample ? WithSampleAxis<TInput>(sample) : trainingData, ShuffleSeed);
         return solution;
+    }
+
+    /// <summary><paramref name="data"/> when it is one sample of the network this optimizer trains, such as one sequence;
+    /// otherwise <c>null</c>.</summary>
+    private protected Tensor<T>? OneSampleOf(TInput data)
+    {
+        var model = _model;
+        while (model is DistributedTraining.IShardedModel<T, TInput, TOutput> sharded) model = sharded.WrappedModel;
+        return data is Tensor<T> sample && model is NeuralNetworks.NeuralNetworkBase<T> network && network.IsOneSample(sample)
+            ? sample : null;
+    }
+
+    /// <summary>One sample as a batch of one: the same values with a first axis of length 1.</summary>
+    private protected static TData WithSampleAxis<TData>(Tensor<T> sample)
+    {
+        object batch = sample.Reshape(new[] { 1 }.Concat(sample.Shape.ToArray()).ToArray());
+        return (TData)batch;
     }
 
     /// <summary>
