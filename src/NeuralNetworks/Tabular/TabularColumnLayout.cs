@@ -35,17 +35,17 @@ internal sealed class TabularColumnLayout<T>
             throw new ArgumentException(
                 $"The categorical columns have {CategoryCount} categories in total, more than {typeof(T).Name} can number exactly. "
                 + "Use float or double.", nameof(cardinalities));
-        var limits = new T[Cardinalities.Length];
-        var offsets = new T[Cardinalities.Length];
+        var limits = new double[Cardinalities.Length];
+        var offsets = new double[Cardinalities.Length];
         int offset = 0;
         for (int i = 0; i < Cardinalities.Length; i++)
         {
-            limits[i] = ops.FromDouble(Cardinalities[i] - 1);
-            offsets[i] = ops.FromDouble(offset);
+            limits[i] = Cardinalities[i] - 1;
+            offsets[i] = offset;
             offset += Cardinalities[i];
         }
-        _limits = new Tensor<T>(new[] { 1, limits.Length }, new Vector<T>(limits));
-        _offsets = new Tensor<T>(new[] { 1, offsets.Length }, new Vector<T>(offsets));
+        _limits = new Tensor<double>(new[] { 1, limits.Length }, new Vector<double>(limits)).Cast<T>();
+        _offsets = new Tensor<double>(new[] { 1, offsets.Length }, new Vector<double>(offsets)).Cast<T>();
     }
 
     internal int ColumnCount { get; }

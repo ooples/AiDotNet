@@ -136,15 +136,40 @@ public partial class GANDALFNetwork<T> : TabularNeuralNetworkBase<T>
     private protected override bool HasOutdatedLayers => Layers.Count > 0 && Layers[0] is GandalfGFLULayer<T>;
 
     /// <inheritdoc/>
+    private protected override bool PreparesWholeBatch => true;
+
+    /// <inheritdoc/>
     protected override void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
     {
         base.OnTrainingStepStarting(input, target);
-        if (_startedFromTargetMean) return;
-        _startedFromTargetMean = true;
-        if (!_options.StartFromTargetMean || Architecture.TaskType != NeuralNetworkTaskType.Regression) return;
+        InitializeTargetMean(input, target);
+    }
+
+    /// <inheritdoc/>
+    public override void TrainWithGradientAccumulation(Tensor<T> input, Tensor<T> target, int batchSize)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (target is null) throw new ArgumentNullException(nameof(target));
+
+        // A split step bypasses Train and its starting hook. Use all rows before the first
+        // chunk. Unbatched input and batches that fit go through the ordinary hook instead.
+        if (input.Rank > 1 && target.Rank > 0 && input.Shape[0] == target.Shape[0] && input.Shape[0] > Math.Max(1, batchSize))
+            InitializeTargetMean(input, target);
+        base.TrainWithGradientAccumulation(input, target, batchSize);
+    }
+
+    private void InitializeTargetMean(Tensor<T> input, Tensor<T> target)
+    {
+        if (_startedFromTargetMean || !_options.StartFromTargetMean || Architecture.TaskType != NeuralNetworkTaskType.Regression)
+            return;
+        int outputs = Architecture.OutputSize;
+        if (outputs <= 0 || target.Length == 0 || target.Length % outputs != 0
+            || (input.Rank > 1 && target.Length / outputs != input.Shape[0])) return;
+
         var offset = Layers.OfType<OutputOffsetLayer<T>>().LastOrDefault();
-        if (offset is null || target.Length % Architecture.OutputSize != 0) return;
+        if (offset is null) return;
         offset.SetToMean(target);
+        _startedFromTargetMean = true;
         InvalidateWeightCachesAfterSuccessfulWeightUpdate();
     }
 
@@ -181,11 +206,15 @@ public partial class GANDALFNetwork<T> : TabularNeuralNetworkBase<T>
         if (Layers.Count < 2 || Layers[0] is not TabularFeatureEncoderLayer<T> encoder || Layers[1] is not GandalfGFLULayer<T> stages)
             throw new InvalidOperationException("The importance of columns can't be read from custom layers.");
         var usage = stages.FeatureImportance().Cast<double>().ToVector().ToArray();
-        return encoder.FeatureColumns
+        var columns = encoder.FeatureColumns
             .Select((column, feature) => (column, value: usage[feature]))
             .GroupBy(entry => entry.column, entry => entry.value)
             .OrderBy(group => group.Key)
-            .ToDictionary(group => $"feature_{group.Key}", group => NumOps.FromDouble(group.Average()));
+            .ToArray();
+        var means = columns.Select(group => group.Average()).ToArray();
+        var importance = Tensor<double>.FromVector(new Vector<double>(means)).Cast<T>().ToVector().ToArray();
+        return columns.Select((group, index) => (group.Key, Value: importance[index]))
+            .ToDictionary(entry => $"feature_{entry.Key}", entry => entry.Value);
     }
 
     /// <inheritdoc/>

@@ -111,7 +111,10 @@ public class GANDALFNetworkPaperTests
         await Task.Yield();
         const int categories = 200, width = 50, features = width + 14;
         var options = new GANDALFOptions<double> { NumStages = 1, CategoricalCardinalities = [categories], Seed = 9 };
-        var weights = TrainedWeights(new GANDALFNetwork<double>(Architecture(NeuralNetworkTaskType.Regression, 15, 40), options));
+        double[] Build() => TrainedWeights(new GANDALFNetwork<double>(
+            Architecture(NeuralNetworkTaskType.Regression, 15, 40), options.Clone()));
+        var weights = Build();
+        Assert.Equal(weights, Build());
         int position = 0;
         double[] Next(int count) => weights.Skip((position += count) - count).Take(count).ToArray();
         AssertDeviation(Next(categories * width), 1.0);
@@ -253,6 +256,61 @@ public class GANDALFNetworkPaperTests
         Assert.Equal(kept, Offset(restored), 4);
     }
 
+    [Theory(Timeout = 60000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Regression_AccumulationTakesTheFullBatchMeanOnce(bool streaming)
+    {
+        await Task.Yield();
+        var options = Small();
+        options.StartFromTargetMean = true;
+        options.LearningRate = 1e-6;
+        var network = new GANDALFNetwork<double>(Architecture(NeuralNetworkTaskType.Regression, 3, 2), options);
+        var x = Table(8).X;
+        var y = new Tensor<double>([8, 2]);
+        for (int i = 0; i < 8; i++)
+        {
+            y[i, 0] = 996.5 + i;
+            y[i, 1] = 27.0 - 2 * i;
+        }
+
+        Tensor<double> Half(int first) => new([4, 2], new Vector<double>(y.ToArray().Skip(2 * first).Take(8).ToArray()));
+
+        var offset = network.Layers.OfType<OutputOffsetLayer<double>>().Single();
+        if (streaming)
+            network.TrainWithTapeAccumulated([(Table(4).X, Half(0)), (Table(4).X, Half(4))]);
+        else
+            network.TrainWithGradientAccumulation(x, y, batchSize: 3);
+        Assert.Equal(1000.0, offset.GetParameters()[0], 4);
+        Assert.Equal(20.0, offset.GetParameters()[1], 4);
+
+        network.Train(x, new Tensor<double>([8, 2]));
+        Assert.Equal(1000.0, offset.GetParameters()[0], 4);
+        Assert.Equal(20.0, offset.GetParameters()[1], 4);
+    }
+
+    private sealed class RegressionProbe : GANDALFNetwork<double>
+    {
+        internal RegressionProbe()
+            : base(GANDALFNetworkPaperTests.Architecture(NeuralNetworkTaskType.Regression, 3, 2), Small()) { }
+
+        internal void StartStep(Tensor<double> input, Tensor<double> target) => OnTrainingStepStarting(input, target);
+    }
+
+    [Fact]
+    public void Regression_InvalidTargetLeavesMeanInitializationAvailable()
+    {
+        var network = new RegressionProbe();
+        var x = Table(3).X;
+        var offset = network.Layers.OfType<OutputOffsetLayer<double>>().Single();
+        var initial = offset.GetParameters().ToArray();
+        network.StartStep(x, new Tensor<double>([3, 1]));
+        Assert.Equal(initial, offset.GetParameters().ToArray());
+
+        network.StartStep(x, new Tensor<double>([3, 2], new Vector<double>([2, 4, 10, 8, 6, 3])));
+        Assert.Equal(new[] { 6.0, 5.0 }, offset.GetParameters().ToArray());
+    }
+
     [Fact(Timeout = 60000)]
     public async Task GhostBatchNorm_NormalizesUnevenChunksAsTorchChunk()
     {
@@ -268,6 +326,37 @@ public class GANDALFNetworkPaperTests
         // Five rows in chunks of 3 and 2.
         output = norm.Forward(new Tensor<double>([5, 1], new Vector<double>([1.0, 2.0, 3.0, 5.0, 9.0])));
         AssertClose([-unit, 0, unit, -1, 1], output.ToVector().ToArray(), 1e-9, "uneven chunks");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void Gflu_RefusesEarlierProjectionOrderBeforeRebinding(int stage)
+    {
+        static ParameterLayoutNode Layout(LayerBase<double> layer)
+        {
+            using var stream = new MemoryStream();
+            using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+                layer.WriteParameterLayout(writer);
+            stream.Position = 0;
+            using var reader = new BinaryReader(stream);
+            return ParameterLayoutNode.Read(reader);
+        }
+
+        var layer = new GandalfGFLULayer<double>(3, 2);
+        var x = Table(4).X;
+        var before = layer.Forward(x).ToArray();
+        var layout = Layout(layer);
+        layer.ApplyParameterLayout(layout); // The current layout is valid.
+
+        // These are the child layers a custom network stored previously. The square gate
+        // matrix alone cannot tell us the saved orientation of either projection.
+        layout.Children[2 * stage] = Layout(new FullyConnectedLayer<double>(6, 6));
+        layout.Children[2 * stage + 1] = Layout(new FullyConnectedLayer<double>(6, 3));
+        var error = Assert.Throws<InvalidDataException>(() => layer.ApplyParameterLayout(layout));
+        Assert.Contains("GandalfGFLULayer", error.Message);
+        Assert.Contains("FullyConnectedLayer", error.Message);
+        Assert.Equal(before, layer.Forward(x).ToArray());
     }
 
     [Fact(Timeout = 60000)]

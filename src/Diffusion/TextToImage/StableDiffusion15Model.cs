@@ -501,7 +501,7 @@ public partial class StableDiffusion15Model<T> : LatentDiffusionModelBase<T>
     /// <param name="count">Number of variations to generate (default: 4).</param>
     /// <param name="width">Image width (default: 512).</param>
     /// <param name="height">Image height (default: 512).</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or the model default.</param>
     /// <param name="guidanceScale">Guidance scale.</param>
     /// <param name="baseSeed">
     /// Base seed for variations. Variation i uses seed = baseSeed + i.
@@ -521,7 +521,7 @@ public partial class StableDiffusion15Model<T> : LatentDiffusionModelBase<T>
         int count = 4,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? baseSeed = null)
     {

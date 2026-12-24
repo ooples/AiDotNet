@@ -58,26 +58,56 @@ public class QHAdamOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizer
 
     /// <summary>Gets or sets how much of the average gradient each step keeps.</summary>
     /// <value>Defaults to 0.995.</value>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> The optimizer smooths its steps by remembering earlier ones. Values near 1 remember
+    /// longer.
+    /// </para>
+    /// </remarks>
     public double Beta1 { get; set; } = 0.995;
 
     /// <summary>Gets or sets how much of the average squared gradient each step keeps.</summary>
     /// <value>Defaults to 0.999.</value>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> The optimizer remembers how large the gradients were, to choose a fitting step for each
+    /// weight. Values near 1 remember longer.
+    /// </para>
+    /// </remarks>
     public double Beta2 { get; set; } = 0.999;
 
     /// <summary>Gets or sets what is added to the divisor of a step, against division by zero.</summary>
     /// <value>Defaults to 1e-8.</value>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> A tiny number that prevents a division by zero. There is almost never a reason to change
+    /// it.
+    /// </para>
+    /// </remarks>
     public double Epsilon { get; set; } = 1e-8;
 
     /// <summary>
     /// Gets or sets the weight of the average gradient in a step, from 0 to 1. The current gradient has the rest.
     /// </summary>
     /// <value>Defaults to 0.7. With 1 for both weights the optimizer is Adam.</value>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> This mixes the newest gradient with the remembered average. At 0 only the newest counts,
+    /// at 1 only the average.
+    /// </para>
+    /// </remarks>
     public double Nu1 { get; set; } = 0.7;
 
     /// <summary>
     /// Gets or sets the weight of the average squared gradient in a step, from 0 to 1. The current one has the rest.
     /// </summary>
     /// <value>Defaults to 1.</value>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> This mixes the newest squared gradient with the remembered average. At 1 only the
+    /// average counts, as in Adam.
+    /// </para>
+    /// </remarks>
     public double Nu2 { get; set; } = 1.0;
 
     /// <summary>

@@ -293,6 +293,39 @@ public class NODENetworkPaperTests
         Refused(o => o.AveragedCheckpoints = 0);
     }
 
+    [Theory(Timeout = 60000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StepInParts_StartsFromAllRowsAndKeepsCheckpoints(bool streaming)
+    {
+        await Task.Yield();
+        var (x, y) = Table(9);
+        Tensor<double> Part(Tensor<double> table, int from, int to)
+        {
+            int columns = table.Shape[1];
+            return new Tensor<double>([to - from, columns],
+                new Vector<double>(table.ToArray().Skip(from * columns).Take((to - from) * columns).ToArray()));
+        }
+        NODENetwork<double> Build()
+        {
+            var options = Small();
+            options.CheckpointInterval = 1;
+            return Classifier(options);
+        }
+        var whole = Build();
+        var split = Build();
+        for (int step = 0; step < 2; step++)
+        {
+            whole.Train(x, y);
+            if (streaming) split.TrainWithTapeAccumulated([(Part(x, 0, 5), Part(y, 0, 5)), (Part(x, 5, 9), Part(y, 5, 9))]);
+            else split.TrainWithGradientAccumulation(x, y, batchSize: 4);
+        }
+        Assert.True(Trees(split).StartedFromData);
+        AssertClose(TrainedWeights(whole), TrainedWeights(split), 1e-9, "weights");
+        Assert.Equal(whole.AverageCheckpoints(), split.AverageCheckpoints());
+        AssertClose(TrainedWeights(whole), TrainedWeights(split), 1e-9, "averaged weights");
+    }
+
     [Fact(Timeout = 60000)]
     public async Task FileOfTheEarlierVersion_IsRefused()
     {

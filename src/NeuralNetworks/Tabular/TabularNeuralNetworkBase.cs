@@ -61,6 +61,25 @@ public abstract class TabularNeuralNetworkBase<T> : NeuralNetworkBase<T>, IShape
     /// </summary>
     private protected virtual bool HasOutdatedLayers => false;
 
+    /// <summary>
+    /// Whether <see cref="NeuralNetworkBase{T}.OnTrainingStepStarting"/> also runs, on all rows together, before a step whose
+    /// gradient is computed in parts.
+    /// </summary>
+    private protected virtual bool PreparesWholeBatch => false;
+
+    /// <inheritdoc/>
+    private protected override void OnSplitTrainingStepStarting(IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> parts)
+    {
+        if (!PreparesWholeBatch) return;
+        var filled = parts.Where(part => part.Input is { Length: > 0 } && part.Target is { Length: > 0 })
+            .Select(part => part.Input.Rank > 1 ? part : (Input: OneRow(part.Input), Target: OneRow(part.Target))).ToArray();
+        if (filled.Length == 0) return;
+        OnTrainingStepStarting(Joined(filled.Select(part => part.Input).ToArray()), Joined(filled.Select(part => part.Target).ToArray()));
+
+        Tensor<T> OneRow(Tensor<T> row) => Engine.Reshape(row, new[] { 1, row.Length });
+        Tensor<T> Joined(Tensor<T>[] tables) => tables.Length == 1 ? tables[0] : Engine.TensorConcatenate(tables, axis: 0);
+    }
+
     /// <summary>Gets the output of the first layer, the encoder, as one flat vector per row, without dropout and gradients.</summary>
     /// <param name="rows">The table, <c>[rows, columns]</c>.</param>
     private protected Tensor<T> EncodeRows(Tensor<T> rows)
