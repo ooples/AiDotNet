@@ -2179,11 +2179,13 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
 
     /// <summary>
     /// True when |previous - current| is below <paramref name="tolerance"/>: the scalar per-iteration convergence
-    /// test shared by the iterative optimizers (one comparison per iteration, not per element).
+    /// test shared by the iterative optimizers (one comparison per iteration, not per element). Always false when
+    /// <c>UseEarlyStopping</c> is off: such a run takes all its iterations.
     /// </summary>
     protected bool FitnessChangeBelow(T previous, T current, double tolerance)
     {
-        return NumOps.LessThan(NumOps.Abs(NumOps.Subtract(previous, current)), NumOps.FromDouble(tolerance));
+        return Options.UseEarlyStopping
+            && NumOps.LessThan(NumOps.Abs(NumOps.Subtract(previous, current)), NumOps.FromDouble(tolerance));
     }
 
     /// <summary>

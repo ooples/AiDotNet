@@ -1418,7 +1418,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// UpdateBestSolution copies currentStepData into bestStepData on
     /// the first iteration) and SKIPS the check on epoch 0 (where
     /// previousStepData is the pre-training baseline and a small
-    /// delta is meaningless — review #1364 C4nK1).
+    /// delta is meaningless — review #1364 C4nK1). Always false when
+    /// <c>UseEarlyStopping</c> is off: such a run takes all its epochs.
     /// </summary>
     /// <param name="epoch">The current epoch number (0-based).</param>
     /// <param name="current">Fitness data from this epoch.</param>
@@ -1431,10 +1432,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         OptimizationStepData<T, TInput, TOutput> previous,
         double tolerance)
     {
-        if (epoch <= 0) return false;
-        return NumOps.LessThan(
-            NumOps.Abs(NumOps.Subtract(previous.FitnessScore, current.FitnessScore)),
-            NumOps.FromDouble(tolerance));
+        return epoch > 0 && FitnessChangeBelow(previous.FitnessScore, current.FitnessScore, tolerance);
     }
 
     /// <summary>The L2 norm of a whole tensor as a scalar, one engine reduction (zero for an empty tensor).</summary>
