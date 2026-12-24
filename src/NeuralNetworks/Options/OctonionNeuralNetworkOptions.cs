@@ -52,5 +52,6 @@ public class OctonionNeuralNetworkOptions : ModelHyperparameterOptions
         RampEpoch = other.RampEpoch;
         FirstDecayEpoch = other.FirstDecayEpoch;
         SecondDecayEpoch = other.SecondDecayEpoch;
+        EncoderLayerCount = other.EncoderLayerCount;
     }
 }

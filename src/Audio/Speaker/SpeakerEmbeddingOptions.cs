@@ -57,6 +57,7 @@ public class SpeakerEmbeddingOptions : SpeakerRecognitionOptions
         PoolingDim = other.PoolingDim;
         NumTrainingSpeakers = other.NumTrainingSpeakers;
         NormalizationWindowFrames = other.NormalizationWindowFrames;
+        EncoderLayerCount = other.EncoderLayerCount;
     }
 
     /// <summary>

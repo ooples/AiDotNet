@@ -58,6 +58,7 @@ public class Mask2FormerOptions : CustomBackboneSegmentationOptions
         MaxGradientNorm = other.MaxGradientNorm;
         ArchitectureOverride = other.ArchitectureOverride;
         ArchitectureScale = other.ArchitectureScale;
+        MaxGradNorm = other.MaxGradNorm;
     }
 
     /// <summary>

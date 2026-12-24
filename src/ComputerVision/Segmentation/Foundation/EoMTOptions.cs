@@ -53,6 +53,7 @@ public class EoMTOptions : PanopticSegmentationOptions
         AnnealingPower = other.AnnealingPower;
         ObjectMaskThreshold = other.ObjectMaskThreshold;
         OverlapThreshold = other.OverlapThreshold;
+        MaxGradNorm = other.MaxGradNorm;
     }
 
     /// <summary>The ViT width; null takes <see cref="ModelSize"/>'s (DINOv2 ViT-S 384, ViT-B 768, ViT-L 1024).</summary>

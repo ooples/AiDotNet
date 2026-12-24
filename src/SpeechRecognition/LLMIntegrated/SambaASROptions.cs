@@ -36,6 +36,7 @@ public class SambaASROptions : ModelOptions
         OnnxOptions = new OnnxModelOptions(other.OnnxOptions);
         DropoutRate = other.DropoutRate;
         Language = other.Language;
+        Seed = other.Seed;
     }
 
     /// <summary>Gets or sets the sample rate, in Hz, that input audio is expected at.</summary>

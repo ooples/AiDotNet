@@ -40,6 +40,7 @@ public class GraphSAGEOptions : GraphEncoderOptions
         Normalize = other.Normalize;
         DropoutRate = other.DropoutRate;
         MaxGradNorm = other.MaxGradNorm;
+        EncoderLayerCount = other.EncoderLayerCount;
     }
 
     /// <summary>

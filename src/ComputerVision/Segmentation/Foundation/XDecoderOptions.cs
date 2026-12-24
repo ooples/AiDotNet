@@ -44,6 +44,7 @@ public class XDecoderOptions : CustomBackboneSegmentationOptions
         ArchitectureOverride = other.ArchitectureOverride;
         ClassNames = other.ClassNames?.ToArray();
         ArchitectureScale = other.ArchitectureScale;
+        MaxGradNorm = other.MaxGradNorm;
     }
 
     /// <summary>

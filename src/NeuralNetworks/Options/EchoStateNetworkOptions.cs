@@ -41,6 +41,7 @@ public class EchoStateNetworkOptions : ReservoirOptions
         Regularization = other.Regularization;
         WarmupPeriod = other.WarmupPeriod;
         MaxGradNorm = other.MaxGradNorm;
+        EncoderLayerCount = other.EncoderLayerCount;
     }
 
     /// <summary>

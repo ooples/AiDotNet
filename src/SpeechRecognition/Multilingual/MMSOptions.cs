@@ -47,6 +47,7 @@ public class MMSOptions : ModelOptions
         FreezeFeatureEncoder = other.FreezeFeatureEncoder;
         AdapterDim = other.AdapterDim;
         Language = other.Language;
+        Seed = other.Seed;
     }
 
     /// <summary>Audio sample rate in Hz. Default: 16000.</summary>

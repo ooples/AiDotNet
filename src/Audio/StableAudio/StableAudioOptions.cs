@@ -58,6 +58,7 @@ public class StableAudioOptions : AiDotNet.Models.Options.ModelOptions
         MaxAudioLength = other.MaxAudioLength;
         TextEmbeddingDim = other.TextEmbeddingDim;
         TimingConditioningScale = other.TimingConditioningScale;
+        Seed = other.Seed;
     }
 
     /// <summary>

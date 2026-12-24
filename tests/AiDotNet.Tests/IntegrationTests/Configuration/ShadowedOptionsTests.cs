@@ -197,7 +197,7 @@ public class ShadowedOptionsTests
             }
         }
 
-        Assert.True(copied > 500, $"Only {copied} options classes were found.");
+        Assert.True(copied > 600, $"Only {copied} options classes were found.");
         Assert.True(leftOut < 0.1 * compared, $"{leftOut} of {compared} settings could not be given another value.");
         Assert.True(lost.Count == 0, "Settings a copy constructor loses:\n  " + string.Join("\n  ", lost));
     }
@@ -205,24 +205,7 @@ public class ShadowedOptionsTests
     // Classes whose copies still lose settings; each is repaired in another open change. Remove a name once its class is.
     private static readonly HashSet<string> RepairedElsewhere = new()
     {
-        "ABCNetOptions", "CLAPModelOptions", "DistilWhisperOptions", "DomainDecompositionPINNOptions",
-        "EBranchformerOptions", "ESPnetASROptions", "EchoStateNetworkOptions", "EmformerRNNTOptions", "EoMTOptions",
-        "FastEmitOptions", "FasterWhisperOptions", "FireRedASROptions", "FlowLensOptions", "FuStaOptions",
-        "FuseFormerOptions", "GaVSOptions", "GladiaASROptions", "GoogleSpeechV2Options", "GraphAttentionNetworkOptions",
-        "GraphClassificationOptions", "GraphGenerationModelOptions", "GraphIsomorphismNetworkOptions", "GraphSAGEOptions",
-        "GroqWhisperOptions", "HamiltonianNeuralNetworkOptions", "HuBERTASROptions", "InterCTCOptions",
-        "KotobaWhisperOptions", "LSTMCRFOptions", "LinkPredictionOptions", "LiquidStateMachineOptions", "MMSOptions",
-        "Mask2FormerOptions", "MaskDINOOptions", "MixedQueryTransformerOptions", "MoonshineBaseOptions", "MoonshineOptions",
-        "MultiFidelityPINNOptions", "NeMoCitrinetOptions", "NeMoMultitaskOptions", "NodeClassificationOptions",
-        "NoiseRobustASROptions", "OMGSegOptions", "OWSMOptions", "OctonionNeuralNetworkOptions", "OmnilangualASROptions",
-        "OneFormerOptions", "PWStableNetOptions", "ParakeetCTCOptions", "ParakeetRNNTOptions", "ParakeetTDTOptions",
-        "PhysicsInformedNeuralNetworkOptions", "PromptNEROptions", "SPIRALOptions", "STTNOptions", "SambaASROptions",
-        "SelfConditionedCTCOptions", "SpeakerDiarizedASROptions", "SpeakerEmbeddingOptions", "SpeakerVerifierOptions",
-        "SpeechBrainOptions", "SpeechEmotionRecognizerOptions", "StabStitchOptions", "StableAudioOptions",
-        "StreamingConformerOptions", "StreamingZipformerOptions", "TDTDecoderOptions", "TabTransformerOptions",
-        "ThreeDMFOptions", "TransformerNEROptions", "UNINEXTOptions", "USMOptions", "UniSpeechOptions", "WavLMASROptions",
-        "WavLMRobustOptions", "WavLMSEROptions", "WhisperCPPOptions", "WhisperLargeV3Options", "WhisperLargeV3TurboOptions",
-        "WhisperLiveOptions", "WhisperTimestampedOptions", "WhisperXOptions", "XDecoderOptions", "XLSROptions",
+        "MaskDINOOptions", "MixedQueryTransformerOptions", "TabTransformerOptions", "UNINEXTOptions",
     };
 
     private static readonly Lazy<Type[]> LibraryTypes = new(() => SafeTypes(typeof(ModelOptions).Assembly).ToArray());

@@ -39,6 +39,7 @@ public class GraphIsomorphismNetworkOptions : GraphEncoderOptions
         LearnEpsilon = other.LearnEpsilon;
         InitialEpsilon = other.InitialEpsilon;
         MaxGradNorm = other.MaxGradNorm;
+        EncoderLayerCount = other.EncoderLayerCount;
     }
 
     /// <summary>

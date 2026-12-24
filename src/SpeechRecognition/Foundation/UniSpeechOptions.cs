@@ -43,6 +43,7 @@ public class UniSpeechOptions : ModelOptions
         MaskTimeProbability = other.MaskTimeProbability;
         FreezeFeatureEncoder = other.FreezeFeatureEncoder;
         Language = other.Language;
+        Seed = other.Seed;
     }
 
     /// <summary>Audio sample rate in Hz. Default: 16000.</summary>

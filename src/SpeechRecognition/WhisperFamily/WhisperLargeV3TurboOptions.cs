@@ -35,6 +35,7 @@ public class WhisperLargeV3TurboOptions : ModelOptions
         Temperatures = (double[])other.Temperatures.Clone();
         ModelPath = other.ModelPath;
         OnnxOptions = new OnnxModelOptions(other.OnnxOptions);
+        Seed = other.Seed;
     }
 
     /// <summary>Log-mel bins of the input window (80 up to large-v2, 128 from large-v3 on).</summary>

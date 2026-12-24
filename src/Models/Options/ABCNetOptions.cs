@@ -48,6 +48,7 @@ public class ABCNetOptions<T> : NeuralNetworkOptions
         MaxInstances = other.MaxInstances;
         LearningRate = other.LearningRate;
         Momentum = other.Momentum;
+        EncoderLayerCount = other.EncoderLayerCount;
     }
 
     /// <summary>Gets or sets the input image height. Default 256.</summary>

@@ -46,6 +46,7 @@ public class GraphClassificationOptions : GraphModelOptions
         DropoutRate = other.DropoutRate;
         PoolingType = other.PoolingType;
         MaxGradNorm = other.MaxGradNorm;
+        EncoderLayerCount = other.EncoderLayerCount;
     }
 
     /// <summary>

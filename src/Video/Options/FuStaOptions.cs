@@ -46,6 +46,7 @@ public class FuStaOptions : ModelOptions
         DropoutRate = other.DropoutRate;
         ModelPath = other.ModelPath;
         OnnxOptions = other.OnnxOptions;
+        Seed = other.Seed;
     }
 
     /// <summary>

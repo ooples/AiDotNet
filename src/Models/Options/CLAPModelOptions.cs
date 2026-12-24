@@ -114,6 +114,7 @@ public class CLAPModelOptions : AudioNeuralNetworkOptions
         ProjectionDim = other.ProjectionDim;
         InitialTemperature = other.InitialTemperature;
         TextEncoderPath = other.TextEncoderPath;
+        MaxGradNorm = other.MaxGradNorm;
     }
 
     // ── Log-mel front end ──────────────────────────────────────────────────────────────────────────

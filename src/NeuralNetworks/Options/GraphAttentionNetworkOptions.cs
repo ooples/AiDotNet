@@ -40,6 +40,7 @@ public class GraphAttentionNetworkOptions : GraphEncoderOptions
         DropoutRate = other.DropoutRate;
         HiddenSize = other.HiddenSize;
         MaxGradNorm = other.MaxGradNorm;
+        EncoderLayerCount = other.EncoderLayerCount;
     }
 
     /// <summary>
