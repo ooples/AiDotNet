@@ -1,0 +1,52 @@
+using AiDotNet.Interfaces;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+
+namespace AiDotNet.ComputerVision.Segmentation.Common;
+
+/// <summary>What every <see cref="IVideoMaskPropagation{T}"/> does the same way: checks, splitting and the masks' form.</summary>
+internal static class VideoMaskOps
+{
+    /// <summary>
+    /// Runs <paramref name="follow"/>, which gets the frames <c>[1, channels, H, W]</c> and the regions <c>[objects, H, W]</c> as
+    /// zeros and ones, and returns each frame's probabilities <c>[objects, H, W]</c>.
+    /// </summary>
+    internal static Tensor<T> Run<T>(Tensor<T> frames, Tensor<T> mask, int maskFrame, bool anyFrame, string model,
+        Func<List<Tensor<T>>, Tensor<T>, IReadOnlyList<Tensor<T>>> follow)
+    {
+        if (frames is null) throw new ArgumentNullException(nameof(frames));
+        if (mask is null) throw new ArgumentNullException(nameof(mask));
+        if (frames.Rank != 4 || frames.Shape[0] == 0) throw new ArgumentException("A video is [frames, channels, height, width].", nameof(frames));
+        int count = frames.Shape[0], height = frames.Shape[2], width = frames.Shape[3];
+        if (mask.Rank is not (2 or 3) || mask.Shape[mask.Rank - 2] != height || mask.Shape[mask.Rank - 1] != width || mask.Length == 0)
+            throw new ArgumentException($"A mask is [{height}, {width}] or [objects, {height}, {width}], the size of the frames.", nameof(mask));
+        if (maskFrame < 0 || maskFrame >= count)
+            throw new ArgumentOutOfRangeException(nameof(maskFrame), maskFrame, $"The video has the frames 0 to {count - 1}.");
+        if (maskFrame != 0 && !anyFrame)
+            throw new NotSupportedException($"{model} follows a region from the first frame only. SAM2, SAM21, MedSAM2 and EfficientTAM start from any frame.");
+
+        var engine = AiDotNetEngine.Current;
+        var half = MathHelper.GetNumericOperations<T>().FromDouble(0.5);
+        int objects = mask.Rank == 3 ? mask.Shape[0] : 1;
+        using var noGrad = new NoGradScope<T>();
+        var regions = engine.TensorGreaterThan(engine.Reshape(mask, new[] { objects, height, width }), half);
+        var parts = Enumerable.Range(0, count).Select(i => engine.TensorNarrow(frames, 0, i, 1).Contiguous()).ToList();
+        var followed = follow(parts, regions);
+        var masks = new Tensor<T>[count];
+        for (int i = 0; i < count; i++)
+            masks[i] = i == maskFrame ? regions : engine.TensorGreaterThan(engine.Reshape(followed[i], new[] { objects, height, width }), half);
+        return engine.Reshape(engine.TensorConcatenate(masks, 0),
+            mask.Rank == 3 ? new[] { count, objects, height, width } : new[] { count, height, width });
+    }
+
+    /// <summary>Follows the regions one at a time and puts each frame's results together.</summary>
+    internal static IReadOnlyList<Tensor<T>> EachObject<T>(int frames, Tensor<T> regions, Func<Tensor<T>, IReadOnlyList<Tensor<T>>> follow)
+    {
+        var engine = AiDotNetEngine.Current;
+        int objects = regions.Shape[0], height = regions.Shape[1], width = regions.Shape[2];
+        var rows = Enumerable.Range(0, objects)
+            .Select(i => follow(engine.Reshape(engine.TensorNarrow(regions, 0, i, 1), new[] { height, width }).Contiguous())).ToArray();
+        return Enumerable.Range(0, frames).Select(frame => engine.TensorConcatenate(
+            rows.Select(row => engine.Reshape(row[frame], new[] { 1, height, width })).ToArray(), 0)).ToArray();
+    }
+}
