@@ -257,11 +257,23 @@ public class RLAgentOptionsHonoredTests
             foreach (var network in agent.GetNetworks().Cast<NeuralNetworkBase<double>>())
             {
                 var head = network.Layers.OfType<DuelingCombinationLayer<double>>().Single();
-                var field = typeof(DuelingCombinationLayer<double>).GetField("_noisyWeightScales", BindingFlags.Instance | BindingFlags.NonPublic);
-                var scales = Assert.IsType<Tensor<double>[]>(field?.GetValue(head));
-                Assert.NotEmpty(scales);
-                Assert.All(scales, scale => Assert.All(
-                    scale.ToVector().ToArray(), value => Assert.Equal(sigma / Math.Sqrt(scale.Shape[0]), value, 12)));
+                Tensor<double>[] Scales(string name)
+                {
+                    var field = typeof(DuelingCombinationLayer<double>).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+                    return Assert.IsType<Tensor<double>[]>(field?.GetValue(head));
+                }
+
+                var weights = Scales("_noisyWeightScales");
+                var biases = Scales("_noisyBiasScales");
+                Assert.NotEmpty(weights);
+                Assert.Equal(weights.Length, biases.Length);
+                for (int layer = 0; layer < weights.Length; layer++)
+                {
+                    double expected = sigma / Math.Sqrt(weights[layer].Shape[0]);
+                    Assert.Equal(weights[layer].Shape[1], biases[layer].Length);
+                    Assert.All(weights[layer].ToVector().ToArray(), value => Assert.Equal(expected, value, 12));
+                    Assert.All(biases[layer].ToVector().ToArray(), value => Assert.Equal(expected, value, 12));
+                }
             }
         }
     }
