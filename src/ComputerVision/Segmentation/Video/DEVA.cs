@@ -537,7 +537,7 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
             Tensor<T> values;
             if (o > 0)
             {
-                var masks = Common.VideoTrackingOps.Resize(objectMasks, features.Image.Shape[2], features.Image.Shape[3], InterpolateMode.Bilinear);
+                var masks = Common.VideoTrackingOps.Resize(objectMasks, features.FrameHeight, features.FrameWidth, InterpolateMode.Bilinear);
                 (values, _hidden) = _propagation.EncodeValue(features, masks, _hidden);
                 values = Engine.Reshape(values, new[] { o * c.ValueDim, h * w });
             }
@@ -1049,8 +1049,9 @@ internal sealed record DEVAPropagationConfiguration
     }
 }
 
-/// <summary>One frame through the propagation model's key encoder: its features, key, shrinkage and selection.</summary>
-internal sealed record DEVAFrameFeatures<T>(Tensor<T> Image, Tensor<T> F4, Tensor<T> F8, Tensor<T> F16,
+/// <summary>One frame through the propagation model's key encoder: its features, key, shrinkage and selection.
+/// <paramref name="Image"/> is the padded frame; the frame itself is <paramref name="FrameHeight"/> x <paramref name="FrameWidth"/>.</summary>
+internal sealed record DEVAFrameFeatures<T>(Tensor<T> Image, int FrameHeight, int FrameWidth, Tensor<T> F4, Tensor<T> F8, Tensor<T> F16,
     Tensor<T> Key, Tensor<T> Shrinkage, Tensor<T> Selection)
 {
     public int Height => F16.Shape[2];
@@ -1139,13 +1140,18 @@ internal sealed class DEVAPropagationNetwork<T>
     public DEVAPropagationConfiguration Configuration { get; }
 
     /// <summary>The key encoder and key projection on a frame <c>[1, C, H, W]</c>.</summary>
+    /// <remarks>The frame is padded to multiples of 16, and <see cref="Decode"/> cuts the padding off again. Without it, a
+    /// frame of another size is resized by a factor other than 16 on the way back, which shifts the mask. The paper doesn't
+    /// say how such frames are handled; this follows XMem, on which the model builds.</remarks>
     public DEVAFrameFeatures<T> EncodeKey(Tensor<T> image)
     {
+        int height = image.Shape[2], width = image.Shape[3];
+        image = Common.VideoMaskOps.PadToStride(image);
         var features = _keyEncoder.Trunk.Forward(image, 3);
         var f16 = features[2];
         var shrinkage = _engine.TensorAddScalar(_engine.TensorSquare(_shrinkageProjection.Forward(f16)), MathHelper.GetNumericOperations<T>().One);
         var selection = _engine.Sigmoid(_selectionProjection.Forward(f16));
-        return new DEVAFrameFeatures<T>(image, features[0], features[1], f16, _keyProjection.Forward(f16), shrinkage, selection);
+        return new DEVAFrameFeatures<T>(image, height, width, features[0], features[1], f16, _keyProjection.Forward(f16), shrinkage, selection);
     }
 
     /// <summary>
@@ -1155,7 +1161,7 @@ internal sealed class DEVAPropagationNetwork<T>
     public (Tensor<T> Values, Tensor<T> Hidden) EncodeValue(DEVAFrameFeatures<T> frame, Tensor<T> masks, Tensor<T> hidden)
     {
         int o = masks.Shape[0], height = masks.Shape[1], width = masks.Shape[2];
-        var mask = _engine.Reshape(masks, new[] { o, 1, height, width });
+        var mask = Common.VideoMaskOps.PadToStride(_engine.Reshape(masks, new[] { o, 1, height, width }));
         var all = _engine.TensorBroadcastTo(_engine.ReduceSum(mask, new[] { 0 }, true), mask.Shape.ToArray());
         var others = _engine.TensorSubtract(all, mask);
         var input = _engine.TensorConcatenate(new[] { PerObject(frame.Image, o), mask, others }, 1);    // [O, C + 2, H, W]
@@ -1183,7 +1189,8 @@ internal sealed class DEVAPropagationNetwork<T>
         var newHidden = Gate(_hiddenUpdate.Forward(_engine.TensorConcatenate(new[] { update, hidden }, 1)), hidden);
         var upsampled = _engine.Interpolate(logits, new[] { frame.Image.Shape[2], frame.Image.Shape[3] },
             AiDotNet.Tensors.Engines.InterpolateMode.Bilinear, false);
-        return (_engine.Reshape(upsampled, new[] { o, frame.Image.Shape[2], frame.Image.Shape[3] }), newHidden);
+        var cropped = Common.VideoMaskOps.CropFromStride(upsampled, frame.FrameHeight, frame.FrameWidth);
+        return (_engine.Reshape(cropped, new[] { o, frame.FrameHeight, frame.FrameWidth }), newHidden);
     }
 
     /// <summary>

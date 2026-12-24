@@ -39,7 +39,7 @@ internal static class VideoMaskOps
             mask.Rank == 3 ? new[] { count, objects, height, width } : new[] { count, height, width });
     }
 
-    /// <summary>The networks of Cutie and XMem halve a picture four times, so its sides must be multiples of this.</summary>
+    /// <summary>The networks of Cutie, XMem and DEVA halve a picture four times, so its sides must be multiples of this.</summary>
     private const int Stride = 16;
 
     /// <summary>Pads <c>[batch, channels, height, width]</c> with zeros on both sides to multiples of 16, as the official
