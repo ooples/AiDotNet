@@ -14,6 +14,31 @@ namespace AiDotNet.Tests.IntegrationTests.CausalDiscovery;
 /// </summary>
 public class CausalGraphTests
 {
+    [Fact]
+    public void ErrorIndependence_SkipsSelfWeightsAndChecksAllObservationsForVariation()
+    {
+        var graph = new CausalGraph<double>(new Matrix<double>(new double[,] { { 1, 0 }, { 0, 0 } }), ["a", "b"]);
+        var data = new Matrix<double>(200, 2);
+        Assert.Equal(1.0, graph.GetErrorIndependencePValues(data)[0, 1]);
+        for (int i = 100; i < 200; i++) data[i, 0] = data[i, 1] = i % 2 == 0 ? 1 : -1;
+        var observed = graph.GetErrorIndependencePValues(data);
+        Assert.InRange(observed[0, 1], 0.0, 0.001);
+        Assert.Equal(observed[0, 1], observed[1, 0]);
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.MaxValue)]
+    public void ErrorIndependence_RejectsNonFiniteResiduals(double weight)
+    {
+        var graph = new CausalGraph<double>(new Matrix<double>(2, 2), ["a", "b"]);
+        graph.SetDirectedEdge(0, 1, weight);
+        var data = new Matrix<double>(6, 2);
+        data[0, 0] = 2;
+        var error = Assert.Throws<InvalidOperationException>(() => graph.GetErrorIndependencePValues(data));
+        Assert.Contains("residual", error.Message);
+    }
+
     private static Matrix<double> CreateSmallAdjacency()
     {
         // 3x3 adjacency: X0 -> X1, X1 -> X2

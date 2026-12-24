@@ -30,22 +30,10 @@ internal sealed class KernelIndependence : IIndependenceTest
         _columns = new double[variables][];
         for (int j = 0; j < variables; j++)
         {
-            double mean = 0, squares = 0, largest = 0;
-            for (int i = 0; i < samples; i++) mean += values[(i * variables) + j] / samples;
             var column = new double[samples];
-            for (int i = 0; i < samples; i++)
-            {
-                column[i] = values[(i * variables) + j] - mean;
-                largest = Math.Max(largest, Math.Abs(column[i]));
-            }
-
-            // The mean of a constant column is only accurate to rounding.
-            if (largest <= 1e-13 * Math.Abs(mean)) largest = 0;
-            for (int i = 0; i < samples; i++)
-            {
-                column[i] = largest == 0 ? 0 : column[i] / largest;
-                squares += column[i] * column[i];
-            }
+            CausalColumns.Center(values, variables, j, column);
+            double squares = 0;
+            for (int i = 0; i < samples; i++) squares += column[i] * column[i];
 
             double deviation = Math.Sqrt(squares / Math.Max(1, samples - 1));
             for (int i = 0; i < samples && deviation > 0; i++) column[i] /= deviation;

@@ -123,10 +123,14 @@ public class PCAlgorithm<T> : ConstraintBasedBase<T>
                 for (int i = 0; i < d; i++)
                     if (adjacent[i, j] && directed[i, j] == arrow) pairs.Add((i, j));
 
+        var outgoing = new List<int>[d];
+        for (int i = 0; i < d; i++) outgoing[i] = new List<int>();
+        foreach (var (from, to) in pairs) outgoing[from].Add(to);
+
         var triples = new List<(int I, int J, int K)>();
         foreach (var (i, j) in pairs)
-            foreach (var (from, k) in pairs)
-                if (from == j && k != i) triples.Add((i, j, k));
+            foreach (int k in outgoing[j])
+                if (k != i) triples.Add((i, j, k));
         return triples;
     }
 

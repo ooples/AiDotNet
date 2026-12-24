@@ -89,33 +89,35 @@ public abstract class CausalDiscoveryBase<T> : IRecordsUsedSeed, ICausalDiscover
         CausalGraph<T> graph;
         using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
         {
-            ResetRunResults();
-            ReleaseStatistics();
-            DiscoveredEdgeMarks = null;
-            DiscoveredEntryMarks = null;
-            var adjacency = DiscoverStructureCore(data);
-            var explicitMarks = DiscoveredEdgeMarks;
-            var entryMarks = DiscoveredEntryMarks;
-            DiscoveredEdgeMarks = null;
-            DiscoveredEntryMarks = null;
+            _discoveryActive = true;
+            try
+            {
+                ResetRunResults();
+                var adjacency = DiscoverStructureCore(data);
+                var pairMarks = DiscoveredEdgeMarks ?? (TwoWayWeightsAreUndirected ? PairMarks(adjacency, EdgeEndpoint.Tail) : null);
+                if (DiscoveredEntryMarks is { } entries)
+                {
+                    graph = new CausalGraph<T>(adjacency, names, entries.Source, entries.Target);
+                }
+                else if (pairMarks is null)
+                {
+                    graph = new CausalGraph<T>(adjacency, names);
+                }
+                else
+                {
+                    var (weights, source, target) = SlotMarks(pairMarks, adjacency);
+                    graph = new CausalGraph<T>(weights, names, source, target);
+                }
 
-            var pairMarks = explicitMarks ?? (TwoWayWeightsAreUndirected ? PairMarks(adjacency, EdgeEndpoint.Tail) : null);
-            if (entryMarks is { } entries)
-            {
-                graph = new CausalGraph<T>(adjacency, names, entries.Source, entries.Target);
+                OnStructureDiscovered(data, graph);
             }
-            else if (pairMarks is null)
+            finally
             {
-                graph = new CausalGraph<T>(adjacency, names);
+                _discoveryActive = false;
+                ReleaseStatistics();
+                DiscoveredEdgeMarks = null;
+                DiscoveredEntryMarks = null;
             }
-            else
-            {
-                var (weights, source, target) = SlotMarks(pairMarks, adjacency);
-                graph = new CausalGraph<T>(weights, names, source, target);
-            }
-
-            OnStructureDiscovered(data, graph);
-            ReleaseStatistics();
         }
 
         return graph;
@@ -625,6 +627,7 @@ public abstract class CausalDiscoveryBase<T> : IRecordsUsedSeed, ICausalDiscover
         return Engine.TensorWhere(validPair, correlation, Engine.TensorZerosLike(correlation)).ToMatrix();
     }
 
+    private bool _discoveryActive;
     private Matrix<T>? _statisticsSource;
     private GaussianStatistics? _statistics;
 
@@ -639,6 +642,8 @@ public abstract class CausalDiscoveryBase<T> : IRecordsUsedSeed, ICausalDiscover
     /// </summary>
     private protected GaussianStatistics StatisticsOf(Matrix<T> data)
     {
+        // An extension may score the same mutable matrix repeatedly outside a search.
+        if (!_discoveryActive) return ComputeStatistics(data);
         if (_statistics is { } cached && ReferenceEquals(_statisticsSource, data)) return cached;
         var statistics = ComputeStatistics(data);
         _statisticsSource = data;
