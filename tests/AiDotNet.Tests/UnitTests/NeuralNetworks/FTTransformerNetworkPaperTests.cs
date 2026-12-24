@@ -215,6 +215,24 @@ public class FTTransformerNetworkPaperTests
     }
 
     [Fact]
+    public void Tokenizer_ForwardUsesReboundEmbeddingTensors()
+    {
+        // A copy-on-write clone installs new handles for all five tensors at once.
+        var layer = new TabularTokenizerLayer<double>(3, 1, [1], [3], prependClassToken: true);
+        var replacements = layer.GetTrainableParameters().Select((old, i) =>
+        {
+            var tensor = new Tensor<double>(old.Shape.ToArray());
+            tensor.AsWritableSpan().Fill(i + 1);
+            return tensor;
+        }).ToArray();
+        layer.SetTrainableParameters(replacements);
+
+        // Class token, two numerical columns (2*x + 3), then the category embedding plus its bias (4 + 5).
+        var row = new Tensor<double>([1, 3], new Vector<double>(new[] { 2.0, 1.0, 4.0 }));
+        Assert.Equal(new[] { 1.0, 7.0, 11.0, 9.0 }, layer.Forward(row).ToArray());
+    }
+
+    [Fact]
     public void AttentionImportance_MapsNumericAndCategoricalTokensBackToTableOrder()
     {
         var options = Small();

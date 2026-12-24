@@ -75,7 +75,7 @@ def load(source):
 
 
 def layout(names, case):
-    """The variables in this library's order."""
+    """The variable order used to seed the TensorFlow reference and run its optimizer."""
     order = ["feature_embeddings"]
     dense = iter(sorted((n for n in names if n.startswith("dense")), key=lambda n: (
         int(n.split("/")[0].split("_")[1]) if "_" in n.split("/")[0] else 0, n.endswith("bias"))))
@@ -98,6 +98,20 @@ def layout(names, case):
         order += ["prediction_dense", "prediction_bias_dense"]
     assert not layers and next(dense, None) is None and sorted(order) == sorted(names), (order, names)
     return order
+
+
+def exported_weights(arrays, case):
+    """Match AutoIntLayer's declared parameter order without changing the reference's random draws."""
+    if not case.get("norm"):
+        return arrays
+    # The author interleaves Dense and normalization variables. The C# model declares its Dense array,
+    # then its normalization array. Both come before the final prediction kernel and bias.
+    count = len(case["deep"])
+    start = len(arrays) - 2 - 4 * count
+    hidden = arrays[start:-2]
+    dense = [value for i, value in enumerate(hidden) if i % 4 < 2]
+    norms = [value for i, value in enumerate(hidden) if i % 4 >= 2]
+    return arrays[:start] + dense + norms + arrays[-2:]
 
 
 def run(case, AutoInt):
@@ -164,8 +178,8 @@ def run(case, AutoInt):
             "cardinalities": list(categorical.values()), "task": case.get("task", "binary"), "blocks": case["blocks"],
             "heads": case["heads"], "width": case["width"], "residual": case.get("residual", True),
             "firstOrder": case.get("wide", False), "deep": case.get("deep", []), "norm": case.get("norm", False),
-            "x": flat([table]), "target": flat([target]), "weights": flat(before), "output": flat([output]), "losses": losses,
-            "after": flat(values)}
+            "x": flat([table]), "target": flat([target]), "weights": flat(exported_weights(before, case)), "output": flat([output]), "losses": losses,
+            "after": flat(exported_weights(values, case))}
 
 
 def main():
