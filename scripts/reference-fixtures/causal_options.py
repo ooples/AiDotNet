@@ -1,4 +1,4 @@
-"""Reference results for the options of PC, FCI and DAGMA Linear.
+"""Reference results for the options of PC, FCI and DAGMA Linear, and runs of DAGMA Nonlinear.
 
 Writes tests/AiDotNet.Tests/IntegrationTests/CausalDiscovery/ReferenceData/causal_options_reference.json, read by
 CausalDiscoveryOptionTests: graphs for each collider priority, for known edges and for each independence test, p-values of
@@ -7,7 +7,14 @@ the tests, and DAGMA Linear's weights before thresholding.
 For each collider priority the first data set is taken on which causal-learn's result differs from its default. The
 DAGMA runs start from zero, so two float64 implementations take the same steps; here they agree to about 1e-10.
 
-pip install causal-learn==0.1.4.8 dagma==1.1.1 tigramite==5.2.10.1 statsmodels==0.15.0
+Also writes dagma_nonlinear_reference.json, read by CausalDiscoveryReferenceTests. dagma's DagmaNonlinear starts from
+random output layers and its problem is not convex, so graphs from different starts differ. Each run therefore records
+its start, and AiDotNet begins from the same one. The runs are short because the L1 subgradient makes rounding errors
+grow: two float64 implementations agree to 1e-12 here and to about 1e-5 after 6000 steps. The two runs with large
+learning rates leave the domain of the acyclicity function and start again with half the rate, three times or more in
+total.
+
+pip install causal-learn==0.1.4.8 dagma==1.1.1 tigramite==5.2.10.1 statsmodels==0.15.0 torch
 python scripts/reference-fixtures/causal_options.py
 """
 import contextlib
@@ -16,12 +23,14 @@ import json
 import pathlib
 
 import numpy as np
+import torch
 from causallearn.graph.GraphNode import GraphNode
 from causallearn.search.ConstraintBased.FCI import fci
 from causallearn.search.ConstraintBased.PC import pc
 from causallearn.utils.cit import CIT
 from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
 from dagma.linear import DagmaLinear
+from dagma.nonlinear import DagmaMLP, DagmaNonlinear
 
 from causal_discovery import linear_model, marks
 
@@ -79,6 +88,30 @@ def contradicting_tests():
     for k in order:
         x[:, k] = x @ effects[:, k] + r.normal(size=200)
     return np.round(x, 4)
+
+
+def write_dagma_nonlinear():
+    rng = np.random.default_rng(31)
+    n = 300
+    x0 = rng.normal(size=n)
+    x1 = 2 * np.sin(1.5 * x0) + 0.3 * rng.normal(size=n)
+    x2 = 1.5 * np.tanh(2 * x1) + 0.3 * rng.normal(size=n)
+    x = np.round(np.stack([x0, x1, x2], 1), 6)
+
+    runs = []
+    for seed, rate, iterations, lambda1, lambda2 in [
+            (0, 2e-4, 300, 0.02, 0.005), (0, 0.005, 60, 0.05, 0.05), (1, 0.6, 12, 0.02, 0.005), (2, 1.5, 8, 0.02, 0.0)]:
+        torch.manual_seed(seed)
+        model = DagmaMLP([3, 10, 1])
+        layer = model.fc2[0]
+        start = layer.weight.detach().numpy()[:, :, 0].ravel().tolist() + layer.bias.detach().numpy().ravel().tolist()
+        weights = DagmaNonlinear(model).fit(x, lambda1=lambda1, lambda2=lambda2, lr=rate, warm_iter=iterations,
+                                            max_iter=iterations, w_threshold=0.0)
+        runs.append(dict(learningRate=rate, iterations=iterations, lambda1=lambda1, lambda2=lambda2, start=start,
+                         weights=weights.tolist()))
+
+    out = OUT.parent / "dagma_nonlinear_reference.json"
+    out.write_text(json.dumps(dict(data=x.tolist(), runs=runs)) + "\n", newline="\n")
 
 
 def main():
@@ -151,3 +184,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    write_dagma_nonlinear()
