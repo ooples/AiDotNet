@@ -153,6 +153,31 @@ public class CausalDiscoveryReferenceTests
         Assert.Equal(1.0, statistics.Correlation(0, 1), 12);
     }
 
+    [Fact]
+    public void PC_InSinglePrecision_TakesRoundingForWhatItIs()
+    {
+        // Two equal columns that are 0.1 times the first one, rounded. Given the first column they hold only their
+        // rounding errors, which are the same in both and must not count as a dependence between them.
+        var rng = new Random(3);
+        var exact = new Matrix<double>(300, 3);
+        var single = new Matrix<float>(300, 3);
+        for (int i = 0; i < 300; i++)
+        {
+            float x = (float)Gaussian(rng);
+            for (int j = 0; j < 3; j++)
+            {
+                exact[i, j] = j == 0 ? x : 0.1 * x;
+                single[i, j] = j == 0 ? x : 0.1f * x;
+            }
+        }
+
+        var expected = new PCAlgorithm<double>(new CausalDiscoveryOptions()).DiscoverStructure(exact);
+        var actual = new PCAlgorithm<float>(new CausalDiscoveryOptions()).DiscoverStructure(single);
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++)
+                Assert.Equal(expected.GetEndpoints(i, j), actual.GetEndpoints(i, j));
+    }
+
     private sealed class ScoringProbe : ScoreBasedBase<double>
     {
         public override string Name => nameof(ScoringProbe);

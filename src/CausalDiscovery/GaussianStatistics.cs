@@ -72,7 +72,11 @@ internal sealed class GaussianStatistics : IIndependenceTest
     private double[] _work = new double[16];
 
     /// <summary>Computes the statistics of row-major <paramref name="values"/> [samples x variables].</summary>
-    public GaussianStatistics(double[] values, int samples, int variables)
+    /// <param name="values">The values, row by row.</param>
+    /// <param name="samples">The number of rows.</param>
+    /// <param name="variables">The number of columns.</param>
+    /// <param name="precision">The relative rounding of the type the values come from; 2^-23 for float.</param>
+    public GaussianStatistics(double[] values, int samples, int variables, double precision = 2.220446049250313e-16)
     {
         if (values.Length != samples * variables)
             throw new ArgumentException($"Expected {samples} x {variables} values, got {values.Length}.", nameof(values));
@@ -80,7 +84,7 @@ internal sealed class GaussianStatistics : IIndependenceTest
         Samples = samples;
         Variables = variables;
         _scale = new double[variables];
-        _partial = new Lazy<PartialCorrelationTest>(() => new PartialCorrelationTest(values, samples, variables));
+        _partial = new Lazy<PartialCorrelationTest>(() => new PartialCorrelationTest(values, samples, variables, precision));
 
         // Columns with unit sum of squares; dividing by the largest deviation first keeps the squares finite.
         var unit = new double[values.Length];

@@ -653,7 +653,7 @@ public abstract class CausalDiscoveryBase<T> : IRecordsUsedSeed, ICausalDiscover
 
     /// <summary>The scales and correlations of the columns of <paramref name="data"/>, in double precision.</summary>
     private protected static GaussianStatistics ComputeStatistics(Matrix<T> data)
-        => new(CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data)), data.Rows, data.Columns);
+        => new(CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data)), data.Rows, data.Columns, Precision);
 
     /// <summary>The distance from 1 to the next larger number of <typeparamref name="T"/>, at least that of double.</summary>
     private protected static double Precision { get; } = MeasurePrecision();
