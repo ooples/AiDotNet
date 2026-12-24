@@ -274,8 +274,8 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
         }
     }
 
-    // The ProjectionDim the caller created this model with, while a file is loaded: the file's options replace the model's
-    // before the layers are read. Null for a model the loader created itself, whose options are only the type's defaults.
+    // Capture the built connector before loading replaces its layers. A caller can reuse the options
+    // with another ProjectionDim. A loader-created skeleton instead adopts the saved architecture.
     private int? _callerConnectorWidth;
 
     /// <inheritdoc/>
@@ -284,7 +284,7 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     public override void Deserialize(Stream source)
     {
         _callerConnectorWidth = IsOnnxMode || SerializedArchitectureAdoption.IsActive || _connectorLayer is null
-            ? null : ConnectorOptions?.ProjectionDim;
+            ? null : Layers[_connectorLayer.Value].GetOutputShape()[^1];
         try
         {
             base.Deserialize(source);

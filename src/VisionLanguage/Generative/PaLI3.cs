@@ -31,17 +31,20 @@ namespace AiDotNet.VisionLanguage.Generative;
 /// paper settings.</para>
 /// </remarks>
 /// <example>
+/// <para>Encode one RGB image as an embedding with a small, randomly initialized native PaLI3 model.</para>
 /// <code>
-/// // Create a PaLI-3 model for efficient vision-language understanding
-/// // with SigLIP ViT encoder for smaller, faster, stronger performance
+/// var options = new PaLI3Options
+/// {
+///     ImageSize = 28, VisionDim = 16, DecoderDim = 16,
+///     NumVisionLayers = 1, NumDecoderLayers = 2, NumHeads = 2
+/// };
 /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
-///     inputType: InputType.TwoDimensional,
-///     taskType: NeuralNetworkTaskType.ImageClassification,
-///     inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: 512);
-///
-/// var model = new PaLI3&lt;double&gt;(architecture, new PaLI3Options());
-/// var image = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB, the architecture's input size
-/// Tensor&lt;double&gt; caption = model.GenerateFromImage(image, "Describe this image.");
+///     inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.Embedding,
+///     inputHeight: options.ImageSize, inputWidth: options.ImageSize, inputDepth: 3, outputSize: options.DecoderDim);
+/// using var model = new PaLI3&lt;double&gt;(architecture, options);
+/// model.SetTrainingMode(false);
+/// var image = Tensor&lt;double&gt;.CreateRandom(1, 3, options.ImageSize, options.ImageSize);
+/// Tensor&lt;double&gt; embedding = model.EncodeImage(image);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]

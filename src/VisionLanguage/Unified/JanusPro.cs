@@ -55,19 +55,20 @@ namespace AiDotNet.VisionLanguage.Unified;
 /// <see cref="JanusProOptions"/> for the 7B variant).</para>
 /// </remarks>
 /// <example>
+/// <para>Encode one RGB image as an embedding with a small, randomly initialized native JanusPro model.</para>
 /// <code>
-/// var image = Tensor&lt;double&gt;.CreateRandom(1, 3, 32, 32);
-/// var arch = new NeuralNetworkArchitecture&lt;double&gt;(
-///     inputType: InputType.TwoDimensional,
-///     taskType: NeuralNetworkTaskType.ImageClassification,
-///     inputHeight: 384, inputWidth: 384, inputDepth: 3, outputSize: 4096);
-/// var model = new JanusPro&lt;double&gt;(arch, new JanusProOptions());
-///
-/// // Understanding path
-/// var hidden = model.GenerateFromImage(image, "what do you see?");
-///
-/// // Generation path
-/// var generated = model.GenerateImage("a red apple on a wooden table");
+/// var options = new JanusProOptions
+/// {
+///     ImageSize = 28, VisionDim = 16, DecoderDim = 16,
+///     NumVisionLayers = 1, NumDecoderLayers = 2, NumHeads = 2
+/// };
+/// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
+///     inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.Embedding,
+///     inputHeight: options.ImageSize, inputWidth: options.ImageSize, inputDepth: 3, outputSize: options.DecoderDim);
+/// using var model = new JanusPro&lt;double&gt;(architecture, options);
+/// model.SetTrainingMode(false);
+/// var image = Tensor&lt;double&gt;.CreateRandom(1, 3, options.ImageSize, options.ImageSize);
+/// Tensor&lt;double&gt; embedding = model.EncodeImage(image);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]

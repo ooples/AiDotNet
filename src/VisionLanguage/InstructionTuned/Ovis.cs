@@ -34,17 +34,20 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
 /// values follow the original paper settings.</para>
 /// </remarks>
 /// <example>
+/// <para>Encode one RGB image as an embedding with a small, randomly initialized native Ovis model.</para>
 /// <code>
-/// // Create an Ovis model for structural embedding alignment
-/// // with visual token scaling for efficient visual representation
+/// var options = new OvisOptions
+/// {
+///     ImageSize = 28, VisionDim = 16, DecoderDim = 16, ProjectionDim = 32,
+///     NumVisionLayers = 1, NumDecoderLayers = 2, NumHeads = 2
+/// };
 /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
-///     inputType: InputType.TwoDimensional,
-///     taskType: NeuralNetworkTaskType.ImageClassification,
-///     inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: 512);
-///
-/// var model = new Ovis&lt;double&gt;(architecture, new OvisOptions());
-/// var image = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB, the architecture's input size
-/// Tensor&lt;double&gt; caption = model.GenerateFromImage(image, "Describe this image.");
+///     inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.Embedding,
+///     inputHeight: options.ImageSize, inputWidth: options.ImageSize, inputDepth: 3, outputSize: options.DecoderDim);
+/// using var model = new Ovis&lt;double&gt;(architecture, options);
+/// model.SetTrainingMode(false);
+/// var image = Tensor&lt;double&gt;.CreateRandom(1, 3, options.ImageSize, options.ImageSize);
+/// Tensor&lt;double&gt; embedding = model.EncodeImage(image);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]

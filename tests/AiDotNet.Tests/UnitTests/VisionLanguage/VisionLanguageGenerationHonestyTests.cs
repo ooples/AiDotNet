@@ -168,18 +168,20 @@ public class VisionLanguageGenerationHonestyTests
         Assert.Contains($"ProjectionDim = {oldWidth}", error.Message);
         Assert.Contains($"ProjectionDim is {option}", error.Message);
 
-        // The way out the message names.
+        // The built connector matches even if the caller has reused its options with another width.
         var matching = (NeuralNetworkBase<double>)Create(typeName, oldWidth);
         using var _2 = matching;
+        Assert.IsAssignableFrom<InstructionTunedVLMOptions>(matching.GetOptions()).ProjectionDim = option;
         matching.Deserialize(file);
         Assert.Equal(expected, matching.Predict(image).ToArray());
 
         Assert.Equal(oldWidth, ((InstructionTunedVLMOptions)matching.GetOptions()).ProjectionDim);
 
-        // Saved again, the file is consistent, and a model of another width still refuses it.
+        // Conversely, editing the option to match the saved width cannot resize a narrower connector.
         byte[] savedAgain = matching.Serialize();
         var other = (NeuralNetworkBase<double>)Create(typeName, option);
         using var _3 = other;
+        Assert.IsAssignableFrom<InstructionTunedVLMOptions>(other.GetOptions()).ProjectionDim = oldWidth;
         Assert.Contains($"ProjectionDim is {option}", Assert.Throws<InvalidDataException>(() => other.Deserialize(savedAgain)).Message);
 
         // The loader creates the model itself, so nobody chose a width: the weights decide, also for the old file.
