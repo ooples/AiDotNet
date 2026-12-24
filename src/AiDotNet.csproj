@@ -206,6 +206,11 @@
 	  <None Include="TimeSeries/Data/country-holidays-LICENSE.txt" Pack="true" PackagePath="licenses/" />
 	</ItemGroup>
 
+	<!-- ModelMetadata.VerificationStatus reads these. tools/ModelDone builds them from test results in CI. -->
+	<ItemGroup>
+	  <EmbeddedResource Include="../verification/*.json" LogicalName="AiDotNet.verification.%(Filename).json" />
+	</ItemGroup>
+
 	<!-- Exclude the AiDotNet.Serving project files from this project -->
 	<ItemGroup>
 	  <Compile Remove="AiDotNet.Serving\**\*.cs" />
