@@ -80,6 +80,10 @@ public partial class EasyConsistencyModel<T> : LatentDiffusionModelBase<T>
 
     #region Properties
 
+    // The paper's two-step sampling.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 2;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
 
@@ -172,7 +176,7 @@ public partial class EasyConsistencyModel<T> : LatentDiffusionModelBase<T>
         m.SetProperty("text_encoder", "CLIP ViT-L/14");
         m.SetProperty("context_dim", 768);
         m.SetProperty("training_method", "progressive-curriculum");
-        m.SetProperty("optimal_steps", 1);
+        m.SetProperty("optimal_steps", PublishedInferenceSteps);
         m.SetProperty("max_recommended_steps", 4);
         m.SetProperty("guidance_scale", ECT_DEFAULT_GUIDANCE);
         m.SetProperty("latent_channels", ECT_LATENT_CHANNELS);
