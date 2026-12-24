@@ -359,6 +359,11 @@ jobs:
 
   build:
     name: Build
+    # Sibling runners on one Linux host can otherwise borrow each other's MSBuild
+    # workers and compiler server. Each job cleans up its own processes on exit.
+    env:
+      MSBUILDDISABLENODEREUSE: '1'
+      UseSharedCompilation: 'false'
     # A free self-hosted aidotnet-cpu runner when select-shards, the job this needs, found one seconds ago (its step
     # "Route builds"); else hosted. Hosted capacity is shared by every run, and this job and build-compat gate them all.
     runs-on: ${{ fromJSON(needs.select-shards.outputs.build_runs_on || '"ubuntu-latest"') }}
@@ -653,6 +658,11 @@ jobs:
   # ci-gate.
   build-compat:
     name: Build (compat frameworks + pack)
+    # Sibling runners on one Linux host can otherwise borrow each other's MSBuild
+    # workers and compiler server. Each job cleans up its own processes on exit.
+    env:
+      MSBUILDDISABLENODEREUSE: '1'
+      UseSharedCompilation: 'false'
     # Routed with build: a second free aidotnet-cpu runner, else hosted (select-shards' step "Route builds").
     runs-on: ${{ fromJSON(needs.select-shards.outputs.build_compat_runs_on || '"ubuntu-latest"') }}
     timeout-minutes: 45
@@ -4845,7 +4855,7 @@ jobs:
             & $python -m pip install --disable-pip-version-check numpy==2.5.4
             Set-Content -Path $marker -Value 'torch==2.14.1+cu126 numpy==2.5.4'
           }
-          & $python -c "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.device_count())"
+          & $python -c "import torch; n = torch.cuda.device_count(); print(torch.__version__, torch.version.cuda, n); raise SystemExit(0 if n == 2 else 'Expected two visible CUDA devices')"
           "DDP_BASELINE_PYTHON=$python" >> $env:GITHUB_ENV
       - name: Run the two-GPU acceptance tests
         id: acceptance
@@ -4874,7 +4884,7 @@ jobs:
           }
           try {
             dotnet vstest tests/AiDotNet.Tests/bin/Release/net10.0/AiDotNetTests.dll `
-              '--TestCaseFilter:FullyQualifiedName~AiDotNet.Tests.IntegrationTests.DistributedTraining.MultiProcessGpuDistributedAcceptanceTests' `
+              '--TestCaseFilter:FullyQualifiedName~AiDotNet.Tests.IntegrationTests.DistributedTraining.MultiProcessGpuDistributedAcceptanceTests|FullyQualifiedName~AiDotNet.Tests.IntegrationTests.Engines.GpuDeviceIndexSelectionTests' `
               '--logger:trx;LogFileName=two-gpu.trx' '--logger:console;verbosity=normal' '--ResultsDirectory:two-gpu-results' `
               '--Blame:CollectHangDump;HangDumpType=None;TestTimeout=15m'
           } finally {
@@ -4887,6 +4897,16 @@ jobs:
           Write-Host "Executed $($results.Count) tests; not passed: $($skipped.Count)"
           $skipped | ForEach-Object { Write-Host "  $($_.outcome): $($_.testName)" }
           if ($results.Count -eq 0 -or $skipped.Count -gt 0) { throw 'Every two-GPU acceptance test must run and pass on this runner.' }
+          $engineTests = 'AiDotNet.Tests.IntegrationTests.Engines.GpuDeviceIndexSelectionTests'
+          $distributedTests = 'AiDotNet.Tests.IntegrationTests.DistributedTraining.MultiProcessGpuDistributedAcceptanceTests'
+          foreach ($name in @(
+            "$engineTests.TwoCudaDevices_KeepFactoryTrainingPredictionAndCloneOnTheirOwnEngine",
+            "$engineTests.DeviceIndexOne_TrainsOnTheSecondDevice",
+            "$engineTests.MissingDevice_FallsBackToFirstWithoutChangingCaller",
+            "$distributedTests.TwoProcess_CpuDeterministicAndTwoGpuStreaming_ReproducesSingleProcessRun"
+          )) {
+            if ($results.testName -cnotcontains $name) { throw "Required two-GPU test missing: $name" }
+          }
       - name: Measure PyTorch DDP (gloo) on the same two GPUs
         if: steps.acceptance.outcome == 'success'
         timeout-minutes: 30

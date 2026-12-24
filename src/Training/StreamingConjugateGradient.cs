@@ -63,7 +63,7 @@ internal sealed class StreamingConjugateGradient<T> : IStagedClippingStreamingOp
 
     public void SetLearningRate(double learningRate)
     {
-        if (learningRate > 0 && !double.IsNaN(learningRate) && !double.IsInfinity(learningRate))
+        if (learningRate >= 0 && !double.IsNaN(learningRate) && !double.IsInfinity(learningRate))
             _learningRate = learningRate;
     }
 

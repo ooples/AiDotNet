@@ -62,7 +62,6 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
             this, typeof(DiffusionModelBase<T>), _parameterRegistry, GetParameters);
     }
 
-
     // Held across Train calls: the fused plan owns the optimizer state, so a session built per call would
     // restart the moments every step.
     private AiDotNet.Training.FusedTrainingSession<T>? _fusedSession;
@@ -383,11 +382,6 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     /// The optional neural network architecture blueprint for custom layer configuration.
     /// </summary>
     private readonly NeuralNetworkArchitecture<T>? _architecture;
-
-    /// <summary>
-    /// Active feature indices used by the model.
-    /// </summary>
-    private HashSet<int> _activeFeatureIndices = new HashSet<int>();
 
     /// <summary>
     /// G5 (#1624) quantization-aware-training hook, created lazily on the first <see cref="Train"/> step
@@ -847,12 +841,23 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
 
     #region IDiffusionModel<T> Implementation
 
+    /// <summary>The number of denoising steps the published model samples with.</summary>
+    /// <remarks>Generation uses it when neither the call nor
+    /// <see cref="DiffusionModelOptions{T}.DefaultInferenceSteps"/> sets a number.</remarks>
+    protected virtual int PublishedInferenceSteps => 50;
+
+    /// <summary>Use the caller's count, then the options, then the operation or model default.</summary>
+    internal int InferenceSteps(int? requested, int? fallback = null) =>
+        requested ?? (DiffusionOptions.DefaultInferenceSteps != 0
+            ? DiffusionOptions.DefaultInferenceSteps
+            : fallback ?? PublishedInferenceSteps);
+
     /// <inheritdoc />
-    public virtual Tensor<T> Generate(int[] shape, int numInferenceSteps = 50, int? seed = null)
-        => Generate(shape, numInferenceSteps, seed, initialSample: null);
+    public virtual Tensor<T> Generate(int[] shape, int? numInferenceSteps = null, int? seed = null)
+        => GenerateCore(shape, InferenceSteps(numInferenceSteps), seed, initialSample: null);
 
     /// <summary>
-    /// Async overload of <see cref="Generate(int[], int, int?)"/>. Returns a
+    /// Async overload of <see cref="Generate(int[], int?, int?)"/>. Returns a
     /// <see cref="ValueTask{T}"/> so callers on the .NET threadpool can await
     /// completion without blocking a worker thread for the full denoising loop.
     /// </summary>
@@ -869,12 +874,12 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     /// </remarks>
     public virtual System.Threading.Tasks.ValueTask<Tensor<T>> GenerateAsync(
         int[] shape,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         int? seed = null,
         System.Threading.CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return GenerateAsyncCore(shape, numInferenceSteps, seed, initialSample: null, cancellationToken);
+        return GenerateAsyncCore(shape, InferenceSteps(numInferenceSteps), seed, initialSample: null, cancellationToken);
     }
 
     /// <summary>
@@ -1187,8 +1192,17 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     /// </summary>
     private protected virtual int LatentPatchSize => 1;
 
-    protected virtual Tensor<T> Generate(int[] shape, int numInferenceSteps, int? seed, Vector<T>? initialSample)
-        => GenerateCore(shape, numInferenceSteps, seed, initialSample, conditionalPrediction: null);
+    /// <summary>Runs synchronous diffusion with an already resolved step count.</summary>
+    /// <param name="shape">The dimensions of the sample to denoise.</param>
+    /// <param name="numInferenceSteps">The number of denoising steps.</param>
+    /// <param name="seed">The optional seed for inference noise.</param>
+    /// <param name="initialSample">The noisy input supplied by prediction, or null to sample fresh noise.</param>
+    /// <returns>The denoised sample.</returns>
+    /// <remarks>Subclasses overriding the former four-argument Generate method must rename their
+    /// override and base calls to GenerateCore and recompile. The asynchronous counterpart is
+    /// <see cref="GenerateAsyncCore"/>.</remarks>
+    protected virtual Tensor<T> GenerateCore(int[] shape, int numInferenceSteps, int? seed, Vector<T>? initialSample)
+        => RunDenoisingLoop(shape, numInferenceSteps, seed, initialSample, conditionalPrediction: null);
 
     /// <summary>
     /// Samples with an explicit conditional predictor while retaining the shared scheduler,
@@ -1205,10 +1219,10 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         Vector<T>? standardNoise, Func<Tensor<T>, int, Tensor<T>> conditionalPrediction)
     {
         if (conditionalPrediction is null) throw new ArgumentNullException(nameof(conditionalPrediction));
-        return GenerateCore(shape, numInferenceSteps, seed, standardNoise, conditionalPrediction);
+        return RunDenoisingLoop(shape, numInferenceSteps, seed, standardNoise, conditionalPrediction);
     }
 
-    private Tensor<T> GenerateCore(int[] shape, int numInferenceSteps, int? seed,
+    private Tensor<T> RunDenoisingLoop(int[] shape, int numInferenceSteps, int? seed,
         Vector<T>? initialSample, Func<Tensor<T>, int, Tensor<T>>? conditionalPrediction)
     {
         ValidateGenerateInputs(shape, numInferenceSteps, out long totalElements);
@@ -1707,7 +1721,6 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         _qatHook = null;
     }
 
-
     /// <summary>
     /// Whether quantization-aware training is engaged for <see cref="Train"/> (G5, #1624). Opt-in and OFF
     /// by default at every model size; turn it on/off explicitly via
@@ -2116,7 +2129,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         var src = input.AsSpan();
         var dst = initial.AsWritableSpan();
         src.CopyTo(dst);
-        return Generate(input._shape, PredictionSteps, seed: null, initialSample: initial);
+        return GenerateCore(input._shape, PredictionSteps, seed: null, initialSample: initial);
     }
 
     /// <inheritdoc />
@@ -2258,7 +2271,6 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         return DynamicShapeInfo.None;
     }
 
-
     /// <inheritdoc />
     /// <remarks>Streams the payload into the file, so the model's size is not limited by a byte array.</remarks>
     public virtual void SaveModel(string filePath)
@@ -2281,6 +2293,9 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     #endregion
 
     #region ICheckpointableModel Implementation
+
+    /// <summary>What the error about saved weights that do not fit adds about this model's network.</summary>
+    private protected virtual string SavedArchitectureNote => string.Empty;
 
     /// <summary>
     /// The <see cref="SaveState"/> payload version: 3 adds the recorded seed after the weights, 2 records the scheduler family and settings; 1 (still read) recorded
@@ -2354,60 +2369,11 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
             _ => throw new InvalidOperationException($"Unsupported model version: {version}"),
         };
 
-        // Matches the writer above, and still reads a file written before it: a legacy payload opens
-        // with the vector length, so anything that is not the sentinel is handed to the flat reader
-        // with that length already consumed.
-        int parameterMarker = reader.ReadInt32();
-        if (parameterMarker == AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Marker)
-        {
-            SetParameterChunks(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadAfterMarker(reader));
-        }
-        else
-        {
-            SetParameters(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadLegacyFlatBody(reader, parameterMarker));
-        }
+        AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Restore(reader, GetType(), SetParameterChunks, SetParameters, SavedArchitectureNote);
 
         // Older direct checkpoints carry no seed. Never attribute loaded weights to the receiver's constructor.
         UsedSeed = version >= 3 && reader.ReadBoolean() ? reader.ReadInt32() : null;
         _scheduler = scheduler;
-    }
-
-    #endregion
-
-    #region IFeatureAware Implementation
-
-    /// <summary>
-    /// Ensures active feature indices are initialized with default values if empty.
-    /// </summary>
-    private void EnsureActiveFeatureIndicesInitialized()
-    {
-        if (_activeFeatureIndices.Count == 0 && ParameterCount > 0)
-        {
-            for (int i = 0; i < ParameterCount; i++)
-            {
-                _activeFeatureIndices.Add(i);
-            }
-        }
-    }
-
-    /// <inheritdoc />
-    public virtual IEnumerable<int> GetActiveFeatureIndices()
-    {
-        EnsureActiveFeatureIndicesInitialized();
-        return _activeFeatureIndices;
-    }
-
-    /// <inheritdoc />
-    public virtual void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
-    {
-        _activeFeatureIndices = new HashSet<int>(featureIndices);
-    }
-
-    /// <inheritdoc />
-    public virtual bool IsFeatureUsed(int featureIndex)
-    {
-        EnsureActiveFeatureIndicesInitialized();
-        return _activeFeatureIndices.Contains(featureIndex);
     }
 
     #endregion
@@ -2976,7 +2942,6 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     }
 
     #endregion
-
 
     #region Helper Methods
 

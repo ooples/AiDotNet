@@ -44,7 +44,7 @@ namespace AiDotNet.Interfaces;
 /// </remarks>
 [AiDotNet.Configuration.YamlConfigurable("DiffusionModel")]
 public interface IDiffusionModel<T> : IFullModel<T, Tensor<T>, Tensor<T>>,
-    IParameterizable<T, Tensor<T>, Tensor<T>>, IFeatureAware, IGradientComputable<T, Tensor<T>, Tensor<T>>,
+    IParameterizable<T, Tensor<T>, Tensor<T>>, IGradientComputable<T, Tensor<T>, Tensor<T>>,
     System.IDisposable
 {
     /// <summary>
@@ -65,7 +65,7 @@ public interface IDiffusionModel<T> : IFullModel<T, Tensor<T>, Tensor<T>>,
     /// Generates samples by iteratively denoising from random noise.
     /// </summary>
     /// <param name="shape">The shape of samples to generate (e.g., [batchSize, channels, height, width]).</param>
-    /// <param name="numInferenceSteps">Number of denoising steps. More steps = higher quality, slower.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or the model default.</param>
     /// <param name="seed">Optional random seed for reproducibility. If null, uses system random.</param>
     /// <returns>Generated samples as a tensor.</returns>
     /// <remarks>
@@ -80,11 +80,10 @@ public interface IDiffusionModel<T> : IFullModel<T, Tensor<T>, Tensor<T>>,
     /// 3. Repeat many times, each time removing a bit more noise
     /// 4. End with a clean generated sample
     ///
-    /// More inference steps = cleaner results but slower generation.
-    /// Typical values: 20-50 for fast generation, 100-200 for high quality.
+    /// The default schedule depends on the model. Distilled models can take as few as one step.
     /// </para>
     /// </remarks>
-    Tensor<T> Generate(int[] shape, int numInferenceSteps = 50, int? seed = null);
+    Tensor<T> Generate(int[] shape, int? numInferenceSteps = null, int? seed = null);
 
     /// <summary>
     /// Predicts the noise in a noisy sample at a given timestep.

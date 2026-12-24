@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using AiDotNet.Extensions.Telemetry;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 
@@ -24,23 +25,24 @@ public static class AiModelResultDiffusionExtensions
     /// </summary>
     /// <param name="result">The trained model result.</param>
     /// <param name="shape">Sample tensor shape (e.g. [batch, C, H, W]).</param>
-    /// <param name="numInferenceSteps">Denoising steps; more = higher quality (typical 20–200).</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or the model default.</param>
     /// <param name="seed">Optional RNG seed for reproducibility.</param>
     /// <returns>Generated samples.</returns>
     public static Tensor<T> Generate<T, TInput, TOutput>(
         this AiModelResult<T, TInput, TOutput> result,
         int[] shape,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         int? seed = null)
     {
         var model = RequireDiffusion(result, nameof(Generate));
+        using var modelEngineScope = result.EnterModelEngine();
         if (shape is null) throw new ArgumentNullException(nameof(shape));
-        if (numInferenceSteps <= 0) throw new ArgumentOutOfRangeException(nameof(numInferenceSteps));
-        return AiDotNet.Extensions.Telemetry.AiModelResultInferenceTelemetry.TimeAndLog(
+        if (numInferenceSteps is <= 0) throw new ArgumentOutOfRangeException(nameof(numInferenceSteps));
+        return AiModelResultInferenceTelemetry.TimeAndLog(
             result,
             nameof(Generate),
             () => model.Generate(shape, numInferenceSteps, seed),
-            resultCount: numInferenceSteps);
+            resultCount: StepCountForTelemetry(model, numInferenceSteps));
     }
 
     /// <summary>
@@ -54,6 +56,7 @@ public static class AiModelResultDiffusionExtensions
         int timestep)
     {
         var model = RequireDiffusion(result, nameof(PredictNoise));
+        using var modelEngineScope = result.EnterModelEngine();
         if (noisySample is null) throw new ArgumentNullException(nameof(noisySample));
         if (timestep < 0) throw new ArgumentOutOfRangeException(nameof(timestep));
         return model.PredictNoise(noisySample, timestep);
@@ -70,6 +73,7 @@ public static class AiModelResultDiffusionExtensions
         bool sampleMode = true)
     {
         var model = RequireLatentDiffusion(result, nameof(EncodeToLatent));
+        using var modelEngineScope = result.EnterModelEngine();
         if (image is null) throw new ArgumentNullException(nameof(image));
         return model.EncodeToLatent(image, sampleMode);
     }
@@ -83,6 +87,7 @@ public static class AiModelResultDiffusionExtensions
         Tensor<T> latent)
     {
         var model = RequireLatentDiffusion(result, nameof(DecodeFromLatent));
+        using var modelEngineScope = result.EnterModelEngine();
         if (latent is null) throw new ArgumentNullException(nameof(latent));
         return model.DecodeFromLatent(latent);
     }
@@ -97,19 +102,24 @@ public static class AiModelResultDiffusionExtensions
     public static Task<Tensor<T>> GenerateAsync<T, TInput, TOutput>(
         this AiModelResult<T, TInput, TOutput> result,
         int[] shape,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         int? seed = null,
         IProgress<double>? progress = null,
         CancellationToken cancellationToken = default)
     {
         var model = RequireDiffusion(result, nameof(GenerateAsync));
         if (shape is null) throw new ArgumentNullException(nameof(shape));
-        if (numInferenceSteps <= 0) throw new ArgumentOutOfRangeException(nameof(numInferenceSteps));
+        if (numInferenceSteps is <= 0) throw new ArgumentOutOfRangeException(nameof(numInferenceSteps));
         return Task.Run(() =>
         {
             cancellationToken.ThrowIfCancellationRequested();
+            using var modelEngineScope = result.EnterModelEngine();
             progress?.Report(0.0);
-            var output = model.Generate(shape, numInferenceSteps, seed);
+            var output = AiModelResultInferenceTelemetry.TimeAndLog(
+                result,
+                nameof(GenerateAsync),
+                () => model.Generate(shape, numInferenceSteps, seed),
+                resultCount: StepCountForTelemetry(model, numInferenceSteps));
             cancellationToken.ThrowIfCancellationRequested();
             progress?.Report(1.0);
             return output;
@@ -119,28 +129,37 @@ public static class AiModelResultDiffusionExtensions
     /// <summary>
     /// Batched Generate: generates <paramref name="batchCount"/> independent samples. Each
     /// sample can carry its own seed for diversity (or leave <paramref name="seeds"/> null
-    /// for random). Samples run in parallel on the thread pool since each Generate call is
-    /// independent — no shared scheduler / model-mutating state.
+    /// for the model's default). Omit the step count to use the configured or published
+    /// schedule. Samples run in order because they share the model's scheduler.
     /// </summary>
     public static Tensor<T>[] GenerateBatch<T, TInput, TOutput>(
         this AiModelResult<T, TInput, TOutput> result,
         int[] shape,
         int batchCount,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         int[]? seeds = null)
     {
         var model = RequireDiffusion(result, nameof(GenerateBatch));
+        using var modelEngineScope = result.EnterModelEngine();
         if (shape is null) throw new ArgumentNullException(nameof(shape));
         if (batchCount <= 0) throw new ArgumentOutOfRangeException(nameof(batchCount));
-        if (numInferenceSteps <= 0) throw new ArgumentOutOfRangeException(nameof(numInferenceSteps));
-        var outputs = new Tensor<T>[batchCount];
-        System.Threading.Tasks.Parallel.For(0, batchCount, i =>
+        if (numInferenceSteps is <= 0) throw new ArgumentOutOfRangeException(nameof(numInferenceSteps));
+        return AiModelResultInferenceTelemetry.TimeAndLog(result, nameof(GenerateBatch), () =>
         {
-            int? seed = seeds is not null && i < seeds.Length ? seeds[i] : (int?)null;
-            outputs[i] = model.Generate(shape, numInferenceSteps, seed);
-        });
-        return outputs;
+            var outputs = new Tensor<T>[batchCount];
+            for (int i = 0; i < batchCount; i++)
+            {
+                int? seed = seeds is not null && i < seeds.Length ? seeds[i] : (int?)null;
+                outputs[i] = model.Generate(shape, numInferenceSteps, seed);
+            }
+            return outputs;
+        }, resultCount: StepCountForTelemetry(model, numInferenceSteps));
     }
+
+    // A third-party IDiffusionModel can choose its own default. Leave the metric absent
+    // when that default is unknown, and preserve null in the call to the model.
+    private static int? StepCountForTelemetry<T>(IDiffusionModel<T> model, int? requested)
+        => model is DiffusionModelBase<T> diffusion ? diffusion.InferenceSteps(requested) : requested;
 
     private static IDiffusionModel<T> RequireDiffusion<T, TInput, TOutput>(
         AiModelResult<T, TInput, TOutput> result,

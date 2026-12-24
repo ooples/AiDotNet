@@ -144,17 +144,18 @@ public partial class Stockformer<T> : CrossSectionalGraphModelBase<T>
     /// </summary>
     /// <param name="options">Configuration; defaults follow the reference config.</param>
     public Stockformer(StockformerOptions<T>? options = null)
-        : base(BuildArchitecture(options ?? new StockformerOptions<T>()),
-               (options ?? new StockformerOptions<T>()).SequenceLength,
-               (options ?? new StockformerOptions<T>()).PredictionHorizon,
-               (options ?? new StockformerOptions<T>()).NumFeatures)
+        : base(BuildArchitecture(options ??= new StockformerOptions<T>()),
+               options.SequenceLength,
+               options.PredictionHorizon,
+               options.NumFeatures)
     {
         // Already validated: BuildArchitecture, called in the base initializer above, runs
         // options.Validate() before any layer is constructed. The two hand-written checks that used to
         // live here (HiddenDimension, NumDirectionClasses) are part of that now, alongside the rest --
         // every dimension, the head/width divisibility, and the non-finite doubles that an ordinary
         // range comparison lets through.
-        _options = options ?? new StockformerOptions<T>();
+        _options = options;
+        Options = _options;
 
         _bands = new StockformerBands<T>(_options.WaveletOrder, _options.WaveletLevels);
 

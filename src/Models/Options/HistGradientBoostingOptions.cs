@@ -1,345 +1,308 @@
+using AiDotNet.Attributes;
+using AiDotNet.Enums;
+using AiDotNet.TreeBoosting;
+
 namespace AiDotNet.Models.Options;
 
-/// <summary>
-/// Configuration options for Histogram-based Gradient Boosting, a fast ensemble learning technique
-/// that uses binned features for efficient tree building.
-/// </summary>
+/// <summary>Options for histogram gradient boosting regression, with scikit-learn's defaults.</summary>
 /// <remarks>
 /// <para>
-/// Histogram-based Gradient Boosting is an optimization of traditional gradient boosting that
-/// discretizes continuous features into a small number of bins. This dramatically speeds up the
-/// algorithm by reducing the number of split points to consider, similar to algorithms like
-/// LightGBM and XGBoost's "hist" tree method.
+/// The model groups each feature's values into bins and grows its trees on the bins, which is much faster than sorting
+/// the values. It handles missing values (NaN) itself.
 /// </para>
-/// <para><b>For Beginners:</b> Think of Histogram Gradient Boosting as a smarter, faster version
-/// of regular gradient boosting. Instead of checking every possible split point for each feature
-/// (which can be millions of operations), it first groups similar values into "bins" (like putting
-/// temperatures into ranges: 0-10, 10-20, 20-30, etc.). Then it only needs to check splits between
-/// bins, which is much faster.
-///
-/// This approach:
-/// - Trains 10-100x faster than traditional gradient boosting on large datasets
-/// - Uses less memory by storing bin indices instead of full feature values
-/// - Often achieves similar or better accuracy due to the regularization effect of binning
-/// - Handles missing values natively without imputation
-///
-/// Use Histogram Gradient Boosting when:
-/// - You have a large dataset (millions of rows)
-/// - Training time is a concern
-/// - You want state-of-the-art performance on tabular data
-/// </para>
+/// <para><b>For Beginners:</b> Start with the defaults. If the model fits the training data much better than new data,
+/// lower <see cref="LearningRate"/> or <see cref="MaxLeafNodes"/>, or raise <see cref="MinSamplesLeaf"/>.</para>
+/// <para><b>Reference</b> Ke et al., “LightGBM: A Highly Efficient Gradient Boosting Decision Tree” (NeurIPS 2017).
+/// Each round grows one regression tree by splitting the leaf with the largest gain.</para>
+/// <para>The training defaults follow scikit-learn's <c>HistGradientBoostingRegressor</c>.
+/// L1 starts at zero as in LightGBM's <c>lambda_l1</c>. AiDotNet uses explicit category indices, all available
+/// processors and hard predictions by default. Its optional soft splits start at unit temperature with column
+/// scaling disabled and standard deviation selected as the spread measure.</para>
 /// </remarks>
 public class HistGradientBoostingOptions : ModelOptions
 {
-    /// <summary>
-    /// Gets or sets the maximum number of bins for discretizing feature values.
-    /// </summary>
-    /// <value>The maximum number of bins, defaulting to 256.</value>
+    /// <summary>Gets or sets the loss the trees reduce.</summary>
+    /// <value>Defaults to squared error, which predicts the mean.</value>
     /// <remarks>
-    /// <para>
-    /// Features with fewer unique values than MaxBins will have fewer bins. More bins
-    /// means more precision but slower training. 256 is the maximum allowed, matching
-    /// LightGBM's default, which allows storing bin indices as bytes for efficiency.
-    /// </para>
-    /// <para><b>For Beginners:</b> This controls how finely the algorithm divides up your
-    /// continuous features. Imagine dividing all ages into bins: you could have 10 bins
-    /// (0-10, 10-20, etc.) or 256 bins for more precision.
-    ///
-    /// - More bins (e.g., 256): More precise splits, slower training
-    /// - Fewer bins (e.g., 32): Coarser splits, faster training, more regularization
-    ///
-    /// The default of 256 works well for most cases. Only reduce it if you need faster
-    /// training and are willing to sacrifice some precision.
-    /// </para>
+    /// <para><b>For Beginners:</b> Use squared error for the mean, absolute error for the median and quantile loss
+    /// for a chosen percentile.</para>
     /// </remarks>
-    public int MaxBins { get; set; } = 256;
+    public HistGradientBoostingLoss Loss { get; set; } = HistGradientBoostingLoss.SquaredError;
 
     /// <summary>
-    /// Gets or sets the number of boosting iterations (trees).
+    /// Gets or sets the quantile to predict, between 0 and 1. Required for
+    /// <see cref="HistGradientBoostingLoss.Quantile"/> and an error with any other loss.
     /// </summary>
-    /// <value>The number of trees, defaulting to 100.</value>
+    /// <value>Defaults to null.</value>
     /// <remarks>
-    /// <para>
-    /// Each iteration adds a new tree that corrects the errors of the previous ensemble.
-    /// More iterations generally improve performance but increase training time and risk
-    /// of overfitting.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is how many trees will work together in your model.
-    /// Each tree learns from the mistakes of all previous trees.
-    ///
-    /// - Too few trees: Model may underfit (not capture all patterns)
-    /// - Too many trees: Model may overfit (memorize training data)
-    ///
-    /// Start with 100 and increase if validation performance is still improving.
-    /// Use early stopping to automatically find the optimal number.
-    /// </para>
+    /// <para><b>For Beginners:</b> With quantile loss, choose 0.9 to estimate a value that roughly nine out of ten
+    /// outcomes fall below.</para>
+    /// </remarks>
+    public double? Quantile { get; set; }
+
+    /// <summary>Gets or sets the most bins per feature for present values, from 2 to 65,535.</summary>
+    /// <value>Defaults to 255, as in scikit-learn, which allows no more. Above 255 (254 with missing values) a
+    /// feature takes two bytes per value instead of one.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Similar values are grouped into bins and the trees only split between bins. More bins
+    /// are more precise and slower.</para>
+    /// </remarks>
+    public int MaxBins { get; set; } = 255;
+
+    /// <summary>Gets or sets the number of boosting iterations; each adds one tree, or one per class.</summary>
+    /// <value>Defaults to 100. Early stopping can end training sooner.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Each round corrects mistakes from previous rounds. Extra rounds cost time and
+    /// can fit noise.</para>
     /// </remarks>
     public int NumberOfIterations { get; set; } = 100;
 
-    /// <summary>
-    /// Gets or sets the learning rate (shrinkage factor).
-    /// </summary>
-    /// <value>The learning rate, defaulting to 0.1.</value>
+    /// <summary>Gets or sets the factor on every tree's contribution.</summary>
+    /// <value>Defaults to 0.1. A lower rate needs more iterations and often predicts new data better.</value>
     /// <remarks>
-    /// <para>
-    /// The learning rate scales the contribution of each tree. Lower values require
-    /// more trees but often generalize better. Common values range from 0.01 to 0.3.
-    /// </para>
-    /// <para><b>For Beginners:</b> This controls how much each tree influences the final
-    /// prediction. Think of it as "confidence" in each tree's contribution.
-    ///
-    /// - Lower rate (0.01-0.05): Cautious learning, needs more trees, often better generalization
-    /// - Higher rate (0.1-0.3): Faster learning, fewer trees needed, higher overfitting risk
-    ///
-    /// A common strategy is to set a low learning rate and use many trees with early stopping.
-    /// </para>
+    /// <para><b>For Beginners:</b> Lower this to take smaller steps. Increase the number of rounds if progress
+    /// becomes too slow.</para>
     /// </remarks>
+    [PaperDefault(0.1, Source = "Chen and Guestrin 2016, Sec. 6.2: shrinkage equals 0.1")]
     public double LearningRate { get; set; } = 0.1;
 
-    /// <summary>
-    /// Gets or sets the maximum depth of each tree.
-    /// </summary>
-    /// <value>The maximum depth, defaulting to 6.</value>
+    /// <summary>Gets or sets the most splits on a path from the root to a leaf, or null for no limit.</summary>
+    /// <value>Defaults to null; <see cref="MaxLeafNodes"/> limits the trees.</value>
     /// <remarks>
-    /// <para>
-    /// Limits how many times the tree can split. Deeper trees can capture more complex
-    /// patterns but are more prone to overfitting. Use MaxLeafNodes for finer control.
-    /// </para>
-    /// <para><b>For Beginners:</b> This limits how "tall" each decision tree can grow.
-    /// A depth of 3 means at most 3 yes/no questions before making a prediction.
-    ///
-    /// - Shallow trees (2-4): Simpler patterns, less overfitting
-    /// - Deeper trees (6-10): Complex patterns, more overfitting risk
-    ///
-    /// For gradient boosting, shallow trees (3-6) often work well because the ensemble
-    /// can combine many simple trees to capture complex patterns.
-    /// </para>
+    /// <para><b>For Beginners:</b> This limits how many questions a tree can ask in sequence. A smaller limit
+    /// makes each prediction easier to follow.</para>
     /// </remarks>
-    public int MaxDepth { get; set; } = 6;
+    public int? MaxDepth { get; set; }
 
-    /// <summary>
-    /// Gets or sets the maximum number of leaf nodes per tree.
-    /// </summary>
-    /// <value>The maximum leaf nodes, defaulting to 31 (2^5 - 1).</value>
+    /// <summary>Gets or sets the most leaves per tree, at least 2, or null for no limit.</summary>
+    /// <value>Defaults to 31. The most useful split is made first, wherever it is in the tree.</value>
     /// <remarks>
-    /// <para>
-    /// An alternative to MaxDepth that directly controls tree complexity. Trees will
-    /// grow best-first until hitting this limit. Set to null to use MaxDepth instead.
-    /// </para>
-    /// <para><b>For Beginners:</b> This limits the number of "final answers" each tree
-    /// can give. A tree with 31 leaves can make 31 different predictions based on
-    /// different combinations of feature values.
-    ///
-    /// This is often more effective than MaxDepth because:
-    /// - The tree grows where it's most useful (best-first)
-    /// - Gives more direct control over complexity
-    ///
-    /// Common values: 15, 31, 63 (one less than powers of 2)
-    /// </para>
+    /// <para><b>For Beginners:</b> Each leaf gives a separate correction. More leaves can capture finer
+    /// differences but may follow noise.</para>
     /// </remarks>
     public int? MaxLeafNodes { get; set; } = 31;
 
-    /// <summary>
-    /// Gets or sets the minimum number of samples required at a leaf node.
-    /// </summary>
-    /// <value>The minimum samples per leaf, defaulting to 20.</value>
+    /// <summary>Gets or sets the fewest training rows in a leaf.</summary>
+    /// <value>Defaults to 20. Use less for datasets of a few hundred rows or fewer.</value>
     /// <remarks>
-    /// <para>
-    /// A split will only be made if it leaves at least this many samples in each child.
-    /// Higher values prevent the tree from learning overly specific patterns.
-    /// </para>
-    /// <para><b>For Beginners:</b> This ensures each "final answer" in the tree is based
-    /// on at least this many training examples. If a potential split would create a leaf
-    /// with fewer samples, that split is rejected.
-    ///
-    /// - Lower values (1-10): More detailed splits, higher overfitting risk
-    /// - Higher values (20-50): More robust predictions, may miss fine details
-    ///
-    /// This acts as regularization, preventing the model from memorizing individual
-    /// training examples.
-    /// </para>
+    /// <para><b>For Beginners:</b> Raise this to keep a few unusual rows from determining a correction on their
+    /// own.</para>
     /// </remarks>
     public int MinSamplesLeaf { get; set; } = 20;
 
-    /// <summary>
-    /// Gets or sets the L2 regularization parameter.
-    /// </summary>
-    /// <value>The L2 regularization strength, defaulting to 0.</value>
+    /// <summary>Gets or sets the L1 penalty on leaf values: weak leaves become 0 and the others smaller.</summary>
+    /// <value>
+    /// Defaults to 0. Gradient sums move this far towards 0 before they count, as with LightGBM's lambda_l1.
+    /// With the absolute and quantile losses it affects the splits only, as <see cref="L2Regularization"/> does.
+    /// </value>
     /// <remarks>
-    /// <para>
-    /// Adds a penalty proportional to the square of leaf values, encouraging smaller
-    /// predictions. Higher values increase regularization.
-    /// </para>
-    /// <para><b>For Beginners:</b> L2 regularization penalizes extreme predictions,
-    /// encouraging the model to make more moderate, stable predictions.
-    ///
-    /// - 0: No regularization (default)
-    /// - Small values (0.001-0.1): Mild regularization
-    /// - Larger values (1-10): Strong regularization
-    ///
-    /// Use this if your model is overfitting (good training score, poor validation score).
-    /// </para>
+    /// <para><b>For Beginners:</b> Raise L1 to suppress small corrections entirely. L2 instead reduces the size of
+    /// corrections gradually.</para>
     /// </remarks>
-    public double L2Regularization { get; set; } = 0;
+    public double L1Regularization { get; set; }
+
+    /// <summary>Gets or sets the L2 penalty on leaf values.</summary>
+    /// <value>Defaults to 0.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Raise L2 to reduce large corrections, especially in leaves with few rows. Too
+    /// much can hide useful patterns.</para>
+    /// </remarks>
+    public double L2Regularization { get; set; }
+
+    /// <summary>Gets or sets the share of the features drawn at random for each split, above 0 and at most 1.</summary>
+    /// <value>Defaults to 1, every feature.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A smaller fraction makes the trees consider different features and reduces the
+    /// work per split.</para>
+    /// </remarks>
+    [PaperDefault(1.0, Source = "Chen and Guestrin 2016, Sec. 6.2: no column subsampling")]
+    public double MaxFeatures { get; set; } = 1.0;
+
+    /// <summary>Gets or sets the indices of the categorical features, or null for none.</summary>
+    /// <value>
+    /// Defaults to null. Any numbers can stand for the categories, up to <see cref="MaxBins"/> of them. A category that
+    /// training did not see is treated as missing.
+    /// </value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> List columns whose numbers stand for names, such as product codes, so the model
+    /// can group them without assuming an order.</para>
+    /// </remarks>
+    public int[]? CategoricalFeatures { get; set; }
 
     /// <summary>
-    /// Gets or sets the minimum improvement required to make a split.
+    /// Gets or sets one entry per feature: 1 where the prediction may only rise with the feature, -1 where it may only
+    /// fall, 0 for no constraint.
     /// </summary>
-    /// <value>The minimum gain to split, defaulting to 0.</value>
+    /// <value>Defaults to null, no constraints.</value>
     /// <remarks>
-    /// <para>
-    /// A split is only made if it improves the loss by at least this amount. Acts as
-    /// pre-pruning to prevent splits that provide minimal benefit.
-    /// </para>
-    /// <para><b>For Beginners:</b> This prevents the tree from making splits that don't
-    /// help much. If a potential split only improves predictions by a tiny amount,
-    /// it's probably not worth the added complexity.
-    ///
-    /// - 0: Allow all beneficial splits (default)
-    /// - Small values (0.001-0.01): Filter out marginal improvements
-    /// - Larger values (0.1+): Only allow substantial improvements
-    ///
-    /// This is another form of regularization that can reduce overfitting.
-    /// </para>
+    /// <para><b>For Beginners:</b> Use 1 for a feature whose increase should never lower the prediction, -1 for
+    /// the opposite rule and 0 for no rule.</para>
     /// </remarks>
-    public double MinGainToSplit { get; set; } = 0;
+    public int[]? MonotonicConstraints { get; set; }
 
     /// <summary>
-    /// Gets or sets the fraction of samples to use for each tree (row subsampling).
+    /// Gets or sets the groups of feature indices that may be used together on a path, or null for no limit. Features
+    /// in no group form a group of their own.
     /// </summary>
-    /// <value>The subsample fraction, defaulting to 1.0 (use all samples).</value>
+    /// <value>Defaults to null.</value>
     /// <remarks>
-    /// <para>
-    /// Implements stochastic gradient boosting by training each tree on a random subset
-    /// of the data. Values less than 1.0 add randomness and can reduce overfitting.
-    /// </para>
-    /// <para><b>For Beginners:</b> This randomly selects a portion of your data to train
-    /// each tree. Using 0.8 means each tree sees a different 80% of the data.
-    ///
-    /// Benefits of subsampling:
-    /// - Reduces overfitting
-    /// - Speeds up training
-    /// - Can improve generalization
-    ///
-    /// Common values: 0.5-0.9. Start with 1.0 and reduce if overfitting.
-    /// </para>
+    /// <para><b>For Beginners:</b> Group features that may work together on one path. Smaller groups make the
+    /// resulting rules simpler.</para>
     /// </remarks>
-    public double SubsampleRatio { get; set; } = 1.0;
+    public int[][]? InteractionConstraints { get; set; }
 
     /// <summary>
-    /// Gets or sets the fraction of features to consider for each split.
+    /// Gets or sets whether training stops when the loss no longer improves; null turns this on above 10,000 rows.
     /// </summary>
-    /// <value>The feature fraction, defaulting to 1.0 (use all features).</value>
+    /// <value>Defaults to null.</value>
     /// <remarks>
-    /// <para>
-    /// Limits the features considered at each split to a random subset. This adds
-    /// diversity to trees and can reduce overfitting.
-    /// </para>
-    /// <para><b>For Beginners:</b> This randomly limits which features each split can use.
-    /// Using 0.5 means each split considers only 50% of available features.
-    ///
-    /// Benefits of feature subsampling:
-    /// - Reduces correlation between trees
-    /// - Can handle many features efficiently
-    /// - Often improves generalization
-    ///
-    /// Common values: 0.5-1.0. More useful when you have many features.
-    /// </para>
+    /// <para><b>For Beginners:</b> Enable this to stop adding trees when the monitored loss stops improving.
+    /// Disable it to run all rounds.</para>
     /// </remarks>
-    public double ColsampleByTree { get; set; } = 1.0;
+    public bool? UseEarlyStopping { get; set; }
 
-    /// <summary>
-    /// Gets or sets whether to use early stopping to prevent overfitting.
-    /// </summary>
-    /// <value>True to enable early stopping, defaulting to false.</value>
+    /// <summary>Gets or sets the share of the rows held out to measure the loss for early stopping, below 1.</summary>
+    /// <value>Defaults to 0.1. With 0 every row trains and early stopping watches the training loss.</value>
     /// <remarks>
-    /// <para>
-    /// When enabled, training stops if validation performance doesn't improve for
-    /// EarlyStoppingRounds consecutive iterations. Requires validation data to be provided.
-    /// </para>
-    /// <para><b>For Beginners:</b> Early stopping monitors how well the model performs on
-    /// data it hasn't seen during training. If performance stops improving, training stops
-    /// early to prevent overfitting.
-    ///
-    /// This is very useful because:
-    /// - You don't need to guess the right number of iterations
-    /// - Saves training time
-    /// - Often produces better models
-    ///
-    /// Enable this when you have validation data available.
-    /// </para>
+    /// <para><b>For Beginners:</b> Hold out a larger share for a more stable progress check, at the cost of fewer
+    /// examples for fitting.</para>
     /// </remarks>
-    public bool UseEarlyStopping { get; set; } = false;
+    public double ValidationFraction { get; set; } = 0.1;
 
-    /// <summary>
-    /// Gets or sets the number of rounds to wait for improvement before stopping.
-    /// </summary>
-    /// <value>The early stopping patience, defaulting to 10.</value>
+    /// <summary>Gets or sets the number of iterations without improvement after which training stops.</summary>
+    /// <value>Defaults to 10.</value>
     /// <remarks>
-    /// <para>
-    /// If validation performance doesn't improve for this many consecutive iterations,
-    /// training stops. Only used when UseEarlyStopping is true.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is how patient the algorithm is while waiting
-    /// for improvement. With a value of 10, training stops if no improvement is seen
-    /// for 10 consecutive trees.
-    ///
-    /// - Lower values (5): Stops quickly, may stop too early
-    /// - Higher values (20-50): More patient, less likely to stop prematurely
-    ///
-    /// If your validation score is noisy, use a higher patience value.
-    /// </para>
+    /// <para><b>For Beginners:</b> Allow more rounds if progress is uneven. Fewer rounds stop training sooner when
+    /// improvement stalls.</para>
     /// </remarks>
     public int EarlyStoppingRounds { get; set; } = 10;
 
-    /// <summary>
-    /// Parameterless constructor used when options are built up via object
-    /// initializers. Kept so that <c>new HistGradientBoostingOptions { ... }</c>
-    /// continues to work alongside the copy constructor.
-    /// </summary>
-    public HistGradientBoostingOptions() { }
+    /// <summary>Gets or sets how much the loss must fall to count as an improvement.</summary>
+    /// <value>Defaults to 1e-7.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Increasing this value makes tiny improvements count as a pause in
+    /// progress.</para>
+    /// </remarks>
+    public double Tolerance { get; set; } = 1e-7;
 
     /// <summary>
-    /// Copy constructor. Copies every option — including inherited
-    /// <see cref="ModelOptions"/> members (e.g., <c>Seed</c>) — into this
-    /// instance. Used by <see cref="Clone"/> and by
-    /// <c>HistGradientBoostingRegression.DeepCopy</c> to guarantee the
-    /// clone starts from a byte-identical configuration; missing inherited
-    /// members would cause the clone to silently drift away from the
-    /// original (e.g., lose the reproducibility seed), which is a
-    /// data-loss bug even before deserialization restores the serialized
-    /// fields.
+    /// Gets or sets whether a trained model blends the two sides of every split near its threshold when it predicts.
     /// </summary>
-    /// <param name="other">The options instance to copy from. Must not be <see langword="null"/>.</param>
+    /// <value>Default is false: hard splits.</value>
+    /// <remarks>
+    /// Each split sends a row left with weight <c>sigma((threshold - x) / temperature)</c> and right with the rest.
+    /// Training always uses hard splits, so this can be changed without training again.
+    /// <para><b>For Beginners:</b> Enable this to blend the predictions on either side of a numeric cutoff,
+    /// reducing abrupt jumps for similar inputs.</para>
+    /// </remarks>
+    public bool UseSoftTree { get; set; }
+
+    /// <summary>
+    /// Gets or sets how wide the blending around a threshold is when <see cref="UseSoftTree"/> is set. Values near 0 give
+    /// the hard splits back. A categorical split always stays hard.
+    /// </summary>
+    /// <value>Default is 1.0.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> With soft prediction enabled, larger values blend predictions farther from each
+    /// cutoff. Small values keep decisions sharper.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is zero, negative, NaN or infinite.</exception>
+    public double SoftTreeTemperature
+    {
+        get => _softTreeTemperature;
+        set
+        {
+            SoftSplit.ValidateTemperature(value);
+            _softTreeTemperature = value;
+        }
+    }
+
+    private double _softTreeTemperature = 1.0;
+
+    /// <summary>
+    /// Gets or sets whether <see cref="SoftTreeTemperature"/> is relative to the spread of each column.
+    /// </summary>
+    /// <value>Default is false: the temperature is in the units of the column a split tests.</value>
+    /// <remarks>
+    /// <para>
+    /// When true, the temperature at a split is <see cref="SoftTreeTemperature"/> times the spread of that split's column
+    /// in the training data (see <see cref="SoftTreeSpread"/>), so one value suits columns on very different scales. The
+    /// spreads are saved with the model, and the setting can be changed after training.
+    /// </para>
+    /// <para><b>For Beginners:</b> Turn this on when some columns hold large numbers (such as income) and others small
+    /// ones (such as age), and you want the same amount of smoothing for all of them.</para>
+    /// </remarks>
+    public bool ScaleSoftTreeTemperature { get; set; }
+
+    /// <summary>
+    /// Gets or sets how the spread of a column is measured for <see cref="ScaleSoftTreeTemperature"/>.
+    /// </summary>
+    /// <value>Default is the standard deviation. It has no effect while the temperature is not relative.</value>
+    /// <remarks>
+    /// Missing and infinite values do not count. A column with extreme outliers has a large standard deviation, and so
+    /// very soft splits; the interquartile range avoids that.
+    /// <para><b>For Beginners:</b> When scaling the temperature by each column, use standard deviation for typical
+    /// data or the interquartile range to reduce the influence of outliers.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is not defined.</exception>
+    public SoftTreeSpread SoftTreeSpread
+    {
+        get => _softTreeSpread;
+        set
+        {
+            SoftSplit.ValidateSpread(value);
+            _softTreeSpread = value;
+        }
+    }
+
+    private SoftTreeSpread _softTreeSpread;
+
+    /// <summary>Gets or sets the number of threads; a negative number counts back from the processor count.</summary>
+    /// <value>Defaults to -1, every processor. The trained model does not depend on it.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Reduce the worker count to leave processor time available for other
+    /// tasks.</para>
+    /// </remarks>
+    public int NJobs { get; set; } = -1;
+
+    /// <summary>Creates options with the default settings.</summary>
+    public HistGradientBoostingOptions()
+    {
+    }
+
+    /// <summary>Creates options that copy every setting of <paramref name="other"/>.</summary>
+    /// <param name="other">The options to copy.</param>
     public HistGradientBoostingOptions(HistGradientBoostingOptions other)
     {
         if (other is null) throw new ArgumentNullException(nameof(other));
 
-        // Inherited ModelOptions state — must be copied explicitly because
-        // C# object initializers on a derived type do NOT touch base members.
         Seed = other.Seed;
-
-        // Derived members
+        Loss = other.Loss;
+        Quantile = other.Quantile;
         MaxBins = other.MaxBins;
         NumberOfIterations = other.NumberOfIterations;
         LearningRate = other.LearningRate;
         MaxDepth = other.MaxDepth;
         MaxLeafNodes = other.MaxLeafNodes;
         MinSamplesLeaf = other.MinSamplesLeaf;
+        L1Regularization = other.L1Regularization;
         L2Regularization = other.L2Regularization;
-        MinGainToSplit = other.MinGainToSplit;
-        SubsampleRatio = other.SubsampleRatio;
-        ColsampleByTree = other.ColsampleByTree;
+        MaxFeatures = other.MaxFeatures;
+        CategoricalFeatures = (int[]?)other.CategoricalFeatures?.Clone();
+        MonotonicConstraints = (int[]?)other.MonotonicConstraints?.Clone();
+        InteractionConstraints = other.InteractionConstraints?.Select(group => (int[])group.Clone()).ToArray();
         UseEarlyStopping = other.UseEarlyStopping;
+        ValidationFraction = other.ValidationFraction;
         EarlyStoppingRounds = other.EarlyStoppingRounds;
+        Tolerance = other.Tolerance;
+        NJobs = other.NJobs;
+        UseSoftTree = other.UseSoftTree;
+        SoftTreeTemperature = other.SoftTreeTemperature;
+        ScaleSoftTreeTemperature = other.ScaleSoftTreeTemperature;
+        SoftTreeSpread = other.SoftTreeSpread;
     }
 
-    /// <summary>
-    /// Returns a deep copy of this options instance. Delegates to the copy
-    /// constructor so every configuration value — including inherited
-    /// <see cref="ModelOptions"/> state — is preserved. Used by
-    /// <c>HistGradientBoostingRegression.DeepCopy</c> to ensure the cloned
-    /// model owns an independent options object.
-    /// </summary>
+    /// <summary>Creates a copy of these options.</summary>
+    /// <returns>The copy.</returns>
     public HistGradientBoostingOptions Clone() => new(this);
 }
