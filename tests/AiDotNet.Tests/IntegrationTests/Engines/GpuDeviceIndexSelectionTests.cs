@@ -17,13 +17,95 @@ using Xunit;
 
 namespace AiDotNet.Tests.IntegrationTests.Engines;
 
-/// <summary>
-/// <see cref="GpuAccelerationConfig.DeviceIndex"/> selects the CUDA device a build runs on. Needs two CUDA devices; skips
-/// otherwise.
-/// </summary>
+/// <summary>Builds select an engine for their own execution context and leave the caller's engine in place.</summary>
 [Collection("EngineCurrentGlobalState")]
 public class GpuDeviceIndexSelectionTests
 {
+    // An explicit CPU build selects the plain CPU engine, even when its caller supplied a custom engine.
+    private sealed class CallerEngine : CpuEngine { }
+
+    private static NeuralNetwork<float> Model()
+    {
+        var layers = new List<ILayer<float>>
+        {
+            new DenseLayer<float>(4, (IActivationFunction<float>)new TanhActivation<float>()),
+            new DenseLayer<float>(2, (IActivationFunction<float>)new IdentityActivation<float>())
+        };
+        var architecture = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+            complexity: NetworkComplexity.Simple, inputSize: 3, outputSize: 2, layers: layers);
+        return new NeuralNetwork<float>(architecture, lossFunction: new MeanSquaredErrorLoss<float>());
+    }
+
+    private static IAiModelBuilder<float, Tensor<float>, Tensor<float>> Build(
+        NeuralNetwork<float> model, GpuAccelerationConfig config, Func<Task> observe)
+    {
+        var loader = new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(8, async (i, _) =>
+        {
+            await observe();
+            return (new Tensor<float>(new[] { 3 }, new Vector<float>(new float[] { i, 1 - i, 0.5f * i })),
+                new Tensor<float>(new[] { 2 }, new Vector<float>(new float[] { 0.1f * i, -0.1f * i })));
+        }, 4);
+        return new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(model)
+            .ConfigureLossFunction(new MeanSquaredErrorLoss<float>())
+            .ConfigureDataLoader(loader, new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 1 })
+            .ConfigureGpuAcceleration(config);
+    }
+
+    [Fact]
+    public async Task ConcurrentBuilds_KeepDistinctEnginesAcrossLoaderAwaits()
+    {
+        var caller = new CallerEngine();
+        var baseline = AiDotNetEngine.Current;
+        var first = new TaskCompletionSource<IEngine>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new TaskCompletionSource<IEngine>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (AiDotNetEngine.UseInCurrentContext(caller))
+        {
+            async Task Run(TaskCompletionSource<IEngine> mine, Task<IEngine> other)
+            {
+                using var model = Model();
+                var config = new GpuAccelerationConfig { UsageLevel = GpuUsageLevel.AlwaysCpu };
+                using var result = await Build(model, config, async () =>
+                {
+                    var selected = Assert.IsType<CpuEngine>(AiDotNetEngine.Current);
+                    mine.TrySetResult(selected);
+                    Assert.Same(other, await Task.WhenAny(other, Task.Delay(TimeSpan.FromSeconds(30))));
+                    Assert.NotSame(selected, await other);
+                    await Task.Yield();
+                    Assert.Same(await mine.Task, AiDotNetEngine.Current);
+                }).BuildAsync();
+                Assert.Same(caller, AiDotNetEngine.Current);
+            }
+
+            await Task.WhenAll(Task.Run(() => Run(first, second.Task)), Task.Run(() => Run(second, first.Task)));
+            Assert.True(first.Task.IsCompleted && second.Task.IsCompleted);
+            Assert.Same(caller, AiDotNetEngine.Current);
+        }
+        Assert.Same(baseline, AiDotNetEngine.Current);
+    }
+
+    [Fact]
+    public async Task FailureDuringBuild_RestoresCallerAndProcessEngines()
+    {
+        var baseline = AiDotNetEngine.Current;
+        var caller = new CallerEngine();
+        using (AiDotNetEngine.UseInCurrentContext(caller))
+        {
+            using var model = Model();
+            var failure = new InvalidOperationException("Diagnostic callback failed");
+            var builder = Build(model, new GpuAccelerationConfig { UsageLevel = GpuUsageLevel.AlwaysCpu },
+                () => Task.CompletedTask).ReportAccelerationStatus(_ =>
+                {
+                    Assert.IsType<CpuEngine>(AiDotNetEngine.Current);
+                    throw failure;
+                });
+            Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => builder.BuildAsync()));
+            Assert.Same(caller, AiDotNetEngine.Current);
+        }
+        Assert.Same(baseline, AiDotNetEngine.Current);
+    }
+
     private static bool HasSecondCudaDevice()
     {
         if (!CudaBackend.IsCudaAvailable) return false;
@@ -35,65 +117,48 @@ public class GpuDeviceIndexSelectionTests
     public async Task DeviceIndexOne_TrainsOnTheSecondDevice()
     {
         Skip.IfNot(HasSecondCudaDevice(), "Needs two CUDA devices.");
-        var saved = AiDotNetEngine.Current;
-        // The test assembly sets the AIDOTNET_DISABLE_GPU opt-out at load; this test lifts it for its build.
         var disableGpu = Environment.GetEnvironmentVariable("AIDOTNET_DISABLE_GPU");
         try
         {
             Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", null);
-            AiDotNetEngine.Current = new CpuEngine();
-
-            var layers = new List<ILayer<float>> { new DenseLayer<float>(4, (IActivationFunction<float>)new TanhActivation<float>()), new DenseLayer<float>(2, (IActivationFunction<float>)new IdentityActivation<float>()) };
-            var architecture = new NeuralNetworkArchitecture<float>(
-                inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
-                complexity: NetworkComplexity.Simple, inputSize: 3, outputSize: 2, layers: layers);
-            using var model = new NeuralNetwork<float>(architecture, lossFunction: new MeanSquaredErrorLoss<float>());
-            var xs = new Tensor<float>[8];
-            var ys = new Tensor<float>[8];
-            for (int i = 0; i < xs.Length; i++)
+            var caller = AiDotNetEngine.Current;
+            using var model = Model();
+            int? observed = null;
+            using var result = await Build(model, new GpuAccelerationConfig { DeviceIndex = 1 }, () =>
             {
-                xs[i] = new Tensor<float>(new[] { 3 }, new Vector<float>(new float[] { i, 1 - i, 0.5f * i }));
-                ys[i] = new Tensor<float>(new[] { 2 }, new Vector<float>(new float[] { 0.1f * i, -0.1f * i }));
-            }
+                observed = GpuDeviceSelection.CurrentCudaDeviceOrdinal();
+                return Task.CompletedTask;
+            }).BuildAsync();
+            Assert.Equal(1, observed);
+            Assert.Same(caller, AiDotNetEngine.Current);
 
-            await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
-                .ConfigureModel(model)
-                .ConfigureLossFunction(new MeanSquaredErrorLoss<float>())
-                .ConfigureDataLoader(
-                    new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(xs.Length, (i, _) => Task.FromResult((xs[i], ys[i])), 4),
-                    new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 1 })
-                .ConfigureGpuAcceleration(new GpuAccelerationConfig { DeviceIndex = 1 })
-                .BuildAsync();
-
-            Assert.Equal(1, GpuDeviceSelection.CurrentCudaDeviceOrdinal());
-            var a = new Tensor<float>(new[] { 2, 2 }, new Vector<float>(new float[] { 1, 2, 3, 4 }));
-            Assert.Equal(new float[] { 7, 10, 15, 22 }, AiDotNetEngine.Current.TensorMatMul(a, a).ToArray());
-
-            // Asking for device 0 moves it back.
-            GpuDeviceSelection.ApplyRequestedDevice(new GpuAccelerationConfig { DeviceIndex = 0 });
-            Assert.Equal(0, GpuDeviceSelection.CurrentCudaDeviceOrdinal());
+            using var first = GpuDeviceSelection.Acquire(new GpuAccelerationConfig { DeviceIndex = 0 });
+            using (first.Enter()) Assert.Equal(0, GpuDeviceSelection.CurrentCudaDeviceOrdinal());
+            Assert.Same(caller, AiDotNetEngine.Current);
         }
         finally
         {
             Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", disableGpu);
-            AiDotNetEngine.Current = saved;
         }
     }
 
     [SkippableFact]
-    public void MissingDevice_FallsBackWithoutThrowing()
+    public void MissingDevice_FallsBackToFirstWithoutChangingCaller()
     {
         Skip.IfNot(CudaBackend.IsCudaAvailable, "Needs CUDA.");
-        var saved = AiDotNetEngine.Current;
+        var disabled = Environment.GetEnvironmentVariable("AIDOTNET_DISABLE_GPU");
         try
         {
-            AiDotNetEngine.Current = new CpuEngine();
-            GpuDeviceSelection.ApplyRequestedDevice(new GpuAccelerationConfig { DeviceIndex = 64 });
-            Assert.Null(GpuDeviceSelection.CurrentCudaDeviceOrdinal());
+            Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", null);
+            var caller = AiDotNetEngine.Current;
+            using var selected = GpuDeviceSelection.Acquire(
+                new GpuAccelerationConfig { DeviceIndex = 64, DeviceType = GpuDeviceType.CUDA });
+            using (selected.Enter()) Assert.Equal(0, GpuDeviceSelection.CurrentCudaDeviceOrdinal());
+            Assert.Same(caller, AiDotNetEngine.Current);
         }
         finally
         {
-            AiDotNetEngine.Current = saved;
+            Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", disabled);
         }
     }
 
@@ -101,6 +166,6 @@ public class GpuDeviceIndexSelectionTests
     public void NegativeIndex_Throws()
     {
         Assert.Throws<ArgumentOutOfRangeException>(
-            () => GpuDeviceSelection.ApplyRequestedDevice(new GpuAccelerationConfig { DeviceIndex = -1 }));
+            () => GpuDeviceSelection.Acquire(new GpuAccelerationConfig { DeviceIndex = -1 }));
     }
 }

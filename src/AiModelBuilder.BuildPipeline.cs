@@ -3462,9 +3462,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 "augmentation is wired through the optimizer's per-batch hooks.");
         }
 
-        // Apply GPU configuration first
-        ApplyGpuConfiguration();
-
         // Apply memory management configuration (gradient checkpointing, etc.)
         ApplyMemoryConfiguration();
 
@@ -5922,9 +5919,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var profilerSession = CreateProfilerSession();
         using var _ = profilerSession?.Scope("BuildSupervisedInternalAsync");
         ValidateLossAttributionConfiguration();
-
-        // Apply GPU configuration first (before any operations that might use GPU)
-        ApplyGpuConfiguration();
 
         // Push configured training components into the model/optimizer before anything trains.
         AdoptModelOptimizer();

@@ -1508,6 +1508,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         ResetPerBuildRobustnessState();
         ThrowIfRowDataNeverReachesTraining();
 
+        // The scope flows through every build route and its workers. Only the result retains the engine on success.
+        using var lease = ApplyGpuConfigurationCore();
+        using var engineScope = lease.Enter();
+        ReportAccelerationIfRequested();
+        var result = await BuildOnSelectedEngineAsync(cancellationToken).ConfigureAwait(false);
+        result.BindModelEngine(lease, _gpuAccelerationConfig?.EnableForInference ?? true);
+        return result;
+    }
+
+    private async Task<AiModelResult<T, TInput, TOutput>> BuildOnSelectedEngineAsync(CancellationToken cancellationToken)
+    {
+
         // Propagate the builder's license key to ModelPersistenceGuard so it can
         // validate during serialize/deserialize operations within BuildAsync.
         using var licenseScope = Helpers.ModelPersistenceGuard.SetActiveLicenseKey(_licenseKey);
@@ -1728,9 +1740,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // Wire document transformers for inference-only builds
         ConfigureDocumentTransformers(_model);
-
-        // Ensure inference-only builds still honor configured GPU acceleration.
-        ApplyGpuConfiguration();
 
         var optimizationResult = new OptimizationResult<T, TInput, TOutput>
         {
@@ -2096,9 +2105,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var profilerSession = CreateProfilerSession();
         using var _ = profilerSession?.Scope("BuildMetaLearningInternalAsync");
 
-        // Apply GPU configuration first
-        ApplyGpuConfiguration();
-
         // Apply memory management configuration (gradient checkpointing, etc.)
         ApplyMemoryConfiguration();
 
@@ -2240,7 +2246,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var profilerSession = CreateProfilerSession();
         using var _ = profilerSession?.Scope("BuildSelfSupervisedInternalAsync");
 
-        ApplyGpuConfiguration();
         ApplyMemoryConfiguration();
 
         if (_model is not IFullModel<T, TInput, TOutput> model)
@@ -2584,9 +2589,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Create profiler session if profiling is enabled
         var profilerSession = CreateProfilerSession();
         using var _ = profilerSession?.Scope("BuildRLInternalAsync");
-
-        // Apply GPU configuration first (before any operations that might use GPU)
-        ApplyGpuConfiguration();
 
         // Apply memory management configuration (gradient checkpointing, etc.)
         ApplyMemoryConfiguration();
@@ -3126,6 +3128,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new FileNotFoundException($"Model file not found: {filePath}", filePath);
         }
 
+        using var lease = AcquireInferenceEngine();
+        using var engineScope = lease.Enter();
+        var loaded = LoadOnSelectedEngine(filePath);
+        loaded.BindModelEngine(lease);
+        return loaded;
+    }
+
+    private AiModelResult<T, TInput, TOutput> LoadOnSelectedEngine(string filePath)
+    {
+
         // Resolve encryption key and validate license/trial
         string? resolvedKey = LicenseKeyResolver.Resolve(_licenseKey);
         byte[]? decryptionToken = null;
@@ -3237,7 +3249,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         using (ModelPersistenceGuard.InternalOperation())
         {
-            return DeserializeModel(decryptedPayload);
+            return DeserializeOnSelectedEngine(decryptedPayload);
         }
     }
 
