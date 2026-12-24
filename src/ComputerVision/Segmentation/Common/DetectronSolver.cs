@@ -63,9 +63,18 @@ internal sealed record DetectronSolver(double LearningRate, double WeightDecay, 
         var visited = new HashSet<object>(TensorReferenceComparer<object>.Instance);
         foreach (var module in modules) Walk(module, normTensors, offsetTensors, positionTables, visited);
 
+        // The masks are one entry per scalar parameter, so they are allocated once at their exact length and filled per
+        // tensor. Growing a List<T> by AddRange and copying it out with ToArray held up to four model-sized buffers per
+        // mask at once (the doubled list capacity, the array, and the vector's copy of it): for OneFormer Swin-L
+        // (219M parameters) that was gigabytes of transient garbage on top of the model, and it ran out of memory.
         var ops = MathHelper.GetNumericOperations<T>();
-        var rates = new List<T>();
-        var decays = new List<T>();
+        int total = 0;
+        foreach (var p in parameters) total = checked(total + p.Length);
+        var rates = new Vector<T>(total);
+        var decays = new Vector<T>(total);
+        var rateSpan = rates.AsWritableSpan();
+        var decaySpan = decays.AsWritableSpan();
+        int offset = 0;
         foreach (var p in parameters)
         {
             double rate = backboneTensors.Contains(p) ? BackboneMultiplier : offsetTensors.Contains(p) ? SamplingOffsetMultiplier
@@ -74,13 +83,14 @@ internal sealed record DetectronSolver(double LearningRate, double WeightDecay, 
             // the backbones here do not build), whatever WEIGHT_DECAY_NORM and WEIGHT_DECAY_EMBED say.
             bool noDecay = (NoNormDecay && normTensors.Contains(p)) || (NoEmbeddingDecay && embeddingTensors.Contains(p))
                 || positionTables.Contains(p);
-            rates.AddRange(Enumerable.Repeat(ops.FromDouble(rate), p.Length));
-            decays.AddRange(Enumerable.Repeat(noDecay ? ops.Zero : ops.One, p.Length));
+            rateSpan.Slice(offset, p.Length).Fill(ops.FromDouble(rate));
+            decaySpan.Slice(offset, p.Length).Fill(noDecay ? ops.Zero : ops.One);
+            offset += p.Length;
         }
 
         var options = (AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>)optimizer.GetOptions();
-        options.LearningRateMask = new Vector<T>(rates.ToArray());
-        options.WeightDecayMask = new Vector<T>(decays.ToArray());
+        options.LearningRateMask = rates;
+        options.WeightDecayMask = decays;
         options.MaskParameters = parameters;
         return optimizer;
     }
