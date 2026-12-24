@@ -133,11 +133,11 @@ public class ArimaFilesOfEarlierVersionsTests
     }
 
     [Fact]
-    public void A_regression_is_refused_because_of_the_model_it_contains()
+    public void A_regression_is_refused_because_its_inputs_were_zeros_in_training()
     {
         var model = new TimeSeriesRegression<double>(new TimeSeriesRegressionOptions<double> { LagOrder = 1 });
-        var error = Assert.Throws<InvalidOperationException>(() => model.Deserialize(SavedFile("regression")));
-        Assert.Contains("because of the time-series model it contains. This ARIMAModel", error.Message);
-        Assert.Contains("left the moving-average terms out", error.Message);
+        var error = Assert.Throws<InvalidDataException>(() => model.Deserialize(SavedFile("regression")));
+        Assert.Contains("by default to zeros", error.Message);
+        Assert.Contains("Train the model again", error.Message);
     }
 }

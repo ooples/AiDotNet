@@ -2232,8 +2232,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         return refusal;
     }
 
-    /// <summary>Whether an exception is a time-series model's refusal of a checkpoint.</summary>
-    internal static bool IsRefusedCheckpoint(Exception exception) => exception.Data.Contains(RefusedCheckpointMark);
+    private static bool IsRefusedCheckpoint(Exception exception) => exception.Data.Contains(RefusedCheckpointMark);
 
     /// <summary>Whether this model saves fitted statistics by name only, outside its parameter vector.</summary>
     private bool KeepsFittedStateOutsideParameters()

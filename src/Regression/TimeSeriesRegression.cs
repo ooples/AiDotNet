@@ -1155,6 +1155,7 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
                 // IncludeTrend, which is what Trend = Auto does.
                 _options.Trend = AutoRegressiveTrend.Auto;
                 legacyModelDataLength = afterModelType;
+                RefuseWronglyFittedFile(modelData, ms.Position + afterModelType);
             }
             else
             {
@@ -1167,12 +1168,12 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
             // AutoRegressive payload into the ARIMA model a default-constructed instance holds is refused by ARIMA's
             // state-format check (and would otherwise read another model's bytes).
             _timeSeriesModel = CreateErrorModel(_options);
-            LoadContained(() => base.Deserialize(baseData));
+            base.Deserialize(baseData);
 
             // Deserialize the time series model
             int modelDataLength = legacyModelDataLength ?? reader.ReadInt32();
             byte[] timeSeriesModelData = reader.ReadBytes(modelDataLength);
-            LoadContained(() => _timeSeriesModel.Deserialize(timeSeriesModelData));
+            _timeSeriesModel.Deserialize(timeSeriesModelData);
 
             // Only the current layout is read: the recursive-forecasting state, the autocorrelation-correction state
             // and the regression state all follow the inner model. A payload that ends early is refused.
@@ -1239,17 +1240,18 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
         }
     }
 
-    private void LoadContained(Action load)
+    // After the inner model, 0.237.1 and earlier wrote one byte (whether the fit was plain least squares) and then, except
+    // in their oldest files, a count, that many 8-byte targets and another count. No later layout has such a length.
+    private void RefuseWronglyFittedFile(byte[] file, long afterInnerModel)
     {
-        try
-        {
-            load();
-        }
-        catch (InvalidOperationException ex) when (TimeSeriesModelBase<T>.IsRefusedCheckpoint(ex))
-        {
-            throw new InvalidOperationException(
-                $"This {GetType().Name} cannot be loaded because of the time-series model it contains. {ex.Message}", ex);
-        }
+        if (afterInnerModel >= file.Length || (file.Length - afterInnerModel) % sizeof(double) != 1) return;
+
+        throw new InvalidDataException(
+            $"This {GetType().Name} was saved by AiDotNet 0.237.1 or earlier, " +
+            (file[afterInnerModel] != 0
+                ? "which fitted plain least squares without the lags, the trend and the seasons."
+                : "which trained on inputs that its regularization had changed (by default to zeros) but predicted from the unchanged ones.") +
+            " Train the model again and save it.");
     }
 
 }
