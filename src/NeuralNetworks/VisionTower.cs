@@ -28,9 +28,9 @@ internal sealed record VisionTowerCall<T>
     /// <summary>1 where a patch is replaced by the mask token, else 0: <c>[B, patches]</c>.</summary>
     public Tensor<T>? MaskedPatches { get; init; }
 
-    /// <summary>Called before each block with its index and input; returns the block's input. It may add tokens before the
-    /// patches.</summary>
-    public Func<int, Tensor<T>, Tensor<T>>? BeforeBlock { get; init; }
+    /// <summary>Called with the block number, tokens and class-token index (-1 without a class token). A hook may insert
+    /// tokens anywhere before the patches. Return the new tokens and the class token's updated index.</summary>
+    public Func<int, Tensor<T>, int, (Tensor<T> Tokens, int ClassTokenIndex)>? BeforeBlock { get; init; }
 
     /// <summary>What a block adds to its attention scores: <c>[B or 1, N, N]</c>, or null for nothing.</summary>
     public Func<int, Tensor<T>?>? AttentionBias { get; init; }
@@ -220,10 +220,19 @@ internal sealed class VisionTower<T> : ILayerAliasOwner<T>
         (Tensor<T>, Tensor<T>)? Turns(int rows, int columns) => c.RotaryBase is { } rotaryBase ? Rotary(rows, columns, rotaryBase) : null;
         var rotary = Turns(gh, gw);
         var windowRotary = c.WindowSize > 0 ? Turns(c.WindowSize, c.WindowSize) : null;
+        int classTokenIndex = c.ClassToken ? 0 : -1;
         var states = new List<Tensor<T>>();
         for (int i = 0; i < Blocks.Count; i++)
         {
-            if (call.BeforeBlock is { } before) x = before(i, x);
+            if (call.BeforeBlock is { } before)
+            {
+                (x, classTokenIndex) = before(i, x, classTokenIndex);
+                if (x.Rank != 3 || x.Shape[0] != b || x.Shape[2] != h || x.Shape[1] < count + c.PrefixTokens)
+                    throw new ArgumentException($"Invalid token shape before block {i}.", nameof(call));
+                int prefixLength = x.Shape[1] - count;
+                if (c.ClassToken ? classTokenIndex < 0 || classTokenIndex >= prefixLength : classTokenIndex != -1)
+                    throw new ArgumentException($"Invalid class token index {classTokenIndex} before block {i}.", nameof(call));
+            }
             if (call.HiddenStates && i == 0) states.Add(x);
             bool windowed = c.WindowSize > 0 && !c.GlobalBlocks.Contains(i);
             double dropPath = !c.DropPathIncreases ? c.DropPathRate : Blocks.Count > 1 ? c.DropPathRate * i / (Blocks.Count - 1) : 0;
@@ -231,7 +240,7 @@ internal sealed class VisionTower<T> : ILayerAliasOwner<T>
             if (call.HiddenStates) states.Add(x);
         }
         if (FinalNorm is not null) x = Rows(FinalNorm, x);
-        return new VisionTowerOutput<T>(x, Pool(x, count), states, gh, gw);
+        return new VisionTowerOutput<T>(x, Pool(x, count, classTokenIndex), states, gh, gw);
     }
 
     /// <summary>The patch tokens of <paramref name="tokens"/> (which end with the patches) as a map <c>[B, Hidden, gridHeight, gridWidth]</c>.</summary>
@@ -457,7 +466,7 @@ internal sealed class VisionTower<T> : ILayerAliasOwner<T>
         return _engine.Reshape(_engine.TensorPermute(attended, new[] { 0, 2, 1, 3 }), new[] { b, m, h });
     }
 
-    private Tensor<T>? Pool(Tensor<T> tokens, int patches)
+    private Tensor<T>? Pool(Tensor<T> tokens, int patches, int classTokenIndex)
     {
         var c = Configuration;
         int b = tokens.Shape[0], h = c.Hidden;
@@ -467,7 +476,7 @@ internal sealed class VisionTower<T> : ILayerAliasOwner<T>
             case VisionPooling.None:
                 return null;
             case VisionPooling.ClassToken:
-                pooled = _engine.Reshape(_engine.TensorSlice(tokens, new[] { 0, tokens.Shape[1] - patches - c.PrefixTokens, 0 }, new[] { b, 1, h }), new[] { b, h });
+                pooled = _engine.Reshape(_engine.TensorSlice(tokens, new[] { 0, classTokenIndex, 0 }, new[] { b, 1, h }), new[] { b, h });
                 break;
             case VisionPooling.Mean:
                 pooled = _engine.ReduceMean(_engine.TensorSlice(tokens, new[] { 0, tokens.Shape[1] - patches, 0 }, new[] { b, patches, h }), new[] { 1 }, false);

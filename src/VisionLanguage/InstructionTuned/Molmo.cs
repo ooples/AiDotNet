@@ -207,6 +207,7 @@ public partial class Molmo<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM
                 )
             );
         }
+        CaptureEncoderBoundary();
     }
 
     /// <inheritdoc />

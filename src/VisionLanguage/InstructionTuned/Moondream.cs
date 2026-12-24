@@ -194,6 +194,7 @@ public partial class Moondream<T> : VisionLanguageModelBase<T>, IInstructionTune
                 )
             );
         }
+        CaptureEncoderBoundary();
     }
 
     /// <inheritdoc />
