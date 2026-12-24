@@ -82,9 +82,7 @@ public partial class MetaCLIP<T> : VisionLanguageModelBase<T>, IContrastiveVisio
         OnnxImageEncoder = new OnnxModel<T>(imageEncoderModelPath, _options.OnnxOptions);
         if (_options.TextEncoderModelPath is { } tp && !string.IsNullOrEmpty(tp))
         {
-            if (!File.Exists(tp))
-                throw new FileNotFoundException($"Text ONNX not found: {tp}", tp);
-            OnnxTextEncoder = new OnnxModel<T>(tp, _options.OnnxOptions);
+            OnnxTextEncoder = new OnnxModel<T>(OptionPath.RequireFile(tp, "MetaCLIPOptions.TextEncoderModelPath"), _options.OnnxOptions);
         }
         _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();

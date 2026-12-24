@@ -106,9 +106,7 @@ public partial class MedCLIP<T> : VisionLanguageModelBase<T>, IContrastiveVision
         OnnxImageEncoder = new OnnxModel<T>(imageEncoderModelPath, _options.OnnxOptions);
         if (_options.TextEncoderModelPath is { } tp && !string.IsNullOrEmpty(tp))
         {
-            if (!File.Exists(tp))
-                throw new FileNotFoundException($"Text ONNX not found: {tp}", tp);
-            OnnxTextEncoder = new OnnxModel<T>(tp, _options.OnnxOptions);
+            OnnxTextEncoder = new OnnxModel<T>(OptionPath.RequireFile(tp, "MedCLIPOptions.TextEncoderModelPath"), _options.OnnxOptions);
         }
         _tokenizer = CreateTokenizer();
         InitializeLayers();
@@ -479,7 +477,7 @@ public partial class MedCLIP<T> : VisionLanguageModelBase<T>, IContrastiveVision
     private ITokenizer CreateTokenizer()
     {
         if (!string.IsNullOrWhiteSpace(_options.TokenizerDirectory))
-            return HuggingFaceTokenizerLoader.LoadFromDirectory((_options.TokenizerDirectory ?? throw new InvalidOperationException("_options.TokenizerDirectory is null where it is required.")));
+            return HuggingFaceTokenizerLoader.LoadFromDirectory(OptionPath.RequireDirectory(_options.TokenizerDirectory, "MedCLIPOptions.TokenizerDirectory"));
 
         // Offline/randomly initialized models use a deterministic BERT-compatible fallback.
         // A pretrained MedCLIP checkpoint must set TokenizerDirectory so token IDs match

@@ -1,3 +1,4 @@
+using AiDotNet.Helpers;
 using System.IO;
 using AiDotNet.Tokenization.Algorithms;
 
@@ -24,9 +25,9 @@ internal sealed class LlmPromptTokenizer
     }
 
     /// <summary>Builds the tokenizer from a model file or its bytes, or the byte-piece tokenizer when neither is given.</summary>
-    internal static LlmPromptTokenizer Create(string? path, byte[]? bytes, int bosId, int byteOffset)
+    internal static LlmPromptTokenizer Create(string? path, byte[]? bytes, string pathOption, int bosId, int byteOffset)
     {
-        var data = bytes ?? (path is { Length: > 0 } ? File.ReadAllBytes(path) : null);
+        var data = bytes ?? (path is { Length: > 0 } ? File.ReadAllBytes(OptionPath.RequireFile(path, pathOption)) : null);
         return new LlmPromptTokenizer(data is null ? null : new SentencePieceModel(data), bosId, byteOffset);
     }
 

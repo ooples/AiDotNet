@@ -120,7 +120,10 @@ public abstract partial class FinancialBertModelBase<T> : FinancialNLPModelBase<
 
     /// <summary>The folder holding a checkpoint, given the folder or a file inside it.</summary>
     private static string CheckpointDirectory(string path)
-        => System.IO.Directory.Exists(path) ? path : System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path)) ?? path;
+    {
+        path = OptionPath.RequireFileOrDirectory(path, "FinancialBertEncoderOptions.PretrainedModelPath");
+        return System.IO.Directory.Exists(path) ? path : System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path)) ?? path;
+    }
 
     /// <inheritdoc/>
     /// <remarks>

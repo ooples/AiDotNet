@@ -117,7 +117,7 @@ public partial class PixelLM<T> : Common.ReferringSegmentationBase<T>
     /// <summary>The CLIP tower, LLM and pixel decoder.</summary>
     internal PixelLMNetwork<T> Network => _network ?? throw new InvalidOperationException("PixelLM has no native network in ONNX mode.");
 
-    private LlmPromptTokenizer Tokenizer => _tokenizer ??= LlmPromptTokenizer.Create(_options.TokenizerPath, _options.TokenizerModel, bosId: 1, byteOffset: 3);
+    private LlmPromptTokenizer Tokenizer => _tokenizer ??= LlmPromptTokenizer.Create(_options.TokenizerPath, _options.TokenizerModel, "PixelLMOptions.TokenizerPath", bosId: 1, byteOffset: 3);
 
     /// <inheritdoc/>
     /// <remarks>

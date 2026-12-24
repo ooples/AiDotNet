@@ -118,7 +118,7 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
     /// <summary>CLIP, Phi-3, SAM and <c>text_hidden_fcs</c>.</summary>
     internal LisaNetwork<T> Network => _network ?? throw new InvalidOperationException("VideoLISA has no native network in ONNX mode.");
 
-    private LlmPromptTokenizer Tokenizer => _tokenizer ??= LlmPromptTokenizer.Create(_options.TokenizerPath, _options.TokenizerModel, bosId: 1, byteOffset: 3);
+    private LlmPromptTokenizer Tokenizer => _tokenizer ??= LlmPromptTokenizer.Create(_options.TokenizerPath, _options.TokenizerModel, "VideoLISAOptions.TokenizerPath", bosId: 1, byteOffset: 3);
 
     /// <inheritdoc/>
     public override bool SupportsConversation => true;
