@@ -10,7 +10,7 @@ namespace AiDotNet.Models.Options;
 /// <b>For Beginners:</b> The defaults suit most data. The fit reports an error if the data give no usable result.
 /// </para>
 /// <para>The model fits a log-time intercept, one coefficient per feature and a common scale. Its Weibull shape is the reciprocal of that scale.</para>
-/// <para><b>Reference:</b> Klein and Moeschberger (2003), <i>Survival Analysis: Techniques for Censored and Truncated Data</i>.</para>
+/// <para><b>Reference:</b> Klein and Moeschberger (2003), <see href="https://doi.org/10.1007/b97377">Survival Analysis: Techniques for Censored and Truncated Data</see>.</para>
 /// <para>The numerical defaults preserve the
 /// <see href="https://github.com/ooples/AiDotNet/blob/b86bb26aeef85cbf4ef7cb5db5642a2bb17a821c/src/SurvivalAnalysis/WeibullAFT.cs">original AiDotNet constructor settings</see>.</para>
 /// </remarks>

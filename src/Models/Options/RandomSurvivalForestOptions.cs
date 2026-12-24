@@ -10,7 +10,7 @@ namespace AiDotNet.Models.Options;
 /// <b>For Beginners:</b> More trees give steadier predictions and take longer. Smaller trees fit the training data less closely.
 /// </para>
 /// <para>Each tree has at most 2 to the power of MaxDepth leaves. Each leaf stores a cumulative hazard curve on the event-time grid.</para>
-/// <para><b>Reference:</b> Ishwaran et al. (2008), <i>Random Survival Forests</i>.</para>
+/// <para><b>Reference:</b> Ishwaran et al. (2008), <see href="https://doi.org/10.1214/08-AOAS169">Random Survival Forests</see>.</para>
 /// <para>The numerical defaults preserve the
 /// <see href="https://github.com/ooples/AiDotNet/blob/b86bb26aeef85cbf4ef7cb5db5642a2bb17a821c/src/SurvivalAnalysis/RandomSurvivalForest.cs">original AiDotNet constructor settings</see>.</para>
 /// </remarks>

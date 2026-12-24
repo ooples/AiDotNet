@@ -12,7 +12,7 @@ namespace AiDotNet.Models.Options;
 /// <see cref="SurvivalModelOptions.PredictionSurvivalShare"/> for the time at which a given fraction remains event-free.
 /// </para>
 /// <para>The product-limit estimate has one survival step per distinct event time and no fitted feature coefficients.</para>
-/// <para><b>Reference:</b> Kaplan and Meier (1958), <i>Nonparametric Estimation from Incomplete Observations</i>.</para>
+/// <para><b>Reference:</b> Kaplan and Meier (1958), <see href="https://doi.org/10.2307/2281868">Nonparametric Estimation from Incomplete Observations</see>.</para>
 /// </remarks>
 [NoPaperDefaults(
     "Kaplan and Meier (1958) was checked in full. Event column and prediction settings belong to the AiDotNet interface.")]

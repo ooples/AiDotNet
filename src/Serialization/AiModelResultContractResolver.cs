@@ -15,6 +15,7 @@ namespace AiDotNet.Serialization;
 internal sealed class AiModelResultContractResolver : DefaultContractResolver
 {
     private readonly bool _hasFactoryModel;
+    internal bool HasDiffusionContract { get; private set; }
 
     internal AiModelResultContractResolver(bool hasFactoryModel = false)
         => _hasFactoryModel = hasFactoryModel;
@@ -47,6 +48,8 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
         // factory-free restore must report incompatible dimensions instead of guessing a network.
         if (ImplementsRawGeneric(type, typeof(IDiffusionModel<>)))
         {
+            // Track constructor failures only on the per-load resolver, never on the shared serialization cache.
+            if (!ReferenceEquals(this, Instance)) HasDiffusionContract = true;
             properties = properties
                 .Where(p => p.PropertyType is null || !DiffusionParts.Any(part => ImplementsRawGeneric(p.PropertyType, part)))
                 .ToList();

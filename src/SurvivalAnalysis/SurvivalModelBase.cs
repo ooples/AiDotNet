@@ -302,7 +302,7 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
     {
         public T[]? Features;
         public T[]? Times;
-        public Vector<int>? Events;
+        public int[]? Events;
 
         public void Clear()
         {
@@ -478,6 +478,7 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
     /// <param name="share">The part that has not had the event yet: 0.5 for the median.</param>
     private Vector<T> SurvivalTimes(Matrix<T> features, double share)
     {
+        features = ExtractCovariates(features);
         if (TimeFromFormula(features, share) is Vector<T> exact)
         {
             return exact;
@@ -488,8 +489,6 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
             throw new InvalidOperationException("Model has no event times stored.");
         }
 
-        // Check the input layout even when the curve has no steps or ignores the covariates.
-        features = ExtractCovariates(features);
         if (TrainedEventTimes.Length == 0)
         {
             // No event was observed, so the curve stays at 1.
@@ -614,9 +613,9 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
     {
         SurvivalOptions.Validate();
         ValidateSurvivalData(x, times, events);
+        _suppliedRows.Clear();
         NumFeatures = x.Columns;
 
-        _suppliedRows.Clear();
         FitSurvivalCore(x, times, events);
         _covariateSpread = LinearCoefficients is null ? null : ColumnSpread(x);
         KeepImportanceSample(x, times, events);
@@ -900,11 +899,11 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
         if (!deferConcordance)
             return new SurvivalStats(() => ConcordanceOf(RiskScores(covariates), times, events));
 
-        // Optimizers can reuse both the model and its input buffers for the next candidate.
-        // Capture only these three vectors, before that happens, and defer the pairwise work.
+        // A later optimizer step can mutate the model or recycle its tensor arena. Keep only this
+        // candidate's row values, never a reference to the model or its working buffers.
         try
         {
-            return DeferredScore(RiskScores(covariates).Clone(), times.Clone(), events.Clone());
+            return DeferredScore(RiskScores(covariates).ToArray(), times.ToArray(), events.ToArray());
         }
         catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
         {
@@ -912,12 +911,12 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
         }
     }
 
-    private static SurvivalStats DeferredScore(Vector<T> risk, Vector<T> times, Vector<int> events)
-        => new SurvivalStats(() => ConcordanceOf(risk, times, events), defer: true);
+    private static SurvivalStats DeferredScore(T[] risks, T[] times, int[] events)
+        => new SurvivalStats(() => ConcordanceOf(new Vector<T>(risks), new Vector<T>(times), new Vector<int>(events)), defer: true);
 
-    private static double ConcordanceOf(Vector<T> risk, Vector<T> times, Vector<int> events)
+    private static double ConcordanceOf(Vector<T> risks, Vector<T> times, Vector<int> events)
     {
-        var (comparable, concordant) = CountConcordantPairs(risk, times, events);
+        var (comparable, concordant) = CountConcordantPairs(risks, times, events);
         return comparable > 0.0
             ? concordant / comparable
             : throw new InvalidOperationException(
@@ -947,10 +946,11 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
             return new Vector<int>(Enumerable.Repeat(1, x.Rows).ToArray());
         }
 
-        return _suppliedRows.Times is { } trained && _suppliedRows.Events is Vector<int> events
-            && _suppliedRows.Features is { } features && trained.SequenceEqual(times.ToArray())
+        return _suppliedRows.Times is { } trained && _suppliedRows.Events is { } events
+            && _suppliedRows.Features is { } features
+            && trained.Length == times.Length && trained.SequenceEqual(times.ToArray())
             && features.SequenceEqual(Tensor<T>.FromMatrix(x).ToArray())
-            ? events
+            ? new Vector<int>(events)
             : null;
     }
 
@@ -1056,12 +1056,13 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
         // covariates, and whether the event occurred is the thing being predicted, so a design matrix
         // is not something a caller can produce at predict time.
         var supplied = System.Threading.Interlocked.Exchange(ref _suppliedEvents, null);
+        _suppliedRows.Clear();
         if (supplied is not null && supplied.Length == y.Length && x.Rows == y.Length)
         {
             FitSurvival(x, y, supplied);
             _suppliedRows.Features = Tensor<T>.FromMatrix(x).ToArray();
             _suppliedRows.Times = y.ToArray();
-            _suppliedRows.Events = supplied.Clone();
+            _suppliedRows.Events = supplied.ToArray();
             return;
         }
 
@@ -1388,6 +1389,7 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
         // exactly as it did before this existed.
         ModelPersistenceGuard.EnforceBeforeDeserialize();
         ClearImportance();
+        _suppliedRows.Clear();
         modelData = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
         DeserializeInternalUnchecked(modelData);
     }
@@ -1400,7 +1402,6 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
     /// </summary>
     private void DeserializeInternalUnchecked(byte[] modelData)
     {
-        _suppliedRows.Clear();
         var jsonString = Encoding.UTF8.GetString(modelData);
         var modelMetadata = JsonConvert.DeserializeObject<ModelMetadata<T>>(jsonString);
 

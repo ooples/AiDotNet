@@ -6251,6 +6251,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         if (data is null || data.Length == 0)
             throw new ArgumentException("Deserialization data cannot be null or empty.", nameof(data));
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        var resolver = new AiModelResultContractResolver(hasFactoryModel);
         try
         {
             // Decompress if needed (CompressionHelper automatically detects compressed data)
@@ -6264,7 +6265,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 TypeNameHandling = TypeNameHandling.Auto,
                 SerializationBinder = new SafeSerializationBinder(),
                 Converters = JsonConverterRegistry.GetAllConverters(),
-                ContractResolver = new AiModelResultContractResolver(hasFactoryModel)
+                ContractResolver = resolver
             };
 
             // Deserialize the object
@@ -6342,21 +6343,10 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
                 if (Model != null && modelBytes.Length > 0)
                 {
-                    // Neural network descriptors can restore the architecture. Diffusion checkpoints
-                    // contain the weights, but cannot reconstruct injected component constructors.
-                    try
-                    {
-                        using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
-                            Model.Deserialize(modelBytes);
-                    }
-                    catch (InvalidOperationException ex) when (!hasFactoryModel && Model is IDiffusionModel<T>
-                        && ex.InnerException is ArgumentException)
-                    {
-                        throw new InvalidOperationException(
-                            "The saved diffusion weights do not fit the default components. Use "
-                            + "AiModelResult.LoadModel(filePath, modelFactory) and recreate the original noise predictor, "
-                            + "VAE and conditioner with their training dimensions in the factory.", ex);
-                    }
+                    // Neural network descriptors can restore an architecture. Diffusion checkpoints
+                    // need the original components when their dimensions differ from the defaults.
+                    using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
+                        Model.Deserialize(modelBytes);
                     OptimizationResult.BestSolution = Model;
                 }
 
@@ -6401,7 +6391,11 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         }
         catch (Exception ex)
         {
-            throw new InvalidOperationException($"Failed to deserialize the model: {ex.Message}", ex);
+            var hint = !hasFactoryModel && (Model is IDiffusionModel<T> || resolver.HasDiffusionContract)
+                ? " If the diffusion model used injected components, use AiModelResult.LoadModel(filePath, modelFactory) " +
+                  "with a factory that supplies the original noise predictor, VAE and conditioner architecture."
+                : string.Empty;
+            throw new InvalidOperationException($"Failed to deserialize the model: {ex.Message}{hint}", ex);
         }
     }
 

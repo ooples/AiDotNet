@@ -22,6 +22,40 @@ namespace AiDotNet.Tests.UnitTests.SurvivalAnalysis;
 /// </summary>
 public class SurvivalScoreReportTests
 {
+    [Fact]
+    public void DeferredConcordance_RunsOnceAndRoundTripsAsAValue()
+    {
+        int calls = 0;
+        var score = new SurvivalStats(() => { calls++; return 0.75; }, defer: true);
+        Assert.Equal(0, calls);
+        string json = Newtonsoft.Json.JsonConvert.SerializeObject(score);
+        var restored = Newtonsoft.Json.JsonConvert.DeserializeObject<SurvivalStats>(json);
+        Assert.NotNull(restored);
+        Assert.Equal(0.75, restored.ConcordanceIndex);
+        Assert.Equal(restored.ConcordanceIndex, score.ConcordanceIndex);
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public void SuppliedEvents_BelongToOneTrainingCohortAndDoNotSurviveRefitting()
+    {
+        var model = new KaplanMeierEstimator<double>();
+        var x = new Matrix<double>(new double[,] { { 1 }, { 2 }, { 3 } });
+        var times = new Vector<double>(new[] { 1.0, 2.0, 3.0 });
+        var events = new Vector<int>(new[] { 1, 1, 0 });
+        model.SupplyEvents(events);
+        model.Train(x, times);
+        var stats = SurvivalStats.TryScore<double, Matrix<double>, Vector<double>>(model, x, times,
+            new Vector<double>(new[] { 1.0, 2.0, 3.0 }), deferConcordance: true);
+        Assert.NotNull(stats);
+        Assert.Equal(2.0, stats.PredictedBasicStats.Mean);
+        var other = new Matrix<double>(new double[,] { { 3 }, { 2 }, { 1 } });
+        Assert.Null(model.Score(other, times).ConcordanceIndex);
+        model.FitSurvival(x, times, new Vector<int>(3));
+        Assert.Null(model.Score(x, times).ConcordanceIndex);
+        Assert.Equal(0.5, stats.SurvivalStats?.ConcordanceIndex);
+    }
+
     private static (Matrix<double> X, Vector<double> Weeks, Vector<int> Events) Rossi()
     {
         var (x, weeks, arrests) = RossiRecidivismData.Load();

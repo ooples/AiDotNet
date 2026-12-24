@@ -190,7 +190,7 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
             Tensor<double>.CreateDefault(new[] { numTimes }, 1.0));
         // Without censoring the fractions telescope. Compute the exact remaining proportion directly
         // so a median tie stays at one half even when multiplying the individual steps would round up.
-        _survivalProbabilities = (events.ToArray().All(indicator => indicator == 1)
+        _survivalProbabilities = (engine.TensorSum(deaths) == times.Length
             ? engine.TensorDivideScalar(engine.TensorSubtract(atRisk, deaths), (double)times.Length)
             : engine.TensorCumProd(survivalFraction, 0)).Cast<T>().ToVector();
 

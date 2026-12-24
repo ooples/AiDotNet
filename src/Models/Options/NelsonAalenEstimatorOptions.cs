@@ -12,7 +12,7 @@ namespace AiDotNet.Models.Options;
 /// <see cref="SurvivalModelOptions.PredictionSurvivalShare"/> for the time at which a given fraction remains event-free.
 /// </para>
 /// <para>The estimator accumulates one hazard increment per distinct event time and has no fitted feature coefficients.</para>
-/// <para><b>Reference:</b> Aalen (1978), <i>Nonparametric Inference for a Family of Counting Processes</i>.</para>
+/// <para><b>Reference:</b> Aalen (1978), <see href="https://doi.org/10.1214/aos/1176344247">Nonparametric Inference for a Family of Counting Processes</see>.</para>
 /// </remarks>
 [NoPaperDefaults(
     "The full text of Aalen (1978) was unavailable for verification. Event column and prediction settings belong to the AiDotNet interface.")]

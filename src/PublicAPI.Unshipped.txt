@@ -32140,3 +32140,4 @@ AiDotNet.Models.Results.FoldResult<T, TInput, TOutput>.SurvivalStats.get -> AiDo
 AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>.ConcordanceIndexStats.get -> AiDotNet.Statistics.BasicStats<T>?
 AiDotNet.Statistics.ErrorStats<T>.IsApplicable.get -> bool
 AiDotNet.Statistics.PredictionStats<T>.IsApplicable.get -> bool
+override AiDotNet.SurvivalAnalysis.KaplanMeierEstimator<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

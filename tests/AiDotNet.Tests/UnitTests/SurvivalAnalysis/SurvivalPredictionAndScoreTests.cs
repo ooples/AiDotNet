@@ -15,6 +15,18 @@ namespace AiDotNet.Tests.UnitTests.SurvivalAnalysis;
 /// </summary>
 public class SurvivalPredictionAndScoreTests
 {
+    [Fact]
+    public void NoEvents_StillChecksThePredictionLayout()
+    {
+        var model = new KaplanMeierEstimator<double>();
+        var x = new Matrix<double>(3, 2);
+        model.FitSurvival(x, new Vector<double>(new[] { 1.0, 2.0, 3.0 }), new Vector<int>(3));
+        Assert.Throws<ArgumentNullException>(() => model.Predict(null!));
+        Assert.Throws<ArgumentException>(() => model.Predict(new Matrix<double>(3, 99)));
+        Assert.True(double.IsPositiveInfinity(model.Predict(x)[0]));
+        Assert.True(double.IsPositiveInfinity(model.Predict(new Matrix<double>(3, 3))[0]));
+    }
+
     [Theory]
     [InlineData("Cox")]
     [InlineData("Weibull")]
@@ -180,6 +192,7 @@ public class SurvivalPredictionAndScoreTests
         Assert.Equal(1.0, model.Predict(x)[0]);
         settings.PredictionSurvivalShare = 0.4999999995;
         Assert.Equal(2.0, model.Predict(x)[0]);
+        Assert.Equal(1.0, model.PredictMedianSurvivalTime(x)[0]);
     }
 
     [Fact]

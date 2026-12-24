@@ -17,7 +17,7 @@ namespace AiDotNet.Models.Options;
 /// time. This tells the model where to find the second part.
 /// </para>
 /// <para>These shared settings describe the input and output of a fitted model. Its size depends on the estimator, from one curve to a forest of trees.</para>
-/// <para><b>Reference:</b> Klein and Moeschberger (2003), <i>Survival Analysis: Techniques for Censored and Truncated Data</i>.</para>
+/// <para><b>Reference:</b> Klein and Moeschberger (2003), <see href="https://doi.org/10.1007/b97377">Survival Analysis: Techniques for Censored and Truncated Data</see>.</para>
 /// </remarks>
 public class SurvivalModelOptions : ModelOptions
 {

@@ -11,7 +11,7 @@ namespace AiDotNet.Models.Options;
 /// <b>For Beginners:</b> The defaults suit most data. Raise <see cref="L2Penalty"/> if there are many features and few events.
 /// </para>
 /// <para>The fit stores one log hazard coefficient per feature and a baseline hazard step at each distinct event time.</para>
-/// <para><b>Reference:</b> Cox (1972), <i>Regression Models and Life-Tables</i>.</para>
+/// <para><b>Reference:</b> Cox (1972), <see href="https://doi.org/10.1111/j.2517-6161.1972.tb00899.x">Regression Models and Life-Tables</see>.</para>
 /// <para>The numerical defaults preserve the
 /// <see href="https://github.com/ooples/AiDotNet/blob/b86bb26aeef85cbf4ef7cb5db5642a2bb17a821c/src/SurvivalAnalysis/CoxProportionalHazards.cs">original AiDotNet constructor settings</see>.</para>
 /// </remarks>
