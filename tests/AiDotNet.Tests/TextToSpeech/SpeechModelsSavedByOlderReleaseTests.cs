@@ -170,9 +170,14 @@ public class SpeechModelsSavedByOlderReleaseTests
     {
         using var model = new BarkModel<float>(BarkOptions.TinyForTests(), seed: 9);
         int[] prompt = [1, 2, 3];
+        // Deserialization starts in inference mode. Compare the same attention path on both sides.
+        model.SetTrainingMode(false);
         var expected = model.PredictSemanticLogits(prompt).ToArray();
+        var weights = model.GetParameters().ToArray();
         using var loaded = new BarkModel<float>(BarkOptions.TinyForTests(), seed: 4);
         loaded.Deserialize(model.Serialize());
+        Assert.NotEmpty(weights);
+        Assert.Equal(weights, loaded.GetParameters().ToArray());
         Assert.Equal(expected, loaded.PredictSemanticLogits(prompt).ToArray());
     }
 }
