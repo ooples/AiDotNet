@@ -34,6 +34,8 @@ public class PublishedInferenceStepsTests
         yield return Model("Meissonic", () => new MeissonicModel<float>(), 64);
         yield return Model("InstructPix2Pix", () => new InstructPix2PixModel<float>(), 100);
         yield return Model("Step1X-Edit", () => new Step1XEditModel<float>(), 28);
+        yield return Model("Kandinsky 2.2", () => new KandinskyModel<float>(version: KandinskyVersion.V2_2), 100);
+        yield return Model("Kandinsky 3", () => new KandinskyModel<float>(), 50);
         yield return Model("SD-Turbo", () => new SDTurboModel<float>(), 1);
         yield return Model("SDXL-Lightning", () => new SDXLLightningModel<float>(), 4);
         yield return Model("PeRFlow", () => new PeRFlowModel<float>(), 4);
@@ -80,6 +82,49 @@ public class PublishedInferenceStepsTests
         model.GenerateFromText("prompt", width: 4, height: 4, numInferenceSteps: requested, guidanceScale: 1.0);
         Assert.Equal(expected, model.Predictor.Timesteps.Distinct().Count());
         Assert.Single(model.Draws);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1001)]
+    public void PeRFlowRejectsInvalidSegments(int count) =>
+        Assert.Throws<ArgumentOutOfRangeException>(() => new PeRFlowModel<float>(numSegments: count));
+
+    [Theory]
+    [InlineData(null, 28, 10)]
+    [InlineData(17, 17, 17)]
+    public void Step1XEditKeepsExplicitPredictionSteps(int? configured, int generation, int prediction)
+    {
+        using var model = new Step1XEditModel<float>(options: configured is int count
+            ? new DiffusionModelOptions<float> { DefaultInferenceSteps = count } : null);
+        Assert.Equal(generation, model.InferenceSteps(null));
+        var property = typeof(LatentDiffusionModelBase<float>).GetProperty("PredictionSteps",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.Equal(prediction, Assert.IsType<int>(property!.GetValue(model)));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(4)]
+    public void FewStepEditingPreservesStrengthAndUnmaskedPixels(int steps)
+    {
+        var options = new DiffusionModelOptions<double> { DefaultInferenceSteps = steps };
+        using var model = new ThreeStepModel(options, new DDIMScheduler<double>(SchedulerConfig<double>.CreateStableDiffusion()));
+        var original = new Tensor<double>(new[] { 1, 4, 4, 4 }, new Vector<double>(Enumerable.Repeat(0.25, 64).ToArray()));
+        var mask = new Tensor<double>(new[] { 1, 1, 4, 4 });
+        var preserved = model.Inpaint(original, mask, "prompt", guidanceScale: 1.0, seed: 3);
+        Assert.Equal(original.ToArray(), preserved.ToArray());
+        Assert.Equal(model.Scheduler.Timesteps.Skip(1).Concat(new[] { -1 }), model.BlendLevels);
+
+        int FirstStep(double strength)
+        {
+            model.Predictor.Timesteps.Clear();
+            model.ImageToImage(original, "prompt", strength: strength, guidanceScale: 1.0, seed: 3);
+            Assert.Equal(steps, model.Scheduler.Timesteps.Length);
+            return model.Predictor.Timesteps.First();
+        }
+        Assert.True(FirstStep(0.1) < FirstStep(0.9));
     }
 
     [Fact]
@@ -164,6 +209,15 @@ public class PublishedInferenceStepsTests
         public override INoisePredictor<double> NoisePredictor => Predictor;
         public override IConditioningModule<double> Conditioner => _text;
         public override int LatentChannels => 4;
+        public List<int> BlendLevels { get; } = new();
+
+        protected override Tensor<double> BlendLatentsWithMask(Tensor<double> generated, Tensor<double> original,
+            Tensor<double> mask, int timestep)
+        {
+            BlendLevels.Add(timestep);
+            return base.BlendLatentsWithMask(generated, original, mask, timestep);
+        }
+
         protected override int PublishedInferenceSteps => 3;
 
         protected override Tensor<double> SampleNoiseTensor(int[] shape, Random rng)

@@ -14,35 +14,28 @@ using AiDotNet.Diffusion.Schedulers;
 namespace AiDotNet.Diffusion.SuperResolution;
 
 /// <summary>
-/// TSD-SR: Timestep-Shifted Diffusion for fast and high-quality super-resolution.
+/// TSD-SR: One-step diffusion with target score distillation for real-world image super-resolution.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// TSD-SR shifts the diffusion timestep range for SR tasks, recognizing that SR needs
-/// less noise removal than generation from scratch. By starting from lower noise levels
-/// and using an adapted schedule, it achieves high-quality 4x upscaling in just 4-10
-/// diffusion steps.
+/// TSD-SR uses target score distillation to train a one-step model for 4x super-resolution.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> For super-resolution, you don't need to start from pure noise
-/// — you already have the low-res image. TSD-SR is smart about this: it only adds a
-/// little noise and removes it in fewer steps, making SR 5-10x faster than using a
-/// standard diffusion model for upscaling.
+/// <b>For Beginners:</b> The model enlarges a low-resolution image and restores details in a single
+/// denoising step.
 /// </para>
 /// <para>
 /// Technical specifications:
-/// - Architecture: SD2.1 U-Net with timestep-shifted schedule
+/// - Architecture: SD2.1 U-Net
 /// - Text encoder: OpenCLIP ViT-H/14 (1024-dim)
-/// - Timestep shifting: Starts from lower noise levels (t_max ~ 200-400 vs 1000)
-/// - Optimal steps: 4-10 (vs 50+ for standard diffusion SR)
-/// - Speed improvement: 5-10x faster than standard diffusion SR
+/// - Inference steps: 1
 /// - Scale factor: 4x upscaling
 /// </para>
 /// </remarks>
 /// <example>
 /// <code>
-/// var options = new DiffusionModelOptions&lt;float&gt; { LatentChannels = 4, DefaultInferenceSteps = 6 };
+/// var options = new DiffusionModelOptions&lt;float&gt; { LatentChannels = 4, DefaultInferenceSteps = 1 };
 /// var lowRes = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 4, 32, 32 });
 /// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
 /// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
@@ -140,7 +133,7 @@ public partial class TSDSRModel<T> : LatentDiffusionModelBase<T>
         var m = new ModelMetadata<T>
         {
             Name = "TSD-SR", Version = "1.0",
-            Description = "Timestep-shifted diffusion for fast 4-10 step super-resolution",
+            Description = "One-step diffusion with target score distillation for real-world image super-resolution",
             FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
         };
         m.SetProperty("architecture", "timestep-shifted-sd21-sr-unet");

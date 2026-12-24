@@ -115,6 +115,10 @@ public partial class PeRFlowModel<T> : LatentDiffusionModelBase<T>
             scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow()),
             architecture)
     {
+        if (numSegments < 1 || numSegments > Scheduler.TrainTimesteps)
+            throw new ArgumentOutOfRangeException(nameof(numSegments), numSegments,
+                $"The segment count must be between 1 and {Scheduler.TrainTimesteps}.");
+
         _conditioner = conditioner;
         _numSegments = numSegments;
         InitializeLayers(predictor, vae, seed);
