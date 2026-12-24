@@ -199,7 +199,7 @@ public partial class KolorsModel<T> : LatentDiffusionModelBase<T>
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = 25,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {

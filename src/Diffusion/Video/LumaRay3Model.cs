@@ -110,8 +110,7 @@ public partial class LumaRay3Model<T> : VideoDiffusionModelBase<T>
                 TrainTimesteps = 1000,
                 BetaStart = 0.0001,
                 BetaEnd = 0.02,
-                BetaSchedule = BetaSchedule.Linear,
-                DefaultInferenceSteps = 4 // Flow matching + Hi-Fi Diffusion converges in very few steps
+                BetaSchedule = BetaSchedule.Linear
             },
             scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateDefault()),
             defaultNumFrames,

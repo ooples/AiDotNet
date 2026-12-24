@@ -35,7 +35,7 @@ namespace AiDotNet.Diffusion.FastGeneration;
 /// </remarks>
 /// <example>
 /// <code>
-/// var options = new DiffusionModelOptions&lt;float&gt; { LatentChannels = 4, DefaultInferenceSteps = 1 };
+/// var options = new DiffusionModelOptions&lt;float&gt; { LatentChannels = 4, DefaultInferenceSteps = 4 };
 /// var noise = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 4, 32, 32 });
 /// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
 /// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
@@ -69,6 +69,10 @@ public partial class SiDDiTModel<T> : LatentDiffusionModelBase<T>
     private SiTPredictor<T> _predictor;
     private StandardVAE<T> _vae;
     private readonly IConditioningModule<T>? _conditioner;
+
+    // The paper's four-step generator (arXiv:2509.25127).
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 4;
 
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
@@ -139,7 +143,7 @@ public partial class SiDDiTModel<T> : LatentDiffusionModelBase<T>
         m.SetProperty("architecture", "score-identity-dit");
         m.SetProperty("backbone", "DiT-XL/2");
         m.SetProperty("distillation_method", "score-identity");
-        m.SetProperty("optimal_steps", 1);
+        m.SetProperty("optimal_steps", PublishedInferenceSteps);
         m.SetProperty("guidance_scale", DEFAULT_GUIDANCE);
         m.SetProperty("latent_channels", LATENT_CHANNELS);
         return m;

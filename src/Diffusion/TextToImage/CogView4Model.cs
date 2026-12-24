@@ -119,7 +119,7 @@ public partial class CogView4Model<T> : LatentDiffusionModelBase<T>
     private const int COGVIEW_NUM_HEADS = 32;
     private const int COGVIEW_CONTEXT_DIM = 4096;
     private const double COGVIEW_DEFAULT_GUIDANCE = 7.5;
-    private const int COGVIEW_DEFAULT_STEPS = 30;
+    private const int COGVIEW_DEFAULT_STEPS = 50;
 
     #endregion
 
@@ -226,13 +226,17 @@ public partial class CogView4Model<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    // diffusers' CogView4Pipeline default.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => COGVIEW_DEFAULT_STEPS;
+
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
         string prompt,
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = COGVIEW_DEFAULT_STEPS,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -254,7 +258,7 @@ public partial class CogView4Model<T> : LatentDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         double strength = 0.75,
-        int numInferenceSteps = COGVIEW_DEFAULT_STEPS,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
