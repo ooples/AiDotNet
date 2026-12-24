@@ -106,6 +106,20 @@ public class HodrickPrescottDecompositionTests
         Assert.NotEqual(all[40], changed[40]);
     }
 
+    [Theory]
+    [InlineData(HodrickPrescottAlgorithmType.TwoSided)]
+    [InlineData(HodrickPrescottAlgorithmType.OneSided)]
+    public void Values_near_the_largest_double_do_not_overflow(HodrickPrescottAlgorithmType algorithm)
+    {
+        double[] level = { 1e308, 1e308, 1e308 };
+        Assert.Equal(level, Trend(level, 1600.0, algorithm));
+
+        double[] y = { 1.0, 1.5, 1.2, 1.7, 1.1, 1.6 };
+        double[] expected = Trend(y, 1600.0, algorithm);
+        double[] huge = Trend(y.Select(v => v * 1e308).ToArray(), 1600.0, algorithm);
+        Assert.True(Gap(expected, huge.Select(v => v / 1e308).ToArray()) < 1e-14);
+    }
+
     [Fact]
     public void What_cannot_be_filtered_is_refused()
     {

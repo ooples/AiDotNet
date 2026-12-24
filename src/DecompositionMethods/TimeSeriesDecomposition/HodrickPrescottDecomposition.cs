@@ -61,9 +61,14 @@ public class HodrickPrescottDecomposition<T> : TimeSeriesDecompositionBase<T>
             throw new ArgumentException($"The Hodrick-Prescott filter needs at least 3 observations, but the series has {series.Length}.");
         }
 
+        // Both filters are linear. Near the largest double their sums would overflow, so they then see a smaller unit; a power of
+        // two loses no digits.
+        double unit = series.Max(Math.Abs) > 1e290 ? Math.Pow(2.0, 100) : 1.0;
+        double[] input = series.Select(y => y / unit).ToArray();
         double[] cycle = _options.Algorithm == HodrickPrescottAlgorithmType.OneSided
-            ? OneSidedCycle(series, _options.Lambda)
-            : TwoSidedCycle(series, _options.Lambda);
+            ? OneSidedCycle(input, _options.Lambda)
+            : TwoSidedCycle(input, _options.Lambda);
+        for (int t = 0; t < cycle.Length; t++) cycle[t] *= unit;
         AddComponent(DecompositionComponentType.Trend, ArimaEstimation.ToVector<T>(series.Select((y, t) => y - cycle[t]).ToArray()));
         AddComponent(DecompositionComponentType.Cycle, ArimaEstimation.ToVector<T>(cycle));
     }
