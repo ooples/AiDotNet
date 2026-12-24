@@ -13667,6 +13667,11 @@ public static partial class LayerHelper<T>
         int hiddenDimension = 50,
         int numRnnLayers = 2,
         double dropout = 0.1)
+        => CreateDeepStateLayers(RecurrentCellType.Lstm, latentDimension, hiddenDimension, numRnnLayers, dropout);
+
+    /// <summary>The DeepState layers with the given recurrent cell.</summary>
+    internal static IEnumerable<ILayer<T>> CreateDeepStateLayers(
+        RecurrentCellType cell, int latentDimension, int hiddenDimension, int numRnnLayers, double dropout)
     {
         if (latentDimension < 1)
             throw new ArgumentOutOfRangeException(nameof(latentDimension), "Latent dimension must be at least 1.");
@@ -13687,12 +13692,7 @@ public static partial class LayerHelper<T>
 
             for (int layer = 0; layer < numRnnLayers; layer++)
             {
-                yield return new GRULayer<T>(
-                    hiddenSize: hiddenDimension,
-                    returnSequences: true,
-                    activation: (IActivationFunction<T>?)null,
-                    recurrentActivation: null,
-                    recurrentBias: true);
+                yield return CreateRecurrentCell(cell, hiddenDimension, returnSequences: true);
 
                 if (dropout > 0)
                 {
@@ -13748,6 +13748,21 @@ public static partial class LayerHelper<T>
         int numFactorLayers = 2,
         int numLocalLayers = 1,
         double dropout = 0.1)
+        => CreateDeepFactorLayers(RecurrentCellType.Lstm, lookbackWindow, forecastHorizon, numFeatures, numFactors,
+            factorHiddenDim, localHiddenDim, numFactorLayers, numLocalLayers, dropout);
+
+    /// <summary>One recurrent layer of a forecaster, in PyTorch's form. An LSTM always returns its whole sequence.</summary>
+    private static ILayer<T> CreateRecurrentCell(RecurrentCellType cell, int hiddenSize, bool returnSequences) => cell switch
+    {
+        RecurrentCellType.Lstm => new LSTMLayer<T>(hiddenSize),
+        RecurrentCellType.Gru => new GRULayer<T>(hiddenSize, returnSequences: returnSequences, recurrentBias: true),
+        _ => throw new ArgumentOutOfRangeException(nameof(cell), cell, "Unknown recurrent cell."),
+    };
+
+    /// <summary>The DeepFactor layers with the given recurrent cell in the global factor network.</summary>
+    internal static IEnumerable<ILayer<T>> CreateDeepFactorLayers(
+        RecurrentCellType cell, int lookbackWindow, int forecastHorizon, int numFeatures, int numFactors,
+        int factorHiddenDim, int localHiddenDim, int numFactorLayers, int numLocalLayers, double dropout)
     {
         // Validate parameters
         if (lookbackWindow < 1)
@@ -13778,13 +13793,7 @@ public static partial class LayerHelper<T>
         // RNN layers to learn global factor dynamics
         for (int layer = 0; layer < numFactorLayers; layer++)
         {
-            bool returnSeqs = layer < numFactorLayers - 1;
-            yield return new GRULayer<T>(
-                hiddenSize: factorHiddenDim,
-                returnSequences: returnSeqs,
-                activation: (IActivationFunction<T>?)null,
-                recurrentActivation: null,
-                recurrentBias: true);
+            yield return CreateRecurrentCell(cell, factorHiddenDim, returnSequences: layer < numFactorLayers - 1);
 
             if (dropout > 0)
             {

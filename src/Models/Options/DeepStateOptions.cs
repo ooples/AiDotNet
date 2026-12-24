@@ -81,6 +81,7 @@ public class DeepStateOptions<T> : TimeSeriesRegressionOptions<T>
         ForecastHorizon = other.ForecastHorizon;
         HiddenDimension = other.HiddenDimension;
         NumRnnLayers = other.NumRnnLayers;
+        CellType = other.CellType;
         // Cloned, not shared: a bare assignment leaves the clone and the original writing
         // through the SAME buffer, so mutating one silently reconfigures the other.
         // A null here would be stored as a non-nullable property holding null, so the failure
@@ -142,6 +143,19 @@ public class DeepStateOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public int NumRnnLayers { get; set; } = 2;
+
+    /// <summary>
+    /// Gets or sets the recurrent cell of the RNN encoder.
+    /// </summary>
+    /// <value>The cell, defaulting to <see cref="AiDotNet.NeuralNetworks.Layers.RecurrentCellType.Lstm"/>, the default of
+    /// the authors' implementation in GluonTS (<c>cell_type="lstm"</c>).</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Both cells remember earlier steps. An LSTM keeps a second, separate memory; a GRU has a
+    /// quarter fewer weights and is a little faster. A saved model keeps the cell it was trained with.
+    /// </para>
+    /// </remarks>
+    public AiDotNet.NeuralNetworks.Layers.RecurrentCellType CellType { get; set; } =
+        AiDotNet.NeuralNetworks.Layers.RecurrentCellType.Lstm;
 
     /// <summary>
     /// Gets or sets the seasonal periods to model.

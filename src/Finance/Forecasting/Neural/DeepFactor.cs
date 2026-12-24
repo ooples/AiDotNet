@@ -379,8 +379,8 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
         }
         else if (_useNativeMode)
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultDeepFactorLayers(
-                _lookbackWindow, _forecastHorizon, _numFeatures,
+            Layers.AddRange(LayerHelper<T>.CreateDeepFactorLayers(
+                _options.CellType, _lookbackWindow, _forecastHorizon, _numFeatures,
                 _numFactors, _factorHiddenDim, _localHiddenDim,
                 _numFactorLayers, _numLocalLayers, _dropout));
 
@@ -445,6 +445,17 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
     }
 
     /// <summary>
+    /// Takes the recurrent cell from the loaded layers: a model saved before <c>CellType</c> existed has GRUs and no such
+    /// setting, and a copy of it must build the same ones.
+    /// </summary>
+    private protected override void OnDeserialized()
+    {
+        base.OnDeserialized();
+        if (_factorRnnLayers.Any(layer => layer is GRULayer<T>)) _options.CellType = RecurrentCellType.Gru;
+        else if (_factorRnnLayers.Any(layer => layer is LSTMLayer<T>)) _options.CellType = RecurrentCellType.Lstm;
+    }
+
+    /// <summary>
     /// Validates that custom layers meet DeepFactor architectural requirements.
     /// </summary>
     /// <remarks>
@@ -497,6 +508,8 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
             errors.Add("LocalHiddenDimension must be at least 1.");
         if (options.NumFactorLayers < 1)
             errors.Add("NumFactorLayers must be at least 1.");
+        if (options.CellType is not (RecurrentCellType.Lstm or RecurrentCellType.Gru))
+            errors.Add($"CellType {options.CellType} is unknown.");
         if (options.NumLocalLayers < 1)
             errors.Add("NumLocalLayers must be at least 1.");
         if (options.DropoutRate < 0 || options.DropoutRate >= 1)
@@ -546,6 +559,7 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
                 { "FactorHiddenDimension", _factorHiddenDim },
                 { "LocalHiddenDimension", _localHiddenDim },
                 { "NumFactorLayers", _numFactorLayers },
+                { "CellType", _options.CellType.ToString() },
                 { "NumLocalLayers", _numLocalLayers },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
@@ -755,6 +769,10 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
             factorCurrent = layer.Forward(factorCurrent);
         }
 
+        // An LSTM layer returns every step; the factors are read from the final state.
+        if (factorCurrent.Rank == input.Rank && input.Rank >= 2 && _factorRnnLayers.Any(layer => layer is LSTMLayer<T>))
+            factorCurrent = Engine.TensorSliceAxis(factorCurrent, factorCurrent.Rank - 2, factorCurrent.Shape[factorCurrent.Rank - 2] - 1);
+
         if (_factorGenerationLayer is not null)
             factorCurrent = _factorGenerationLayer.Forward(factorCurrent);
 
@@ -775,7 +793,7 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
         }
 
         // The local layers act per time step; the noise scale is read from the most recent step's representation
-        // ([B, L, h] -> [B, h]), as the factor path reads the GRU's final state.
+        // ([B, L, h] -> [B, h]), as the factor path reads the RNN's final state.
         if (localCurrent.Rank == 3)
             localCurrent = Engine.TensorSliceAxis(localCurrent, 1, localCurrent.Shape[1] - 1);
 

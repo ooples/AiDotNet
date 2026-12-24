@@ -83,6 +83,7 @@ public class DeepFactorOptions<T> : TimeSeriesRegressionOptions<T>
         FactorHiddenDimension = other.FactorHiddenDimension;
         LocalHiddenDimension = other.LocalHiddenDimension;
         NumFactorLayers = other.NumFactorLayers;
+        CellType = other.CellType;
         NumLocalLayers = other.NumLocalLayers;
         DropoutRate = other.DropoutRate;
         LearningRate = other.LearningRate;
@@ -157,6 +158,19 @@ public class DeepFactorOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public int NumFactorLayers { get; set; } = 2;
+
+    /// <summary>
+    /// Gets or sets the recurrent cell of the global factor network.
+    /// </summary>
+    /// <value>The cell, defaulting to <see cref="AiDotNet.NeuralNetworks.Layers.RecurrentCellType.Lstm"/>, the default of
+    /// the authors' implementation in GluonTS (<c>cell_type="lstm"</c>).</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Both cells remember earlier steps. An LSTM keeps a second, separate memory; a GRU has a
+    /// quarter fewer weights and is a little faster. A saved model keeps the cell it was trained with.
+    /// </para>
+    /// </remarks>
+    public AiDotNet.NeuralNetworks.Layers.RecurrentCellType CellType { get; set; } =
+        AiDotNet.NeuralNetworks.Layers.RecurrentCellType.Lstm;
 
     /// <summary>
     /// Gets or sets the number of layers in the local model.

@@ -4,7 +4,7 @@ using AiDotNet.Interfaces;
 
 namespace AiDotNet.NeuralNetworks.Layers;
 
-/// <summary>The recurrent cell a <see cref="BidirectionalRecurrentLayer{T}"/> runs in each direction.</summary>
+/// <summary>The recurrent cell a layer or model runs over a sequence.</summary>
 public enum RecurrentCellType
 {
     /// <summary>Long short-term memory (<see cref="LSTMLayer{T}"/>).</summary>

@@ -108,7 +108,7 @@ public partial class DeepState<T> : ForecastingModelBase<T>
     /// <summary>Projects each step's (lagged, scaled) value to the RNN width.</summary>
     private ILayer<T>? _inputProjection;
 
-    /// <summary>The RNN encoder stack (GRU layers, each followed by dropout when DropoutRate is positive).</summary>
+    /// <summary>The RNN encoder stack (LSTM or GRU layers, each followed by dropout when DropoutRate is positive).</summary>
     private readonly List<ILayer<T>> _rnnLayers = [];
 
     /// <summary>Head for the innovation vector g_t (one entry per latent state).</summary>
@@ -320,7 +320,7 @@ public partial class DeepState<T> : ForecastingModelBase<T>
     /// <para>
     /// <b>For Beginners:</b> This sets up the DeepState architecture:
     /// 1. Input projection of each step's previous value
-    /// 2. RNN encoder (GRU layers) over the history
+    /// 2. RNN encoder (LSTM or GRU layers) over the history
     /// 3. Heads for the SSM parameters of every step (innovation, noise, residual)
     /// 4. Heads for the prior over the first state (mean and scale)
     /// </para>
@@ -336,8 +336,8 @@ public partial class DeepState<T> : ForecastingModelBase<T>
         }
         else if (_useNativeMode)
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultDeepStateLayers(
-                _latentDimension, _hiddenDimension, _numRnnLayers, _dropout));
+            Layers.AddRange(LayerHelper<T>.CreateDeepStateLayers(
+                _options.CellType, _latentDimension, _hiddenDimension, _numRnnLayers, _dropout));
 
             ExtractLayerReferences();
         }
@@ -364,6 +364,17 @@ public partial class DeepState<T> : ForecastingModelBase<T>
         _residualHead = Layers[count - 3];
         _priorMeanHead = Layers[count - 2];
         _priorScaleHead = Layers[count - 1];
+    }
+
+    /// <summary>
+    /// Takes the recurrent cell from the loaded layers: a model saved before <c>CellType</c> existed has GRUs and no such
+    /// setting, and a copy of it must build the same ones.
+    /// </summary>
+    private protected override void OnDeserialized()
+    {
+        base.OnDeserialized();
+        if (_rnnLayers.Any(layer => layer is GRULayer<T>)) _options.CellType = RecurrentCellType.Gru;
+        else if (_rnnLayers.Any(layer => layer is LSTMLayer<T>)) _options.CellType = RecurrentCellType.Lstm;
     }
 
     /// <summary>
@@ -406,6 +417,8 @@ public partial class DeepState<T> : ForecastingModelBase<T>
             errors.Add("HiddenDimension must be at least 1.");
         if (options.NumRnnLayers < 1)
             errors.Add("NumRnnLayers must be at least 1.");
+        if (options.CellType is not (RecurrentCellType.Lstm or RecurrentCellType.Gru))
+            errors.Add($"CellType {options.CellType} is unknown.");
         if (options.DropoutRate < 0 || options.DropoutRate >= 1)
             errors.Add("DropoutRate must be between 0 and 1 (exclusive).");
         if (options.SeasonalPeriods is null)
@@ -470,6 +483,7 @@ public partial class DeepState<T> : ForecastingModelBase<T>
                 { "StateDimension", _latentDimension },
                 { "HiddenDimension", _hiddenDimension },
                 { "NumRnnLayers", _numRnnLayers },
+                { "CellType", _options.CellType.ToString() },
                 { "SeasonalPeriods", _seasonalPeriods },
                 { "UseTrend", _useTrend },
                 { "UseSeasonality", _useSeasonality },
