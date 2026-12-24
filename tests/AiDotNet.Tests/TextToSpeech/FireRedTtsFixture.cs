@@ -51,12 +51,6 @@ internal static class FireRedTtsFixture
 
     internal static long? Observe<T>(FireRedTTS<T> model, string option)
     {
-        if (option == "ReleaseTextSplit")
-        {
-            var pieces = model.SplitText("This first sentence deliberately contains more than thirty characters. This final sentence also contains more than thirty characters.");
-            return ModelFamilyTests.Base.OptionSensitivityHarness.Fingerprint(
-                pieces.SelectMany(piece => new[] { (double)piece.Length }.Concat(piece.Select(c => (double)c))));
-        }
         if (option is not ("AcousticTemperature" or "AcousticTopK" or "ConstrainToSemanticTokens")) return null;
         model.SetTrainingMode(false);
         using var scope = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
@@ -101,7 +95,7 @@ internal static class FireRedTtsFixture
         MaxNewTokens = 8, Candidates = 2, ConstrainToSemanticTokens = true, Temperature = 0.1, LearningRate = 1e-3,
     };
 
-    private static FireRedTTS<T> Build<T>(double? learningRate = null)
+    internal static FireRedTTS<T> CreateUntrained<T>(double? learningRate = null)
     {
         var options = Options();
         if (learningRate is { } rate) options.LearningRate = rate;
@@ -126,18 +120,18 @@ internal static class FireRedTtsFixture
         try
         {
             // Taught at 1e-2 (the suite's own steps run at the fixture's 1e-3).
-            var model = Build<double>(1e-2);
+            var model = CreateUntrained<double>(1e-2);
             var reference = Recording<double>();
             var pairs = new[]
             {
-                (Text: "the quick brown fox", Tokens: new[] { 3, 17, 29, 41, 53, 5, 11, 23 }),
-                (Text: "a completely different sentence", Tokens: new[] { 60, 48, 36, 24, 12, 58, 46, 34 }),
+                (Ids: new[] { 57189, 262, 2068, 7586, 21831 }, Tokens: new[] { 3, 17, 29, 41, 53, 5, 11, 23 }),
+                (Ids: new[] { 57189, 64, 3190, 1180, 6827 }, Tokens: new[] { 60, 48, 36, 24, 12, 58, 46, 34 }),
             };
             var samples = pairs.Select(p =>
             {
                 var codes = new Tensor<double>(new[] { p.Tokens.Length, 1 });
                 for (int i = 0; i < p.Tokens.Length; i++) codes[i, 0] = p.Tokens[i];
-                var ids = model.TokenizeText(p.Text);
+                var ids = p.Ids;
                 return new TtsTrainingSample<double>
                 {
                     Tokens = new Tensor<double>(new[] { ids.Length }, new Vector<double>(ids.Select(v => (double)v).ToArray())),
@@ -156,7 +150,7 @@ internal static class FireRedTtsFixture
 
     public static FireRedTTS<T> Create<T>()
     {
-        var model = Build<T>();
+        var model = CreateUntrained<T>();
         var ops = MathHelper.GetNumericOperations<T>();
         model.SetParameters(new Vector<T>(Trained.Value.Select(v => ops.FromDouble(v)).ToArray()));
         return model;

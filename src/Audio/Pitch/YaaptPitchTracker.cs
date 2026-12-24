@@ -47,9 +47,8 @@ internal sealed record YaaptParameters
 /// </summary>
 /// <remarks>
 /// <para>SpiritLM offers it as its paper's F0 extractor for the pitch VQ-VAE (FCPE is the release's default for the
-/// language model's tokens). <see cref="SpiritLmF0"/> is the release's <c>pYAAPTF0Extractor</c>: the waveform cut to whole
-/// hops, peak-normalized to 0.95, padded by half a frame, the tracked F0 linearly interpolated over unvoiced frames (the
-/// ends held), with the energy-based voicing.</para>
+/// language model's tokens). SpiritLM's preparation of the audio and of the
+/// tracked F0 around <see cref="Run"/> is not available in this version.</para>
 /// <para>The port keeps the reference's arithmetic where it decides anything: each time-domain frame has its mean removed
 /// in place in a buffer the overlapping frames share, as numpy's strided views do; peak picking returns no pitch when it
 /// finds exactly the maximum number of peaks; ties go to the first index in arg-maxima and to the last in the dynamic
@@ -93,55 +92,6 @@ internal static class YaaptPitchTracker
         var (refPitch, refMerit) = Refine(tp1, tm1, tp2, tm2, specPitch, energy, voiced, frames, p);
         var final = Dynamic(refPitch, refMerit, energy, frames, p);
         return new Track(final, voiced, energy);
-    }
-
-    /// <summary>
-    /// The release's <c>pYAAPTF0Extractor</c> on 16 kHz audio with an 80-sample hop: the F0 per frame, unvoiced frames
-    /// interpolated, and the voicing (1 or 0).
-    /// </summary>
-    public static (double[] F0, double[] Voiced) SpiritLmF0(IReadOnlyList<double> audio, int sampleRate = 16000, int hop = 80)
-    {
-        var track = SpiritLmTrack(audio, sampleRate, hop);
-        return (Interpolate(track.Pitch), track.Voiced.Select(v => v ? 1.0 : 0.0).ToArray());
-    }
-
-    /// <summary>YAAPT's track of the audio as the release's <c>get_pitch</c> prepares it (whole hops, peak 0.95, half a
-    /// frame of zeros on each side), before interpolation.</summary>
-    public static Track SpiritLmTrack(IReadOnlyList<double> audio, int sampleRate = 16000, int hop = 80)
-    {
-        int count = audio.Count / hop * hop;
-        if (count == 0) throw new ArgumentException("The audio is shorter than one hop.", nameof(audio));
-        double peak = 0;
-        for (int i = 0; i < count; i++) peak = Math.Max(peak, Math.Abs(audio[i]));
-        if (peak < 2.2250738585072014e-308) peak = 1.0;      // librosa's normalize leaves silence unscaled.
-        const double frameLength = 20.0;
-        int pad = hop == 80 ? (int)(frameLength / 1000 * sampleRate) / 2 : 0;
-        var padded = new double[count + 2 * pad];
-        for (int i = 0; i < count; i++) padded[pad + i] = audio[i] / peak * 0.95;
-        var p = YaaptParameters.SpiritLm with { FrameSpace = (double)hop / sampleRate * 1000 };
-        return Run(padded, sampleRate, p);
-    }
-
-    /// <summary>The release's <c>interpolate_f0</c>: linear between nonzero frames, the ends held.</summary>
-    public static double[] Interpolate(double[] f0)
-    {
-        var result = (double[])f0.Clone();
-        var voiced = Enumerable.Range(0, f0.Length).Where(i => f0[i] != 0).ToArray();
-        if (voiced.Length <= 1) return result;
-        for (int t = voiced[0]; t <= voiced[^1]; t++)
-        {
-            // scipy interp1d: hi = searchsorted(x, t) clipped to [1, n − 1], lo = hi − 1, slope · (t − x_lo) + y_lo (a
-            // voiced point past the first too).
-            int hi = Array.BinarySearch(voiced, t);
-            if (hi < 0) hi = ~hi;
-            hi = Math.Min(Math.Max(hi, 1), voiced.Length - 1);
-            int x0 = voiced[hi - 1], x1 = voiced[hi];
-            double slope = (f0[x1] - f0[x0]) / (x1 - x0);
-            result[t] = slope * (t - x0) + f0[x0];
-        }
-        for (int t = 0; t < voiced[0]; t++) result[t] = result[voiced[0]];
-        for (int t = voiced[^1] + 1; t < f0.Length; t++) result[t] = result[voiced[^1]];
-        return result;
     }
 
     // ------------------------------------------------------------------ filters and windows

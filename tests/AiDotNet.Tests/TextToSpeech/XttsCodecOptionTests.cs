@@ -81,7 +81,7 @@ public class XttsCodecOptionTests
             var options = (XTTSv2Options)model.GetOptions();
             Assert.Equal(1, options.StartTextToken);
             Assert.Equal(0, options.StopTextToken);
-            Assert.NotEmpty(model.TokenizeText("hi", "en"));
+            Assert.NotEmpty(model.TokenizeText("hi", "hi"));
         });
     }
 
@@ -98,7 +98,7 @@ public class XttsCodecOptionTests
         {
             void Prepare(XTTSv2Options options) { options.TokenizerPath = path; options.TextVocabularySize = 33; }
             using XTTSv2<double> model = clone ? XTTSv2Fixture.CreateClone<double>(Prepare) : XTTSv2Fixture.Create<double>(Prepare);
-            Assert.Contains(32, model.TokenizeText("aa", "en"));
+            Assert.Contains(32, model.TokenizeText("aa", "hi"));
         });
     }
 
