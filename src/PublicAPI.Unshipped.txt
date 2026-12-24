@@ -30782,6 +30782,12 @@ AiDotNet.Configuration.RLEpisodeMetrics<T>.EvaluationReward.get -> double?
 AiDotNet.Configuration.RLEpisodeMetrics<T>.EvaluationReward.init -> void
 AiDotNet.Configuration.RLTrainingOptions<T>.BatchSize.get -> int?
 AiDotNet.Configuration.RLTrainingOptions<T>.GradientSteps.get -> int?
+AiDotNet.Configuration.RLTrainingOptions<T>.KeepBestPolicy.get -> bool
+AiDotNet.Configuration.RLTrainingOptions<T>.KeepBestPolicy.set -> void
+AiDotNet.Configuration.RLTrainingOptions<T>.ObservationLimits.get -> double[]?
+AiDotNet.Configuration.RLTrainingOptions<T>.ObservationLimits.set -> void
+AiDotNet.Configuration.RLTrainingOptions<T>.RewardScale.get -> double
+AiDotNet.Configuration.RLTrainingOptions<T>.RewardScale.set -> void
 AiDotNet.Configuration.RLTrainingOptions<T>.TrainFrequency.get -> int?
 AiDotNet.Configuration.RLTrainingOptions<T>.WarmupSteps.get -> int?
 AiDotNet.Models.Options.CQLOptions<T>.BehaviorCloningSteps.get -> int
