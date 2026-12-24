@@ -11,8 +11,11 @@ every state-dict tensor from the hash formula of yolo_seg_reference.py and recor
 - the sizes their resize gives a few images;
 - what the published detr-r50 detects in the photograph of detection_shared_reference.json at a score above 0.7.
 
+It also writes detr_r50_layout.pth and detr_r101_layout.pth: the names, order and shapes of the tensors in the two published
+files, in their old torch.save format. They hold none of the published values: every element of tensor i is i + 1, stored once.
+
 Set DETR_SOURCE to a checkout of the repository at that commit and DETR_CHECKPOINTS to a directory with
-detr-r50-e632da11.pth. Two things in the authors' code are replaced: the position code is computed in float64 instead of
+detr-r50-e632da11.pth and detr-r101-2c7b67e5.pth. Two things in the authors' code are replaced: the position code is computed in float64 instead of
 float32, and scipy's assignment by an exhaustive search over the few targets, which is just as exact.
 
 python tools/reference-data/detr_reference.py [--write]
@@ -200,8 +203,28 @@ def published():
     return {"file": CHECKPOINT, "sha256": digest, "detections": detect(model.double().eval(), pixels, 800, 1333, 0.7)}
 
 
+def layout(file, write):
+    path = os.path.join(os.environ["DETR_CHECKPOINTS"], file)
+    with open(path, "rb") as handle:
+        digest = hashlib.sha256(handle.read()).hexdigest()
+    assert digest.startswith(file[:-4].split("-")[-1]), digest
+    tensors = photo.legacy_state(path)["model"]
+    assert all(t.dtype == torch.float32 for t in tensors.values())
+    values = torch.arange(1, len(tensors) + 1, dtype=torch.float32)
+    state = {"model": {name: values[i].expand(t.shape) for i, (name, t) in enumerate(tensors.items())}}
+    out = _fixture.fixture_path(f"{DATA}detr_{file.split('-')[1]}_layout.pth")
+    if write:
+        torch.save(state, out, _use_new_zipfile_serialization=False)
+    stored = photo.legacy_state(out)["model"]
+    assert list(stored) == list(tensors), out
+    assert all(torch.equal(stored[name], expected) for name, expected in state["model"].items()), out
+    print(os.path.basename(out), len(stored), "tensors", os.path.getsize(out), "bytes", flush=True)
+
+
 def main():
     args = _fixture.parse_args(__doc__)
+    for file in (CHECKPOINT, "detr-r101-2c7b67e5.pth"):
+        layout(file, args.write)
     data = {"generator": "tools/reference-data/detr_reference.py", "torch": torch.__version__, "torchvision": torchvision.__version__,
             "gain": GAIN, "spread": SPREAD, "num_classes": NC, "input": [HEIGHT, WIDTH], "image": list(IMAGE), "sides": list(SIDES), "confidence": CONFIDENCE,
             "stride": STRIDE, "objects": [[list(o) for o in objects] for objects in OBJECTS], "models": {},

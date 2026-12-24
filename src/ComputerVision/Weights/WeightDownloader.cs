@@ -220,9 +220,9 @@ public static class PretrainedRegistry
         // Two-stage detectors (torchvision, COCO category ids: NumClasses = 90)
         ["fasterrcnnm-coco"] = "https://download.pytorch.org/models/fasterrcnn_resnet50_fpn_coco-258fb6c6.pth",
 
-        // DETR weights
-        ["detr-resnet50-coco"] = "https://dl.fbaipublicfiles.com/detr/detr-r50-e632da11.pth",
-        ["detr-resnet101-coco"] = "https://dl.fbaipublicfiles.com/detr/detr-r101-2c7b67e5.pth",
+        // DETR (Apache License 2.0, COCO category ids: NumClasses = 91)
+        ["detrm-coco"] = "https://dl.fbaipublicfiles.com/detr/detr-r50-e632da11.pth",
+        ["detrl-coco"] = "https://dl.fbaipublicfiles.com/detr/detr-r101-2c7b67e5.pth",
 
         // Text detection
         ["craft-general"] = "https://github.com/clovaai/CRAFT-pytorch/releases/download/v1.0/craft_mlt_25k.pth",
