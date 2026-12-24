@@ -186,13 +186,17 @@ public partial class PixArtDeltaModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    // The published LCM checkpoint samples in four steps.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 4;
+
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
         string prompt,
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = 4,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {

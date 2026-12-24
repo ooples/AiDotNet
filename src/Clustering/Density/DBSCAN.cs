@@ -44,6 +44,11 @@ namespace AiDotNet.Clustering.Density;
 /// - May struggle with clusters of varying density
 /// - O(n²) complexity without spatial indexing
 /// </para>
+/// <para><b>Privacy:</b> a saved file contains the core points, because the rule for new rows compares with them, and in
+/// dense data most rows are core points. Do not share the file if the data is private. The other rows, which are border
+/// points and noise, are left out unless <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Without them, a loaded
+/// model labels them by that rule: noise stays noise, but a border point within reach of two clusters joins the one with the
+/// nearest core point, which may not be the cluster that the fit put it in.</para>
 /// </remarks>
 /// <example>
 /// <code>
