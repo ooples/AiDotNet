@@ -85,7 +85,7 @@ internal sealed class MeloJapaneseFrontEnd
             bool longVowel = c == 'ー';
             if (c < '゠' || c > 'ヿ' || (longVowel && !afterLetter))
                 throw UnavailableTextStep.Error("Reading kanji and hiragana as katakana", WriteKatakana);
-            afterLetter = !longVowel && c is >= 'ァ' and <= '・';
+            if (!longVowel) afterLetter = c is >= 'ァ' and <= '・';
         }
     }
 

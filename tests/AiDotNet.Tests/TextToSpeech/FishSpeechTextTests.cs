@@ -1,6 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.TextToSpeech.CodecBased;
 using AiDotNet.TextToSpeech.FrontEnd;
 using Newtonsoft.Json.Linq;
@@ -28,9 +33,9 @@ public class FishSpeechTextTests
     {
         var f = Fixture();
         var texts = f["texts"]!.Select(t => (string)t!).ToArray();
-        var expected = f["v15"];
+        var expected = f["v15"] ?? throw new InvalidOperationException("The fixture lacks Fish Speech 1.5 examples.");
         for (int i = 0; i < texts.Length; i++)
-            Assert.True((string?)expected?["clean"]?[i] == FishSpeechText.Clean(texts[i], FishSpeechVersion.V15), $"clean_text of text {i}");
+            Assert.True((string?)expected["clean"]?[i] == FishSpeechText.Clean(texts[i], FishSpeechVersion.V15), $"clean_text of text {i}");
         foreach (var length in f["lengths"]!.Select(n => (int)n))
             for (int i = 0; i < texts.Length; i++)
             {
@@ -40,8 +45,19 @@ public class FishSpeechTextTests
             }
     }
 
-    private static System.Collections.Generic.IEnumerable<Newtonsoft.Json.Linq.JToken> Values(Newtonsoft.Json.Linq.JToken? token) =>
-        token ?? throw new InvalidOperationException("The fixture lacks a list.");
+    [Fact]
+    public void Version14WithCallerLayers_RejectsRawTextBeforeTokenization()
+    {
+        var architecture = new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 3, outputSize: 3,
+            layers: new List<ILayer<double>> { new InputLayer<double>(3), new DenseLayer<double>(3) });
+        using var model = new FishSpeech<double>(architecture);
+
+        Assert.Throws<ArgumentNullException>(() => model.TextToTokens(null!));
+        var error = Assert.Throws<NotSupportedException>(() => model.TextToTokens("Hello."));
+        Assert.Contains("Predict", error.Message);
+        Assert.Throws<NotSupportedException>(() => model.Tokenize("Hello."));
+    }
 
     [Fact]
     public void CleaningForVersion14_GivesAClearError()
