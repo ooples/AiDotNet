@@ -167,11 +167,11 @@ public sealed class FinanceRoundFiveRegressionTests
             { SequenceLength = 12, PredictionHorizon = 4, NumFeatures = 1, LabelLength = 6, ModelDimension = 16, FeedForwardDimension = 32,
               NumHeads = 2, ProjectionDimension = 16, NumEncoderLayers = 1, NumDecoderLayers = 1, Seed = seed }), History(12, 1)),
         "TSDiff" => (new TSDiff<double>(SeqArch(12, 1), new TSDiffOptions<double>
-            { SequenceLength = 12, ForecastHorizon = 4, HiddenDimension = 16, NumResidualBlocks = 1, NumDiffusionSteps = 5, NumSamples = 2, NumAttentionHeads = 2, Seed = seed }), History(12, 1)),
+            { SequenceLength = 12, ForecastHorizon = 4, HiddenDimension = 16, NumResidualBlocks = 1, NumDiffusionSteps = 5, NumSamples = 2, Seed = seed }), History(12, 1)),
         "ScoreGrad" => (new ScoreGrad<double>(SeqArch(12, 1), new ScoreGradOptions<double>
             { SequenceLength = 12, ForecastHorizon = 4, HiddenDimension = 16, NumLayers = 1, NumNoiseScales = 2, NumLangevinSteps = 2, NumSamples = 2, Seed = seed }), History(12, 1)),
         "TimeDiff" => (new TimeDiff<double>(SeqArch(12, 1), new TimeDiffOptions<double>
-            { ContextLength = 12, ForecastHorizon = 4, HiddenDimension = 16, NumLayers = 1, NumHeads = 2, DiffusionSteps = 5, Seed = seed }), History(12, 1)),
+            { ContextLength = 12, ForecastHorizon = 4, HiddenDimension = 16, NumLayers = 1, DiffusionSteps = 5, Seed = seed }), History(12, 1)),
         "CCDM" => (new CCDM<double>(SeqArch(12, 1), new CCDMOptions<double>
             { ContextLength = 12, ForecastHorizon = 4, HiddenDimension = 16, NumLayers = 1, NumHeads = 2, EmbeddingLayers = 1, DiffusionSteps = 5, NumSamples = 2, Seed = seed }), History(12, 1)),
         "MTGNN" => (new MTGNN<double>(SeqArch(12, 1), new MTGNNOptions<double>
@@ -254,8 +254,8 @@ public sealed class FinanceRoundFiveRegressionTests
     [Trait("category", "unit")]
     public void DeepFactor_custom_layers_must_cover_every_role_the_extraction_binds()
     {
-        // NumFactorLayers = 2, NumLocalLayers = 1, no dropout: input projection, 2 RNN, generation, loading, local
-        // projection, 1 local dense and the noise-scale layer, 8 in all.
+        // NumFactorLayers = 2, NumLocalLayers = 1, no dropout: series embedding, loadings, 2 recurrent layers, factor
+        // output, 1 local recurrent layer and the noise-scale layer, 7 in all.
         static DeepFactor<double> Build(int count)
         {
             var arch = Arch(1, 4);
@@ -267,12 +267,22 @@ public sealed class FinanceRoundFiveRegressionTests
             });
         }
 
-        var error = Assert.Throws<ArgumentException>(() => Build(7));
-        Assert.Contains("exactly 8 layers", error.Message);
-        Assert.NotNull(Build(8));
-        // A ninth layer would be bound to no role (the noise-scale role takes the eighth) and never run.
-        error = Assert.Throws<ArgumentException>(() => Build(9));
-        Assert.Contains("exactly 8 layers", error.Message);
+        var error = Assert.Throws<ArgumentException>(() => Build(6));
+        Assert.Contains("exactly 7 layers", error.Message);
+        // A flat stack of seven dense layers has the right length but the wrong branch widths.
+        error = Assert.Throws<ArgumentException>(() => Build(7));
+        Assert.Contains("series embedding", error.Message);
+        var architecture = Arch(1, 4);
+        architecture.Layers.AddRange(AiDotNet.Helpers.LayerHelper<double>.CreateDefaultDeepFactorLayers(numFactorLayers: 2));
+        Assert.Equal(7, architecture.Layers.Count);
+        using var valid = new DeepFactor<double>(architecture, new DeepFactorOptions<double>
+        {
+            LookbackWindow = 12, ForecastHorizon = 4, NumFactorLayers = 2, NumLocalLayers = 1, DropoutRate = 0, Seed = 7,
+        });
+        Assert.Equal(4, valid.Forecast(History(12, 1)).Length);
+        // An eighth layer would be bound to no role (the noise-scale role takes the seventh) and never run.
+        error = Assert.Throws<ArgumentException>(() => Build(8));
+        Assert.Contains("exactly 7 layers", error.Message);
     }
 
     [Fact]

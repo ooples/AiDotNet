@@ -1,3 +1,4 @@
+using AiDotNet.Models.Options;
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
@@ -35,7 +36,8 @@ public class FreshInstanceRestoreTests
         yield return Case("ExtendedIsolationForest", () => new ExtendedIsolationForest<double>(numTrees: 10, maxSamples: 32));
         yield return Case("SCiForest", () => new SCiForest<double>(numTrees: 10, maxSamples: 32));
         yield return Case("Denclue", () => new Denclue<double>());
-        yield return Case("CoxProportionalHazards", () => new CoxProportionalHazards<double>(maxIterations: 100));
+        yield return Case("CoxProportionalHazards", () => new CoxProportionalHazards<double>(
+            new CoxProportionalHazardsOptions { MaxIterations = 100 }));
         yield return Case("KaplanMeierEstimator", () => new KaplanMeierEstimator<double>());
     }
 

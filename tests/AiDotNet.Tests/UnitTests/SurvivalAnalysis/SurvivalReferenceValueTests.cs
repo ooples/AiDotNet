@@ -1,3 +1,4 @@
+using AiDotNet.Models.Options;
 using AiDotNet.Enums;
 using System;
 using System.Linq;
@@ -48,7 +49,8 @@ public class SurvivalReferenceValueTests
     {
         // The subject with the larger linear predictor fails first, so the partial likelihood increases without
         // bound in beta * magnitude (no finite MLE): Newton keeps raising it until the risk weights saturate.
-        var model = new CoxProportionalHazards<float>(maxIterations: 60, tolerance: 0);
+        var model = new CoxProportionalHazards<float>(
+            new CoxProportionalHazardsOptions { MaxIterations = 60, Tolerance = 0 });
         var x = new Matrix<float>(new float[,] { { magnitude }, { 0 } });
         var times = new Vector<float>(new[] { 1f, 2f });
         model.FitSurvival(x, times, new Vector<int>(new[] { 1, 1 }));
@@ -75,7 +77,7 @@ public class SurvivalReferenceValueTests
     [Fact]
     public void Cox_AllCensored_SurvivalRemainsOne()
     {
-        var model = new CoxProportionalHazards<double>(maxIterations: 2);
+        var model = new CoxProportionalHazards<double>(new CoxProportionalHazardsOptions { MaxIterations = 2 });
         var x = new Matrix<double>(new double[,] { { 1 }, { 2 } });
         model.FitSurvival(x, new Vector<double>(new[] { 1.0, 2.0 }), new Vector<int>(new[] { 0, 0 }));
         Assert.All(model.PredictSurvivalProbability(x, new Vector<double>(new[] { 0.5, 3.0 })).ToArray(),
@@ -135,7 +137,7 @@ public class SurvivalReferenceValueTests
 
         var median = km.PredictMedianSurvivalTime();
 
-        Assert.Equal(double.MaxValue, median[0]);
+        Assert.Equal(double.PositiveInfinity, median[0]);
     }
 
     [Fact]
@@ -171,7 +173,8 @@ public class SurvivalReferenceValueTests
             e[i] = events[order[i]];
         }
 
-        var cox = new CoxProportionalHazards<double>(maxIterations: 100, tolerance: 1e-12, ties: CoxTieMethod.Breslow);
+        var cox = new CoxProportionalHazards<double>(
+            new CoxProportionalHazardsOptions { MaxIterations = 100, Tolerance = 1e-12, Ties = CoxTieMethod.Breslow });
         cox.FitSurvival(features, t, e);
         var coefficients = cox.GetCoefficients();
         Assert.NotNull(coefficients);

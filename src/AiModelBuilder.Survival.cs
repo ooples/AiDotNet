@@ -23,7 +23,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <para>
     /// Survival data is three things — a time, whether the event actually happened, and the covariates —
     /// and <see cref="Build(TInput, TOutput)"/> takes two. <see cref="SurvivalModelBase{T}"/> bridges
-    /// that by reading column 0 of its design matrix as the event indicator, which works but leaves the
+    /// that by reading a column of its design matrix as the event indicator, which works but leaves the
     /// caller assembling that matrix and one silent mistake away from a covariate being read as
     /// censoring. This overload assembles it for you, so the three signals stay three named arguments
     /// and the convention is nobody's problem but this method's.
