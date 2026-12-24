@@ -22,13 +22,22 @@ internal sealed class StreamingRmsProp8Bit<T> : BlockQuantizedStreamingOptimizer
     protected override double UpdateElement(double parameter, double gradient, ReadOnlySpan<double> moments, Span<double> nextMoments, int index)
     {
         double sq = _decay * moments[0] + (1.0 - _decay) * gradient * gradient;
-        nextMoments[0] = sq;
+        if (double.IsNaN(sq) || double.IsInfinity(sq)) return parameter;
         double step = gradient / (_epsilonInsideRoot ? Math.Sqrt(sq + _epsilon) : Math.Sqrt(sq) + _epsilon);
-        if (_momentum == 0.0) return parameter - ClampUpdate(LearningRate * step);
+        if (_momentum == 0.0)
+        {
+            nextMoments[0] = sq;
+            return parameter - ClampUpdate(LearningRate * step);
+        }
 
+        // Momentum combines contributions from previous steps. Clamping that sum to a
+        // multiple of today's rate discards valid history, especially after a rate drop.
         double velocity = _momentum * moments[1] + (_velocityIncludesLearningRate ? LearningRate * step : step);
+        double updated = parameter - (_velocityIncludesLearningRate ? velocity : LearningRate * velocity);
+        if (double.IsNaN(updated) || double.IsInfinity(updated)) return parameter;
+        nextMoments[0] = sq;
         nextMoments[1] = velocity;
-        return parameter - ClampUpdate(_velocityIncludesLearningRate ? velocity : LearningRate * velocity);
+        return updated;
     }
 }
 
