@@ -55,12 +55,15 @@ public class SpiritLMTests
     {
         using var model = SpiritLmFixture.Tts<double>();
         var words = SpiritLmFixture.Words("the cat", 0.5);
-        Assert.Throws<ArgumentNullException>(() => model.Generate(null!, SpiritLmModality.Text, 1));
+        // Null, as code without nullable checks can pass it.
+        string missingText = new string[1].Single();
+        var missingRecording = new Tensor<double>[1].Single();
+        Assert.Throws<ArgumentNullException>(() => model.Generate(missingText, SpiritLmModality.Text, 1));
         Assert.Throws<ArgumentOutOfRangeException>(() => model.Generate("prompt", SpiritLmModality.Text, 0));
         Assert.Throws<ArgumentException>(() => model.Generate(Array.Empty<SpiritLmContent<double>>(), SpiritLmModality.Speech));
-        Assert.Throws<ArgumentNullException>(() => model.Speak(null!));
-        Assert.Throws<ArgumentNullException>(() => model.InterleavedSequence(null!, words, new Random(1)));
-        Assert.Throws<ArgumentNullException>(() => model.TrainPitchQuantizer(null!));
+        Assert.Throws<ArgumentNullException>(() => model.Speak(missingText));
+        Assert.Throws<ArgumentNullException>(() => model.InterleavedSequence(missingRecording, words, new Random(1)));
+        Assert.Throws<ArgumentNullException>(() => model.TrainPitchQuantizer(missingRecording));
     }
 
     [Fact(Timeout = 120000)]

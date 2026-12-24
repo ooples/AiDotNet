@@ -29,8 +29,9 @@ public class IndexTts2FrontEndReferenceTests
         System.Text.RegularExpressions.Regex.IsMatch(text, @"<[^<>|\r\n]+\|[^<>|\r\n]+>");
 
     // IndexTTS 1.5 sends hyphenated terms directly to the normalizer. Only these two cases
-    // differ from the IndexTTS2 text fixture. Pieces and ids use the release's bpe.model
-    // with Python SentencePiece after spacing CJK characters and uppercasing.
+    // differ from the IndexTTS2 text fixture. Source of all their values: index-tts v1.5.0
+    // (Apache-2.0), indextts/utils/front.py, TextNormalizer and TextTokenizer, run with the
+    // IndexTTS-1.5 bpe.model and the WeTextProcessing 1.0.4.1 grammars in FrontEnd/Resources.
     private static (string? Normalized, string[] Pieces, int[] Ids) Expected(JToken c) =>
         (string?)c["text"] switch
         {
@@ -54,7 +55,8 @@ public class IndexTts2FrontEndReferenceTests
         };
 
     // Version 1.5 splits an overflowing buffer immediately, then joins adjacent segments
-    // that fit. Keep the fixture's boundaries wherever that produces the same result.
+    // that fit. Keep the fixture's boundaries wherever that produces the same result. Source
+    // of the other sizes: split_sentences_by_token of the same front.py.
     private static int[] SegmentSizes(JToken c, int limit)
     {
         if (limit == 120)
