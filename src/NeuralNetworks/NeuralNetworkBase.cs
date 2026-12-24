@@ -18453,14 +18453,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         return result;
     }
 
-    // Keep the objective closures out of the normal training path when the probe is not armed.
-    private T StepOnProbedTape(
-        Tensor<T> input, Tensor<T> target, Func<Tensor<T>, Tensor<T>> forward,
-        Func<Tensor<T>, Tensor<T>, Tensor<T>> loss, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer,
-        bool clipCustomObjective)
-        => StepOnSharedTape(() => loss(forward(input), target), optimizer, input, target, (x, _) => forward(x), loss,
-            clipCustomObjective);
-
     private T TrainCustomTapeStepCore(
         Tensor<T> input,
         Tensor<T> target,
@@ -18528,16 +18520,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             }
         }
 
-        // A compiled plan reports gradients only for the tensors it updates. A probe can also ask about a
-        // second network read by the loss (e.g. SAC's critics). Use the shared tape, which differentiates
-        // the requested sources but updates only this model. Never switch away from a committed optimizer.
-        if (!session.IsCommitted && parameterProvider is null && eagerFallback is null && closureObjective is null
-            && TapeReachabilityProbe<T>.Current is { Requested.Count: > 0 })
-        {
+        // A probe may need gradients outside the trained set (for example SAC's critics). Widen the
+        // ordinary eager tape's sources only. Keep the optimizer, selection and joint clip identical.
+        var probe = !session.IsCommitted && parameterProvider is null && eagerFallback is null && closureObjective is null
+            && TapeReachabilityProbe<T>.Current is { Requested.Count: > 0 } activeProbe ? activeProbe : null;
+        if (probe is not null)
             session.Disable("the reachability probe needs gradients outside the optimizer's trained set");
-            CustomEagerStepCount++;
-            return StepOnProbedTape(input, target, forward, loss, resolvedOptimizer, clipCustomObjective);
-        }
 
         var parameters = parameterProvider is not null ? parameterProvider() : CollectModelTrainableTensors();
 
@@ -18572,7 +18560,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // The eager fallback regularizes as TrainWithTape does, sparing the parameters excluded from weight decay.
             RegularizeGradients = OptimizerRegularizer(resolvedOptimizer),
             OnGradients = ScatterFusedGradients,
-            OnEagerGradients = PublishEagerFallbackGradients,
+            // The widened tape records the probe once, before filtering to the trained set.
+            OnEagerGradients = probe is null ? PublishEagerFallbackGradients : grads => PublishParameterGradients(grads),
             // The opt-out TryTrainWithFusedOptimizer honours applies to custom and declared-objective steps as well: a
             // model whose step builds its batch on the host (a posterior sample, timesteps, noise or flows drawn per
             // step) would otherwise replay the first step's draw for the whole run and descend a frozen objective.
@@ -18599,7 +18588,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         T lossValue = NumOps.Zero;
         Tensor<T>? lossTensor = null;
         Training.FusedStepOutcome outcome;
-        if (parameters.Count == 0)
+        if (parameters.Count == 0 || probe is not null)
         {
             outcome = Training.FusedStepOutcome.Declined;
         }
@@ -18643,7 +18632,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             else
             {
                 using var eagerArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
-                lossValue = Training.TapeTrainingStepper<T>.EagerStep(request, this);
+                lossValue = Training.TapeTrainingStepper<T>.EagerStep(request, this, probe);
                 InvalidateWeightCachesAfterSuccessfulWeightUpdate();
             }
         }

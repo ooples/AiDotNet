@@ -119,6 +119,8 @@ public class UniformReplayBuffer<T, TState, TAction> : IReplayBuffer<T, TState, 
 
     int IReplayBufferState<T, TState, TAction>.Cursor => _position;
 
+    internal IReadOnlyList<Experience<T, TState, TAction>> Entries => _buffer;
+
     IReadOnlyList<Experience<T, TState, TAction>> IReplayBufferState<T, TState, TAction>.Entries => _buffer;
 
     Random IReplayBufferState<T, TState, TAction>.Random => _random;

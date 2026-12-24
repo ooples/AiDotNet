@@ -5,6 +5,7 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
 using AiDotNet.ReinforcementLearning.ReplayBuffers;
+using AiDotNet.ReinforcementLearning.Training;
 using AiDotNet.Tensors.Engines.Autodiff;
 
 namespace AiDotNet.ReinforcementLearning.Agents;
@@ -56,6 +57,8 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
 
     private protected NeuralNetwork<T> TargetNetwork => _targetNetwork;
 
+    private protected override int? SupervisedActionCount => _qOptions.ActionSize;
+
     /// <summary>Whether the online network picks the next action the target network values (van Hasselt et al., 2016).</summary>
     private protected virtual bool UsesDoubleQ => false;
 
@@ -71,7 +74,7 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
     /// <inheritdoc/>
     protected override void OnParametersRestored()
     {
-        if (!RestoringSavedState) CopyNetworkWeights(_onlineNetwork, _targetNetwork);
+        if (!RestoringSavedState && !ApplyingGradients) CopyNetworkWeights(_onlineNetwork, _targetNetwork);
     }
 
     /// <summary>
@@ -194,10 +197,16 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
     /// <inheritdoc/>
     public override T Train()
     {
-        T loss = base.Train();
-        if (SupervisedUpdateRequested || (EnvironmentSteps >= WarmupSteps && EnvironmentSteps % _targetUpdateFrequency == 0))
-            FollowOnline(_onlineNetwork, _targetNetwork);
+        T loss = TrainFromReplay(updateTargetsPerGradient: false);
+        // One target check even when this environment step ran zero or several gradients.
+        AfterUpdate(EnvironmentSteps);
         return loss;
+    }
+
+    private protected override void AfterUpdate(long updates)
+    {
+        if (SupervisedUpdateRequested || (updates >= WarmupSteps && updates % _targetUpdateFrequency == 0))
+            FollowOnline(_onlineNetwork, _targetNetwork);
     }
 
     private protected override void ApplyTargetUpdateFrequency(int frequency) => _targetUpdateFrequency = frequency;
@@ -225,9 +234,12 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
         return metrics;
     }
 
-    /// <summary>The gradients of a loss between the network's output for <paramref name="input"/> and <paramref name="target"/>.</summary>
+    /// <summary>
+    /// The gradients of a loss between the network's output for <paramref name="input"/> and <paramref name="target"/>, in
+    /// the layout of <c>GetParameters()</c>; those of the target network are zero.
+    /// </summary>
     public virtual Vector<T> ComputeGradients(Vector<T> input, Vector<T> target, ILossFunction<T>? lossFunction = null)
-        => ComputeGradientsForNetwork(_onlineNetwork, [_onlineNetwork], input, target, lossFunction);
+        => ComputeAgentGradients(_onlineNetwork, input, target, lossFunction);
 
     private static DeepQOptions<T> Checked(DeepQOptions<T> options)
         => options ?? throw new ArgumentNullException(nameof(options));

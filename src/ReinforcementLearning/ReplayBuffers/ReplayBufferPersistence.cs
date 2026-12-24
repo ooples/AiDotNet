@@ -59,8 +59,7 @@ internal static class ReplayBufferPersistence
                         throw new InvalidDataException("The saved replay configuration does not match this agent.");
                     if (target is PrioritizedReplayBuffer<T> prioritized && layout[5] == Prioritized)
                     {
-                        prioritized.SetAlpha(priorities[0]);
-                        prioritized.Restore(entries, layout[0], priorities[1]);
+                        prioritized.Restore(entries, layout[0], priorities[1], priorities[0]);
                     }
                     else if (target is UniformReplayBuffer<T, Vector<T>, Vector<T>> uniform
                         && layout[5] == (uniform.SampleWithReplacement ? WithReplacement : Uniform))
@@ -84,31 +83,6 @@ internal static class ReplayBufferPersistence
                 priorities = null;
             });
         state.DeclareRandom($"{name}.random", () => Owned()?.Random);
-    }
-
-    /// <summary>Saves the transitions of <paramref name="entries"/>, which are not in a replay buffer yet.</summary>
-    internal static void Declare<T>(ModelStateRegistry<T> state, string name, List<Experience<T, Vector<T>, Vector<T>>> entries)
-    {
-        int[] layout = [];
-        int[]? steps = null;
-        state.Declare($"{name}.layout", () => Layout(entries, 0, entries.Count, Uniform), value =>
-        {
-            layout = value ?? [];
-            steps = null;
-        });
-        state.Declare($"{name}.steps", () => entries.Select(entry => entry.Steps).ToArray(), value => steps = value);
-        state.Declare(
-            $"{name}.rows",
-            () => entries.Count > 0 ? Pack(entries, Layout(entries, 0, entries.Count, Uniform)) : null,
-            value =>
-            {
-                if (layout.Length != 6) throw new InvalidDataException("Invalid saved transitions.");
-                // They have no priority of their own until they enter the buffer.
-                var priorities = Enumerable.Repeat(1.0, (steps?.Length ?? 0) + 2).ToArray();
-                var restored = Unpack(value, layout, steps, priorities);
-                entries.Clear();
-                entries.AddRange(restored);
-            });
     }
 
     private static int[] Layout<T>(IReplayBufferState<T, Vector<T>, Vector<T>> owned, bool saveEntries)

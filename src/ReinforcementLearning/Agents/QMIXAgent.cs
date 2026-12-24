@@ -519,7 +519,7 @@ public partial class QMIXAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
         for (int slot = 0; next < layout.Length; slot++)
         {
             int length = next + 1 < layout.Length ? layout[next] : -1;
-            if (length < 0 || length > stored.Count - row - 1 || slot >= _episodes.Length || layout.Length - next - 2 < (long)length * agents)
+            if (length <= 0 || length > stored.Count - row - 1 || slot >= _episodes.Length || layout.Length - next - 2 < (long)length * agents)
                 throw new InvalidDataException("The saved QMIX episodes are damaged.");
             bool terminated = layout[next + 1] != 0;
             next += 2;
@@ -818,9 +818,9 @@ public partial class QMIXAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
     /// <param name="input">A mixing input: the agents' Q-values, then the global state.</param>
     /// <param name="target">The target Q_tot.</param>
     /// <param name="lossFunction">The loss to differentiate, or null to use the agent's own.</param>
-    /// <returns>A gradient vector the length of the mixing network's parameters.</returns>
+    /// <returns>A gradient vector in the layout of <c>GetParameters()</c>, zero outside the mixing network.</returns>
     public Vector<T> ComputeGradients(Vector<T> input, Vector<T> target, ILossFunction<T>? lossFunction = null)
-        => ComputeGradientsForNetwork(_mixingNetwork, new[] { _mixingNetwork }, input, target, lossFunction);
+        => ComputeAgentGradients(_mixingNetwork, input, target, lossFunction);
 
     /// <inheritdoc/>
     public override void SaveModel(string filepath)

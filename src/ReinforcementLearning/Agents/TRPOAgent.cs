@@ -692,18 +692,7 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
         Vector<T> input,
         Vector<T> target,
         ILossFunction<T>? lossFunction = null)
-    {
-        var networks = ComputeGradientsForNetwork(
-            _policyNetwork,
-            new[] { _policyNetwork, _valueNetwork },
-            input,
-            target,
-            lossFunction);
-        if (_logStd.Length == 0) return networks;
-        var all = new Vector<T>(networks.Length + _logStd.Length);
-        for (int i = 0; i < networks.Length; i++) all[i] = networks[i];
-        return all;
-    }
+        => ComputeAgentGradients(_policyNetwork, input, target, lossFunction);
 
     /// <inheritdoc />
     public override void SaveModel(string filepath)
