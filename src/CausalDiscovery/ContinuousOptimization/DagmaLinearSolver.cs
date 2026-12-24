@@ -102,7 +102,8 @@ internal sealed class DagmaLinearSolver
 
                 rate *= 0.5;
                 if (rate <= SmallestLearningRate)
-                    throw new InvalidOperationException($"DAGMA Linear could not stay in the domain at stage {stage + 1}.");
+                    throw new InvalidOperationException(
+                        $"DAGMA Linear could not stay in the domain at stage {stage + 1}. Use a smaller LearningRate, or rescale the input features.");
                 s += 0.1;
             }
 

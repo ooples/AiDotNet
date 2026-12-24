@@ -30,6 +30,10 @@ namespace AiDotNet.CausalDiscovery.ContinuousOptimization;
 /// the random start (<see cref="CausalDiscoveryOptions.Seed"/>), in the reference as well.
 /// </para>
 /// <para>
+/// When no learning rate above 1e-10 keeps a stage in that region, the search has failed and throws an
+/// <see cref="InvalidOperationException"/>. The reference returns the weights from before the stage instead.
+/// </para>
+/// <para>
 /// Reference: Bello et al. (2022), "DAGMA: Learning DAGs via M-matrices and a Log-Determinant
 /// Acyclicity Characterization", NeurIPS.
 /// </para>
@@ -181,7 +185,10 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
                 learningRate *= 0.5;
                 decay = true;
                 if (learningRate < SMALLEST_LEARNING_RATE)
-                    throw new InvalidOperationException($"DAGMA Nonlinear could not stay in the domain at stage {stage + 1}.");
+                    throw new InvalidOperationException(
+                        $"DAGMA Nonlinear could not stay in the domain at stage {stage + 1}: the weights reached cycles too strong to "
+                        + $"measure, or values that are not finite. Use a smaller LearningRate (now {_learningRate}) or another Seed, "
+                        + "or bring the columns to a smaller scale.");
             }
 
             mu *= MU_FACTOR;
@@ -189,7 +196,8 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
 
         var final = ComputeObjectiveAndGradients(data, 1);
         if (!ValidObjective(final.H, final.Objective))
-            throw new InvalidOperationException("DAGMA Nonlinear could not evaluate the final graph.");
+            throw new InvalidOperationException(
+                "DAGMA Nonlinear could not evaluate the final graph. Use a smaller LearningRate, or bring the columns to a smaller scale.");
         _lastH = final.H;
         _lastLoss = final.Objective - final.H;
 
@@ -199,8 +207,8 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
     }
 
     /// <summary>
-    /// One stage: Adam on mu (score + lambda1 ||W1||_1) + h. Returns false when h became negative, that is, when the
-    /// weights left the region in which it measures cycles.
+    /// One stage: Adam on mu (score + lambda1 ||W1||_1) + h. Returns false when h became negative beyond rounding,
+    /// that is, when the weights left the region in which it measures cycles, or when a value is not finite.
     /// </summary>
     private bool Minimize(Matrix<T> data, double mu, int iterations, double learningRate, bool decay)
     {
@@ -242,8 +250,9 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
         return ValidObjective(candidate.H, candidate.Objective);
     }
 
-    private static bool ValidObjective(double h, double objective)
-        => h >= 0 && !double.IsInfinity(h) && !double.IsNaN(objective) && !double.IsInfinity(objective);
+    /// <remarks>Without cycles h is 0, and its rounding error in <typeparamref name="T"/> can be negative.</remarks>
+    private bool ValidObjective(double h, double objective)
+        => h >= -8 * _W2.Shape[0] * Precision && !double.IsInfinity(h) && !double.IsNaN(objective) && !double.IsInfinity(objective);
 
     #endregion
 

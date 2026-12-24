@@ -655,6 +655,18 @@ public abstract class CausalDiscoveryBase<T> : IRecordsUsedSeed, ICausalDiscover
     private protected static GaussianStatistics ComputeStatistics(Matrix<T> data)
         => new(CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data)), data.Rows, data.Columns);
 
+    /// <summary>The distance from 1 to the next larger number of <typeparamref name="T"/>, at least that of double.</summary>
+    private protected static double Precision { get; } = MeasurePrecision();
+
+    private static double MeasurePrecision()
+    {
+        var operations = MathHelper.GetNumericOperations<T>();
+        double precision = 1;
+        while (precision > 2.220446049250313e-16
+            && operations.ToDouble(operations.FromDouble(1 + (precision / 2))) > 1) precision /= 2;
+        return precision;
+    }
+
     /// <summary>
     /// Edge weights as signed linear effects in the units of the data, for the edges described by
     /// <paramref name="pairMarks"/> ([i, j] = the mark at the j end of the edge between i and j).
