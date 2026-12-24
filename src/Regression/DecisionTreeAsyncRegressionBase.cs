@@ -396,8 +396,22 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
         {
             if (EarlierVersionProblem is { } problem) throw SavedModelFormat.EarlierVersion(GetType(), problem);
 
-            // The state block repeats the settings and importances in front of it, without the rounding of MaxFeatures.
-            AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
+            // A legacy migration can refuse a file after installing its members, for example when
+            // a quantile forest lacks leaf targets. Keep the entire previous state, including its trees.
+            byte[]? previous = FittedMemberTrees.Any()
+                ? AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, Array.Empty<byte>())
+                : null;
+            try
+            {
+                // The state block repeats the settings and importances without rounding MaxFeatures.
+                AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
+            }
+            catch
+            {
+                if (previous is not null) AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, previous);
+                throw;
+            }
+
             // Those versions had the soft-tree settings but predicted with hard splits whatever they were.
             _trainedSpreads = null;
             ChangeSoftOptions(new SoftTreeSettings(false, 1.0, scaled: false, default, columns: null));

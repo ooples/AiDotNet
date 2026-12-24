@@ -61,6 +61,9 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
     [Scratch]
     private BoostedTreeModel? _model;
 
+    // Older files stored thresholds and leaves but no gains. Keep this distinction when saved again.
+    private bool _missingSplitGains;
+
     // Filled only while a file of 0.236.1 or earlier loads.
     [Scratch]
     private readonly BoostedModelBinding.EarlierForest _earlier = new();
@@ -96,6 +99,7 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
         double[] classes = labels.Select(label => (double)Array.BinarySearch(known, label, comparer)).ToArray();
         BoostingObjective objective = known.Length > 2 ? new MulticlassLogLossObjective(known.Length) : new BinaryLogLossObjective();
         _model = HistogramBooster.Fit(DecisionTreeRegression<T>.ToColumns(x), classes, null, objective, Settings(), stratify: true);
+        _missingSplitGains = false;
         NumFeatures = x.Columns;
         ClassLabels = new Vector<T>(known);
         NumClasses = known.Length;
@@ -134,9 +138,13 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
     /// <summary>
     /// Each feature's share of the loss reduction over all splits; the shares add up to 1 unless no tree split.
     /// </summary>
-    /// <returns>The shares by feature name; empty before training.</returns>
+    /// <returns>
+    /// The shares by feature name. Returns an empty dictionary before training and for models converted from
+    /// 0.236.1 or earlier, which did not save split gains. Retraining makes importances available again.
+    /// </returns>
     public override Dictionary<string, T> GetFeatureImportance()
     {
+        if (_missingSplitGains) return new Dictionary<string, T>();
         double[] shares = _model?.Importances() ?? Array.Empty<double>();
         T[] values = shares.Select(NumOps.FromDouble).ToArray();
         return Enumerable.Range(0, shares.Length).ToDictionary(
@@ -154,12 +162,17 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
     protected override void RegisterState(ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
+        state.ResetWhenAbsent("HistGradientBoostingClassifier._missingSplitGains", () => _missingSplitGains = false);
         BoostedModelBinding.DeclareEarlier(state, "HistGradientBoostingClassifier", _earlier, classifier: true);
         BoostedModelBinding.Declare(state, GetType(), () => _model, model => _model = model,
             () => _options.CategoricalFeatures, value => _options.CategoricalFeatures = value,
             () => _options.MonotonicConstraints, value => _options.MonotonicConstraints = value,
             () => _options.InteractionConstraints, value => _options.InteractionConstraints = value,
-            _earlier, () => _options.LearningRate, () => _options.UseSoftTree = false, classifier: true);
+            _earlier, () => _options.LearningRate, () =>
+            {
+                _options.UseSoftTree = false;
+                _missingSplitGains = true;
+            }, classifier: true);
     }
 
     /// <summary>The parameters are the starting scores, then every leaf value in tree order.</summary>

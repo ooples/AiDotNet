@@ -8,6 +8,12 @@ namespace AiDotNet.Classification.Trees;
 public partial class DecisionTreeClassifier<T>
 {
     /// <summary>
+    /// AdaBoost files before the scoring marker distinguish the two training paths by this saved state.
+    /// Ordinary tree training always initialized the tree's generator. A weighted stump never used one.
+    /// </summary>
+    internal bool HasTreeTrainingRandom => _random is not null;
+
+    /// <summary>
     /// Grows a stump on all rows of <paramref name="x"/>, each counted with its weight: the split with the largest
     /// weighted Gini decrease (features in order, thresholds ascending, the first best kept, as scikit-learn's strict
     /// comparison), its threshold the midpoint of the two neighbouring distinct values, and each leaf predicting its

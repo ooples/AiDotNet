@@ -83,7 +83,9 @@ internal static class BoostedModelBinding
         var ops = MathHelper.GetNumericOperations<T>();
         string thresholds = modelName + "._binThresholds";
         state.Declare(thresholds, new Func<Vector<T>[]?>(() => null), new Action<Vector<T>[]?>(
-            value => earlier.Edges = value?.Select(edges => edges.Select(ops.ToDouble).ToArray()).ToArray()));
+            value => earlier.Edges = value?.Select(edges => edges is null
+                ? throw new InvalidDataException("A saved histogram feature has no bin edges.")
+                : edges.Select(ops.ToDouble).ToArray()).ToArray()));
         ReadOnly(thresholds, () => earlier.Edges = null);
     }
 
@@ -92,6 +94,8 @@ internal static class BoostedModelBinding
     private static BoostedTreeModel? FromEarlier(EarlierForest earlier, double learningRate, bool classifier)
     {
         if (earlier.Trees is not { } trees || earlier.Edges is not { } edges || earlier.Start is not { Length: > 0 } start) return null;
+        if (edges.Any(row => row is null))
+            throw new InvalidDataException("A saved histogram feature has no bin edges.");
         if (trees.Count % start.Length != 0)
         {
             throw new InvalidDataException($"The saved histogram boosting model holds {trees.Count} trees for {start.Length} outputs.");
@@ -100,12 +104,19 @@ internal static class BoostedModelBinding
         BoostedTree Convert(EarlierNode root)
         {
             var nodes = new List<BoostedTree.Node>();
-            int Add(EarlierNode node)
+            int Add(EarlierNode? node)
             {
+                if (node is null) throw new InvalidDataException("A saved histogram tree has a null node.");
                 int index = nodes.Count;
                 var made = new BoostedTree.Node { Feature = -1, Value = learningRate * node.LeafValue, CategorySet = -1 };
                 nodes.Add(made);
-                if (node.Left is not { } left || node.Right is not { } right) return index;
+                if (node.Left is null && node.Right is null) return index;
+                if (node.Left is not { } left || node.Right is not { } right)
+                    throw new InvalidDataException("A saved histogram split needs both children.");
+                if (node.FeatureIndex < 0 || node.FeatureIndex >= edges.Length)
+                    throw new InvalidDataException($"A saved histogram split names invalid feature {node.FeatureIndex}.");
+                if (node.BinThreshold < 0)
+                    throw new InvalidDataException($"A saved histogram split has negative bin threshold {node.BinThreshold}.");
 
                 double[] of = edges[node.FeatureIndex];
                 bool all = node.BinThreshold >= of.Length;
