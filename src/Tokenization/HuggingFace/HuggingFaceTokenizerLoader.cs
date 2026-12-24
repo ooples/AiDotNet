@@ -208,7 +208,7 @@ namespace AiDotNet.Tokenization.HuggingFace
                 throw new InvalidOperationException("Failed to parse vocabulary");
 
             // A vocabulary of the user's own without the end-of-word marker is plain BPE over CLIP's word pattern.
-            if (pipeline is { EndOfWordSuffix.Length: > 0 } && !vocabDict.Keys.Any(k => k.EndsWith(pipeline.EndOfWordSuffix, StringComparison.Ordinal)))
+            if (pipeline?.EndOfWordSuffix is { Length: > 0 } suffix && !vocabDict.Keys.Any(k => k.EndsWith(suffix, StringComparison.Ordinal)))
             {
                 pipeline = null;
                 tokenizerClass = string.Empty;

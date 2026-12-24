@@ -741,12 +741,11 @@ namespace AiDotNet.Tokenization.Algorithms
 
             var text = JoinTokens(tokens);
             // The marker stands for the space the pre-tokenizer dropped (Hugging Face's CLIPTokenizer decodes it so).
-            return _pipeline is { EndOfWordSuffix.Length: > 0 } ? text.Replace(_pipeline.EndOfWordSuffix, " ").Trim() : text;
+            return _pipeline?.EndOfWordSuffix is { Length: > 0 } suffix && text.Contains(suffix) ? text.Replace(suffix, " ").Trim() : text;
         }
 
         private string JoinTokens(List<string> tokens)
         {
-
             // The tokenizer.json decoders run in order whenever the file has any (e.g. Llama's Replace "\u2581" -> " ",
             // ByteFallback, Fuse, Strip; GPT-2's ByteLevel; or a ByteLevel followed by a Replace).
             if (_pipeline?.Decoders is { Count: > 0 } decoders)

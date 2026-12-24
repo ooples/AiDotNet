@@ -2276,7 +2276,6 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         ModelPersistenceGuard.EnforceBeforeDeserialize();
         AiDotNet.Helpers.StreamingModelPersistence.LoadFromFile(filePath, allowHeaderless: false,
             AiDotNet.Helpers.StreamingModelPersistence.SelectReader(this, ReadSerializedPayload));
-        Tokenization.ClipTokenIdNotice.AfterLoading(this, filePath);
     }
 
     #endregion
