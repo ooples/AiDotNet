@@ -396,6 +396,7 @@ public partial class CycleGAN<T> : ImageTranslationModelLayoutBase<T>
                 nameof(realB));
         }
 
+        OwnTrainableWeights();
         GeneratorAtoB.SetTrainingMode(true);
         GeneratorBtoA.SetTrainingMode(true);
         DiscriminatorA.SetTrainingMode(true);
