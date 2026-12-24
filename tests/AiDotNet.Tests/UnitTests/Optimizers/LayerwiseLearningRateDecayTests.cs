@@ -313,6 +313,52 @@ public class LayerwiseLearningRateDecayTests
             Assert.Equal(expected.TryGetValue(entry.Key, out double factor) ? factor : 1.0, entry.Value, 12);
     });
 
+    /// <summary>Square dense layers of one size; the second one takes no weight decay.</summary>
+    private sealed class SquareStack(IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>> optimizer)
+        : NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
+                InputType.OneDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Simple, inputSize: 4, outputSize: 4,
+                layers: Enumerable.Range(0, 4).Select(_ => (ILayer<double>)new DenseLayer<double>(
+                    4, (IActivationFunction<double>)new IdentityActivation<double>())).ToList()) { RandomSeed = 7 },
+            optimizer)
+    {
+        protected override bool ExcludesFromWeightDecay(ILayer<double> layer) => ReferenceEquals(layer, Layers[1]);
+    }
+
+    /// <summary>Muon updates matrices of one shape together, and each of them still takes its own weight decay.</summary>
+    [Fact]
+    public void Muon_DecaysEachMatrixOfABatchByItsOwnRule() => Run(false, () =>
+    {
+        SquareStack Model(double decay)
+        {
+            var model = new SquareStack(new MuonOptimizer<double, Tensor<double>, Tensor<double>>(null,
+                new MuonOptimizerOptions<double, Tensor<double>, Tensor<double>>
+                {
+                    InitialLearningRate = Rate, WeightDecay = decay, ExcludeBiasAndNormFromWeightDecay = true,
+                }));
+            model.Predict(Filled(1, 3, 4));
+            return model;
+        }
+
+        var plain = Model(0.0);
+        var decayed = Model(WeightDecay);
+        decayed.SetParameters(plain.GetParameters());
+        var start = plain.Layers.Select(layer => TensorsOf(layer).Select(tensor => tensor.ToArray()).ToArray()).ToArray();
+        plain.Train(Filled(1, 3, 4), Filled(2, 3, 4));
+        decayed.Train(Filled(1, 3, 4), Filled(2, 3, 4));
+
+        for (int layer = 0; layer < start.Length; layer++)
+        {
+            var without = TensorsOf(plain.Layers[layer]).ToArray();
+            var with = TensorsOf(decayed.Layers[layer]).ToArray();
+            for (int p = 0; p < without.Length; p++)
+            {
+                double decay = layer == 1 || without[p].Rank <= 1 ? 0.0 : WeightDecay;
+                var expected = without[p].ToArray().Zip(start[layer][p], (after, before) => after - Rate * decay * before).ToArray();
+                AssertClose(new[] { expected }, new[] { with[p].ToArray() });
+            }
+        }
+    });
+
     /// <summary>L2 regularization that spares biases and norms compiles, and trains as on the eager tape.</summary>
     [Fact]
     public void L2WithExemptParameters_CompilesToTheEagerResult()
