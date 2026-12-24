@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
 namespace AiDotNet.Finance.Forecasting;
@@ -169,43 +170,73 @@ public class QuantileForecastResult<T>
     }
 
     /// <summary>
-    /// Gets the prediction interval at the specified confidence level.
+    /// Gets the central prediction interval at the specified confidence level.
     /// </summary>
-    /// <param name="confidenceLevel">Confidence level (e.g., 0.9 for 90% interval).</param>
+    /// <param name="confidenceLevel">Confidence level (e.g., 0.9 for the 90% interval).</param>
     /// <returns>Tuple of (lower bound tensor, upper bound tensor) each of shape [horizon].</returns>
     /// <remarks>
+    /// <para>
+    /// The bounds are the quantiles (1 - confidenceLevel) / 2 and (1 + confidenceLevel) / 2. A quantile that is not in
+    /// <see cref="QuantileLevels"/> is interpolated linearly between the two levels around it. Nothing is known outside
+    /// the lowest and the highest level, so an interval that needs it is refused.
+    /// </para>
+    /// <para>
     /// <b>For Beginners:</b> A 90% prediction interval means there's roughly a 90% chance
-    /// the actual value falls within [lower, upper] at each time step.
+    /// the actual value falls within [lower, upper] at each time step. It needs the 5th and the 95th percentile: a
+    /// forecast that only holds the 10th to the 90th can give at most an 80% interval.
+    /// </para>
     /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// The level is not between 0 and 1, or the interval reaches beyond the forecast quantiles.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">The result holds no quantiles.</exception>
     public (Tensor<T> Lower, Tensor<T> Upper) GetPredictionInterval(double confidenceLevel = 0.9)
     {
-        if (confidenceLevel <= 0.0 || confidenceLevel >= 1.0)
+        // Written so that NaN is refused too.
+        if (!(confidenceLevel > 0.0 && confidenceLevel < 1.0))
             throw new ArgumentOutOfRangeException(nameof(confidenceLevel), confidenceLevel, "Confidence level must be between 0 and 1 (exclusive).");
+        if (QuantileLevels.Count == 0)
+            throw new InvalidOperationException("This forecast holds no quantiles, so it has no prediction interval.");
 
         double lowerQ = (1.0 - confidenceLevel) / 2.0;
         double upperQ = 1.0 - lowerQ;
-
-        var lower = GetClosestQuantile(lowerQ);
-        var upper = GetClosestQuantile(upperQ);
-
-        return (lower, upper);
-    }
-
-    private Tensor<T> GetClosestQuantile(double target)
-    {
-        double bestDist = double.MaxValue;
-        Tensor<T>? bestTensor = null;
-
-        foreach (var kvp in QuantileForecasts)
+        double lowest = QuantileLevels[0];
+        double highest = QuantileLevels[QuantileLevels.Count - 1];
+        if (lowerQ < lowest - LevelTolerance || upperQ > highest + LevelTolerance)
         {
-            double dist = Math.Abs(kvp.Key - target);
-            if (dist < bestDist)
-            {
-                bestDist = dist;
-                bestTensor = kvp.Value;
-            }
+            double widest = 1.0 - 2.0 * Math.Max(lowest, 1.0 - highest);
+            throw new ArgumentOutOfRangeException(nameof(confidenceLevel), confidenceLevel,
+                $"This interval needs the quantiles {Text(lowerQ)} and {Text(upperQ)}, but the forecast holds only "
+                + $"{string.Join(", ", QuantileLevels.Select(Text))}. "
+                + (widest > LevelTolerance
+                    ? $"The widest interval they allow has confidence level {Text(widest)}. "
+                    : "They allow no central interval. ")
+                + "Forecast lower and higher quantiles for a wider one.");
         }
 
-        return bestTensor ?? PointForecast;
+        return (GetQuantile(lowerQ), GetQuantile(upperQ));
+    }
+
+    /// <summary>Levels closer than this are the same level: (1 - 0.8) / 2 is not exactly 0.1.</summary>
+    private const double LevelTolerance = 1e-9;
+
+    private static string Text(double level) => level.ToString("0.######", CultureInfo.InvariantCulture);
+
+    /// <summary>The forecast at a level inside the range of <see cref="QuantileLevels"/>.</summary>
+    private Tensor<T> GetQuantile(double level)
+    {
+        int above = 0;
+        while (above < QuantileLevels.Count - 1 && QuantileLevels[above] < level - LevelTolerance) above++;
+        double high = QuantileLevels[above];
+        if (above == 0 || Math.Abs(high - level) <= LevelTolerance) return QuantileForecasts[high];
+
+        double low = QuantileLevels[above - 1];
+        double weight = (level - low) / (high - low);
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var shape = new[] { Horizon };
+        return engine.TensorAdd(
+            engine.TensorMultiplyScalar(engine.Reshape(QuantileForecasts[low].Contiguous(), shape), NumOps.FromDouble(1.0 - weight)),
+            engine.TensorMultiplyScalar(engine.Reshape(QuantileForecasts[high].Contiguous(), shape), NumOps.FromDouble(weight)));
     }
 }
