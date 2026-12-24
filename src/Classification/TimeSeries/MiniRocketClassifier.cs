@@ -296,6 +296,7 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
     /// </summary>
     public override Vector<T> Predict(Matrix<T> input)
     {
+        RequireUsableDecisionThreshold(NumClasses);
         return PredictSequences(new Tensor<T>(new[] { input.Rows, input.Columns }, input));
     }
 

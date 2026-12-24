@@ -230,7 +230,7 @@ public partial class OneVsRestClassifier<T> : MetaClassifierBase<T>
         var engine = Engine;
         var scoreTensor = Tensor<T>.FromMatrix(scores);
         var threshold = new Tensor<T>(new[] { scores.Rows, scores.Columns });
-        engine.TensorFill(threshold, NumOps.FromDouble(Options.DecisionThreshold));
+        engine.TensorFill(threshold, NumOps.FromDouble(ValidDecisionThreshold));
         return engine.TensorGreaterEqual(scoreTensor, threshold).ToMatrix();
     }
 

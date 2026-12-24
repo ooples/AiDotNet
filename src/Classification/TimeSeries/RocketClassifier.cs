@@ -248,6 +248,7 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
     /// </summary>
     public override Vector<T> Predict(Matrix<T> input)
     {
+        RequireUsableDecisionThreshold(NumClasses);
         return PredictSequences(new Tensor<T>(new[] { input.Rows, input.Columns }, input));
     }
 

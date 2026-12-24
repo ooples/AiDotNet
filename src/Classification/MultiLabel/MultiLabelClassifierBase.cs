@@ -237,15 +237,20 @@ public abstract partial class MultiLabelClassifierBase<T> : IMultiLabelClassifie
     public void Train(Matrix<T> features, Matrix<T> labels)
     {
         ThrowIfDisposed();
-        if (!(Options.DecisionThreshold >= 0.0 && Options.DecisionThreshold <= 1.0))
-        {
-            throw new InvalidOperationException($"DecisionThreshold must be between 0 and 1, but is {Options.DecisionThreshold}.");
-        }
-
+        RequireUsableDecisionThreshold();
         NumFeatures = features.Columns;
         NumLabels = labels.Columns;
         NumClasses = 2; // Binary classification per label
         TrainMultiLabelCore(features, labels);
+    }
+
+    // Checked when predicting as well, because the options may have changed since training.
+    private void RequireUsableDecisionThreshold()
+    {
+        if (!(Options.DecisionThreshold >= 0.0 && Options.DecisionThreshold <= 1.0))
+        {
+            throw new InvalidOperationException($"DecisionThreshold must be between 0 and 1, but is {Options.DecisionThreshold}.");
+        }
     }
 
     /// <summary>
@@ -268,6 +273,7 @@ public abstract partial class MultiLabelClassifierBase<T> : IMultiLabelClassifie
             throw new InvalidOperationException("Model must be trained before making predictions.");
         }
 
+        RequireUsableDecisionThreshold();
         var probabilities = PredictProbabilities(features);
         if (features.Rows == 0)
         {

@@ -68,7 +68,7 @@ public class ClassifierOptions<T> : ModelOptions
     /// </para>
     /// <para>
     /// It applies to two classes. Training on more classes, or a model without probabilities, throws unless it is 0.5. A
-    /// multi-label model applies it to every label.
+    /// multi-label model applies it to every label. It may be changed after training: predicting checks it again.
     /// </para>
     /// <para><b>For Beginners:</b> This sets the "cutoff" for making yes/no decisions in binary classification.
     ///

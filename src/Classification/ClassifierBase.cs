@@ -304,19 +304,28 @@ public abstract partial class ClassifierBase<T> : IClassifier<T>, IConfigurableM
     /// <summary>Whether the model has class probabilities a decision threshold can apply to.</summary>
     private protected virtual bool HasThresholdProbabilities => true;
 
-    /// <summary>Whether predictions follow a decision threshold of the caller instead of the model's normal rule.</summary>
-    private protected bool UsesDecisionThreshold => NumClasses == 2 && Options.DecisionThreshold != 0.5;
+    /// <summary>
+    /// Whether predictions follow a decision threshold of the caller instead of the model's normal rule. Checks it again,
+    /// because the options may have changed since training.
+    /// </summary>
+    private protected bool UsesDecisionThreshold
+    {
+        get
+        {
+            RequireUsableDecisionThreshold(NumClasses);
+            return NumClasses == 2 && Options.DecisionThreshold != 0.5;
+        }
+    }
+
+    /// <summary>The decision threshold of the options, refused when it is not between 0 and 1.</summary>
+    private protected double ValidDecisionThreshold => Options.DecisionThreshold is >= 0.0 and <= 1.0
+        ? Options.DecisionThreshold
+        : throw new InvalidOperationException($"DecisionThreshold must be between 0 and 1, but is {Options.DecisionThreshold}.");
 
     /// <summary>Refuses a decision threshold that can't be applied to this model or this many classes.</summary>
     private protected void RequireUsableDecisionThreshold(int classes)
     {
-        double threshold = Options.DecisionThreshold;
-        if (threshold == 0.5) return;
-        if (!(threshold >= 0.0 && threshold <= 1.0))
-        {
-            throw new InvalidOperationException($"DecisionThreshold must be between 0 and 1, but is {threshold}.");
-        }
-
+        if (ValidDecisionThreshold == 0.5) return;
         if (!HasThresholdProbabilities)
         {
             throw new InvalidOperationException("DecisionThreshold is a probability, and this model has none. Leave it at 0.5.");

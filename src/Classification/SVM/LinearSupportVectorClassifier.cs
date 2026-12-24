@@ -383,6 +383,7 @@ public partial class LinearSupportVectorClassifier<T> : SVMBase<T>
             throw new InvalidOperationException("Model has not been trained.");
         }
 
+        RequireUsableDecisionThreshold(NumClasses);
         var decisions = DecisionFunction(input);
         if (input.Rows == 0)
         {

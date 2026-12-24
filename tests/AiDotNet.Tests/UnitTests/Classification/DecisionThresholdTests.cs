@@ -182,6 +182,13 @@ public class DecisionThresholdTests
         for (int i = 0; i < x.Rows; i++) labels[i, i % 2] = 1.0;
         var multiLabel = new BinaryRelevance<double>(() => new GaussianNaiveBayes<double>(), new ClassifierOptions<double> { DecisionThreshold = threshold });
         Assert.Contains("DecisionThreshold", Assert.Throws<InvalidOperationException>(() => multiLabel.Train(x, labels)).Message);
+
+        // The same after training: predicting checks it again.
+        var options = new ClassifierOptions<double>();
+        var trained = new BinaryRelevance<double>(() => new GaussianNaiveBayes<double>(), options);
+        trained.Train(x, labels);
+        options.DecisionThreshold = threshold;
+        Assert.Contains("DecisionThreshold", Assert.Throws<InvalidOperationException>(() => trained.Predict(x)).Message);
     }
 
     [Fact(Timeout = 120000)]
@@ -197,7 +204,38 @@ public class DecisionThresholdTests
         {
             OptionsOf(model).DecisionThreshold = 0.3;
             Assert.Contains("DecisionThreshold", Assert.Throws<InvalidOperationException>(() => model.Train(x, y)).Message);
+            OptionsOf(model).DecisionThreshold = 0.5;
+            model.Train(x, y);
+            OptionsOf(model).DecisionThreshold = 0.3;
+            Assert.Contains("DecisionThreshold", Assert.Throws<InvalidOperationException>(() => model.Predict(x)).Message);
         }
+    }
+
+    [Theory(Timeout = 120000)]
+    [MemberData(nameof(Names))]
+    public async Task AValueThatIsNoProbability_SetAfterTraining_IsRefusedWhenPredicting(string name)
+    {
+        await Task.Yield();
+        var (x, y) = Data(2, 40, 10);
+        var model = Models[name]();
+        model.Train(x, y);
+        foreach (double threshold in new[] { -0.1, 2.0, double.NaN })
+        {
+            OptionsOf(model).DecisionThreshold = threshold;
+            Assert.Contains("DecisionThreshold", Assert.Throws<InvalidOperationException>(() => model.Predict(x)).Message);
+        }
+    }
+
+    [Theory(Timeout = 120000)]
+    [MemberData(nameof(ManyClassNames))]
+    public async Task AThresholdSetAfterTrainingOnThreeClasses_IsRefusedWhenPredicting(string name)
+    {
+        await Task.Yield();
+        var (x, y) = Data(3, 60, 11);
+        var model = Models[name]();
+        model.Train(x, y);
+        OptionsOf(model).DecisionThreshold = 0.3;
+        Assert.Contains("DecisionThreshold", Assert.Throws<InvalidOperationException>(() => model.Predict(x)).Message);
     }
 
     [Fact(Timeout = 120000)]

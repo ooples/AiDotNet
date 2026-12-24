@@ -283,7 +283,7 @@ public partial class ClassifierChain<T> : MetaClassifierBase<T>
         if (Options.DecisionThreshold != 0.5)
         {
             var probabilities = PredictMultiLabelProbabilities(input);
-            var threshold = NumOps.FromDouble(Options.DecisionThreshold);
+            var threshold = NumOps.FromDouble(ValidDecisionThreshold);
             return NumClasses == 0
                 ? probabilities
                 : StackColumns(Enumerable.Range(0, NumClasses).Select(c => AtLeast(probabilities.GetColumn(c), threshold)).ToArray());

@@ -189,7 +189,7 @@ public partial class MultiOutputClassifier<T> : MetaClassifierBase<T>
             throw new InvalidOperationException("Model has not been trained.");
         }
 
-        var threshold = NumOps.FromDouble(Options.DecisionThreshold);
+        var threshold = NumOps.FromDouble(ValidDecisionThreshold);
         var predictions = new Vector<T>[NumClasses];
 
         // Predict for each output independently

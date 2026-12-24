@@ -500,6 +500,7 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
             return new Vector<T>(0);
         }
 
+        RequireUsableDecisionThreshold(NumClasses);
         var probabilities = PredictProbabilities(input);
         if (NumClasses > 2)
         {
