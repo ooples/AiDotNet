@@ -223,7 +223,7 @@ internal sealed class Sam2Runtime<T>
         int size = ImageSize;
         if (frame.Shape[1] != 3) throw new ArgumentException("SAM 2 segments RGB frames (3 channels).", nameof(frame));
         var x = frame.Shape[2] == size && frame.Shape[3] == size ? frame
-            : video ? AiDotNet.VisionLanguage.VisualPixels<T>.ResizeScaled(_engine, frame, size, size) : SpatialResampling.ResizeAntialias(_engine, frame, size, size);
+            : video ? SpatialResampling.ResizeBicubicAntialias(_engine, frame, size, size) : SpatialResampling.ResizeAntialias(_engine, frame, size, size);
         return Network.Normalize(x);
     }
 

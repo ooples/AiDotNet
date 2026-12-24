@@ -343,6 +343,10 @@ internal static class SpatialResampling
     public static Tensor<T> ResizeBicubic<T>(IEngine engine, Tensor<T> x, int height, int width)
         => Apply(engine, x, Bicubic(x.Shape[2], height), Bicubic(x.Shape[3], width));
 
+    /// <summary>Resize video frames in [0, 1] with PIL's antialiased bicubic filter and 8-bit rounding on each axis.</summary>
+    public static Tensor<T> ResizeBicubicAntialias<T>(IEngine engine, Tensor<T> x, int height, int width)
+        => AiDotNet.VisionLanguage.VisualPixels<T>.ResizeScaled(engine, x, height, width);
+
     /// <summary><c>F.interpolate(x, size, mode="bilinear", align_corners=False, antialias=True)</c>.</summary>
     public static Tensor<T> ResizeAntialias<T>(IEngine engine, Tensor<T> x, int height, int width)
         => Apply(engine, x, BilinearAntialias(x.Shape[2], height), BilinearAntialias(x.Shape[3], width));
