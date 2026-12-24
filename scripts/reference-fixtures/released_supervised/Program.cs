@@ -59,6 +59,7 @@ var output = new JObject
         ["MixedEffectsModel"] = Saved(mixed, Count, predict: x => mixed.Predict(x, null)),
         ["LocallyWeightedRegression"] = Saved(new LocallyWeightedRegression<double>(), Count),
         ["GeneticAlgorithmRegression"] = Saved(new GeneticAlgorithmRegression<double>(), Count),
+        ["SymbolicRegression"] = Saved(new SymbolicRegression<double>(), Count),
         ["OrdinalLogisticRegression"] = Saved(new OrdinalLogisticRegression<double>(seed: 7), Label),
     },
     ["single"] = new JObject { ["OrdinalLogisticRegression"] = Saved(new OrdinalLogisticRegression<float>(seed: 7), Label) },

@@ -32175,3 +32175,7 @@ AiDotNet.Regression.MixedEffects.LinearMixedModel<T>.FixedEffectConfidenceInterv
 AiDotNet.Regression.MixedEffects.LinearMixedModel<T>.FixedEffectStandardErrors.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.Models.Options.GLMMOptions<T>.QuadraturePoints.get -> int
 AiDotNet.Models.Options.GLMMOptions<T>.QuadraturePoints.set -> void
+override AiDotNet.Regression.GeneticAlgorithmRegression<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Regression.LocallyWeightedRegression<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Regression.SymbolicRegression<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Classification.Ordinal.OrdinalLogisticRegression<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

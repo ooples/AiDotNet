@@ -329,6 +329,64 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     [AiDotNet.Attributes.Buffer]
     private Vector<T>? _expressionCode;
 
+    // Releases up to 0.237.1 fitted a plain least-squares line and ignored the preprocessing pipeline. A model loaded
+    // from their files is that line, applied to the rows as they are.
+    private bool _isReleasedLine;
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("SymbolicRegression._isReleasedLine", () => _isReleasedLine = false);
+        state.ResetWhenAbsent("SymbolicRegression._fittedPipelineJson", () => _fittedPipelineJson = null);
+        state.ResetWhenAbsent("SymbolicRegression._expressionCode", () =>
+        {
+            _expressionCode = null;
+            _bestModel = null;
+        });
+
+        // The files hold the coefficients before the intercept.
+        Vector<T>? coefficients = null;
+        state.Declare("SymbolicRegression._olsCoefficients", () => null, value => coefficients = value);
+        state.ReadOnlyFromLegacyPayloads("SymbolicRegression._olsCoefficients");
+        state.DeclareScalar("SymbolicRegression._olsIntercept", () => NumOps.Zero, intercept =>
+        {
+            if (coefficients is not { Length: > 0 } slopes) return;
+            _isReleasedLine = true;
+            _expressionCode = Encode(new GpNode
+            {
+                Type = ExpressionNodeType.Add,
+                Left = new GpNode { Type = ExpressionNodeType.Constant, Value = NumOps.ToDouble(intercept) },
+                Right = WeightedSum(slopes, 0, slopes.Length)
+            });
+            _bestModel = Decode(_expressionCode);
+            coefficients = null;
+        });
+        state.ReadOnlyFromLegacyPayloads("SymbolicRegression._olsIntercept");
+    }
+
+    /// <summary>The sum of coefficient times feature over [start, end), as a balanced tree.</summary>
+    private static GpNode WeightedSum(Vector<T> coefficients, int start, int end)
+    {
+        if (end - start == 1)
+        {
+            return new GpNode
+            {
+                Type = ExpressionNodeType.Multiply,
+                Left = new GpNode { Type = ExpressionNodeType.Constant, Value = MathHelper.GetNumericOperations<T>().ToDouble(coefficients[start]) },
+                Right = new GpNode { Type = ExpressionNodeType.Variable, Value = start }
+            };
+        }
+
+        int middle = (start + end) / 2;
+        return new GpNode
+        {
+            Type = ExpressionNodeType.Add,
+            Left = WeightedSum(coefficients, start, middle),
+            Right = WeightedSum(coefficients, middle, end)
+        };
+    }
+
     /// <summary>One node of an evolving expression, in the vocabulary of <see cref="ExpressionTree{T, TInput, TOutput}"/>.</summary>
     private sealed class GpNode
     {
@@ -385,6 +443,7 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
         var (cleanX, cleanY) = _outlierRemoval.RemoveOutliers(x, y);
         var trainX = _preprocessingPipeline is null ? cleanX : _preprocessingPipeline.FitTransform(cleanX);
         _fittedPipelineJson = _preprocessingPipeline?.ToJson();
+        _isReleasedLine = false;
         Evolve(trainX, cleanY);
 
         // The fitness calculator scores the final expression and the fit detector diagnoses it, both on the data the
@@ -399,6 +458,7 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
 
     private Matrix<T> Preprocess(Matrix<T> x)
     {
+        if (_isReleasedLine) return x;
         // A restored model carries its fitted pipeline as JSON only; rebuild it once before the first transform.
         if (_fittedPipelineJson is { Length: > 0 } json && _preprocessingPipeline is not { IsFitted: true })
             _preprocessingPipeline = PreprocessingPipeline<T, Matrix<T>, Matrix<T>>.FromJson(json);

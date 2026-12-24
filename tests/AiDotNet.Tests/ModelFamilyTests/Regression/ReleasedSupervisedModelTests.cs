@@ -42,6 +42,8 @@ public class ReleasedSupervisedModelTests
         nameof(MixedEffectsModel<T>) => new MixedEffectsModel<T>(),
         nameof(LocallyWeightedRegression<T>) => new LocallyWeightedRegression<T>(),
         nameof(GeneticAlgorithmRegression<T>) => new GeneticAlgorithmRegression<T>(new RegressionOptions<T> { Seed = 3 }),
+        nameof(SymbolicRegression<T>) => new SymbolicRegression<T>(
+            new SymbolicRegressionOptions { Seed = 3, PopulationSize = 50, MaxGenerations = 5 }),
         nameof(OrdinalLogisticRegression<T>) => new OrdinalLogisticRegression<T>(),
         _ => throw new ArgumentOutOfRangeException(nameof(model), model, "No such model."),
     };
@@ -64,6 +66,7 @@ public class ReleasedSupervisedModelTests
     [InlineData("MixedEffectsModel")]
     [InlineData("LocallyWeightedRegression")]
     [InlineData("GeneticAlgorithmRegression")]
+    [InlineData("SymbolicRegression")]
     [InlineData("OrdinalLogisticRegression")]
     public async Task AReleasedFile_PredictsAsTheReleaseDid(string name)
     {
