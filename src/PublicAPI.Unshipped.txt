@@ -32105,20 +32105,12 @@ AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.set -> voi
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultFTTransformerLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures = 50, int embeddingDimension = 192, int numHeads = 8, int numLayers = 3, int numClasses = 2, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>
 AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
-override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
-override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
 override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
-override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.HasCompleteConstructionObjectState.get -> bool
 override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.ResetState() -> void
-override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.ReturnPooledParameters() -> void
-override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
 override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.SupportsTraining.get -> bool
 override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
 override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
-override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.ZeroGrad() -> void
-virtual AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
 AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.TabularTokenizerLayer(int columnCount, int embeddingDimension, int[]? categoricalColumns = null, int[]? categoricalCardinalities = null, bool prependClassToken = false, bool useNumericalBias = true, bool useCategoricalBias = true, double initializationScale = 1, bool normalInitialization = false) -> void
 AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>
 AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
@@ -32258,7 +32250,6 @@ AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.InteractingLayer(int embeddin
 AiDotNet.NeuralNetworks.Tabular.AutoIntNetwork<T>.GetAttentionMaps(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rows) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]!
 override AiDotNet.Models.Options.AutoIntOptions<T>.Validate(int columnCount) -> void
 override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
-override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.DeclaredSubLayerShapes() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.NeuralNetworks.Layers.LayerBase<T>? Child, AiDotNet.Tensors.LinearAlgebra.TensorShape InputShape)>!
 override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.EnsureInitialized() -> void
 override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
@@ -32362,6 +32353,8 @@ AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.TabularFeatureEncod
 AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
 AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>
 AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.OutputOffsetLayer(int outputCount) -> void
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.IsShapePreserving.get -> bool
+AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
 override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
 override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
 override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
@@ -32377,7 +32370,6 @@ override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.WriteConstructionSt
 override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.ZeroGrad() -> void
 virtual AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
 override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
-override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.DeclaredSubLayerShapes() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.NeuralNetworks.Layers.LayerBase<T>? Child, AiDotNet.Tensors.LinearAlgebra.TensorShape InputShape)>!
 override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.EnsureInitialized() -> void
 override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
