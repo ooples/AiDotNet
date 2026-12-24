@@ -20,7 +20,7 @@ public class UnavailableAnswerTests
 
     public static IEnumerable<object[]> Models() => new[]
     {
-        "Document.DocPedia", "Document.MPLUGDocOwl", "Document.MPLUGDocOwl15", "Document.MPLUGDocOwl2", "Document.Surya",
+        "Document.DocPedia", "Document.MPLUGDocOwl15", "Document.MPLUGDocOwl2", "Document.Surya",
         "Document.TextMonkey", "Document.UReader",
         "Medical.DragonflyMed", "Medical.LLaVAMed", "Medical.MedFlamingo", "Medical.PathVLM", "Medical.RadFM",
         "Reasoning.KimiVL", "Reasoning.KimiVLThinking", "Reasoning.LLaVACoT", "Reasoning.QVQ72B", "Reasoning.SkyworkR1V",

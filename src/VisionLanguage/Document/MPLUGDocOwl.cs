@@ -1,9 +1,14 @@
 using AiDotNet.Attributes;
-using AiDotNet.Extensions;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Generation;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tokenization;
+using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
 using AiDotNet.VisionLanguage.Interfaces;
@@ -22,29 +27,13 @@ namespace AiDotNet.VisionLanguage.Document;
 /// for efficient document VQA, information extraction, and document classification.
 /// </para>
 /// <para>
-/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
-/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
+/// Native prediction and supervised training use one row of next-token scores per image.
+/// The document methods return the scores for each generated token. Configure the tokenizer paired
+/// with the weights for text questions and answers. Random initial weights need training before use.
+/// A custom architecture continues to run its own feature layers. An ONNX graph receives only the image.
 /// </para>
-/// <para><b>References:</b>
-/// <list type="bullet"><item>Paper: "mPLUG-DocOwl: Modularized Multimodal Large Language Model for Document Understanding" (Alibaba, 2023)</item></list></para>
-/// <para><b>For Beginners:</b> mPLUG-DocOwl is a document understanding model from Alibaba
-/// with a visual abstractor for efficient document processing. Default values follow the
-/// original paper settings.</para>
+/// <para>Reference: <see href="https://arxiv.org/abs/2307.02499">Ye et al., mPLUG-DocOwl (2023)</see>.</para>
 /// </remarks>
-/// <example>
-/// <code>
-/// // Create an mPLUG-DocOwl model for document understanding
-/// // with visual abstractor for efficient document feature compression
-/// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
-///     inputType: InputType.TwoDimensional,
-///     taskType: NeuralNetworkTaskType.ImageClassification,
-///     inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: 512);
-///
-/// var model = new MPLUGDocOwl&lt;double&gt;(architecture, new MPLUGDocOwlOptions());
-/// var page = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB page, the architecture's input size
-/// Tensor&lt;double&gt; features = model.EncodeImage(page);
-/// </code>
-/// </example>
 [ModelDomain(ModelDomain.Vision)]
 [ModelDomain(ModelDomain.Language)]
 [ModelCategory(ModelCategory.Transformer)]
@@ -59,15 +48,18 @@ namespace AiDotNet.VisionLanguage.Document;
     Year = 2023,
     Authors = "Ye et al."
 )]
-public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnderstandingModel<T>
+public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnderstandingModel<T>, IVisualQuestionAnswerer<T>
 {
     private readonly MPLUGDocOwlOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private bool _useNativeMode;
+    private readonly bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
+    private DocOwlNetwork<T>? _network;
+    private ITokenizer? _savedTokenizer;
 
+    /// <summary>Uses a single-input ONNX graph. Generation expects [batch, tokens, vocabulary] logits.</summary>
     public MPLUGDocOwl(
         NeuralNetworkArchitecture<T> architecture,
         string modelPath,
@@ -75,13 +67,13 @@ public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnder
     )
         : base(architecture)
     {
-        _options = options ?? new MPLUGDocOwlOptions();
+        _options = new MPLUGDocOwlOptions(options ?? new MPLUGDocOwlOptions());
         Options = _options;
         _useNativeMode = false;
+        _ = _options.AnswerLength;
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
-        PromptVocabularySize = _options.VocabSize;
         if (string.IsNullOrWhiteSpace(modelPath))
             throw new ArgumentException("Model path cannot be null or empty.", nameof(modelPath));
         if (!File.Exists(modelPath))
@@ -91,6 +83,7 @@ public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnder
         InitializeLayers();
     }
 
+    /// <summary>Builds the native network or uses explicitly supplied feature layers.</summary>
     public MPLUGDocOwl(
         NeuralNetworkArchitecture<T> architecture,
         MPLUGDocOwlOptions? options = null,
@@ -98,23 +91,31 @@ public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnder
     )
         : base(architecture)
     {
-        _options = options ?? new MPLUGDocOwlOptions();
+        _options = new MPLUGDocOwlOptions(options ?? new MPLUGDocOwlOptions());
         Options = _options;
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        if (Architecture.Layers is { Count: > 0 }) PromptVocabularySize = _options.VocabSize;
+        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
+            new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = _options.LearningRate,
+                WeightDecay = _options.WeightDecay,
+            });
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
-        PromptVocabularySize = _options.VocabSize;
         InitializeLayers();
     }
+
+    /// <inheritdoc />
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => _optimizer;
 
     /// <inheritdoc />
     public int EmbeddingDimension => _options.DecoderDim;
     int IVisualEncoder<T>.ImageSize => _options.ImageSize;
     int IVisualEncoder<T>.ImageChannels => 3;
     /// <inheritdoc />
-    public int MaxGenerationLength => _options.MaxGenerationLength;
+    public int MaxGenerationLength => _options.AnswerLength;
     /// <inheritdoc />
     public int DecoderEmbeddingDim => _options.DecoderDim;
     /// <inheritdoc />
@@ -124,88 +125,258 @@ public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnder
     public Tensor<T> EncodeImage(Tensor<T> image)
     {
         ThrowIfDisposed();
+        if (_network is not null)
+        {
+            SetTrainingMode(false);
+            using var noGrad = new NoGradScope<T>();
+            return _network.Encode(image);
+        }
         var p = PreprocessImage(image);
         if (IsOnnxMode && OnnxModel is not null)
             return L2Normalize(OnnxModel.Run(p));
-        var c = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            c = Layers[i].Forward(c);
-        return L2Normalize(c);
+        for (int i = 0; i < _encoderLayerEnd; i++) p = Layers[i].Forward(p);
+        return L2Normalize(p);
     }
 
-    /// <inheritdoc />
-    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
-    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
+    /// <summary>
+    /// Greedy token scores [1, generated tokens, vocabulary], ending with the EOS row when one is selected.
+    /// In ONNX mode the image-only graph supplies the sequence. A prompt requires the native decoder and tokenizer.
+    /// </summary>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        return RunAnswerGraph(image, prompt);
+        if (IsOnnxMode) return LimitGraphSequence(RunAnswerGraph(image, prompt));
+        var decoder = Network.Decoder;
+        SetTrainingMode(false);
+        using var noGrad = new NoGradScope<T>();
+        var request = Prompt(new[] { image }, string.IsNullOrEmpty(prompt) ? null : prompt);
+        var input = request.Embed(decoder, Engine);
+        var cache = new LlamaCache<T>();
+        int end = EndToken();
+        int limit = Math.Min(MaxGenerationLength, _options.MaxSequenceLength - request.Length);
+        var rows = new List<Tensor<T>>();
+        for (int step = 0; step < limit; step++)
+        {
+            var logits = decoder.Forward(input, attentionMask: null, positionIds: null, cache: cache, lastLogitsOnly: true).Logits
+                ?? throw new InvalidOperationException("The mPLUG-DocOwl language model has no output head.");
+            rows.Add(logits);
+            if (step + 1 == limit) break;
+            int token = Engine.TensorArgMax(logits, 2).ToArray().Single();
+            if (token == end) break;
+            input = decoder.Embed(new[,] { { token } });
+        }
+        return rows.Count == 1 ? rows[0] : Engine.TensorConcatenate(rows.ToArray(), 1);
     }
 
     /// <inheritdoc />
-    /// <exception cref="NotSupportedException">In native mode; see <see cref="GenerateFromImage"/>.</exception>
-    public Tensor<T> ExtractText(Tensor<T> documentImage)
-    {
-        ThrowIfDisposed();
-        return RunAnswerGraph(documentImage, null);
-    }
+    public Tensor<T> ExtractText(Tensor<T> documentImage) => GenerateFromImage(documentImage);
 
     /// <inheritdoc />
     public Tensor<T> AnswerDocumentQuestion(Tensor<T> documentImage, string question)
     {
-        ThrowIfDisposed();
-        return RunAnswerGraph(documentImage, question);
+        if (string.IsNullOrWhiteSpace(question)) throw new ArgumentException("A question is required.", nameof(question));
+        return GenerateFromImage(documentImage, question);
     }
 
+    // The authors' LlamaForCausalLM emits logits [batch, sequence, vocabulary]. An embedding
+    // or an axis of vocabulary scores must never be shortened to satisfy a token budget.
+    private Tensor<T> LimitGraphSequence(Tensor<T> scores)
+    {
+        if (scores.Rank != 3 || scores.Length == 0 || scores.Shape[2] != _options.VocabSize)
+            throw new NotSupportedException($"mPLUG-DocOwl generation needs logits [batch, sequence, {_options.VocabSize}]. " +
+                "Use Predict for the unmodified output of an embedding graph.");
+        return scores.Shape[1] <= MaxGenerationLength
+            ? scores
+            : Engine.TensorNarrow(scores, 1, 0, MaxGenerationLength);
+    }
+
+    private const string ReadPage = "Read the text in the document.";
+    private ITokenizer? Tokenizer => _options.Tokenizer ?? _savedTokenizer;
+    private int EndToken() => Tokenizer is { } tokenizer ? Special(tokenizer, tokenizer.SpecialTokens.EosToken) : 2;
+
+    private int Special(ITokenizer tokenizer, string token)
+    {
+        if (string.IsNullOrEmpty(token) || !tokenizer.Vocabulary.ContainsToken(token))
+            throw new InvalidOperationException($"mPLUG-DocOwl needs its tokenizer's special token '{token}'.");
+        int id = tokenizer.Vocabulary.GetTokenId(token);
+        if (id < 0 || id >= _options.VocabSize)
+            throw new InvalidOperationException($"The token '{token}' has id {id}, outside the model vocabulary.");
+        return id;
+    }
+
+    // With token labels alone the native path takes a LLaMA BOS and the visual prefix.
+    // A caller-provided question must never be silently discarded in that mode.
+    private VisualPrompt<T> Prompt(IReadOnlyList<Tensor<T>> images, string? question)
+    {
+        if (images is null) throw new ArgumentNullException(nameof(images));
+        if (images.Count == 0 || images.Count > _options.MaxPages)
+            throw new ArgumentException($"Expected one or more pages within MaxPages ({_options.MaxPages}).", nameof(images));
+        var tokenizer = Tokenizer;
+        if (tokenizer is null && !string.IsNullOrEmpty(question))
+            throw new InvalidOperationException("Set MPLUGDocOwlOptions.Tokenizer to supply a question in text.");
+        if (tokenizer is not null && tokenizer.VocabularySize > _options.VocabSize)
+            throw new InvalidOperationException("The tokenizer has more tokens than the language model's vocabulary.");
+        var prompt = new VisualPrompt<T>(tokenizer, _options.DecoderDim);
+        prompt.Ids(new[] { tokenizer is null ? 1 : Special(tokenizer, tokenizer.SpecialTokens.BosToken) });
+        foreach (var image in images) prompt.Text("Human: ").Features(Network.Encode(image)).Text("\n");
+        prompt.Text($"Human: {question ?? ReadPage}\nAI: ");
+        if (prompt.Length >= _options.MaxSequenceLength)
+            throw new ArgumentException($"The prompt fills MaxSequenceLength ({_options.MaxSequenceLength}), leaving no room for an answer.");
+        return prompt;
+    }
+
+    string IVisualQuestionAnswerer<T>.Answer(IReadOnlyList<Tensor<T>> images, string question, TextGenerationOptions? options)
+    {
+        var (answers, decoding, tokenizer) = Generate(images, question, 1, options, reportsTokens: false);
+        return GeneratedTextBuilder.Text(answers[0], tokenizer, decoding.StopSequences, trim: true);
+    }
+
+    IReadOnlyList<GeneratedText> IVisualQuestionAnswerer<T>.AnswerAlternatives(
+        IReadOnlyList<Tensor<T>> images, string question, int count, TextGenerationOptions? options)
+    {
+        var (answers, decoding, tokenizer) = Generate(images, question, count, options, reportsTokens: true);
+        return answers.Select(a => GeneratedTextBuilder.Build(a, tokenizer, decoding.StopSequences, trim: true)).ToArray();
+    }
+
+    private (IReadOnlyList<GeneratedSequence> Answers, TextDecoding Decoding, ITokenizer Tokenizer) Generate(
+        IReadOnlyList<Tensor<T>> images, string question, int count, TextGenerationOptions? options, bool reportsTokens)
+    {
+        ThrowIfDisposed();
+        if (string.IsNullOrWhiteSpace(question)) throw new ArgumentException("A question is required.", nameof(question));
+        var decoder = Network.Decoder;
+        SetTrainingMode(false);
+        using var noGrad = new NoGradScope<T>();
+        var prompt = Prompt(images, question);
+        var tokenizer = Tokenizer ?? throw new InvalidOperationException("Set MPLUGDocOwlOptions.Tokenizer to answer in text.");
+        int[] ends = { EndToken() };
+        var settings = TextDecoding.Resolve(options, new TextGenerationOptions { MaxNewTokens = MaxGenerationLength, Sample = false },
+            ends, count, _options.MaxSequenceLength - prompt.Length, reportsTokens);
+        var state = new LlamaDecodingState<T>(decoder, Engine, prompt.Embed(decoder, Engine));
+        // The authors generate from inputs_embeds, so repetition checks see the continuation only.
+        var generator = new TextGenerator(state, settings, Array.Empty<int>(), ends,
+            ids => tokenizer.Decode(ids.ToList(), skipSpecialTokens: true), TextGenerator.RandomFor(settings.Seed), default);
+        return (generator.Generate(count, answer => GeneratedTextBuilder.Text(answer, tokenizer, settings.StopSequences, trim: true)),
+            settings, tokenizer);
+    }
+
+    internal DocOwlNetwork<T> Network => _network ?? throw new NotSupportedException(
+        "mPLUG-DocOwl text decoding needs the native model. ONNX and custom feature stacks have no native language decoder.");
+
+    /// <inheritdoc />
     protected override void InitializeLayers()
     {
-        if (!_useNativeMode)
-            return;
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
+        if (!_useNativeMode || _network is not null || Layers.Count > 0) return;
+        if (Architecture.Layers is { Count: > 0 })
         {
             Layers.AddRange(Architecture.Layers);
             _encoderLayerEnd = Layers.Count / 2;
+            return;
         }
-        else
-        {
-            Layers.AddRange(
-                LayerHelper<T>.CreateDefaultDocumentOCRLayers(
-                    _options.VisionDim,
-                    _options.DecoderDim,
-                    _options.NumVisionLayers,
-                    _options.NumDecoderLayers,
-                    _options.NumHeads,
-                    2048,
-                    _options.DropoutRate
-                )
-            );
-            ComputeEncoderDecoderBoundary();
-        }
+        _options.ValidateNative();
+        var layers = new List<LayerBase<T>>();
+        var network = new DocOwlNetwork<T>(Engine, layers, _options);
+        network.Initialize(Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        _network = network;
+        Layers.AddRange(layers);
     }
 
-    private void ComputeEncoderDecoderBoundary()
+    /// <inheritdoc />
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input) =>
+        _network is null ? base.GetNamedLayerActivations(input) : ObservedLayerActivations(input);
+
+    /// <inheritdoc />
+    protected override void ResolveLazyLayerShapes()
     {
-        // PatchEmbedding, one TransformerEncoderLayer (+ Dropout) per vision block, the final LayerNorm, then the
-        // projection to the decoder width when it differs.
-        int lpb = _options.DropoutRate > 0 ? 2 : 1;
-        _encoderLayerEnd =
-            1
-            + _options.NumVisionLayers * lpb
-            + 1
-            + (_options.VisionDim != _options.DecoderDim ? 1 : 0);
+        // Registered attention branches do not form a sequential network.
+        if (_network is null) base.ResolveLazyLayerShapes();
     }
 
+    /// <inheritdoc />
+    protected override bool SupportsFusedCompiledTraining => _network is null && base.SupportsFusedCompiledTraining;
+
+    /// <inheritdoc />
+    public override void SetTrainingMode(bool isTraining)
+    {
+        base.SetTrainingMode(isTraining);
+        if (_network is not null) _network.Decoder.Training = isTraining;
+    }
+
+    /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) =>
+        _network is null ? base.ForwardForTraining(input) : FirstTokenScores(input);
+
+    private Tensor<T> FirstTokenScores(Tensor<T> input)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (input.Rank is not (3 or 4) || input.Length == 0)
+            throw new ArgumentException("Expected [3, height, width] or [batch, 3, height, width].", nameof(input));
+        var decoder = Network.Decoder;
+        int count = input.Rank == 3 ? 1 : input.Shape[0];
+        var scores = new Tensor<T>[count];
+        for (int i = 0; i < count; i++)
+        {
+            var image = input.Rank == 3 ? input : Engine.Reshape(
+                Engine.TensorNarrow(input, 0, i, 1), new[] { input.Shape[1], input.Shape[2], input.Shape[3] });
+            var prompt = Prompt(new[] { image }, null);
+            var logits = decoder.Forward(prompt.Embed(decoder, Engine), attentionMask: null, positionIds: null,
+                cache: null, lastLogitsOnly: true).Logits ?? throw new InvalidOperationException("The language model has no output head.");
+            scores[i] = Engine.Reshape(logits, new[] { 1, _options.VocabSize });
+        }
+        return count == 1 ? scores[0] : Engine.TensorConcatenate(scores, 0);
+    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         ThrowIfDisposed();
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(input);
+        if (IsOnnxMode && OnnxModel is not null) return OnnxModel.Run(input);
+        if (_network is not null)
+        {
+            SetTrainingMode(false);
+            return FirstTokenScores(input);
+        }
         var c = input;
-        foreach (var l in Layers)
-            c = l.Forward(c);
+        foreach (var layer in Layers) c = layer.Forward(c);
         return c;
+    }
+
+    /// <inheritdoc />
+    protected override void SerializeNetworkSpecificData(BinaryWriter writer)
+    {
+        base.SerializeNetworkSpecificData(writer);
+        if (_network is null) return;
+        var state = Tokenizer is { } tokenizer ? TokenizerState.Record(tokenizer).ToBytes() : Array.Empty<byte>();
+        writer.Write(state.Length);
+        writer.Write(state);
+    }
+
+    /// <inheritdoc />
+    protected override void DeserializeNetworkSpecificData(BinaryReader reader)
+    {
+        base.DeserializeNetworkSpecificData(reader);
+        if (_network is null) return;
+        int count = reader.ReadInt32();
+        if (count < 0 || count > reader.BaseStream.Length - reader.BaseStream.Position) throw new InvalidDataException("Invalid mPLUG-DocOwl tokenizer size.");
+        var bytes = reader.ReadBytes(count);
+        if (bytes.Length != count) throw new InvalidDataException("The saved mPLUG-DocOwl tokenizer is incomplete.");
+        var saved = count == 0 ? null : TokenizerState.FromBytes(bytes);
+        if (saved is { IsCustom: true } && _options.Tokenizer is null)
+            throw new InvalidOperationException($"Supply the original {saved.CustomType} in MPLUGDocOwlOptions.Tokenizer.");
+        _savedTokenizer = saved is { IsCustom: false } ? saved.ToTokenizer() : null;
+    }
+
+    /// <inheritdoc />
+    public override void Deserialize(Stream source)
+    {
+        if (_network is not null && SavedNetworkHeader.Read(Architecture, source) is { } saved)
+        {
+            var first = Layers[0].GetType();
+            if (saved.Layers != Layers.Count || saved.FirstType != DeserializationHelper.GetLayerTypeIdentity(
+                    first.IsGenericType ? first.GetGenericTypeDefinition() : first))
+                throw new NotSupportedException("This file uses different mPLUG-DocOwl options or a legacy document feature stack. " +
+                    "A legacy stack has no visual abstractor or LLaMA head and cannot be used to generate text.");
+        }
+        base.Deserialize(source);
     }
 
     /// <inheritdoc />
@@ -229,17 +400,14 @@ public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnder
             Description =
                 "mPLUG-DocOwl: modular MLLM for document understanding with visual abstractor.",
             FeatureCount = _options.DecoderDim,
-            Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
+            Complexity = _options.NumVisionLayers + _options.NumAbstractorLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "mPLUG-DocOwl";
         m.AdditionalInfo["OcrFree"] = _options.IsOcrFree.ToString();
+        m.AdditionalInfo["MaxOutputTokens"] = MaxGenerationLength;
         m.AdditionalInfo["AbstractorDim"] = _options.AbstractorDim.ToString();
         return m;
     }
-
-
-
-
 
     private void ThrowIfDisposed()
     {

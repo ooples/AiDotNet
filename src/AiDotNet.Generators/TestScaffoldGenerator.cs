@@ -13431,7 +13431,19 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "VocabSize = 64, MaxSequenceLength = 160, " +
                     "MaxGenerationLength = 4, DropoutRate = 0.0 }) { TrainOnFirstTokenScores = true }";
             }
-            else if ((model.ClassName is "Surya" or "MPLUGDocOwl" or "MPLUGDocOwl15"
+            else if (model.ClassName == "MPLUGDocOwl" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.VisionLanguage.Document.", System.StringComparison.Ordinal))
+            {
+                // A 2 x 2 grid, the original 64 queries and image end token, and one block per stack.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
+                    "inputHeight: 28, inputWidth: 28, inputDepth: 3, outputSize: 64), " +
+                    "new AiDotNet.VisionLanguage.Document.MPLUGDocOwlOptions { ImageSize = 28, VisionDim = 16, " +
+                    "AbstractorDim = 16, DecoderDim = 16, NumHeads = 2, NumVisionLayers = 1, NumAbstractorLayers = 1, " +
+                    "NumDecoderLayers = 1, VocabSize = 64, MaxSequenceLength = 160, MaxGenerationLength = 4, DropoutRate = 0.0, Seed = 42 })";
+            }
+            else if ((model.ClassName is "Surya" or "MPLUGDocOwl15"
                           or "MPLUGDocOwl2" or "TextMonkey" or "UReader" or "DocPedia")
                      && typeName.StartsWith(
                          "AiDotNet.VisionLanguage.Document.", System.StringComparison.Ordinal))
@@ -15031,6 +15043,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine($"public class {testClassName} : {baseClassName}");
         sb.AppendLine("{");
         sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestContext.Enter(typeof({testClassName}));");
+
+        if (model.ClassName == "MPLUGDocOwl" && typeName.StartsWith("AiDotNet.VisionLanguage.Document.", System.StringComparison.Ordinal))
+        {
+            // First-token scores cannot expose how many pages the model accepts or how many tokens it writes.
+            sb.AppendLine("    protected override void AssertOptionChangesObservableBehaviour(string option)");
+            sb.AppendLine("    {");
+            sb.AppendLine($"        if (!AiDotNet.Tests.VisionLanguage.VisualChatReference.CheckGeneratedOption(GetType(), typeof({typeName}<>), option,");
+            sb.AppendLine("                AiDotNet.Tests.VisionLanguage.MPLUGDocOwlPaperTests.CheckVisualOption))");
+            sb.AppendLine("            base.AssertOptionChangesObservableBehaviour(option);");
+            sb.AppendLine("    }");
+        }
 
         if (model.ClassName is "GOTOCR2" or "LLaVANeXT" or "Qwen2VL")
         {

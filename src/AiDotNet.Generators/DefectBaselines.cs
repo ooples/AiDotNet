@@ -1471,7 +1471,6 @@ internal static class DefectBaselines
             "global::AiDotNet.VisionLanguage.Document.DocPedia<T>",
             "global::AiDotNet.VisionLanguage.Document.MPLUGDocOwl15<T>",
             "global::AiDotNet.VisionLanguage.Document.MPLUGDocOwl2<T>",
-            "global::AiDotNet.VisionLanguage.Document.MPLUGDocOwl<T>",
             "global::AiDotNet.VisionLanguage.Document.Surya<T>",
             "global::AiDotNet.VisionLanguage.Document.TextMonkey<T>",
             "global::AiDotNet.VisionLanguage.Document.UReader<T>",

@@ -115,7 +115,6 @@ internal static class ModelDefectBaselines
             "AiDotNet.Video.Inpainting.STTN<T>",
             "AiDotNet.Video.Prediction.Mcnet<T>",
             "AiDotNet.VisionLanguage.Document.DocPedia<T>",
-            "AiDotNet.VisionLanguage.Document.MPLUGDocOwl<T>",
             "AiDotNet.VisionLanguage.Document.MPLUGDocOwl15<T>",
             "AiDotNet.VisionLanguage.Document.MPLUGDocOwl2<T>",
             "AiDotNet.VisionLanguage.Document.Surya<T>",
