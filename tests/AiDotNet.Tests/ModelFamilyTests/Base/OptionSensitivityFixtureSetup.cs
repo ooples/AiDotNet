@@ -55,7 +55,8 @@ internal static class OptionSensitivityFixtureSetup
     }
 
     internal static string ControlGroup<T>(INeuralNetworkModel<T> network, string option)
-        => network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> && DevaOptionFixture.Handles(option) ? "deva-video-" + option
+        => ForecasterOptionFixture.ControlGroup(network, option) is { Length: > 0 } forecaster ? forecaster
+            : network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> && DevaOptionFixture.Handles(option) ? "deva-video-" + option
             : network is AiDotNet.Video.Segmentation.XMem<T> && option == "MemoryTopK" ? "xmem-memory-readout"
             : network is AiDotNet.Audio.MusicAnalysis.MusicStructureAnalyzer<T> && IsMusicStructureFrontEndOption(option)
                 ? "music-structure-front-end"
@@ -432,6 +433,7 @@ internal static class OptionSensitivityFixtureSetup
         Func<INeuralNetworkModel<T>, Tensor<T>, long> observe, out bool uncustomizedFallback)
     {
         uncustomizedFallback = false;
+        if (ForecasterOptionFixture.Observe(network, option) is long forecasterObservation) return forecasterObservation;
         if (network is AiDotNet.Audio.Foundations.WavLM<T> wavLm && option == "MaskTimeProbability")
         {
             // At least two spans are masked, so a short clip masks the same frames at any probability; the time mask applies on the training forward.
@@ -1624,6 +1626,7 @@ internal static class OptionSensitivityFixtureSetup
 
     internal static int TrainingSteps<T>(INeuralNetworkModel<T> network, string option, int steps)
         => AiDotNet.Tests.VisionLanguage.NormalizationOptionFixture.Handles(network, option) ? 0
+        : ForecasterOptionFixture.UsesPaperSchedule(network, option) ? ForecasterOptionFixture.TrainingSteps(network, option, steps)
         // The generated ChronosBolt has two warmup steps. Its endpoint first affects an update during decay.
         : network is AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T> && option == "EndLearningRate" ? Math.Max(steps, 4)
         : network is AiDotNet.TextToSpeech.MultiModal.Moshi<T> && MoshiOptionFixture.IsSampling(option) ? 0
@@ -1725,6 +1728,7 @@ internal static class OptionSensitivityFixtureSetup
 
     private static bool TryTrainOptionCore<T>(INeuralNetworkModel<T> network, Tensor<T> input, string option)
     {
+        if (ForecasterOptionFixture.TryTrain(network, input, option)) return true;
         if (network is AiDotNet.Audio.LanguageIdentification.Wav2Vec2LanguageIdentifier<T> lid && option == "FeatureProjectionDropout")
         {
             // The projection dropout acts before SpecAugment's time masks (10-frame spans, at least two). The fixture's
@@ -1758,7 +1762,7 @@ internal static class OptionSensitivityFixtureSetup
             seacoSampler.Train(batchAudio, batchTokens);
             return true;
         }
-        if (network is AiDotNet.Finance.Forecasting.Foundation.Chronos<T> chronos && option is "BatchSize" or "MinPast" or "MissingValueProbability")
+        if (network is AiDotNet.Finance.Forecasting.Foundation.Chronos<T> chronos && option is "T5.BatchSize" or "T5.MinPast" or "T5.MissingValueProbability")
         {
             // The batch, the earliest split point and the missing-value augmentation shape the windows the paper's
             // recipe samples from a long series; a supervised step on a ready-made window has none of them.
@@ -2138,6 +2142,7 @@ internal static class OptionSensitivityFixtureSetup
 
     internal static void PrepareOptions(AiDotNet.Models.Options.ModelOptions options, string option)
     {
+        ForecasterOptionFixture.PrepareOptions(options, option);
         // Step schedules whose first switch is hundreds of thousands of batches out: bring the switch inside the
         // probe's training steps so the scheduled rate is the one a step actually uses.
         if (options is AiDotNet.VisionLanguage.Grounding.GroundingDINOOptions grounding && option == "TextThreshold")
@@ -2358,23 +2363,23 @@ internal static class OptionSensitivityFixtureSetup
                 medicalAsr.Bidirectional = false;
             }
         }
-        if (IsGenericOptions(options, typeof(AiDotNet.Models.Options.ChronosFinanceOptions<>)))
+        if (options.GetType().GetProperty("T5")?.GetValue(options) is AiDotNet.Models.Options.ChronosT5Settings chronosT5)
         {
             // One recipe step of four windows per TrainOnSeries call; the probe's own steps call it again.
-            if (option is "BatchSize" or "MinPast" or "MissingValueProbability")
+            if (option is "T5.BatchSize" or "T5.MinPast" or "T5.MissingValueProbability")
             {
-                SetOption(options, "TrainingSteps", 1);
-                SetOption(options, "BatchSize", 4);
+                chronosT5.TrainingSteps = 1;
+                chronosT5.BatchSize = 4;
             }
             // Start below the probe's gradient norm so the clip binds.
-            if (option == "MaxGradNorm") SetOption(options, "MaxGradNorm", 1e-8);
+            if (option == "T5.MaxGradNorm") chronosT5.MaxGradNorm = 1e-8;
             // The fixture's untrained 64-token head is nearly uniform, so at the paper's 1.0 a rescaled temperature moves
             // no sampling boundary past the two paths' seeded draws. At 0.05 the small logit gaps decide the draws
             // (as the Fish Speech fixture samples at 0.1), and eight paths give the median more draws to move.
-            if (option == "Temperature")
+            if (option == "T5.Temperature")
             {
-                SetOption(options, "Temperature", 0.05);
-                SetOption(options, "NumSamples", 8);
+                chronosT5.Temperature = 0.05;
+                chronosT5.NumSamples = 8;
             }
         }
         // Start below the probe's gradient norm so the clip binds at every candidate.
@@ -3013,7 +3018,8 @@ internal static class OptionSensitivityFixtureSetup
             and not AiDotNet.Finance.Forecasting.Foundation.Chronos<T>
             and not AiDotNet.Video.Denoising.ShiftNet<T>
             and not AiDotNet.Audio.Foundations.HuBERT<T>
-            && !(network is AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T> && option == "EndLearningRate")) return;
+            && !(network is AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T> && option == "EndLearningRate")
+            && !ForecasterOptionFixture.UsesPaperSchedule(network, option)) return;
         // The generated fixtures inject constant-rate optimizers for convergence invariants, and a rebuilt probe
         // inherits the shell's optimizer, whose schedule was built from the shell's options (an ASR model's
         // WarmupSteps). Reconstruct option probes without that override so the paper optimizer reads its settings.

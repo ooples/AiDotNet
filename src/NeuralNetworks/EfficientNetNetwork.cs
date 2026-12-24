@@ -71,10 +71,11 @@ namespace AiDotNet.NeuralNetworks;
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("EfficientNet: Rethinking Model Scaling for Convolutional Neural Networks", "https://arxiv.org/abs/1905.11946", Year = 2019, Authors = "Mingxing Tan, Quoc V. Le")]
 [PaperOptimizer(OptimizerKind.RmsProp, Rho = 0.9, Momentum = 0.9, Epsilon = 1e-3, LearningRate = 0.256, ReferenceBatchSize = 4096,
+                VelocityIncludesLearningRate = true,
                 Schedule = LearningRateSchedulerType.Exponential, DecayRate = 0.9873893,
                 ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
                 WeightDecay = 1e-5,
-                Source = "Tan and Le 2019, Sec. 5.2: RMSProp with decay 0.9 and momentum 0.9, weight decay 1e-5, and an initial learning rate of 0.256 decaying by 0.97 every 2.4 epochs. The batch size (4096) and the epsilon (1e-3) are the official TPU code's (tpu/models/official/efficientnet, after MnasNet), which scales the rate linearly with the batch. The decay is applied per epoch at 0.97^(1/2.4), the same decay over every 2.4 epochs without the official staircase.")]
+                Source = "Tan and Le 2019, Sec. 5.2: RMSProp with decay 0.9 and momentum 0.9, weight decay 1e-5, and an initial learning rate of 0.256 decaying by 0.97 every 2.4 epochs. The batch size (4096) and the epsilon (1e-3) are the official TPU code's (tpu/models/official/efficientnet, after MnasNet), which scales the rate linearly with the batch and trains with TensorFlow's RMSProp, whose velocity carries the rate. The decay is applied per epoch at 0.97^(1/2.4), the same decay over every 2.4 epochs without the official staircase.")]
 public partial class EfficientNetNetwork<T> : ImageClassifierModelLayoutBase<T>
 {
     /// <inheritdoc/>

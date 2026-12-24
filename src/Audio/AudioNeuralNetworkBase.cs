@@ -469,6 +469,7 @@ public abstract partial class AudioNeuralNetworkBase<T> : NeuralNetworkBase<T>, 
     /// <inheritdoc />
     /// <remarks>Layerless models retain explicit selections. For waveform networks, feature indices
     /// do not select samples or frames from a recording.</remarks>
+    /// <exception cref="NotSupportedException">The model has audio layers and cannot select input columns.</exception>
     public override void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
     {
         if (featureIndices is null) throw new ArgumentNullException(nameof(featureIndices));
@@ -479,6 +480,7 @@ public abstract partial class AudioNeuralNetworkBase<T> : NeuralNetworkBase<T>, 
         }
         foreach (int index in featureIndices)
             if (index < 0) throw new ArgumentOutOfRangeException(nameof(featureIndices), "Feature indices cannot be negative.");
+        throw new NotSupportedException($"{GetType().Name} cannot select feature columns from an audio sequence.");
     }
 
     // Follow NeuralNetworkBase's precedence. The process-wide default is only a fallback for a missing options seed.

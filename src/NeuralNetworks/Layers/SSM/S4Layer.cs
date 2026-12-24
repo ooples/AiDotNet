@@ -527,6 +527,11 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
     private Tensor<T> BatchedIdentity(int n)
         => Engine.TensorBroadcastTo(Engine.Reshape(Engine.TensorEye<T>(n), [1, n, n]), [_modelDimension, n, n]);
 
+    /// <inheritdoc/>
+    internal override string? CompiledTrainingGraphBreakReason => _discretizationMethod == S4Discretization.Bilinear
+        ? "S4's bilinear discretization solves a linear system of trained parameters, which a compiled plan would keep from the trace"
+        : null;
+
     // Bilinear (Tustin): A' = (I - dt/2 A)^-1 (I + dt/2 A), B' = dt (I - dt/2 A)^-1 B.
     private (Tensor<T> A, Tensor<T> B) DiscretizeBilinear(Tensor<T> a, Tensor<T> b, Tensor<T> step)
     {
