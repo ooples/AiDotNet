@@ -165,6 +165,18 @@ class-embedding table.
 python -I tools/reference-data/pidnet_vmamba_reference.py          # verify; add --write to regenerate
 ```
 
+### Deep reinforcement learning
+
+Run the following command in a Python environment with PyTorch installed. It regenerates all ten cases in memory
+and checks the committed fixture without changing it. It exits with status 1 if verification fails. The comparison
+checks all keys, lengths and value types and allows an absolute difference of at most `1e-12` for float64 values.
+
+```
+python tools/reference-data/deep_rl_reference.py
+```
+
+To replace the fixture, add `--write` and then run `DeepRlReferenceTests`.
+
 ## Regenerate a fixture
 
 Add `--write`:

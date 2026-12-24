@@ -107,8 +107,6 @@ public partial class DuelingCombinationLayer<T> : LayerBase<T>, IShapeContract
     private readonly Random _rng;
     private readonly object _rngLock = new();
 
-    internal Random NoiseRandom => _rng;
-
     private readonly int _numAtoms;
     private readonly int[] _valueHiddenWidths;
     private readonly int[] _advantageHiddenWidths;
@@ -190,12 +188,9 @@ public partial class DuelingCombinationLayer<T> : LayerBase<T>, IShapeContract
         _advantageWeights = new Tensor<T>([LastWidth(_advantageHiddenWidths, featureDim), actionSize * numAtoms]);
         _advantageBias = new Tensor<T>([actionSize * numAtoms]);
 
-        // Glorot-uniform initialisation, separate range per head:
-        // U(-sqrt(6 / (fan_in + fan_out)), +same). The value and advantage heads draw first, in that order, so a
-        // head without hidden streams initialises exactly as it always did.
+        // Linear layers draw both weights and biases uniformly in ±1/sqrt(fan_in).
         InitializeUniform(_valueWeights, _valueBias, rng);
         InitializeUniform(_advantageWeights, _advantageBias, rng);
-        // Biases zeroed (PyTorch default for linear layers).
 
         _valueHiddenWeights = new Tensor<T>[_valueHiddenWidths.Length];
         _valueHiddenBiases = new Tensor<T>[_valueHiddenWidths.Length];
@@ -238,6 +233,18 @@ public partial class DuelingCombinationLayer<T> : LayerBase<T>, IShapeContract
     /// <summary>The noise scale the constructor was given, or null for ordinary streams.</summary>
     internal double? NoisySigma => _noisySigma;
 
+    // The parameter vector carries noise scales, but not the next random draws.
+    internal void RegisterNoiseState(AiDotNet.Models.ModelStateRegistry<T> state, string name)
+    {
+        if (_noisySigma.HasValue) state.DeclareRandom(name, () => _rng);
+    }
+
+    // SignedRootNoise draws on the host. A captured training step would reuse its first
+    // noise sample on every update and leave the checkpointed generator out of sequence.
+    internal override string? CompiledTrainingGraphBreakReason => _noisySigma.HasValue
+        ? "Noisy dueling streams draw fresh factorized noise on every training forward."
+        : null;
+
     /// <summary>What the gradient into the shared features is multiplied by.</summary>
     internal double SharedGradientScale => _sharedGradientScale;
 
@@ -272,11 +279,8 @@ public partial class DuelingCombinationLayer<T> : LayerBase<T>, IShapeContract
         return Engine.TensorAdd(Engine.TensorMatMul(features, weights), Engine.Reshape(bias, [1, bias.Length]));
     }
 
-    // f(x) = sgn(x) * sqrt(|x|) of standard normal draws, which a compiled step draws again every time it runs.
+    // f(x) = sgn(x) * sqrt(|x|) of standard normal draws.
     private Tensor<T> SignedRootNoise(int count)
-        => AiDotNet.Training.CompiledStepRandom<T>.Draw([count], noise => Engine.TensorCopy(DrawSignedRoots(count), noise));
-
-    private Tensor<T> DrawSignedRoots(int count)
     {
         double[] draws;
         lock (_rngLock)

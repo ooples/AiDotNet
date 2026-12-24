@@ -9,7 +9,7 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
     /// Provides common functionality for noise generation and action clamping.
     /// </summary>
     /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-    public abstract class ExplorationStrategyBase<T> : IExplorationStrategy<T>, AiDotNet.Interfaces.ICloneable<IExplorationStrategy<T>>
+    public abstract class ExplorationStrategyBase<T> : IExplorationStrategy<T>, IActionValueExploration, AiDotNet.Interfaces.ICloneable<IExplorationStrategy<T>>
     {
         /// <summary>
         /// Numeric operations helper for type-agnostic calculations.
@@ -37,21 +37,11 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
         public abstract void Update();
 
         /// <summary>
-        /// Resets internal state (e.g., for new episodes or training sessions).
+        /// Restores all exploration state at the start of a training run.
         /// </summary>
         public virtual void Reset()
         {
             // Base implementation - derived classes can override
-        }
-
-        /// <inheritdoc/>
-        public virtual void StartEpisode()
-        {
-        }
-
-        /// <inheritdoc/>
-        public virtual void ObserveReward(Vector<T> action, T reward)
-        {
         }
 
         /// <inheritdoc/>

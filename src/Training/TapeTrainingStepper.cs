@@ -234,8 +234,10 @@ internal sealed class TapeTrainingStepper<T>
         Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>>? onGradients,
         double modelGradientClip,
         out T loss,
+        out FusedTrainingStepRequest<T>? retry,
         string? graphBreakReason = null)
     {
+        retry = null;
         loss = NumOps.Zero;
         if (!AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current.EnableCompilation)
             return false;
@@ -280,6 +282,7 @@ internal sealed class TapeTrainingStepper<T>
         if (graphBreakReason is not null && LaneFor(request).Session.IsCommitted) request = Request(graphBreakReason);
         if (!TryFusedStep(request, out loss))
         {
+            retry = request;
             EagerStepCount++;
             LastStepFused = false;
             LastStepHybrid = false;
@@ -294,25 +297,11 @@ internal sealed class TapeTrainingStepper<T>
     public static T EagerStep(FusedTrainingStepRequest<T> request)
         => EagerStep(request, owner: null);
 
-    /// <summary>
-    /// Adds the armed reachability probe's tensors to the ones a step differentiates, or null when no probe asks. An
-    /// armed probe only ever adds questions: its tensors are differentiated, never updated.
-    /// </summary>
-    internal static Func<IReadOnlyList<Tensor<T>>, IReadOnlyList<Tensor<T>>>? ReachabilitySources
-        => NeuralNetworks.TapeReachabilityProbe<T>.Current is { Requested.Count: > 0 } probe
-            ? parameters =>
-            {
-                var widened = new List<Tensor<T>>(parameters.Count + probe.Requested.Count);
-                widened.AddRange(parameters);
-                widened.AddRange(probe.Requested);
-                return widened;
-            }
-            : null;
-
     /// <summary>Forward, loss and backward on the tape with explicit owner context for distributed/mixed-precision coordination.</summary>
     internal static T EagerStep(FusedTrainingStepRequest<T> request, object? owner)
     {
         Guard.NotNull(request);
+        using var replay = request.BeginEagerRetry();
         owner ??= ResolveOwnerForRequest(request);
         foreach (var layer in request.Layers)
             layer.ZeroGrad();
@@ -339,10 +328,7 @@ internal sealed class TapeTrainingStepper<T>
                 ModelGradientClipScope = request.ModelGradientClipScope,
                 Optimizer = request.Optimizer,
                 ReportsRetainedOutputOutcome = ReportsRetainedOutputOutcome(request.Optimizer),
-                GradientSources = ReachabilitySources,
-                OnTapeGradients = owner is not null && NeuralNetworks.TapeReachabilityProbe<T>.Current is { } reachability
-                    ? gradients => reachability.Record(owner, gradients)
-                    : null,
+
             });
     }
 
@@ -494,12 +480,14 @@ internal sealed class TapeTrainingStepper<T>
         // A beforeUpdate hook (quantization-aware training restores shadow weights between backward and update) has no
         // place in a fused plan, and an objective that already contains the optimizer's regularization must not get
         // the plan's L2 on top.
+        FusedTrainingStepRequest<T>? retry = null;
         if (beforeUpdate is null
             && (applyOptimizerRegularization || FusedTrainingSession<T>.OptimizerRegularizationOf(optimizer) is null)
             && ForOwner(optimizer).TryClosureObjectiveStep(parameters, objective, optimizer, onGradients,
-                modelGradientClip, out T compiledLoss, graphBreakReason))
+                modelGradientClip, out T compiledLoss, out retry, graphBreakReason))
             return compiledLoss;
 
+        using var replay = retry?.BeginEagerRetry();
         var placeholder = new Tensor<T>(new[] { 1 });
         return EagerTapeStep(
             objective,
@@ -538,14 +526,16 @@ internal sealed class TapeTrainingStepper<T>
     {
         Guard.NotNull(parameters);
         Guard.NotNull(objective);
+        FusedTrainingStepRequest<T>? retry = null;
         if (owner is not null)
         {
             var stepper = ForOwner(owner);
             if (stepper.TryClosureObjectiveStep(parameters, objective, stepper.PlainSgd(learningRate), onGradients,
-                    modelGradientClip: 0.0, out T compiledLoss))
+                    modelGradientClip: 0.0, out T compiledLoss, out retry))
                 return compiledLoss;
         }
 
+        using var replay = retry?.BeginEagerRetry();
         var placeholder = new Tensor<T>(new[] { 1 });
         return EagerTapeStep(
             objective,

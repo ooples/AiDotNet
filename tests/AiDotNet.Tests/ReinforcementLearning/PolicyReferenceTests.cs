@@ -405,7 +405,7 @@ public class ExplorationStrategyCopyTests
             for (int i = 0; i < 5; i++)
             {
                 var chosen = used.GetExplorationAction(new Vector<double>(StateSize), new Vector<double>(Continuous), Continuous, random);
-                used.ObserveReward(chosen, 1.0);
+                if (used is IRewardAwareExploration<double> learner) learner.ObserveReward(chosen, 1.0);
                 used.Update();
             }
         }

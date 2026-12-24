@@ -33,7 +33,7 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
         "https://arxiv.org/abs/1509.02971",
         Year = 2016,
         Authors = "Lillicrap, T. P., Hunt, J. J., Pritzel, A., Heess, N., Erez, T., Tassa, Y., Silver, D., & Wierstra, D.")]
-    public partial class OrnsteinUhlenbeckNoise<T> : ExplorationStrategyBase<T>
+    public partial class OrnsteinUhlenbeckNoise<T> : ExplorationStrategyBase<T>, IEpisodeAwareExploration
     {
         private readonly double _theta;      // Mean reversion rate
         private readonly double _sigma;      // Volatility/noise scale
@@ -124,7 +124,7 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
         /// <summary>
         /// Starts the noise from zero in every episode.
         /// </summary>
-        public override void StartEpisode() => Reset();
+        public void StartEpisode() => Reset();
 
         /// <summary>Returns the noise to its start value.</summary>
         public override void Reset()
