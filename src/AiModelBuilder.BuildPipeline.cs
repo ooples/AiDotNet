@@ -3643,17 +3643,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // model's Train(batch) call dispatches through TrainWithTape →
         // Optimizer.Step(TapeStepContext), which is the supported path.
         var optimizerOptions = _optimizer?.GetOptions();
+        long stepsPerEpoch = StepsPerEpoch(
+            StepsPerEpoch(rawLoader.SampleCount, rawLoader.BatchSize),
+            Math.Max(1, _streamingTrainingOptions?.GradientAccumulationSteps ?? 1));
         long? recipeSteps = ApplyTrainingLength(
-            optimizerOptions,
-            StepsPerEpoch(
-                StepsPerEpoch(rawLoader.SampleCount, rawLoader.BatchSize),
-                Math.Max(1, _streamingTrainingOptions?.GradientAccumulationSteps ?? 1)),
-            lengthSetElsewhere: _streamingTrainingOptions?.MaxSteps is not null);
+            optimizerOptions, stepsPerEpoch, lengthSetElsewhere: _streamingTrainingOptions?.MaxSteps is not null);
         int epochs = optimizerOptions?.MaxIterations ?? _knowledgeDistillationOptions?.ConfiguredEpochs ?? 100;
         // Born-again distillation trains the student once per generation, for that many epochs each.
         int distillationGenerations = _knowledgeDistillationOptions?.ResolveGenerations() ?? 1;
         int generationEpochs = Math.Max(1, epochs);
         epochs = checked(epochs * distillationGenerations);
+        FitPaperSchedule(_optimizer, generationEpochs, stepsPerEpoch, _streamingTrainingOptions?.MaxSteps ?? recipeSteps);
 
         // Get loss function
         var lossFunction = _model.DefaultLossFunction;
@@ -6197,10 +6197,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         // Federated clients train for the configured local epochs.
+        long stepsPerEpoch = StepsPerEpoch(
+            (long)(InputHelper<T, TInput>.GetBatchSize(x) * 0.7), ResolveConfiguredDirectBatchSize(32));
         long? recipeSteps = ApplyTrainingLength(
-            optimizer.GetOptions(),
-            StepsPerEpoch((long)(InputHelper<T, TInput>.GetBatchSize(x) * 0.7), ResolveConfiguredDirectBatchSize(32)),
-            lengthSetElsewhere: _federatedLearningOptions is not null);
+            optimizer.GetOptions(), stepsPerEpoch, lengthSetElsewhere: _federatedLearningOptions is not null);
+        if (_federatedLearningOptions is null)
+            FitPaperSchedule(optimizer, optimizer.GetOptions().MaxIterations, stepsPerEpoch, recipeSteps);
 
         ApplyConfiguredFitnessCalculator(optimizer);
 

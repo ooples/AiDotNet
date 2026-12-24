@@ -124,6 +124,7 @@ public partial class SECBERT<T> : FinancialBertModelBase<T>, ITrainingObjectiveP
             {
                 InitialLearningRate = _options.LearningRate,
                 UseAMSGrad = false,
+                MaxGradientNorm = 1.0, // BERT's training code (optimization.py, clip_norm).
             });
 
     /// <inheritdoc/>

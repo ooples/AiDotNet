@@ -785,7 +785,7 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         // A value clip needs no norm; it runs first, so the guard and the update see clamped gradients. This step
         // used to clip only by norm and to ignore ByValue.
         // Gradients clipped ahead of the step (regularization after the clip) are not clipped again.
-        bool valueClipped = GradientOptions.EnableGradientClipping && !GradientsClippedAhead
+        bool valueClipped = ClipsGradients && !GradientsClippedAhead
             && GradientOptions.GradientClippingMethod == AiDotNet.Models.Options.GradientClippingMethod.ByValue;
         if (valueClipped)
             ApplyTapeValueGradientClipping(context, GradientOptions.MaxGradientValue);
@@ -813,7 +813,7 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         // dense tensor is left in the dict but the sparse continue keeps m/v in
         // sync with it), so this materialization is a one-time cost paid only
         // when AnomalyGuard or clipping is active.
-        if (ShouldRunAnomalyGuard() || GradientOptions.MaxGradientNorm > 0.0)
+        if (ShouldRunAnomalyGuard() || GradientClipNorm > 0.0)
         {
             SparseEmbeddingOptimizerHelpers.MaterializeSparseIntoGradientsDict(context, Engine);
         }
@@ -823,9 +823,9 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         // Data, as before, forced every GPU-resident gradient to download separately, and on CPU cost a
         // virtual ToDouble per element; together they were most of a small model's step (#1804).
         bool guardActive = ShouldRunAnomalyGuard();
-        bool clipActive = GradientOptions.EnableGradientClipping && !GradientsClippedAhead
+        bool clipActive = ClipsGradients && !GradientsClippedAhead
             && GradientOptions.GradientClippingMethod == AiDotNet.Models.Options.GradientClippingMethod.ByNorm
-            && GradientOptions.MaxGradientNorm > 0.0;
+            && GradientClipNorm > 0.0;
         double globalNormSq = 0.0;
         if ((guardActive || clipActive) && (clipActive || !TryGetClippedAheadGradNormSq(out globalNormSq)))
         {
@@ -853,7 +853,7 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             // Keep the shared clipping/anomaly gates above, then update promoted per-parameter state.
             // Bias correction belongs to each enrolled parameter's accepted age, not the global step.
             if (clipActive)
-                ApplyGlobalNormGradientClipping(context, GradientOptions.MaxGradientNorm, globalNormSq);
+                ApplyGlobalNormGradientClipping(context, GradientClipNorm, globalNormSq);
             StepHalfTape(context);
             return;
         }
@@ -904,7 +904,7 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         // first-step update is bounded and training converges.
         if (clipActive)
         {
-            ApplyGlobalNormGradientClipping(context, GradientOptions.MaxGradientNorm, globalNormSq);
+            ApplyGlobalNormGradientClipping(context, GradientClipNorm, globalNormSq);
         }
 
         // The gradient dictionary identifies the step: the context itself is a part of it when step counts differ.

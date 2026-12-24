@@ -256,7 +256,7 @@ public class LIMESelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         var gram = engine.TensorAdd(
             engine.TensorMatMul(transposed, design), engine.TensorMultiplyScalar(engine.TensorEye<double>(p + 1), 1e-6));
         var rhs = engine.TensorMatMul(transposed, engine.Reshape(predictions.Cast<double>(), new[] { count, 1 }));
-        var coefficients = engine.Reshape(PreprocessingTensorOps.Solve(gram, rhs), new[] { p + 1 });
+        var coefficients = engine.Reshape(PreprocessingTensorOps.SolveOrMinimumNorm(gram, rhs), new[] { p + 1 });
         return engine.TensorSlice(coefficients, new[] { 1 }, new[] { p }).Cast<T>();
     }
 

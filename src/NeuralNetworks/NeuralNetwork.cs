@@ -173,7 +173,7 @@ public partial class NeuralNetwork<T> : SequentialVectorModelLayoutBase<T>
     /// </para>
     /// </remarks>
     /// <inheritdoc/>
-    /// <remarks>From <see cref="NeuralNetworkDefaultOptions.MaxGradNorm"/>; 0 leaves clipping to the optimizer.</remarks>
+    /// <remarks>From <see cref="NeuralNetworkDefaultOptions.MaxGradNorm"/>; 0 clips only when the optimizer sets a clip.</remarks>
     public override double MaxGradNormValue => _options?.MaxGradNorm ?? base.MaxGradNormValue;
 
     /// <inheritdoc/>

@@ -23,9 +23,9 @@ namespace AiDotNet.Models.Options;
 public class AdamWOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerOptions<T, TInput, TOutput>
 {
     /// <summary>
-    /// Default ctor — overrides the base
+    /// Default ctor. It keeps the base
     /// <see cref="GradientBasedOptimizerOptions{T,TInput,TOutput}.EnableGradientClipping"/>
-    /// default from <c>false</c> to <c>true</c> with
+    /// default (on), with
     /// <see cref="GradientBasedOptimizerOptions{T,TInput,TOutput}.MaxGradientNorm"/>
     /// at the canonical transformer-training value of <c>1.0</c>. AdamW is the
     /// canonical optimizer for transformer fine-tuning (Loshchilov &amp; Hutter
@@ -40,8 +40,6 @@ public class AdamWOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerO
     /// </summary>
     public AdamWOptimizerOptions()
     {
-        EnableGradientClipping = true;
-        MaxGradientNorm = 1.0;
     }
 
     /// <summary>

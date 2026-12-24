@@ -153,7 +153,7 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         if (_options.WeightDecayMask is not null || _options.LearningRateMask is not null) return false;
         // The eager tape step clips before the update. The compiled plan can reproduce a global-norm
         // clip (carried below) but not a per-element value clip, so a value-clipped run stays eager.
-        bool clips = GradientOptions.EnableGradientClipping;
+        bool clips = ClipsGradients;
         if (clips && GradientOptions.GradientClippingMethod == GradientClippingMethod.ByValue) return false;
         if (!TryGetFusedLrSchedule(out var schedule)) return false;
         // Compressed moments have no AMSGrad kernel (its running max is a third moment); the eager step refuses the
@@ -344,12 +344,12 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         // iterations — ODISE diverged 770× (initial MSE 0.24 → final 184.69)
         // before clipping was wired into the tape path.
         // Gradients clipped ahead of the step (regularization after the clip) are not clipped again.
-        if (GradientOptions.EnableGradientClipping && !GradientsClippedAhead)
+        if (ClipsGradients && !GradientsClippedAhead)
         {
             switch (GradientOptions.GradientClippingMethod)
             {
                 case GradientClippingMethod.ByNorm:
-                    ApplyTapeGlobalNormGradientClippingDeferred(context, GradientOptions.MaxGradientNorm);
+                    ApplyTapeGlobalNormGradientClippingDeferred(context, GradientClipNorm);
                     break;
                 case GradientClippingMethod.ByValue:
                     ApplyTapeValueGradientClipping(context, GradientOptions.MaxGradientValue);

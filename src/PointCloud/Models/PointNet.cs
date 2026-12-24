@@ -4,6 +4,7 @@ using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Optimizers;
 using AiDotNet.PointCloud.Interfaces;
 using AiDotNet.PointCloud.Layers;
 using AiDotNet.Attributes;
@@ -66,6 +67,10 @@ namespace AiDotNet.PointCloud.Models;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Vector<>))]
 [ResearchPaper("PointNet: Deep Learning on Point Sets for 3D Classification and Segmentation", "https://doi.org/10.48550/arXiv.1612.00593", Year = 2017, Authors = "Charles R. Qi, Hao Su, Kaichun Mo, Leonidas J. Guibas")]
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-3, Beta1 = 0.9, MaxGradientNorm = 0,
+    Source = "Qi et al. 2017, supplementary: Adam with initial learning rate 0.001, momentum 0.9 and batch size "
+        + "32. The rate is halved every 20 epochs, which is not declared because it depends on the length of the run. "
+        + "The authors' code (train.py) applies the gradients unclipped.")]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Length, TensorAxis.Features,
     Direction = TensorLayoutDirection.Input, BatchOptional = true)]
 [TensorLayout(TensorAxis.Classes, Direction = TensorLayoutDirection.Output)]
@@ -94,6 +99,13 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
     [Scratch]
     private Vector<T>? _globalFeatures;
     private readonly List<ILayer<T>> _classificationHeadLayers;
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+
+    /// <inheritdoc/>
+    /// <remarks>The paper's Adam unless one was configured.</remarks>
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer =>
+        _optimizer ??= PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this);
 
     /// <summary>
     /// Initializes a new instance of the PointNet class with default options.

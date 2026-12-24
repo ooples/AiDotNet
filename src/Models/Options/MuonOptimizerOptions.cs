@@ -39,8 +39,6 @@ public class MuonOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerOp
     /// </summary>
     public MuonOptimizerOptions()
     {
-        EnableGradientClipping = true;
-        MaxGradientNorm = 1.0;
     }
 
     /// <summary>

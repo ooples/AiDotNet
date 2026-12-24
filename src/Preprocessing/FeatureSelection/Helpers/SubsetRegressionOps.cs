@@ -162,7 +162,11 @@ internal static class SubsetRegressionOps
         var gram = engine.TensorAdd(
             engine.TensorMatMul(transposed, design), engine.TensorMultiplyScalar(engine.TensorEye<T>(k), ops.FromDouble(ridge)));
         var rhs = engine.TensorMatMul(transposed, engine.Reshape(y, new[] { n, 1 }));
-        return engine.Reshape(PreprocessingTensorOps.Solve(gram, rhs), new[] { k });
+        var (solution, info) = PreprocessingTensorOps.SolveEx(gram, rhs);
+        if (info[0] == 0) return engine.Reshape(solution, new[] { k });
+        return typeof(T) == typeof(double)
+            ? engine.Reshape(PreprocessingTensorOps.SolveOrMinimumNorm(gram, rhs), new[] { k })
+            : RidgeCoefficients(design.Cast<double>(), y.Cast<double>(), ridge).Cast<T>();
     }
 
     private static Tensor<T> RidgeCoefficientsDirect<T>(Tensor<T> x, Tensor<T> y, double ridge, bool prependIntercept)
@@ -311,7 +315,13 @@ internal static class SubsetRegressionOps
             }
         }
 
-        return AiDotNetEngine.Current.Reshape(PreprocessingTensorOps.Solve(gram, rhs), new[] { k });
+        var (solution, info) = PreprocessingTensorOps.SolveEx(gram, rhs);
+        if (info[0] == 0) return AiDotNetEngine.Current.Reshape(solution, new[] { k });
+
+        // Single precision can round the ridge away; double keeps it.
+        return typeof(T) == typeof(double)
+            ? AiDotNetEngine.Current.Reshape(PreprocessingTensorOps.SolveOrMinimumNorm(gram, rhs), new[] { k })
+            : RidgeCoefficientsDirect(x.Cast<double>(), y.Cast<double>(), ridge, prependIntercept).Cast<T>();
     }
 
     /// <summary>The predictions D c of a design [n, k] and coefficients [k] ([n]).</summary>

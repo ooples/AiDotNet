@@ -180,7 +180,10 @@ namespace AiDotNet.PhysicsInformed.PINNs
             _numCollocationPoints = _options.NumCollocationPoints;
             Options = _options;
 
-            _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+            _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
+                this,
+                // The authors' code (Raissi et al., github.com/maziarraissi/PINNs) does not clip gradients.
+                new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { EnableGradientClipping = false });
             _usesDefaultOptimizer = optimizer == null;
 
             // Initialize unknown parameters with initial guesses
@@ -276,7 +279,8 @@ namespace AiDotNet.PhysicsInformed.PINNs
             {
                 var options = new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
-                    InitialLearningRate = learningRate
+                    InitialLearningRate = learningRate,
+                    EnableGradientClipping = false,
                 };
                 _optimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, options);
             }

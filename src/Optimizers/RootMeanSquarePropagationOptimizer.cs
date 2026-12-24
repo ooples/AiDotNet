@@ -283,7 +283,22 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     // captured by the optimizer's tape-state serializer.
     private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeSqGrad = new(TensorReferenceComparer<Tensor<T>>.Instance);
     private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeMeanGrad = new(TensorReferenceComparer<Tensor<T>>.Instance);
-    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeVelocity = new(TensorReferenceComparer<Tensor<T>>.Instance);
+    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeMomentum = new(TensorReferenceComparer<Tensor<T>>.Instance);
+
+    /// <inheritdoc />
+    private protected override (string SavedAs, string Field)? RateScaledVelocityOfEarlierVersions
+        => ("_tapeVelocity", nameof(_tapeMomentum));
+
+    /// <inheritdoc />
+    private protected override bool VelocityCarriesLearningRate => _options.VelocityIncludesLearningRate;
+
+    /// <inheritdoc />
+    protected override void ValidateRestoredOptions(OptimizationAlgorithmOptions<T, TInput, TOutput> options)
+    {
+        base.ValidateRestoredOptions(options);
+        if (options is RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput> restored)
+            restored.KeepVelocityFormOf(_options);
+    }
 
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
@@ -364,18 +379,21 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
                     _tapeMeanGrad[param] = meanGrad;
                 }
 
-                if (!_tapeVelocity.TryGetValue(param, out var velocity))
+                if (!_tapeMomentum.TryGetValue(param, out var velocity))
                 {
                     velocity = new Tensor<T>(param._shape);
-                    _tapeVelocity[param] = velocity;
+                    _tapeMomentum[param] = velocity;
                 }
 
                 var denominator = UpdateSecondMomentsAndDenominator(
                     grad, sqGrad, _options.Centered ? meanGrad : null, decay, oneMinusDecay, epsilon);
-                var normalizedStep = Engine.TensorDivide(Engine.TensorMultiplyScalar(grad, CurrentLearningRate), denominator);
+                bool rateInVelocity = _options.VelocityIncludesLearningRate;
+                var normalizedStep = Engine.TensorDivide(
+                    rateInVelocity ? Engine.TensorMultiplyScalar(grad, CurrentLearningRate) : grad, denominator);
                 var nextVelocity = Engine.TensorAdd(Engine.TensorMultiplyScalar(velocity, momentum), normalizedStep);
                 Engine.TensorCopy(nextVelocity, velocity);
-                Engine.TensorSubtractInPlace(param, velocity);
+                Engine.TensorSubtractInPlace(
+                    param, rateInVelocity ? velocity : Engine.TensorMultiplyScalar(velocity, CurrentLearningRate));
 
                 continue;
             }
@@ -490,7 +508,7 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
         base.Reset();
         _tapeSqGrad.Clear();
         _tapeMeanGrad.Clear();
-        _tapeVelocity.Clear();
+        _tapeMomentum.Clear();
         CurrentMomentum = NumOps.FromDouble(_options.InitialMomentum);
     }
 

@@ -35,11 +35,14 @@ public class FusedEagerStepParityTests
     {
         await Task.CompletedTask;
 
-        // The network clips nothing; Adam keeps its default MaxGradientNorm of 1.0, which its eager step applies.
+        // The network clips nothing; Adam is told to clip at 1.0, which its eager step applies.
         // Before the fix the plan received only the network's threshold and trained unclipped.
         var (fused, eager) = Run(
             network => network.SetMaxGradNormForTest(0.0),
-            () => new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-3 },
+            () => new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                InitialLearningRate = 1e-3, MaxGradientNorm = 1.0,
+            },
             epochs: 1, stepsPerEpoch: 3, targetScale: 100.0);
 
         AssertSameSteps(fused, eager, expectedFusedSteps: 3);

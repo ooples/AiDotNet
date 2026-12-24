@@ -98,14 +98,10 @@ public abstract partial class TextConditioningBase<T> : NeuralNetworkBase<T>, IC
         int embeddingDimension,
         ILossFunction<T>? lossFunction = null,
         TextConditionerOptions? options = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>())
+        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), options?.MaxGradNorm ?? 1.0)
     {
         Guard.NotNull(tokenizer);
-        if (options is not null)
-        {
-            Options = options;
-            MaxGradNorm = NumOps.FromDouble(options.MaxGradNorm);
-        }
+        if (options is not null) Options = options;
         Tokenizer = tokenizer;
         MaxSequenceLength = maxSequenceLength;
         EmbeddingDimension = embeddingDimension;
