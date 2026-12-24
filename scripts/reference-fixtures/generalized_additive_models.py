@@ -1,8 +1,8 @@
 """Generate the references checked by GeneralizedAdditiveModelPaperTests.
 
-Predictions, effective degrees of freedom, dispersion and the chosen smoothing are pyGAM's. pyGAM only gives frequentist
-intervals. The Bayesian interval of Wood (2017, Sec. 6.10) is computed here from the same matrices, after checking that they
-reproduce pyGAM's predictions and its frequentist intervals.
+Predictions, effective degrees of freedom and the selected smoothing come from pyGAM. This script computes dispersion
+and checks it against pyGAM for unweighted fits. It also computes frequentist and Bayesian intervals from the fitted
+matrices (Wood 2017, Sec. 6.10). Only unweighted fits outside the Inverse family have a pyGAM interval cross-check.
 
 Run from the repository root with pygam 0.12.0, scipy 1.16.3 and numpy 2.5.5 (see README.md):
 
