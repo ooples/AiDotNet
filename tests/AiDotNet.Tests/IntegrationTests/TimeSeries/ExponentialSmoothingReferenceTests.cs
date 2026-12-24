@@ -315,4 +315,49 @@ public class ExponentialSmoothingReferenceTests
         restored.Deserialize(result.Serialize());
         Assert.Equal(forecast, restored.Predict(future).ToArray());
     }
+
+    [Fact]
+    public void A_history_the_multiplicative_model_cannot_have_is_refused()
+    {
+        double[] y = Enumerable.Range(0, 40).Select(t => (10.0 + t) * (1.0 + 0.3 * (t % 4))).ToArray();
+        var zeros = new Vector<double>(40);
+        foreach (var options in new[]
+        {
+            new ExponentialSmoothingOptions<double> { TrendComponent = TrendComponent.Multiplicative },
+            new ExponentialSmoothingOptions<double> { Seasonality = SeasonalComponent.Multiplicative, SeasonalPeriod = 4 },
+            new ExponentialSmoothingOptions<double> { Seasonality = SeasonalComponent.Auto, SeasonalPeriod = 4 },
+        })
+        {
+            var model = Train(options, y);
+            if (options.SeasonalPeriod > 0) Assert.Equal("Multiplicative", model.GetModelMetadata().AdditionalInfo["Seasonality"]);
+            Assert.Throws<ArgumentException>(() => model.Forecast(zeros, 3));
+        }
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(1e-18)]
+    [InlineData(-1e-9)]
+    [InlineData(0.3)]
+    [InlineData(2.0)]
+    public void The_box_cox_transform_keeps_its_digits_for_any_exponent(double lambda)
+    {
+        foreach (double value in new[] { 0.01, 1.0, 1.0 + 1e-9, 2.0, 5000.0 })
+        {
+            double transformed = BoxCoxTransform.Forward(value, lambda);
+            Assert.InRange(BoxCoxTransform.Inverse(transformed, lambda) / value, 1.0 - 1e-12, 1.0 + 1e-12);
+            if (Math.Abs(lambda) < 1e-8) Assert.Equal(Math.Log(value), transformed, 6);
+        }
+    }
+
+    [Fact]
+    public void Simulated_intervals_stay_finite_when_the_noise_is_as_large_as_the_level()
+    {
+        var form = new HoltWintersForm(TrendComponent.Multiplicative, damped: true, period: 0, additiveSeason: true);
+        var state = new HoltWintersPoint { Alpha = 1.0, Beta = 0.5, Phi = 0.9, Level = 1.0, Trend = 1.05 };
+
+        var (lower, upper) = HoltWintersEstimation.SimulateIntervals(form, state, 40, 30, 2.0, 0.95, 0);
+
+        Assert.All(lower.Concat(upper), bound => Assert.False(double.IsNaN(bound) || double.IsInfinity(bound), $"bound {bound}"));
+    }
 }
