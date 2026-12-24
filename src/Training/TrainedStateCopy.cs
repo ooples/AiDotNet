@@ -343,12 +343,20 @@ internal sealed class TrainedStateCopy<T>
         if (!_declared.TryGetValue(entry, out object? kept)) return;
         if (_pass == Pass.Check)
         {
-            // Aliases have no independent payload. Reject a broken tie before writing any part of the network.
-            if (kept is DeclaredTensors { Aliases: { } aliases })
+            // Check both new and broken ties before writing any part of the network.
+            if (kept is not DeclaredTensors expected) return;
+            for (int i = 0; i < live.Length; i++)
+            {
+                if (live[i] is not null && !own[i] && expected.Aliases?.ContainsKey(i) != true)
+                    throw new InvalidOperationException(
+                        $"The best epoch cannot be put back: '{entry.Name}' now shares tensor {i}.");
+            }
+            if (expected.Aliases is { } aliases)
             {
                 foreach (var alias in aliases)
                 {
-                    if (alias.Key >= live.Length || own[alias.Key] || !ReferenceEquals(live[alias.Key], alias.Value))
+                    if (alias.Key >= live.Length || own[alias.Key] || !ReferenceEquals(live[alias.Key], alias.Value)
+                        || !live[alias.Key].Shape.ToArray().SequenceEqual(expected.Shapes[alias.Key]))
                         throw new InvalidOperationException(
                             $"The best epoch cannot be put back: '{entry.Name}' no longer shares tensor {alias.Key}.");
                 }
@@ -374,7 +382,7 @@ internal sealed class TrainedStateCopy<T>
 
         if (!same)
         {
-            entry.Install(Rebuild(entry, tensors));
+            entry.Install(Rebuild(entry, tensors, live));
             return;
         }
 
@@ -384,14 +392,29 @@ internal sealed class TrainedStateCopy<T>
         }
     }
 
-    private static Tensor<T>[] Rebuild(ModelStateRegistry<T>.LiveState entry, DeclaredTensors kept)
+    private static Tensor<T>[] Rebuild(ModelStateRegistry<T>.LiveState entry, DeclaredTensors kept, Tensor<T>[]? live = null)
     {
         var tensors = new Tensor<T>[kept.Values.Length];
         for (int i = 0; i < tensors.Length; i++)
         {
+            if (kept.Aliases is { } aliases && aliases.TryGetValue(i, out var alias))
+            {
+                tensors[i] = alias;
+                continue;
+            }
             var values = kept.Values[i] ?? throw new InvalidOperationException(
                 $"The best epoch cannot be put back: the state '{entry.Name}' no longer holds the tensors it had then.");
-            tensors[i] = new Tensor<T>(values, kept.Shapes[i]);
+            // A size change in one slot must not detach a matching owner from its aliases.
+            if (live is not null && i < live.Length && live[i] is { } owner
+                && Slot(owner).ScalarCount == values.Length && owner.Shape.ToArray().SequenceEqual(kept.Shapes[i]))
+            {
+                Write(owner, values);
+                tensors[i] = owner;
+            }
+            else
+            {
+                tensors[i] = new Tensor<T>((T[])values.Clone(), kept.Shapes[i]);
+            }
         }
 
         return tensors;
