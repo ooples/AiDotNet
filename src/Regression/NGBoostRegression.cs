@@ -105,6 +105,13 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <inheritdoc/>
     public override int NumberOfTrees => _trees.Count * _numParams;
 
+    /// <summary>Member trees are DecisionTreeRegression built from these options, so they predict as soft trees when
+    /// UseSoftTree is set.</summary>
+    private protected override bool SupportsSoftTree => true;
+
+    /// <inheritdoc/>
+    private protected override IEnumerable<DecisionTreeRegression<T>> FittedMemberTrees => _trees.SelectMany(parameterTrees => parameterTrees);
+
     /// <summary>
     /// Gets the distribution type used by this model.
     /// </summary>
@@ -114,12 +121,11 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// Initializes a new instance of NGBoostRegression.
     /// </summary>
     /// <param name="options">Configuration options for the algorithm.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
-    public NGBoostRegression(NGBoostRegressionOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+    public NGBoostRegression(NGBoostRegressionOptions<T>? options = null)
+        : base(options ??= new NGBoostRegressionOptions<T>())
     {
         _scalings = new Vector<T>(0);
-        _options = options ?? new NGBoostRegressionOptions<T>();
+        _options = options;
         _trees = [];
         _initialParameters = new Vector<T>(0);
         _numParams = 0;
@@ -173,7 +179,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
                 var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(Random.Next()));
                 tree.Train(xBatch, new Vector<T>(gradients[p].Select(NumOps.FromDouble)));
                 iterTrees[p] = tree;
-                batchFit[p] = DecisionTreeRegression<T>.ToDoubles(tree.Predict(xBatch));
+                batchFit[p] = DecisionTreeRegression<T>.ToDoubles(tree.PredictHard(xBatch));
             }
 
             // Line 6: the scaling factor rho by line search on the batch; line 7: the shrunken update on every row.
@@ -181,7 +187,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
             double step = _options.LearningRate * scale;
             for (int p = 0; p < _numParams; p++)
             {
-                var fit = DecisionTreeRegression<T>.ToDoubles(iterTrees[p].Predict(x));
+                var fit = DecisionTreeRegression<T>.ToDoubles(iterTrees[p].PredictHard(x));
                 current[p] = current[p].Zip(fit, (value, f) => value - step * f).ToArray();
             }
 
@@ -210,6 +216,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
         }
 
         _scalings = new Vector<T>(scalings.Select(NumOps.FromDouble));
+        RecordColumnSpreads(DecisionTreeRegression<T>.ToColumns(x));
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 

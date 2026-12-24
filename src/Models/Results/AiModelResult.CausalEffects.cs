@@ -55,6 +55,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </example>
     public (T estimate, T standardError) EstimateATE(Matrix<T> x, Vector<int> treatment, Vector<T> outcome)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is CausalModelBase<T> causal)
         {
             return causal.EstimateATE(x, treatment, outcome);
@@ -97,6 +98,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </example>
     public (T estimate, T standardError) EstimateATT(Matrix<T> x, Vector<int> treatment, Vector<T> outcome)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is CausalModelBase<T> causal)
         {
             return causal.EstimateATT(x, treatment, outcome);
@@ -135,6 +137,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </example>
     public Vector<T> EstimateTreatmentEffect(Matrix<T> features)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is CausalModelBase<T> causal)
         {
             return causal.EstimateTreatmentEffect(features);

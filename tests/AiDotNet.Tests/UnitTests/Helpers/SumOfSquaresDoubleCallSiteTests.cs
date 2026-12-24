@@ -992,17 +992,21 @@ public class SumOfSquaresDoubleCallSiteTests
     }
 
     [Fact]
-    public void DynamicRegression_LogLikelihood_Half_IsFiniteWhereTheSumOfSquaresPassesHalfMaxValue()
+    public void DynamicRegression_Fit_Half_IsTheDoubleFitWhereTheSumOfSquaresPassesHalfMaxValue()
     {
-        var residuals = ModerateSeries(Count, seed: 24);
-        double variance = residuals.Sum(r => r * r) / Count;
-        double expected = -0.5 * Count * (Math.Log(2 * Math.PI * variance) + 1.0);
-        var model = UninitializedHalfTimeSeries<AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<Half>>();
+        double[] y = WideSeries(Count, seed: 24);
+        Assert.True(y.Sum(value => value * value) > (double)Half.MaxValue);
+        var x = new Matrix<double>(Count, 1);
+        var xHalf = new Matrix<Half>(Count, 1);
+        for (int t = 0; t < Count; t++) (x[t, 0], xHalf[t, 0]) = (t % 3, (Half)(t % 3));
+        var half = new AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<Half>();
+        var reference = new AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<double>();
 
-        var logLikelihood = Assert.IsType<Half>(InvokeDeclared(typeof(AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<Half>),
-            model, "ComputeLogLikelihood", new Vector<Half>(ToHalf(residuals))));
+        half.Train(xHalf, new Vector<Half>(ToHalf(y)));
+        reference.Train(x, new Vector<double>(y));
 
-        AssertClose(expected, (double)logLikelihood, HalfTolerance);
+        double expected = Assert.IsType<double>(reference.GetModelMetadata().AdditionalInfo["InnovationVariance"]);
+        AssertClose(expected, Assert.IsType<double>(half.GetModelMetadata().AdditionalInfo["InnovationVariance"]), HalfTolerance);
     }
 
     // ---- Half variances and standardizations in src/Finance and src/TimeSeries ----

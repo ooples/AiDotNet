@@ -129,6 +129,24 @@ public abstract class ClassificationMetaLearnerTestBase
     private static void AssertFinite(double value, string what)
         => Assert.False(double.IsNaN(value) || double.IsInfinity(value), $"{what} is {value}.");
 
+    /// <summary>
+    /// <c>GetOptions()</c> must hand back the options object the model reads, not another one its base class made.
+    /// </summary>
+    [ScaledFact(120000)]
+    public async Task GetOptions_ReturnsTheOptionsTheModelUses()
+    {
+        await Task.Yield();
+        var model = CreateLearner();
+        try
+        {
+            ReportedOptions.AssertOwn(model);
+        }
+        finally
+        {
+            (model as IDisposable)?.Dispose();
+        }
+    }
+
     // =====================================================
     // CONTRACT: Fitted State Lives Outside The Arena
     // An engine op run under an active TensorArena returns arena scratch, which the arena reissues

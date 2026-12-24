@@ -105,6 +105,19 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
     [FittedParameter]
     private int[]? _kernelShapeTable;
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// A file of 0.237.1 or earlier carries its kernels but not their tables. Tables left from this instance's earlier fit
+    /// must not stand in for them.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("RocketClassifier._kernelWeightTable", () => _kernelWeightTable = null);
+        state.ResetWhenAbsent("RocketClassifier._kernelBiasTable", () => _kernelBiasTable = null);
+        state.ResetWhenAbsent("RocketClassifier._kernelShapeTable", () => _kernelShapeTable = null);
+    }
+
     /// <summary>
     /// Gets or sets the expected sequence length.
     /// </summary>
@@ -150,9 +163,9 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
     /// </summary>
     /// <param name="options">Configuration options for ROCKET.</param>
     public RocketClassifier(RocketOptions<T>? options = null)
-        : base(options)
+        : base(options ??= new RocketOptions<T>())
     {
-        _rocketOptions = options ?? new RocketOptions<T>();
+        _rocketOptions = options;
         _kernels = new List<RocketKernel>(_rocketOptions.NumKernels);
         // RandomSeed, else the inherited ModelOptions.Seed every other classifier honors.
         int? seed = _rocketOptions.RandomSeed ?? _rocketOptions.Seed;
@@ -180,6 +193,11 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
         if (_kernels.Count == 0)
         {
             GenerateKernels(seqLen);
+        }
+        else if (_kernelShapeTable is null)
+        {
+            // A deliberate refit of an older model keeps its drawn kernels and uses the current training options.
+            StoreKernelTables();
         }
 
         // Transform sequences using ROCKET kernels
@@ -234,6 +252,13 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
         if (_internalWeights is null)
         {
             throw new InvalidOperationException("Model has not been trained.");
+        }
+
+        // A legacy matrix head reads one weight per time step. A transformed head reads two per kernel per channel.
+        EnsureKernels();
+        if (NumFeatures != 2L * _kernels.Count * NumChannels)
+        {
+            return RidgeClassifierCv<T>.PredictTimeSteps(sequences, _internalWeights, ClassLabels ?? ClassIndexLabels(), NumFeatures);
         }
 
         var transformed = TransformSequences(sequences);
@@ -375,6 +400,11 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
             _kernels.Add(new RocketKernel(weights, dilation, bias, padding));
         }
 
+        StoreKernelTables();
+    }
+
+    private void StoreKernelTables()
+    {
         // The kernels are drawn once and are part of the fitted model: kept as flat tables the model state carries.
         _kernelWeightTable = _kernels.SelectMany(kernel => kernel.Weights).ToArray();
         _kernelBiasTable = _kernels.Select(kernel => kernel.Bias).ToArray();
@@ -417,7 +447,9 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
         var series = numChannels > 1
             ? engine.Reshape(engine.TensorPermute(sequences, new[] { 0, 2, 1 }), new[] { rows, 1, seqLen })
             : engine.Reshape(sequences, new[] { rows, 1, seqLen });
-        if (_rocketOptions.Normalize)
+        // Normalization and the flat kernel tables were introduced together. A legacy sequence head with
+        // only the kernel list was fitted on raw values and must keep those units, including after a copy.
+        if (_kernelShapeTable is not null && _rocketOptions.Normalize)
         {
             // Dempster et al. 2020 / sktime's Rocket(normalise=True): every series to zero mean and unit (population)
             // standard deviation, (x - mean) / (std + 1e-8), before the kernels see it.

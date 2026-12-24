@@ -3,6 +3,7 @@ using AiDotNet.Distributions;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
+using AiDotNet.TreeBoosting;
 
 namespace AiDotNet.Regression;
 
@@ -104,6 +105,9 @@ public partial class ZeroInflatedRegression<T> : AsyncDecisionTreeRegressionBase
     private readonly ZeroInflatedRegressionOptions _options;
 
     /// <inheritdoc/>
+    public override ModelOptions GetOptions() => _options;
+
+    /// <inheritdoc/>
     public override int NumberOfTrees => 1;
 
     /// <summary>
@@ -120,10 +124,8 @@ public partial class ZeroInflatedRegression<T> : AsyncDecisionTreeRegressionBase
     /// Initializes a new instance of ZeroInflatedRegression.
     /// </summary>
     /// <param name="options">Configuration options.</param>
-    /// <param name="regularization">Optional regularization.</param>
-    public ZeroInflatedRegression(ZeroInflatedRegressionOptions? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(null, regularization)
+    public ZeroInflatedRegression(ZeroInflatedRegressionOptions? options = null)
+        : base(null)
     {
         _options = options ?? new ZeroInflatedRegressionOptions();
         _countIntercept = NumOps.Zero;
@@ -135,6 +137,13 @@ public partial class ZeroInflatedRegression<T> : AsyncDecisionTreeRegressionBase
     /// <inheritdoc/>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
+        ThrowIfSoftTreeUnsupported(Options.UseSoftTree);
+        AdditiveShapes.RequireStrength(_options.CountL1Regularization, nameof(_options.CountL1Regularization));
+        AdditiveShapes.RequireStrength(_options.CountL2Regularization, nameof(_options.CountL2Regularization));
+        AdditiveShapes.RequireStrength(
+            _options.ZeroInflationL1Regularization, nameof(_options.ZeroInflationL1Regularization));
+        AdditiveShapes.RequireStrength(
+            _options.ZeroInflationL2Regularization, nameof(_options.ZeroInflationL2Regularization));
         _numFeatures = x.Columns;
         int n = x.Rows;
 
@@ -453,7 +462,8 @@ public partial class ZeroInflatedRegression<T> : AsyncDecisionTreeRegressionBase
         {
             throw new InvalidOperationException("Count coefficients not initialized.");
         }
-        UpdateCoefficientsWLS(x, z, weights, ref _countCoefficients, ref _countIntercept);
+        UpdateCoefficientsWLS(x, z, weights, _options.CountL1Regularization, _options.CountL2Regularization,
+            ref _countCoefficients, ref _countIntercept);
     }
 
     /// <summary>
@@ -478,7 +488,8 @@ public partial class ZeroInflatedRegression<T> : AsyncDecisionTreeRegressionBase
 
         if (_zeroCoefficients != null)
         {
-            UpdateCoefficientsWLS(x, z, weights, ref _zeroCoefficients, ref _zeroIntercept);
+            UpdateCoefficientsWLS(x, z, weights, _options.ZeroInflationL1Regularization, _options.ZeroInflationL2Regularization,
+            ref _zeroCoefficients, ref _zeroIntercept);
         }
     }
 
@@ -573,7 +584,7 @@ public partial class ZeroInflatedRegression<T> : AsyncDecisionTreeRegressionBase
     /// <summary>
     /// Updates coefficients using weighted least squares.
     /// </summary>
-    private void UpdateCoefficientsWLS(Matrix<T> x, Vector<T> z, Vector<T> weights,
+    private void UpdateCoefficientsWLS(Matrix<T> x, Vector<T> z, Vector<T> weights, double l1, double l2,
         ref Vector<T> coefficients, ref T intercept)
     {
         int n = x.Rows;
@@ -605,15 +616,7 @@ public partial class ZeroInflatedRegression<T> : AsyncDecisionTreeRegressionBase
             xtwz = Engine.MatrixVectorMultiply(Engine.MatrixTranspose(weightedDesign), RegressionEngineOps2.Gather(z, kept));
         }
 
-        // Regularization
-        if (_options.UseRegularization)
-        {
-            T lambda = NumOps.FromDouble(_options.RegularizationStrength);
-            xtwx = RegressionEngineOps2.AddDiagonal(
-                xtwx, Vector<T>.Concatenate(Engine.FillZero<T>(1), Engine.Fill(p, lambda)));
-        }
-
-        var solution = SolveSystem(xtwx, xtwz, p + 1);
+        var solution = PenalizedNormalEquations.Solve(xtwx, xtwz, l1, l2, (a, b) => SolveSystem(a, b, p + 1));
 
         intercept = solution[0];
         coefficients = RegressionEngineOps2.Slice(solution, 1, p);

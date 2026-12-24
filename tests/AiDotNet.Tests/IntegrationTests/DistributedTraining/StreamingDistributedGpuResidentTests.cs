@@ -32,8 +32,8 @@ using Xunit.Abstractions;
 namespace AiDotNet.Tests.IntegrationTests.DistributedTraining;
 
 /// <summary>
-/// The streaming distributed tape path with the parameters and the optimizer step on CUDA (#2554). It switches the
-/// process engine and clears the assembly's GPU opt-out, so it runs outside every parallel collection.
+/// The streaming distributed tape path with the parameters and the optimizer step on CUDA (#2554). It clears the
+/// assembly's GPU opt-out, so it runs outside every parallel collection.
 /// </summary>
 [Collection(EngineCurrentGlobalStateCollection.Name)]
 [Trait("Category", "GPU")]
@@ -84,7 +84,7 @@ public sealed class StreamingDistributedGpuResidentTests
         {
             // Unavailability fails here, as every required GPU contract does; the lane runs only on CUDA runners.
             contract = new RequiredGpuTestContract(_output);
-            async Task<(FeedForwardNeuralNetwork<float> Model, AdamOptimizer<float, Tensor<float>, Tensor<float>> Optimizer)> TrainAsync(
+            async Task<Vector<float>> TrainAsync(
                 int perRankBatch, ICommunicationBackend<float>? backend, bool clip)
             {
                 var opt = StreamingDistributedEnablersTests.CreateAdamOptimizer(lr: 0.02, enableClipping: clip, maxGradNorm: tightClipNorm);
@@ -101,44 +101,44 @@ public sealed class StreamingDistributedGpuResidentTests
                     })
                     .ConfigureGpuAcceleration(cuda);
                 if (backend is not null) builder = builder.ConfigureDistributedTraining(backend, strategy);
-                await builder.BuildAsync();
-                return (model, opt);
+                using var trained = await builder.BuildAsync();
+                Assert.Same(previousEngine, AiDotNetEngine.Current);
+                // Each rank owns its training engine. Inspect its Adam moments while that
+                // engine is active, before disposing the result and releasing device storage.
+                using var trainingEngine = trained.EnterModelEngine(training: true);
+                var gpu = Assert.IsType<AiDotNet.Tensors.Engines.DirectGpuTensorEngine>(AiDotNetEngine.Current);
+                if (backend is not null)
+                {
+                    // The build returns host-readable weights even when the step ran on CUDA.
+                    var moments = typeof(AdamOptimizer<float, Tensor<float>, Tensor<float>>)
+                        .GetField("_tapeM", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+                    var m = (IDictionary<Tensor<float>, Tensor<float>>)moments.GetValue(opt)!;
+                    Assert.NotEmpty(m);
+                    Assert.True(m.Values.Any(t => t.HasPendingGpuData || gpu.IsDeviceAuthoritative(t)),
+                        $"{strategy}: the Adam moments are on the host, so the optimizer step did not run GPU-resident.");
+                }
+                return new Vector<float>(model.GetParameters().ToArray());
             }
 
-            var (reference, _) = await TrainAsync(perRankBatch: 8, backend: null, clip: true);
-            var refWeights = reference.GetParameters();
+            var refWeights = await TrainAsync(perRankBatch: 8, backend: null, clip: true);
             // The clip has to bind, or the test cannot tell the two orders apart.
-            var (unclipped, _) = await TrainAsync(perRankBatch: 8, backend: null, clip: false);
-            Assert.True(StreamingDistributedEnablersTests.MaxAbsDiff(refWeights, unclipped.GetParameters()) > 1e-3,
+            var unclipped = await TrainAsync(perRankBatch: 8, backend: null, clip: false);
+            Assert.True(StreamingDistributedEnablersTests.MaxAbsDiff(refWeights, unclipped) > 1e-3,
                 "The 0.05 global-norm clip did not change the single-rank trajectory, so it cannot detect a per-rank clip.");
 
             var backends = StreamingDistributedEnablersTests.CreateBackends(worldSize: 2, useSharedMemory: false);
             try
             {
-                var models = new FeedForwardNeuralNetwork<float>[2];
-                var optimizers = new AdamOptimizer<float, Tensor<float>, Tensor<float>>[2];
-                await Task.WhenAll(Enumerable.Range(0, 2).Select(rank => Task.Run(async () =>
-                    (models[rank], optimizers[rank]) = await TrainAsync(perRankBatch: 4, backend: backends[rank], clip: true))));
+                var weights = await Task.WhenAll(Enumerable.Range(0, 2).Select(rank => Task.Run(() =>
+                    TrainAsync(perRankBatch: 4, backend: backends[rank], clip: true))));
 
-                var gpu = Assert.IsType<AiDotNet.Tensors.Engines.DirectGpuTensorEngine>(AiDotNetEngine.Current);
-                // The GPU-resident Adam step allocates its moments on the device and updates them there; the host path keeps
-                // them on the host. The weights cannot show it: the build hands the trained model back host-readable.
-                var moments = typeof(AdamOptimizer<float, Tensor<float>, Tensor<float>>)
-                    .GetField("_tapeM", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
-                foreach (var optimizer in optimizers)
-                {
-                    var m = (System.Collections.Generic.IDictionary<Tensor<float>, Tensor<float>>)moments.GetValue(optimizer)!;
-                    Assert.NotEmpty(m);
-                    Assert.True(m.Values.Any(t => t.HasPendingGpuData || gpu.IsDeviceAuthoritative(t)),
-                        $"{strategy}: the Adam moments are on the host, so the optimizer step did not run GPU-resident.");
-                }
-
+                Assert.Same(previousEngine, AiDotNetEngine.Current);
                 contract.AssertExecuted();
                 // Every rank steps on the same reduced, clipped gradient, so the ranks agree bit for bit.
-                double ranks = StreamingDistributedEnablersTests.MaxAbsDiff(models[0].GetParameters(), models[1].GetParameters());
+                double ranks = StreamingDistributedEnablersTests.MaxAbsDiff(weights[0], weights[1]);
                 Assert.True(ranks == 0.0, $"{strategy}: the ranks diverged from each other by {ranks:R}.");
-                Assert.True(StreamingDistributedEnablersTests.MaxAbsDiff(refWeights, models[0].GetParameters()) < 1e-5,
-                    $"{strategy}: diverged from the single-rank clipped trajectory by {StreamingDistributedEnablersTests.MaxAbsDiff(refWeights, models[0].GetParameters())}.");
+                double difference = StreamingDistributedEnablersTests.MaxAbsDiff(refWeights, weights[0]);
+                Assert.True(difference < 1e-5, $"{strategy}: diverged from the single-rank clipped trajectory by {difference}.");
             }
             finally
             {
@@ -149,7 +149,6 @@ public sealed class StreamingDistributedGpuResidentTests
         {
             contract?.Dispose();
             Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", disableGpu);
-            AiDotNetEngine.Current = previousEngine;
         }
     }
 }

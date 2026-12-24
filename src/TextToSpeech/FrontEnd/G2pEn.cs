@@ -108,7 +108,6 @@ internal sealed class AveragedPerceptronTagger
 /// tagger, then per word its homograph pronunciation for the tagged part of speech, else its CMU dictionary (0.7b)
 /// pronunciation, else the prediction of g2p_en's GRU encoder–decoder.
 /// </summary>
-/// tokenizer leaves the word whole; <see cref="Word"/> is that use.</remarks>
 internal sealed class G2pEn
 {
     private static readonly Lazy<G2pEn> Shared = new(() => new G2pEn());
