@@ -117,6 +117,7 @@ public class ForecasterTimeSeriesViewTests
         Assert.All(expected, value => Assert.InRange(value, 0, 200));
 
         var loaded = new AiModelBuilder<double, Matrix<double>, Vector<double>>().DeserializeModel(result.Serialize());
+        Assert.Equal(network.GetParameters().ToArray(), loaded.GetParameters().ToArray());
         Assert.Equal(expected, loaded.Predict(Times(20, 40)).ToArray());
         Assert.Equal(expected, result.Clone().Predict(Times(20, 40)).ToArray());
     }
@@ -291,6 +292,21 @@ public class ForecasterTimeSeriesViewTests
         double last = series[Length - 1];
         Assert.True(Enumerable.Range(0, 8).Average(i => Math.Abs(ahead[i] - Truth(Length + i)))
             < Enumerable.Range(0, 8).Average(i => Math.Abs(last - Truth(Length + i))));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(7)]
+    public void Window_shuffle_uses_the_network_seed_unless_the_view_has_its_own(int? seed)
+    {
+        var (times, series) = Data();
+        using var network = Network(epochs: 1);
+        var options = new TimeSeriesRegressionOptions<double> { Seed = seed };
+        var view = Assert.IsAssignableFrom<TimeSeriesModelBase<double>>(network.AsTimeSeriesModel(options));
+        view.Train(times, series);
+        Assert.Equal(3, network.UsedSeed);
+        Assert.Equal(seed ?? network.UsedSeed, view.UsedSeed);
+        Assert.Equal(seed, options.Seed);
     }
 
     [Theory]

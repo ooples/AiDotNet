@@ -8,6 +8,7 @@ using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Preprocessing.DataPreparation.Splitting.Basic;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -43,8 +44,18 @@ public class DeepARTimeSeriesViewTests
     private static Vector<double> Series(int count = Length)
         => new(Enumerable.Range(0, count).Select(i => 20 + 3 * Math.Sin(0.6 * i) + (i % 5 == 0 ? 6 : 0)).ToArray());
 
-    private static AiModelResult<double, Matrix<double>, Vector<double>> Trained(DeepAR<double> network, Matrix<double> x)
-        => new AiModelBuilder<double, Matrix<double>, Vector<double>>().ConfigureModel(network.AsTimeSeriesModel()).Build(x, Series());
+    private static AiModelResult<double, Matrix<double>, Vector<double>> Trained(
+        DeepAR<double> network, TimeSeriesRegressionOptions<double>? options = null)
+    {
+        // Forecasts below use exactly the first 60 rows as history. Give the builder 10 more
+        // rows each for validation and testing, with a chronological split at that boundary.
+        const int rows = Length + 20;
+        var x = network.CovariateCount == 0 ? new Matrix<double>(rows, 1) : Covariates(0, rows);
+        return new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(network.AsTimeSeriesModel(options))
+            .ConfigureDataSplitter(new TrainValTestSplitter<double>(trainSize: 0.75, validationSize: 0.125, shuffle: false))
+            .Build(x, Series(rows));
+    }
 
     [Fact(Timeout = 120000)]
     public async Task WithCovariates_ItTrainsForecastsSavesLoadsAndClones()
@@ -52,7 +63,7 @@ public class DeepARTimeSeriesViewTests
         await Task.Yield();
         var network = Network(2);
         double[] untrained = network.GetParameters().ToArray();
-        var result = Trained(network, Covariates(0, Length));
+        var result = Trained(network);
         Assert.NotEqual(untrained, network.GetParameters().ToArray());
         var future = Covariates(Length, 5);
 
@@ -70,7 +81,7 @@ public class DeepARTimeSeriesViewTests
     public async Task FutureCovariates_ChangeOnlyTheStepsFromThere()
     {
         await Task.Yield();
-        var result = Trained(Network(2), Covariates(0, Length));
+        var result = Trained(Network(2));
         var changed = Covariates(Length, 5);
         changed[2, 0] = 500;
 
@@ -84,12 +95,14 @@ public class DeepARTimeSeriesViewTests
     public async Task AnotherHistory_NeedsItsOwnCovariates()
     {
         await Task.Yield();
-        var result = Trained(Network(2), Covariates(0, Length));
+        var result = Trained(Network(2));
         var other = new Vector<double>(Series().Select(value => value + 4).ToArray());
 
         var missing = Assert.Throws<ArgumentException>(() => result.Forecast(other, 4, Covariates(Length, 4)));
         Assert.Contains("not the training series", missing.Message);
         Assert.Equal(4, result.Forecast(other, 4, Covariates(0, Length + 4)).Length);
+        // The extra held-out rows were never fitted, even though the builder received them.
+        Assert.Throws<ArgumentException>(() => result.Forecast(Series(Length + 20), 4, Covariates(Length + 20, 4)));
 
         // For the training series both forms say the same.
         Assert.Equal(
@@ -100,12 +113,12 @@ public class DeepARTimeSeriesViewTests
     public async Task MissingOrUnusableCovariates_AreAClearError()
     {
         await Task.Yield();
-        var with = Trained(Network(2), Covariates(0, Length));
+        var with = Trained(Network(2));
         Assert.Contains("trained with 2 covariates", Assert.Throws<ArgumentException>(() => with.Forecast(Series(), 3)).Message);
         Assert.Contains("trained with 2 covariates", Assert.Throws<ArgumentException>(() => with.ForecastQuantiles(Series(), 3)).Message);
         Assert.Throws<ArgumentException>(() => with.Forecast(Series(), 3, new Matrix<double>(3, 1)));
 
-        var without = Trained(Network(0), new Matrix<double>(Length, 1));
+        var without = Trained(Network(0));
         Assert.Contains("without covariates", Assert.Throws<ArgumentException>(
             () => without.Forecast(Series(), 3, Covariates(Length, 3))).Message);
     }
@@ -116,9 +129,7 @@ public class DeepARTimeSeriesViewTests
         await Task.Yield();
         var network = Network(2);
         var training = Covariates(0, Length);
-        var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-            .ConfigureModel(network.AsTimeSeriesModel(new TimeSeriesRegressionOptions<double> { Trend = AutoRegressiveTrend.None }))
-            .Build(training, Series());
+        var result = Trained(network, new TimeSeriesRegressionOptions<double> { Trend = AutoRegressiveTrend.None });
         int steps = 2 * Horizon + 1;
         var future = Covariates(Length, steps);
 
@@ -166,7 +177,7 @@ public class DeepARTimeSeriesViewTests
     public async Task SettingsThatFillInQuantiles_AreRefused()
     {
         await Task.Yield();
-        var result = Trained(Network(0), new Matrix<double>(Length, 1));
+        var result = Trained(Network(0));
 
         Assert.Throws<NotSupportedException>(() => result.ForecastQuantiles(
             Series(), 3, sampling: new ForecastSamplingOptions { Interpolation = ForecastQuantileInterpolation.Linear }));
