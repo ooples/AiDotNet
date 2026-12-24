@@ -11,9 +11,13 @@ internal static class FusedReadoutClassIndices
     /// The ids of <paramref name="target"/> in row order, or <c>null</c> when any value is not a whole number in
     /// <c>[0, vocabularySize)</c>: fusion is then declined and the caller takes the decomposed loss path, which
     /// may ignore such an id (for instance an ignore index of <c>-1</c>) rather than report it.
+    /// Also <c>null</c> while a compiled plan is being recorded: the ids are a host copy of this batch's labels that a
+    /// replay cannot refresh, so the plan would train every later batch on the first batch's labels. The decomposed
+    /// path reads the labels through engine ops, which replay with the current ones.
     /// </summary>
     internal static Tensor<int>? TryRead<T>(Tensor<T> target, int vocabularySize)
     {
+        if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive) return null;
         var values = target.ToArray();
         var ids = new int[values.Length];
         bool ok = values switch
