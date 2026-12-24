@@ -334,10 +334,26 @@ public partial class UNet3D<T> : VolumetricModelLayoutBase<T>
         return single ? Engine.Reshape(x, x.Shape.ToArray().Skip(1).ToArray()) : x;
     }
 
-    // The last layer of a file of release 0.236.1 has an activation of its own: a sigmoid, or a softmax over the width
-    // instead of the classes. Its scores are what this network needs.
+    /// <inheritdoc/>
+    private protected override void OnDeserialized()
+    {
+        base.OnDeserialized();
+        if (!UsesCallerLayers && Layers.Count > 0) RefuseSoftmaxOverTheWidth(Layers[Layers.Count - 1]);
+    }
+
+    private static void RefuseSoftmaxOverTheWidth(ILayer<T> last)
+    {
+        if (ClassificationHeadContract.AppliesSoftmax(last))
+            throw new NotSupportedException(
+                "This 3D U-Net with several classes was saved by release 0.236.1 or older. That release divided the class scores by "
+                + "their sum over the width of the volume instead of over the classes, in training too, so its outputs were not "
+                + "probabilities of the classes and the weights were fitted to them. Train the network again with this version.");
+    }
+
+    // The last layer of a file of release 0.236.1 with yes/no labels has a sigmoid of its own; this network needs its scores.
     private Tensor<T> Scores(Conv3DLayer<T> layer, Tensor<T> x)
     {
+        RefuseSoftmaxOverTheWidth(layer);
         if (layer.VectorActivation is null && layer.ScalarActivation is null or IdentityActivation<T>) return layer.Forward(x);
         var biases = layer.GetBiases();
         return Engine.TensorBroadcastAdd(

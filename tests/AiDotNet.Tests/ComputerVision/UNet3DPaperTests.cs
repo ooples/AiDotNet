@@ -338,29 +338,41 @@ public class UNet3DPaperTests
     [Theory(Timeout = 120000)]
     [InlineData("binary", NeuralNetworkTaskType.BinaryClassification, 1)]
     [InlineData("regression", NeuralNetworkTaskType.Regression, 2)]
-    [InlineData("classes", NeuralNetworkTaskType.MultiClassClassification, 3)]
     public async Task FileOfRelease0236_KeepsItsNetwork(string name, NeuralNetworkTaskType task, int outputs)
     {
         await Task.Yield();
-        var stored = SegmentationReferenceData.Load("unet3d_0.236.1.json").Root.GetProperty(name);
-        using var packed = new MemoryStream(Convert.FromBase64String(stored.GetProperty("file").GetString() ?? throw new InvalidDataException(name)));
-        using var zip = new System.IO.Compression.GZipStream(packed, System.IO.Compression.CompressionMode.Decompress);
-        using var bytes = new MemoryStream();
-        zip.CopyTo(bytes);
-        var network = new UNet3D<double>(Architecture<double>(new[] { 8, 8, 8 }, outputs, task),
-            options: new UNet3DOptions { VoxelResolution = 8, NumEncoderBlocks = 2, BaseFilters = 2 });
-        network.Deserialize(bytes.ToArray());
+        var (network, stored) = OldFile(name, task, outputs);
+        network.Deserialize(stored.File);
         var x = new Tensor<double>(new[] { 1, 1, 8, 8, 8 });
         for (int i = 0; i < x.Length; i++) x[i] = Math.Sin(0.7 * i);
         var output = network.Predict(x);
-        if (outputs < 3) Close(stored.GetProperty("output"), output.ToArray(), 1e-12, "prediction");
-        else   // that release divided by the sum over the width; now the classes of a voxel add up to 1
-            for (int v = 0; v < 512; v++) Close(1, output[v] + output[512 + v] + output[1024 + v], 1e-12, "sum over the classes");
+        Close(stored.Output, output.ToArray(), 1e-12, "prediction");
 
         network.Train(x, new Tensor<double>(new[] { 1, outputs, 8, 8, 8 }));
         var trained = network.Predict(x).ToArray();
         Assert.All(trained, v => Assert.False(double.IsNaN(v)));
         Assert.Equal(trained, network.Clone().Predict(x).ToArray());
+    }
+
+    // Release 0.236.1 normalized the scores of several classes over the width of the volume.
+    [Fact]
+    public void FileOfRelease0236_WithSeveralClasses_IsRefusedWithTheReason()
+    {
+        var (network, stored) = OldFile("classes", NeuralNetworkTaskType.MultiClassClassification, 3);
+        var refusal = Assert.Throws<NotSupportedException>(() => network.Deserialize(stored.File));
+        Assert.Contains("over the width", refusal.Message);
+        Assert.Throws<NotSupportedException>(() => network.Forward(new Tensor<double>(new[] { 1, 1, 8, 8, 8 })));
+    }
+
+    private static (UNet3D<double> Network, (JsonElement Output, byte[] File) Stored) OldFile(string name, NeuralNetworkTaskType task, int outputs)
+    {
+        var stored = SegmentationReferenceData.Load("unet3d_0.236.1.json").Root.GetProperty(name);
+        using var packed = new MemoryStream(Convert.FromBase64String(stored.GetProperty("file").GetString() ?? throw new InvalidDataException(name)));
+        using var zip = new System.IO.Compression.GZipStream(packed, System.IO.Compression.CompressionMode.Decompress);
+        using var bytes = new MemoryStream();
+        zip.CopyTo(bytes);
+        return (new UNet3D<double>(Architecture<double>(new[] { 8, 8, 8 }, outputs, task),
+            options: new UNet3DOptions { VoxelResolution = 8, NumEncoderBlocks = 2, BaseFilters = 2 }), (stored.GetProperty("output"), bytes.ToArray()));
     }
 
     [Fact]
