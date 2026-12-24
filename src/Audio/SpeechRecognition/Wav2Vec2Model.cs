@@ -769,12 +769,10 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
     {
         if (_pretraining is not null) return Pretrain(PreprocessAudio(input));
         if (!_useNativeMode || _stack is null || target.Rank != input.Rank || target.Rank > 2) return false;
-        // Use the objective path so eager and fused CTC steps honor MaxGradNorm.
-        TrainWithCustomObjective(input, target, (stepInput, stepTarget) =>
-        {
-            var labels = Transcripts(stepInput, stepTarget);
-            return TranscriptLoss(ForwardForTraining(stepInput), labels);
-        }, _optimizer);
+        // Decode label IDs outside the trace. The labels are host-side metadata for CTC.
+        var labels = Transcripts(input, target);
+        TrainWithCustomLossCore(input, logits => TranscriptLoss(logits, labels), _optimizer,
+            clipCustomObjective: MaxGradNormValue > 0.0);
         return true;
     }
 

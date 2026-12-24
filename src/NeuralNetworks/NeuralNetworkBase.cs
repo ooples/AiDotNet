@@ -21379,21 +21379,28 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         Tensor<T> input,
         Func<Tensor<T>, Tensor<T>> computeLoss,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        => TrainWithCustomLossCore(input, computeLoss, optimizer, clipCustomObjective: false);
+
+    private protected T TrainWithCustomLossCore(
+        Tensor<T> input,
+        Func<Tensor<T>, Tensor<T>> computeLoss,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
+        bool clipCustomObjective)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (computeLoss is null) throw new ArgumentNullException(nameof(computeLoss));
 
         if (CustomObjectiveCanTryFused(optimizer))
             return TrainCustomObjectiveFused(input, input, (stepInput, _) => computeLoss(GuardedTrainingForward(stepInput)), optimizer,
-                computeLoss.Method, () => TrainWithCustomLossEager(input, computeLoss, optimizer), clipCustomObjective: false,
+                computeLoss.Method, () => TrainWithCustomLossEager(input, computeLoss, optimizer, clipCustomObjective), clipCustomObjective: clipCustomObjective,
                 shapeForward: () => GuardedTrainingForward(input));
-        return TrainWithCustomLossEager(input, computeLoss, optimizer);
+        return TrainWithCustomLossEager(input, computeLoss, optimizer, clipCustomObjective);
     }
 
     private T TrainWithCustomLossEager(
         Tensor<T> input,
         Func<Tensor<T>, Tensor<T>> computeLoss,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer, bool clipCustomObjective)
     {
         using var stepArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
         // Ends in evaluation mode, as Train does, unless nested in another custom step (see EndCustomStep).
@@ -21417,7 +21424,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 input,
                 input,
                 (inp, _) => GuardedTrainingForward(inp),
-                (pred, _) => CheckedLoss(pred));
+                (pred, _) => CheckedLoss(pred), clipCustomObjective);
         }
         finally
         {
