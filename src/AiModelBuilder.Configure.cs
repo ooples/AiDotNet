@@ -2980,6 +2980,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new ArgumentException("File path cannot be null or empty.", nameof(filePath));
         }
 
+        using var engineScope = modelResult.EnterModelEngine(training: true);
         if (modelResult.Model is not Interfaces.IModelSerializer serializer)
         {
             throw new InvalidOperationException(
