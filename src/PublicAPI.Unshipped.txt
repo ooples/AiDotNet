@@ -32119,5 +32119,5 @@ AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.Dropout.get -> double
 AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.Dropout.set -> void
 AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.LayerDrop.get -> double
 AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.LayerDrop.set -> void
-AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.LoadEncoderTorchWeights(System.Func<string!, int[]!, double[]!>! read) -> void
+AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.LoadEncoderWeights(System.Func<string!, int[]!, double[]!>! read) -> void
 AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.Wav2Vec2PretrainingOptions(AiDotNet.Models.Options.Wav2Vec2PretrainingOptions! other) -> void
