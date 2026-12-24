@@ -10,8 +10,6 @@ namespace AiDotNet.TextToSpeech.Latest;
 public partial class IndexTTS2<T>
 {
     private readonly Dictionary<IndexTts2Stage, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> _optimizers = new();
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _emotionOptimizer;
-    private List<LayerBase<T>>? _trainingAdapter;          // set while the text-to-emotion adapter trains
     private Random? _trainingRandom;
 
     /// <inheritdoc />
@@ -261,7 +259,7 @@ public partial class IndexTTS2<T>
     protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> parameters)
     {
         if (!HasPaperLayers) return parameters;
-        var layers = _trainingAdapter ?? StageLayers();
+        var layers = StageLayers();
         var trained = new HashSet<Tensor<T>>(Training.TapeTrainingStep<T>.CollectParameters(layers.Cast<ILayer<T>>().ToList(), -1),
             TensorReferenceComparer<Tensor<T>>.Instance);
         return parameters.Where(trained.Contains).ToList();
@@ -272,36 +270,26 @@ public partial class IndexTTS2<T>
     /// answer for <paramref name="text"/> — <paramref name="distribution"/>, one probability per emotion label — trained
     /// into the LoRA adapter only. Returns the loss before the step.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always, once the arguments are valid: the model is not available in this
+    /// version.</exception>
     public T TrainTextToEmotion(string text, IReadOnlyList<double> distribution)
     {
         ThrowIfDisposed();
         if (text is null) throw new ArgumentNullException(nameof(text));
         if (distribution is null) throw new ArgumentNullException(nameof(distribution));
         if (!HasPaperLayers) throw NotNative();
-        var t2e = TextToEmotion();
-        var lora = t2e.Model.Layers.SelectMany(l => new[] { l.QueryLora, l.ValueLora }).Where(a => a is not null)
-            .SelectMany(a => new LayerBase<T>[] { a!.A, a.B }).ToList();
-        _emotionOptimizer ??= AdamW(lora);
-        var tokens = IndexTtsOps.Ids<T>(new[] { 0 });
-        _trainingAdapter = lora;
-        try
-        {
-            return TrainWithCustomObjective(tokens, tokens, (_, _) => t2e.Loss(text, distribution), _emotionOptimizer);
-        }
-        finally
-        {
-            _trainingAdapter = null;
-        }
+        throw NoTextToEmotion();
     }
 
     /// <summary>The text-to-emotion model's emotion scores for <paramref name="text"/>, one per
     /// <see cref="IndexTTS2Options.EmotionLabels"/>.</summary>
+    /// <exception cref="NotSupportedException">Always, once the arguments are valid: the model is not available in this
+    /// version.</exception>
     public double[] DetectEmotion(string text)
     {
         ThrowIfDisposed();
         if (text is null) throw new ArgumentNullException(nameof(text));
         if (!HasPaperLayers) throw NotNative();
-        using var _ = new NoGradScope<T>();
-        return TextToEmotion().Scores(text, _options.EmotionMaxTokens);
+        throw NoTextToEmotion();
     }
 }
