@@ -7,6 +7,15 @@ namespace AiDotNet.AnomalyDetection.AngleBased;
 /// </summary>
 internal static class AngleVariance
 {
+    // The pairs cost m^2 d / 2 operations and the moments m d^2, plus their fixed part; from here on the moments are faster
+    private const int MomentRowsPerColumn = 4;
+
+    // Rounding of a sum of m terms relative to its size, a few units in the last place per term
+    private const double RoundingPerRow = 1e-15;
+
+    // The accuracy asked of the variance; when the moments could miss it, the pairs are used
+    private const double MomentTolerance = 1e-10;
+
     /// <summary>
     /// The variance of &lt;PA, PB&gt; / (|PA|^2 |PB|^2) over the pairs of points A, B (Kriegel et al. 2008).
     /// </summary>
@@ -50,7 +59,7 @@ internal static class AngleVariance
         }
 
         if (m < 2) return double.PositiveInfinity;
-        return m > 4 * d && TryFromMoments(u, norms, weights, m, d, out double variance)
+        return m > MomentRowsPerColumn * d && TryFromMoments(u, norms, weights, m, d, out double variance)
             ? variance
             : OverPairs(u, weights, m, d);
     }
@@ -116,7 +125,7 @@ internal static class AngleVariance
         double pairs = weightSum * weightSum - weightSelf;
         double mean = (firstAll - firstSelf) / pairs;
         variance = (secondAll - secondSelf) / pairs - mean * mean;
-        double rounding = 1e-15 * m * ((secondAll + secondSelf) / pairs + 2.0 * Math.Abs(mean) * (firstAll + firstSelf) / pairs);
-        return rounding <= 1e-10 * variance;
+        double rounding = RoundingPerRow * m * ((secondAll + secondSelf) / pairs + 2.0 * Math.Abs(mean) * (firstAll + firstSelf) / pairs);
+        return rounding <= MomentTolerance * variance;
     }
 }

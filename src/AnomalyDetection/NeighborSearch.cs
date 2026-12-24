@@ -15,6 +15,13 @@ namespace AiDotNet.AnomalyDetection;
 /// </remarks>
 internal sealed class NeighborSearch
 {
+    // With fewer leaves than this a plain scan is as fast as the tree
+    private const int MinTreeLeaves = 4;
+
+    // A rough count of the rows a tree search visits. It only decides whether the queries are worth sharing among threads.
+    private const long TreeRowsPerQuery = 64;
+    private const long TreeRowsPerNeighbor = 16;
+
     // scikit-learn's algorithm='auto' limits: a tree up to 15 dimensions, and only when k is below n / 2.
     private const int MaxTreeDimensions = 15;
     private const int LeafSize = 16;
@@ -90,11 +97,11 @@ internal sealed class NeighborSearch
         }
 
         bool boxed = metric == DistanceMetricType.Euclidean || metric == DistanceMetricType.Manhattan;
-        bool useTree = boxed && d <= MaxTreeDimensions && k < n / 2 && n > 4 * LeafSize;
+        bool useTree = boxed && d <= MaxTreeDimensions && k < n / 2 && n > MinTreeLeaves * LeafSize;
         var search = new NeighborSearch(reference, n, d, useTree, metric);
         var distances = new double[checked(m * k)];
         var rows = new int[m * k];
-        long work = (long)m * d * (useTree ? Math.Min(n, 64L + 16L * k) : n);
+        long work = (long)m * d * (useTree ? Math.Min(n, TreeRowsPerQuery + TreeRowsPerNeighbor * k) : n);
         CpuParallelSettings.ParallelForOrSerial(0, m, work, i =>
         {
             var nearest = new Nearest(query, i * d, distances, rows, i * k, k, excludeSelf ? i : -1);

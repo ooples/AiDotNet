@@ -42,6 +42,11 @@ public class LDCOFDetectorOptions : ModelOptions
     /// Gets or sets the number of k-means++ starts; the one with the smallest sum of squared distances is kept.
     /// Default is 10.
     /// </summary>
+    /// <value>The number of starts, at least 1. The time to train grows in proportion to it.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Each start tries a different first guess for the clusters, and the best grouping is kept.
+    /// More starts take longer and can find a better grouping.</para>
+    /// </remarks>
     public int NInit { get; set; } = 10;
 
     /// <summary>

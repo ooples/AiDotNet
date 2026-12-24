@@ -175,7 +175,7 @@ each row's score over 50 seeds. `AnomalyDetectorLibraryReferenceTests` compares 
 
 ```sh
 python -m venv .venv-anomaly
-.venv-anomaly/Scripts/pip install numpy==2.5.5 scipy==1.18.1 scikit-learn==1.10.0 pyod==3.6.10
+.venv-anomaly/Scripts/pip install numpy==2.5.5 scipy==1.18.1 scikit-learn==1.10.0 pyod==3.6.10 hdbscan==0.8.44
 .venv-anomaly/Scripts/python -I scripts/reference-fixtures/anomaly_detectors.py --write   # rewrite the JSON (minutes)
 .venv-anomaly/Scripts/python -I scripts/reference-fixtures/anomaly_detectors.py           # verify the stored JSON
 ```

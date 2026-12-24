@@ -83,11 +83,7 @@ public partial class ChiSquareDetector<T> : AnomalyDetectorBase<T>
         : base(contamination, randomSeed)
     {
         _chiSquareCritical = NumOps.Zero;
-        if (alpha <= 0 || alpha >= 1)
-        {
-            throw new ArgumentOutOfRangeException(nameof(alpha),
-                "Alpha must be between 0 and 1. Recommended value is 0.05.");
-        }
+        RequireSignificance(alpha, nameof(alpha));
 
         _alpha = alpha;
     }

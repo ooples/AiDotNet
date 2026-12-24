@@ -44,13 +44,27 @@ internal static class MinimumCovarianceDeterminant
     /// <param name="rows">The data ([n, d]).</param>
     /// <param name="means">The mean of every column; exactly the value of a constant one.</param>
     /// <param name="rank">The number of varying directions r.</param>
-    internal static Tensor<T>? VaryingDirections<T>(Matrix<T> rows, out Vector<T> means, out int rank)
+    /// <param name="aboutZero">
+    /// Whether variation is measured from zero instead of the mean, so that a constant column other than zero counts. The
+    /// means are then zero.
+    /// </param>
+    internal static Tensor<T>? VaryingDirections<T>(Matrix<T> rows, out Vector<T> means, out int rank, bool aboutZero = false)
     {
         var engine = Engine;
         var numOps = MathHelper.GetNumericOperations<T>();
         int d = rows.Columns;
         Vector<T> deviations;
-        (means, deviations) = AnomalyTensorOps.ColumnMeanStd(rows);
+        if (aboutZero)
+        {
+            means = new Vector<T>(d);
+            deviations = engine.TensorSqrt(engine.ReduceMean(
+                engine.TensorSquare(AnomalyTensorOps.ToTensor(rows)), new[] { 0 }, false)).ToVector();
+        }
+        else
+        {
+            (means, deviations) = AnomalyTensorOps.ColumnMeanStd(rows);
+        }
+
         var std = deviations.AsTensor();
         var varies = engine.TensorGreaterThan(std, numOps.Zero);
         var ones = Tensor<T>.CreateOnes(new[] { d });
@@ -101,8 +115,17 @@ internal static class MinimumCovarianceDeterminant
     /// <paramref name="data"/> ([n, d]) from the given starting h-subsets, as scikit-learn's
     /// <c>MinCovDet(support_fraction).fit</c> computes <c>location_</c> and <c>covariance_</c>.
     /// </summary>
+    /// <param name="data">The rows whose location and covariance are estimated.</param>
+    /// <param name="supportFraction">The share of rows in the support, or null for the smallest one.</param>
+    /// <param name="starts">The starting subsets.</param>
+    /// <param name="owner">The detector to name in an error.</param>
+    /// <param name="assumeCentered">Whether the location is zero.</param>
+    /// <param name="selection">
+    /// The same rows on the directions in which they vary, when <paramref name="data"/> has more: the support is chosen by its
+    /// spread, which needs a covariance of full rank. Null chooses it from <paramref name="data"/>.
+    /// </param>
     internal static (Tensor<T> Location, Tensor<T> Covariance) Estimate<T>(Tensor<T> data, double? supportFraction,
-        int[][] starts, string owner, bool assumeCentered = false)
+        int[][] starts, string owner, bool assumeCentered = false, Tensor<T>? selection = null)
     {
         var engine = Engine;
         var numOps = MathHelper.GetNumericOperations<T>();
@@ -114,7 +137,12 @@ internal static class MinimumCovarianceDeterminant
         Tensor<T> rawLocation;
         Tensor<T> rawCovariance;
         Tensor<T> supportMean;
-        if (d == 1)
+        if (selection is not null)
+        {
+            (supportMean, rawCovariance) = MeanCovariance(data, Support(selection, h, starts, owner));
+            rawLocation = supportMean;
+        }
+        else if (d == 1)
         {
             (rawLocation, rawCovariance, supportMean) = UnivariateMcd(data, h);
         }
@@ -228,6 +256,21 @@ internal static class MinimumCovarianceDeterminant
         }
 
         return best ?? throw new InvalidOperationException("FastMCD produced no candidate estimate.");
+    }
+
+    // The h rows that the raw estimate rests on
+    private static Tensor<int> Support<T>(Tensor<T> data, int h, int[][] starts, string owner)
+    {
+        if (data.Shape[1] > 1)
+        {
+            var (location, covariance) = FastMcd(data, h, starts, owner);
+            return NearestSupport(data, h, location, covariance, owner);
+        }
+
+        var engine = Engine;
+        var (center, _, _) = UnivariateMcd(data, h);
+        var deviations = engine.TensorAbs(engine.Reshape(AnomalyTensorOps.SubtractRow(data, center), new[] { data.Shape[0] }));
+        return engine.TensorSlice(AnomalyTensorOps.StableOrder(deviations, descending: false), new[] { 0 }, new[] { h });
     }
 
     // C-steps (Rousseeuw and Van Driessen 1999): move to the h rows nearest the current estimate while that

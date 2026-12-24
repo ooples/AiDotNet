@@ -134,18 +134,24 @@ public partial class LDCOFDetector<T> : AnomalyDetectorBase<T>
         var isLarge = ClusterCenters.Large(sizes, _alpha, _beta, true);
         var totals = new double[k];
         var counts = new int[k];
+        var firstMember = new int[k];
+        var spreads = new bool[k];
         for (int i = 0; i < X.Rows; i++)
         {
             int c = ClusterCenters.Nearest(rows, i * X.Columns, centers, k, X.Columns, null, out double distance);
             totals[c] += distance;
-            counts[c]++;
+            if (counts[c]++ == 0) firstMember[c] = i;
+            for (int j = 0; j < X.Columns && !spreads[c]; j++)
+            {
+                spreads[c] = !rows[i * X.Columns + j].Equals(rows[firstMember[c] * X.Columns + j]);
+            }
         }
 
-        // A large cluster whose members all sit on its center has average 0, up to the rounding of that center; use 1 so
-        // the ratio stays finite (its members then score their plain distance, 0).
-        double rounding = 1e-12 * rows.Max(v => Math.Abs(v));
+        // A large cluster of copies of one row has average 0, up to the rounding of its center; use 1 so the ratio stays
+        // finite (its members then score their plain distance, 0). Any other average is a real spread, however small it is
+        // next to the coordinates.
         _averageDistances = RowDistances.ToVector<T>(Enumerable.Range(0, k)
-            .Select(c => isLarge[c] && totals[c] > rounding * counts[c] ? totals[c] / counts[c] : 1.0).ToArray());
+            .Select(c => isLarge[c] && spreads[c] && totals[c] > 0.0 ? totals[c] / counts[c] : 1.0).ToArray());
         _isLargeCluster = RowDistances.ToVector<T>(isLarge.Select(l => l ? 1.0 : 0.0).ToArray());
         _clusterCenters = ClusterCenters.ToMatrix<T>(centers, Enumerable.Range(0, k).ToArray(), X.Columns);
 

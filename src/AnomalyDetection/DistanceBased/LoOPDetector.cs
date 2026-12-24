@@ -101,11 +101,7 @@ public partial class LoOPDetector<T> : AnomalyDetectorBase<T>
                 "K must be at least 1. Recommended value is 10.");
         }
 
-        if (lambda <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(lambda),
-                "Lambda must be positive. Recommended value is 3.");
-        }
+        RequirePositive(lambda, nameof(lambda), "Recommended value is 3.");
 
         _k = k;
         _lambda = lambda;

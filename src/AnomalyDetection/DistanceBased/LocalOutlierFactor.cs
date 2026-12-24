@@ -206,6 +206,6 @@ public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
         var reach = engine.TensorMax(AnomalyTensorOps.GatherByIndex(trainingKDistances, neighbors), distances);
         var mean = engine.TensorDivideScalar(
             engine.ReduceSum(reach, new[] { 1 }, false), NumOps.FromDouble(distances.Shape[1]));
-        return engine.TensorReciprocal(engine.TensorAddScalar(mean, NumOps.FromDouble(DensityGuard)));
+        return engine.TensorReciprocal(engine.TensorAddScalar(mean, NumericTolerance.Of<T>(DensityGuard)));
     }
 }

@@ -213,7 +213,7 @@ public partial class HBOSDetector<T> : AnomalyDetectorBase<T>
         }
 
         edges[bins] = high;
-        if (!(edges[1] > edges[0]) || double.IsInfinity(step))
+        if (double.IsInfinity(step) || Enumerable.Range(0, bins).Any(b => !(edges[b + 1] > edges[b])))
         {
             throw new ArgumentException("A feature's range is too narrow or too wide to divide into bins. Rescale it.");
         }

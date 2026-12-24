@@ -10,6 +10,17 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 /// </remarks>
 internal static class DixonQDistribution
 {
+    // The integration over the largest value and the range: outside these limits the normal density is below 1e-14. With 12
+    // panels of 16 nodes the tail is accurate to 1e-12 for up to 200 rows.
+    private const double LowestMaximum = -8.0;
+    private const double HighestMaximum = 10.0;
+    private const double LargestRange = 18.0;
+    private const int Panels = 12;
+
+    // The cutoff is bisected on [0, 1] to this width, which takes 40 of the steps
+    private const double CutoffTolerance = 1e-12;
+    private const int BisectionSteps = 60;
+
     private static readonly double[] HalfNodes =
     {
         0.0950125098376374, 0.2816035507792589, 0.4580167776572274, 0.6178762444026438,
@@ -27,28 +38,32 @@ internal static class DixonQDistribution
     {
         double low = 0.0;
         double high = 1.0;
-        for (int i = 0; i < 60 && high - low > 1e-12; i++)
+        for (int i = 0; i < BisectionSteps && high - low > CutoffTolerance; i++)
         {
             double middle = 0.5 * (low + high);
-            if (2.0 * UpperTail(n, middle) > alpha) low = middle;
+            // Both end gaps exceed r together only if they fit into the range, r < 1/2; such samples count once
+            double both = middle < 0.5 ? UpperTail(n, middle, bothEnds: true) : 0.0;
+            if (2.0 * UpperTail(n, middle) - both > alpha) low = middle;
             else high = middle;
         }
 
         return 0.5 * (low + high);
     }
 
-    /// <summary>P(Q &gt; r) for the largest value.</summary>
-    internal static double UpperTail(int n, double r)
+    /// <summary>P(Q &gt; r) for the largest value, or for the largest and the smallest value together.</summary>
+    internal static double UpperTail(int n, double r, bool bothEnds = false)
     {
-        var (x, xWeights) = Rule(-8.0, 10.0, 12);
-        var (v, vWeights) = Rule(0.0, 18.0, 12);
+        var (x, xWeights) = Rule(LowestMaximum, HighestMaximum, Panels);
+        var (v, vWeights) = Rule(0.0, LargestRange, Panels);
         double total = 0.0;
         for (int i = 0; i < x.Length; i++)
         {
             double inner = 0.0;
             for (int j = 0; j < v.Length; j++)
             {
-                double between = NormalCdf(x[i] - r * v[j]) - NormalCdf(x[i] - v[j]);
+                // The other values lie between the smallest one, or its gap, and the gap below the largest one
+                double lowest = bothEnds ? x[i] - (1.0 - r) * v[j] : x[i] - v[j];
+                double between = NormalCdf(x[i] - r * v[j]) - NormalCdf(lowest);
                 if (between > 0.0)
                 {
                     inner += vWeights[j] * NormalDensity(x[i] - v[j]) * Math.Pow(between, n - 2);

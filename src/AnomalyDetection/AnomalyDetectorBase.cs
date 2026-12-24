@@ -114,6 +114,13 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
         }
 
         base.Deserialize(data!);
+        if (_isFitted && double.IsNaN(NumOps.ToDouble(_threshold)))
+        {
+            _isFitted = false;
+            throw new System.IO.InvalidDataException(
+                $"{GetType().Name.Split('`')[0]}: the threshold in this file is not a number, so the saved detector would never " +
+                "flag a row. Train the detector again and save it.");
+        }
     }
 
     // The scoring version a payload written by ModelBase.Serialize records, or null when it records none. Reads the
@@ -370,14 +377,18 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// </remarks>
     protected void SetThresholdFromContamination(Vector<T> scores)
     {
-        _trainingScores = scores;
+        // Every comparison with NaN is false, so a NaN score or threshold would silently flag nothing
+        for (int i = 0; i < scores.Length; i++) _ = UsableThreshold(NumOps.ToDouble(scores[i]));
         if (_useOwnThreshold)
         {
-            _threshold = NumOps.FromDouble(OwnThreshold);
+            T own = UsableThreshold(OwnThreshold);
+            _trainingScores = scores;
+            _threshold = own;
             return;
         }
 
         var sortedScores = scores.ToArray();
+        _trainingScores = scores;
         Array.Sort(sortedScores, (a, b) => NumOps.LessThan(a, b) ? -1 : (NumOps.GreaterThan(a, b) ? 1 : 0));
         int n = sortedScores.Length;
         if (n == 0)
@@ -402,7 +413,35 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
 
         double lo = NumOps.ToDouble(sortedScores[lower]);
         double hi = NumOps.ToDouble(sortedScores[upper]);
-        _threshold = NumOps.FromDouble(lo + fraction * (hi - lo));
+        // Equal scores give that score exactly, also if it is infinite
+        _threshold = lo.Equals(hi) ? sortedScores[lower] : UsableThreshold(lo + fraction * (hi - lo));
+    }
+
+    /// <summary>A threshold in the numeric type, kept within its range.</summary>
+    /// <exception cref="InvalidOperationException">The value is NaN, which would flag nothing without an error.</exception>
+    private protected T UsableThreshold(double value)
+        => double.IsNaN(value)
+            ? throw new InvalidOperationException(
+                $"{GetType().Name.Split('`')[0]}: a training score or the threshold is not a number, so rows cannot be labelled. " +
+                "Check the training data for extreme values and rescale them.")
+            : AnomalyTensorOps.Bounded<T>(value);
+
+    /// <summary>Checks a setting that has to be a positive finite number.</summary>
+    private protected static void RequirePositive(double value, string name, string advice)
+    {
+        if (!(value > 0.0) || double.IsInfinity(value))
+        {
+            throw new ArgumentOutOfRangeException(name, $"{name} must be a positive finite number, got {value}. {advice}");
+        }
+    }
+
+    /// <summary>Checks a significance level, which lies between 0 and 1, both exclusive.</summary>
+    private protected static void RequireSignificance(double alpha, string name)
+    {
+        if (!(alpha > 0.0 && alpha < 1.0))
+        {
+            throw new ArgumentOutOfRangeException(name, $"{name} must be between 0 and 1, got {alpha}. Recommended value is 0.05.");
+        }
     }
 
     // === ModelBase abstract implementations ===

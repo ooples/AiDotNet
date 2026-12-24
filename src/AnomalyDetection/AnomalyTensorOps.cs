@@ -15,6 +15,15 @@ namespace AiDotNet.AnomalyDetection;
 /// </summary>
 internal static class AnomalyTensorOps
 {
+    // A quantile is bisected until its bracket is this narrow relative to it, a few hundred roundings of a double
+    private const double QuantileTolerance = 1e-13;
+
+    // Enough halvings for any bracket of doubles below the limit to reach the tolerance
+    private const int QuantileSteps = 200;
+
+    // Where doubling the upper end stops, for a probability so close to 1 that the CDF never reaches it
+    private const double QuantileBracketLimit = 1e15;
+
     // Upper bound on the elements of one block of row pairs materialised by the pairwise helpers.
     private const int PairBlockElements = 1 << 22;
 
@@ -364,13 +373,13 @@ internal static class AnomalyTensorOps
         var distribution = new AiDotNet.Distributions.StudentTDistribution<double>(degreesOfFreedom);
         double lo = 0;
         double hi = 1;
-        while (distribution.Cdf(hi) < p && hi < 1e15)
+        while (distribution.Cdf(hi) < p && hi < QuantileBracketLimit)
         {
             lo = hi;
             hi *= 2;
         }
 
-        for (int i = 0; i < 200 && hi - lo > 1e-13 * hi; i++)
+        for (int i = 0; i < QuantileSteps && hi - lo > QuantileTolerance * hi; i++)
         {
             double mid = 0.5 * (lo + hi);
             if (distribution.Cdf(mid) < p)
@@ -393,13 +402,13 @@ internal static class AnomalyTensorOps
         var distribution = new AiDotNet.Distributions.GammaDistribution<double>(degreesOfFreedom / 2.0, 0.5);
         double lo = 0;
         double hi = degreesOfFreedom + 1.0;
-        while (distribution.Cdf(hi) < p && hi < 1e15)
+        while (distribution.Cdf(hi) < p && hi < QuantileBracketLimit)
         {
             lo = hi;
             hi *= 2;
         }
 
-        for (int i = 0; i < 200 && hi - lo > 1e-13 * hi; i++)
+        for (int i = 0; i < QuantileSteps && hi - lo > QuantileTolerance * hi; i++)
         {
             double mid = 0.5 * (lo + hi);
             if (distribution.Cdf(mid) < p) lo = mid;
@@ -510,15 +519,33 @@ internal static class AnomalyTensorOps
     /// </summary>
     internal static Tensor<T> FromDoubles<T>(double[] values, params int[] shape)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        double largest = numOps.ToDouble(numOps.MaxValue);
-        var bounded = new double[values.Length];
+        var bounded = new T[values.Length];
         for (int i = 0; i < bounded.Length; i++)
         {
-            bounded[i] = Math.Max(-largest, Math.Min(largest, values[i]));
+            bounded[i] = Bounded<T>(values[i]);
         }
 
-        return Tensor<double>.FromVector(Vector<double>.Wrap(bounded), shape).Cast<T>();
+        return Tensor<T>.FromVector(Vector<T>.Wrap(bounded), shape);
+    }
+
+    /// <summary>1 plus the given excess, or plus the smallest doubling of it that the numeric type still holds above 1.</summary>
+    internal static double AboveOne<T>(double excess)
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        while (!(numOps.ToDouble(numOps.FromDouble(1.0 + excess)) > 1.0)) excess *= 2.0;
+        return 1.0 + excess;
+    }
+
+    /// <summary>
+    /// A double in the numeric type. A value at or beyond the type's range, infinity included, becomes its largest or smallest
+    /// finite value. The bounds are compared as doubles, because the largest decimal rounds up to a double it cannot hold.
+    /// </summary>
+    internal static T Bounded<T>(double value)
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        return value >= numOps.ToDouble(numOps.MaxValue) ? numOps.MaxValue
+            : value <= numOps.ToDouble(numOps.MinValue) ? numOps.MinValue
+            : numOps.FromDouble(value);
     }
 
     /// <summary>
@@ -573,8 +600,10 @@ internal static class AnomalyTensorOps
                 var upper = engine.TensorSliceAxis(ascending, 1, k / 2);
                 return k % 2 == 1
                     ? upper.ToVector()
-                    : engine.TensorMultiplyScalar(engine.TensorAdd(engine.TensorSliceAxis(ascending, 1, k / 2 - 1), upper),
-                        numOps.FromDouble(0.5)).ToVector();
+                    // Halved before the sum, which could overflow
+                    : engine.TensorAdd(
+                        engine.TensorMultiplyScalar(engine.TensorSliceAxis(ascending, 1, k / 2 - 1), numOps.FromDouble(0.5)),
+                        engine.TensorMultiplyScalar(upper, numOps.FromDouble(0.5))).ToVector();
             default:
                 return engine.TensorSliceAxis(ascending, 1, k - 1).ToVector();
         }

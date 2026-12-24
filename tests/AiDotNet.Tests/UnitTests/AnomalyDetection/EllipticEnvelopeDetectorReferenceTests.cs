@@ -18,11 +18,17 @@ public class EllipticEnvelopeDetectorReferenceTests
     private static readonly double[] Query = { 17.0, 15.5, 0.87, 6.0, 3.6, 8.0, 5.5 };
 
     /// <summary>
-    /// The same 30 FastMCD starts as CovarianceRidgeReferenceTests.MCD_Seeds_SameStarts_MatchesScikitLearnMinCovDet
-    /// (subset t = first 105 entries of i -> (a_t i + t) mod 210), whose scikit-learn MinCovDet distances are the
-    /// expected values; the threshold is scikit-learn EllipticEnvelope's, sqrt(-offset_) with
-    /// offset_ = np.percentile(-m.mahalanobis(X), 10). Oracle (scikit-learn 1.10, Starts as in that test):
+    /// FastMCD starts from random subsets, and on Seeds different starts end in different local minima, so a comparison
+    /// with random starts cannot be exact. Both sides start from the same 30 subsets: subset t is the first 105 entries of the
+    /// permutation i -> (a_t i + t) mod 210, with a_t the t-th of the 30 smallest integers coprime to 210. scikit-learn draws
+    /// its starts with random_state.permutation(n)[:n_support], so the oracle (1.10) passes a RandomState that returns those:
     /// <code>
+    /// A = [1, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103,
+    ///      107, 109, 113, 121, 127, 131]
+    /// perms = [np.array([(a * i + t) % 210 for i in range(210)]) for t, a in enumerate(A)]
+    /// class Starts(np.random.RandomState):
+    ///     def __init__(self): super().__init__(0); self.calls = 0
+    ///     def permutation(self, x): p = perms[self.calls]; self.calls += 1; return p.copy()
     /// ee = EllipticEnvelope(support_fraction=0.5, contamination=0.1, random_state=Starts()).fit(X)
     /// dist = np.sqrt(ee.mahalanobis(X)); threshold = np.sqrt(-ee.offset_)   # 16.003192730046333, 21 outliers
     /// </code>
@@ -67,6 +73,39 @@ public class EllipticEnvelopeDetectorReferenceTests
         // 210 rows, contamination 0.1: numpy's percentile sits between order statistics 188 and 189 (0-based),
         // so scikit-learn flags 21 rows
         Assert.Equal(21, outliers);
+    }
+
+    /// <summary>
+    /// A constant column has no variance, but about a location of zero it has a second moment. The oracle:
+    /// <code>
+    /// X = np.array([[i%6-2.5, i//6-2.5+.25*(i%6), 2.] if i &lt; 36 else [30.+i, -20.-2*(i%5), 2.] for i in range(40)])
+    /// e = EllipticEnvelope(assume_centered=True, contamination=.1, support_fraction=.9, random_state=0).fit(X)
+    /// np.sqrt(e.mahalanobis([[0,0,2],[0,0,100],[3,1,2],[0,0,0]])); np.sqrt(-e.offset_)   # the same for 12 random states
+    /// </code>
+    /// The distance used to leave the constant column out, so 0, 0, 100 was as normal as 0, 0, 2.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task AssumeCentered_ConstantColumn_MatchesScikitLearn()
+    {
+        await Task.Yield();
+        var rows = new double[40, 3];
+        for (int i = 0; i < 40; i++)
+        {
+            rows[i, 0] = i < 36 ? i % 6 - 2.5 : 30.0 + i;
+            rows[i, 1] = i < 36 ? i / 6 - 2.5 + 0.25 * (i % 6) : -20.0 - 2 * (i % 5);
+            rows[i, 2] = 2.0;
+        }
+
+        var x = new Matrix<double>(rows);
+        var detector = new EllipticEnvelopeDetector<double>(supportFraction: 0.9, contamination: 0.1, assumeCentered: true);
+        detector.Fit(x);
+
+        var scores = detector.ScoreAnomalies(new Matrix<double>(new[,] { { 0.0, 0, 2 }, { 0.0, 0, 100 }, { 3.0, 1, 2 }, { 0.0, 0, 0 } }));
+        AssertRelative(new[] { 1.025385234556093, 51.26926172780465, 1.9578332252064634 }, new[] { 0, 1, 2 }, scores, 1e-9, "distance");
+        Assert.Equal(0.0, scores[3]);
+        AssertRelative(new[] { 13.843726312778525 }, new[] { 0 }, new Vector<double>(new[] { detector.Threshold }), 1e-9, "threshold");
+        Assert.Equal(new[] { 36, 37, 38, 39 },
+            Enumerable.Range(0, 40).Where(i => detector.Predict(x)[i] == -1.0).ToArray());
     }
 
     private static int[][] SeedsStarts()

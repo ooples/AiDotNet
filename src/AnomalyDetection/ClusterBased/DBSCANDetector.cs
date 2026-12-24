@@ -137,6 +137,11 @@ public partial class DBSCANDetector<T> : AnomalyDetectorBase<T>
         var nearest = k > 0 ? rows.Nearest(rows.Fitted, k, true, out _) : Array.Empty<double>();
         T epsilon = NumOps.FromDouble(_epsilon ?? NinetiethPercentile(nearest, k));
         double radius = NumOps.ToDouble(epsilon);
+        if (double.IsNaN(radius) || double.IsInfinity(radius))
+        {
+            throw new ArgumentException("The distances between the rows are too large to estimate epsilon. Rescale the data.", nameof(X));
+        }
+
         var core = Enumerable.Range(0, n)
             .Where(i => minPts == 1 || (minPts <= n && nearest[i * k + minPts - 2] <= radius)).ToArray();
 
@@ -172,13 +177,15 @@ public partial class DBSCANDetector<T> : AnomalyDetectorBase<T>
         {
             double distance = nearest[i * k + k - 1];
             // Rounding must not turn a distance just above epsilon into a score of 1
-            scores[i] = distance > epsilon || noCore ? Math.Max(distance / epsilon, JustAboveOne) : distance / epsilon;
+            // Epsilon is 0 when most rows are copies of others: then only a copy of a core row belongs to a cluster
+            double ratio = distance > 0.0 ? distance / epsilon : 0.0;
+            scores[i] = distance > epsilon || noCore ? Math.Max(ratio, JustAboveOne) : ratio;
         }
 
         return RowDistances.ToVector<T>(scores);
     }
 
-    private static readonly double JustAboveOne = typeof(T) == typeof(float) ? 1.0000001192092896 : 1.0000000000000002;
+    private static readonly double JustAboveOne = AnomalyTensorOps.AboveOne<T>(2.220446049250313e-16);
 
     // The paper reads epsilon off the bend of the sorted k-distances; the 90th percentile stands in for that.
     private static double NinetiethPercentile(double[] nearest, int k)

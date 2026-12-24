@@ -20,7 +20,8 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 /// </para>
 /// <para>
 /// The algorithm works by:
-/// 1. For every radius r at which a point's neighbourhood changes, count the neighbours within alpha * r
+/// 1. For every radius r at which a point's own neighbourhood or count changes (the paper's critical distances d and
+///    d / alpha, its section 4), count the neighbours within alpha * r
 /// 2. MDEF(p, r) = 1 - n(p, alpha r) / mean of n(q, alpha r) over the sampling neighbourhood N(p, r)
 ///    (Papadimitriou et al. 2003), and sigma_MDEF the standard deviation of those counts over that mean
 /// 3. The score is the largest MDEF / sigma_MDEF over the radii whose sampling neighbourhood holds at least
@@ -162,9 +163,7 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
         }
 
         var rows = RowDistances.Create(X);
-        var sorted = SortedDistances(rows);
-        var scores = new double[X.Rows];
-        ForEachRow(rows, rows.Fitted, (i, distances) => scores[i] = Score(distances, sorted, false));
+        var scores = Scores(rows, rows.Fitted, _ => false);
 
         // A copy: changing the caller's matrix afterwards must not change the fitted model
         _trainingData = X.Clone();
@@ -188,17 +187,49 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
 
         var rows = RowDistances.Create(trainingData);
         var query = rows.Prepare(X);
-        var sorted = SortedDistances(rows);
-        var scores = new double[X.Rows];
-        ForEachRow(rows, query, (q, distances) => scores[q] = Score(distances, sorted, rows.FirstEqual(query, q) < 0));
-        return RowDistances.ToVector<T>(scores);
+        return RowDistances.ToVector<T>(Scores(rows, query, q => rows.FirstEqual(query, q) < 0));
     }
 
-    private static void ForEachRow(RowDistances rows, RowDistances.Query query, Action<int, double[]> action)
+    // Doubles held at once for the sorted distances, and again for the sums per radius (128 MB each). Below 4,096 training
+    // rows all their distances fit; with more they are worked through in blocks, so memory grows with the rows, not their square.
+    internal static int MaxHeldDistances { get; set; } = 1 << 24;
+
+    // The score of every query row. Each block of training rows adds its counts to every query row; the sums are whole
+    // numbers, so the order of the blocks does not change them.
+    private double[] Scores(RowDistances rows, RowDistances.Query query, Func<int, bool> joins)
     {
-        // Scoring one row visits n points at each of 2 n radii
-        long work = (long)Math.Min(1e18, 2.0 * query.Count * rows.Count * rows.Count);
-        CpuParallelSettings.ParallelForOrSerial(0, query.Count, work, i =>
+        int n = rows.Count;
+        int held = MaxHeldDistances;
+        int blockRows = Math.Max(1, Math.Min(n, held / (n + 1)));
+        // A query row holds 6 arrays of about 2 n values
+        int queriesAtOnce = Math.Max(1, Math.Min(query.Count, held / (12 * n)));
+        var all = blockRows == n ? SortedDistances(rows, 0, n) : null;
+        var scores = new double[query.Count];
+        for (int start = 0; start < query.Count; start += queriesAtOnce)
+        {
+            int first = start;
+            var sums = new Sums[Math.Min(queriesAtOnce, query.Count - first)];
+            ForEachRow(rows, query, first, sums.Length, (q, distances) => sums[q - first] = new Sums(distances, joins(q), _alpha, _allRadii));
+            for (int block = 0; block < n; block += blockRows)
+            {
+                int blockStart = block;
+                int count = Math.Min(blockRows, n - block);
+                var sorted = all ?? SortedDistances(rows, block, count);
+                CpuParallelSettings.ParallelForOrSerial(0, sums.Length, Work(sums.Length, n, count),
+                    q => sums[q].Add(sorted, blockStart, count));
+            }
+
+            for (int q = 0; q < sums.Length; q++) scores[first + q] = Score(sums[q]);
+        }
+
+        return scores;
+    }
+
+    private static long Work(int queries, int n, int count) => (long)Math.Min(1e18, 2.0 * queries * n * count);
+
+    private static void ForEachRow(RowDistances rows, RowDistances.Query query, int first, int count, Action<int, double[]> action)
+    {
+        CpuParallelSettings.ParallelForOrSerial(first, first + count, Work(count, rows.Count, rows.Columns), i =>
         {
             var distances = new double[rows.Count];
             rows.Fill(query, i, distances);
@@ -206,104 +237,156 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
         });
     }
 
-    // Every training row's distances to all training rows, itself included, in ascending order and ended by NaN.
-    private static double[][] SortedDistances(RowDistances rows)
+    // The distances of some training rows to all training rows, themselves included, in ascending order and ended by NaN.
+    private static double[][] SortedDistances(RowDistances rows, int first, int count)
     {
-        var sorted = new double[rows.Count][];
-        ForEachRow(rows, rows.Fitted, (i, distances) =>
+        var sorted = new double[count][];
+        ForEachRow(rows, rows.Fitted, first, count, (i, distances) =>
         {
             Array.Sort(distances);
             var ended = new double[distances.Length + 1];
             Array.Copy(distances, ended, distances.Length);
             ended[distances.Length] = double.NaN;
-            sorted[i] = ended;
+            sorted[i - first] = ended;
         });
         return sorted;
     }
 
-    // The largest MDEF(p, r) / sigma_MDEF(p, r) over the radii where the neighbourhood of p or its count changes: the
-    // distances d from p and d / alpha (Papadimitriou et al. 2003, section 4). With counts c over the N points within r
-    // it equals (sum c - N c_p) / sqrt(N sum c^2 - (sum c)^2), and the sums are whole numbers, so nothing is lost to
-    // rounding. When joins is set, p is a new point next to the training rows: it adds 1 to the counts it falls in.
-    private double Score(double[] distances, double[][] sorted, bool joins)
+    // The radii at which one point p is evaluated, and the sums of the counts of its neighbours at each of them.
+    //
+    // The radii are the distances d from p and d / alpha, the critical and alpha-critical distances of p. These are the ones
+    // the exact algorithm visits (Papadimitriou et al. 2003, section 4, definition 4 and figure 4: "construct a sorted list D_i
+    // of the critical and alpha-critical distances of p_i"). The count of a neighbour can also change between two of them, so
+    // the largest ratio over every real r can be higher; the paper does not look for it, and it would cost n times as much.
+    private sealed class Sums
     {
-        int n = distances.Length;
-        var order = new int[n];
-        for (int i = 0; i < n; i++) order[i] = i;
-        var own = (double[])distances.Clone();
-        Array.Sort(own, order);
+        private readonly int[] _order;
 
-        // The counting radius alpha * r is kept beside r, so that d / alpha counts exactly the points within d
-        var radii = new double[2 * n];
-        var limits = new double[2 * n + 1];
-        for (int i = 0; i < n; i++)
+        public Sums(double[] distances, bool joins, double alpha, bool allRadii)
         {
-            radii[2 * i] = own[i];
-            limits[2 * i] = _alpha * own[i];
-            radii[2 * i + 1] = own[i] / _alpha;
-            limits[2 * i + 1] = own[i];
-        }
+            Joins = joins;
+            int n = distances.Length;
+            _order = new int[n];
+            for (int i = 0; i < n; i++) _order[i] = i;
+            Own = distances;
+            Array.Sort(Own, _order);
 
-        Array.Sort(radii, limits, 0, 2 * n);
-        int zeros = 0;
-        while (zeros < radii.Length && !(radii[zeros] > 0.0)) zeros++;
-        int events = radii.Length - zeros;
-        Array.Copy(radii, zeros, radii, 0, events);
-        Array.Copy(limits, zeros, limits, 0, events);
-        double limit = 0.0;
-        for (int e = 0; e < events; e++)
-        {
-            limit = Math.Max(limit, _allRadii ? limits[e] : radii[e] * _alpha);
-            // Leaving out the points at the limit is the same as counting up to the number just below it
-            limits[e] = _allRadii ? limit : BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(limit) - 1);
-        }
-
-        limits[events] = double.PositiveInfinity;
-
-        // The sums over the neighbourhood per radius, collected point by point. Whole numbers this size are exact in double.
-        var sums = new double[events];
-        var squares = new double[events];
-        var firstCounts = new double[events + 1];
-        var secondCounts = new double[events + 1];
-        int enters = 0;
-        int counted = 0;
-        for (int point = 0; point < n; point += 2)
-        {
-            while (enters < events && radii[enters] < own[point]) enters++;
-            if (enters == events) break;
-            int second = point + 1 < n ? point + 1 : point;
-            CountBoth(sorted[order[point]], sorted[order[second]], limits, enters, events, firstCounts, secondCounts);
-            Collect(firstCounts, point);
-            if (second > point)
+            // The counting radius alpha * r is kept beside r, so that d / alpha counts exactly the points within d
+            Radii = new double[2 * n];
+            Limits = new double[2 * n + 1];
+            for (int i = 0; i < n; i++)
             {
-                while (enters < events && radii[enters] < own[second]) enters++;
-                Collect(secondCounts, second);
+                Radii[2 * i] = Own[i];
+                Limits[2 * i] = alpha * Own[i];
+                Radii[2 * i + 1] = Own[i] / alpha;
+                Limits[2 * i + 1] = Own[i];
+            }
+
+            Array.Sort(Radii, Limits, 0, 2 * n);
+            int zeros = 0;
+            while (zeros < Radii.Length && !(Radii[zeros] > 0.0)) zeros++;
+            Events = Radii.Length - zeros;
+            Array.Copy(Radii, zeros, Radii, 0, Events);
+            Array.Copy(Limits, zeros, Limits, 0, Events);
+            double limit = 0.0;
+            for (int e = 0; e < Events; e++)
+            {
+                limit = Math.Max(limit, allRadii ? Limits[e] : Radii[e] * alpha);
+                // Leaving out the points at the limit is the same as counting up to the number just below it
+                Limits[e] = allRadii ? limit : BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(limit) - 1);
+            }
+
+            Limits[Events] = double.PositiveInfinity;
+            Totals = new double[Events];
+            Squares = new double[Events];
+        }
+
+        // Whether p is a new point next to the training rows: it then adds 1 to the counts it falls in
+        public bool Joins { get; }
+
+        // The distances from p in ascending order
+        public double[] Own { get; }
+
+        public int Events { get; }
+
+        public double[] Radii { get; }
+
+        public double[] Limits { get; }
+
+        // The sums over the neighbourhood per radius. Whole numbers this size are exact in double.
+        public double[] Totals { get; }
+
+        public double[] Squares { get; }
+
+        // Adds the counts of the training rows [first, first + count), given their sorted distances, nearest to p first.
+        public void Add(double[][] sorted, int first, int count)
+        {
+            var firstCounts = new double[Events + 1];
+            var secondCounts = new double[Events + 1];
+            int enters = 0;
+            int counted = 0;
+            int waiting = -1;
+            for (int point = 0; point < _order.Length; point++)
+            {
+                if (_order[point] < first || _order[point] >= first + count) continue;
+                if (waiting < 0)
+                {
+                    waiting = point;
+                    continue;
+                }
+
+                if (!AddPair(waiting, point)) return;
+                waiting = -1;
+            }
+
+            if (waiting >= 0) AddPair(waiting, waiting);
+
+            bool AddPair(int point, int second)
+            {
+                while (enters < Events && Radii[enters] < Own[point]) enters++;
+                if (enters == Events) return false;
+                CountBoth(sorted[_order[point] - first], sorted[_order[second] - first], Limits, enters, Events, firstCounts, secondCounts);
+                Collect(firstCounts, point);
+                if (second > point)
+                {
+                    while (enters < Events && Radii[enters] < Own[second]) enters++;
+                    Collect(secondCounts, second);
+                }
+
+                return true;
+            }
+
+            void Collect(double[] counts, int point)
+            {
+                while (counted < Events && Limits[counted] < Own[point]) counted++;
+                AddCounts(counts, enters, Joins ? Math.Max(enters, counted) : Events, 0.0, Totals, Squares);
+                if (Joins) AddCounts(counts, Math.Max(enters, counted), Events, 1.0, Totals, Squares);
             }
         }
+    }
 
-        void Collect(double[] counts, int point)
-        {
-            while (counted < events && limits[counted] < own[point]) counted++;
-            AddCounts(counts, enters, joins ? Math.Max(enters, counted) : events, 0.0, sums, squares);
-            if (joins) AddCounts(counts, Math.Max(enters, counted), events, 1.0, sums, squares);
-        }
-
-        long joined = joins ? 1 : 0;
+    // The largest MDEF(p, r) / sigma_MDEF(p, r) over the radii of p. With counts c over the N points within r it equals
+    // (sum c - N c_p) / sqrt(N sum c^2 - (sum c)^2), and the sums are whole numbers, so nothing is lost to rounding.
+    private double Score(Sums sums)
+    {
+        var own = sums.Own;
+        int n = own.Length;
+        long joined = sums.Joins ? 1 : 0;
         long minimum = Math.Min(_minNeighbors, n);
         int within = 0;
         int ownCount = 0;
         double best = double.NegativeInfinity;
-        for (int e = 0; e < events; e++)
+        for (int e = 0; e < sums.Events; e++)
         {
-            while (within < n && own[within] <= radii[e]) within++;
-            while (ownCount < n && own[ownCount] <= limits[e]) ownCount++;
+            while (within < n && own[within] <= sums.Radii[e]) within++;
+            while (ownCount < n && own[ownCount] <= sums.Limits[e]) ownCount++;
             long size = within + joined;
             if (_allRadii && size < minimum) continue;
 
             // A new point is a member of its own neighbourhood
             long center = ownCount + joined;
-            long total = (long)sums[e] + joined * center;
-            long spread = size * ((long)squares[e] + joined * center * center) - total * total;
+            long total = (long)sums.Totals[e] + joined * center;
+            long spread = size * ((long)sums.Squares[e] + joined * center * center) - total * total;
             double ratio = spread > 0 ? (total - size * center) / Math.Sqrt(spread) : 0.0;
             if (_allRadii)
             {

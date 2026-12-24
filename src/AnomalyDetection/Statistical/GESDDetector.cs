@@ -81,6 +81,9 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
     /// </remarks>
     public T CriticalValue => _criticalValues is null ? NumOps.Zero : _criticalValues[0];
 
+    // The training score of an outlier that lies within the final cut-off of 1, above 1 also after rounding to half precision
+    private static readonly double JustAboveCutoff = AnomalyTensorOps.AboveOne<T>(1e-6);
+
     /// <summary>The Rosner critical values lambda_1..lambda_r (set by Fit).</summary>
     internal Vector<T>? CriticalValues => _criticalValues;
 
@@ -109,11 +112,7 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
                 "Maximum outliers must be at least 1.");
         }
 
-        if (alpha <= 0 || alpha >= 1)
-        {
-            throw new ArgumentOutOfRangeException(nameof(alpha),
-                "Alpha must be between 0 and 1. Recommended value is 0.05.");
-        }
+        RequireSignificance(alpha, nameof(alpha));
 
         _maxOutliers = maxOutliers;
         _alpha = alpha;
@@ -174,7 +173,7 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
         {
             if (removed[i] && !(trainingScores[i] > 1.0))
             {
-                trainingScores[i] = 1.000001;
+                trainingScores[i] = JustAboveCutoff;
             }
         }
 

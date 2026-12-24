@@ -79,14 +79,26 @@ internal static class EmpiricalTails
     // The sign of the skewness, which is that of the third central moment.
     private static int SkewSign(double[] sample, double[] rows)
     {
+        double largest = 0.0;
+        foreach (double value in sample) largest = Math.Max(largest, Math.Abs(value));
+        foreach (double value in rows) largest = Math.Max(largest, Math.Abs(value));
+        if (largest == 0.0) return 0;
+        // The cubes of large or small values leave the range of a double. Dividing by a power of 2 loses no digit, so the sign
+        // stays that of the unscaled values. Two steps, because 2^-1024 is not a normal number.
+        int exponent = (int)Math.Floor(Math.Log(largest, 2.0)) + 1;
+        double half = Math.Pow(2.0, -(exponent / 2));
+        double rest = Math.Pow(2.0, -(exponent - exponent / 2));
+
         double size = sample.Length + rows.Length;
         double sum = 0.0;
-        foreach (double value in sample) sum += value;
-        foreach (double value in rows) sum += value;
+        foreach (double value in sample) sum += value * half * rest;
+        foreach (double value in rows) sum += value * half * rest;
         double mean = sum / size;
         double cubes = 0.0;
-        foreach (double value in sample) cubes += (value - mean) * (value - mean) * (value - mean);
-        foreach (double value in rows) cubes += (value - mean) * (value - mean) * (value - mean);
+        foreach (double value in sample) cubes += Cube(value * half * rest - mean);
+        foreach (double value in rows) cubes += Cube(value * half * rest - mean);
         return Math.Sign(cubes);
+
+        static double Cube(double deviation) => deviation * deviation * deviation;
     }
 }

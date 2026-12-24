@@ -40,8 +40,9 @@ namespace AiDotNet.AnomalyDetection.TimeSeries;
 /// Time Series: A Unifying View." IEEE ICDM.
 /// </para>
 /// <para>
-/// <b>Saved files contain the training series:</b> new windows are compared with it. Do not share a saved detector when its
-/// training data is private.
+/// <b>Saved files contain the training series:</b> its mean and standard deviation scale the value deviation, and the windows
+/// of a series too short to be compared with itself are compared with it. Do not share a saved detector when its training data
+/// is private.
 /// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
