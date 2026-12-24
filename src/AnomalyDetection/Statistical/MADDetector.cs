@@ -64,6 +64,7 @@ public partial class MADDetector<T> : AnomalyDetectorBase<T>
     private protected override void AdoptOldFile(int savedVersion)
     {
         _madsAreScaled = true;
+        AllowForRounding();
     }
 
     private readonly double _madThreshold;

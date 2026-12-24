@@ -54,7 +54,7 @@ public partial class BayesianDetector<T> : AnomalyDetectorBase<T>
 
     /// <inheritdoc/>
     private protected override string? RetrainReason(int savedVersion) =>
-        "The prior had no effect on the scores.";
+        "Older versions scored with a normal distribution whose covariance was far too small, or ignored the prior covariance.";
 
     private readonly double _priorStrength;
     private readonly double? _priorDegreesOfFreedom;

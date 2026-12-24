@@ -126,10 +126,14 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
 
     private bool _skipsParameters;
 
+    /// <summary>The parameter vector of an older file that was left out, while <see cref="AdoptOldFile"/> runs.</summary>
+    private protected Vector<T>? OldParameters { get; private set; }
+
     /// <inheritdoc/>
     public override void SetParameters(Vector<T> parameters)
     {
-        if (!_skipsParameters) base.SetParameters(parameters);
+        if (_skipsParameters) OldParameters = parameters;
+        else base.SetParameters(parameters);
     }
 
     /// <summary>The scoring version of the file being loaded, for state that older files lack.</summary>
@@ -167,13 +171,13 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
         try
         {
             base.Deserialize(data!);
+            if (isOld) AdoptOldFile(LoadedScoringVersion);
         }
         finally
         {
             _skipsParameters = false;
+            OldParameters = null;
         }
-
-        if (isOld) AdoptOldFile(LoadedScoringVersion);
     }
 
     // The scoring version a payload written by ModelBase.Serialize records, or null when it records none. Reads the

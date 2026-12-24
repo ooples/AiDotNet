@@ -53,8 +53,14 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
     private protected override int ScoringVersion => 1;
 
     /// <inheritdoc/>
-    /// <remarks>The score is still the largest standardized deviation; only what the columns are divided by has changed, and that is saved.</remarks>
     private protected override bool CanLoad(int savedVersion) => true;
+
+    /// <inheritdoc/>
+    /// <remarks>The score is still the largest standardized deviation; only what the columns are divided by has changed, and that is saved.</remarks>
+    private protected override void AdoptOldFile(int savedVersion)
+    {
+        AllowForRounding();
+    }
 
     private readonly double _alpha;
     private readonly int? _maxOutliers;

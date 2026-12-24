@@ -64,7 +64,7 @@ public partial class PCADetector<T> : AnomalyDetectorBase<T>
 
     /// <inheritdoc/>
     private protected override string? RetrainReason(int savedVersion) =>
-        "The score mixed two statistics, each over its median, instead of summing the squared projections over the variance of each axis.";
+        "Older versions added the residual to the distance along the main axes, instead of summing the squared projections over the variance of each axis.";
 
     /// <summary>Gets the number of principal axes, or null for as many as the data allows.</summary>
     public int? NComponents => _nComponents;

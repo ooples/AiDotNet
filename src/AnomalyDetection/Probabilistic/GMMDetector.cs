@@ -46,9 +46,9 @@ namespace AiDotNet.AnomalyDetection.Probabilistic;
 [ResearchPaper("Pattern Recognition and Machine Learning", "https://www.springer.com/gp/book/9780387310732")]
 public partial class GMMDetector<T> : AnomalyDetectorBase<T>
 {
-    private readonly int _nComponents;
+    private int _nComponents;
     private readonly int _maxIterations;
-    private readonly CovarianceType _covarianceType;
+    private CovarianceType _covarianceType;
     private readonly double _tolerance;
     private readonly double _regCovar;
     private readonly int _nInit;
@@ -60,13 +60,55 @@ public partial class GMMDetector<T> : AnomalyDetectorBase<T>
     private double[]? _precisionFactors;
     private double[]? _logNormalizers;
     private int _nFeatures;
+    // The mixture in a file of version 0, null otherwise: [component, feature] means and variances, and the variance of every column
+    private Tensor<T>? _means;
+    private Tensor<T>? _variances;
+    private Vector<T>? _globalVariance;
+    // Whether a row whose likelihood is too small for T scores 1000, as in version 0
+    private bool _scoresUnderflow;
 
     // Version 1: full-covariance mixtures scored by log-likelihood replaced a diagonal approximation.
     private protected override int ScoringVersion => 1;
 
+    private protected override bool ReadsOldFilesByName => true;
+
     /// <inheritdoc/>
-    private protected override string? RetrainReason(int savedVersion) =>
-        "The covariances were approximated by their diagonals.";
+    private protected override bool CanLoad(int savedVersion) => true;
+
+    /// <inheritdoc/>
+    /// <remarks>It was a mixture with diagonal covariances, which is one of the present shapes.</remarks>
+    private protected override void AdoptOldFile(int savedVersion)
+    {
+        if (_means is not { } means || _variances is not { } variances || _globalVariance is not { } spread
+            || OldParameters is not { } saved || means.Rank != 2 || saved.Length <= means.Shape[0])
+            throw new System.IO.InvalidDataException("GMMDetector: the file has no mixture.");
+        int k = means.Shape[0];
+        int d = means.Shape[1];
+        // The weights are the end of the parameter vector
+        double[] weights = Enumerable.Range(saved.Length - k, k).Select(i => NumOps.ToDouble(saved[i])).ToArray();
+        if (Math.Abs(weights.Sum() - 1.0) > 1e-4)
+            throw new System.IO.InvalidDataException("GMMDetector: the weights in the file do not add up to 1.");
+        double[] variance = AnomalyTensorOps.ToDoubles(variances);
+        var factors = new double[k * d];
+        var normalizers = new double[k];
+        for (int c = 0; c < k; c++)
+        {
+            normalizers[c] = Math.Log(weights[c]);
+            for (int j = 0; j < d; j++)
+            {
+                double floor = Math.Max(0.01 * NumOps.ToDouble(spread[j]), 1e-6);
+                factors[c * d + j] = 1.0 / Math.Sqrt(Math.Max(variance[c * d + j], floor));
+                normalizers[c] += Math.Log(factors[c * d + j]);
+            }
+        }
+
+        _componentMeans = AnomalyTensorOps.ToDoubles(means);
+        (_precisionFactors, _logNormalizers) = (factors, normalizers);
+        (_nComponents, _nFeatures, _covarianceType) = (k, d, CovarianceType.Diagonal);
+        (_means, _variances, _globalVariance) = (null, null, null);
+        _scoresUnderflow = true;
+        AllowForRounding();
+    }
 
     /// <summary>
     /// Gets the number of mixture components.
@@ -158,6 +200,7 @@ public partial class GMMDetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
+        _scoresUnderflow = false;
         var x = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
         var random = RandomHelper.CreateSeededRandom(_randomSeed);
         double best = double.NegativeInfinity;
@@ -226,6 +269,7 @@ public partial class GMMDetector<T> : AnomalyDetectorBase<T>
         {
             var logs = new double[_nComponents];
             scores[i] = -LogDensity(x, i * d, d, mixture, logs);
+            if (_scoresUnderflow && !NumOps.GreaterThan(NumOps.FromDouble(Math.Exp(-scores[i])), NumOps.Zero)) scores[i] = 1000.0;
         });
         return RowDistances.ToVector<T>(scores);
     }

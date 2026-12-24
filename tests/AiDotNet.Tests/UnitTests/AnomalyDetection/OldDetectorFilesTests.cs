@@ -38,6 +38,7 @@ public class OldDetectorFilesTests
     [InlineData("KernelPCADetector")]
     [InlineData("GESDDetector")]
     [InlineData("MADDetector")]
+    [InlineData("GMMDetector")]
     [InlineData("IsolationForest")]
     public async Task FileWithValidScores_PredictsAsTheReleaseDid(string name)
     {
@@ -77,10 +78,9 @@ public class OldDetectorFilesTests
     [InlineData("FastABODDetector", "left the squared distances out")]
     [InlineData("INFLODetector", "influence space")]
     [InlineData("LOCIDetector", "fixed set of radii")]
-    [InlineData("SOSDetector", "bandwidths")]
-    [InlineData("PCADetector", "mixed two statistics")]
-    [InlineData("BayesianDetector", "prior had no effect")]
-    [InlineData("GMMDetector", "by their diagonals")]
+    [InlineData("SOSDetector", "the other rows being scored")]
+    [InlineData("PCADetector", "added the residual")]
+    [InlineData("BayesianDetector", "covariance was far too small")]
     public async Task FileWithWrongScores_IsRefusedWithTheReason(string name, string reason)
     {
         await Task.Yield();
@@ -137,6 +137,83 @@ public class OldDetectorFilesTests
         fresh.Fit(rows);
         Assert.Equal(fresh.ScoreAnomalies(rows).ToArray(), adopted.ScoreAnomalies(rows).ToArray());
         Assert.Equal(fresh.Threshold, adopted.Threshold);
+    }
+
+    /// <summary>
+    /// The saved threshold can be the score of a training row, and today's code may round that score up by the last digit.
+    /// The threshold is raised for that, which must keep such a row and concern no other.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("CBLOFDetector")]
+    [InlineData("COFDetector")]
+    [InlineData("KNNDetector")]
+    [InlineData("LoOPDetector")]
+    [InlineData("LocalOutlierFactor")]
+    [InlineData("KernelPCADetector")]
+    [InlineData("GESDDetector")]
+    [InlineData("MADDetector")]
+    [InlineData("GMMDetector")]
+    [InlineData("IsolationForest")]
+    public async Task RaisedThreshold_ConcernsOnlyRowsOnIt(string name)
+    {
+        await Task.Yield();
+        byte[] file = Saved(name);
+        double saved = ThresholdOf(file);
+        var detector = Create(name);
+        detector.Deserialize(file);
+        Assert.InRange(detector.Threshold - saved, 0.0, 1.0001e-12 * Math.Abs(saved));
+
+        // The training rows and a grid around them. A row away from the saved threshold has the label of that threshold, and a
+        // row on it is normal, as it was for the release.
+        var rows = Rows(2);
+        var grid = new Matrix<double>(1600, 2);
+        for (int i = 0; i < grid.Rows; i++) (grid[i, 0], grid[i, 1]) = (0.15 * (i % 40), 0.17 * (i / 40) + 0.5);
+        double[] scores = detector.ScoreAnomalies(rows).ToArray();
+        foreach (var data in new[] { rows, grid })
+        {
+            double[] found = detector.ScoreAnomalies(data).ToArray();
+            bool OnThreshold(double score) => Math.Abs(score - saved) <= 1e-12 * Math.Abs(saved);
+            Assert.Equal(found.Select(score => score > saved && !OnThreshold(score) ? -1.0 : 1.0), detector.Predict(data).ToArray());
+            if (data == grid) Assert.DoesNotContain(found, OnThreshold);
+        }
+
+        // The same file with a threshold one digit below the score of a row: that row stays, the next higher score does not
+        double[] sorted = scores.Distinct().OrderBy(score => score).ToArray();
+        int position = Enumerable.Range(sorted.Length / 2, sorted.Length / 2 - 1)
+            .First(i => sorted[i] > 0.0 && sorted[i + 1] > sorted[i] * (1.0 + 1e-9));
+        double onIt = sorted[position];
+        double below = BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(onIt) - 1);
+        var moved = Create(name);
+        moved.Deserialize(WithThreshold(file, saved, below));
+        double[] labels = moved.Predict(rows).ToArray();
+        for (int i = 0; i < labels.Length; i++) Assert.Equal(scores[i] >= sorted[position + 1] ? -1.0 : 1.0, labels[i]);
+    }
+
+    // The threshold is the first parameter: magic, type name, parameter count, parameters
+    private static double ThresholdOf(byte[] file)
+    {
+        using var reader = new BinaryReader(new MemoryStream(file));
+        reader.ReadInt32();
+        reader.ReadString();
+        reader.ReadInt32();
+        return reader.ReadDouble();
+    }
+
+    private static byte[] WithThreshold(byte[] file, double saved, double wanted)
+    {
+        byte[] to = BitConverter.GetBytes(wanted);
+        var copy = (byte[])file.Clone();
+        int replaced = 0;
+        for (int i = 0; i + 8 <= copy.Length; i++)
+        {
+            if (BitConverter.ToInt64(copy, i) != BitConverter.DoubleToInt64Bits(saved)) continue;
+            to.CopyTo(copy, i);
+            replaced++;
+        }
+
+        // Once among the parameters and once in the named state
+        Assert.Equal(2, replaced);
+        return copy;
     }
 
     private static IReadOnlyList<string> Notices(FairCutForest<double> forest) => ((ITrainingNoticeSource)forest).TrainingNotices;

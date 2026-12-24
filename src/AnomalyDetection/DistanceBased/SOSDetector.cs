@@ -59,7 +59,7 @@ public partial class SOSDetector<T> : AnomalyDetectorBase<T>
 
     /// <inheritdoc/>
     private protected override string? RetrainReason(int savedVersion) =>
-        "Older versions searched the bandwidths too coarsely and scored rows with near-certain bindings wrongly.";
+        "Older versions let the other rows being scored change a row's score, or lost precision when one neighbour was almost certain.";
 
     private readonly double _perplexity;
     private readonly DistanceMetricType _metric;

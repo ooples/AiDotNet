@@ -55,7 +55,7 @@ public partial class INFLODetector<T> : AnomalyDetectorBase<T>
 
     /// <inheritdoc/>
     private protected override string? RetrainReason(int savedVersion) =>
-        "Older versions formed the influence space differently from the paper, or scored duplicated rows wrongly.";
+        "Older versions formed the densities and the influence space differently from the paper, or scored duplicated rows wrongly.";
 
     private readonly int _k;
     private readonly DistanceMetricType _metric;
