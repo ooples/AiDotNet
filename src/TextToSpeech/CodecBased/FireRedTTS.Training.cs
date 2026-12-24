@@ -5,6 +5,7 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.TextToSpeech.FrontEnd;
 
 namespace AiDotNet.TextToSpeech.CodecBased;
 
@@ -298,12 +299,10 @@ public partial class FireRedTTS<T>
     private Func<Tensor<T>> GptObjective(TtsTrainingSample<T> sample, bool training, Random random)
     {
         var o = _options;
-        int[] text;
-        int[]? labels = null;
-        if (o.InstructionTuning && sample.Text is { } markup)
-            (text, labels) = FireRedTtsInstruction.Encode(TextTokenizer, FireRedTtsInstruction.Strip(markup), FireRedTtsInstruction.Parse(markup));
-        else
-            text = TextIds(sample.Tokens, nameof(sample));
+        // Instruction tuning reads the markup from the text, which needs the normalizer and tokenizer.
+        if (o.InstructionTuning && sample.Text is not null)
+            throw UnavailableTextStep.Error("FireRedTTS's text normalization and tokenization", PassTokenIds);
+        var text = TextIds(sample.Tokens, nameof(sample));
         if (text.Length == 0) throw new ArgumentException("The sample has no text tokens.", nameof(sample));
         if (text.Length + 2 > o.MaxTextTokens + 2) throw new ArgumentException($"At most {o.MaxTextTokens} text tokens fit.", nameof(sample));
         var tokens = SemanticTokens(sample);
@@ -313,7 +312,7 @@ public partial class FireRedTTS<T>
         if (emotion is < 0 or > 3) throw new ArgumentOutOfRangeException(nameof(sample), "The emotion (ClassLabel) is 0 … 3.");
         return () =>
         {
-            var (textLoss, audioLoss) = GptLosses(speaker, text, labels, tokens, emotion, training, random);
+            var (textLoss, audioLoss) = GptLosses(speaker, text, null, tokens, emotion, training, random);
             return Engine.TensorAdd(Engine.TensorMultiplyScalar(textLoss, Ops.FromDouble(o.TextLossWeight)),
                 Engine.TensorMultiplyScalar(audioLoss, Ops.FromDouble(o.AudioLossWeight)));
         };

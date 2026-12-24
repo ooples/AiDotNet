@@ -1,31 +1,25 @@
-using System.IO.Compression;
-using System.Text;
-using System.Text.Json;
-
 namespace AiDotNet.TextToSpeech.FrontEnd;
 
-/// <summary>Unidecode 1.3.8's exact ASCII replacements, exported by tortoise_text_resources.py.</summary>
+/// <summary>The step that writes text in ASCII before an English-only tokenizer. ASCII text passes unchanged; writing other
+/// characters in ASCII is not available in this version.</summary>
 internal static class AsciiTransliterator
 {
-    private static readonly Lazy<Dictionary<int, string>> Replacements = new(() =>
-    {
-        using var stream = EmbeddedData.Open("AiDotNet.TextToSpeech.FrontEnd.unidecode.json.gz")
-            ?? throw new InvalidDataException("Missing Unidecode replacement tables.");
-        using var gzip = new GZipStream(stream, CompressionMode.Decompress);
-        return System.Text.Json.JsonSerializer.Deserialize<Dictionary<int, string>>(gzip) ?? throw new InvalidDataException("Invalid Unidecode tables.");
-    });
-
     internal static string Convert(string text)
     {
-        var result = new StringBuilder();
-        for (int i = 0; i < text.Length; i++)
-        {
-            int code = text[i];
-            if (char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
-                code = char.ConvertToUtf32(text[i], text[++i]);
-            if (code < 128) result.Append((char)code);
-            else if (Replacements.Value.TryGetValue(code, out var replacement)) result.Append(replacement);
-        }
-        return result.ToString();
+        foreach (char c in text)
+            if (c >= 128)
+                throw UnavailableTextStep.Error($"Writing non-ASCII text (here U+{(int)c:X4}) in ASCII letters",
+                    "Write the text with ASCII characters only.");
+        return text;
     }
+}
+
+/// <summary>The error a text front end throws at a step this version does not contain.</summary>
+internal static class UnavailableTextStep
+{
+    /// <summary>The exception to throw.</summary>
+    /// <param name="step">The step, as the subject of a sentence ("The reading of numbers in Japanese").</param>
+    /// <param name="instead">What the caller can do instead, as a full sentence.</param>
+    public static NotSupportedException Error(string step, string instead) =>
+        new($"{step} is not available in this version of AiDotNet. {instead}");
 }

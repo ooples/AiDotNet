@@ -68,7 +68,21 @@ public sealed class ClassicTtsTextReferenceTests
         var text = Texts(texts);
         var expected = Ids(model);
         Assert.Equal(text.Length, expected.Length);
-        for (int i = 0; i < text.Length; i++) Assert.Equal(expected[i], Read(model, text[i]).ToArray());
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (WritesInAscii(model) && text[i].Any(c => c >= 128)) AssertAsciiStepIsRefused(() => Read(model, text[i]));
+            else Assert.Equal(expected[i], Read(model, text[i]).ToArray());
+        }
+    }
+
+    // The other models read text in any script.
+    private static bool WritesInAscii(string model) => model is not ("TacotronBasic" or "SpeedySpeech" or "F5TTS");
+
+    private static void AssertAsciiStepIsRefused(Func<object> read)
+    {
+        var error = Assert.Throws<NotSupportedException>(read);
+        Assert.Contains("is not available in this version", error.Message);
+        Assert.Contains("ASCII", error.Message);
     }
 
     [Fact]
@@ -305,11 +319,12 @@ public sealed class ClassicTtsTextReferenceTests
     }
 
     [Fact]
-    public void Transliteration_UsesCompleteUnidecodeReplacements()
+    public void Transliteration_KeepsAsciiAndRefusesOtherCharacters()
     {
-        Assert.Equal("moskva", EnglishTextCleaner.Clean("Москва", TextCleaner.Transliteration));
-        Assert.Equal("cafe", EnglishTextCleaner.Clean("café", TextCleaner.Transliteration));
-        Assert.Equal("strasse", EnglishTextCleaner.Clean("Straße", TextCleaner.Transliteration));
+        Assert.Equal("cafe", EnglishTextCleaner.Clean("Cafe", TextCleaner.Transliteration));
+        AssertAsciiStepIsRefused(() => EnglishTextCleaner.Clean("Москва", TextCleaner.Transliteration));
+        AssertAsciiStepIsRefused(() => EnglishTextCleaner.Clean("café", TextCleaner.Transliteration));
+        AssertAsciiStepIsRefused(() => EnglishTextCleaner.Clean("Straße", TextCleaner.Transliteration));
         Assert.Equal("Москва", EnglishTextCleaner.Clean("Москва", TextCleaner.None));
     }
 
