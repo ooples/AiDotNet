@@ -334,7 +334,12 @@ internal sealed class Wav2Vec2Network<T>
                 hidden = Encode(layer, hidden, training, random);
             states.Add(hidden);
         }
-        if (c.StableLayerNorm) hidden = EncoderNorm.Forward(hidden);
+        if (c.StableLayerNorm)
+        {
+            // transformers' last hidden state follows the final norm, for every model on this network.
+            hidden = EncoderNorm.Forward(hidden);
+            states[states.Count - 1] = hidden;
+        }
         return new Output(hidden, features, states, raw, applied);
     }
 
