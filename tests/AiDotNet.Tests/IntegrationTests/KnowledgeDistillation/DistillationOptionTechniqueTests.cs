@@ -485,6 +485,28 @@ public class DistillationOptionTechniqueTests
         await Assert.ThrowsAnyAsync<InvalidOperationException>(() => Run("no_such_layer"));
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task ReinitializedParameters_DependOnlyOnTheSeedAndTheGeneration()
+    {
+        await Task.Yield();
+        var sample = Repeat(Row, 1);
+
+        // The model built last on this thread leaves its seed sequence behind; it must not reach the new weights.
+        double[] Drawn(int generation, int unrelatedSeed, bool sized = true)
+        {
+            var student = Student();
+            if (sized) _ = student.Predict(sample);
+            _ = Student(unrelatedSeed);
+            student.ReinitializeParameters(sample, generation);
+            return student.GetParameters().ToArray();
+        }
+
+        var first = Drawn(generation: 1, unrelatedSeed: 100);
+        Assert.Equal(first, Drawn(generation: 1, unrelatedSeed: 200));
+        Assert.Equal(first, Drawn(generation: 1, unrelatedSeed: 100, sized: false));
+        Assert.True(first.Zip(Drawn(generation: 2, unrelatedSeed: 100), (a, b) => Math.Abs(a - b)).Max() > 1e-3);
+    }
+
     [Theory(Timeout = 120000)]
     [InlineData(false)]
     [InlineData(true)]

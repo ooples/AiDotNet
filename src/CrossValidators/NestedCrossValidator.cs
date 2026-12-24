@@ -60,6 +60,28 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
     /// </remarks>
     private readonly Func<CrossValidationResult<T, TInput, TOutput>, IFullModel<T, TInput, TOutput>> _modelSelector;
 
+    /// <inheritdoc/>
+    internal override IEnumerable<Random> SplitGenerators
+        => new[] { Random }.Concat(GeneratorsOf(_outerValidator)).Concat(GeneratorsOf(_innerValidator)).Distinct();
+
+    private static IEnumerable<Random> GeneratorsOf(ICrossValidator<T, TInput, TOutput> validator)
+        => (validator as CrossValidatorBase<T, TInput, TOutput>)?.SplitGenerators ?? Enumerable.Empty<Random>();
+
+    private int? _runningOuterFold;
+
+    /// <inheritdoc/>
+    internal override string? RunningFold
+    {
+        get
+        {
+            static string? FoldOf(ICrossValidator<T, TInput, TOutput> validator)
+                => (validator as CrossValidatorBase<T, TInput, TOutput>)?.RunningFold;
+
+            if (_runningOuterFold is not { } outer) return FoldOf(_outerValidator);
+            return FoldOf(_innerValidator) is { } inner ? $"outer fold {outer}, inner {inner}" : $"outer fold {outer}";
+        }
+    }
+
     /// <summary>
     /// Initializes a new instance of the NestedCrossValidator class.
     /// </summary>
@@ -89,13 +111,6 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
         _innerValidator = innerValidator;
         _modelSelector = modelSelector;
     }
-
-    /// <inheritdoc/>
-    internal override IEnumerable<Random> SplitGenerators
-        => new[] { Random }.Concat(GeneratorsOf(_outerValidator)).Concat(GeneratorsOf(_innerValidator)).Distinct();
-
-    private static IEnumerable<Random> GeneratorsOf(ICrossValidator<T, TInput, TOutput> validator)
-        => (validator as CrossValidatorBase<T, TInput, TOutput>)?.SplitGenerators ?? Enumerable.Empty<Random>();
 
     /// <summary>
     /// Performs the nested cross-validation process on the given model using the provided data and optimizer.
@@ -134,40 +149,48 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
     public override CrossValidationResult<T, TInput, TOutput> Validate(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y,
         IOptimizer<T, TInput, TOutput> optimizer, TrainingRowData<T, TInput, TOutput>? rowData = null)
     {
-        bool fitsItself = FitsItself(model, optimizer);
-        RequireUsableRowData(model, y, rowData, fitsItself);
+        RequireUsableRowData(model, y, rowData);
 
         var nestedResults = new List<FoldResult<T, TInput, TOutput>>();
         var totalTimer = Stopwatch.StartNew();
         int outerFoldIndex = 0;
+        _runningOuterFold = null;
 
         // Use the Validate method of the outer validator with the optimizer
-        var outerResults = Validate(_outerValidator, model, X, y, optimizer, rowData, FoldPreparation);
+        var outerResults = Validate(_outerValidator, model, X, y, optimizer, FoldPreparation, rowData);
 
         foreach (var outerFoldResult in outerResults.FoldResults)
         {
+            _runningOuterFold = outerFoldIndex + 1;
+
             // Extract training data for this outer fold using indices from FoldResult
             var trainIndices = outerFoldResult.TrainingIndices ?? throw new InvalidOperationException(
                 $"TrainingIndices not available for outer fold {outerFoldResult.FoldIndex}. " +
                 "Ensure the outer cross-validator populates TrainingIndices in FoldResult.");
             var outerTrainX = InputHelper<T, TInput>.GetBatch(X, trainIndices);
             var outerTrainY = InputHelper<T, TOutput>.GetBatch(y, trainIndices);
-            var outerTrainRowData = TrainingRows.Select(rowData, trainIndices);
 
+            var outerTrainRowData = TrainingRows.Select(rowData, trainIndices);
             // Perform inner cross-validation with the optimizer
             var innerResult = Validate(
-                _innerValidator, model, outerTrainX, outerTrainY, optimizer, outerTrainRowData, FoldPreparation);
+                _innerValidator, model, outerTrainX, outerTrainY, optimizer, FoldPreparation, outerTrainRowData);
             var bestModel = _modelSelector(innerResult);
-            PreparedFold<T, TInput, TOutput> prepared;
 
-            if (fitsItself)
+            List<int>? selectedFeatures = null;
+            var prepared = PrepareForOwnFit(bestModel, optimizer, outerTrainX, outerTrainY, rowData);
+            if (prepared is not null)
             {
-                prepared = PrepareFold(outerTrainX, outerTrainY);
                 TrainingRows.Train(
-                    bestModel, prepared.TrainingFeatures, prepared.TrainingTargets, prepared.RowData(outerTrainRowData));
+                    bestModel, prepared.TrainingFeatures, prepared.TrainingTargets, SelectFoldRows(rowData, trainIndices, prepared));
             }
             else
             {
+                // A neural optimizer retains the starting weights. The selected inner model has
+                // already trained on some of the rows about to be held out for early stopping.
+                // Parameter-vector optimizers reseed their own working solution.
+                if (bestModel is AiDotNet.Interfaces.INeuralNetwork<T>)
+                    bestModel = model.DeepCopy();
+
                 // Perform outer fold evaluation using the best model and optimizer
                 var (trainingRows, stoppingRows) = SplitForOptimizer(Enumerable.Range(0, trainIndices.Length).ToArray());
                 prepared = PrepareFold(
@@ -202,7 +225,7 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
                     if (optimizationResult.BestSolution == null)
                     {
                         throw new InvalidOperationException(
-                            $"Optimization failed for outer fold {outerFoldIndex} in nested cross-validation: BestSolution is null. " +
+                            $"Optimization failed for outer fold {outerFoldIndex + 1} in nested cross-validation: BestSolution is null. " +
                             "Cannot evaluate an untrained model. " +
                             "This indicates the optimizer was unable to find a valid solution.");
                     }
@@ -211,29 +234,34 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
                     {
                         AiDotNet.Models.Parameters.ParameterTransfer.Copy(InterfaceGuard.Parameterizable(optimizationResult.BestSolution), InterfaceGuard.Parameterizable(bestModel));
                     }
+
+                    selectedFeatures = optimizationResult.SelectedFeatureIndices;
                 }
             }
 
             var validationIndices = outerFoldResult.ValidationIndices ?? throw new InvalidOperationException(
                 $"ValidationIndices not available for outer fold {outerFoldResult.FoldIndex}. " +
                 "Ensure the outer cross-validator populates ValidationIndices in FoldResult.");
-            var outerValidationX = prepared.Features(InputHelper<T, TInput>.GetBatch(X, validationIndices));
-            var validationActualVector = ConversionsHelper.ConvertToVector<T, TOutput>(
-                prepared.ScoredTargets(InputHelper<T, TOutput>.GetBatch(y, validationIndices)));
+            var outerValidationX = InputHelper<T, TInput>.GetBatch(X, validationIndices);
             // Chunked outer-fold Predict (#1296): full validation/train
             // tensors went through one Predict call each, OOM-prone on NN
             // models. NeuralBatchHelper dispatches NN -> PredictInBatches,
             // everything else -> Predict unchanged.
-            var validationPredictions = NeuralBatchHelper.PredictMaybeBatched(bestModel, outerValidationX);
+            var validationPredictions = NeuralBatchHelper.PredictMaybeBatched(
+                bestModel, SelectedColumns(prepared.Features(outerValidationX), selectedFeatures));
 
             // Get feature importance from the best model
             var featureImportance = bestModel.GetModelMetadata().FeatureImportance;
 
             // Convert predictions to Vector<T> for metrics calculation
             var trainingPredictionsVector = ConversionsHelper.ConvertToVector<T, TOutput>(
-                prepared.ScoredPredictions(NeuralBatchHelper.PredictMaybeBatched(bestModel, prepared.Features(outerTrainX))));
+                prepared.ScoredPredictions(NeuralBatchHelper.PredictMaybeBatched(
+                    bestModel, SelectedColumns(prepared.Features(outerTrainX), selectedFeatures))));
             var trainingActualVector = ConversionsHelper.ConvertToVector<T, TOutput>(prepared.ScoredTargets(outerTrainY));
-            var validationPredictionsVector = ConversionsHelper.ConvertToVector<T, TOutput>(prepared.ScoredPredictions(validationPredictions));
+            var validationPredictionsVector = ConversionsHelper.ConvertToVector<T, TOutput>(
+                prepared.ScoredPredictions(validationPredictions));
+            var validationActualVector = ConversionsHelper.ConvertToVector<T, TOutput>(
+                prepared.ScoredTargets(InputHelper<T, TOutput>.GetBatch(y, validationIndices)));
 
             var featureCount = InputHelper<T, TInput>.GetInputSize(X);
 
@@ -255,12 +283,14 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
             )
             {
                 Preparation = prepared,
+                SelectedFeatures = selectedFeatures?.ToList(),
             };
 
             nestedResults.Add(adjustedFoldResult);
             outerFoldIndex++;
         }
 
+        _runningOuterFold = null;
         totalTimer.Stop();
         return new CrossValidationResult<T, TInput, TOutput>(nestedResults, totalTimer.Elapsed);
     }

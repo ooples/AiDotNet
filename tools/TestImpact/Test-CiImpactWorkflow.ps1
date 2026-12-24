@@ -198,7 +198,8 @@ $validationJobs = @(
     'size-check',
     'ci-test-analysis',
     'paper-fidelity-plan',
-    'paper-fidelity'
+    'paper-fidelity',
+    'model-done'
 )
 $qualityJobs = @('sonarcloud')
 $expensiveJobs = @($validationJobs) + @($qualityJobs)
@@ -372,6 +373,19 @@ $blockedStep = Get-StepBlock -JobBlock $resolver -Step 'Block superseded or unve
 Assert-Contract ($blockedStep.Contains("if: steps.resolve.outputs.blocked == 'true'") -and
     $blockedStep.Contains('exit 1') -and -not $blockedStep.Contains('continue-on-error: true')) `
     'superseded push must explicitly block dependent validation without looking green'
+# Resolve-CiValidationReuse.ps1 reads this step's conclusion as proof that a shard's tests ran.
+Assert-Contract ($validation.Contains('      - name: Run tests (sharded) with coverage')) 'the resolver cannot find the step that runs a shard''s tests'
+$releaseGuards = [regex]::Matches($validation, [regex]::Escape("startsWith(github.event.head_commit.message, 'chore(master): release')") + '(?<override> && needs\.validation-source\.outputs\.full_matrix != ''true'')?')
+Assert-Contract ($releaseGuards.Count -gt 0 -and @($releaseGuards | Where-Object { -not $_.Groups['override'].Success }).Count -eq 0) `
+    'a release push that must run every test skips a job'
+Assert-Contract ((Get-StepBlock -JobBlock (Get-JobBlock -WorkflowText $validation -Job 'build') -Step 'Select affected tests').Contains('FULL_MATRIX: ${{ needs.validation-source.outputs.full_matrix }}')) `
+    'the test-level selection can narrow a run that must execute every test'
+# Stop-OutdatedRuns.ps1 finds this step by name to tell whether a push run tests the code of the runs it replaces.
+$everyTestStep = Get-StepBlock -JobBlock $resolver -Step 'Run every test'
+Assert-Contract ($everyTestStep.Contains("if: steps.resolve.outputs.full_matrix == 'true'") -and
+    $validation.Contains('FULL_MATRIX: ${{ needs.validation-source.outputs.full_matrix }}') -and
+    $validation.Contains("`$eventCanReduce  = `$env:FULL_MATRIX -cne 'true' -and (")) `
+    'a push after untested code can skip or select tests, or does not say that it runs them all'
 Assert-Contract ($validation.Contains("(github.event_name == 'push' && github.run_attempt > 1 && format('push-retry-{0}', github.run_id))")) `
     'push retry concurrency must not cancel newer branch validation'
 Assert-Contract ($resolveStep.Contains('./tools/TestImpact/Resolve-CiValidationReuse.ps1')) `
@@ -1055,6 +1069,22 @@ foreach ($job in @('validation-gate', 'select-shards') + $expensiveJobs) {
     Assert-Contract ($gate -match "(?m)^\s+- $([Regex]::Escape($job))\s*$") `
         "CI Gate does not depend on expensive job '$job', so its failure cannot block validation"
 }
+$knownProblemLists = Get-JobBlock -WorkflowText $validation -Job 'known-problem-lists'
+Assert-Contract ($gate -match '(?m)^\s+- known-problem-lists\s*$' -and
+    $gate.Contains('-RequiresKnownProblems ''${{ github.event_name == ''pull_request'' }}''') -and
+    $gate.Contains('-KnownProblemsResult ''${{ needs.known-problem-lists.result }}''')) `
+    'CI Gate does not require the known-problem comparison on pull requests'
+Assert-Contract ($knownProblemLists.Contains('runs-on: ubuntu-latest') -and
+    $knownProblemLists.Contains("git show 'HEAD^1:tools/ModelDone/Compare-KnownProblems.ps1'")) `
+    'the known-problem comparison must run on a hosted runner with the base commit''s rules'
+$modelDone = Get-JobBlock -WorkflowText $validation -Job 'model-done'
+Assert-Contract ($modelDone.Contains('runs-on: ubuntu-latest') -and
+    $modelDone.Contains("git show 'HEAD^1:tools/ModelDone/Update-ModelRecords.ps1'") -and
+    (Get-JobBlock -WorkflowText $validation -Job 'validation-gate').Contains('-RequiresModelDone ''${{ github.event_name == ''pull_request'' }}''') -and
+    (Get-JobBlock -WorkflowText $validation -Job 'validation-gate').Contains('-ModelDoneResult ''${{ needs.model-done.result }}''')) `
+    'the model records must be judged on a hosted runner, with the base commit''s rules, and reach the gate'
+# This mention is what makes Select-Shards treat a records-only change as needing validation.
+Assert-Contract ($modelDone.Contains("'verification/'")) 'a hand-edited record would skip the job that checks it'
 Assert-Contract ($gate.Contains('./tools/TestImpact/Assert-CiGate.ps1')) `
     'the complete CI boundary bypasses the typed gate policy'
 Assert-Contract ($gate.Contains('-ReuseScope ''${{ needs.validation-source.outputs.reuse_scope }}''')) `

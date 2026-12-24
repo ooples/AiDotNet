@@ -172,7 +172,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // The last step leaves the final model, which is the best solution of the run.
         var kept = step < population.Steps || trial.Result.BestSolution is not { } solution
             ? trial
-            : new TrialCheckpoint(solution, trial.Optimizer, trial.Result, trial.Epochs, trial.ConfiguredEpochs, stopped: true);
+            : new TrialCheckpoint(solution, trial.Optimizer, trial.Result, trial.Epochs, trial.ConfiguredEpochs, stopped: true,
+                trial.Best);
         KeepTraining(journal, writer => SaveTrial(writer, kept, includeTrainingData));
         (member.Trial, member.Values) = (trial, values);
         return score;
@@ -309,6 +310,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var model = trial.Result.BestSolution ?? trial.Model;
         Reinstall(new TrialCheckpoint(model, trial.Optimizer, trial.Result, trial.Epochs, trial.ConfiguredEpochs, trial.Stopped));
         _trainedInSearch = trial.Result;
+        if (trial.Best.Epoch > 0) _returnedEpoch = trial.Best.Epoch;
         return (model, trial.Optimizer);
     }
 

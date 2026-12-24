@@ -260,6 +260,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_trainsWithModelOptimizer) ApplyConfiguredLearningRateScheduler();
         ConfigureDocumentTransformers(model);
         ApplyConfiguredCreditRule();
+        _trainingSteps = ApplyTrainingLength(
+            optimizer.GetOptions(),
+            StepsPerEpoch(InputHelper<T, TInput>.GetBatchSize(data.Split.XTrain), ResolveConfiguredDirectBatchSize(32)),
+            lengthSetElsewhere: false);
 
         // The sample is already in memory, so this completes at once.
         ApplyConfiguredLoRAAdaptersAsync(

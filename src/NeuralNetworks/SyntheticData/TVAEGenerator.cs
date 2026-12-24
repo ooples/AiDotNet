@@ -184,7 +184,6 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
         : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new TVAEOptions<T>()).MaxGradNorm)
     {
         _options = options;
-        base.Options = _options;
         _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
             new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
@@ -637,7 +636,7 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
             if (AiDotNet.Training.FusedTrainingStep<T>.TryStep(
                     trainableLayers, input, input,
                     forward: Fwd, computeLoss: Loss,
-                    optimizer: _optimizer,
+                    optimizer: ResolveCustomStepOptimizer(_optimizer),
                     out T _,
                     extraTensors: new[] { _sigma },
                     owner: this))

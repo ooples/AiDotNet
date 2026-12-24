@@ -112,8 +112,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         public TrialCheckpoint(
             IFullModel<T, TInput, TOutput> model, IOptimizer<T, TInput, TOutput> optimizer,
-            OptimizationResult<T, TInput, TOutput> result, int epochs, int configuredEpochs, bool stopped)
+            OptimizationResult<T, TInput, TOutput> result, int epochs, int configuredEpochs, bool stopped,
+            BestEpoch? best = null)
         {
+            Best = best ?? new BestEpoch();
             Model = model;
             Optimizer = optimizer;
             Result = result;
@@ -132,6 +134,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         public int Epochs { get; }
 
         public int ConfiguredEpochs { get; }
+
+        /// <summary>The best epoch so far, when the build's own epoch loop trains the model.</summary>
+        public BestEpoch Best { get; }
 
         /// <summary>Whether early stopping ended the training, so there is nothing left to train.</summary>
         public bool Stopped { get; }
@@ -215,10 +220,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private static bool CannotTrainFurther(TrialCheckpoint trial, int epochs) => trial.Stopped || epochs <= trial.Epochs;
 
     /// <summary>The network and its rows when the build's own epoch loops train it, or <c>null</c> when the optimizer does.</summary>
-    private (NeuralNetworkBase<T> Network, Tensor<T> X, Tensor<T> Y)? OwnLoop(TrialCheckpoint trial, SearchData data)
+    private (IOwnTrainingSetup<T> Network, Tensor<T> X, Tensor<T> Y)? OwnLoop(TrialCheckpoint trial, SearchData data)
         => (data.RowData?.QueryGroups is not null || ShouldUseDirectSupervisedNeuralTraining(trial.Model))
             && data.Split.XTrain is Tensor<T> x && data.Split.YTrain is Tensor<T> y
-            && trial.Model is NeuralNetworkBase<T> network
+            && trial.Model is IOwnTrainingSetup<T> network
                 ? (network, x, y)
                 : null;
 
@@ -244,19 +249,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         bool stopped = false;
         if (OwnLoop(trial, data) is { } loop)
         {
-            if (data.RowData?.QueryGroups is { } groups)
+            if (data.RowData?.QueryGroups is { } groups && loop.Network is NeuralNetworkBase<T> grouped)
             {
-                stopped = TrainInGroups(loop.Network, loop.X, loop.Y, groups, optimizer, epochs, trial.Epochs);
+                stopped = TrainInGroups(grouped, loop.X, loop.Y, groups, optimizer, epochs, trial.Epochs);
             }
             else
             {
-                int iterations = TrainTensorNeuralNetworkRows(
-                    model, loop.Network, loop.X, loop.Y, epochs, epochBridge: null, optimizer, data.Split,
-                    startEpoch: trial.Epochs).Iterations;
-                int rows = loop.X.Shape[0];
-                int batchSize = Math.Min(
-                    Math.Max(1, ResolveConfiguredDirectBatchSize(defaultBatchSize: 32)), Math.Max(1, rows));
-                stopped = iterations < (epochs - trial.Epochs) * ((rows + batchSize - 1) / batchSize);
+                var part = new TrialLoop(trial.Best, pauses: epochs < trial.ConfiguredEpochs);
+                trained = TrainTensorNeuralNetworkRows(
+                    model, loop.Network, loop.X, loop.Y, epochs, epochBridge: null, optimizer, data.Split, _trainingSteps,
+                    startEpoch: trial.Epochs, part);
+                stopped = part.Stopped;
             }
         }
         else if (PausableOptimizer(trial, data) is { } pausable)
@@ -264,11 +267,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // Without the arena that other trials train in: its buffers are reused by the next training, and the
             // optimizer's state has to outlive this one.
             pausable.PauseAfterEpochs = epochs < trial.ConfiguredEpochs ? epochs : null;
-            trained = optimizer.Optimize(data.Split);
+            trained = OptimizeTrial(model, optimizer, data.Split);
             stopped = !pausable.IsPaused;
         }
 
-        return new TrialCheckpoint(model, optimizer, trained, epochs, trial.ConfiguredEpochs, stopped);
+        return new TrialCheckpoint(model, optimizer, trained, epochs, trial.ConfiguredEpochs, stopped, trial.Best);
     }
 
     private static void RequirePrunableSearch(

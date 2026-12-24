@@ -1,5 +1,3 @@
-using AiDotNet.Attributes;
-
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -27,7 +25,7 @@ namespace AiDotNet.Models.Options;
 /// - Handles skewed proportions well
 /// </para>
 /// </remarks>
-public class BetaRegressionOptions : ModelOptions
+public class BetaRegressionOptions
 {
     /// <summary>
     /// Gets or sets the maximum number of iterations for optimization.
@@ -56,7 +54,6 @@ public class BetaRegressionOptions : ModelOptions
     /// Otherwise, keep it false for simpler models.
     /// </para>
     /// </remarks>
-    [PaperDefault(false, Source = "Ferrari and Cribari-Neto 2004, Sec. 2: one precision parameter phi for all observations")]
     public bool ModelVariablePrecision { get; set; }
 
     /// <summary>
@@ -67,7 +64,6 @@ public class BetaRegressionOptions : ModelOptions
     /// The link function transforms the bounded (0,1) response to the unbounded
     /// real line for linear modeling.
     /// </remarks>
-    [PaperDefault(BetaLinkFunction.Logit, Source = "Ferrari and Cribari-Neto 2004, Sec. 2: the logit link")]
     public BetaLinkFunction LinkFunction { get; set; } = BetaLinkFunction.Logit;
 
     /// <summary>
@@ -87,6 +83,11 @@ public class BetaRegressionOptions : ModelOptions
     /// </summary>
     /// <value>Default is 0.01.</value>
     public double RegularizationStrength { get; set; } = 0.01;
+
+    /// <summary>
+    /// Gets or sets the random seed for reproducibility.
+    /// </summary>
+    public int? Seed { get; set; }
 
     /// <summary>
     /// When true, target values of exactly 0 or 1 are compressed into the open interval (0,1) using the

@@ -62,7 +62,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
                         + "6e-5 for the image encoder and 3.0e-4 for everything else with layer-wise decay (0.8 for T and "
                         + "S, 0.9 for B+, 0.925 for L). The model builds this optimizer itself (Sam2Optimizer): no single "
                         + "rate is declared because the rates differ per parameter.")]
-public partial class SAM21<T> : Common.PromptableSegmentationBase<T>, ITrainingObjectiveProvider<T>, IVideoMaskPropagation<T>
+public partial class SAM21<T> : Common.PromptableSegmentationBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly SAM21Options _options;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _userOptimizer;
@@ -330,11 +330,6 @@ public partial class SAM21<T> : Common.PromptableSegmentationBase<T>, ITrainingO
         return Runtime.Track(batched, prompts(height, width)).Select(o => Runtime.VideoProbabilities(o, height, width)).ToList();
     }
 
-    /// <inheritdoc/>
-    Tensor<T> IVideoMaskPropagation<T>.PropagateMask(Tensor<T> frames, Tensor<T> mask, int maskFrame) =>
-        Common.VideoMaskOps.Run(frames, mask, maskFrame, anyFrame: true, nameof(SAM21<T>),
-            (video, regions) => Runtime.Follow(video, regions, maskFrame));
-
     /// <summary>Segments an object through a video (frames <c>[3, H, W]</c>, values in 0..1) from clicks <c>[k, 2]</c> on its
     /// first frame (labels 1 object, 0 background); each frame's mask probabilities <c>[H, W]</c>.</summary>
     public List<Tensor<T>> TrackObject(List<Tensor<T>> frames, float[,] points, int[] pointLabels)
@@ -414,7 +409,8 @@ public partial class SAM21<T> : Common.PromptableSegmentationBase<T>, ITrainingO
         SetTrainingMode(true);
         try
         {
-            LastLoss = Runtime.Train(examples, gradients => PublishParameterGradients(gradients));
+            LastLoss = Runtime.Train(examples, gradients => PublishParameterGradients(gradients),
+                configured: ConfiguredStepOptimizer);
         }
         finally
         {

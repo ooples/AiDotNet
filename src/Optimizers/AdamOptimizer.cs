@@ -560,6 +560,7 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                 if (useTrainingLoss)
                 {
                     bestStepData.Solution = currentSolution;
+                    ReturnCurrentEpoch();
                 }
                 UpdateAdaptiveParameters(currentStepData, previousStepData);
 

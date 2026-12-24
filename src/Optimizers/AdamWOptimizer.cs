@@ -389,6 +389,8 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             return;
         }
 
+        // StepWithParameterCounts groups parameters by missed gradients and sets _tapeStep to
+        // that group's prior update count. A layer returning from LayerDrop can be on its first update.
         _tapeStep++;
 
         T beta1 = NumOps.FromDouble(_options.Beta1);

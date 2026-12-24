@@ -38,6 +38,10 @@ namespace AiDotNet.Clustering.Partitioning;
 /// - Exemplars are actual data points
 /// - Works well with any similarity measure
 /// </para>
+/// <para><b>Privacy:</b> a saved file leaves the training rows out unless
+/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Without them, a loaded model labels a training row by its
+/// rule for new rows, which may differ from the row's label in <see cref="ClusteringBase{T}.Labels"/>. The
+/// exemplars, which are training rows, stay in the file. The similarity matrix is left out.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -63,6 +67,7 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
     private int[]? _exemplarIndices;
+    [AiDotNet.Attributes.TrainingRows]
     private Matrix<T>? _similarityMatrix;
 
     // The standardization the similarities were computed under and the exemplars in that space: a new point joins
@@ -88,6 +93,7 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
 
     /// <summary>
     /// Gets the similarity matrix.
+    /// It is null after loading from a file, unless <see cref="ClusteringOptions{T}.SaveTrainingRows"/> was set.
     /// </summary>
     public Matrix<T>? SimilarityMatrix => _similarityMatrix;
 

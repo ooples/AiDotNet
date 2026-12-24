@@ -14,14 +14,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private const double ValidationShare = 0.15;
 
     /// <summary>
-    /// Builds the model against data supplied directly, with sample weights or other per-row training data.
+    /// Builds the model against data supplied directly, optionally with sample weights or other per-row training data.
     /// </summary>
     /// <param name="features">The training inputs.</param>
     /// <param name="labels">The training targets.</param>
-    /// <param name="rowData">The per-row data, in the row order of <paramref name="features"/>.</param>
+    /// <param name="rowData">
+    /// The per-row data, in the row order of <paramref name="features"/>, or null for none.
+    /// </param>
     /// <param name="cancellationToken">A token that cancels the build.</param>
     /// <returns>The built result.</returns>
-    /// <exception cref="ArgumentNullException">An argument is <c>null</c>.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="features"/> or <paramref name="labels"/> is <c>null</c>.</exception>
     /// <exception cref="ArgumentException">A setting does not have one entry per row.</exception>
     /// <exception cref="InvalidOperationException">A data loader was already configured.</exception>
     /// <exception cref="NotSupportedException">The model or another configured option cannot use a setting.</exception>
@@ -94,7 +96,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>Rejects row data that some configured option or the model would lose, before anything is trained.</summary>
-    private void ValidateRowData(TrainingRowData<T, TInput, TOutput> rowData, int rows)
+    private void ValidateRowData(TrainingRowData<T, TInput, TOutput> rowData, int rows, int features)
     {
         TrainingRows.Validate(rowData, rows);
 
@@ -141,8 +143,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         TrainingRows.RequireSupport(model, rowData);
         bool fitsItself = UseDirectTrainingPath(model)
             || (model is IDirectFitModel { FitsInTrain: true }
-                && _optimizer is null or IGradientBasedOptimizer<T, TInput, TOutput>
-                    or NormalOptimizer<T, TInput, TOutput>);
+                && (_optimizer is null or IGradientBasedOptimizer<T, TInput, TOutput>
+                    || (_optimizer is NormalOptimizer<T, TInput, TOutput> normal && !normal.SearchesFeatures(features))));
         if (!fitsItself)
         {
             throw new NotSupportedException(
@@ -257,12 +259,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <summary>Trains a model that fits in its own Train with the row data, and scores it on every split.</summary>
     private OptimizationResult<T, TInput, TOutput> TrainWithRowData(
         IFullModel<T, TInput, TOutput> model, TrainingRowData<T, TInput, TOutput> rowData,
-        TInput xTrain, TOutput yTrain, TInput? xValidation, TOutput? yValidation, TInput? xTest, TOutput? yTest)
+        TInput xTrain, TOutput yTrain, TInput? xValidation, TOutput? yValidation, TInput? xTest, TOutput? yTest,
+        EpochProgressBridge? epochBridge)
     {
         TrainingRows.Train(model, xTrain, yTrain, rowData);
         int features = InputHelper<T, TInput>.GetInputSize(xTrain);
         var training = BuildDirectBranchDatasetResult(model, xTrain, yTrain, features)
             ?? new OptimizationResult<T, TInput, TOutput>.DatasetResult { X = xTrain, Y = yTrain, Predictions = model.Predict(xTrain) };
+
+        // The model runs its own training, so the monitor and the callbacks see it as a single epoch.
+        epochBridge?.OnEpoch(0, 1, training.ErrorStats.MSE);
         return new OptimizationResult<T, TInput, TOutput>
         {
             BestSolution = model,
@@ -286,7 +292,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private bool TrainInGroups(
         NeuralNetworkBase<T> network, Tensor<T> x, Tensor<T> y, int[] queryGroups,
         IOptimizer<T, TInput, TOutput> optimizer, int epochs, int startEpoch = 0,
-        IOptimizer<T, TInput, TOutput>? memberOptimizer = null)
+        IOptimizer<T, TInput, TOutput>? memberOptimizer = null, EpochProgressBridge? epochBridge = null)
     {
         if ((memberOptimizer ?? _optimizer ?? optimizer) is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> trainingOptimizer)
         {
@@ -312,6 +318,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             T epochLoss = ops.Divide(lossSum, ops.FromDouble(groups.Length));
             network.EndTrainingEpoch(epochLoss);
+            if (epochBridge is not null && !epochBridge.OnEpoch(epoch, epochs, epochLoss)) return true;
 
             // The training loss, not the validation rows: this path does not score the held-out groups.
             if (stopsEarly && OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(

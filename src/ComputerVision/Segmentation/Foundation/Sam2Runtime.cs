@@ -357,16 +357,6 @@ internal sealed class Sam2Runtime<T>
         return tracker.Propagate(frames.Count, t => Network.EncodeFeatures(Preprocess(frames[t], video: true)), prompts, freshReverse);
     }
 
-    /// <summary>Follows regions <c>[objects, H, W]</c> of one frame through a video, forwards and backwards; each frame's
-    /// probabilities <c>[objects, H, W]</c>.</summary>
-    public IReadOnlyList<Tensor<T>> Follow(IReadOnlyList<Tensor<T>> frames, Tensor<T> regions, int maskFrame, bool freshReverse = false)
-    {
-        int height = regions.Shape[1], width = regions.Shape[2];
-        return Common.VideoMaskOps.EachObject(frames.Count, regions, region =>
-            Track(frames, new Dictionary<int, Sam2Prompt<T>> { [maskFrame] = MaskPrompt(region, height, width) }, freshReverse)
-                .Select(output => VideoProbabilities(output, height, width)).ToArray());
-    }
-
     /// <summary>Segments one object through a set of images <c>[1, 3, H, W]</c> as a pseudo-video conditioned on a fresh
     /// self-sorting memory bank (Medical SAM 2), its draws seeded by <paramref name="seed"/>; every image's output.</summary>
     public Sam2FrameOutput<T>[] TrackImageSet(IReadOnlyList<Tensor<T>> images, IReadOnlyDictionary<int, Sam2Prompt<T>> prompts, int seed)
@@ -461,9 +451,10 @@ internal sealed class Sam2Runtime<T>
     }
 
     /// <summary>One training step (the caller sets training mode) on examples (frames and their masks, see
-    /// <see cref="Example"/>), minimizing their mean loss; returns it.</summary>
+    /// <see cref="Example"/>), minimizing their mean loss; returns it. <paramref name="configured"/> replaces the recipe's
+    /// optimizer.</summary>
     public T Train(IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> examples, Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>> onGradients,
-        bool bank = false)
+        bool bank = false, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? configured = null)
     {
         if (examples.Count == 0) throw new ArgumentException("No training examples.", nameof(examples));
         Sam2VideoTraining<T> trainer;
@@ -476,7 +467,8 @@ internal sealed class Sam2Runtime<T>
             trainer = Trainer(bank);
             prepared = examples.Select(e => Example(e.Input, e.Target)).ToList();
             plans = prepared.Select(e => trainer.Draw(e.Masks, TrainingRandom)).ToList();
-            (parameters, optimizer) = TrainingState();
+            (parameters, optimizer) = configured is null
+                ? TrainingState() : (Training.TapeTrainingStep<T>.CollectParameters(Layers).ToList(), configured);
         }
         Network.TrainingRandom = TrainingRandom;
         Tensor<T> Objective()

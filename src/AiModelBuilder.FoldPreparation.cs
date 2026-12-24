@@ -1,6 +1,7 @@
 using AiDotNet.Augmentation;
 using AiDotNet.CrossValidators;
 using AiDotNet.Data.Transforms;
+using AiDotNet.Preprocessing.DataPreparation;
 
 namespace AiDotNet;
 
@@ -64,7 +65,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 : rows;
         }
 
-        (x, y) = ResampleTrainingRows(BeforeThePipeline(x), y);
+        (x, y) = ResampleFoldTrainingRows(BeforeThePipeline(x), y);
         var targets = _targetPipeline?.CopyToFit();
         if (targets is not null) y = targets.FitTransform(y);
         var pipeline = _preprocessingPipeline?.CopyToFit();
@@ -76,10 +77,43 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             targets);
     }
 
-    /// <summary>Runs the configured data preparation, which can add and remove rows.</summary>
-    private (TInput X, TOutput Y) ResampleTrainingRows(TInput x, TOutput y)
+    // Never hand a fold an operation fitted by the original build or by a previous fold.
+    private (TInput X, TOutput Y) ResampleFoldTrainingRows(TInput x, TOutput y)
     {
-        if (_dataPreparationPipeline is not { Count: > 0 } preparation) return (x, y);
+        if (_dataPreparationPipeline is not { Count: > 0 } configured) return (x, y);
+        var copies = new List<object?>();
+        try
+        {
+            var preparation = new DataPreparationPipeline<T>();
+            foreach (var (name, operation) in configured.Operations)
+            {
+                if (operation is OutlierRemovalOperation<T> outliers)
+                {
+                    var copy = outliers.CopyForFold();
+                    copies.Add(copy.Detector);
+                    preparation.Add(name, copy);
+                }
+                else
+                {
+                    var copy = (IRowOperation<T>)Models.CloneEngine.CopyConfiguration(operation);
+                    copies.Add(copy);
+                    preparation.Add(name, copy);
+                }
+            }
+
+            return ResampleTrainingRows(x, y, preparation);
+        }
+        finally
+        {
+            Helpers.DisposeOnceGuard.DisposeAll(copies, nameof(AiModelBuilder<T, TInput, TOutput>));
+        }
+    }
+
+    /// <summary>Runs the configured data preparation, which can add and remove rows.</summary>
+    private (TInput X, TOutput Y) ResampleTrainingRows(TInput x, TOutput y, DataPreparationPipeline<T>? preparation = null)
+    {
+        preparation ??= _dataPreparationPipeline;
+        if (preparation is not { Count: > 0 }) return (x, y);
         if (x is Matrix<T> matrix && y is Vector<T> vector)
         {
             var (rows, targets) = preparation.FitResample(matrix, vector);

@@ -77,6 +77,36 @@ public class CrossValidatorDirectFitTests
             inner => inner.FoldResults[0].Model ?? throw new InvalidOperationException("The fold has no model.")));
 
     [Fact]
+    public void AFeatureSearch_StillTrainsTheFolds()
+    {
+        var (x, y) = Data();
+        var model = new RidgeRegression<double>();
+        var optimizer = new NormalOptimizer<double, Matrix<double>, Vector<double>>(
+            model, new GeneticAlgorithmOptimizerOptions<double, Matrix<double>, Vector<double>>
+            {
+                MinimumFeatures = 1, MaximumFeatures = 1, MaxIterations = 3,
+            });
+
+        // Sample weights only reach a model that trains itself, so refusing them shows which way the folds train.
+        Assert.Throws<NotSupportedException>(() => ThreeFolds().Validate(
+            model, x, y, optimizer, new RowData { SampleWeights = new Vector<double>(Enumerable.Repeat(1.0, 12).ToArray()) }));
+        Assert.Equal(3, ThreeFolds().Validate(model, x, y, optimizer).FoldResults.Count);
+    }
+
+    [Fact]
+    public void AnOptimizerThatAlreadyRan_WithoutAFeatureSearch_LeavesTheFoldsToTheModel()
+    {
+        // Optimize fills the unset feature bounds with the feature count.
+        var optimizer = new NormalOptimizer<double, Matrix<double>, Vector<double>>(
+            null, new GeneticAlgorithmOptimizerOptions<double, Matrix<double>, Vector<double>>
+            {
+                MinimumFeatures = 2, MaximumFeatures = 2,
+            });
+        Assert.False(optimizer.SearchesFeatures(2));
+        Assert.True(optimizer.SearchesFeatures(3));
+    }
+
+    [Fact]
     public void SampleWeights_FollowTheirRowsIntoEachFold()
     {
         var (x, y) = Data();

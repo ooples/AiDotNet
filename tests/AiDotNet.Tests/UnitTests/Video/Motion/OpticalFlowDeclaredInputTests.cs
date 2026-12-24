@@ -111,6 +111,23 @@ public class OpticalFlowDeclaredInputTests
         AssertSameValues(batchedFlow, flow);
     }
 
+    [Theory]
+    [InlineData("UniMatch")]
+    [InlineData("SEARAFT")]
+    [InlineData("SKFlow")]
+    [InlineData("NeuFlowV2")]
+    public void EstimateFlow_OnSidesThatAreNotMultiplesOfTheStride_ReturnsTheInputResolution(string modelName)
+    {
+        // The reference InputPadder: frames are padded by edge replication to the network's stride and the flow is
+        // cropped back. Without it a 21 x 19 pair came back as the padded-up 24 x 24 (or 32 x 32) field.
+        var model = PairDeclaringModels[modelName]();
+        var flow = model.EstimateFlow(Random(new[] { 3, 21, 19 }, seed: 7), Random(new[] { 3, 21, 19 }, seed: 8));
+        Assert.Equal(new[] { 2, 21, 19 }, flow.Shape.ToArray());
+
+        var batched = model.EstimateFlow(Random(new[] { 2, 3, 21, 19 }, seed: 7), Random(new[] { 2, 3, 21, 19 }, seed: 8));
+        Assert.Equal(new[] { 2, 2, 21, 19 }, batched.Shape.ToArray());
+    }
+
     [Fact]
     public void RAPIDFlow_PredictsOnAnUnbatchedFramePair()
     {

@@ -32,6 +32,15 @@ param(
     # caller says whether this run owes it; the shard selector's requires_shards and requires_tests decide.
     [string] $RequiresNet471Tests = 'false',
     [string] $Net471TestsResult = 'skipped',
+    # On a push: the newest earlier commit of the branch with test results, and its run.
+    [string] $LastTestedSha = '',
+    [string] $LastTestedRunUrl = '',
+    # The lists of known problems may only shrink (tools/ModelDone/Compare-KnownProblems.ps1). Compared on pull requests.
+    # The model records match this run's results (tools/ModelDone/Update-ModelRecords.ps1). Owed like paper fidelity.
+    [string] $RequiresModelDone = 'false',
+    [string] $ModelDoneResult = 'skipped',
+    [string] $RequiresKnownProblems = 'false',
+    [string] $KnownProblemsResult = 'skipped',
     [string] $SummaryFile = ''
 )
 
@@ -126,6 +135,11 @@ $verdictIsEnforced = ConvertTo-RequiredBoolean $VerdictEnforced 'VerdictEnforced
 $requiresPaperFidelityNow = ConvertTo-RequiredBoolean $RequiresPaperFidelity 'RequiresPaperFidelity'
 $requiresNet471TestsNow = ConvertTo-RequiredBoolean $RequiresNet471Tests 'RequiresNet471Tests'
 
+$requiresModelDoneNow = ConvertTo-RequiredBoolean $RequiresModelDone 'RequiresModelDone'
+$modelDone = ConvertTo-CiJobConclusion $ModelDoneResult 'model-done'
+$requiresKnownProblemsNow = ConvertTo-RequiredBoolean $RequiresKnownProblems 'RequiresKnownProblems'
+$knownProblems = ConvertTo-CiJobConclusion $KnownProblemsResult 'known-problem-lists'
+
 $source = ConvertTo-CiJobConclusion $SourceResult 'validation-source'
 $select = ConvertTo-CiJobConclusion $SelectResult 'select-shards'
 $build = ConvertTo-CiJobConclusion $BuildResult 'build'
@@ -163,6 +177,7 @@ if ($gateStage -eq [CiGateStage]::Validation) {
         if (-not $verdictIsEnforced -and ($requiresTestsNow -or $tests -ne [CiJobConclusion]::Skipped)) {
             Add-RequiredSuccess $requirements 'test-net10-sharded' $tests
         }
+        if ($requiresModelDoneNow) { Add-RequiredSuccess $requirements 'model-done' $modelDone }
         if ($requiresPaperFidelityNow) {
             Add-RequiredSuccess $requirements 'paper-fidelity-plan' $paperFidelityPlan
             # Only a plan that succeeded has a mode worth reading. A plan with nothing to run skips the
@@ -204,6 +219,11 @@ else {
             }
         }
     }
+}
+
+# Outside the reuse switch: reused test evidence says nothing about what this change added to a list.
+if ($gateStage -eq [CiGateStage]::Complete -and $requiresKnownProblemsNow) {
+    Add-RequiredSuccess $requirements 'known-problem-lists' $knownProblems
 }
 
 # Kept outside the reuse switch: neither FullReuse nor a diagnostic report can satisfy a GPU
@@ -251,6 +271,13 @@ if ($gateStage -eq [CiGateStage]::Complete) {
 }
 [void] $summary.Add('')
 [void] $summary.Add($(if ($failed.Count -eq 0) { '**Gate PASSED**' } else { '**Gate FAILED**' }))
+if ($failed.Count -eq 0 -and $gateStage -eq [CiGateStage]::Complete -and -not ($requiresRuntimeValidation -and $requiresTestsNow)) {
+    # A green check on such a run says nothing about the code, so it says that itself.
+    $notTested = 'No tests ran: this change reaches none.' + $(if ($LastTestedSha) { " Last tested commit: $($LastTestedSha.Substring(0, 10)), $LastTestedRunUrl" })
+    [void] $summary.Add('')
+    [void] $summary.Add("**$notTested**")
+    Write-Host "::notice title=Tests not run::$notTested"
+}
 if ($onlyIncomplete) {
     [void] $summary.Add('')
     [void] $summary.Add("No required job reported a failure: $($incomplete.Count) did not run to completion " +

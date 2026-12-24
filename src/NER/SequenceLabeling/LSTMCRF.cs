@@ -112,7 +112,6 @@ public partial class LSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
         : base(architecture)
     {
         _options = options ?? new LSTMCRFOptions();
-        Options = _options;
         _options.ModelPath = modelPath;
         _useNativeMode = false;
         ValidateOptions();
@@ -138,7 +137,6 @@ public partial class LSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
         : base(architecture)
     {
         _options = options ?? new LSTMCRFOptions();
-        Options = _options;
         _useNativeMode = true;
         ValidateOptions();
         ApplyOptionsToBase();

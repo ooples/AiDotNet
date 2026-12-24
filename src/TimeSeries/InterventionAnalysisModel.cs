@@ -161,7 +161,7 @@ public partial class InterventionAnalysisModel<T> : TimeSeriesModelBase<T>
     /// If residuals look random (no pattern), the model is doing a good job.
     /// </para>
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _residuals;
 
     /// <summary>
@@ -204,7 +204,7 @@ public partial class InterventionAnalysisModel<T> : TimeSeriesModelBase<T>
     /// This is the ground truth that the model compares its predictions against.
     /// </para>
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _y;
 
     /// <summary>
@@ -228,9 +228,9 @@ public partial class InterventionAnalysisModel<T> : TimeSeriesModelBase<T>
     /// If you don't provide options, the model uses sensible defaults.
     /// </para>
     /// </remarks>
-    public InterventionAnalysisModel(InterventionAnalysisOptions<T, Matrix<T>, Vector<T>>? options = null) : base(options ??= new())
+    public InterventionAnalysisModel(InterventionAnalysisOptions<T, Matrix<T>, Vector<T>>? options = null) : base(options ?? new())
     {
-        _iaOptions = options;
+        _iaOptions = options ?? new InterventionAnalysisOptions<T, Matrix<T>, Vector<T>>();
         _interventionEffects = new List<InterventionEffect<T>>();
         // At their fitted sizes from the start: a copy of a trained model has its coefficients written into these.
         _arParameters = new Vector<T>(Math.Max(0, _iaOptions.AROrder));

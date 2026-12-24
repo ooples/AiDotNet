@@ -181,7 +181,125 @@ public class AiModelBuilderRowDataTests
         var weighted = await Builder(new RidgeRegression<double>()).ConfigureCrossValidation(folds)
             .BuildAsync(x, y, new RowData { SampleWeights = WeightsFor(x) });
 
-        Assert.NotNull(weighted.CrossValidationResult);
+        var result = weighted.CrossValidationResult;
+        Assert.NotNull(result);
+        Assert.Equal(4, result.FoldResults.Count);
+        foreach (var fold in result.FoldResults)
+        {
+            int[] training = fold.TrainingIndices ?? throw new InvalidOperationException("The fold has no training rows.");
+            int[] validation = fold.ValidationIndices ?? throw new InvalidOperationException("The fold has no validation rows.");
+            var trainX = AiDotNet.Data.BatchGather.Rows(x, training);
+            var trainY = AiDotNet.Data.BatchGather.Elements(y, training);
+            var heldOut = AiDotNet.Data.BatchGather.Rows(x, validation);
+            var own = new RidgeRegression<double>();
+            own.Train(trainX, trainY, WeightsFor(trainX));
+            var unweighted = new RidgeRegression<double>();
+            unweighted.Train(trainX, trainY);
+
+            var expected = own.Predict(heldOut);
+            Assert.Equal(expected.Length, fold.PredictedValues.Length);
+            for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], fold.PredictedValues[i], 10);
+            Assert.True(
+                Math.Abs(unweighted.Predict(heldOut)[0] - fold.PredictedValues[0]) > 1e-6, "The weights made no difference.");
+        }
+    }
+
+    [Fact]
+    public async Task TheFit_IsReportedAsOneEpoch()
+    {
+        var (x, y) = Data();
+        int epochs = 0;
+        double loss = 0.0;
+
+        await Builder(new RidgeRegression<double>())
+            .ConfigureTrainingCallback(progress =>
+            {
+                epochs++;
+                loss = progress.Loss;
+                return true;
+            })
+            .BuildAsync(x, y, new RowData { SampleWeights = WeightsFor(x) });
+
+        Assert.Equal(1, epochs);
+        Assert.True(loss > 0.0, "The epoch reported no training error.");
+    }
+
+    [Fact]
+    public async Task AFeatureSearch_CannotUseRowData()
+    {
+        var (x, y) = Data();
+        var model = new RidgeRegression<double>();
+        var search = new NormalOptimizer<double, Matrix<double>, Vector<double>>(
+            model, new GeneticAlgorithmOptimizerOptions<double, Matrix<double>, Vector<double>>
+            {
+                MinimumFeatures = 1, MaximumFeatures = 1,
+            });
+
+        await Assert.ThrowsAsync<NotSupportedException>(() => Builder(model).ConfigureOptimizer(search)
+            .BuildAsync(x, y, new RowData { SampleWeights = WeightsFor(x) }));
+    }
+
+    [Fact]
+    public void AValidationSet_NeedsATargetForEveryRow()
+    {
+        var (x, y) = Data();
+        var rowData = new RowData
+        {
+            ValidationFeatures = x, ValidationLabels = new Vector<double>(new[] { 1.0, 2.0 }),
+        };
+
+        var error = Assert.Throws<ArgumentException>(() => AiDotNet.Helpers.TrainingRows.Validate(rowData, y.Length));
+        Assert.Contains("ValidationLabels", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0.7, 0.15, true, true)]
+    [InlineData(0.6, 0.0, false, true)]
+    public async Task ALoadersSplit_KeepsQueryGroupsWhole(
+        double trainRatio, double validationRatio, bool hasValidation, bool hasTest)
+    {
+        var (x, y) = Data();
+        int[] groups = Enumerable.Range(0, Rows).Select(i => i % 8).ToArray();
+        var loader = new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(
+            x, y, new RowData { QueryGroups = groups });
+        await loader.LoadAsync();
+
+        var (train, validation, test) = loader.Split(trainRatio, validationRatio, seed: 3);
+        await train.LoadAsync();
+        await validation.LoadAsync();
+        await test.LoadAsync();
+
+        // The first feature is the row number.
+        var parts = new[] { train, validation, test }
+            .Select(part => Enumerable.Range(0, part.Features.Rows).Select(i => (int)part.Features[i, 0]).ToArray()).ToArray();
+        Assert.Equal(Enumerable.Range(0, Rows), parts.SelectMany(rows => rows).OrderBy(row => row));
+        Assert.Equal(8, parts.Sum(rows => rows.Select(row => groups[row]).Distinct().Count()));
+        Assert.True(parts[0].Length > 0, "No training rows.");
+        Assert.Equal(hasValidation, parts[1].Length > 0);
+        Assert.Equal(hasTest, parts[2].Length > 0);
+    }
+
+    [Fact]
+    public void EachCallOfBuildAsync_PicksItsOverload()
+    {
+        var (x, y) = Data();
+        var rowData = new RowData();
+        var token = new System.Threading.CancellationTokenSource().Token;
+
+        int ParametersOf(Action<IAiModelBuilder<double, Matrix<double>, Vector<double>>> call)
+        {
+            var builder = new Moq.Mock<IAiModelBuilder<double, Matrix<double>, Vector<double>>>();
+            call(builder.Object);
+            return Assert.Single(builder.Invocations).Method.GetParameters().Length;
+        }
+
+        // Three parameters: features, labels and the token. Four: the overload with the row data.
+        Assert.Equal(3, ParametersOf(builder => builder.BuildAsync(x, y, token)));
+        Assert.Equal(4, ParametersOf(builder => builder.BuildAsync(x, y)));
+        Assert.Equal(4, ParametersOf(builder => builder.BuildAsync(x, y, rowData)));
+        Assert.Equal(4, ParametersOf(builder => builder.BuildAsync(x, y, null)));
+        Assert.Equal(3, ParametersOf(builder => builder.BuildAsync(x, y, default)));
+        Assert.Equal(4, ParametersOf(builder => builder.BuildAsync(x, y, cancellationToken: token, rowData: null)));
     }
 
     [Fact]

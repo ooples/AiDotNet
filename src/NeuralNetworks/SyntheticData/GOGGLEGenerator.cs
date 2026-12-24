@@ -160,7 +160,6 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new GOGGLEOptions<T>()).MaxGradNorm)
     {
         _options = options;
-        base.Options = _options;
         _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
         // The rate this model publishes on its own options. Built bare, the optimizer
         // would use its own default instead and LearningRate would be configuration that
@@ -816,7 +815,7 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                 if (AiDotNet.Training.FusedTrainingStep<T>.TryStep(
                         trainableLayers, input, expectedOutput,
                         forward: Fwd, computeLoss: Loss,
-                        optimizer: _optimizer,
+                        optimizer: ResolveCustomStepOptimizer(_optimizer),
                         out T _, owner: this,
                         extraTensors: extras))
                 {

@@ -10,6 +10,7 @@ using AiDotNet.PointCloud.Interfaces;
 using AiDotNet.PointCloud.Layers;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using PointNetPlusPlusModelOptions = AiDotNet.PointCloud.Options.PointNetPlusPlusOptions;
 
 namespace AiDotNet.PointCloud.Models;
 
@@ -89,7 +90,7 @@ namespace AiDotNet.PointCloud.Models;
     Direction = TensorLayoutDirection.Output, BatchOptional = true)]
 public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPointCloudClassification<T>, IPointCloudSegmentation<T>
 {
-    private readonly PointNetPlusPlusOptions _options;
+    private readonly PointNetPlusPlusModelOptions _options;
 
     private int _numClasses;
     private int _inputFeatureDim;
@@ -124,15 +125,22 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
     /// </summary>
     /// <param name="options">Configuration options for the PointNet++ model.</param>
     /// <param name="lossFunction">Optional loss function for training.</param>
+    /// <param name="modelOptions">Optional common model options.</param>
     /// <param name="optimizer">Optional user-supplied optimizer. Defaults to the paper's Adam configuration.</param>
-#pragma warning disable RS0026 // This overload existed already; its first argument keeps every call unambiguous.
     public PointNetPlusPlus(
         PointNetPlusPlusOptions options,
         ILossFunction<T>? lossFunction = null,
+        PointNetPlusPlusModelOptions? modelOptions = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-#pragma warning restore RS0026
-        : base(CreateArchitecture((options ?? throw new ArgumentNullException(nameof(options))).NumClasses, options.InputFeatureDim), lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.MultiClassClassification))
+        : base(CreateArchitecture(options.NumClasses, options.InputFeatureDim), lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.MultiClassClassification))
     {
+        _options = modelOptions ?? new PointNetPlusPlusModelOptions();
+        Options = _options;
+
+        if (options == null)
+        {
+            throw new ArgumentNullException(nameof(options));
+        }
         if (options.NumClasses <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(options.NumClasses), "Number of classes must be positive.");
@@ -145,9 +153,6 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
         {
             throw new ArgumentOutOfRangeException(nameof(options.DropoutRate), "DropoutRate must be in [0, 1).");
         }
-
-        _options = options;
-        Options = _options;
 
         _numClasses = options.NumClasses;
         _inputFeatureDim = options.InputFeatureDim;

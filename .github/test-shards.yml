@@ -25,7 +25,7 @@ shard:
   - name: Unit - 03a Diffusion Core/Schedulers/Encoding
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
-    filter: 'Category!=GPU&Category!=Stress&Category!=Sweep&(FullyQualifiedName~UnitTests.Encoding|FullyQualifiedName~UnitTests.Diffusion.AudioProcessingTests|FullyQualifiedName~UnitTests.Diffusion.MemoryManagementTests|FullyQualifiedName~UnitTests.Diffusion.SchedulerTests|FullyQualifiedName~UnitTests.Diffusion.Conditioning|FullyQualifiedName~UnitTests.Diffusion.Schedulers|FullyQualifiedName~UnitTests.Diffusion.LatentDiffusionTrainingSampleTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.MmditReplayTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.VideoGenerateFromTextFrameCountTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.VideoGenerateFromImageFrameCountTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.ControlNetEncoderParameterLayoutTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.ControlNetLazyEncoderSeedTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.PredictorParameterIoDiskFootprintTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.NoisePredictorUndeclaredCountTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.NoisePredictorWiringIssue3102Tests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.DecoratedUNetCloneTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.PowerPaintContextWidthTests.)'
+    filter: 'Category!=GPU&Category!=Stress&Category!=Sweep&(FullyQualifiedName~UnitTests.Encoding|FullyQualifiedName~UnitTests.Diffusion.AudioProcessingTests|FullyQualifiedName~UnitTests.Diffusion.MemoryManagementTests|FullyQualifiedName~UnitTests.Diffusion.SchedulerTests|FullyQualifiedName~UnitTests.Diffusion.Conditioning|FullyQualifiedName~UnitTests.Diffusion.Schedulers|FullyQualifiedName~UnitTests.Diffusion.LatentDiffusionTrainingSampleTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.MmditReplayTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.VideoGenerateFromTextFrameCountTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.VideoGenerateFromImageFrameCountTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.ControlNetEncoderParameterLayoutTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.ControlNetLazyEncoderSeedTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.PredictorParameterIoDiskFootprintTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.NoisePredictorUndeclaredCountTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.NoisePredictorWiringIssue3102Tests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.DecoratedUNetCloneTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.PowerPaintContextWidthTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.DiffusionCheckpointSchedulerFamilyTests.)'
   - name: Unit - 03b1 Diffusion Preprocessors
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
@@ -800,8 +800,7 @@ shard:
       FullyQualifiedName~IntegrationTests.ComputerVision.PointCloudMedicalSegmentation|
       FullyQualifiedName~IntegrationTests.ComputerVision.SegFormer|
       FullyQualifiedName~IntegrationTests.ComputerVision.SemanticSegmentation|
-      FullyQualifiedName~IntegrationTests.ComputerVision.VideoDiffusionSegmentation|
-      FullyQualifiedName~IntegrationTests.ComputerVision.VideoMaskPropagation)
+      FullyQualifiedName~IntegrationTests.ComputerVision.VideoDiffusionSegmentation)
   - name: Integration C - ComputerVision Segmentation Contracts
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
@@ -1537,6 +1536,11 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.Video.VideoOptionsCopyTests.|
       FullyQualifiedName~AiDotNet.Tests.Video.ShiftNetPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.Video.UDVDPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.Video.UniMatchPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.Video.SKFlowPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.Video.SEARAFTPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.Video.NeuFlowV2PaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabNetInferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.ConvolutionalLayerGroupsTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.Elementwise02RegressionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.ReservoirSpectralRadiusTests.|
@@ -1763,6 +1767,8 @@ shard:
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.ClosureObjectiveRecordedShapeTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.NestedFusedStepArenaTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.DefaultNetworkTrainingTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.ReturnedEpochTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.BuilderFailedStepTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.DisabledGroupedClippingFusedTests.|
       FullyQualifiedName~AiDotNetTests.UnitTests.NeuralNetworks.Layers.GraphLayerTests.|
       FullyQualifiedName~AiDotNetTests.UnitTests.NeuralNetworks.Layers.TransformerShapeCompatibilityTests.|
@@ -1842,6 +1848,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.MedicalSam2OptionControlTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.NaturalSpeechOptionControlTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.Pix2StructOptionControlTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.SavedTrainingExamplesTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.LossCompatibleTargetProjectionTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.ArenaResidencyTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Diffusion.MGIETests.|
@@ -1943,7 +1950,6 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SSM.SSMHelperEstimatePrecisionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SSM.VisionMambaModelTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SwinDropPathTests.|
-      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.T5EncoderStackTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.TemporalShiftDirectionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LazyShape.LayerShapeResolutionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LazyShape.RecurrentTransformerLazyShapeTests.|
@@ -1991,6 +1997,7 @@ shard:
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Regularization.RegularizationContractTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.SyntheticData.PrivBayesDifferentialPrivacyTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.SyntheticData.AIMPaperFidelityTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.SyntheticData.GeneratorPrivacyClaimTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.SyntheticData.PrivBayesPaperFidelityTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Elementwise03bNumericalRegressionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.WordEmbeddingObjectiveTests.|
@@ -2046,6 +2053,7 @@ shard:
       Category!=GPU&Category!=Stress&Category!=Sweep&(
       FullyQualifiedName~AiDotNet.Tests.ComputerVision.|
       FullyQualifiedName~AiDotNet.Tests.VisionLanguage.|
+      FullyQualifiedName~AiDotNet.Tests.ModelDone.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.ComputerVision.VGG16BackbonePaperTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.ComputerVision.MedicalSAM2PaperTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.PaperFidelity.AstOptionsRoutingTests.|

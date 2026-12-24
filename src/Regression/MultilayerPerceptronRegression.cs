@@ -168,17 +168,19 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
     /// </para>
     /// </remarks>
     public MultilayerPerceptronRegression(MultilayerPerceptronOptions<T, Matrix<T>, Vector<T>>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options ??= new MultilayerPerceptronOptions<T, Matrix<T>, Vector<T>>(), regularization)
+        : base(options, regularization)
     {
         _olsIntercept = NumOps.Zero;
-        _options = options;
+        _options = options ?? new MultilayerPerceptronOptions<T, Matrix<T>, Vector<T>>();
         _optimizer = _options.Optimizer ?? new AdamOptimizer<T, Matrix<T>, Vector<T>>(this, new AdamOptimizerOptions<T, Matrix<T>, Vector<T>>
         {
             // The documented LearningRate is the step size of the default Adam optimizer.
             InitialLearningRate = _options.LearningRate,
             Beta1 = 0.9,
             Beta2 = 0.999,
-            Epsilon = 1e-8
+            Epsilon = 1e-8,
+            // Like scikit-learn's MLPRegressor, which doesn't clip gradients.
+            EnableGradientClipping = false
         });
         _weights = new List<Matrix<T>>();
         _biases = new List<Vector<T>>();

@@ -56,7 +56,7 @@ public class GenericUnivariateSelect<T> : TransformerBase<T, Matrix<T>, Matrix<T
     /// <summary>
     /// Gets the mode parameter (k, percentile, or alpha depending on mode).
     /// </summary>
-    public object Param => _param;
+    public object Param => _mode == UnivariateSelectMode.KBest ? Convert.ToInt32(_param) : _param; // a file gives back a long
 
     /// <summary>
     /// Gets the scores for each feature.

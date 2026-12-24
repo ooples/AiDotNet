@@ -93,13 +93,12 @@ public class EnsembleFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
         _nInputFeatures = data.Columns;
         int p = data.Columns;
 
-        // If no selectors, use default ones
-        if (_selectors.Count == 0)
-            AddDefaultSelectors();
+        // The defaults are not stored: they are functions, which a saved transformer cannot hold
+        var selectors = _selectors.Count == 0 ? DefaultSelectors() : _selectors;
 
         // Run all selectors
         var allSelections = new List<int[]>();
-        foreach (var selector in _selectors)
+        foreach (var selector in selectors)
         {
             try
             {
@@ -139,16 +138,17 @@ public class EnsembleFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
         IsFitted = true;
     }
 
-    private void AddDefaultSelectors()
+    private List<Func<Matrix<T>, Vector<T>, int[]>> DefaultSelectors()
     {
         int k = _nFeaturesToSelect;
+        var selectors = new List<Func<Matrix<T>, Vector<T>, int[]>>();
 
         // Correlation-based selector (absolute Pearson correlation)
-        _selectors.Add((data, target) => RankedTop(Engine.TensorAbs(PreprocessingTensorOps.TargetCorrelations(
+        selectors.Add((data, target) => RankedTop(Engine.TensorAbs(PreprocessingTensorOps.TargetCorrelations(
             Tensor<T>.FromMatrix(data), Tensor<T>.FromVector(target))), k));
 
         // Variance-based selector (population variance)
-        _selectors.Add((data, target) =>
+        selectors.Add((data, target) =>
         {
             var x = Tensor<T>.FromMatrix(data);
             var centered = Engine.TensorSubtract(x,
@@ -157,7 +157,8 @@ public class EnsembleFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
         });
 
         // Mutual information approximation
-        _selectors.Add((data, target) => RankedTop(GaussianMutualInformation(data, target), k));
+        selectors.Add((data, target) => RankedTop(GaussianMutualInformation(data, target), k));
+        return selectors;
     }
 
     /// <summary>

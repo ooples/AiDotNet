@@ -60,7 +60,20 @@ internal sealed record WavLmConfiguration
 /// LayerDrop, which skips each layer after the first with the given probability.
 /// </summary>
 internal sealed record WavLmRegularization(Random Random, double HiddenDropout, double AttentionDropout, double ActivationDropout,
-    double FeatureProjectionDropout, double LayerDrop, double MaskTimeProbability = 0);
+    double FeatureProjectionDropout, double LayerDrop, double MaskTimeProbability = 0)
+{
+    private readonly Dictionary<int, bool> _skips = new();
+
+    /// <summary>
+    /// Whether this training step skips a layer: drawn once per layer, so every clip of the batch skips the same ones.
+    /// </summary>
+    public bool Skips(int layer)
+    {
+        if (layer == 0 || LayerDrop <= 0) return false;
+        if (!_skips.TryGetValue(layer, out bool skip)) _skips[layer] = skip = Random.NextDouble() < LayerDrop;
+        return skip;
+    }
+}
 
 internal sealed class WavLmNetwork<T>
 {
@@ -209,14 +222,16 @@ internal sealed class WavLmNetwork<T>
 
     // transformers WavLMAttention._relative_positions_bucket (its logarithm in single precision, as torch computes it on
     // a float32 tensor).
-    private int Bucket(int relative)
+    private int Bucket(int relative) => RelativeBucket(relative, Configuration.RelativePositionBuckets, Configuration.RelativePositionMaxDistance);
+
+    /// <summary>The row of the bias table for a key that lies <paramref name="relative"/> tokens after its query.</summary>
+    internal static int RelativeBucket(int relative, int buckets, int maxDistance)
     {
-        int buckets = Configuration.RelativePositionBuckets / 2, maxExact = buckets / 2;
-        int bucket = relative > 0 ? buckets : 0;
+        buckets /= 2;
+        int maxExact = buckets / 2, bucket = relative > 0 ? buckets : 0;
         int n = Math.Abs(relative);
         if (n < maxExact) return bucket + n;
-        float large = (float)Math.Log((float)n / maxExact) / (float)Math.Log((double)Configuration.RelativePositionMaxDistance / maxExact)
-            * (buckets - maxExact);
+        float large = (float)Math.Log((float)n / maxExact) / (float)Math.Log((double)maxDistance / maxExact) * (buckets - maxExact);
         return bucket + Math.Min(maxExact + (int)large, buckets - 1);
     }
 
@@ -261,15 +276,11 @@ internal sealed class WavLmNetwork<T>
             _engine.TensorMultiply(_engine.TensorTile(embedding, new[] { length, 1 }), _engine.TensorTile(replace, new[] { 1, width })));
     }
 
-    // transformers' LayerDrop: each layer after the first is skipped with probability LayerDrop in train mode. The
-    // skip is a per-step 0/1 gate, so a compiled training plan redraws which layers run instead of baking the traced
-    // step's choice into its graph: gate * layer(h) + (1 - gate) * h, exactly layer(h) or h.
+    // transformers' LayerDrop: each layer after the first is skipped with probability LayerDrop in train mode. A
+    // skipped layer does not run, so it gets no gradient and the optimizer does not step it (no momentum, no weight
+    // decay). The models that train with it declare TrainingForwardSkipsLayersPerStep and train on the eager tape.
     private Tensor<T> LayerDrop(int index, Tensor<T> hidden, Func<Tensor<T>, Tensor<T>> encode)
-    {
-        if (_regularization is not { } r || index == 0 || r.LayerDrop <= 0) return encode(hidden);
-        var gate = AiDotNet.Training.CompiledStepRandom<T>.KeepGate(r.Random, r.LayerDrop);
-        return AiDotNet.Training.CompiledStepRandom<T>.Gated(_engine, gate, encode(hidden), hidden);
-    }
+        => _regularization is { } r && r.Skips(index) ? hidden : encode(hidden);
 
     // Inverted dropout: zero with probability p, scale the rest by 1 / (1 − p).
     private Tensor<T> Drop(Tensor<T> x, double p)

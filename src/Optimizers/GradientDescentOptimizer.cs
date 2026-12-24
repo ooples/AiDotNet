@@ -162,6 +162,7 @@ public partial class GradientDescentOptimizer<T, TInput, TOutput> : GradientBase
 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
+                if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;   // the network's own objective, if it has one
                 var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
                 gradient = ApplyMomentum(gradient);
                 currentSolution = UpdateSolution(currentSolution, gradient);
@@ -228,6 +229,8 @@ public partial class GradientDescentOptimizer<T, TInput, TOutput> : GradientBase
     /// just means adding back that step.
     /// </para>
     /// </remarks>
+
+    private protected override bool AppliesMomentumInLoop => true;
 
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)

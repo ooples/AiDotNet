@@ -135,7 +135,7 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     /// so you can adjust your aim next time.
     /// </para>
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _residuals;
 
     /// <summary>
@@ -178,7 +178,7 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     /// Think of it as the answer key for a test that your model is taking.
     /// </para>
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _y;
 
     /// <summary>
@@ -224,9 +224,9 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     /// Think of it as assembling and configuring your crystal ball before you start making predictions.
     /// </para>
     /// </remarks>
-    public NeuralNetworkARIMAModel(NeuralNetworkARIMAOptions<T>? options = null) : base(options ??= new())
+    public NeuralNetworkARIMAModel(NeuralNetworkARIMAOptions<T>? options = null) : base(options ?? new())
     {
-        _nnarimaOptions = options;
+        _nnarimaOptions = options ?? new NeuralNetworkARIMAOptions<T>();
         // At their fitted sizes from the start: a copy of a trained model has its coefficients written into these.
         _arParameters = new Vector<T>(Math.Max(0, _nnarimaOptions.AROrder));
         _maParameters = new Vector<T>(Math.Max(0, _nnarimaOptions.MAOrder));

@@ -23,6 +23,17 @@ internal static class TrainingRows
             throw new ArgumentException("ValidationFeatures and ValidationLabels must be given together.");
         }
 
+        if (data.ValidationFeatures is { } features && data.ValidationLabels is { } labels)
+        {
+            int validationRows = ConversionsHelper.GetSampleCount<T, TInput>(features);
+            int validationTargets = ConversionsHelper.GetSampleCount<T, TOutput>(labels);
+            if (validationRows != validationTargets)
+            {
+                throw new ArgumentException(
+                    $"ValidationFeatures has {validationRows} rows but ValidationLabels has {validationTargets}.");
+            }
+        }
+
         if (data.ValidationRowData is not { } validation) return;
         if (data.ValidationLabels is not { } validationLabels)
         {
@@ -112,6 +123,38 @@ internal static class TrainingRows
         }
 
         return (Rows(0, trainEnd), Rows(trainEnd, validationEnd), Rows(validationEnd, groups.Length));
+
+        int[] Rows(int start, int end) => groups.Skip(start).Take(end - start).SelectMany(g => g).ToArray();
+    }
+
+    /// <summary>
+    /// Splits whole groups in random order into parts of about the given numbers of rows. Every part that is to have
+    /// rows gets at least one group.
+    /// </summary>
+    public static (int[] Train, int[] Validation, int[] Test) ShuffleGroups(
+        int[] queryGroups, int trainRows, int validationRows, int testRows, Random random)
+    {
+        int[][] groups = RowsByGroup(queryGroups).OrderBy(_ => random.Next()).ToArray();
+        int validationMinimum = validationRows > 0 ? 1 : 0;
+        int testMinimum = testRows > 0 ? 1 : 0;
+        int parts = (trainRows > 0 ? 1 : 0) + validationMinimum + testMinimum;
+        if (groups.Length < parts)
+        {
+            throw new ArgumentException(
+                $"The split needs at least {parts} query groups, one for each part, and the data has {groups.Length}.");
+        }
+
+        int trainEnd = End(0, trainRows, trainRows, validationMinimum + testMinimum);
+        int validationEnd = End(trainEnd, validationRows, trainRows + validationRows, testMinimum);
+        return (Rows(0, trainEnd), Rows(trainEnd, validationEnd), Rows(validationEnd, groups.Length));
+
+        int End(int start, int own, int rowsSoFar, int groupsAfter)
+        {
+            if (own == 0) return start;
+            return groupsAfter == 0
+                ? groups.Length
+                : Math.Min(Math.Max(GroupsWithin(groups, rowsSoFar), start + 1), groups.Length - groupsAfter);
+        }
 
         int[] Rows(int start, int end) => groups.Skip(start).Take(end - start).SelectMany(g => g).ToArray();
     }

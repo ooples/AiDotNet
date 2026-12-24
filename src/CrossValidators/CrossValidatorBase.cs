@@ -1,3 +1,4 @@
+using AiDotNet.Optimizers;
 using AiDotNet.Models.Inputs;
 using AiDotNet.Helpers;
 using AiDotNet.NeuralNetworks;
@@ -31,8 +32,16 @@ namespace AiDotNet.CrossValidators;
 /// - Supports generic input and output types for flexibility with different data formats.
 /// </para>
 /// </remarks>
-public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T, TInput, TOutput>
+public abstract class CrossValidatorBase<T, TInput, TOutput> : IRecordsUsedSeed, ICrossValidator<T, TInput, TOutput>
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     /// <summary>
     /// Provides operations for numeric calculations specific to type T.
     /// </summary>
@@ -68,7 +77,8 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
     {
         NumOps = MathHelper.GetNumericOperations<T>();
         Options = options;
-        Random = options.Seed.HasValue ? RandomHelper.CreateSeededRandom(options.Seed.Value) : RandomHelper.CreateSecureRandom();
+        Random = AiDotNet.Helpers.FitSeed.Start(options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
     }
 
     /// <summary>
@@ -99,22 +109,65 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
     public abstract CrossValidationResult<T, TInput, TOutput> Validate(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y,
         IOptimizer<T, TInput, TOutput> optimizer, TrainingRowData<T, TInput, TOutput>? rowData = null);
 
+    private int? _runningFold;
+
+    /// <summary>The fold that is running, or that failed the last run, counted from 1; null outside the folds.</summary>
+    internal virtual string? RunningFold => _runningFold is { } fold ? $"fold {fold}" : null;
+
+    /// <summary>
+    /// Executes the cross-validation process using the provided model, data, folds, and optimizer.
+    /// </summary>
+    /// <param name="model">The machine learning model to validate.</param>
+    /// <param name="X">The input data containing the features.</param>
+    /// <param name="y">The output data containing the targets.</param>
+    /// <param name="folds">The pre-computed folds for cross-validation.</param>
+    /// <param name="optimizer">The optimizer to use for training the model on each fold.</param>
+    /// <param name="rowData">
+    /// Sample weights and other per-row training data, or null. Each fold trains on the entries of its own rows; the
+    /// fold scores are not weighted.
+    /// </param>
+    /// <returns>A CrossValidationResult containing the results of the validation process.</returns>
+    /// <remarks>
+    /// <para>
+    /// This method performs the actual cross-validation process:
+    /// - It iterates through each fold.
+    /// - For each fold, it creates an independent copy of the model to prevent state leakage.
+    /// - It trains the model using the optimizer on the training data and evaluates it on the validation data.
+    /// - It collects performance metrics, timing information, feature importance, and the trained model for each fold.
+    /// - Finally, it aggregates the results from all folds into a single CrossValidationResult.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> This method is like running a series of experiments. For each fold:
+    /// 1. We create a fresh copy of the model to ensure independence between folds.
+    /// 2. We train the model using the optimizer on most of the data (training set).
+    /// 3. We test the model on the remaining data (validation set).
+    /// 4. We record how well the model did, how long it took, and save the trained model.
+    /// 5. At the end, we combine all these mini-experiments into one big result.
+    /// This helps us understand how well our model performs on different subsets of the data
+    /// and ensures that the optimizer's configuration is applied consistently across all folds.
+    /// </para>
+    /// </remarks>
+    protected CrossValidationResult<T, TInput, TOutput> PerformCrossValidation(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y,
+        IEnumerable<(int[] trainIndices, int[] validationIndices)> folds,
+        IOptimizer<T, TInput, TOutput> optimizer, TrainingRowData<T, TInput, TOutput>? rowData = null)
+        => WithItsOwnModel(optimizer, model, () => RunFolds(model, X, y, folds, optimizer, rowData));
+
     // Fits the configured preparation on a fold's training rows; null when nothing is configured.
     private Func<TInput, TOutput, PreparedFold<T, TInput, TOutput>>? _prepareFold;
     private bool _foldsPrepared;
     private FoldRuns<T, TInput, TOutput>? _foldRuns;
 
     /// <summary>
-    /// Cross-validates on untransformed rows and fits the preparation on the training rows of every fold, so that a
-    /// fold's held-out rows never influence it.
+    /// Cross-validates on unprepared rows and fits the preparation on the training rows of every fold, so that a fold's
+    /// held-out rows never influence it.
     /// </summary>
     /// <param name="foldRuns">Where to keep the training of the folds and go on with it, or null.</param>
     internal static CrossValidationResult<T, TInput, TOutput> Validate(
         ICrossValidator<T, TInput, TOutput> validator, IFullModel<T, TInput, TOutput> model, TInput X, TOutput y,
-        IOptimizer<T, TInput, TOutput> optimizer, TrainingRowData<T, TInput, TOutput>? rowData,
-        Func<TInput, TOutput, PreparedFold<T, TInput, TOutput>>? prepareFold,
-        FoldRuns<T, TInput, TOutput>? foldRuns = null)
+        IOptimizer<T, TInput, TOutput> optimizer, Func<TInput, TOutput, PreparedFold<T, TInput, TOutput>>? prepareFold,
+        TrainingRowData<T, TInput, TOutput>? rowData, FoldRuns<T, TInput, TOutput>? foldRuns = null)
     {
+        if (prepareFold is null && foldRuns is null) return validator.Validate(model, X, y, optimizer, rowData);
         if (validator is CrossValidatorBase<T, TInput, TOutput> known)
         {
             known._prepareFold = prepareFold;
@@ -177,45 +230,34 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
     }
 
     /// <summary>
-    /// Executes the cross-validation process using the provided model, data, folds, and optimizer.
+    /// Prepares all of a fold's training rows for a model that is trained with its own <c>Train</c>. Null when the
+    /// optimizer trains the fold; it holds some of the rows back, and the preparation must not learn from those.
     /// </summary>
-    /// <param name="model">The machine learning model to validate.</param>
-    /// <param name="X">The input data containing the features.</param>
-    /// <param name="y">The output data containing the targets.</param>
-    /// <param name="folds">The pre-computed folds for cross-validation.</param>
-    /// <param name="optimizer">The optimizer to use for training the model on each fold.</param>
-    /// <param name="rowData">
-    /// Sample weights and other per-row training data, or null. Each fold trains on the entries of its own rows; the
-    /// fold scores are not weighted.
-    /// </param>
-    /// <returns>A CrossValidationResult containing the results of the validation process.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method performs the actual cross-validation process:
-    /// - It iterates through each fold.
-    /// - For each fold, it creates an independent copy of the model to prevent state leakage.
-    /// - It trains the model using the optimizer on the training data and evaluates it on the validation data.
-    /// - It collects performance metrics, timing information, feature importance, and the trained model for each fold.
-    /// - Finally, it aggregates the results from all folds into a single CrossValidationResult.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This method is like running a series of experiments. For each fold:
-    /// 1. We create a fresh copy of the model to ensure independence between folds.
-    /// 2. We train the model using the optimizer on most of the data (training set).
-    /// 3. We test the model on the remaining data (validation set).
-    /// 4. We record how well the model did, how long it took, and save the trained model.
-    /// 5. At the end, we combine all these mini-experiments into one big result.
-    /// This helps us understand how well our model performs on different subsets of the data
-    /// and ensures that the optimizer's configuration is applied consistently across all folds.
-    /// </para>
-    /// </remarks>
-    protected CrossValidationResult<T, TInput, TOutput> PerformCrossValidation(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y,
-        IEnumerable<(int[] trainIndices, int[] validationIndices)> folds,
-        IOptimizer<T, TInput, TOutput> optimizer, TrainingRowData<T, TInput, TOutput>? rowData = null)
+    private protected PreparedFold<T, TInput, TOutput>? PrepareForOwnFit(
+        IFullModel<T, TInput, TOutput> model, IOptimizer<T, TInput, TOutput> optimizer, TInput trainingFeatures,
+        TOutput trainingTargets, TrainingRowData<T, TInput, TOutput>? rowData)
     {
-        bool fitsItself = FitsItself(model, optimizer);
-        RequireUsableRowData(model, y, rowData, fitsItself);
-        return WithItsOwnModel(optimizer, model, () => RunFolds(model, X, y, folds, optimizer, rowData, fitsItself));
+        if (model is IDirectFitModel { FitsInTrain: true })
+        {
+            // The preparation can change the number of features, which decides whether the optimizer searches for some.
+            var prepared = PrepareFold(trainingFeatures, trainingTargets);
+            if (FitsItself(model, optimizer, prepared.TrainingFeatures)) return prepared;
+        }
+
+        if (rowData is null || TrainingRows.IsEmpty(rowData)) return null;
+        throw new NotSupportedException(
+            "Row data needs a model that trains itself; the configured optimizer trains the folds and cannot use " +
+            "it. Remove the row data or the optimizer.");
+    }
+
+    /// <summary>The row data of a fold's training rows. A given validation set is prepared as the training rows were.</summary>
+    internal static TrainingRowData<T, TInput, TOutput>? SelectFoldRows(
+        TrainingRowData<T, TInput, TOutput>? rowData, int[] trainingRows, PreparedFold<T, TInput, TOutput> prepared)
+    {
+        if (prepared.RowData(TrainingRows.Select(rowData, trainingRows)) is not { } selected) return null;
+        // A preparation that adds or removes rows leaves the settings without their rows.
+        TrainingRows.Validate(selected, ConversionsHelper.GetSampleCount<T, TOutput>(prepared.TrainingTargets));
+        return selected;
     }
 
     /// <summary>
@@ -267,21 +309,27 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
 
     private CrossValidationResult<T, TInput, TOutput> RunFolds(
         IFullModel<T, TInput, TOutput> model, TInput X, TOutput y,
-        IEnumerable<(int[] trainIndices, int[] validationIndices)> folds,
-        IOptimizer<T, TInput, TOutput> optimizer, TrainingRowData<T, TInput, TOutput>? rowData, bool fitsItself)
+        IEnumerable<(int[] trainIndices, int[] validationIndices)> folds, IOptimizer<T, TInput, TOutput> optimizer,
+        TrainingRowData<T, TInput, TOutput>? rowData)
     {
+        RequireUsableRowData(model, y, rowData);
+
         var foldResults = new List<FoldResult<T, TInput, TOutput>>();
         var totalTimer = Stopwatch.StartNew();
         int foldIndex = 0;
+        _runningFold = null;
 
-        // Folds that go on training keep the rows of their first stage: a validator may draw new ones on every call.
-        var foldRuns = fitsItself ? null : _foldRuns;
+        // Only an optimizer can stop and go on. Folds that go on training keep the rows of their first stage: a validator
+        // may draw new ones on every call.
+        var foldRuns = model is IDirectFitModel { FitsInTrain: true } ? null : _foldRuns;
         var runs = foldRuns?.NextValidation();
         bool continued = runs is { Count: > 0 };
         if (runs is not null && continued) folds = runs.Select(run => (run.TrainingRows, run.ValidationRows)).ToList();
 
         foreach (var (trainIndices, validationIndices) in folds)
         {
+            _runningFold = foldIndex + 1;
+
             var run = runs is not null && continued ? runs[foldIndex] : null;
             if (run?.Finished is { } finished)
             {
@@ -290,8 +338,7 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
                 continue;
             }
 
-            // A fold trains a copy of its own. The optimizer has to be given that copy: left with the model it was built
-            // for, it would train the same weights in every fold, and those have seen the rows a later fold is scored on.
+            // Create a deep copy of the model for this fold to prevent state leakage
             var foldModel = run?.Model ?? model.DeepCopy();
             if (foldRuns is not null && runs is not null)
             {
@@ -299,8 +346,9 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
             }
             else
             {
+                // Reset optimizer state before each fold to ensure independent evaluations
+                // This prevents state contamination (accumulated fitness lists, cache, learning rates)
                 optimizer.Reset();
-                if (!fitsItself) optimizer.SetModel(foldModel);
             }
 
             // Use InputHelper to subset data generically
@@ -310,18 +358,21 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
             var yValidation = InputHelper<T, TOutput>.GetBatch(y, validationIndices);
 
             var trainingTimer = Stopwatch.StartNew();
-            PreparedFold<T, TInput, TOutput> prepared;
+            List<int>? selectedFeatures = null;
+            var prepared = PrepareForOwnFit(foldModel, optimizer, XTrain, yTrain, rowData);
 
-            if (fitsItself)
+            if (prepared is not null)
             {
-                prepared = PrepareFold(XTrain, yTrain);
                 TrainingRows.RequireWholeGroups(rowData?.QueryGroups, trainIndices, validationIndices);
                 TrainingRows.Train(
-                    foldModel, prepared.TrainingFeatures, prepared.TrainingTargets,
-                    prepared.RowData(TrainingRows.Select(rowData, trainIndices)));
+                    foldModel, prepared.TrainingFeatures, prepared.TrainingTargets, SelectFoldRows(rowData, trainIndices, prepared));
             }
             else
             {
+                // The optimizer has to be given this fold's copy: left with the model it was built for, it would train
+                // the same weights in every fold, and those have seen the rows a later fold is scored on.
+                if (run is null) optimizer.SetModel(foldModel);
+
                 // Use optimizer.Optimize() instead of model.Train().
                 //
                 // The held-out fold IS the test set: cross-validation has no third partition, and the
@@ -357,7 +408,7 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
                     if (optimizationResult.BestSolution == null)
                     {
                         throw new InvalidOperationException(
-                            $"Optimization failed for fold {foldIndex}: BestSolution is null. " +
+                            $"Optimization failed for fold {foldIndex + 1}: BestSolution is null. " +
                             "Cannot evaluate an untrained model in cross-validation. " +
                             "This indicates the optimizer was unable to find a valid solution.");
                     }
@@ -366,6 +417,8 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
                     {
                         AiDotNet.Models.Parameters.ParameterTransfer.Copy(InterfaceGuard.Parameterizable(optimizationResult.BestSolution), InterfaceGuard.Parameterizable(foldModel));
                     }
+
+                    selectedFeatures = optimizationResult.SelectedFeatureIndices;
                 }
             }
 
@@ -380,8 +433,10 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
             // NeuralNetworkBase.PredictInBatches when the model is a tensor
             // NN and falls through to the unchunked Predict for closed-form
             // / tree / linear models.
-            var trainingPredictions = NeuralBatchHelper.PredictMaybeBatched(foldModel, prepared.Features(XTrain));
-            var validationPredictions = NeuralBatchHelper.PredictMaybeBatched(foldModel, prepared.Features(XValidation));
+            var trainingPredictions = NeuralBatchHelper.PredictMaybeBatched(
+                foldModel, SelectedColumns(prepared.Features(XTrain), selectedFeatures));
+            var validationPredictions = NeuralBatchHelper.PredictMaybeBatched(
+                foldModel, SelectedColumns(prepared.Features(XValidation), selectedFeatures));
             evaluationTimer.Stop();
             var evaluationTime = evaluationTimer.Elapsed;
 
@@ -412,6 +467,7 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
             )
             {
                 Preparation = prepared,
+                SelectedFeatures = selectedFeatures?.ToList(),
             };
 
             if (run is { Optimizer.IsPaused: false }) run.Finished = foldResult;
@@ -419,6 +475,7 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
             foldIndex++;
         }
 
+        _runningFold = null;
         totalTimer.Stop();
 
         return new CrossValidationResult<T, TInput, TOutput>(foldResults, totalTimer.Elapsed);
@@ -426,25 +483,31 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
 
     /// <summary>
     /// Whether a fold is trained with the model's own <c>Train</c>, by the rule the main build uses: a model that fits
-    /// completely in <c>Train</c> does, unless a search optimizer (one that takes no gradient steps) was configured.
+    /// completely in <c>Train</c> does, unless a search optimizer (one that takes no gradient steps) was configured or
+    /// the optimizer is to search for the features to use.
     /// </summary>
     private protected static bool FitsItself(
-        IFullModel<T, TInput, TOutput> model, IOptimizer<T, TInput, TOutput> optimizer)
+        IFullModel<T, TInput, TOutput> model, IOptimizer<T, TInput, TOutput> optimizer, TInput x)
         => model is IDirectFitModel { FitsInTrain: true }
-            && optimizer is NormalOptimizer<T, TInput, TOutput> or IGradientBasedOptimizer<T, TInput, TOutput>;
+            && (optimizer is IGradientBasedOptimizer<T, TInput, TOutput>
+                || (optimizer is NormalOptimizer<T, TInput, TOutput> normal
+                    && !normal.SearchesFeatures(InputHelper<T, TInput>.GetInputSize(x))));
 
-    /// <summary>Rejects row data that would not reach the training of every fold, before any fold is trained.</summary>
+    /// <summary>
+    /// The columns a feature search kept, which are the only ones its solution was trained on; all of them without one.
+    /// </summary>
+    internal static TInput SelectedColumns(TInput x, List<int>? selected)
+        => selected is null || selected.Count == 0
+            || (selected.Count == InputHelper<T, TInput>.GetInputSize(x) && selected.SequenceEqual(Enumerable.Range(0, selected.Count)))
+            ? x
+            : OptimizerHelper<T, TInput, TOutput>.SelectFeatures(x, selected);
+
+    /// <summary>Rejects row data that is incomplete or that the model cannot use, before any fold is trained.</summary>
     private protected static void RequireUsableRowData(
-        IFullModel<T, TInput, TOutput> model, TOutput y, TrainingRowData<T, TInput, TOutput>? rowData, bool fitsItself)
+        IFullModel<T, TInput, TOutput> model, TOutput y, TrainingRowData<T, TInput, TOutput>? rowData)
     {
         if (rowData is null || TrainingRows.IsEmpty(rowData)) return;
         TrainingRows.Validate(rowData, ConversionsHelper.GetSampleCount<T, TOutput>(y));
         TrainingRows.RequireSupport(model, rowData);
-        if (!fitsItself)
-        {
-            throw new NotSupportedException(
-                "Row data needs a model that trains itself; the configured optimizer trains the folds and cannot use " +
-                "it. Remove the row data or the optimizer.");
-        }
     }
 }

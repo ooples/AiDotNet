@@ -245,7 +245,7 @@ public class CrossValidationOfNetworksTests
         public CrossValidationResult<double, Tensor<double>, Tensor<double>> Validate(
             Model model, Tensor<double> X, Tensor<double> y,
             IOptimizer<double, Tensor<double>, Tensor<double>> optimizer,
-            TrainingRowData<double, Tensor<double>, Tensor<double>>? rowData = null)
+            AiDotNet.Models.Inputs.TrainingRowData<double, Tensor<double>, Tensor<double>>? rowData = null)
         {
             _starting();
             Start = Weights(model);

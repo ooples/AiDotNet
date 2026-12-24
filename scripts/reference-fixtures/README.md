@@ -47,30 +47,25 @@ Each case's reference string must equal the `Reference` property of its `{Model}
 `LinearRegression`, `Ridge`, `Lasso` and `ElasticNet` fits on uncentred, unscaled, collinear, wide, constant-feature and
 tiny-target data. `LinearModelReferenceTests` reads it.
 
-## Bayesian and isotonic regression
-
-`bayesian_isotonic.py` writes `ModelFamilyTests/Regression/ReferenceData/bayesian_isotonic.json`: scikit-learn 1.10.0's
-`BayesianRidge` with estimated and fixed precisions on the data of `linear_models.py`, and its `IsotonicRegression` with every
-direction, bounds, weights and ties. `BayesianRegressionPaperTests` and `IsotonicRegressionPaperTests` read it.
-
-## Generalized linear models
-
-`generalized_linear_models.py` writes `ModelFamilyTests/Regression/ReferenceData/generalized_linear_models.json`:
-scikit-learn 1.10.0's `PoissonRegressor`, `GammaRegressor` and `TweedieRegressor`, and statsmodels 0.15.0's `GLM` with every
-link, its L1 penalty and `NegativeBinomial`, each with and without an intercept and row weights.
-`GeneralizedLinearModelReferenceTests` reads it.
-
-## Generalized additive models
-
-`generalized_additive_models.py` writes `ModelFamilyTests/Regression/ReferenceData/generalized_additive_models.json`: pyGAM
-0.12.0's predictions, degrees of freedom, dispersion and chosen smoothing for five distributions, and Bayesian intervals of
-the mean from the same matrices. `GeneralizedAdditiveModelPaperTests` reads it.
-
 ## Robust, beta and isotonic regression
 
 `robust_beta_isotonic.py` writes `ModelFamilyTests/Regression/ReferenceData/robust_beta_isotonic.json`: statsmodels'
 `RLM` with each weight function at its default constant, `BetaModel` with each link, and scikit-learn's isotonic
 prediction between training points. `RobustBetaIsotonicReferenceTests` reads it.
+
+## KMeans, DBSCAN, Gaussian mixtures and PCA
+
+`classical_unsupervised.py` writes
+`tests/AiDotNet.Tests/IntegrationTests/Clustering/ReferenceData/classical_unsupervised_reference.json`: scikit-learn's
+exact results option by option (given centers for k-means, every metric for DBSCAN, every deterministic solver for
+PCA, both weight priors of the Bayesian mixture), and the inertias of 1000 k-means seeds. It needs scikit-learn, scipy and
+numpy at the versions above.
+
+## Clustering evaluation
+
+`clustering_evaluation.py` writes `clustering_evaluation_reference.json` to
+`tests/AiDotNet.Tests/IntegrationTests/Clustering/ReferenceData`: scikit-learn's comparisons of labels with true classes, and
+the gap statistic by its definition. It needs scikit-learn 1.10.0, scipy 1.18.1 and numpy 2.3.5.
 
 ## Classification
 
@@ -169,3 +164,15 @@ every stored value is still compared. After changing the cases, run
 reference or exemption, and when a stored case is checked by no test.
 
 `mixed_effects_robust_errors.py` prints the standard errors in `UnitTests/Regression/MixedEffectsRobustErrorTests.cs`.
+
+## Scalers saved by a published release
+
+`released_scalers/` writes
+`tests/AiDotNet.Tests/IntegrationTests/Preprocessing/ReferenceData/released_scalers.json`: every scaler that release
+0.236.1 could save, as that release wrote it, with its output. `TransformerPersistenceTests` loads those files, so a
+change to the saved format that breaks existing files fails. It references the package, not this source tree:
+
+```bash
+cd scripts/reference-fixtures/released_scalers
+dotnet run -c Release -- ../../../tests/AiDotNet.Tests/IntegrationTests/Preprocessing/ReferenceData/released_scalers.json
+```

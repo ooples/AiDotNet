@@ -847,9 +847,7 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// var backend = new NCCLCommunicationBackend&lt;double&gt;();
     /// var config = new ShardingConfiguration&lt;double&gt;(backend)
     /// {
-    ///     AutoSyncGradients = true,
-    ///     MinimumParameterGroupSize = 2048,
-    ///     EnableGradientCompression = true
+    ///     GradientBucketSizeBytes = 50 * 1024 * 1024
     /// };
     /// var result = builder
     ///     .ConfigureDistributedTraining(
@@ -858,6 +856,21 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     ///         configuration: config)  // Full control over all options
     ///     .Build(xTrain, yTrain);
     /// </code>
+    /// </para>
+    /// <para>
+    /// With in-memory data, <c>BatchSize</c> counts rows per process. N processes normally match one process with
+    /// a batch N times as large. Batch normalization uses local statistics on each process, so its results can differ
+    /// from the combined batch. If every process loads the same rows in the same order, each trains on its share.
+    /// If every process loads different rows, they are joined first and every process holds all the rows. Any
+    /// mixture is an error. Use a streaming loader for data that must stay apart.
+    /// </para>
+    /// <para>
+    /// <b>Not supported yet:</b> the build throws a <see cref="NotSupportedException"/> for the strategies
+    /// <c>PipelineParallel</c> and <c>TensorParallel</c>, for <c>AutoSyncGradients = false</c>, and for settings of
+    /// <paramref name="configuration"/> that would have no effect: gradient compression, the minimum parameter group size,
+    /// CPU offload and the learning rate, which belongs on the optimizer.
+    /// With in-memory data on several processes it also throws for a network with its own learning rule, objective or
+    /// <c>Train</c>.
     /// </para>
     /// </remarks>
     /// <param name="backend">Communication backend. If null, uses InMemoryCommunicationBackend.</param>
@@ -1982,6 +1995,35 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// <param name="features">The training inputs.</param>
     /// <param name="labels">The training targets.</param>
     /// <param name="rowData">The per-row data, in the row order of <paramref name="features"/>.</param>
+    /// <param name="cancellationToken">A token that cancels the build.</param>
+    /// <returns>The built result.</returns>
+    /// <remarks>
+    /// The settings follow their rows through the split. A given validation set takes the place of the rows the build
+    /// would otherwise hold out for validation. A setting the model cannot use is an error.
+    /// </remarks>
+    Task<AiModelResult<T, TInput, TOutput>> BuildAsync(
+        TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Builds the model against data supplied directly, with sample weights or other per-row data, blocking until the
+    /// build completes.
+    /// </summary>
+    /// <param name="features">The training inputs.</param>
+    /// <param name="labels">The training targets.</param>
+    /// <param name="rowData">The per-row data, in the row order of <paramref name="features"/>.</param>
+    /// <returns>The built result.</returns>
+    AiModelResult<T, TInput, TOutput> Build(
+        TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput> rowData);
+
+    /// <summary>
+    /// Builds the model against data supplied directly, optionally with sample weights or other per-row data.
+    /// </summary>
+    /// <param name="features">The training inputs.</param>
+    /// <param name="labels">The training targets.</param>
+    /// <param name="rowData">
+    /// The per-row data, in the row order of <paramref name="features"/>, or null for none.
+    /// </param>
     /// <param name="cancellationToken">A token that cancels the build.</param>
     /// <returns>The built result.</returns>
     /// <remarks>

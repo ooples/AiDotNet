@@ -129,9 +129,6 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
     private readonly GAMLSSOptions _options;
 
     /// <inheritdoc/>
-    public override ModelOptions GetOptions() => _options;
-
-    /// <inheritdoc/>
     public override int NumberOfTrees => 1;
 
     /// <summary>

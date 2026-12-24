@@ -34,6 +34,15 @@ internal sealed record Wav2Vec2Configuration
     /// </summary>
     public int PositionalConvLayers { get; init; }
 
+    /// <summary>
+    /// Whether attention subtracts a cost that grows with the distance between two frames, with a learned scale per head (ALiBi), as data2vec
+    /// 2.0 does. Such a network has no mask embedding: it leaves masked frames out.
+    /// </summary>
+    public bool DistanceBias { get; init; }
+
+    /// <summary>Learned tokens before the frames, which attention sees at no distance, as emotion2vec has them. No output includes them.</summary>
+    public int LeadingTokens { get; init; }
+
     /// <summary>Pre-norm encoder layers with a final norm (LARGE-LV60) instead of post-norm layers (BASE).</summary>
     public bool StableLayerNorm { get; init; }
 
@@ -53,7 +62,7 @@ internal sealed record Wav2Vec2Configuration
     /// <summary>How a dropped layer leaves the training step (see <see cref="LayerDropPolicy"/>).</summary>
     public LayerDropPolicy LayerDropPolicy { get; init; } = LayerDropPolicy.SkipLayer;
 
-    /// <summary>SpecAugment time masking during training: the probability a frame starts a masked span.</summary>
+    /// <summary>SpecAugment target fraction of masked frames, before span rounding, overlap and minimum counts.</summary>
     public double MaskTimeProbability { get; init; } = 0.05;
     public int MaskTimeLength { get; init; } = 10;
     public int MaskTimeMinMasks { get; init; } = 2;
@@ -99,11 +108,24 @@ internal sealed class Wav2Vec2Network<T>
     public Wav2Vec2Network(IEngine engine, List<LayerBase<T>> layers, Wav2Vec2Configuration configuration)
     {
         _engine = engine;
-        Configuration = configuration;
+        Configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         var c = configuration;
+        if (c.ConvDims is null || c.ConvKernels is null || c.ConvStrides is null)
+            throw new ArgumentNullException(nameof(configuration), "Convolution dimensions, kernels and strides are required.");
         if (c.ConvDims.Length == 0 || c.ConvDims.Length != c.ConvKernels.Length || c.ConvDims.Length != c.ConvStrides.Length)
             throw new ArgumentException("The feature encoder needs matching conv dims, kernels and strides.");
-        if (c.HiddenSize % c.Heads != 0) throw new ArgumentException($"The width {c.HiddenSize} must divide into {c.Heads} heads.");
+        if (Array.Exists(c.ConvStrides, stride => stride <= 0))
+            throw new ArgumentOutOfRangeException(nameof(configuration), "Convolution strides must be positive.");
+        if (Array.Exists(c.ConvDims, width => width <= 0) || Array.Exists(c.ConvKernels, kernel => kernel <= 0))
+            throw new ArgumentOutOfRangeException(nameof(configuration), "Convolution dimensions and kernels must be positive.");
+        if (c.LeadingTokens < 0)
+            throw new ArgumentOutOfRangeException(nameof(configuration), "The number of leading tokens cannot be negative.");
+        if (c.Heads <= 0 || c.HiddenSize <= 0 || c.HiddenSize % c.Heads != 0)
+            throw new ArgumentException($"The width {c.HiddenSize} must divide into {c.Heads} positive-width heads.", nameof(configuration));
+        UtteranceHead<T>.ValidateDropout(c.FeatureProjectionDropout, nameof(c.FeatureProjectionDropout));
+        UtteranceHead<T>.ValidateDropout(c.HiddenDropout, nameof(c.HiddenDropout));
+        UtteranceHead<T>.ValidateDropout(c.AttentionDropout, nameof(c.AttentionDropout));
+        UtteranceHead<T>.ValidateDropout(c.ActivationDropout, nameof(c.ActivationDropout));
         // transformers adds the adapter only to Wav2Vec2EncoderLayerStableLayerNorm.
         if (c.AdapterAttentionDim < 0 || (c.AdapterAttentionDim > 0 && !c.StableLayerNorm))
             throw new ArgumentException("An attention adapter needs a positive width and the stable-layer-norm encoder.");
@@ -126,7 +148,11 @@ internal sealed class Wav2Vec2Network<T>
         }
         ProjectionNorm = Norm(c.ConvDims[^1]);
         Projection = Linear(c.HiddenSize);
-        MaskEmbedding = Own(new BiasFreeLinearLayer<T>(1, c.HiddenSize));
+        MaskEmbedding = new BiasFreeLinearLayer<T>(1, c.HiddenSize);
+        if (!c.DistanceBias) layers.Add(MaskEmbedding);
+        FirstEncoderLayer = layers.Count;
+        if (c.DistanceBias) DistanceScale = Own(new BiasFreeLinearLayer<T>(1, c.Heads));
+        if (c.LeadingTokens > 0) LeadingTokens = Own(new BiasFreeLinearLayer<T>(1, checked(c.LeadingTokens * c.HiddenSize)));
         if (c.PositionalConvLayers > 0)
             for (int i = 0; i < c.PositionalConvLayers; i++)
                 PositionalConvStack.Add(Own(new GroupedConv1DLayer<T>(c.HiddenSize, c.PositionalConvKernel, c.PositionalConvGroups)));
@@ -163,6 +189,15 @@ internal sealed class Wav2Vec2Network<T>
 
     /// <summary>The learned embedding that replaces masked frames (a [1 → H] map of a constant one).</summary>
     public BiasFreeLinearLayer<T> MaskEmbedding { get; }
+
+    /// <summary>The scale of every head's distance cost (a [1 → heads] map of a constant one); null without <see cref="Wav2Vec2Configuration.DistanceBias"/>.</summary>
+    public BiasFreeLinearLayer<T>? DistanceScale { get; }
+
+    /// <summary>The learned tokens (a [1 → tokens · H] map of a constant one); null without <see cref="Wav2Vec2Configuration.LeadingTokens"/>.</summary>
+    public BiasFreeLinearLayer<T>? LeadingTokens { get; }
+
+    /// <summary>The first of the owner's layers after the features and their projection.</summary>
+    public int FirstEncoderLayer { get; }
 
     public Wav2Vec2PositionalConvLayer<T>? PositionalConv { get; }
 
@@ -202,16 +237,8 @@ internal sealed class Wav2Vec2Network<T>
         bool[,]? mask = null, double? maskProbability = null, double featureGradientScale = 1.0)
     {
         var c = Configuration;
-        // [S], [B, S], or [B, …] with every trailing axis read as samples.
-        var x = audio.Rank == 1 ? _engine.Reshape(audio, new[] { 1, audio.Shape[0] })
-            : audio.Rank == 2 ? audio
-            : _engine.Reshape(audio, new[] { audio.Shape[0], audio.Length / audio.Shape[0] });
-        int batch = x.Shape[0];
-        if (Frames(x.Shape[1]) <= 0)
-            throw new ArgumentException($"{x.Shape[1]} samples are fewer than the feature encoder's receptive field.", nameof(audio));
-        var h = _engine.Reshape(x, new[] { batch, x.Shape[1], 1 });                                              // [B, S, 1]
-        using (freezeFeatureEncoder ? new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>() : null)
-            for (int i = 0; i < ConvLayers.Count; i++) h = ConvBlock(ConvLayers[i], h, c.ConvKernels[i], c.ConvStrides[i]);
+        var h = Convolve(audio, freezeFeatureEncoder);
+        int batch = h.Shape[0];
         if (featureGradientScale != 1.0 && !freezeFeatureEncoder)
         {
             // GradMultiply: the value unchanged, the gradient scaled.
@@ -271,16 +298,157 @@ internal sealed class Wav2Vec2Network<T>
         return new Output(hidden, features, states, raw, applied);
     }
 
+    // The feature encoder's convolutions, [B, L, C].
+    private Tensor<T> Convolve(Tensor<T> audio, bool freeze = false)
+    {
+        var c = Configuration;
+        // [S], [B, S], or [B, …] with every trailing axis read as samples.
+        var x = audio.Rank == 1 ? _engine.Reshape(audio, new[] { 1, audio.Shape[0] })
+            : audio.Rank == 2 ? audio
+            : _engine.Reshape(audio, new[] { audio.Shape[0], audio.Length / audio.Shape[0] });
+        int batch = x.Shape[0];
+        if (Frames(x.Shape[1]) <= 0)
+            throw new ArgumentException($"{x.Shape[1]} samples are fewer than the feature encoder's receptive field.", nameof(audio));
+        var h = _engine.Reshape(x, new[] { batch, x.Shape[1], 1 });                                              // [B, S, 1]
+        using (freeze ? new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>() : null)
+            for (int i = 0; i < ConvLayers.Count; i++) h = ConvBlock(ConvLayers[i], h, c.ConvKernels[i], c.ConvStrides[i]);
+        return h;
+    }
+
+    /// <summary>Audio as waveforms <c>[B, S]</c>, each brought to mean 0 and variance 1 if <paramref name="normalize"/>.</summary>
+    internal static Tensor<T> Waveforms(IEngine engine, Tensor<T> audio, bool normalize)
+    {
+        int batch = audio.Rank == 1 ? 1 : audio.Shape[0];
+        var x = engine.Reshape(audio, new[] { batch, audio.Length / batch });
+        if (!normalize) return x;
+        Tensor<T> Wide(Tensor<T> value) => engine.TensorBroadcastTo(value, x._shape);
+        var centered = engine.TensorSubtract(x, Wide(engine.ReduceMean(x, new[] { 1 }, keepDims: true)));
+        var variance = engine.ReduceMean(engine.TensorMultiply(centered, centered), new[] { 1 }, keepDims: true);
+        return engine.TensorDivide(centered, Wide(engine.TensorSqrt(engine.TensorAddScalar(variance, NumOps.FromDouble(1e-5)))));
+    }
+
+    /// <summary>The projected features <c>[B, L, H]</c> of waveforms, before any position is added.</summary>
+    internal Tensor<T> LocalFeatures(Tensor<T> audio) => Dense(Projection, ProjectionNorm.Forward(Convolve(audio)));
+
+    /// <summary>
+    /// The encoder's output for features <c>[B, L, H]</c>: <c>[B, L, H]</c>, or <c>[R, visible, H]</c> of the frames that each of the R
+    /// <paramref name="masks"/> leaves, where R is a multiple of B and every mask hides equally many.
+    /// </summary>
+    /// <param name="local">The projected features.</param>
+    /// <param name="masks">The hidden frames <c>[R, L]</c>, or null for none.</param>
+    /// <param name="training">Whether to drop values and layers.</param>
+    /// <param name="random">The generator of what is dropped.</param>
+    /// <param name="feedForwards">Collects every layer's feed-forward output.</param>
+    /// <param name="states">Collects the first layer's input and every layer's output.</param>
+    internal Tensor<T> Contextualize(Tensor<T> local, bool[,]? masks, bool training, Random random, List<Tensor<T>>? feedForwards = null, List<Tensor<T>>? states = null)
+    {
+        var c = Configuration;
+        int batch = local.Shape[0], length = local.Shape[1], width = c.HiddenSize;
+        Tensor<T> x;
+        int[][] frames;
+        if (masks is null)
+        {
+            x = _engine.TensorAdd(local, PositionalEmbedding(local));
+            frames = new[] { Enumerable.Range(0, length).ToArray() };
+        }
+        else
+        {
+            int rows = masks.GetLength(0);
+            if (rows % batch != 0 || masks.GetLength(1) != length) throw new ArgumentException($"The masks must be [multiple of {batch}, {length}].", nameof(masks));
+            frames = Enumerable.Range(0, rows).Select(r => Enumerable.Range(0, length).Where(t => !masks[r, t]).ToArray()).ToArray();
+            int visible = frames[0].Length;
+            if (visible == 0 || frames.Any(f => f.Length != visible)) throw new ArgumentException("Every mask must leave equally many frames, at least one.", nameof(masks));
+            var shown = new double[rows * length];
+            var places = new int[rows * visible];
+            for (int r = 0; r < rows; r++)
+                for (int i = 0; i < visible; i++)
+                {
+                    places[(r * visible) + i] = (r * length) + frames[r][i];
+                    shown[(r * length) + frames[r][i]] = 1;
+                }
+
+            x = Copies(_engine, local, rows / batch);
+            x = _engine.TensorMultiply(x, _engine.TensorBroadcastTo(new Tensor<double>(shown, new[] { rows, length, 1 }).Cast<T>(), x._shape));
+            x = _engine.TensorAdd(x, PositionalEmbedding(x));
+            x = _engine.Reshape(_engine.TensorGather(_engine.Reshape(x, new[] { rows * length, width }), new Tensor<int>(new[] { places.Length }, new Vector<int>(places)), axis: 0),
+                new[] { rows, visible, width });
+        }
+
+        int tokens = LeadingTokens is null ? 0 : c.LeadingTokens;
+        if (LeadingTokens is not null)
+        {
+            var values = _engine.Reshape(LeadingTokens.Forward(Tensor<T>.CreateDefault(new[] { 1, 1 }, NumOps.One)), new[] { 1, tokens, width });
+            x = _engine.TensorConcatenate(new[] { _engine.TensorTile(values, new[] { x.Shape[0], 1, 1 }), x }, 1);
+        }
+
+        Tensor<T> Frames(Tensor<T> y) => tokens == 0 ? y : _engine.TensorSlice(y, new[] { 0, tokens, 0 }, new[] { y.Shape[0], y.Shape[1] - tokens, width });
+        x = Drop(EncoderNorm.Forward(x), c.HiddenDropout, training, random);
+        states?.Add(Frames(x));
+        var bias = DistanceCost(frames, x.Shape[0], tokens);
+        foreach (var layer in EncoderLayers)
+        {
+            if (!(training && c.LayerDrop > 0 && random.NextDouble() < c.LayerDrop))
+            {
+                x = Encode(layer, x, training, random, bias, feedForwards);
+                if (feedForwards is not null) feedForwards[^1] = Frames(feedForwards[^1]);
+            }
+
+            states?.Add(Frames(x));
+        }
+
+        return Frames(x);
+    }
+
+    /// <summary>Every row of <c>[B, L, H]</c> <paramref name="copies"/> times in a row.</summary>
+    internal static Tensor<T> Copies(IEngine engine, Tensor<T> x, int copies)
+    {
+        if (copies == 1) return x;
+        int batch = x.Shape[0], length = x.Shape[1], width = x.Shape[2];
+        var wide = engine.TensorTile(engine.Reshape(x, new[] { batch, 1, length, width }), new[] { 1, copies, 1, 1 });
+        return engine.Reshape(wide, new[] { batch * copies, length, width });
+    }
+
+    // What attention adds for frames that lie apart, [batch · heads, N, N]: −slope · scale · |i − j|, and nothing for the tokens before them.
+    // One row of frames serves the whole batch.
+    private Tensor<T>? DistanceCost(int[][] frames, int batch, int tokens)
+    {
+        if (DistanceScale is null) return null;
+        int heads = Configuration.Heads, count = tokens + frames[0].Length, rows = frames.Length;
+        var slopes = AlibiSlopes(heads);
+        var values = new double[rows * heads * count * count];
+        int at = 0;
+        foreach (var row in frames)
+            foreach (double slope in slopes)
+                for (int i = 0; i < count; i++)
+                    for (int j = 0; j < count; j++, at++)
+                        if (i >= tokens && j >= tokens) values[at] = -slope * Math.Abs(row[i - tokens] - row[j - tokens]);
+        var shape = new[] { rows, heads, count, count };
+        var scale = _engine.ReLU(DistanceScale.Forward(Tensor<T>.CreateDefault(new[] { 1, 1 }, NumOps.One)));
+        var cost = _engine.TensorMultiply(new Tensor<double>(values, shape).Cast<T>(), _engine.TensorBroadcastTo(_engine.Reshape(scale, new[] { 1, heads, 1, 1 }), shape));
+        if (rows != batch) cost = _engine.TensorTile(cost, new[] { batch, 1, 1, 1 });
+        return _engine.Reshape(cost, new[] { batch * heads, count, count });
+    }
+
+    /// <summary>ALiBi's slopes (Press et al. 2022): 2^(−8i/heads), and for other head counts than powers of two every second one of twice as many after those.</summary>
+    internal static double[] AlibiSlopes(int heads)
+    {
+        int power = 1;
+        while (power * 2 <= heads) power *= 2;
+        var slopes = Enumerable.Range(1, power).Select(i => Math.Pow(2, -8.0 * i / power));
+        if (power < heads) slopes = slopes.Concat(AlibiSlopes(2 * power).Where((_, i) => i % 2 == 0).Take(heads - power));
+        return slopes.ToArray();
+    }
+
     // ------------------------------------------------------------------ building blocks
 
-    private Tensor<T> Dense(LayerBase<T> layer, Tensor<T> x)
+    internal Tensor<T> Dense(LayerBase<T> layer, Tensor<T> x)
     {
         int batch = x.Shape[0], length = x.Shape[1];
         var y = layer.Forward(_engine.Reshape(x, new[] { batch * length, x.Shape[2] }));
         return _engine.Reshape(y, new[] { batch, length, y.Shape[1] });
     }
 
-    private Tensor<T> Drop(Tensor<T> x, double rate, bool training, Random random)
+    internal Tensor<T> Drop(Tensor<T> x, double rate, bool training, Random random)
     {
         if (!training || rate <= 0) return x;
         // The mask is a per-step draw, so a compiled training plan redraws it on every replay.
@@ -319,13 +487,14 @@ internal sealed class Wav2Vec2Network<T>
         return _engine.Reshape(_engine.TensorPermute(y, new[] { 0, 2, 1, 3 }), new[] { batch * heads, length, e });
     }
 
-    private Tensor<T> Attention(EncoderLayer l, Tensor<T> x, bool training, Random random)
+    private Tensor<T> Attention(EncoderLayer l, Tensor<T> x, bool training, Random random, Tensor<T>? bias = null)
     {
         int batch = x.Shape[0], length = x.Shape[1], heads = Configuration.Heads, e = Configuration.HiddenSize / heads;
         var q = Heads(l.Query, x);
         var k = Heads(l.Key, x);
         var v = Heads(l.Value, x);
         var scores = _engine.TensorMultiplyScalar(_engine.BatchMatMul(q, _engine.TensorPermute(k, new[] { 0, 2, 1 })), NumOps.FromDouble(1.0 / Math.Sqrt(e)));
+        if (bias is not null) scores = _engine.TensorAdd(scores, bias);
         var weights = Drop(_engine.Softmax(scores, axis: 2), Configuration.AttentionDropout, training, random);
         var context = _engine.Reshape(_engine.BatchMatMul(weights, v), new[] { batch, heads, length, e });
         var merged = _engine.Reshape(_engine.TensorPermute(context, new[] { 0, 2, 1, 3 }), new[] { batch, length, heads * e });
@@ -342,7 +511,7 @@ internal sealed class Wav2Vec2Network<T>
     }
 
     // (x - mean) / sqrt(var + eps) over the last axis, the population variance, as nn.LayerNorm(elementwise_affine=False).
-    private Tensor<T> NormalizeLastAxis(Tensor<T> x)
+    internal Tensor<T> NormalizeLastAxis(Tensor<T> x)
     {
         int last = x.Rank - 1, width = x.Shape[last];
         var inverseWidth = new Tensor<T>(new[] { 1 }, new Vector<T>(new[] { NumOps.FromDouble(1.0 / width) }));
@@ -360,7 +529,7 @@ internal sealed class Wav2Vec2Network<T>
         return Drop(Dense(l.FeedForwardOutput, hidden), c.HiddenDropout, training, random);
     }
 
-    private Tensor<T> Encode(EncoderLayer l, Tensor<T> x, bool training, Random random)
+    private Tensor<T> Encode(EncoderLayer l, Tensor<T> x, bool training, Random random, Tensor<T>? bias = null, List<Tensor<T>>? feedForwards = null)
     {
         var c = Configuration;
         if (c.StableLayerNorm)
@@ -371,8 +540,10 @@ internal sealed class Wav2Vec2Network<T>
                 x = _engine.TensorAdd(x, Dense(a.Up, _engine.ReLU(Dense(a.Down, a.Norm.Forward(x)))));
             return x;
         }
-        x = l.AttentionNorm.Forward(_engine.TensorAdd(x, Drop(Attention(l, x, training, random), c.HiddenDropout, training, random)));
-        return l.FinalNorm.Forward(_engine.TensorAdd(x, FeedForward(l, x, training, random)));
+        x = l.AttentionNorm.Forward(_engine.TensorAdd(x, Drop(Attention(l, x, training, random, bias), c.HiddenDropout, training, random)));
+        var feedForward = FeedForward(l, x, training, random);
+        feedForwards?.Add(feedForward);
+        return l.FinalNorm.Forward(_engine.TensorAdd(x, feedForward));
     }
 
     /// <summary>
@@ -513,8 +684,23 @@ internal sealed class Wav2Vec2Network<T>
             var direction = Gaussian(c.HiddenSize * perGroup * c.PositionalConvKernel, 2 * Math.Sqrt(1.0 / ((double)c.PositionalConvKernel * c.HiddenSize)));
             LoadPositional(direction, null, new double[c.HiddenSize]);
         }
+        if (LeadingTokens is not null)
+        {
+            // The first token starts at zero, the others from N(0, 1).
+            int drawn = 0;
+            TorchParameters.Linear(LeadingTokens, 1, checked(c.LeadingTokens * c.HiddenSize), () => drawn++ < c.HiddenSize ? 0 : random.NextGaussian());
+        }
+
+        if (DistanceScale is not null)
+        {
+            // data2vec 2.0 in fairseq: PyTorch's own U(±1/√fan-in) for the positional convolutions, and scales of one.
+            double positionBound = 1.0 / Math.Sqrt((double)perGroup * c.PositionalConvKernel);
+            double[] Even(int count) => Enumerable.Range(0, count).Select(_ => positionBound * ((2 * random.NextDouble()) - 1)).ToArray();
+            foreach (var conv in PositionalConvStack) LoadGroupedConv(conv, Even(checked(c.HiddenSize * perGroup * c.PositionalConvKernel)), Even(c.HiddenSize));
+            TorchParameters.Linear(DistanceScale, 1, c.Heads, () => 1);
+        }
         // Data2VecAudioPositionalConvLayer: Kaiming-normal weight (fan-in (C/G)·K), zero bias.
-        foreach (var conv in PositionalConvStack)
+        else foreach (var conv in PositionalConvStack)
             LoadGroupedConv(conv, Gaussian(checked(c.HiddenSize * perGroup * c.PositionalConvKernel), Math.Sqrt(2.0 / ((double)perGroup * c.PositionalConvKernel))),
                 new double[c.HiddenSize]);
         foreach (var l in EncoderLayers)

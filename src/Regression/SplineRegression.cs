@@ -157,9 +157,9 @@ public partial class SplineRegression<T> : NonLinearRegressionBase<T>
     /// </para>
     /// </remarks>
     public SplineRegression(SplineRegressionOptions? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-    : base(options ??= new SplineRegressionOptions(), regularization)
+    : base(options, regularization)
     {
-        _options = options;
+        _options = options ?? new SplineRegressionOptions();
         _knots = new List<Vector<T>>();
         _coefficients = new Vector<T>(0);
     }

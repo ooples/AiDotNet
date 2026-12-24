@@ -85,6 +85,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         writer.Write(trial.Epochs);
         writer.Write(trial.ConfiguredEpochs);
         writer.Write(trial.Stopped);
+        trial.Best.Save(writer);
         var models = new ModelWriter();
         models.Write(writer, trial.Model, optimizer);
         using (ModelPersistenceGuard.InternalOperation())
@@ -100,6 +101,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int epochs = reader.ReadInt32();
         int configured = reader.ReadInt32();
         bool stopped = reader.ReadBoolean();
+        var best = BestEpoch.Load(reader);
         var models = new ModelReader();
         models.Read(reader, model);
         installed = OptimizerOf(model, installed);
@@ -109,7 +111,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         using (ModelPersistenceGuard.InternalOperation()) optimizer.LoadRun(reader, models.Read, data.Split);
-        return new TrialCheckpoint(model, optimizer, Untested(model), epochs, configured, stopped);
+        return new TrialCheckpoint(model, optimizer, Untested(best.Best(model, epochs)), epochs, configured, stopped, best);
     }
 
     // A network that brings its own optimizer may have made a new one while it was loaded.

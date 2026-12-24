@@ -50,7 +50,7 @@ namespace AiDotNet.VisionLanguage.Editing;
 /// var model = new EmuEdit&lt;double&gt;();
 ///
 /// // Or start from its options and change what you need.
-/// var configured = new EmuEdit&lt;double&gt;(options: new EmuEditOptions&lt;double&gt;());
+/// var configured = new EmuEdit&lt;double&gt;(options: new EmuEditOptions());
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -86,7 +86,7 @@ public partial class EmuEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<
 
     #region Fields
 
-    private readonly EmuEditOptions<T> _editOptions;
+    private readonly EmuEditOptions _editOptions;
     private UNetNoisePredictor<T> _unet;
     private StandardVAE<T> _vae;
 
@@ -116,8 +116,8 @@ public partial class EmuEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<
     /// <inheritdoc />
     public override int LatentChannels => LATENT_CHANNELS;
 
-    /// <summary>Width of the instruction tokens the denoiser attends to.</summary>
-    public int EmbeddingDimension => _editOptions.CrossAttentionDim;
+    /// <summary>Width of the decoder whose tokens the edit head consumes.</summary>
+    public int EmbeddingDimension => _editOptions.DecoderDim;
 
     /// <summary>Edge length of the produced image.</summary>
     public int OutputImageSize => _editOptions.OutputImageSize;
@@ -135,24 +135,32 @@ public partial class EmuEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<
     /// <summary>Creates an Emu Edit model.</summary>
     /// <param name="architecture">Optional architecture; a default is supplied when omitted.</param>
     /// <param name="options">Emu Edit options. Defaults follow the paper.</param>
+    /// <param name="diffusionOptions">Diffusion schedule; defaults to the StableDiffusion schedule.</param>
     /// <param name="scheduler">Noise scheduler; defaults to the StableDiffusion scheduler.</param>
     /// <param name="unet">Optional pre-built denoiser.</param>
     /// <param name="vae">Optional pre-built VAE.</param>
     /// <param name="seed">Optional seed for reproducible initialization.</param>
     public EmuEdit(
         NeuralNetworkArchitecture<T>? architecture = null,
-        EmuEditOptions<T>? options = null,
+        EmuEditOptions? options = null,
+        DiffusionModelOptions<T>? diffusionOptions = null,
         INoiseScheduler<T>? scheduler = null,
         UNetNoisePredictor<T>? unet = null,
         StandardVAE<T>? vae = null,
         int? seed = null)
         : base(
-            options ??= new EmuEditOptions<T>(),
-            scheduler ?? new EulerDiscreteScheduler<T>(options.CreateSchedulerConfig()),
+            diffusionOptions ?? new DiffusionModelOptions<T>
+            {
+                TrainTimesteps = 1000,
+                BetaStart = 0.00085,
+                BetaEnd = 0.012,
+                BetaSchedule = BetaSchedule.ScaledLinear
+            },
+            scheduler ?? new EulerDiscreteScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
             architecture)
     {
-        _editOptions = options;
-        InitializeComponents(unet, vae, seed ?? _editOptions.Seed);
+        _editOptions = options ?? new EmuEditOptions();
+        InitializeComponents(unet, vae, seed);
     }
 
     [MemberNotNull(nameof(_unet), nameof(_vae), nameof(_guidance))]
@@ -162,26 +170,25 @@ public partial class EmuEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<
             architecture: Architecture,
             inputChannels: INPUT_CHANNELS,
             outputChannels: LATENT_CHANNELS,
-            baseChannels: PredictorSize.BaseChannels ?? _editOptions.UNetBaseChannels,
+            baseChannels: _editOptions.UNetBaseChannels,
             channelMultipliers: _editOptions.UNetChannelMultipliers,
-            numResBlocks: PredictorSize.NumResBlocks ?? _editOptions.UNetNumResBlocks,
+            numResBlocks: _editOptions.UNetNumResBlocks,
             attentionResolutions: _editOptions.UNetAttentionResolutions,
             contextDim: _editOptions.CrossAttentionDim,
-            numHeads: PredictorSize.NumHeads ?? 8,
             seed: seed);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: VaeSize.BaseChannels ?? _editOptions.VaeBaseChannels,
+            baseChannels: _editOptions.VaeBaseChannels,
             channelMultipliers: _editOptions.VaeChannelMultipliers,
-            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? _editOptions.VaeNumResBlocksPerLevel,
+            numResBlocksPerLevel: _editOptions.VaeNumResBlocksPerLevel,
             latentScaleFactor: 0.18215,
             seed: seed);
 
         _guidance = new InstructionEditGuidance<T>(_editOptions.VocabSize, _editOptions.MaxSequenceLength,
             _editOptions.CrossAttentionDim, _editOptions.NumHeads, _editOptions.EditHeadLayers,
-            _editOptions.DropoutRate, taskCount: _editOptions.EnablePreciseEditing ? EmuTaskCount : 0);
+            _editOptions.DropoutRate, taskCount: EmuTaskCount);
     }
 
     /// <inheritdoc />
@@ -197,11 +204,8 @@ public partial class EmuEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<
             RegisterParameterComponent(block);
         }
 
-        if (_guidance.TaskClassifier is { } classifier && _guidance.TaskEmbedding is { } embedding)
-        {
-            RegisterParameterComponent(classifier);
-            RegisterParameterComponent(embedding);
-        }
+        RegisterParameterComponent(_guidance.TaskClassifier);
+        RegisterParameterComponent(_guidance.TaskEmbedding);
     }
 
     #endregion
@@ -339,8 +343,6 @@ public partial class EmuEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<
 
     /// <inheritdoc />
     public override ModelOptions GetOptions() => _editOptions;
-
-    private protected override double DefaultWeightDecay => _editOptions.WeightDecay;
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()

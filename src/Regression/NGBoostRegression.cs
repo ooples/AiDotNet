@@ -116,10 +116,10 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <param name="options">Configuration options for the algorithm.</param>
     /// <param name="regularization">Optional regularization strategy.</param>
     public NGBoostRegression(NGBoostRegressionOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options ??= new NGBoostRegressionOptions<T>(), regularization)
+        : base(options, regularization)
     {
         _scalings = new Vector<T>(0);
-        _options = options;
+        _options = options ?? new NGBoostRegressionOptions<T>();
         _trees = [];
         _initialParameters = new Vector<T>(0);
         _numParams = 0;

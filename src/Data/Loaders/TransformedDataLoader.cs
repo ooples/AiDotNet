@@ -26,6 +26,10 @@ namespace AiDotNet.Data.Loaders;
 /// A model built from this loader remembers the transform and applies it to the inputs of <c>Predict</c>, also after
 /// saving and loading; see <see cref="TransformNewInputs"/>. It comes before the steps of <c>ConfigurePreprocessing</c>.
 /// </para>
+/// <para>
+/// <c>AiModelBuilder.BuildAsync</c> does not accept this loader, because the built model would not apply the transform to
+/// new rows. Use <c>ConfigurePreprocessing</c> on the builder, which applies to training rows and to new rows alike.
+/// </para>
 /// <para><b>For Beginners:</b> Use this to add normalization, scaling, or other preprocessing
 /// to any existing data loader without modifying the original loader:
 /// <code>

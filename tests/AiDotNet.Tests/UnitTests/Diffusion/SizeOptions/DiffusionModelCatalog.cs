@@ -49,7 +49,7 @@ internal static class DiffusionModelCatalog
     /// <param name="options">The diffusion options to pass, or null for the default.</param>
     /// <param name="boundOtherOptions">
     /// Also pass generated test-scale bounds for the constructor's other options parameters, as the generated sweeps do
-    /// and for a model's own settings when its options class derives from the diffusion options.
+    /// (SmartEdit's SmartEditOptions, MGIE's MGIEOptions).
     /// </param>
     internal static DiffusionModelBase<float> Build(Type openType, DiffusionModelOptions<float>? options, bool boundOtherOptions = false)
     {
@@ -60,10 +60,10 @@ internal static class DiffusionModelCatalog
         var arguments = parameters.Select(p => p.DefaultValue).ToArray();
         if (options is not null)
         {
-            int slot = Array.FindIndex(parameters, p => TakesDiffusionOptions(p.ParameterType));
+            int slot = Array.FindIndex(parameters, p => p.ParameterType == typeof(DiffusionModelOptions<float>));
             if (slot < 0)
                 throw new InvalidOperationException($"{closed.Name} takes no DiffusionModelOptions, so its sizes cannot be set.");
-            arguments[slot] = OptionsFor(parameters[slot].ParameterType, options, boundOtherOptions);
+            arguments[slot] = options;
         }
 
         if (boundOtherOptions)
@@ -71,7 +71,7 @@ internal static class DiffusionModelCatalog
             for (int i = 0; i < parameters.Length; i++)
             {
                 var type = Nullable.GetUnderlyingType(parameters[i].ParameterType) ?? parameters[i].ParameterType;
-                if (TakesDiffusionOptions(type) || !type.IsClass || type == typeof(string)
+                if (type == typeof(DiffusionModelOptions<float>) || !type.IsClass || type == typeof(string)
                     || !type.Name.EndsWith("Options", StringComparison.Ordinal))
                     continue;
                 if (AiDotNet.Testing.ModelTestScale.CreateBoundedOptions(type) is { } bounded)
@@ -90,29 +90,11 @@ internal static class DiffusionModelCatalog
         }
     }
 
-    private static bool TakesDiffusionOptions(Type type) => typeof(DiffusionModelOptions<float>).IsAssignableFrom(type);
-
-    /// <summary>The model's own options class (MGIEOptions, UniVSTOptions) with the diffusion settings passed.</summary>
-    private static DiffusionModelOptions<float> OptionsFor(Type type, DiffusionModelOptions<float> passed, bool bounded)
-    {
-        if (type == typeof(DiffusionModelOptions<float>)) return passed;
-        var own = (DiffusionModelOptions<float>)((bounded ? AiDotNet.Testing.ModelTestScale.CreateBoundedOptions(type) : null)
-            ?? Activator.CreateInstance(type) ?? throw new InvalidOperationException($"{type.Name} could not be created."));
-        var unset = new DiffusionModelOptions<float>();
-        foreach (var property in typeof(DiffusionModelOptions<float>).GetProperties().Where(p => p.CanRead && p.CanWrite))
-        {
-            object? value = property.GetValue(passed);
-            if (value is ModelOptions || !Equals(value, property.GetValue(unset))) property.SetValue(own, value);
-        }
-
-        return own;
-    }
-
     /// <summary>The all-optional constructor taking diffusion options, else the widest all-optional one.</summary>
     private static ConstructorInfo? AllOptionalConstructor(Type closed) =>
         closed.GetConstructors()
             .Where(c => c.GetParameters().All(p => p.HasDefaultValue))
-            .OrderByDescending(c => c.GetParameters().Any(p => TakesDiffusionOptions(p.ParameterType)))
+            .OrderByDescending(c => c.GetParameters().Any(p => p.ParameterType == typeof(DiffusionModelOptions<float>)))
             .ThenByDescending(c => c.GetParameters().Length)
             .FirstOrDefault();
 
@@ -446,7 +428,7 @@ internal static class DiffusionModelCatalog
         // diffusers 0.43 from_config: UNet2DConditionModel from the stabilityai/stable-diffusion-xl-base-1.0 unet config (2,567,463,684) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
         ["AiDotNet.Diffusion.TextToImage.SDXLModel"] = 2651117547L,
         // Unverified: the default build's count; no reference config has been checked for this model.
-        ["AiDotNet.Diffusion.TextToImage.StableCascadeModel"] = 2611707075L,
+        ["AiDotNet.Diffusion.TextToImage.StableCascadeModel"] = 2611628731L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.TextToImage.StableDiffusion15Model"] = 943174827L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the sd2-community/stable-diffusion-2-1 unet config (865,910,724) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).

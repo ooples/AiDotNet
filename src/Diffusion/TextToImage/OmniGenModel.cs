@@ -220,9 +220,12 @@ public partial class OmniGenModel<T> : LatentDiffusionModelBase<T>
                 TrainTimesteps = 1000,
                 BetaStart = 0.00085,
                 BetaEnd = 0.012,
-                BetaSchedule = BetaSchedule.ScaledLinear
+                BetaSchedule = BetaSchedule.ScaledLinear,
+                PredictionType = DiffusionPredictionType.VPrediction
             },
-            scheduler ?? new DDPMScheduler<T>(SchedulerConfig<T>.CreateDefault()),
+            // Shitao/OmniGen-v1-diffusers scheduler_config.json: FlowMatchEulerDiscreteScheduler, shift 1.0
+            // (rectified flow, velocity).
+            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), shift: 1.0),
             architecture)
     {
         _conditioner = conditioner;
@@ -273,7 +276,7 @@ public partial class OmniGenModel<T> : LatentDiffusionModelBase<T>
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {

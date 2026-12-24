@@ -23,8 +23,16 @@ namespace AiDotNet.HyperparameterOptimization;
 /// <typeparam name="T">The numeric data type used for calculations.</typeparam>
 /// <typeparam name="TInput">The input data type for models.</typeparam>
 /// <typeparam name="TOutput">The output data type for models.</typeparam>
-public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IHyperparameterOptimizer<T, TInput, TOutput>
+public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IHyperparameterOptimizer<T, TInput, TOutput>
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     /// <summary>
     /// Collection of all trials performed during optimization.
     /// </summary>
@@ -43,6 +51,9 @@ public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IHyperpa
 
     /// <summary>The trial whose objective is being computed.</summary>
     internal HyperparameterTrial<T>? RunningTrial { get; private set; }
+
+    /// <summary>The builder's view of <see cref="Maximize"/>.</summary>
+    internal bool LooksForHighest => Maximize;
 
     /// <summary>
     /// The search space being optimized.
@@ -69,7 +80,8 @@ public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IHyperpa
         Trials = new List<HyperparameterTrial<T>>();
         Maximize = maximize;
         Seed = seed;
-        Draws = seed is { } given ? RandomHelper.CreateSeededRandom(given) : RandomHelper.CreateSecureRandom();
+        Draws = FitSeed.Start(seed, out int usedSeed);
+        UsedSeed = usedSeed;
     }
 
     /// <summary>The seed the user gave the search, or null.</summary>
@@ -79,7 +91,11 @@ public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IHyperpa
     private protected Random Draws { get; private set; }
 
     /// <summary>Starts the random numbers of this search from a seed, so that it proposes the same trials again.</summary>
-    internal void StartDrawing(int seed) => Draws = RandomHelper.CreateSeededRandom(seed);
+    internal void StartDrawing(int seed)
+    {
+        Draws = FitSeed.Start(seed, out int usedSeed);
+        UsedSeed = usedSeed;
+    }
 
     /// <summary>
     /// Searches for the best hyperparameter configuration.

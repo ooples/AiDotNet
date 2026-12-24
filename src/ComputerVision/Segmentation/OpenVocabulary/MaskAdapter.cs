@@ -241,9 +241,10 @@ public partial class MaskAdapter<T> : Common.OpenVocabSegmentationBase<T>, ITrai
         var pixels = Engine.Reshape(OpenVocabOps.Normalize(dense, 1), new[] { b, e, h * w });
         var rows = Engine.TensorBroadcastTo(Engine.Reshape(text, new[] { 1, k, e }), new[] { b, k, e });
         var similarity = Engine.TensorMatMul(rows, pixels);                                                 // [B, K, hw]
-        var winners = Engine.TensorArgMax(similarity, 1);                                                   // [B, hw]
-        var oneHot = Engine.Reshape(Engine.TensorOneHot<T>(Engine.Reshape(winners, new[] { b * h * w }), k), new[] { b, h * w, k });
-        var masks = Engine.TensorPermute(oneHot, new[] { 0, 2, 1 });                                        // [B, K, hw]
+        // Keep the mask in the captured graph's element type. Match ArgMax's first-class tie break.
+        var maxima = Engine.ReduceMax(similarity, new[] { 1 }, keepDims: true);
+        var winners = Engine.TensorEquals(similarity, Engine.TensorBroadcastTo(maxima, new[] { b, k, h * w }));
+        var masks = Engine.TensorMultiply(winners, Engine.TensorEquals(Engine.TensorCumSum(winners, 1), NumOps.One));
         return Engine.StopGradient(Engine.Reshape(masks, new[] { b, k, h, w }));
     }
 
@@ -257,6 +258,11 @@ public partial class MaskAdapter<T> : Common.OpenVocabSegmentationBase<T>, ITrai
         TrainWithCustomObjective(input, expected, PaperLoss);
         return true;
     }
+
+    /// <inheritdoc />
+    // The condition under which the rule above takes the step.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expected)
+        => _usesPaperLoss;
 
     /// <summary>
     /// Mask-Adapter's loss of one batch: each class's ground-truth mask is classified, and the cross-entropy of the

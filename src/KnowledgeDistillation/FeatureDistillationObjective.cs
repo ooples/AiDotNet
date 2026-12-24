@@ -65,11 +65,12 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
     /// <param name="weight">The feature term's weight in [0, 1].</param>
     /// <param name="attentionLayers">
     /// The layers whose attention maps are matched: one name for both models, or a <c>teacher:student</c> pair.
+    /// Null for features alone.
     /// </param>
     /// <param name="attentionWeight">The factor β of the attention term, which is added to the main loss.</param>
     internal FeatureDistillationObjective(
         NeuralNetworkBase<T> student, Func<Tensor<T>, Tensor<T>> teacher, NeuralNetworkBase<T>? teacherNetwork,
-        IEnumerable<string> layerPairs, double weight, IEnumerable<string> attentionLayers, double attentionWeight)
+        IEnumerable<string> layerPairs, double weight, IEnumerable<string>? attentionLayers = null, double attentionWeight = 0.0)
     {
         _student = student ?? throw new ArgumentNullException(nameof(student));
         _teacher = teacher ?? throw new ArgumentNullException(nameof(teacher));
@@ -77,12 +78,11 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
         if (layerPairs is null) throw new ArgumentNullException(nameof(layerPairs));
         if (double.IsNaN(weight) || weight < 0 || weight > 1)
             throw new ArgumentOutOfRangeException(nameof(weight), weight, "FeatureWeight must be in [0, 1].");
-        if (attentionLayers is null) throw new ArgumentNullException(nameof(attentionLayers));
         if (double.IsNaN(attentionWeight) || double.IsInfinity(attentionWeight) || attentionWeight < 0)
             throw new ArgumentOutOfRangeException(
                 nameof(attentionWeight), attentionWeight, "AttentionWeight must be finite and not negative.");
         _pairs = layerPairs.Select(pair => Parse(pair, attention: false))
-            .Concat(attentionLayers.Select(ParseAttention)).ToArray();
+            .Concat((attentionLayers ?? Array.Empty<string>()).Select(ParseAttention)).ToArray();
         if (_pairs.Length == 0)
             throw new ArgumentException(
                 "Feature distillation needs at least one \"teacher:student\" feature pair or attention layer.", nameof(layerPairs));

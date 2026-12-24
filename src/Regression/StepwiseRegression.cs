@@ -138,6 +138,9 @@ public partial class StepwiseRegression<T> : RegressionBase<T>
     /// - The minimum improvement required to add or remove a feature
     /// If not provided, default options will be used.
     /// </param>
+    /// <param name="predictionOptions">
+    /// Optional settings for prediction statistics calculation.
+    /// </param>
     /// <param name="fitnessCalculator">
     /// Optional calculator for evaluating model fitness during feature selection.
     /// If not provided, adjusted R-squared will be used as the fitness metric.
@@ -165,11 +168,12 @@ public partial class StepwiseRegression<T> : RegressionBase<T>
     /// </para>
     /// </remarks>
     public StepwiseRegression(StepwiseRegressionOptions<T>? options = null,
+        PredictionStatsOptions? predictionOptions = null,
         IFitnessCalculator<T, Matrix<T>, Vector<T>>? fitnessCalculator = null,
         IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options ??= new StepwiseRegressionOptions<T>(), regularization)
+        : base(options, regularization)
     {
-        _options = options;
+        _options = options ?? new StepwiseRegressionOptions<T>();
         _fitnessCalculator = fitnessCalculator ?? new AdjustedRSquaredFitnessCalculator<T, Matrix<T>, Vector<T>>();
         _selectedFeatures = new List<int>();
     }

@@ -1,5 +1,3 @@
-using AiDotNet.Attributes;
-
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -33,7 +31,7 @@ namespace AiDotNet.Models.Options;
 /// Additive Regression Trees". AISTATS 2015.
 /// </para>
 /// </remarks>
-public class DARTOptions : ModelOptions
+public class DARTOptions
 {
     /// <summary>
     /// Gets or sets the number of boosting iterations (trees to build).
@@ -76,14 +74,12 @@ public class DARTOptions : ModelOptions
     /// Gets or sets the dropout mode.
     /// </summary>
     /// <value>Default is Uniform.</value>
-    [PaperDefault(DARTDropoutMode.Uniform, Source = "Rashmi and Gilad-Bachrach 2015, Sec. 3: every tree is dropped with the same probability")]
     public DARTDropoutMode DropoutMode { get; set; } = DARTDropoutMode.Uniform;
 
     /// <summary>
     /// Gets or sets the normalization strategy after dropout.
     /// </summary>
     /// <value>Default is Tree.</value>
-    [PaperDefault(DARTNormalization.Tree, Source = "Rashmi and Gilad-Bachrach 2015, Sec. 3: the new tree counts 1/k of its size before all are scaled by k/(k+1)")]
     public DARTNormalization Normalization { get; set; } = DARTNormalization.Tree;
 
     /// <summary>
@@ -109,6 +105,11 @@ public class DARTOptions : ModelOptions
     /// </summary>
     /// <value>Default is 0.0.</value>
     public double MinSplitGain { get; set; } = 0.0;
+
+    /// <summary>
+    /// Gets or sets the random seed for reproducibility.
+    /// </summary>
+    public int? Seed { get; set; }
 
     /// <summary>
     /// Gets or sets whether to skip dropout during the first k iterations.
