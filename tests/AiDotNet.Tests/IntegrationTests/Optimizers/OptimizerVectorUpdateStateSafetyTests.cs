@@ -137,14 +137,25 @@ public class OptimizerVectorUpdateStateSafetyTests
         foreach ((string name, var create) in EveryFactory())
         {
             var reused = create();
-            var model = new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4);
-            Vector<double> start = model.GetParameters();
-            string first = RunOnce(reused, model);
-            model.SetParameters(start);
-            string second = RunOnce(reused, model);
+            string first, second, separate, another;
+            try
+            {
+                var model = ModelFor(name);
+                var parameters = (IParameterizable<double, Matrix<double>, Vector<double>>)model;
+                Vector<double> start = parameters.GetParameters().Clone();
+                first = RunOnce(reused, model);
+                parameters.SetParameters(start);
+                second = RunOnce(reused, model);
 
-            string separate = RunOnce(create(), new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4));
-            string another = RunOnce(create(), new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4));
+                separate = RunOnce(create(), ModelFor(name));
+                another = RunOnce(create(), ModelFor(name));
+            }
+            catch (Exception ex)
+            {
+                // One failing optimizer must not hide the ones after it.
+                wrong.Add($"{name}: {ex}");
+                continue;
+            }
 
             if (separate != another) wrong.Add($"{name}: two new instances with one seed differ: {separate} and {another}");
             else if (first != separate) wrong.Add($"{name}: the first run gives {first}, a new instance {separate}");
@@ -173,6 +184,14 @@ public class OptimizerVectorUpdateStateSafetyTests
 
         Assert.Equal(discovered, covered);
     }
+
+    /// <summary>
+    /// A linear model of four inputs with an intercept. ADMM gets one without: it solves for exactly one coefficient per
+    /// input column.
+    /// </summary>
+    private static IFullModel<double, Matrix<double>, Vector<double>> ModelFor(string optimizer) => optimizer == "ADMM"
+        ? new VectorModel<double>(new Vector<double>(new[] { 0.01, 0.02, 0.03, 0.04 }))
+        : new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4);
 
     private static string RunOnce(
         IOptimizer<double, Matrix<double>, Vector<double>> created, IFullModel<double, Matrix<double>, Vector<double>> model)

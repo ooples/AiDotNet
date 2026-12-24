@@ -59,6 +59,9 @@ public class WavLMSpeakerPaperTests
     private static double[][] Snapshot(WavLMSpeaker<double> model)
         => model.Layers.SelectMany(l => ((LayerBase<double>)l).GetTrainableParameters()).Select(t => t.ToArray()).ToArray();
 
+    private static TValue Required<TValue>(TValue? value) where TValue : class
+        => value ?? throw new System.InvalidOperationException("The value under test is missing.");
+
     [Fact]
     public void LegacyWeightNorm_UsesBothLegacyKeys()
     {
@@ -208,10 +211,10 @@ public class WavLMSpeakerPaperTests
         double expected = loss.ComputeTapeLoss(model.Predict(input), target).ToArray()[0];
         Assert.Equal(expected, model.EvaluateHeldOutLoss(input, target, loss), 9);
 
-        var speakerWeights = model.Head.Speakers!.Weights.ToArray();
+        var speakerWeights = Required(model.Head.Speakers).Weights.ToArray();
         var embeddingWeights = First(model.Head.Output).ToArray();
         model.Train(input, target);
-        Assert.Equal(speakerWeights, model.Head.Speakers!.Weights.ToArray());
+        Assert.Equal(speakerWeights, Required(model.Head.Speakers).Weights.ToArray());
         Assert.NotEqual(embeddingWeights, First(model.Head.Output).ToArray());
     }
 
@@ -224,13 +227,13 @@ public class WavLMSpeakerPaperTests
         for (int t = 0; t < 6000; t++) clip[t] = clips[0, t];
         var speaker = new Tensor<double>(new[] { 3 });
         speaker[1] = 1;
-        var before = model.Head.Speakers!.Weights.ToArray();
+        var before = Required(model.Head.Speakers).Weights.ToArray();
         model.Train(clip, speaker);
-        Assert.NotEqual(before, model.Head.Speakers!.Weights.ToArray());
-        Assert.Contains(First(model.Head.SpeakerMap!).ToArray(), w => w != 0);
+        Assert.NotEqual(before, Required(model.Head.Speakers).Weights.ToArray());
+        Assert.Contains(First(Required(model.Head.SpeakerMap)).ToArray(), w => w != 0);
         Assert.Equal(new[] { 5 }, model.Predict(clip).Shape.ToArray());
         using var copy = Assert.IsType<WavLMSpeaker<double>>(model.DeepCopy());
-        Assert.Equal(model.Head.Speakers!.Weights.ToArray(), copy.Head.Speakers!.Weights.ToArray());
+        Assert.Equal(Required(model.Head.Speakers).Weights.ToArray(), Required(copy.Head.Speakers).Weights.ToArray());
         Assert.Throws<ArgumentOutOfRangeException>(() => Create(("NumTrainingSpeakers", -1)));
     }
 
