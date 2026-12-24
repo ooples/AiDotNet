@@ -92,11 +92,6 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
     private readonly GraphSAGEOptions _options;
 
     /// <summary>
-    /// The loss function used to calculate the error between predicted and expected outputs.
-    /// </summary>
-    private readonly ILossFunction<T> _lossFunction;
-
-    /// <summary>
     /// The optimization algorithm used to update the network's parameters during training.
     /// </summary>
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
@@ -131,6 +126,24 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
     /// </summary>
     [Scratch]
     private Tensor<T>? _cachedAdjacencyMatrix;
+
+    // The generated model state keeps this distinction across clones and saved-model restores.
+    private bool _hasExplicitGraph;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("GraphSAGENetwork._hasExplicitGraph", () => _hasExplicitGraph = false);
+    }
+
+    /// <inheritdoc/>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        _cachedAdjacencyMatrix = null;
+        _automaticGraph = null;
+    }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="GraphSAGENetwork{T}"/> class with specified architecture.
@@ -208,7 +221,7 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
         ILossFunction<T>? lossFunction,
         ILearningRateScheduler? learningRateScheduler)
         : base(architecture,
-               lossFunction ?? new MeanSquaredErrorLoss<T>(),
+               lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLogitsLossFunction(architecture.TaskType),
                options.MaxGradNorm)
     {
         options.Validate();
@@ -216,22 +229,45 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
         Options = _options;
         AggregatorType = _options.AggregatorType;
         Normalize = _options.Normalize;
-        HiddenDim = 64; // Default hidden dimension
+        HiddenDim = _options.HiddenSize;
         NumLayers = _options.NumLayers;
         DropoutRate = _options.DropoutRate;
 
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        // supervised_models.py: Adam, with every gradient value clipped to [-5, 5] and an L2 term over DecayedWeights.
         var adamOpts = new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
-            InitialLearningRate = 0.001,
-            LearningRateScheduler = learningRateScheduler ?? new ExponentialLRScheduler(
-                baseLearningRate: 0.001, gamma: 0.99),
+            InitialLearningRate = _options.LearningRate,
+            LearningRateScheduler = learningRateScheduler,
             SchedulerStepMode = SchedulerStepMode.StepPerBatch,
+            EnableGradientClipping = _options.GradientClipValue > 0.0,
+            GradientClippingMethod = GradientClippingMethod.ByValue,
         };
+        if (_options.GradientClipValue > 0.0)
+            adamOpts.MaxGradientValue = _options.GradientClipValue;
+        if (_options.WeightDecay > 0.0)
+        {
+            adamOpts.Regularization = new AiDotNet.Regularization.SelectedWeightsL2Regularization<T>(
+                _options.WeightDecay, () => Layers, DecayedWeights);
+        }
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
             new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, adamOpts));
 
         InitializeLayers();
+    }
+
+    // The authors' penalty covers aggregator.vars and the class head. The dense layer of the pooling aggregators and
+    // the LSTM cell are layers of their own there, which the penalty reaches only with DecayInnerAggregatorWeights.
+    private IEnumerable<Tensor<T>> DecayedWeights(IReadOnlyList<ILayer<T>> layers)
+    {
+        foreach (var layer in layers)
+        {
+            var graphLayer = (layer is GraphConvolutionalLoRAAdapter<T> adapter ? adapter.BaseLayer : layer) as GraphSAGELayer<T>;
+            foreach (var tensor in AiDotNet.Regularization.SelectedWeightsL2Regularization<T>.WeightsOf(layer))
+            {
+                if (_options.DecayInnerAggregatorWeights || graphLayer is null || !graphLayer.IsInnerAggregatorWeight(tensor))
+                    yield return tensor;
+            }
+        }
     }
 
     /// <summary>
@@ -246,15 +282,7 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
         }
         else
         {
-            // Graph networks need per-node activation, not global softmax.
-            // Filter out trailing SoftmaxActivation.
-            foreach (var layer in LayerHelper<T>.CreateDefaultGraphSAGELayers(
-                Architecture, AggregatorType, NumLayers, Normalize))
-            {
-                if (layer is ActivationLayer<T>)
-                    continue;
-                Layers.Add(layer);
-            }
+            Layers.AddRange(LayerHelper<T>.CreateDefaultGraphSAGELayers(Architecture, _options));
         }
     }
 
@@ -266,171 +294,113 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
     /// <returns>The output tensor after processing through all layers.</returns>
     public Tensor<T> Forward(Tensor<T> nodeFeatures, Tensor<T> adjacencyMatrix)
     {
-        _cachedAdjacencyMatrix = adjacencyMatrix;
+        if (nodeFeatures is null) throw new ArgumentNullException(nameof(nodeFeatures));
+        GraphModelGraph<T>.RequireSquare(adjacencyMatrix, nameof(adjacencyMatrix));
+        GraphModelGraph<T>.RequireNodeCount(adjacencyMatrix, NodeCount(nodeFeatures));
 
-        // Set adjacency matrix on all graph layers
-        foreach (var layer in Layers)
-        {
-            if (layer is IGraphConvolutionLayer<T> graphLayer)
-            {
-                graphLayer.SetAdjacencyMatrix(adjacencyMatrix);
-            }
-        }
+        return RunOnGraph(adjacencyMatrix, () => RunLayers(nodeFeatures, Layers.Count));
+    }
 
-        // Forward through all layers
+    private Tensor<T> RunLayers(Tensor<T> nodeFeatures, int layerCount)
+    {
         Tensor<T> output = nodeFeatures;
-        foreach (var layer in Layers)
-        {
-            output = layer.Forward(output);
-        }
-
+        for (int i = 0; i < layerCount; i++)
+            output = Layers[i].Forward(output);
         return output;
+    }
+
+    // Runs on another graph without changing the graph that Predict and Train use.
+    private Tensor<T> RunOnGraph(Tensor<T> graph, Func<Tensor<T>> run)
+    {
+        var configured = ConfiguredGraph();
+        GraphModelGraph<T>.Install(Layers, graph);
+        try
+        {
+            return run();
+        }
+        finally
+        {
+            GraphModelGraph<T>.Install(Layers, configured ?? AutomaticGraph(graph.Shape[graph.Rank - 1]));
+        }
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
     // exactly the same enumeration, so this said nothing the base does not already say.
-    /// <summary>
-    /// Trains the GraphSAGE network on graph-structured data.
-    /// </summary>
-    /// <param name="nodeFeatures">Node feature tensor of shape [numNodes, inputFeatures].</param>
-    /// <param name="adjacencyMatrix">Adjacency matrix of shape [numNodes, numNodes].</param>
-    /// <param name="labels">Label tensor for supervised learning.</param>
-    /// <param name="trainMask">Optional boolean mask indicating which nodes to train on.</param>
-    /// <param name="epochs">Number of training epochs (default: 200).</param>
-    /// <param name="learningRate">
-    /// The default (0.01) trains with the model's configured optimizer as it stands: the one passed to the
-    /// constructor, or the paper's Adam at 0.001 with its exponential schedule. Any other value trains this call with
-    /// a fresh Adam at exactly that rate and no schedule (the GraphAttentionNetwork convention).
+    /// <summary>Trains on the whole graph at once, one optimizer step per epoch.</summary>
+    /// <param name="nodeFeatures">Node features of shape [nodes, features].</param>
+    /// <param name="adjacencyMatrix">
+    /// The graph, [nodes, nodes]: a non-zero entry [i, j] makes node i aggregate node j. It stays installed afterwards.
     /// </param>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Training GraphSAGE on graph data:
-    ///
-    /// GraphSAGE learns to aggregate neighbor information through training.
-    /// The aggregation functions become better at combining relevant features
-    /// to produce informative node representations.
-    ///
-    /// **Training tips:**
-    /// - Use Mean aggregator for most tasks (stable, effective)
-    /// - Use MaxPool for graphs where individual features are important
-    /// - L2 normalization helps with training stability
-    /// - Higher learning rates (0.01) often work well for GraphSAGE
-    /// </para>
-    /// </remarks>
+    /// <param name="labels">Labels of shape [nodes, outputs].</param>
+    /// <param name="trainMask">Which nodes are scored; null scores all. The others still take part in the aggregation.</param>
+    /// <param name="epochs">The number of steps.</param>
     public void TrainOnGraph(
         Tensor<T> nodeFeatures,
         Tensor<T> adjacencyMatrix,
         Tensor<T> labels,
         bool[]? trainMask = null,
-        int epochs = 200,
-        double learningRate = 0.01)
+        int epochs = 200)
     {
         if (nodeFeatures is null) throw new ArgumentNullException(nameof(nodeFeatures));
-        if (adjacencyMatrix is null) throw new ArgumentNullException(nameof(adjacencyMatrix));
         if (labels is null) throw new ArgumentNullException(nameof(labels));
-        if (learningRate <= 0 || double.IsNaN(learningRate) || double.IsInfinity(learningRate))
-            throw new ArgumentOutOfRangeException(nameof(learningRate));
-
-        // The full-batch step goes through the tape (forward, loss, backward, configured optimizer), as
-        // GraphAttentionNetwork.TrainOnGraph does. It used to run the forward and the loss gradient and then call
-        // UpdateParameters with no backward pass, which threw on every GraphSAGE layer (#3091).
+        if (epochs <= 0) throw new ArgumentOutOfRangeException(nameof(epochs));
+        var rows = GraphModelGraph<T>.LabelledRows(trainMask, labels);
         SetAdjacencyMatrix(adjacencyMatrix);
+        for (int epoch = 0; epoch < epochs; epoch++)
+            TrainRows(nodeFeatures, labels, rows);
+    }
 
-        // The mask selects the loss rows (MaskedRowLoss), so a held-out node is not on the tape at all; the forward
-        // still runs over the whole graph, which is how the training nodes aggregate from it.
-        LossFunctionBase<T>? maskedLoss = null;
-        if (trainMask is not null)
+    // The rows of the target that the current step scores; null for all.
+    private int[]? _labelledRows;
+
+    private void TrainRows(Tensor<T> nodeFeatures, Tensor<T> labels, int[]? rows)
+    {
+        if (rows is not null && LossFunction is not LossFunctionBase<T>)
         {
-            if (labels.Rank < 2 || trainMask.Length != labels.Shape[0])
-                throw new ArgumentException("The training mask must contain one entry per labeled node.", nameof(trainMask));
-            // The active loss (LossFunction), not the constructor's: SetLossFunction may have replaced it, and
-            // wrapping the constructor's loss would train a different objective even under an all-true mask.
-            maskedLoss = MaskRows(LossFunction, trainMask);
+            throw new InvalidOperationException(
+                "Training on a subset of the nodes needs a loss derived from LossFunctionBase<T>; "
+                + $"'{LossFunction.GetType().Name}' does not derive from it.");
         }
 
-        var trainingOptimizer = ResolveGraphTrainingOptimizer(learningRate);
-        var originalLoss = LossFunction;
-        if (maskedLoss is not null)
-            LossFunction = maskedLoss;
-
+        _labelledRows = rows;
         try
         {
-            for (int epoch = 0; epoch < epochs; epoch++)
-            {
-                SetTrainingMode(true);
-                try
-                {
-                    TrainWithTape(nodeFeatures, labels, trainingOptimizer);
-                }
-                finally
-                {
-                    SetTrainingMode(false);
-                }
-            }
+            Train(nodeFeatures, labels);
         }
         finally
         {
-            LossFunction = originalLoss;
+            _labelledRows = null;
+            SetTrainingMode(false);
         }
     }
 
-    /// <summary>
-    /// Wraps <paramref name="loss"/> so only the rows <paramref name="mask"/> selects reach the tape.
-    /// </summary>
-    private static LossFunctionBase<T> MaskRows(ILossFunction<T> loss, bool[] mask)
+    /// <inheritdoc/>
+    protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
     {
-        if (loss is not LossFunctionBase<T> maskableLoss)
-        {
-            throw new InvalidOperationException(
-                "Masked graph training needs a loss derived from LossFunctionBase<T> so the held-out rows can be " +
-                $"excluded from the tape; '{loss.GetType().Name}' does not derive from it.");
-        }
-
-        return new MaskedRowLoss<T>(maskableLoss, mask);
+        if (LossFunction is not LossFunctionBase<T> loss) return null;
+        var nodes = input.Rank == 1 ? input.Reshape([1, input.Shape[0]]) : input;
+        return
+        [
+            GraphModelGraph<T>.Objective(
+                Layers,
+                () => AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Layers, LayerStructureVersion),
+                nodes, EnsureAdjacencyMatrix(nodes), target, _labelledRows,
+                features => RunLayers(features, Layers.Count), loss),
+        ];
     }
 
     /// <summary>
-    /// The optimizer a graph training call steps with: the configured optimizer at the methods' default learning
-    /// rate, otherwise Adam at the requested rate (the GraphAttentionNetwork convention).
+    /// Trains on batches of nodes, each with a sampled neighbourhood, so that a step does not need the whole graph.
     /// </summary>
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> ResolveGraphTrainingOptimizer(double learningRate)
-        => Math.Abs(learningRate - 0.01) < 1e-15
-            ? _optimizer
-            : new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-                this,
-                new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = learningRate, UseAMSGrad = false });
-
-    /// <summary>
-    /// Performs mini-batch training using neighbor sampling for scalability.
-    /// </summary>
-    /// <param name="nodeFeatures">Full node feature tensor.</param>
-    /// <param name="adjacencyMatrix">Full adjacency matrix.</param>
-    /// <param name="labels">Label tensor for supervised learning.</param>
-    /// <param name="trainIndices">Indices of training nodes.</param>
-    /// <param name="batchSize">Number of nodes per batch (default: 512).</param>
-    /// <param name="epochs">Number of training epochs (default: 200).</param>
-    /// <param name="learningRate">
-    /// The default (0.01) trains with the model's configured optimizer as it stands: the one passed to the
-    /// constructor, or the paper's Adam at 0.001 with its exponential schedule. Any other value trains this call with
-    /// a fresh Adam at exactly that rate and no schedule (the GraphAttentionNetwork convention).
-    /// </param>
-    /// <param name="numSamples">Number of neighbors to sample per layer (default: 25).</param>
+    /// <param name="nodeFeatures">Features of all nodes, [nodes, features].</param>
+    /// <param name="adjacencyMatrix">The whole graph, [nodes, nodes]. It stays installed afterwards.</param>
+    /// <param name="labels">Labels of all nodes, [nodes, outputs]. Only those of <paramref name="trainIndices"/> are read.</param>
+    /// <param name="trainIndices">The nodes to train on.</param>
+    /// <param name="batchSize">The number of nodes scored per step.</param>
+    /// <param name="epochs">The number of passes over <paramref name="trainIndices"/>.</param>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Mini-batch training for large graphs:
-    ///
-    /// For very large graphs, training on all nodes at once is infeasible.
-    /// Mini-batch training with neighbor sampling makes GraphSAGE scalable:
-    ///
-    /// **How it works:**
-    /// 1. Sample a batch of target nodes
-    /// 2. For each target, sample a subset of neighbors
-    /// 3. Compute representations only for sampled subgraph
-    /// 4. Update model parameters
-    ///
-    /// **Benefits:**
-    /// - Constant memory usage regardless of graph size
-    /// - Can train on graphs with millions of nodes
-    /// - Provides regularization through random sampling
-    /// </para>
+    /// <see cref="GraphSAGEOptions.NeighborSampleSizes"/> limits the neighbours drawn per node: a batch node draws the
+    /// last layer's number, its neighbours the number of the layer before, and so on.
     /// </remarks>
     public void TrainMiniBatch(
         Tensor<T> nodeFeatures,
@@ -438,140 +408,55 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
         Tensor<T> labels,
         int[] trainIndices,
         int batchSize = 512,
-        int epochs = 200,
-        double learningRate = 0.01,
-        int numSamples = 25)
+        int epochs = 10)
     {
-        if (learningRate <= 0 || double.IsNaN(learningRate) || double.IsInfinity(learningRate))
-            throw new ArgumentOutOfRangeException(nameof(learningRate));
-        var trainingOptimizer = ResolveGraphTrainingOptimizer(learningRate);
-        var random = RandomHelper.CreateSeededRandom(42);
+        if (nodeFeatures is null) throw new ArgumentNullException(nameof(nodeFeatures));
+        if (labels is null) throw new ArgumentNullException(nameof(labels));
+        if (trainIndices is null) throw new ArgumentNullException(nameof(trainIndices));
+        GraphModelGraph<T>.RequireSquare(adjacencyMatrix, nameof(adjacencyMatrix));
+        if (adjacencyMatrix.Rank != 2)
+            throw new ArgumentException("Neighbour sampling needs one [nodes, nodes] graph.", nameof(adjacencyMatrix));
+        GraphModelGraph<T>.RequireNodeCount(adjacencyMatrix, NodeCount(nodeFeatures));
+        if (batchSize <= 0) throw new ArgumentOutOfRangeException(nameof(batchSize));
+        if (epochs <= 0) throw new ArgumentOutOfRangeException(nameof(epochs));
+        if (trainIndices.Length == 0 || trainIndices.Any(node => node < 0 || node >= adjacencyMatrix.Shape[0]))
+            throw new ArgumentException("The training nodes must be a non-empty list of node indices.", nameof(trainIndices));
 
-        for (int epoch = 0; epoch < epochs; epoch++)
+        var random = _options.Seed is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
+        var sampler = new GraphNeighborSampler<T>(adjacencyMatrix);
+        int hops = Layers.Count(layer => layer is IGraphConvolutionLayer<T>);
+        var sizes = _options.NeighborSampleSizes;
+        var neighborsPerHop = Enumerable.Range(0, hops).Select(hop => sizes[Math.Min(hops - 1 - hop, sizes.Length - 1)]).ToArray();
+        var order = trainIndices.Distinct().ToArray();
+
+        try
         {
-            // Shuffle training indices
-            var shuffled = trainIndices.OrderBy(_ => random.Next()).ToArray();
-
-            for (int batchStart = 0; batchStart < shuffled.Length; batchStart += batchSize)
+            for (int epoch = 0; epoch < epochs; epoch++)
             {
-                int actualBatchSize = Math.Min(batchSize, shuffled.Length - batchStart);
-                var batchIndices = shuffled.Skip(batchStart).Take(actualBatchSize).ToArray();
-
-                // Sample subgraph for this batch
-                var (sampledFeatures, sampledAdj, sampledLabels, targetRows) = SampleSubgraph(
-                    nodeFeatures, adjacencyMatrix, labels, batchIndices, numSamples, random);
-
-                // One tape step on the sampled subgraph (forward, loss, backward, optimizer); it had no backward pass.
-                // The forward predicts every sampled node, targets and their neighbours, so the loss is masked to the
-                // target rows: the sampled neighbours carry no label of their own here.
-                SetAdjacencyMatrix(sampledAdj);
-                var originalLoss = LossFunction;
-                LossFunction = MaskRows(originalLoss, targetRows);
-                SetTrainingMode(true);
-                try
+                for (int i = order.Length - 1; i > 0; i--)
                 {
-                    TrainWithTape(sampledFeatures, sampledLabels, trainingOptimizer);
+                    int swap = random.Next(i + 1);
+                    (order[i], order[swap]) = (order[swap], order[i]);
                 }
-                finally
+
+                for (int start = 0; start < order.Length; start += batchSize)
                 {
-                    SetTrainingMode(false);
-                    LossFunction = originalLoss;
-                }
-            }
-        }
-
-        // Set layers back to inference mode
-        foreach (var layer in Layers)
-        {
-            layer.SetTrainingMode(false);
-        }
-    }
-
-    /// <summary>
-    /// Samples a subgraph around target nodes for mini-batch training.
-    /// </summary>
-    private (Tensor<T> features, Tensor<T> adj, Tensor<T> labels, bool[] targetRows) SampleSubgraph(
-        Tensor<T> nodeFeatures,
-        Tensor<T> adjacencyMatrix,
-        Tensor<T> labels,
-        int[] targetIndices,
-        int numSamples,
-        Random random)
-    {
-        int numFeatures = nodeFeatures.Shape[1];
-        int numClasses = labels.Shape[1];
-        int numNodes = nodeFeatures.Shape[0];
-
-        // Collect all nodes needed (targets + sampled neighbors)
-        var nodesNeeded = new HashSet<int>(targetIndices);
-
-        // Sample neighbors for each layer
-        foreach (var target in targetIndices)
-        {
-            var neighbors = new List<int>();
-            for (int j = 0; j < numNodes; j++)
-            {
-                if (NumOps.GreaterThan(adjacencyMatrix[target, j], NumOps.Zero))
-                {
-                    neighbors.Add(j);
+                    var targets = order.Skip(start).Take(batchSize).ToArray();
+                    var (nodes, sampledGraph) = sampler.Sample(targets, neighborsPerHop, random);
+                    var rows = new Tensor<int>(nodes, [nodes.Length]);
+                    _cachedAdjacencyMatrix = sampledGraph;
+                    // The batch's own nodes come first. A sampled neighbour is only aggregated: its label is not used.
+                    TrainRows(
+                        Engine.TensorIndexSelect(nodeFeatures, rows, 0),
+                        Engine.TensorIndexSelect(labels, rows, 0),
+                        Enumerable.Range(0, targets.Length).ToArray());
                 }
             }
-
-            // Random sample of neighbors
-            var sampled = neighbors.OrderBy(_ => random.Next()).Take(numSamples);
-            foreach (var n in sampled)
-            {
-                nodesNeeded.Add(n);
-            }
         }
-
-        var nodeList = nodesNeeded.ToList();
-        var nodeMap = new Dictionary<int, int>();
-        for (int i = 0; i < nodeList.Count; i++)
+        finally
         {
-            nodeMap[nodeList[i]] = i;
+            SetAdjacencyMatrix(adjacencyMatrix);
         }
-
-        int subgraphSize = nodeList.Count;
-
-        // Extract features for subgraph
-        var sampledFeatures = new Tensor<T>([subgraphSize, numFeatures]);
-        for (int i = 0; i < subgraphSize; i++)
-        {
-            int originalIdx = nodeList[i];
-            for (int f = 0; f < numFeatures; f++)
-            {
-                sampledFeatures[i, f] = nodeFeatures[originalIdx, f];
-            }
-        }
-
-        // Extract adjacency for subgraph
-        var sampledAdj = new Tensor<T>([subgraphSize, subgraphSize]);
-        for (int i = 0; i < subgraphSize; i++)
-        {
-            for (int j = 0; j < subgraphSize; j++)
-            {
-                int origI = nodeList[i];
-                int origJ = nodeList[j];
-                sampledAdj[i, j] = adjacencyMatrix[origI, origJ];
-            }
-        }
-
-        // One label row per sampled node, in the subgraph's row order, so row i of the forward's predictions is
-        // compared with node i's label. Only the target rows are marked for the loss; a neighbour's row stays zero.
-        var sampledLabels = new Tensor<T>([subgraphSize, numClasses]);
-        var targetRows = new bool[subgraphSize];
-        foreach (int target in targetIndices)
-        {
-            int mappedIdx = nodeMap[target];
-            targetRows[mappedIdx] = true;
-            for (int c = 0; c < numClasses; c++)
-            {
-                sampledLabels[mappedIdx, c] = labels[target, c];
-            }
-        }
-
-        return (sampledFeatures, sampledAdj, sampledLabels, targetRows);
     }
 
     /// <summary>
@@ -646,36 +531,7 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
             layer.SetTrainingMode(false);
         }
 
-        // Set adjacency matrix on all graph layers
-        foreach (var layer in Layers)
-        {
-            if (layer is IGraphConvolutionLayer<T> graphLayer)
-            {
-                graphLayer.SetAdjacencyMatrix(adjacencyMatrix);
-            }
-        }
-
-        // Forward through all but the last layer to get embeddings
-        Tensor<T> output = nodeFeatures;
-        for (int i = 0; i < Layers.Count - 1; i++)
-        {
-            output = Layers[i].Forward(output);
-        }
-
-        return output;
-    }
-
-    /// <summary>
-    /// Gets the total number of trainable parameters in the network.
-    /// </summary>
-    public new long GetParameterCount()
-    {
-        int count = 0;
-        foreach (var layer in Layers)
-        {
-            count += (int)layer.ParameterCount;
-        }
-        return count;
+        return RunOnGraph(adjacencyMatrix, () => RunLayers(nodeFeatures, Layers.Count - 1));
     }
 
     #region LoRA Fine-Tuning Support
@@ -804,45 +660,55 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
             layer.SetTrainingMode(false);
         }
 
-        return Forward(input, adjacencyMatrix);
+        GraphModelGraph<T>.Install(Layers, adjacencyMatrix);
+        return RunLayers(input, Layers.Count);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>A compiled prediction runs the same steps as an eager one: it installs the graph and then runs the layers.</remarks>
+    protected override Tensor<T> PredictEager(Tensor<T> input) => PredictCore(input);
+
+    [Scratch]
+    private Tensor<T>? _automaticGraph;
+
+    private static int NodeCount(Tensor<T> nodeFeatures)
+        => nodeFeatures.Rank < 2 ? 1 : nodeFeatures.Shape[nodeFeatures.Rank - 2];
+
+    // The caller's graph, or the one a clone or a loaded copy finds in its layers. Null when none was set.
+    private Tensor<T>? ConfiguredGraph()
+        => _cachedAdjacencyMatrix ??= GraphModelGraph<T>.HeldByLayers(Layers, _automaticGraph, _hasExplicitGraph);
+
+    // With no graph set, every node aggregates every node.
+    private Tensor<T> AutomaticGraph(int numNodes)
+    {
+        if (_automaticGraph is null || _automaticGraph.Shape[0] != numNodes)
+            _automaticGraph = GraphModelGraph<T>.FullyConnected(numNodes);
+        return _automaticGraph;
     }
 
     private Tensor<T> EnsureAdjacencyMatrix(Tensor<T> input)
     {
-        int numNodes = input.Shape[0];
+        int numNodes = NodeCount(input);
+        var configured = ConfiguredGraph();
+        if (configured is null) return AutomaticGraph(numNodes);
 
-        if (_cachedAdjacencyMatrix != null &&
-            _cachedAdjacencyMatrix.Shape[0] == numNodes &&
-            _cachedAdjacencyMatrix.Shape[1] == numNodes)
-        {
-            return _cachedAdjacencyMatrix;
-        }
-
-        // Generate fully-connected adjacency matrix
-        var adj = new Tensor<T>([numNodes, numNodes]);
-        for (int i = 0; i < numNodes; i++)
-            for (int j = 0; j < numNodes; j++)
-                adj[i, j] = NumOps.One;
-
-        _cachedAdjacencyMatrix = adj;
-        return adj;
+        GraphModelGraph<T>.RequireNodeCount(configured, numNodes);
+        return configured;
     }
 
     /// <summary>
     /// Sets the adjacency matrix for graph operations.
     /// </summary>
     /// <remarks>
-    /// The graph layers get it too: <see cref="TrainOnGraph"/> and <see cref="TrainMiniBatch"/> step through
-    /// <c>TrainWithTape</c>, whose forward reaches the layers without the <c>Train</c> step hook that installs it.
+    /// Predict and Train use this graph until another one is set. A clone and a saved and loaded copy keep it. Without
+    /// one, every node aggregates every node. A graph that does not cover the input's nodes is an error.
     /// </remarks>
     public void SetAdjacencyMatrix(Tensor<T> adjacencyMatrix)
     {
+        GraphModelGraph<T>.RequireSquare(adjacencyMatrix, nameof(adjacencyMatrix));
+        _hasExplicitGraph = true;
         _cachedAdjacencyMatrix = adjacencyMatrix;
-        foreach (var layer in Layers)
-        {
-            if (layer is IGraphConvolutionLayer<T> graphLayer)
-                graphLayer.SetAdjacencyMatrix(adjacencyMatrix);
-        }
+        GraphModelGraph<T>.Install(Layers, adjacencyMatrix);
     }
 
     /// <inheritdoc/>
@@ -856,13 +722,7 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
     {
         base.OnTrainingStepStarting(input, target);
         var nodes = input.Rank == 1 ? input.Reshape([1, input.Shape[0]]) : input;
-        var adjacencyMatrix = EnsureAdjacencyMatrix(nodes);
-        _cachedAdjacencyMatrix = adjacencyMatrix;
-        foreach (var layer in Layers)
-        {
-            if (layer is IGraphConvolutionLayer<T> graphLayer)
-                graphLayer.SetAdjacencyMatrix(adjacencyMatrix);
-        }
+        GraphModelGraph<T>.Install(Layers, EnsureAdjacencyMatrix(nodes));
     }
 
     /// <summary>
@@ -905,6 +765,7 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
                 ["HiddenDim"] = HiddenDim,
                 ["NumLayers"] = NumLayers,
                 ["AggregatorType"] = AggregatorType.ToString(),
+                ["ConcatenateNeighbors"] = _options.ConcatenateNeighbors,
                 ["DropoutRate"] = DropoutRate,
                 ["IsLoRAEnabled"] = IsLoRAEnabled,
                 ["LoRARank"] = LoRARank

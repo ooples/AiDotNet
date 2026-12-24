@@ -116,6 +116,7 @@ public partial class ExtremeLearningMachine<T> : VectorModelLayoutBase<T>
         : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType))
     {
         _options = options ?? new ExtremeLearningMachineOptions();
+        _options.Validate();
         Options = _options;
         _hiddenLayerSize = hiddenLayerSize;
 
@@ -251,87 +252,9 @@ public partial class ExtremeLearningMachine<T> : VectorModelLayoutBase<T>
     /// <inheritdoc />
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
     {
-        // Use regularized training (adds λI for numerical stability with small samples)
-        TrainWithRegularization(input, expectedOutput, regularizationFactor: 0.01);
+        TrainWithRegularization(input, expectedOutput, _options.Regularization);
 
         return true;
-    }
-
-    /// <summary>
-    /// Calculates the Moore-Penrose pseudoinverse of a matrix.
-    /// </summary>
-    /// <param name="matrix">The matrix to calculate the pseudoinverse for.</param>
-    /// <returns>The pseudoinverse of the input matrix.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method calculates the Moore-Penrose pseudoinverse of a matrix, which is a generalization of the matrix inverse
-    /// for non-square matrices. The pseudoinverse is used in the ELM training algorithm to analytically solve
-    /// for the optimal output layer weights. For computational efficiency, this implementation uses the formula:
-    /// A+ = (A^T × A)^(-1) × A^T for full column rank matrices.
-    /// </para>
-    /// <para><b>For Beginners:</b> This calculates a special type of matrix inverse used in ELM training.
-    /// 
-    /// The pseudoinverse is a way to "divide" by a matrix even when traditional division isn't possible.
-    /// It's a key part of what makes ELM training so fast, allowing us to directly solve for the optimal
-    /// output weights in one step, rather than iteratively adjusting them as in traditional neural networks.
-    /// </para>
-    /// </remarks>
-    private Matrix<T> CalculatePseudoInverse(Matrix<T> matrix)
-    {
-        // Calculate the pseudoinverse using the formula: A+ = (A^T × A)^(-1) × A^T
-        // This works well for matrices with full column rank, which is common in ELMs with
-        // more data samples than hidden neurons
-
-        // Step 1: Calculate A^T (transpose)
-        Matrix<T> transposeA = matrix.Transpose();
-
-        // Step 2: Calculate A^T × A
-        Matrix<T> aTa = transposeA.Multiply(matrix);
-
-        // Step 3: Calculate (A^T × A)^(-1)
-        Matrix<T> aTaInverse = aTa.Inverse();
-
-        // Step 4: Calculate (A^T × A)^(-1) × A^T
-        Matrix<T> pseudoInverse = aTaInverse.Multiply(transposeA);
-
-        return pseudoInverse;
-
-        // Note: In a production implementation, you might want to use singular value decomposition (SVD)
-        // for better numerical stability, or use a regularized version like:
-        // A+ = (A^T × A + λI)^(-1) × A^T where λ is a small regularization parameter
-    }
-
-    /// <summary>
-    /// Updates the weights of the output layer with the calculated weights.
-    /// </summary>
-    /// <param name="outputWeights">The matrix of new weights for the output layer.</param>
-    /// <remarks>
-    /// <para>
-    /// This method updates only the output layer of the ELM with the weights calculated during training.
-    /// In an ELM, this is the only layer that gets trained - the earlier layers maintain their random weights.
-    /// </para>
-    /// <para><b>For Beginners:</b> This applies the calculated weights to the output layer of the network.
-    /// 
-    /// In an ELM, only the final layer (connecting the hidden layer to the output) gets its weights updated.
-    /// All other layers keep their randomly initialized weights. This method handles the process of
-    /// taking the mathematically optimal weights we calculated and applying them to the output layer.
-    /// </para>
-    /// </remarks>
-    private void UpdateOutputLayerWeights(Matrix<T> outputWeights)
-    {
-        // Get the output DenseLayer (skip trailing ActivationLayer if present)
-        var outputLayer = Layers[Layers.Count - 1].ParameterCount > 0
-            ? Layers[Layers.Count - 1]
-            : Layers[Layers.Count - 2];
-
-        // Build full parameter vector: [weights..., biases...]
-        // DenseLayer stores weights first, then biases
-        var weightsVec = outputWeights.ToVector();
-        int biasCount = outputWeights.Columns; // one bias per output
-        var biasVec = new Vector<T>(biasCount); // zero biases
-        var fullParams = Vector<T>.Concatenate(weightsVec, biasVec);
-
-        outputLayer.SetParameters(fullParams);
     }
 
     /// <summary>
@@ -372,10 +295,6 @@ public partial class ExtremeLearningMachine<T> : VectorModelLayoutBase<T>
         };
     }
 
-
-
-
-
     /// <summary>
     /// Trains the ELM using regularized least squares for improved generalization.
     /// </summary>
@@ -396,6 +315,9 @@ public partial class ExtremeLearningMachine<T> : VectorModelLayoutBase<T>
     /// - It helps the model generalize better to new, unseen data
     /// - The regularization factor controls how strong this penalty is
     /// 
+    /// Training again adds the new data to what was seen before, so the batches of a data set give the same weights as
+    /// all of it at once. Going over the same data several times counts it several times, which weakens the penalty.
+    ///
     /// This method still trains in one fast step (unlike traditional neural networks),
     /// but produces weights that typically work better on new data.
     /// </para>
@@ -408,67 +330,66 @@ public partial class ExtremeLearningMachine<T> : VectorModelLayoutBase<T>
             throw new InvalidOperationException("ELM requires at least 3 layers: input projection, activation, and output.");
         }
 
-        // STEP 1: Get the hidden layer activations by projecting the input through the fixed random weights
-        Tensor<T> hiddenActivations = input;
+        if (double.IsNaN(regularizationFactor) || double.IsInfinity(regularizationFactor) || regularizationFactor < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(regularizationFactor), regularizationFactor,
+                "The regularization factor must be a finite number of at least 0.");
+        }
 
-        // Process through encoder layers only (skip output DenseLayer + output ActivationLayer).
-        // ELM layers: [DenseLayer(in→hidden), ActivationLayer, DenseLayer(hidden→out), ActivationLayer]
-        // We need activations AFTER the hidden activation (layer 1), not after output dense (layer 2).
-        int encoderEnd = Layers.Count - 2; // Skip last 2 layers (output dense + output activation)
+        // The fixed random projection and its activation; the last two layers are the readout and its activation.
+        int encoderEnd = Layers.Count - 2;
+        var hidden = input;
         for (int i = 0; i < encoderEnd; i++)
         {
-            hiddenActivations = Layers[i].Forward(hiddenActivations);
+            hidden = Layers[i].Forward(hidden);
         }
 
-        // STEP 2: Calculate the optimal output weights using regularized pseudoinverse
-
-        // Convert to matrices: H = [numSamples, hiddenSize], T = [numSamples, outputSize]
-        // ConvertToMatrix on 1D tensor gives column [N,1], but we need row [1,N] for single sample
-        Matrix<T> H;
-        if (hiddenActivations.Rank == 1)
-            H = hiddenActivations.Reshape([1, hiddenActivations.Shape[0]]).ToMatrix();
-        else
-            H = hiddenActivations.ConvertToMatrix();
-
-        Matrix<T> T;
-        if (expectedOutput.Rank == 1)
-            T = expectedOutput.Reshape([1, expectedOutput.Shape[0]]).ToMatrix();
-        else
-            T = expectedOutput.ConvertToMatrix();
-
-        // Calculate regularized pseudoinverse: (H^T * H + λI)^(-1) * H^T
-        Matrix<T> transposeH = H.Transpose();
-        Matrix<T> hTh = transposeH.Multiply(H);
-
-        // Apply regularization: hTh + λI (add λ to diagonal)
-        T regFactor = NumOps.FromDouble(regularizationFactor);
-        if (hTh.Rows > 0)
+        int units = hidden.Shape[hidden.Rank - 1];
+        int rows = hidden.Length / units;
+        if (expectedOutput.Length != rows * Architecture.OutputSize)
         {
-            // Only the diagonal changes; off-diagonal entries keep their exact values.
-            var gram = Tensor<T>.FromMatrix(hTh);
-            var diagonal = Engine.TensorEye<T>(hTh.Rows);
-            hTh = Engine.TensorWhere(diagonal, Engine.TensorAddScalar(gram, regFactor), gram).ToMatrix();
+            throw new ArgumentException(
+                $"Expected {Architecture.OutputSize} target value(s) for each of the {rows} sample(s), got [{string.Join(", ", expectedOutput.Shape.ToArray())}].",
+                nameof(expectedOutput));
         }
 
-        // Calculate inverse of regularized matrix
-        Matrix<T> regularizedInverse = hTh.Inverse();
+        // Double, because forming H'H squares the condition number.
+        var design = Engine.Reshape(hidden, new[] { rows, units }).Cast<double>();
+        var targets = Engine.Reshape(expectedOutput, new[] { rows, Architecture.OutputSize }).Cast<double>();
+        var transposed = Engine.TensorTranspose(design);
+        var previousHidden = _hiddenProducts is null ? null : new Tensor<double>(_hiddenProducts, [units, units]);
+        var previousTarget = _targetProducts is null ? null : new Tensor<double>(_targetProducts, [units, Architecture.OutputSize]);
+        var hiddenProducts = RidgeReadout.Add(Engine, previousHidden, Engine.TensorMatMul(transposed, design));
+        var targetProducts = RidgeReadout.Add(Engine, previousTarget, Engine.TensorMatMul(transposed, targets));
+        var weights = RidgeReadout.Solve(
+            Engine, hiddenProducts, targetProducts, regularizationFactor, nameof(ExtremeLearningMachineOptions.Regularization)).Cast<T>();
 
-        // Calculate final pseudoinverse
-        Matrix<T> regularizedPseudoInverse = regularizedInverse.Multiply(transposeH);
+        // The dense readout stores its weights and then its biases; the method has no output bias, so those stay zero.
+        var readout = Layers[Layers.Count - 1].ParameterCount > 0 ? Layers[Layers.Count - 1] : Layers[Layers.Count - 2];
+        readout.SetParameters(Vector<T>.Concatenate(weights.ToVector(), new Vector<T>(Architecture.OutputSize)));
+        _hiddenProducts = hiddenProducts.ToArray();
+        _targetProducts = targetProducts.ToArray();
 
-        // Calculate output weights
-        Matrix<T> outputWeights = regularizedPseudoInverse.Multiply(T);
-
-        // Debug: verify dimensions
-        if (outputWeights.Rows * outputWeights.Columns < 3)
+        var prediction = hidden;
+        for (int i = encoderEnd; i < Layers.Count; i++)
         {
-            throw new InvalidOperationException(
-                $"ELM outputWeights too small: [{outputWeights.Rows},{outputWeights.Columns}]. " +
-                $"H=[{H.Rows},{H.Columns}], T=[{T.Rows},{T.Columns}], " +
-                $"hTh=[{hTh.Rows},{hTh.Columns}], pseudo=[{regularizedPseudoInverse.Rows},{regularizedPseudoInverse.Columns}]");
+            prediction = Layers[i].Forward(prediction);
         }
 
-        // STEP 3: Update only the last layer (output layer) with the calculated weights
-        UpdateOutputLayerWeights(outputWeights);
+        LastLoss = LossFunction.CalculateLoss(prediction.ToVector(), expectedOutput.ToVector());
+    }
+
+    // The state registry persists double arrays at native precision even for a float model.
+    // H'H is [units, units] and H'T is [units, outputs].
+    private double[]? _hiddenProducts;
+    private double[]? _targetProducts;
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // Older files did not retain the sufficient statistics. Do not mix in batches from the destination.
+        state.ResetWhenAbsent("ExtremeLearningMachine._hiddenProducts", () => _hiddenProducts = null);
+        state.ResetWhenAbsent("ExtremeLearningMachine._targetProducts", () => _targetProducts = null);
     }
 }

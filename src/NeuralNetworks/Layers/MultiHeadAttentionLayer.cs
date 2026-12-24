@@ -951,10 +951,12 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// </summary>
     private void InitializeParameters()
     {
-        // Xavier scale based on query weight shape
-        int rows = _queryWeights.Shape[0];
-        int cols = _queryWeights.Shape[1];
-        T scale = NumOps.Sqrt(NumOps.FromDouble(2.0 / (rows + cols)));
+        // As torch.nn.MultiheadAttention: Xavier uniform over query, key and value as the one [3 * width, width] matrix
+        // torch stores, and nn.Linear's default, uniform within 1 / sqrt(width), for the output projection.
+        // FillTensorRandomScaled draws within half its scale.
+        int width = _queryWeights.Shape[0];
+        T scale = NumOps.FromDouble(2.0 * Math.Sqrt(6.0 / (4.0 * width)));
+        T outputScale = NumOps.FromDouble(2.0 / Math.Sqrt(width));
 
         // Use SimdRandom for vectorized initialization (4x faster than Vector.CreateRandom
         // which uses LockedRandom with per-element locking). Honour the
@@ -970,7 +972,7 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         FillTensorRandomScaled(_queryWeights, rng, scale);
         FillTensorRandomScaled(_keyWeights, rng, scale);
         FillTensorRandomScaled(_valueWeights, rng, scale);
-        FillTensorRandomScaled(_outputWeights, rng, scale);
+        FillTensorRandomScaled(_outputWeights, rng, outputScale);
 
         // Initialize bias tensor to zeros
         _outputBias.Fill(NumOps.Zero);

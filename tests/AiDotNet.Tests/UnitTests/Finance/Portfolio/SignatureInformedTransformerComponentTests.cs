@@ -442,4 +442,25 @@ public class SignatureInformedTransformerComponentTests
         Assert.Throws<ArgumentException>(() => attention.ApplyBias(
             new Tensor<double>(new[] { 2, 2 }), new Tensor<double>(new[] { 3, 3 })));
     }
+
+    [Fact]
+    public void ParametersOfAModelThatHasNotRun_ReproduceItsPredictions()
+    {
+        // The normalization and feed-forward layers used to be missing from the vector until the first forward, which
+        // then drew new weights for them, so a copy made through the parameters predicted something else.
+        var options = new Models.Options.SignatureInformedTransformerOptions<double> { NumAssets = 4, LookbackWindow = 12 };
+        using var source = new SignatureInformedTransformer<double>(options);
+        using var copy = new SignatureInformedTransformer<double>(options);
+        var parameters = source.GetParameters();
+        copy.SetParameters(parameters);
+        var values = new double[12 * 4];
+        for (int t = 0; t < 12; t++)
+            for (int a = 0; a < 4; a++) values[t * 4 + a] = 100 + 5 * a + 3 * Math.Sin(0.4 * t * (1 + 0.3 * a));
+        var window = new Tensor<double>(new[] { 12, 4 }, new Vector<double>(values));
+
+        var expected = source.Predict(window);
+
+        Assert.Equal(parameters.Length, source.GetParameters().Length);
+        Assert.Equal(expected.ToArray(), copy.Predict(window).ToArray());
+    }
 }

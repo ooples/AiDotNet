@@ -182,56 +182,6 @@ public partial class ResidualNeuralNetwork<T> : VectorModelLayoutBase<T>, IAuxil
     /// Persistent Adam optimizer for Train() calls. Momentum state persists across
     /// iterations for stable convergence on deep residual networks.
     /// </summary>
-    #pragma warning disable CS0169
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _trainOptimizer;
-#pragma warning restore CS0169
-
-    /// <summary>
-    /// Gets or sets the number of training epochs.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// An epoch represents one complete pass through the entire training dataset.
-    /// This property defines how many times the network will iterate through the training dataset.
-    /// </para>
-    /// <para><b>For Beginners:</b> Epochs are like complete study sessions with your training data.
-    /// 
-    /// Each epoch:
-    /// - Processes every example in your training dataset once
-    /// - Updates the network's understanding based on all examples
-    /// - Helps the network get incrementally better at its task
-    /// 
-    /// More epochs generally lead to better learning, but too many can cause the network
-    /// to memorize the training data rather than learning general patterns (overfitting).
-    /// </para>
-    /// </remarks>
-    private int _epochs;
-
-    /// <summary>
-    /// Gets or sets the batch size for training.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The batch size determines how many training examples are processed before updating the model parameters.
-    /// Smaller batches provide more frequent updates but with higher variance, while larger batches
-    /// provide more stable but less frequent updates.
-    /// </para>
-    /// <para><b>For Beginners:</b> Batch size is like how many examples you study at once before updating your knowledge.
-    /// 
-    /// When training the network:
-    /// - Small batch size (e.g., 16-32): More frequent but noisier updates
-    /// - Large batch size (e.g., 128-256): Less frequent but more stable updates
-    /// 
-    /// The benefits of batching:
-    /// - More efficient than processing one example at a time
-    /// - Provides a balance between update frequency and stability
-    /// - Helps avoid getting stuck in poor solutions
-    /// 
-    /// Common batch sizes range from 16 to 256, with 32 or 64 being popular choices.
-    /// </para>
-    /// </remarks>
-    private int _batchSize;
-
     /// <summary>
     /// Indicates whether this network supports training (learning from data).
     /// </summary>
@@ -296,17 +246,16 @@ public partial class ResidualNeuralNetwork<T> : VectorModelLayoutBase<T>, IAuxil
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         ResidualNeuralNetworkOptions? options = null)
-        : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType))
+        : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType),
+            (options ??= new ResidualNeuralNetworkOptions()).MaxGradNorm)
     {
-        options ??= new ResidualNeuralNetworkOptions();
+        options.Validate();
         _optimizer = optimizer
             ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
             ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
         _options = options;
         Options = _options;
         _learningRate = NumOps.FromDouble(_optimizer.GetCurrentLearningRate());
-        _epochs = options.Epochs;
-        _batchSize = options.BatchSize;
 
         // Initialize NumOps-based fields
         AuxiliaryLossWeight = NumOps.FromDouble(0.3);
@@ -670,9 +619,7 @@ public partial class ResidualNeuralNetwork<T> : VectorModelLayoutBase<T>, IAuxil
             {
                 { "NumberOfLayers", Layers.Count },
                 { "LayerSizes", layerSizes },
-                { "Epochs", _epochs },
                 { "LearningRate", Convert.ToDouble(_learningRate) },
-                { "BatchSize", _batchSize },
                 { "InputSize", Architecture.CalculatedInputSize },
                 { "OutputSize", Architecture.CalculateOutputSize() }
             },

@@ -1,6 +1,9 @@
 using System;
 using System.Linq;
 using System.Threading.Tasks;
+using AiDotNet.Audio.Emotion;
+using AiDotNet.Audio.Speaker;
+using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks;
@@ -23,8 +26,92 @@ public class AudioModelsThroughTheBuilderTests
         "GraFPrint" => GraFPrintPaperTests.Create(("Seed", seed)),
         "AudioSuperResolution" => AudioSuperResolutionPaperTests.Create(("Seed", seed)),
         "CRNNEventDetector" => CRNNEventDetectorPaperTests.Create(("Seed", seed)),
+        "Emotion2Vec" => Emotion2VecPaperTests.Create(("Seed", seed)),
+        "HuBERTSER" => HuBERTSERPaperTests.Create(("Seed", seed)),
+        "WavLMSER" => WavLMSERPaperTests.Create(("Seed", seed)),
+        "WavLMSpeaker" => WavLMSpeakerPaperTests.Create(("Seed", seed)),
         _ => throw new ArgumentException(model),
     };
+
+    [Theory]
+    [InlineData("Emotion2Vec")]
+    [InlineData("HuBERTSER")]
+    [InlineData("WavLMSER")]
+    [InlineData("WavLMSpeaker")]
+    public void NativeFactory_ReturnsLayersInModelOrder(string name)
+    {
+        using var model = Create(name, 4);
+        var architecture = new NeuralNetworkArchitecture<double>(inputFeatures: 1, outputSize: 5);
+        var sequence = model.GetOptions() switch
+        {
+            Emotion2VecOptions options => LayerHelper<double>.CreateDefaultEmotion2VecLayers(architecture, options),
+            HuBERTSEROptions options => LayerHelper<double>.CreateDefaultHuBERTSERLayers(architecture, options),
+            WavLMSEROptions options => LayerHelper<double>.CreateDefaultWavLMSERLayers(architecture, options),
+            WavLMSpeakerOptions options => LayerHelper<double>.CreateDefaultWavLMSpeakerLayers(architecture, options),
+            _ => throw new ArgumentException(name),
+        };
+        var layers = sequence.ToArray();
+        try
+        {
+            Assert.NotEmpty(layers);
+            Assert.Equal(model.Layers.Select(layer => layer.GetType()), layers.Select(layer => layer.GetType()));
+        }
+        finally
+        {
+            foreach (var layer in layers.OfType<IDisposable>()) layer.Dispose();
+        }
+    }
+
+    [Theory]
+    [InlineData("Emotion2Vec")]
+    [InlineData("HuBERTSER")]
+    [InlineData("WavLMSER")]
+    [InlineData("WavLMSpeaker")]
+    public void ArchitectureSeed_TakesPrecedenceOverTheOptionsSeed(string name)
+    {
+        double[] Parameters(int architectureSeed, int optionsSeed)
+        {
+            using var template = Create(name, optionsSeed);
+            var architecture = new NeuralNetworkArchitecture<double>(inputFeatures: 1, outputSize: 5) { RandomSeed = architectureSeed };
+            using NeuralNetworkBase<double> model = template.GetOptions() switch
+            {
+                Emotion2VecOptions options => new Emotion2Vec<double>(architecture, options),
+                HuBERTSEROptions options => new HuBERTSER<double>(architecture, options),
+                WavLMSEROptions options => new WavLMSER<double>(architecture, options),
+                WavLMSpeakerOptions options => new WavLMSpeaker<double>(architecture, options),
+                _ => throw new ArgumentException(name),
+            };
+            return model.GetParameters().ToArray();
+        }
+
+        var first = Parameters(7, 42);
+        Assert.NotEmpty(first);
+        Assert.Equal(first, Parameters(7, 11));
+        Assert.NotEqual(first, Parameters(8, 42));
+    }
+
+    // A layerless model exercises the ONNX feature-selection behavior without loading an external graph.
+    private sealed class LayerlessSpeaker : WavLMSpeaker<double>
+    {
+        public LayerlessSpeaker() : base(new NeuralNetworkArchitecture<double>(inputFeatures: 1, outputSize: 5)) { }
+        protected override void InitializeLayers() { }
+    }
+
+    [Fact]
+    public void AudioFeatureSelection_ValidatesIndicesAndRetainsLayerlessSelections()
+    {
+        using var layerless = new LayerlessSpeaker();
+        using var waveform = Create("Emotion2Vec", 3);
+        foreach (var model in new NeuralNetworkBase<double>[] { layerless, waveform })
+        {
+            Assert.Throws<ArgumentNullException>(() => model.SetActiveFeatureIndices(global::AiDotNet.Tests.TestNull.Of<int[]>()));
+            Assert.Throws<ArgumentOutOfRangeException>(() => model.SetActiveFeatureIndices(new[] { -1 }));
+        }
+        layerless.SetActiveFeatureIndices(new[] { 0 });
+        Assert.True(layerless.IsFeatureUsed(0));
+        // A sample index is not a dense feature column in a native waveform model.
+        waveform.SetActiveFeatureIndices(new[] { 10000 });
+    }
 
     private static Tensor<double> Filled(int[] shape, Func<int, double> value)
     {
@@ -42,6 +129,10 @@ public class AudioModelsThroughTheBuilderTests
     [InlineData("GraFPrint", new[] { 1, 16, 8 })]
     [InlineData("AudioSuperResolution", new[] { 32 })]
     [InlineData("CRNNEventDetector", new[] { 6, 20 })]
+    [InlineData("Emotion2Vec", new[] { 300 })]
+    [InlineData("HuBERTSER", new[] { 6000 })]
+    [InlineData("WavLMSER", new[] { 6000 })]
+    [InlineData("WavLMSpeaker", new[] { 6000 })]
     public async Task Model_TrainsPredictsAndCarriesItsStateOver(string name, int[] clip)
     {
         await Task.Yield();
@@ -54,7 +145,7 @@ public class AudioModelsThroughTheBuilderTests
             ? Filled(new[] { clips, untrained.Shape[1], 3 }, i => i % 3 == 0 ? 1 : 0)
             : Filled(untrained.Shape.ToArray(), i => i % 2);
         var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>();
-        var result = await builder
+        using var result = await builder
             .ConfigureModel(model)
             .ConfigureDataLoader(AiDotNet.Data.Loaders.DataLoaders.FromTensors(x, y))
             .ConfigureOptimizer(new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(model,
@@ -79,10 +170,10 @@ public class AudioModelsThroughTheBuilderTests
         try
         {
             result.SaveModel(path);
-            var fromFactory = AiModelResult<double, Tensor<double>, Tensor<double>>.LoadModel(path, _ => Create(name, 9));
+            using var fromFactory = AiModelResult<double, Tensor<double>, Tensor<double>>.LoadModel(path, _ => Create(name, 9));
             AssertSame(trained, fromFactory.Predict(x));
 
-            var alone = new AiModelResult<double, Tensor<double>, Tensor<double>>();
+            using var alone = new AiModelResult<double, Tensor<double>, Tensor<double>>();
             alone.LoadFromFile(path);
             Assert.IsType(built.GetType(), alone.Model);
             AssertSame(trained, alone.Predict(x));
@@ -101,15 +192,29 @@ public class AudioModelsThroughTheBuilderTests
             AssertSame(trained, AiModelResult<double, Tensor<double>, Tensor<double>>.LoadModel(path, _ => Create(name, 9)).Predict(x));
 
             new AiModelBuilder<double, Tensor<double>, Tensor<double>>().SaveModel(result, path);
-            AssertSame(direct, new AiModelBuilder<double, Tensor<double>, Tensor<double>>().LoadModel(path).Predict(x));
+            using var loaded = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().LoadModel(path);
+            AssertSame(direct, loaded.Predict(x));
 
             // The builder that trained the model must not restore the file over it: the result still predicts with it.
-            Assert.NotSame(built, builder.LoadModel(path).Model);
+            using var reloaded = builder.LoadModel(path);
+            Assert.NotSame(built, reloaded.Model);
 
-            using var configured = Create(name, 9);
-            var intoConfigured = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(configured).LoadModel(path);
-            Assert.Same(configured, intoConfigured.Model);
-            AssertSame(direct, intoConfigured.Predict(x));
+            var configured = Create(name, 9);
+            AiModelResult<double, Tensor<double>, Tensor<double>> intoConfigured;
+            try
+            {
+                intoConfigured = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(configured).LoadModel(path);
+            }
+            catch
+            {
+                configured.Dispose();
+                throw;
+            }
+            using (intoConfigured) // The result owns the configured model after a successful load.
+            {
+                Assert.Same(configured, intoConfigured.Model);
+                AssertSame(direct, intoConfigured.Predict(x));
+            }
         }
         finally
         {

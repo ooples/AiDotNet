@@ -110,13 +110,14 @@ public partial class ConvolutionalNeuralNetwork<T> : ImageClassifierModelLayoutB
         ConvolutionalNeuralNetworkOptions? options = null) : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new ConvolutionalNeuralNetworkOptions()).MaxGradNorm)
     {
         _options = options;
+        _options.Validate();
         Options = _options;
         // Default to AMSGrad to suppress Adam's post-convergence drift on
         // fixed-input regression invariants (MoreData_ShouldNotDegrade).
         // Issue #1332 cluster 6.
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
             this,
-            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { UseAMSGrad = true });
+            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { UseAMSGrad = true, InitialLearningRate = _options.LearningRate });
         _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
 
         InitializeLayers();
@@ -150,7 +151,7 @@ public partial class ConvolutionalNeuralNetwork<T> : ImageClassifierModelLayoutB
         {
             // Use default layer configuration if no layers are provided
             // Pass the architecture's output size to ensure the output layer has correct dimensions
-            Layers.AddRange(LayerHelper<T>.CreateDefaultCNNLayers(Architecture, outputSize: Architecture.OutputSize));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultCNNLayers(Architecture, _options));
         }
     }
 
@@ -435,29 +436,6 @@ public partial class ConvolutionalNeuralNetwork<T> : ImageClassifierModelLayoutB
         var (batchedInput, batchedTarget) = EnsureBatchForCnnTraining(input, target);
         return (batchedInput, batchedTarget);
     }
-    /// <summary>
-    /// Calculates the gradient of the loss with respect to the network's output.
-    /// </summary>
-    /// <param name="prediction">The predicted output tensor from the network.</param>
-    /// <param name="expectedOutput">The expected output tensor.</param>
-    /// <returns>A vector representing the gradient of the loss with respect to the network's output.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method uses the loss function to compute the derivative of the loss with respect to the
-    /// network's output. It flattens the tensors to vectors before calculation.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This is how the network figures out how wrong its guess was. It compares
-    /// the network's prediction to the correct answer and calculates how much it needs to change to
-    /// get closer to the right answer. This "how much to change" is called the gradient, and it's
-    /// used to guide the learning process.
-    /// </para>
-    /// </remarks>
-    private Vector<T> CalculateOutputGradient(Tensor<T> prediction, Tensor<T> expectedOutput)
-    {
-        return _lossFunction.ComputeGradient(prediction.ToVector(), expectedOutput.ToVector());
-    }
-
     /// <inheritdoc/>
     /// <remarks>
     /// <para>

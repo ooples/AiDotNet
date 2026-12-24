@@ -489,24 +489,11 @@ public partial class PrimaryCapsuleLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     private void InitializeParameters()
     {
-        int rows = _convWeights.Shape[0];
-        int cols = _convWeights.Shape[1];
-        T scale = NumOps.Sqrt(NumOps.FromDouble(2.0 / (rows + cols)));
-
-        // Initialize weights with scaled random values using Engine
-        // operations. Critical: copy the result into the EXISTING
-        // lazy-allocated _convWeights tensor in place — replacing it
-        // would discard the AllocateLazyWeight registration that the
-        // ctor set up. Closes review-comment #1271.7Bo8.
-        var randomTensor = Tensor<T>.CreateRandom(Random, rows, cols);
-        var halfTensor = new Tensor<T>([rows, cols]);
-        halfTensor.Fill(NumOps.FromDouble(0.5));
-        var shifted = Engine.TensorSubtract(randomTensor, halfTensor);
-        var scaled = Engine.TensorMultiplyScalar(shifted, scale);
-        scaled.AsSpan().CopyTo(_convWeights.AsWritableSpan());
-
-        // Initialize bias to zero using Fill (already in place).
-        _convBias.Fill(NumOps.Zero);
+        // The authors' code draws the kernel from a truncated normal of 0.1 and scales it by 1 / capsule channels (the
+        // softmax of its single routing pass over zero logits); its biases start at 0.1.
+        InitializationStrategy ??= new Initialization.TruncatedNormalInitializationStrategy<T>(0.1 / _capsuleChannels, bias: 0.1);
+        InitializeLayerWeights(_convWeights, _convWeights.Shape[1], _convWeights.Shape[0]);
+        InitializeLayerBiases(_convBias);
 
         RegisterTrainableParameter(_convWeights, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_convBias, PersistentTensorRole.Biases);
