@@ -135,7 +135,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 ex.InnerException ?? ex);
         }
 
-        // Some options replace a value outside their range by their default.
+        // Some options silently limit a value to their range, and the search would report the value it asked for.
         if (setting.CanRead && !Equals(setting.GetValue(options), converted))
             throw new InvalidOperationException($"{ModelName(options)} does not keep {Describe(value)} for '{name}'.");
     }

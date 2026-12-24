@@ -250,8 +250,10 @@ public class TunedOptimizerSettingsTests
     [InlineData("learning_rate", "fast")]
     [InlineData("batch_size", 16.5)]
     [InlineData("regularization", "strong")]
-    // The options replace a value outside (0, 1) by their default.
+    // The options accept only values between 0 and 1.
     [InlineData("line_search_contraction_factor", 1.5)]
+    // The options limit this one to 1 without an error.
+    [InlineData("sign_flip_probability", 1.5)]
     public async Task AValueTheSettingCannotHold_IsRefusedBeforeTheFirstTrial(string name, object value)
     {
         var model = new LinearVectorModel(3);
