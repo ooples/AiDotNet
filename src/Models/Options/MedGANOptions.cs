@@ -187,24 +187,34 @@ public class MedGANOptions<T> : SyntheticDataGeneratorOptions<T>
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>Beyond the paper.</b> medGAN offers no formal privacy guarantee — it measures the residual
-    /// risk of identity and attribute disclosure empirically and reports it as limited, but that is
-    /// an observation, not a bound. Enabling this trains the discriminator under the DP-SGD
-    /// mechanism of Abadi et al. (2016), which does give a bound; the generator needs no separate
-    /// treatment because it never touches real data, so its privacy follows by post-processing.
-    /// </para>
-    /// <para>
-    /// Off by default so the default configuration is exactly the paper's.
+    /// <b>Beyond the paper, and not a privacy guarantee.</b> medGAN offers no formal bound: the paper measures the
+    /// residual risk of identity and attribute disclosure empirically. This clips and noises the discriminator's
+    /// per-example gradients (Abadi et al. 2016), but the autoencoder is trained on the raw records and no valid
+    /// accounting exists yet, so fitting with it throws unless <see cref="AllowNonPrivateTraining"/> is set.
     /// </para>
     /// </remarks>
-    /// <value>False by default.</value>
+    /// <value>False by default, which is the paper's configuration.</value>
     public bool EnablePrivacy { get; set; } = false;
 
     /// <summary>
-    /// Gets or sets the privacy budget epsilon used when <see cref="EnablePrivacy"/> is set.
+    /// Gets or sets the epsilon the noise level is derived from when <see cref="EnablePrivacy"/> is set. It states no guarantee.
     /// </summary>
     /// <value>Epsilon, defaulting to 3.0.</value>
     public double Epsilon { get; set; } = 3.0;
+
+    /// <summary>
+    /// Gets or sets whether to train even though the output will not be differentially private.
+    /// </summary>
+    /// <value>Defaults to <c>false</c>: fitting throws instead of returning data that only looks protected.</value>
+    /// <remarks>
+    /// <para>Only read when <see cref="EnablePrivacy"/> is set: medGAN without it makes no privacy claim.</para>
+    /// <para>
+    /// <b>For Beginners:</b> Leave this off when the data describes real people. Turn it on only for data that needs no
+    /// protection, and never describe the result as private.
+    /// </para>
+    /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Fit reads it and refuses to train; the generated test trains with Train. Covered by GeneratorPrivacyClaimTests.")]
+    public bool AllowNonPrivateTraining { get; set; }
 
     /// <summary>
     /// Gets or sets the per-example gradient clipping norm C used when <see cref="EnablePrivacy"/>
