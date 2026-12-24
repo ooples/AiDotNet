@@ -103,7 +103,7 @@ public partial class BayesianOptimizer<T, TInput, TOutput> : OptimizerBase<T, TI
     /// </remarks>
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
-        Random = StartRunSeed();
+        Random = StartRun();
         ValidationHelper<T>.ValidateInputData(inputData);
 
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();

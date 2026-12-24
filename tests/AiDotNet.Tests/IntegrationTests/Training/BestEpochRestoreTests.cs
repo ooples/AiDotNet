@@ -95,6 +95,55 @@ public sealed class BestEpochRestoreTests
     }
 
     [Fact]
+    public void Restore_RejectsNewlySharedDeclarationsBeforeAnyWrite()
+    {
+        var layer = new GivenWeightsLayer(Filled(1, 0.1, Hidden, Hidden), Filled(2, 0.1, Hidden));
+        using var network = Network(layer);
+        var weight = layer.GetTrainableParameters()[0];
+        Tensor<float>? first = new Tensor<float>(new[] { 1f }, new[] { 1 });
+        Tensor<float>? second = new Tensor<float>(new[] { 2f }, new[] { 1 });
+        network.TrainedStateDeclarations.Declare("first", () => first, value => first = value);
+        network.TrainedStateDeclarations.Declare("second", () => second, value => second = value);
+        var copy = new TrainedStateCopy<float>(network);
+        copy.Capture();
+
+        second = first;
+        first[0] = 9f;
+        weight[0] = 123f;
+        var error = Assert.Throws<InvalidOperationException>(copy.Restore);
+        Assert.Contains("second", error.Message);
+        Assert.Equal(9f, first[0]);
+        Assert.Equal(123f, weight[0]);
+    }
+
+    [Fact]
+    public void Restore_RebuildsAResizedListKeepingLayerAndListAliases()
+    {
+        var layer = new GivenWeightsLayer(Filled(1, 0.1, Hidden, Hidden), Filled(2, 0.1, Hidden));
+        using var network = Network(layer);
+        var weight = layer.GetTrainableParameters()[0];
+        var initial = weight[0];
+        var shared = new Tensor<float>(new[] { 7f }, new[] { 1 });
+        List<Tensor<float>>? state = new() { weight, shared, shared, Filled(3, 0.1, 2) };
+        var last = state[3].ToArray();
+        network.TrainedStateDeclarations.Declare("list", () => state, value => state = value);
+        var copy = new TrainedStateCopy<float>(network);
+        copy.Capture();
+
+        weight[0] = 123f;
+        shared[0] = 9f;
+        state[3] = Filled(4, 0.1, 3);
+        copy.Restore();
+        Assert.NotNull(state);
+        Assert.Same(weight, state[0]);
+        Assert.Equal(initial, state[0][0]);
+        Assert.Same(shared, state[1]);
+        Assert.Same(state[1], state[2]);
+        Assert.Equal(7f, state[2][0]);
+        Assert.Equal(last, state[3].ToArray());
+    }
+
+    [Fact]
     public void Restore_WritesInputSizedStateIntoItsReplacement()
     {
         var layer = new CarriedStateLayer(Filled(1, 0.1, Hidden, Hidden), Filled(2, 0.1, Hidden));

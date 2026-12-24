@@ -101,6 +101,9 @@ public partial class TabuSearchOptimizer<T, TInput, TOutput> : OptimizerBase<T, 
         _currentNeighborhoodSize = _tabuOptions.InitialNeighborhoodSize;
     }
 
+    /// <summary>Puts the adapted rate and sizes back to the configured ones.</summary>
+    private protected override void ResetSolverState() => InitializeAdaptiveParameters();
+
     /// <summary>
     /// Performs the optimization process to find the best solution for the given input data.
     /// </summary>
@@ -129,6 +132,9 @@ public partial class TabuSearchOptimizer<T, TInput, TOutput> : OptimizerBase<T, 
     /// </remarks>
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
+        Random = StartRun();
+        if (UsedSeed is int runSeed) _geneticAlgorithm.UseSeed(runSeed);
+
         var currentSolution = SpawnIndividual(inputData.XTrain);
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
 

@@ -538,6 +538,7 @@ public partial class NelderMeadOptimizer<T, TInput, TOutput> : OptimizerBase<T, 
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
         ValidationHelper<T>.ValidateInputData(inputData);
+        Random = StartRun();
         InitializeAdaptiveParameters();
 
         // The simplex lives in parameter space. A template individual supplies the model shape so

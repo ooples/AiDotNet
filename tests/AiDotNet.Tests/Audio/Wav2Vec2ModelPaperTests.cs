@@ -26,6 +26,8 @@ public class Wav2Vec2ModelPaperTests
     private static JsonElement Load()
     {
         string relative = Path.Combine("Audio", "ReferenceData", "wav2vec2_ctc_reference.json");
+        string copied = Path.Combine(AppContext.BaseDirectory, relative);
+        if (File.Exists(copied)) return JsonDocument.Parse(File.ReadAllText(copied)).RootElement;
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "tests", "AiDotNet.Tests", relative))) dir = dir.Parent;
         string root = dir?.FullName ?? throw new FileNotFoundException(relative);
@@ -230,6 +232,47 @@ public class Wav2Vec2ModelPaperTests
         Assert.Throws<InvalidOperationException>(() => model.Transcribe(Recording(1, 3200)));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FinalLayerAndWeightedFeatures_UseTheEncoderOutput(bool stable)
+    {
+        using var model = Create(large: stable);
+        var input = Recording(1, 3200);
+        var expected = model.ExtractEmbeddings(input).ToArray();
+        Assert.Equal(expected, model.ExtractLayerFeatures(input, -1).ToArray());
+        Assert.Equal(expected, model.ExtractLayerFeatures(input, 1).ToArray());
+        Assert.Equal(expected, model.ExtractWeightedFeatures(input, new[] { 0.0, 1.0 }).ToArray());
+        var first = model.ExtractLayerFeatures(input, 0).ToArray();
+        Assert.NotEqual(expected, first);
+        Assert.Equal(first, model.ExtractWeightedFeatures(input, new[] { 1.0, 0.0 }).ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShortInputs_ProduceOneFramePerRowAcrossPredictionAndExtraction(bool stable)
+    {
+        using var model = Create(large: stable);
+        var batch = Recording(2, 100);
+        Assert.Equal(new[] { 2, 1, 32 }, model.Predict(batch).Shape.ToArray());
+        foreach (var extract in new Func<Tensor<double>, Tensor<double>>[]
+        {
+            model.ExtractEmbeddings, x => model.ExtractLayerFeatures(x, 0), x => model.ExtractWeightedFeatures(x)
+        })
+        {
+            var grouped = extract(batch);
+            Assert.Equal(new[] { 2, 1, 16 }, grouped.Shape.ToArray());
+            for (int i = 0; i < 2; i++)
+            {
+                var row = new Tensor<double>(batch.ToArray().Skip(i * 100).Take(100).ToArray(), new[] { 100 });
+                var single = extract(row);
+                Assert.Equal(new[] { 1, 16 }, single.Shape.ToArray());
+                AssertClose(single.ToArray(), grouped.ToArray().Skip(i * 16).Take(16).ToArray(), 1e-9);
+            }
+        }
+    }
+
     [Fact]
     public void EncoderCheckpoint_UsesBareNamesAndPreservesSingletonBatch()
     {
@@ -255,6 +298,24 @@ public class Wav2Vec2ModelPaperTests
             Assert.Equal(new[] { 1, single.Shape[0], single.Shape[1] }, grouped.Shape.ToArray());
             Assert.Equal(single.ToArray(), grouped.ToArray());
         }
+    }
+
+    /// <summary>The network's own last state is its output, which HuBERT's layer features read too.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LastLayerState_IsTheEncoderOutput(bool stableLayerNorm)
+    {
+        var network = new AiDotNet.Audio.Foundations.Wav2Vec2Network<double>(AiDotNetEngine.Current,
+            new System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<double>>(), new AiDotNet.Audio.Foundations.Wav2Vec2Configuration
+            {
+                ConvDims = new[] { 8, 8 }, ConvKernels = new[] { 10, 3 }, ConvStrides = new[] { 5, 2 }, HiddenSize = 16, Layers = 2,
+                Heads = 2, IntermediateSize = 32, PositionalConvKernel = 8, PositionalConvGroups = 4, StableLayerNorm = stableLayerNorm,
+            });
+        network.InitializeLikeReference(new Random(3));
+        var output = network.Forward(Recording(1, 400), training: false, new Random(5));
+        Assert.Equal(3, output.LayerStates.Count);
+        Assert.Equal(output.Hidden.ToArray(), output.LayerStates[2].ToArray());
     }
 
     /// <summary>fairseq's require_same_masks: the utterances of a batch have as many masked frames, and channels, as each other.</summary>

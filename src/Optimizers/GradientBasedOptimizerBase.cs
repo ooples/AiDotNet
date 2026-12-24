@@ -1643,9 +1643,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// <inheritdoc/>
     internal override Action UseFitnessCalculator(IFitnessCalculator<T, TInput, TOutput> calculator)
     {
-        bool turns = calculator.IsHigherScoreBetter != FitnessCalculator.IsHigherScoreBetter;
+        bool changed = !ReferenceEquals(calculator, FitnessCalculator);
         var restore = base.UseFitnessCalculator(calculator);
-        if (!turns || !_adaptiveSchedulerStepsOnFitness
+        if (!changed || !_adaptiveSchedulerStepsOnFitness
             || _learningRateScheduler is not LearningRateSchedulers.AdaptiveFitnessScheduler scheduler) return restore;
 
         var restoreDirection = scheduler.UseScoreDirection(calculator.IsHigherScoreBetter);
@@ -1904,15 +1904,29 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     // Several processes walk the same batches: each holds its share of a batch that is larger by the number of processes.
     private OptimizationDataBatcher<T, TInput, TOutput> NewBatcher(
         OptimizationInputData<T, TInput, TOutput> inputData, int batchSize, IDataSampler? sampler, int epoch)
-        => new(
+    {
+        bool dropLast = GradientOptions.DropLastBatch;
+        if (inputData.YTrain is Tensor<T> target && OneSampleOf(inputData.XTrain) is { } sample)
+        {
+            // One sequence is one batch: taking its steps apart would train on pieces of it in random order.
+            inputData = new OptimizationInputData<T, TInput, TOutput>
+            {
+                XTrain = WithSampleAxis<TInput>(sample),
+                YTrain = target.Rank > 0 && target.Shape[0] == 1 && sample.Shape[0] != 1 ? inputData.YTrain : WithSampleAxis<TOutput>(target),
+            };
+            sampler = null;
+            dropLast = false;
+        }
+
+        return new(
             inputData,
-            DataParallel?.GlobalBatchSize(batchSize, InputHelper<T, TInput>.GetBatchSize(inputData.XTrain),
-                GradientOptions.DropLastBatch) ?? batchSize,
+            DataParallel?.GlobalBatchSize(batchSize, InputHelper<T, TInput>.GetBatchSize(inputData.XTrain), dropLast) ?? batchSize,
             shuffle: GradientOptions.ShuffleData,
-            dropLast: GradientOptions.DropLastBatch,
+            dropLast: dropLast,
             seed: DataParallel?.ShuffleSeed ?? GradientOptions.Seed ?? UsedSeed,
             sampler: DataParallel is { } processes ? processes.ShareOrder(sampler) : sampler,
             epoch: epoch);
+    }
 
     private protected override int? ShuffleSeed => GradientOptions.Seed ?? UsedSeed;
 

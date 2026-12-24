@@ -43,6 +43,25 @@ public class Emotion2VecPaperTests
     }
 
     [Fact]
+    public void TrainingOptimizer_UsesUnclippedPaperDefaultsAndPreservesCallerClipping()
+    {
+        using var model = Create((nameof(Emotion2VecOptions.LearningRate), 0.0002));
+        var actual = ((IOwnTrainingSetup<double>)model).ResolveTrainingOptimizer();
+        Assert.Same(model.TrainingOptimizer, actual);
+        var settings = Assert.IsType<AiDotNet.Models.Options.AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>>(actual.GetOptions());
+        Assert.Equal(0.0002, settings.InitialLearningRate);
+        Assert.False(settings.EnableGradientClipping);
+        Assert.Equal(0.0, NeuralNetworkBase<double>.EffectiveGlobalGradNormClip(actual, model.MaxGradNormValue));
+
+        var supplied = new AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new AiDotNet.Models.Options.AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            { EnableGradientClipping = true });
+        using var custom = Create(supplied);
+        Assert.Same(supplied, ((IOwnTrainingSetup<double>)custom).ResolveTrainingOptimizer());
+        Assert.True(NeuralNetworkBase<double>.EffectiveGlobalGradNormClip(supplied, custom.MaxGradNormValue) > 0.0);
+    }
+
+    [Fact]
     public void DisabledClipping_PreservesGradientsAndRespectsPositiveOverrides()
     {
         using var model = new GradientProbe();

@@ -4,9 +4,12 @@ using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Classification.Ensemble;
+using AiDotNet.Configuration;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.FitnessCalculators;
+using AiDotNet.HyperparameterOptimization;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models;
@@ -18,6 +21,7 @@ using AiDotNet.NER.SpanBased;
 using AiDotNet.NER.TransformerBased;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 using Adam = AiDotNet.Optimizers.AdamOptimizer<float, AiDotNet.Tensors.LinearAlgebra.Tensor<float>, AiDotNet.Tensors.LinearAlgebra.Tensor<float>>;
@@ -99,6 +103,44 @@ public sealed class BestEpochScoreTests
         public void Observe(float metric) => OnFitnessObserved(metric);
         public float Rate => CurrentLearningRate;
         public bool Converged(double tolerance) => FitnessChangeBelow(0, 0, tolerance);
+    }
+
+    [AiDotNet.Attributes.TensorLayout(TensorAxis.Batch, TensorAxis.Features,
+        Direction = AiDotNet.Attributes.TensorLayoutDirection.Input, BatchOptional = true)]
+    private sealed class DeclaredRows { }
+
+    [Fact]
+    public void HeldOutLoss_RequiresAnExplicitBatchAxis()
+    {
+        Assert.True(Adam.DeclaresLeadingBatch(typeof(DeclaredRows), 2));
+        Assert.False(Adam.DeclaresLeadingBatch(typeof(DeclaredRows), 1));
+        Assert.False(Adam.DeclaresLeadingBatch(typeof(object), 2));
+        using var tagger = Tagger("SpERT");
+        Assert.False(Adam.DeclaresLeadingBatch(tagger.GetType(), 2));
+    }
+
+    [Fact]
+    public void ScoreOverride_ResetsHistoryWhenTwoDifferentMetricsBothMinimize()
+    {
+        var optimizer = new ObservedAdam(new AdamOptions { UseAdaptiveLearningRate = true });
+        var scheduler = Assert.IsType<AiDotNet.LearningRateSchedulers.AdaptiveFitnessScheduler>(optimizer.LearningRateScheduler);
+        var first = new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>();
+        var restoreFirst = optimizer.UseFitnessCalculator(first);
+        optimizer.Observe(1);
+        double before = optimizer.GetCurrentLearningRate();
+        var restoreSecond = optimizer.UseFitnessCalculator(
+            new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>());
+        optimizer.Observe(5);
+        double advanced = optimizer.GetCurrentLearningRate();
+        Assert.True(advanced < before);
+        restoreSecond();
+        Assert.Equal(advanced, optimizer.GetCurrentLearningRate());
+        var restoreSame = optimizer.UseFitnessCalculator(first);
+        optimizer.Observe(2);
+        Assert.True(optimizer.GetCurrentLearningRate() > advanced);
+        restoreSame();
+        restoreFirst();
+        Assert.Equal(3, scheduler.CurrentStep);
     }
 
     [Fact]
@@ -471,7 +513,7 @@ public sealed class BestEpochScoreTests
         Assert.True(accuracy >= 0.95, $"{optimizer} reached an accuracy of {accuracy:F3}.");
     }
 
-    private static NeuralNetworkBase<double> Tagger(string name)
+    private static NeuralNetworkBase<double> Tagger(string name, int tokens = 6)
     {
         var architecture = new NeuralNetworkArchitecture<double>(
             InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification, inputSize: 8, outputSize: 4);
@@ -479,20 +521,20 @@ public sealed class BestEpochScoreTests
         {
             "BiLSTMCRF" => new BiLSTMCRF<double>(architecture, new BiLSTMCRFOptions
             {
-                EmbeddingDimension = 8, HiddenDimension = 8, NumLSTMLayers = 1, NumLabels = 4, MaxSequenceLength = 6,
+                EmbeddingDimension = 8, HiddenDimension = 8, NumLSTMLayers = 1, NumLabels = 4, MaxSequenceLength = tokens,
                 LabelNames = new[] { "O", "B-PER", "I-PER", "B-LOC" }, DropoutRate = 0.0, UseCRF = true,
             }),
             "BERT" => new BERTNER<double>(architecture, new TransformerNEROptions
             {
                 LabelNames = new[] { "O", "B-PER", "I-PER", "B-LOC" },
                 HiddenDimension = 8, NumAttentionHeads = 2, NumTransformerLayers = 1, IntermediateDimension = 16,
-                NumLabels = 4, MaxSequenceLength = 6, DropoutRate = 0.0,
+                NumLabels = 4, MaxSequenceLength = tokens, DropoutRate = 0.0,
             }),
             _ => new SpERTNER<double>(architecture, new SpanBasedNEROptions
             {
                 LabelNames = new[] { "O", "B-PER", "I-PER", "B-LOC" },
                 HiddenDimension = 8, NumAttentionHeads = 2, NumTransformerLayers = 1, IntermediateDimension = 16, NumLabels = 4,
-                MaxSequenceLength = 6, MaxSpanLength = 3, SpanEmbeddingDimension = 8, DropoutRate = 0.0,
+                MaxSequenceLength = tokens, MaxSpanLength = 3, SpanEmbeddingDimension = 8, DropoutRate = 0.0,
             }),
         };
     }
@@ -526,6 +568,85 @@ public sealed class BestEpochScoreTests
         Assert.Equal(network.GetLastLoss(), heldOut, 6);
         Assert.Equal(heldOut, streamed, 12);
         Assert.NotEqual(0.0, heldOut);
+    }
+
+    private static (Tensor<double> X, Tensor<double> Y) Sentence(int tokens)
+    {
+        var x = new Tensor<double>(new[] { tokens, 8 });
+        for (int i = 0; i < x.Length; i++) x.SetFlat(i, Math.Sin(i + 1));
+        var y = new Tensor<double>(new[] { tokens });
+        for (int i = 0; i < tokens; i++) y[i] = i % 4;
+        return (x, y);
+    }
+
+    private sealed class BatchingAdam<T>(int batchSize) : AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(
+        null, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        {
+            BatchSize = batchSize, MaxIterations = 2, InitialLearningRate = 0.01, UseAdaptiveLearningRate = false,
+        })
+    {
+        public (Tensor<T> X, Tensor<T> Y)[] Batches(NeuralNetworkBase<T> model, Tensor<T> x, Tensor<T> y)
+        {
+            SetModel(model);
+            return CreateBatcher(new OptimizationInputData<T, Tensor<T>, Tensor<T>> { XTrain = x, YTrain = y }, batchSize)
+                .GetBatches().Select(batch => (batch.XBatch, batch.YBatch)).ToArray();
+        }
+    }
+
+    /// <summary>A sentence longer than a scoring chunk or a training batch is still one sentence, with its tokens in order.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("BiLSTMCRF")]
+    [InlineData("BERT")]
+    [InlineData("SpERT")]
+    public async Task OneLongSentence_IsNeitherScoredNorTrainedInPieces(string name)
+    {
+        await Task.Yield();
+        const int tokens = 300;
+        using var network = Tagger(name, tokens);
+        var (x, y) = Sentence(tokens);
+        var optimizer = new BatchingAdam<double>(batchSize: 32);
+
+        double whole = network.EvaluateHeldOutLoss(x, y, network.DefaultLossFunction);
+        Assert.Equal(whole, optimizer.MeanHeldOutLoss(network, network.DefaultLossFunction, x, y), 12);
+        Assert.Equal(network.Predict(x).ToArray(), network.PredictInBatches(x, 32).ToArray());
+
+        var (batchX, batchY) = Assert.Single(optimizer.Batches(network, x, y));
+        Assert.Equal(new[] { 1, tokens, 8 }, batchX.Shape.ToArray());
+        Assert.Equal(new[] { 1, tokens }, batchY.Shape.ToArray());
+        Assert.Equal(x.ToArray(), batchX.ToArray());
+        Assert.Equal(y.ToArray(), batchY.ToArray());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task OneSentence_TrainsThroughTheOptimizer()
+    {
+        await Task.Yield();
+        using var network = Tagger("BiLSTMCRF", 40);
+        var (x, y) = Sentence(40);
+        double before = network.EvaluateHeldOutLoss(x, y, network.DefaultLossFunction);
+        var optimizer = new BatchingAdam<double>(batchSize: 8);
+        optimizer.SetModel(network);
+        optimizer.Optimize(new OptimizationInputData<double, Tensor<double>, Tensor<double>>
+        {
+            XTrain = x, YTrain = y, XValidation = x, YValidation = y, XTest = x, YTest = y,
+        });
+        Assert.True(network.EvaluateHeldOutLoss(x, y, network.DefaultLossFunction) < before);
+    }
+
+    /// <summary>Rows that are samples of their own, and several sentences, still come in batches.</summary>
+    [Fact]
+    public void IndependentSamples_KeepTheirBatches()
+    {
+        using var classifier = Classifier();
+        var (x, y) = Labelled(indices: true);
+        var rows = new BatchingAdam<float>(batchSize: 7).Batches(classifier, x, y);
+        Assert.Equal(new[] { 7, 7, 7, 7, 2 }, rows.Select(batch => batch.X.Shape[0]).ToArray());
+
+        using var tagger = Tagger("BiLSTMCRF");
+        var sentences = new Tensor<double>(new[] { 5, 6, 8 });
+        var labels = new Tensor<double>(new[] { 5, 6 });
+        var batches = new BatchingAdam<double>(batchSize: 2).Batches(tagger, sentences, labels);
+        Assert.Equal(new[] { 2, 2, 1 }, batches.Select(batch => batch.X.Shape[0]).ToArray());
     }
 
     /// <summary>A classifier with dropout and batch norm, whose training a stray forward would change.</summary>
@@ -620,5 +741,99 @@ public sealed class BestEpochScoreTests
         Assert.True(calculator.Calls >= 4, $"{calculator.Calls} calls");
         Assert.Equal(1, result.ReturnedEpoch);
         Assert.Same(before, optimizer.GetOptions().FitnessCalculator);
+    }
+}
+
+/// <summary>Builds of tabular models: what a search leaves in the builder, and ensembles that train on shared columns.</summary>
+public class TabularBuildTests
+{
+    private const int Rows = 40;
+
+    /// <summary>
+    /// The default optimizer of a build stayed in the builder after a search, so the next build took it for one the caller
+    /// had configured.
+    /// </summary>
+    [Fact(Timeout = 300000)]
+    public async Task ASearchWithoutAConfiguredOptimizer_LeavesNoneForTheNextBuild()
+    {
+        var x = new Matrix<double>(Rows, 2);
+        var y = new Vector<double>(Rows);
+        for (int i = 0; i < Rows; i++)
+        {
+            (x[i, 0], x[i, 1]) = (Math.Sin(i), Math.Cos(2.3 * i));
+            y[i] = (2.0 * x[i, 0]) - x[i, 1] + 0.5;
+        }
+
+        var space = new HyperparameterSearchSpace();
+        space.AddCategorical("max_iterations", 2, 3);
+        var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
+        builder.ConfigureHyperparameterOptimizer(
+            new GridSearchOptimizer<double, Matrix<double>, Vector<double>>(maximize: false), space, 2);
+        var view = (IConfiguredView<double, Matrix<double>, Vector<double>>)builder;
+
+        foreach (var model in new IFullModel<double, Matrix<double>, Vector<double>>[]
+        {
+            new MultipleRegression<double>(),
+            new RandomForestRegression<double>(new RandomForestRegressionOptions { Seed = 7 }),
+        })
+        {
+            var result = await builder.ConfigureModel(model)
+                .ConfigureDataLoader(new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(x, y))
+                .BuildAsync();
+
+            // A failed search is only reported as a warning, and it would leave no optimizer either.
+            Assert.NotNull(result.HyperparameterOptimizationResult?.BestTrial);
+            Assert.Null(view.ConfiguredOptimizer);
+        }
+    }
+
+    /// <summary>The ensembles that train their member trees on shared columns, with their default options and a seed.</summary>
+    private static IFullModel<double, Matrix<double>, Vector<double>> ColumnTrainedEnsemble(string name, int? seed) => name switch
+    {
+        "RandomForestRegression" => new RandomForestRegression<double>(new RandomForestRegressionOptions { Seed = seed }),
+        "GradientBoostingRegression" => new GradientBoostingRegression<double>(new GradientBoostingRegressionOptions { Seed = seed }),
+        "QuantileRegressionForests" => new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions { Seed = seed }),
+        "GradientBoostingClassifier" => new GradientBoostingClassifier<double>(new GradientBoostingClassifierOptions<double> { Seed = seed }),
+        _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown model.")
+    };
+
+    /// <summary>
+    /// A member tree drew its features from a random generator that only the matrix path created, so these models failed
+    /// with a NullReferenceException on every dataset.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("RandomForestRegression", null)]
+    [InlineData("RandomForestRegression", 7)]
+    [InlineData("GradientBoostingRegression", null)]
+    [InlineData("GradientBoostingRegression", 7)]
+    [InlineData("QuantileRegressionForests", null)]
+    [InlineData("QuantileRegressionForests", 7)]
+    [InlineData("GradientBoostingClassifier", null)]
+    [InlineData("GradientBoostingClassifier", 7)]
+    public async Task Ensembles_TrainThroughTheBuilder_AndRepeatWithASeed(string name, int? seed)
+    {
+        var x = new Matrix<double>(120, 2);
+        var y = new Vector<double>(120);
+        for (int i = 0; i < 120; i++)
+        {
+            (x[i, 0], x[i, 1]) = (Math.Sin(i), Math.Cos(2.3 * i));
+            y[i] = 50 + (20 * x[i, 0]) - (10 * x[i, 1]);
+        }
+
+        if (name.EndsWith("Classifier", StringComparison.Ordinal)) y = new Vector<double>(y.Select(value => value > 50 ? 1.0 : 0.0));
+
+        async Task<double[]> Predictions()
+        {
+            var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+                .ConfigureModel(ColumnTrainedEnsemble(name, seed))
+                .ConfigureDataLoader(new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(x, y))
+                .BuildAsync();
+            return result.Predict(x).ToArray();
+        }
+
+        double[] first = await Predictions();
+        Assert.True(first.Distinct().Count() > 1, "The model learned nothing.");
+        Assert.All(first, value => Assert.False(double.IsNaN(value)));
+        if (seed is not null) Assert.Equal(first, await Predictions());
     }
 }

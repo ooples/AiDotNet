@@ -256,10 +256,17 @@ public class UsedSeedTests : IDisposable
     [Fact]
     public void ACopyOfADiffusionModel_ReportsTheOriginalSeed()
     {
-        var original = new AiDotNet.Diffusion.DDPMModel<double>(unet: Predictor(), channels: 2, imageSize: 8);
+        using var original = new AiDotNet.Diffusion.DDPMModel<double>(unet: Predictor(), channels: 2, imageSize: 8);
+        var batch = new Tensor<double>(new[] { 1, 2, 8, 8 });
+        original.Train(batch, batch); // Advance the training stream before copying.
+        using var copy = Assert.IsType<AiDotNet.Diffusion.DDPMModel<double>>(original.DeepCopy());
 
         Assert.NotNull(original.UsedSeed);
-        Assert.Equal(original.UsedSeed, Assert.IsType<AiDotNet.Diffusion.DDPMModel<double>>(original.DeepCopy()).UsedSeed);
+        Assert.Equal(original.UsedSeed, copy.UsedSeed);
+        original.Train(batch, batch);
+        copy.Train(batch, batch);
+        Assert.True(original.GetLastLoss() > 0);
+        Assert.Equal(original.GetLastLoss(), copy.GetLastLoss(), 10);
     }
 
     private static OptimizerBase<double, Matrix<double>, Vector<double>> Search(string name, int? seed)
@@ -331,5 +338,12 @@ public class UsedSeedTests : IDisposable
         Assert.NotEqual(firstSeed, secondSeed);
         Assert.Equal(first, Run(Search(name, firstSeed)));
         Assert.Equal(second, Run(Search(name, secondSeed)));
+
+        if (name is "ParticleSwarm" or "DifferentialEvolution")
+        {
+            var repeated = Search(name, firstSeed);
+            Assert.Equal(first, Run(repeated));
+            Assert.Equal(first, Run(repeated));
+        }
     }
 }
