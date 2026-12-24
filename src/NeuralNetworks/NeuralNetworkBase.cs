@@ -21453,7 +21453,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             ReportsRetainedOutputOutcome = Training.TapeTrainingStepper<T>.ReportsRetainedOutputOutcome(opt),
 
             RegularizeGradients = isDistributed ? OptimizerRegularizer(opt) : null,
-            ModelGradientClip = isDistributed && clipCustomObjective ? MaxGradNormValue : 0.0,
+            ModelGradientClip = isDistributed && clipCustomObjective ? EffectiveMaxGradNormValue : 0.0,
             // An armed probe only ever ADDS questions: its tensors are differentiated, never updated.
             GradientSources = probe is not null && probe.Requested.Count > 0
                 ? parameters =>
@@ -21471,7 +21471,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             },
         };
 
-        T lossValue = Training.TapeTrainingStepper<T>.EagerTapeStep(
+        T TakeStep() => Training.TapeTrainingStepper<T>.EagerTapeStep(
             objective,
             CollectModelTrainableTensors,
             context =>
@@ -21496,6 +21496,27 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             recomputeForward,
             recomputeLoss,
             hooks, objectiveTerms);
+
+        T lossValue;
+        if (clipCustomObjective && _distributedCoordinator is { } coordinator)
+        {
+            // Only this synchronous custom objective includes model-owned tensors in the
+            // reduced norm. Preserve the layer-only hook used by other training surfaces.
+            var previousClip = coordinator.ReducedGradientClip;
+            try
+            {
+                coordinator.ReducedGradientClip = ClipCustomObjectiveNorm;
+                lossValue = TakeStep();
+            }
+            finally
+            {
+                coordinator.ReducedGradientClip = previousClip;
+            }
+        }
+        else
+        {
+            lossValue = TakeStep();
+        }
         LastLoss = lossValue;
         return lossValue;
     }
@@ -21534,19 +21555,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         double maxGradNorm = EffectiveMaxGradNormValue;
         if (maxGradNorm > 0.0)
         {
-            var trainableParams = CollectModelTrainableTensors();
-            var groups = GradientClippingGroups(trainableParams);
-            if (groups is null)
-            {
-                ApplyGradientClipping(grads, maxGradNorm, trainableParams);
-            }
-            else
-            {
-                foreach (var group in groups)
-                    ApplyGradientClipping(grads, maxGradNorm, group);
-                // Each group was clipped to its own norm; no single global norm describes the step.
-                _lastGradientNormIsGlobal = false;
-            }
+            ClipCustomObjectiveNorm(CollectModelTrainableTensors(), grads, maxGradNorm);
             PublishParameterGradients(grads);
         }
         double clipValue = GradientValueClip;
@@ -21563,6 +21572,25 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             }
             PublishParameterGradients(grads);
         }
+    }
+
+    private bool ClipCustomObjectiveNorm(
+        IReadOnlyList<Tensor<T>> trainableParams, Dictionary<Tensor<T>, Tensor<T>> grads, double maxGradNorm)
+    {
+        if (maxGradNorm <= 0 || double.IsNaN(maxGradNorm) || double.IsInfinity(maxGradNorm)) return false;
+        var groups = GradientClippingGroups(trainableParams);
+        if (groups is null)
+        {
+            ApplyGradientClipping(grads, maxGradNorm, trainableParams);
+        }
+        else
+        {
+            foreach (var group in groups)
+                ApplyGradientClipping(grads, maxGradNorm, group);
+            // Each group was clipped to its own norm; no single global norm describes the step.
+            _lastGradientNormIsGlobal = false;
+        }
+        return true;
     }
 
     /// <summary>Trains the sum of independently recomputable loss terms, retaining one term's graph at a time.</summary>
@@ -24678,16 +24706,54 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             ClearLayers();
         }
-        for (int i = 0; i < layerCount; i++) ReadLayer(i, inspectOnly: false);
+        void RebindAfterLoad()
+        {
+            InvalidateParameterCountCache();
+            RebindLayerAliases(previousLayers, _layers);
+            BindLayerGraphReferences();
+        }
 
-        // Invalidate caches after loading all layers
-        // (InvalidateParameterCountCache already calls InvalidateLayerInfoCache)
-        InvalidateParameterCountCache();
+        if (inPlace)
+        {
+            // A matching type tag does not guarantee a matching constructor or parameter
+            // layout. Even the failing slot may have been written before its metadata check.
+            using var backup = new AiDotNet.Helpers.ChunkedMemoryStream();
+            using var writer = new BinaryWriter(backup, System.Text.Encoding.UTF8, leaveOpen: true);
+            int saved = 0;
+            try
+            {
+                for (int i = 0; i < layerCount; i++)
+                {
+                    if (previousLayers[i] is not LayerBase<T> native)
+                        throw new InvalidDataException($"Layer {i} cannot be restored in place.");
+                    native.Serialize(writer);
+                    writer.Flush();
+                    saved++;
+                    ReadLayer(i, inspectOnly: false);
+                }
+            }
+            catch
+            {
+                try
+                {
+                    backup.Position = 0;
+                    using var rollback = new BinaryReader(backup, System.Text.Encoding.UTF8, leaveOpen: true);
+                    for (int i = 0; i < saved; i++) ((LayerBase<T>)previousLayers[i]).Deserialize(rollback);
+                }
+                finally
+                {
+                    RebindAfterLoad();
+                    InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+                }
+                throw;
+            }
+        }
+        else
+        {
+            for (int i = 0; i < layerCount; i++) ReadLayer(i, inspectOnly: false);
+        }
 
-        // Repair all generated fields and collections that were views into the old canonical graph.
-        // Independent layer members are left alone because rebinding is reference-identity based.
-        RebindLayerAliases(previousLayers, _layers);
-        BindLayerGraphReferences();
+        RebindAfterLoad();
         RestoreArchitectureLayerMirror(architectureLayerMirrorCount);
 
         RestoreGeneratedAdditionalLayerState(reader);

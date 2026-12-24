@@ -153,6 +153,25 @@ public class Mask2FormerFamilyReferenceTests
     }
 
     [Fact]
+    public void StagingALegacyPayload_RejectsMissingLayoutsWithoutInvokingMigrations()
+    {
+        var state = new AiDotNet.Models.ModelStateRegistry<double>();
+        bool migrated = false;
+        state.DeclareLayoutVersion("segmentation", 1, _ => migrated = true);
+        state.RefuseLayoutsBelow("segmentation", 1, version => $"unsupported layout {version}");
+        var saved = AiDotNet.Models.ModelStateEnvelope.AppendOwned(state, Array.Empty<byte>());
+        var invalidLength = (byte[])saved.Clone();
+        BitConverter.GetBytes(-1).CopyTo(invalidLength, invalidLength.Length - 8);
+        foreach (var file in new[] { Array.Empty<byte>(), new byte[16], invalidLength })
+        {
+            var error = Assert.Throws<System.IO.InvalidDataException>(() =>
+                AiDotNet.Models.ModelStateEnvelope.Stage(state, file, out _, out _, out _));
+            Assert.Contains("unsupported layout 0", error.Message);
+            Assert.False(migrated);
+        }
+    }
+
+    [Fact]
     public void Mask2Former_LegacyLayoutCheckpoint_IsRefusedBeforeTheModelChanges()
     {
         var configuration = Tiny(TinySwin());
