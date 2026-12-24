@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
 using AiDotNet.Interfaces;
 using AiDotNet.Models;
 
@@ -46,6 +48,32 @@ public abstract partial class NeuralNetworkBase<T>
 
     /// <summary>The state the network declares beside its parameters.</summary>
     internal ModelStateRegistry<T> TrainedStateDeclarations => DeclaredState;
+
+    /// <summary>
+    /// What a network class from outside this library writes in its own <see cref="SerializeNetworkSpecificData"/>, or null
+    /// when it has none. Such a class need not declare its state, so this is the only place a changed value shows up.
+    /// </summary>
+    internal byte[]? SaveUndeclaredState()
+    {
+        var writes = GetType().GetMethod(nameof(SerializeNetworkSpecificData),
+            BindingFlags.Instance | BindingFlags.NonPublic, null, new[] { typeof(BinaryWriter) }, null);
+        if (writes?.DeclaringType is not { } owner || !LayerCloning.IsDeclaredOutsideAiDotNet(owner)) return null;
+
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        SerializeNetworkSpecificData(writer);
+        writer.Flush();
+        return stream.ToArray();
+    }
+
+    /// <summary>Puts back what <see cref="SaveUndeclaredState"/> returned, if it changed since.</summary>
+    internal void RestoreUndeclaredState(byte[] kept)
+    {
+        if (SaveUndeclaredState() is { } current && current.AsSpan().SequenceEqual(kept)) return;
+        using var stream = new MemoryStream(kept, writable: false);
+        using var reader = new BinaryReader(stream);
+        DeserializeNetworkSpecificData(reader);
+    }
 
     /// <summary>Makes the weights writable, or says why they are not.</summary>
     internal void BeginTrainedStateRestore() => GuardParameterMutation();
