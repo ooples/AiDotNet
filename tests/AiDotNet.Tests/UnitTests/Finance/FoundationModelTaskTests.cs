@@ -267,7 +267,7 @@ public class FoundationModelTaskTests
         var target = new Tensor<double>(new[] { 1, 2 }, new Vector<double>(new[] { 5.5, 4.5 }));
         double Error() => model.Predict(input).ToArray().Zip(target.ToArray(), (p, t) => (p - t) * (p - t)).Sum();
         double before = Error();
-        Assert.Equal(model.ParameterCount, Convert.ToInt64(model.GetModelMetadata().AdditionalInfo["ParameterCount"]));
+        Assert.Equal(model.GetParameters().Length, Assert.IsType<int>(model.GetModelMetadata().AdditionalInfo["ParameterCount"]));
         for (int step = 0; step < 30; step++) model.Train(input, target);
         Assert.True(Error() < before, "Training with adaptive patching did not lower the error.");
         Assert.Equal(model.Predict(input).ToArray(), model.DeepCopy().Predict(input).ToArray());
@@ -298,6 +298,70 @@ public class FoundationModelTaskTests
         Assert.Equal(0, Change(0, 1e-3));
         double slow = Change(3, 1e-6), fast = Change(3, 1e-3);
         Assert.True(slow > 0 && slow < fast, $"Fine-tuning moved the forecast by {slow} at 1e-6 and {fast} at 1e-3.");
+    }
+
+    [Fact]
+    public void TimeGPT_RefusesToReplaceACommittedOptimizer()
+    {
+        using var model = new TimeGPT<double>(Arch(), new TimeGPTOptions<double>
+        {
+            ContextLength = Context, ForecastHorizon = 2, HiddenDimension = 8, NumLayers = 1, NumHeads = 2,
+            DropoutRate = 0, Seed = 3, FineTuningSteps = 1, FineTuningLearningRate = 1e-4
+        });
+        var input = Series(1, 1);
+        var output = model.Predict(input);
+        var previous = model.ActiveStepOptimizer;
+
+        // Exercise the guard independently of whether this host can compile a fused step.
+        var session = model.FusedSession;
+        var committed = session.GetType().GetProperty(nameof(session.IsCommitted))
+            ?? throw new MissingMemberException(nameof(session.IsCommitted));
+        committed.SetValue(session, true);
+        try
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => model.FineTune(
+                new List<Tensor<double>> { input }, new List<Tensor<double>> { output }));
+            Assert.Contains("optimizer moments", error.Message);
+            Assert.True(session.IsCommitted);
+            Assert.Same(previous, model.ActiveStepOptimizer);
+        }
+        finally
+        {
+            committed.SetValue(session, false);
+        }
+    }
+
+    [Fact]
+    public void FinanceFixture_ConfiguresNestedChronosSettings()
+    {
+        using var model = Assert.IsType<Chronos<double>>(
+            AiDotNet.Tests.IntegrationTests.Finance.FinanceModelTestFactory.CreateNativeModel<double>(typeof(Chronos<double>)));
+        Assert.Equal(8, model.SequenceLength);
+        Assert.Equal(4, model.PredictionHorizon);
+        Assert.Equal(32, model.NumTokens);
+    }
+
+    [Fact]
+    public void Moment_CustomForecastLayersRetainAuxiliaryHeads()
+    {
+        var layers = LayerHelper<double>.CreateDefaultMOMENTLayers(
+            Arch(), Context, 2, 4, 8, 1, 2, 16, 0).ToList();
+        var architecture = new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: Context, layers: layers);
+        using var model = new MOMENT<double>(architecture, new MOMENTOptions<double>
+        {
+            ContextLength = Context, ForecastHorizon = 2, PatchLength = 4, HiddenDimension = 8, NumLayers = 1,
+            NumHeads = 2, IntermediateSize = 16, DropoutRate = 0, Seed = 3, NumClasses = Classes
+        });
+        var input = Series(2, 1);
+        var mask = new Tensor<double>(input.Shape.ToArray());
+        mask.Fill(1.0);
+        mask[1, 4, 0] = 0;
+        var filled = model.Impute(input, mask);
+        Assert.Equal(input[0, 4, 0], filled[0, 4, 0]);
+        Assert.True(double.IsFinite(filled[1, 4, 0]));
+        Assert.Equal(new[] { 2, Context, 1 }, model.DetectAnomalies(input).Shape.ToArray());
+        Assert.Equal(new[] { 2, Classes }, model.Classify(input, Classes).Shape.ToArray());
     }
 
     [Fact]
