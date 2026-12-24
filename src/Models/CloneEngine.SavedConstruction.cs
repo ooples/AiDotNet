@@ -472,13 +472,13 @@ public static partial class CloneEngine
     }
 
     /// <summary>
-    /// What tells one component from another of its type: its scalar fields, the settings objects it holds, and for a model how many weights it has, since
-    /// its size may be kept only by the networks inside it.
+    /// What tells one component from another of its type: its scalar fields, the settings objects it holds, and for a
+    /// model how many weights it has, since its size may be kept only by the networks inside it.
     /// </summary>
     private static List<(string Name, object? Value)> ComponentValues(object component)
     {
         var values = InstanceFields(component.GetType()).Where(field => IsSavedElement(field.FieldType) || IsSettingsPart(field, component, 0))
-            .Select(field => (field.Name, field.GetValue(component))).ToList();
+            .Select(field => (field.Name, (object?)field.GetValue(component))).ToList();
         var count = component.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public)
             .FirstOrDefault(property => property.Name == "ParameterCount" && property.CanRead);
         if (count is not null) values.Add((count.Name, Convert.ToInt64(count.GetValue(component), CultureInfo.InvariantCulture)));

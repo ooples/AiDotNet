@@ -126,6 +126,8 @@ public partial class LSTMNeuralNetwork<T> : SequenceModelLayoutBase<T>
     {
     }
 
+    // Both constructors carry optional parameters, as their shipped forms did.
+#pragma warning disable RS0026
     public LSTMNeuralNetwork(
         NeuralNetworkArchitecture<T> architecture,
         ILossFunction<T>? lossFunction = null,
@@ -212,6 +214,7 @@ public partial class LSTMNeuralNetwork<T> : SequenceModelLayoutBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null) :
         base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType),
             (options ??= new LSTMOptions()).MaxGradNorm)
+#pragma warning restore RS0026
     {
         _options = options ?? new LSTMOptions();
         _options.Validate();
