@@ -1,6 +1,7 @@
 """CPU-only numerical checks for the token stage, independent of any full-model run."""
 
 import unittest
+from unittest.mock import patch
 
 import torch
 
@@ -12,6 +13,21 @@ class PhemeStageTests(unittest.TestCase):
     def stage():
         return PhemeBench(123, _test_dimensions=(32, 64, 8, 4, 2, 2))
 
+    def test_production_stage_dimensions(self):
+        # Check the full tied T5 configuration without allocating its weights.
+        def meta_weights(_seed, _name, shape):
+            return torch.empty(shape, device="meta")
+
+        with torch.device("meta"), patch("pheme.values", side_effect=meta_weights):
+            stage = PhemeBench(1234)
+        config = stage.model.config
+        self.assertEqual((512, 2048, 64, 8, 6, 6),
+                         (config.d_model, config.d_ff, config.d_kv, config.num_heads,
+                          config.num_layers, config.num_decoder_layers))
+        self.assertEqual(0.0, config.dropout_rate)
+        self.assertIs(stage.model.shared.weight, stage.model.lm_head.weight)
+        self.assertEqual(44_630_016, sum(p.numel() for p in stage.parameters()))
+
     def test_inputs_match_the_teacher_forced_targets(self):
         stage = self.stage()
         x, y = stage.make_batch(1, "cpu")
@@ -19,6 +35,7 @@ class PhemeStageTests(unittest.TestCase):
         self.assertEqual(tuple(y.shape), (1, 16))
         self.assertEqual(x[0, :2].tolist(), [1, 3])
         self.assertEqual(x[0, 15:17].tolist(), [2, 0])
+        self.assertEqual(y[0, :2].tolist(), [1, 3])
         self.assertEqual(y[0, -1].item(), 2)
         self.assertTrue(torch.equal(x[:, 17:], y[:, :-1]))
         self.assertTrue(torch.all((y[:, 2:-1] >= 11) & (y[:, 2:-1] <= 1034)))
