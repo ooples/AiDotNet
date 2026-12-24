@@ -135,6 +135,10 @@ public partial class WavLMASR<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input) { ThrowIfDisposed(); return Logits(input, training: false); }
 
+    /// <inheritdoc />
+    /// <remarks>True when LayerDrop is positive: a skipped layer is not stepped that step.</remarks>
+    private protected override bool TrainingForwardSkipsLayersPerStep => _stack is not null && _options.LayerDrop > 0;
+
     /// <inheritdoc/>
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => _stack is null ? base.ForwardForTraining(input) : Logits(input, training: true);
 
