@@ -19,11 +19,14 @@ was copied:
 Random draws come from .NET's seeded System.Random (ported in sac_reference.py): one stream per replay buffer, one per
 agent, and one per noisy layer.
 
-Writes tests/AiDotNet.Tests/ReinforcementLearning/ReferenceData/deep_rl_reference.json.
+Verifies tests/AiDotNet.Tests/ReinforcementLearning/ReferenceData/deep_rl_reference.json.
+Pass --write to replace it with the regenerated cases.
 """
+import argparse
 import json
 import math
 import os
+import sys
 import tempfile
 from pathlib import Path
 
@@ -461,21 +464,53 @@ def write_fixture(path, cases):
     )
     try:
         with temporary:
-            json.dump(cases, temporary)
+            json.dump(cases, temporary, allow_nan=False)
         os.replace(temporary.name, path)
     finally:
         Path(temporary.name).unlink(missing_ok=True)
 
 
+def verify_fixture(actual, expected, name="fixture"):
+    """Check the full JSON structure and allow only float64 rounding differences."""
+    if type(actual) is not type(expected):
+        raise ValueError(f"{name}: expected {type(expected).__name__}, got {type(actual).__name__}")
+    if isinstance(expected, dict):
+        if actual.keys() != expected.keys():
+            raise ValueError(f"{name}: different keys {sorted(actual.keys() ^ expected.keys())}")
+        for key, value in expected.items():
+            verify_fixture(actual[key], value, f"{name}.{key}")
+    elif isinstance(expected, list):
+        if len(actual) != len(expected):
+            raise ValueError(f"{name}: expected {len(expected)} values, got {len(actual)}")
+        for i, value in enumerate(expected):
+            verify_fixture(actual[i], value, f"{name}[{i}]")
+    elif isinstance(expected, float):
+        if not math.isfinite(actual) or not math.isclose(actual, expected, rel_tol=0.0, abs_tol=1e-12):
+            raise ValueError(f"{name}: expected {expected}, got {actual}")
+    elif actual != expected:
+        raise ValueError(f"{name}: expected {expected}, got {actual}")
+
+
 def main():
+    parser = argparse.ArgumentParser(description="Verify the deep RL reference fixture.", allow_abbrev=False)
+    parser.add_argument("--write", action="store_true", help="Replace the fixture with the regenerated cases.")
+    args = parser.parse_args()
     cases = {"dqn": q_learning("dqn", False), "double": q_learning("double", True), "dueling": dueling(), "rainbow": rainbow(),
              "ddpg": ddpg(), "td3": td3(), "sac": sac(), "cql": cql(False), "cql_lagrange": cql(True), "iql": iql()}
-    path = os.path.join(os.path.dirname(__file__), "..", "..", "tests", "AiDotNet.Tests", "ReinforcementLearning",
-                        "ReferenceData", "deep_rl_reference.json")
-    write_fixture(path, cases)
-    for name, case in cases.items():
-        print(name, case["losses"])
+    path = (Path(__file__).resolve().parents[2] / "tests" / "AiDotNet.Tests" / "ReinforcementLearning"
+            / "ReferenceData" / "deep_rl_reference.json")
+    if args.write:
+        write_fixture(path, cases)
+        print(f"Wrote {len(cases)} cases to {path}")
+    else:
+        try:
+            verify_fixture(cases, json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as error:
+            print(f"Verification failed for {path}: {error}", file=sys.stderr)
+            return 1
+        print(f"Verified {len(cases)} cases in {path}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
