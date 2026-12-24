@@ -29,6 +29,7 @@ using AiDotNet.Graphs.Extensions;
 using AiDotNet.NeuralRadianceFields.Extensions;
 using AiDotNet.NeuralRadianceFields.Interfaces;
 using AiDotNet.Onnx;
+using AiDotNet.Regression;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Transformers.Extensions;
 #endif
@@ -614,6 +615,80 @@ public class ModelEngineOutputAndExtensionTests
                 && first.GetGenericTypeDefinition() == typeof(AiModelResult<,,>))
             .Select(method => method.Name).Distinct();
         Assert.Empty(found.Except(covered));
+    }
+}
+
+/// <summary>Saving runs on the engine of the result, and a loaded result is bound to the engine its builder selects.</summary>
+[Collection("License")]
+public sealed class ModelEngineSaveAndLoadTests : IDisposable
+{
+    private sealed class CallerEngine : CpuEngine { }
+
+    private sealed class NotingRegression : RidgeRegression<double>
+    {
+        internal IEngine? SavedOn { get; private set; }
+
+        public override byte[] Serialize()
+        {
+            SavedOn = AiDotNetEngine.Current;
+            return base.Serialize();
+        }
+    }
+
+    private readonly string? _license = Environment.GetEnvironmentVariable("AIDOTNET_LICENSE_KEY");
+    private readonly string _path = Path.Combine(Path.GetTempPath(), $"engine-{Guid.NewGuid():N}.aimf");
+
+    public void Dispose()
+    {
+        Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", _license);
+        if (File.Exists(_path)) File.Delete(_path);
+    }
+
+    private static T Trained<T>(T model) where T : RidgeRegression<double>
+    {
+        var x = new Matrix<double>(8, 2);
+        var y = new Vector<double>(8);
+        for (int i = 0; i < 8; i++)
+        {
+            x[i, 0] = i;
+            x[i, 1] = i * i % 5;
+            y[i] = 2 * x[i, 0] - x[i, 1];
+        }
+
+        model.Train(x, y);
+        return model;
+    }
+
+    [Fact]
+    public void SaveModelRunsOnTheEngineOfTheResult()
+    {
+        Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", LicenseTestSupport.ValidOfflineKey("engine-save"));
+        var engine = new CpuEngine();
+        using var lease = ModelEngineLease.Create(engine, ownsEngine: false);
+        var model = Trained(new NotingRegression());
+        using var result = new AiModelResult<double, Matrix<double>, Vector<double>> { Model = model };
+        result.BindModelEngine(lease);
+
+        new AiModelBuilder<double, Matrix<double>, Vector<double>>().SaveModel(result, _path);
+
+        Assert.Same(engine, model.SavedOn);
+    }
+
+    [Fact]
+    public void LoadModelBindsTheResultToTheSelectedEngine()
+    {
+        Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", LicenseTestSupport.ValidOfflineKey("engine-load"));
+        using (var trained = new AiModelResult<double, Matrix<double>, Vector<double>> { Model = Trained(new RidgeRegression<double>()) })
+            new AiModelBuilder<double, Matrix<double>, Vector<double>>().SaveModel(trained, _path);
+
+        var caller = new CallerEngine();
+        using var ambient = AiDotNetEngine.UseInCurrentContext(caller);
+        using var loaded = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureGpuAcceleration(new GpuAccelerationConfig { UsageLevel = GpuUsageLevel.AlwaysCpu })
+            .LoadModel(_path);
+
+        using (loaded.EnterModelEngine()) Assert.IsType<CpuEngine>(AiDotNetEngine.Current);
+        Assert.Same(caller, AiDotNetEngine.Current);
     }
 }
 #endif
