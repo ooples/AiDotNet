@@ -9875,9 +9875,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 64, outputSize: 8), " +
-                    "new AiDotNet.Models.Options.ChronosFinanceOptions<double> { ContextLength = 64, " +
+                    "new AiDotNet.Models.Options.ChronosFinanceOptions<double> { DropoutRate = 0.0, " +
+                    "T5 = new AiDotNet.Models.Options.ChronosT5Settings { ContextLength = 64, " +
                     "PredictionLength = 8, NumTokens = 64, ModelDim = 16, FeedForwardDim = 32, KeyValueDim = 8, " +
-                    "NumHeads = 2, NumLayers = 2, NumSamples = 2, DropoutRate = 0.0, LearningRate = 0.03 })";
+                    "NumHeads = 2, NumLayers = 2, NumSamples = 2, LearningRate = 0.03 } })";
             }
             else if (model.ClassName == "LLMTime" && model.TypeParameterCount == 1)
             {
@@ -9925,7 +9926,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.Models.Options.SundialOptions<double> { ContextLength = 64, " +
                     "ForecastHorizon = 8, PatchLength = 8, HiddenDimension = 32, " +
                     "NumLayers = 2, NumHeads = 4, IntermediateSize = 64, " +
-                    "NumQuantiles = 3, DropoutRate = 0.0, UseFlashAttention = true })";
+                    "NumQuantiles = 3, DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "TimeGPT" && model.TypeParameterCount == 1)
             {
@@ -12268,7 +12269,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.Models.Options.GPT4TSOptions<double> { " +
                     "ContextLength = 64, ForecastHorizon = 8, PatchLength = 8, " +
                     "HiddenDimension = 32, NumLayers = 1, NumHeads = 4, " +
-                    "DropoutRate = 0.0, FreezeBackbone = true })";
+                    "DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "TEST" && model.TypeParameterCount == 1)
             {

@@ -49,7 +49,7 @@ namespace AiDotNet.Models.Options;
 /// https://arxiv.org/abs/2310.10688
 /// </para>
 /// </remarks>
-public class TimesFMOptions<T> : TimeSeriesRegressionOptions<T>
+public class TimesFMOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance of the <see cref="TimesFMOptions{T}"/> class with default values.
@@ -61,6 +61,7 @@ public class TimesFMOptions<T> : TimeSeriesRegressionOptions<T>
     /// </remarks>
     public TimesFMOptions()
     {
+        DropoutRate = 0.1;
     }
 
     /// <summary>
@@ -72,22 +73,14 @@ public class TimesFMOptions<T> : TimeSeriesRegressionOptions<T>
     /// <para><b>For Beginners:</b> Creates a copy of existing options.
     /// </para>
     /// </remarks>
-    public TimesFMOptions(TimesFMOptions<T> other)
+    public TimesFMOptions(TimesFMOptions<T> other) : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
-        // Seed is declared on ModelOptions rather than in this file, so a copy constructor
-        // written from the local declarations alone misses it. Losing it on a clone silently
-        // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
         HiddenDimension = other.HiddenDimension;
         NumLayers = other.NumLayers;
         NumHeads = other.NumHeads;
-        DropoutRate = other.DropoutRate;
         UsePretrainedWeights = other.UsePretrainedWeights;
         MaxContextLength = other.MaxContextLength;
         OutputPatchLength = other.OutputPatchLength;
@@ -192,17 +185,6 @@ public class TimesFMOptions<T> : TimeSeriesRegressionOptions<T>
     public int NumHeads { get; set; } = 4;
 
     /// <summary>
-    /// Gets or sets the dropout rate for regularization.
-    /// </summary>
-    /// <value>The dropout rate, defaulting to 0.1.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Dropout helps prevent overfitting.
-    /// For pre-trained models, this is mainly used during fine-tuning.
-    /// </para>
-    /// </remarks>
-    public double DropoutRate { get; set; } = 0.1;
-
-    /// <summary>
     /// Gets or sets whether to use pre-trained weights.
     /// </summary>
     /// <value>True to use pre-trained weights, defaulting to true.</value>
@@ -214,14 +196,13 @@ public class TimesFMOptions<T> : TimeSeriesRegressionOptions<T>
     public bool UsePretrainedWeights { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the maximum context length for TimesFM 2.5.
+    /// Gets or sets the most recent time steps the model reads at most.
     /// </summary>
-    /// <value>Defaults to 16384. TimesFM 2.5 supports up to 16K time steps.</value>
+    /// <value>Defaults to 16384, the limit of TimesFM 2.5.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> TimesFM 2.5 extends the context window from 512 to 16,384
-    /// time steps, allowing the model to leverage much longer historical data for improved
-    /// predictions on data with long-term dependencies.
-    /// </para>
+    /// <para>When it is below <see cref="ContextLength"/>, only the last MaxContextLength steps of a context are read, and
+    /// it must be divisible by <see cref="PatchLength"/>.</para>
+    /// <para><b>For Beginners:</b> A longer history costs more time and memory. This caps it: older values are ignored.</para>
     /// </remarks>
     public int MaxContextLength { get; set; } = 16384;
 
