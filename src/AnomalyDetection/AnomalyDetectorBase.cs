@@ -60,6 +60,11 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
+
+        // The settings score too (a kernel coefficient, a number of neighbours), so a file brings its own. One saved before they
+        // were recorded is scored with the settings of the detector it is loaded into.
+        state.DeclareString("AnomalyDetectorBase.$settings", () => DetectorSettings.Write(this),
+            settings => { if (settings is not null) DetectorSettings.Read(this, settings); });
         state.DeclareAfterRestore("AnomalyDetectorBase.$fittedShapes", () =>
         {
             // The restored generator already holds the saved continuation; weight allocation below may draw
