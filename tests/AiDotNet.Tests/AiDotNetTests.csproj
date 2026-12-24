@@ -152,6 +152,8 @@
     <Content Include="ModelFamilyTests\Classification\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="ModelFamilyTests\Regression\ReferenceData\*.csv;ModelFamilyTests\Regression\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="UnitTests\NeuralNetworks\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="NeuralNetworks\ReferenceData\graphsage_reference.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="ComputerVision\ReferenceData\open_vocab_reference.json;ComputerVision\ReferenceData\pidnet_vmamba_reference.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="IntegrationTests\Regression\ReferenceData\saved-0.236.1\*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Audio\Pitch\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Audio\Codecs\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
