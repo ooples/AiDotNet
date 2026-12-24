@@ -4417,6 +4417,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                         streamingQat?.CommitStep(_model, stackedQatStep);
                                     }
 
+                                    stepHasLoss = true;
                                     if (nn is NeuralNetworks.NeuralNetworkBase<T> deferringNn)
                                     {
                                         // A compiled step leaves its loss on the device: keep it there (one copy each for
@@ -4426,7 +4427,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                         {
                                             deferredEpochLossSum = AddDeferredLoss(deferredEpochLossSum, epochCopy);
                                             if (stepReporter is not null)
-                                                deferringNn.CaptureLastLoss(out _, out deferredStepLoss);
+                                            {
+                                                // Only this extra copy belongs to monitoring. The epoch loss above
+                                                // remains mandatory for training and checkpoint consistency.
+                                                try
+                                                {
+                                                    deferringNn.CaptureLastLoss(out _, out deferredStepLoss);
+                                                }
+                                                catch (Exception ex)
+                                                {
+                                                    stepHasLoss = false;
+                                                    System.Diagnostics.Trace.TraceWarning($"Training monitor could not copy the step loss: {ex}");
+                                                }
+                                            }
                                         }
                                         else
                                         {
@@ -4440,7 +4453,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                         epochLoss = numOps.Add(epochLoss, lastLoss);
                                         stepLoss = lastLoss;
                                     }
-                                    stepHasLoss = true;
                                     epochBatches++;
                                 }
                                 else
