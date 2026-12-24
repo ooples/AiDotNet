@@ -7,7 +7,7 @@ the tests, and DAGMA Linear's weights before thresholding.
 For each collider priority the first data set is taken on which causal-learn's result differs from its default. The
 DAGMA runs start from zero, so two float64 implementations take the same steps; here they agree to about 1e-10.
 
-pip install causal-learn==0.1.4.8 dagma==1.1.1
+pip install causal-learn==0.1.4.8 dagma==1.1.1 tigramite==5.2.10.1 statsmodels==0.15.0
 python scripts/reference-fixtures/causal_options.py
 """
 import contextlib

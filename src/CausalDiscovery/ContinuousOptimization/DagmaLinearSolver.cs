@@ -71,6 +71,13 @@ internal sealed class DagmaLinearSolver
     /// <summary>Returns the weights [from * variables + to] before thresholding.</summary>
     public double[] Solve()
     {
+        if (!Finite(Lambda1) || Lambda1 < 0)
+            throw new ArgumentOutOfRangeException(nameof(Lambda1), "The penalty must be finite and nonnegative.");
+        if (!Finite(LearningRate) || LearningRate <= 0)
+            throw new ArgumentOutOfRangeException(nameof(LearningRate), "The learning rate must be finite and positive.");
+        if (_covariance.Any(value => !Finite(value)))
+            throw new InvalidOperationException("DAGMA Linear covariance overflowed. Rescale the input features.");
+
         int size = _count * _count;
         var penalty = Enumerable.Repeat(Lambda1, size).ToArray();
         foreach (var (from, to) in Included) penalty[(from * _count) + to] = -Lambda1;
@@ -94,6 +101,8 @@ internal sealed class DagmaLinearSolver
                 }
 
                 rate *= 0.5;
+                if (rate <= SmallestLearningRate)
+                    throw new InvalidOperationException($"DAGMA Linear could not stay in the domain at stage {stage + 1}.");
                 s += 0.1;
             }
 
@@ -104,8 +113,12 @@ internal sealed class DagmaLinearSolver
             if (fixedToZero[k]) weights[k] = 0;
         Acyclicity = InvertDomainMatrix(weights, 1) is { } logDeterminant ? -logDeterminant : double.PositiveInfinity;
         Loss = Score(weights) + (Lambda1 * weights.Sum(w => Math.Abs(w)));
+        if (!Finite(Loss) || !Finite(Acyclicity))
+            throw new InvalidOperationException("DAGMA Linear produced a non-finite loss or acyclicity measure.");
         return weights;
     }
+
+    private static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
 
     /// <summary>One stage, changing <paramref name="w"/>. False when it must start again with a larger s and a smaller
     /// learning rate.</summary>
@@ -123,7 +136,7 @@ internal sealed class DagmaLinearSolver
                 if (iteration == 1 || s <= 0.9) return false;
                 for (int k = 0; k < w.Length; k++) w[k] += rate * step[k];
                 rate *= 0.5;
-                if (rate <= SmallestLearningRate) return true;
+                if (rate <= SmallestLearningRate) return InsideDomain(w, s);
                 for (int k = 0; k < w.Length; k++) w[k] -= rate * step[k];
             }
 
@@ -142,6 +155,8 @@ internal sealed class DagmaLinearSolver
                     second[k] = (second[k] * Beta2) + ((1 - Beta2) * gradient * gradient);
                     step[k] = first[k] / (1 - power1) / (Math.Sqrt(second[k] / (1 - power2)) + 1e-8);
                     w[k] = fixedToZero[k] ? 0 : w[k] - (rate * step[k]);
+                    if (!Finite(w[k]) || !Finite(second[k]))
+                        throw new InvalidOperationException("DAGMA Linear produced a non-finite Adam update. Rescale the input features.");
                 }
             }
 
@@ -152,7 +167,8 @@ internal sealed class DagmaLinearSolver
             previous = objective;
         }
 
-        return true;
+        // The last update has no next iteration to check it.
+        return InsideDomain(w, s);
     }
 
     /// <summary>Whether sI - W o W has an inverse without negative entries, which it leaves in the inverse field.</summary>
@@ -160,7 +176,7 @@ internal sealed class DagmaLinearSolver
     {
         if (InvertDomainMatrix(w, s) is null) return false;
         foreach (double value in _inverse)
-            if (!(value + 1e-16 >= 0)) return false;
+            if (!Finite(value) || value + 1e-16 < 0) return false;
         return true;
     }
 
@@ -184,7 +200,7 @@ internal sealed class DagmaLinearSolver
             for (int r = c + 1; r < d; r++)
                 if (Math.Abs(_work[(r * d) + c]) > Math.Abs(_work[(pivotRow * d) + c])) pivotRow = r;
             double pivot = _work[(pivotRow * d) + c];
-            if (pivot == 0 || double.IsNaN(pivot)) return null;
+            if (pivot == 0 || !Finite(pivot)) return null;
             logDeterminant += Math.Log(Math.Abs(pivot));
             for (int k = 0; k < d; k++)
             {
