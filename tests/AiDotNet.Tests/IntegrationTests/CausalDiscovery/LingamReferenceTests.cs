@@ -46,6 +46,48 @@ public class LingamReferenceTests
         Assert.Contains("whitening", error.Message);
     }
 
+    [Theory]
+    [InlineData(1e8)]
+    [InlineData(1e12)]
+    public void IcaLingam_FindsAnEffectBetweenColumnsOfVeryDifferentScale(double scale)
+    {
+        // The smaller variance is 1e-16 or 1e-24 of the larger, below the rounding error of a sum of both.
+        var random = new Random(4);
+        var data = new Matrix<double>(500, 2);
+        for (int i = 0; i < data.Rows; i++)
+        {
+            data[i, 0] = random.NextDouble() - 0.5;
+            data[i, 1] = scale * ((1.5 * data[i, 0]) + (0.5 * (random.NextDouble() - 0.5)));
+        }
+
+        var found = new ICALiNGAMAlgorithm<double>().DiscoverStructure(data).AdjacencyMatrix;
+        Assert.InRange(found[0, 1] / scale, 1.4, 1.6);
+        Assert.Equal(0.0, found[1, 0]);
+    }
+
+    [Fact]
+    public void VarLingam_ALargeOffsetChangesNothing()
+    {
+        // Steps of 2^-10 are exact beside an offset of 2^40.
+        var random = new Random(6);
+        double Noise() => Math.Round((random.NextDouble() - 0.5) * 1024) / 1024;
+        var centred = new Matrix<double>(400, 2);
+        var shifted = new Matrix<double>(400, 2);
+        for (int t = 0; t < centred.Rows; t++)
+        {
+            double before = t == 0 ? 0 : centred[t - 1, 0];
+            centred[t, 0] = Math.Round(512 * before) / 1024 + Noise();
+            centred[t, 1] = centred[t, 0] + Noise();
+            for (int j = 0; j < 2; j++) shifted[t, j] = Math.Pow(2, 40) + centred[t, j];
+        }
+
+        var expected = new VARLiNGAMAlgorithm<double>().DiscoverStructure(centred).AdjacencyMatrix;
+        var found = new VARLiNGAMAlgorithm<double>().DiscoverStructure(shifted).AdjacencyMatrix;
+        Assert.NotEqual(0.0, expected[0, 1]);
+        for (int i = 0; i < 2; i++)
+            for (int j = 0; j < 2; j++) Assert.Equal(expected[i, j], found[i, j], 9);
+    }
+
     [Fact]
     public void IcaLingam_LargeInterceptPreservesCausalEffects()
     {

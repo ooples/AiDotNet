@@ -99,6 +99,7 @@ public class ContinuousOptimizationCausalDiscoveryTests
         var algorithm = new DAGMANonlinear<double>(new CausalDiscoveryOptions { LearningRate = 1e-10, MaxIterations = 1 });
         var error = Assert.Throws<InvalidOperationException>(() => algorithm.DiscoverStructure(data, new[] { "x", "y" }));
         Assert.Contains("stage 1", error.Message);
+        Assert.Contains("LearningRate", error.Message);
     }
 
     [Fact(Timeout = 30000)]
@@ -114,6 +115,22 @@ public class ContinuousOptimizationCausalDiscoveryTests
         // The first large step leaves the domain. Four accepted stages require at least one retry.
         Assert.True(info.Iterations > 4);
         Assert.InRange(info.FinalH, 0.0, double.MaxValue);
+    }
+
+    /// <summary>In single precision a graph without cycles can give a slightly negative h, which is no failure.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task DAGMANonlinear_InSinglePrecision_FindsTheGraphOfDoublePrecision()
+    {
+        await Task.Yield();
+        var data = CreateSyntheticData();
+        var single = new Matrix<float>(data.Rows, data.Columns);
+        for (int i = 0; i < data.Rows; i++)
+            for (int j = 0; j < data.Columns; j++) single[i, j] = (float)data[i, j];
+        var options = new CausalDiscoveryOptions { LearningRate = 0.005, MaxIterations = 1000 };
+        var expected = new DAGMANonlinear<double>(options).DiscoverStructure(data).AdjacencyMatrix;
+        var found = new DAGMANonlinear<float>(options).DiscoverStructure(single).AdjacencyMatrix;
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++) Assert.Equal(expected[i, j] != 0, found[i, j] != 0);
     }
 
     [Fact(Timeout = 120000)]

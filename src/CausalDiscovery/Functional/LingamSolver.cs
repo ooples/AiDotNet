@@ -833,6 +833,7 @@ internal static class LingamSolver
             for (int column = 0; column < width && spread[target] > 0; column++)
             {
                 int source = column % d;
+                if (raw[(target * width) + column] == 0) continue; // the ratio of the units may overflow
                 standardized[(target * width) + column] = raw[(target * width) + column]
                     * (spread[source] / spread[target]) * (scale[source] / scale[target]);
             }
@@ -844,11 +845,11 @@ internal static class LingamSolver
     private static double[] Centred(double[] data, int n, int d)
     {
         var centred = new double[data.Length];
-        foreach (int j in VaryingColumns(data, n, d))
+        var column = new double[n];
+        for (int j = 0; j < d; j++)
         {
-            double mean = 0;
-            for (int t = 0; t < n; t++) mean += data[(t * d) + j] / n;
-            for (int t = 0; t < n; t++) centred[(t * d) + j] = data[(t * d) + j] - mean;
+            double scale = CausalColumns.Center(data, d, j, column);
+            for (int t = 0; t < n; t++) centred[(t * d) + j] = column[t] * scale;
         }
 
         return centred;
