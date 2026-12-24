@@ -230,6 +230,11 @@ public partial class AdaLoRAAdapter<T> : LoRAAdapterBase<T>
 
     }
 
+    // The pruning schedule counts training forwards and reads the latest gradients; a compiled plan replays neither.
+    internal override string? CompiledTrainingGraphBreakReason => _pruningInterval > 0
+        ? "AdaLoRA counts training forwards and prunes its rank between steps."
+        : base.CompiledTrainingGraphBreakReason;
+
     /// <summary>
     /// Performs the forward pass using only the top-k most important singular values.
     /// </summary>

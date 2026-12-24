@@ -19675,8 +19675,36 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </remarks>
     public bool LastStepHadNonFiniteGradients
     {
-        get => _lastDeviceGradientNorm is { } deviceNorm ? !deviceNorm.IsFinite : _lastStepHadNonFiniteGradients;
-        private set => _lastStepHadNonFiniteGradients = value;
+        get => (_lastSteppedPlan is { } stepped && stepped.TryGetTarget(out var plan)
+                && Training.CompiledTapeTrainingStep<T>.PlanSkippedLastUpdate(plan))
+            || (_lastDeviceGradientNorm is { } deviceNorm ? !deviceNorm.IsFinite : _lastStepHadNonFiniteGradients);
+        private set
+        {
+            _lastSteppedPlan = null;
+            _lastStepHadNonFiniteGradients = value;
+        }
+    }
+
+    // The compiled plan that took the latest step. The plan checks its gradients before every update; the verdict is
+    // read from it on request, so a step pays nothing for it and a device step is not waited for.
+    private WeakReference<object>? _lastSteppedPlan;
+
+    /// <summary>Records which compiled plan took the latest training step (<see cref="LastStepHadNonFiniteGradients"/>).</summary>
+    /// <param name="plan">The plan, or null when it is not known.</param>
+    /// <param name="clippedOutsidePlan">The step's gradients were reduced and clipped by this network's own clip, whose
+    /// verdict stays.</param>
+    internal void NoteCompiledStep(object? plan, bool clippedOutsidePlan)
+    {
+        if (!clippedOutsidePlan)
+        {
+            _lastStepHadNonFiniteGradients = false;
+            _lastDeviceGradientNorm?.Dispose();
+            _lastDeviceGradientNorm = null;
+            _lastHostGradientNormSq = null;
+        }
+        if (plan is null) _lastSteppedPlan = null;
+        else if (_lastSteppedPlan is null || !_lastSteppedPlan.TryGetTarget(out var known) || !ReferenceEquals(known, plan))
+            _lastSteppedPlan = new WeakReference<object>(plan);
     }
 
     private bool _lastStepHadNonFiniteGradients;
