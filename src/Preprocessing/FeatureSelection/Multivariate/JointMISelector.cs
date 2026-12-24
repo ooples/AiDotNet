@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -75,6 +81,12 @@ public class JointMISelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
         if (n == 0)
             throw new InvalidOperationException("Sequence contains no elements");
 
+        if (TryFitDirectCpu(data, target, n, p))
+        {
+            IsFitted = true;
+            return;
+        }
+
         var engine = Engine;
 
         // Discretize features for MI computation
@@ -125,6 +137,319 @@ public class JointMISelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
         IsFitted = true;
     }
 
+    private bool TryFitDirectCpu(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        if (Engine.GetType() != typeof(CpuEngine) || GraphMode.IsActive || GradientTape<T>.Current is not null)
+        {
+            return false;
+        }
+
+        bool isDouble = typeof(T) == typeof(double);
+        if (!isDouble && typeof(T) != typeof(float))
+        {
+            return false;
+        }
+
+        int bins = _nBins;
+        if (p <= 0 || bins <= 0 || (long)bins * bins * bins > 65536)
+        {
+            return false;
+        }
+
+        int binsSq = bins * bins;
+        int binsCube = binsSq * bins;
+        var scoresVec = new Vector<T>(p);
+        var scoresArr = scoresVec.AsWritableSpan();
+        scoresArr.Clear();
+        var dataSpan = data.AsSpan();
+        var targetSpan = target.AsSpan();
+
+        int[] yBins = ArrayPool<int>.Shared.Rent(n);
+        int[] yCounts = ArrayPool<int>.Shared.Rent(bins);
+        int[] xBins = ArrayPool<int>.Shared.Rent(p * n);
+        int[] xCountsAll = ArrayPool<int>.Shared.Rent(p * bins);
+        int[] joint2 = ArrayPool<int>.Shared.Rent(binsSq);
+        int[] syBins = ArrayPool<int>.Shared.Rent(n);
+        int[] syCounts = ArrayPool<int>.Shared.Rent(binsSq);
+        int[] joint3 = ArrayPool<int>.Shared.Rent(binsCube);
+        double[] miWithTarget = ArrayPool<double>.Shared.Rent(p);
+        double[] redundancy = ArrayPool<double>.Shared.Rent(p);
+        double[] curScores = ArrayPool<double>.Shared.Rent(p);
+        byte[] remaining = ArrayPool<byte>.Shared.Rent(p);
+
+        double invN = 1.0 / n;
+        double invLn2 = 1.0 / Math.Log(2.0);
+
+        try
+        {
+            Array.Clear(yCounts, 0, bins);
+            Array.Clear(xCountsAll, 0, p * bins);
+            Array.Clear(redundancy, 0, p);
+
+            if (isDouble)
+            {
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                double tMin = Unsafe.Add(ref tRef, 0);
+                if (double.IsNaN(tMin) || double.IsInfinity(tMin))
+                    return false;
+                double tMax = tMin;
+                for (int i = 1; i < n; i++)
+                {
+                    double tv = Unsafe.Add(ref tRef, i);
+                    if (double.IsNaN(tv) || double.IsInfinity(tv))
+                        return false;
+                    if (tv < tMin) tMin = tv;
+                    if (tv > tMax) tMax = tv;
+                }
+
+                double tWidth = (tMax - tMin) / bins + 1e-10;
+                for (int i = 0; i < n; i++)
+                {
+                    int b = (int)Math.Floor((Unsafe.Add(ref tRef, i) - tMin) / tWidth);
+                    if (b < 0) b = 0;
+                    else if (b >= bins) b = bins - 1;
+                    yBins[i] = b;
+                    yCounts[b]++;
+                }
+
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double fMin = Unsafe.Add(ref dRef, j);
+                    if (double.IsNaN(fMin) || double.IsInfinity(fMin))
+                        return false;
+                    double fMax = fMin;
+                    for (int i = 1; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref dRef, i * p + j);
+                        if (double.IsNaN(v) || double.IsInfinity(v))
+                            return false;
+                        if (v < fMin) fMin = v;
+                        if (v > fMax) fMax = v;
+                    }
+
+                    double fWidth = (fMax - fMin) / bins + 1e-10;
+                    Array.Clear(joint2, 0, binsSq);
+                    int xBase = j * n;
+                    int cBase = j * bins;
+
+                    for (int i = 0; i < n; i++)
+                    {
+                        int fb = (int)Math.Floor((Unsafe.Add(ref dRef, i * p + j) - fMin) / fWidth);
+                        if (fb < 0) fb = 0;
+                        else if (fb >= bins) fb = bins - 1;
+                        xBins[xBase + i] = fb;
+                        xCountsAll[cBase + fb]++;
+                        joint2[fb * bins + yBins[i]]++;
+                    }
+
+                    double mi = ComputeMiBitsClamped(joint2, xCountsAll, cBase, bins, yCounts, 0, bins, invN, invLn2);
+                    miWithTarget[j] = mi;
+                    curScores[j] = mi;
+                    remaining[j] = 1;
+                }
+            }
+            else
+            {
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                float tMin = Unsafe.Add(ref tRef, 0);
+                if (float.IsNaN(tMin) || float.IsInfinity(tMin))
+                    return false;
+                float tMax = tMin;
+                for (int i = 1; i < n; i++)
+                {
+                    float tv = Unsafe.Add(ref tRef, i);
+                    if (float.IsNaN(tv) || float.IsInfinity(tv))
+                        return false;
+                    if (tv < tMin) tMin = tv;
+                    if (tv > tMax) tMax = tv;
+                }
+
+                float tWidth = (tMax - tMin) / bins + 1e-10f;
+                for (int i = 0; i < n; i++)
+                {
+                    int b = (int)Math.Floor((Unsafe.Add(ref tRef, i) - tMin) / tWidth);
+                    if (b < 0) b = 0;
+                    else if (b >= bins) b = bins - 1;
+                    yBins[i] = b;
+                    yCounts[b]++;
+                }
+
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    float fMin = Unsafe.Add(ref dRef, j);
+                    if (float.IsNaN(fMin) || float.IsInfinity(fMin))
+                        return false;
+                    float fMax = fMin;
+                    for (int i = 1; i < n; i++)
+                    {
+                        float v = Unsafe.Add(ref dRef, i * p + j);
+                        if (float.IsNaN(v) || float.IsInfinity(v))
+                            return false;
+                        if (v < fMin) fMin = v;
+                        if (v > fMax) fMax = v;
+                    }
+
+                    float fWidth = (fMax - fMin) / bins + 1e-10f;
+                    Array.Clear(joint2, 0, binsSq);
+                    int xBase = j * n;
+                    int cBase = j * bins;
+
+                    for (int i = 0; i < n; i++)
+                    {
+                        int fb = (int)Math.Floor((Unsafe.Add(ref dRef, i * p + j) - fMin) / fWidth);
+                        if (fb < 0) fb = 0;
+                        else if (fb >= bins) fb = bins - 1;
+                        xBins[xBase + i] = fb;
+                        xCountsAll[cBase + fb]++;
+                        joint2[fb * bins + yBins[i]]++;
+                    }
+
+                    double mi = ComputeMiBitsClamped(joint2, xCountsAll, cBase, bins, yCounts, 0, bins, invN, invLn2);
+                    miWithTarget[j] = mi;
+                    curScores[j] = mi;
+                    remaining[j] = 1;
+                }
+            }
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            var selected = new int[numToSelect];
+            int selCount = 0;
+
+            while (selCount < numToSelect)
+            {
+                int bestFeature = -1;
+                double bestScore = double.NegativeInfinity;
+                for (int j = 0; j < p; j++)
+                {
+                    if (remaining[j] != 0 && curScores[j] > bestScore)
+                    {
+                        bestScore = curScores[j];
+                        bestFeature = j;
+                    }
+                }
+
+                if (bestFeature < 0)
+                {
+                    break;
+                }
+
+                selected[selCount++] = bestFeature;
+                remaining[bestFeature] = 0;
+
+                if (isDouble)
+                {
+                    Unsafe.Add(ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoresArr)), bestFeature) = bestScore;
+                }
+                else
+                {
+                    Unsafe.Add(ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoresArr)), bestFeature) = (float)bestScore;
+                }
+
+                if (selCount >= numToSelect)
+                {
+                    break;
+                }
+
+                int sBase = bestFeature * n;
+                int sCBase = bestFeature * bins;
+                Array.Clear(syCounts, 0, binsSq);
+                for (int i = 0; i < n; i++)
+                {
+                    int syb = xBins[sBase + i] * bins + yBins[i];
+                    syBins[i] = syb;
+                    syCounts[syb]++;
+                }
+
+                double penaltyScale = _redundancyPenalty / selCount;
+                for (int k = 0; k < p; k++)
+                {
+                    if (remaining[k] == 0) continue;
+                    int kBase = k * n;
+                    int kCBase = k * bins;
+                    Array.Clear(joint2, 0, binsSq);
+                    Array.Clear(joint3, 0, binsCube);
+
+                    for (int i = 0; i < n; i++)
+                    {
+                        int kb = xBins[kBase + i];
+                        joint2[kb * bins + xBins[sBase + i]]++;
+                        joint3[kb * binsSq + syBins[i]]++;
+                    }
+
+                    double miWithSel = ComputeMiBitsClamped(joint2, xCountsAll, kCBase, bins, xCountsAll, sCBase, bins, invN, invLn2);
+                    double miWithSelY = ComputeMiBitsClamped(joint3, xCountsAll, kCBase, bins, syCounts, 0, binsSq, invN, invLn2);
+                    double cond = miWithSelY - miWithTarget[k];
+                    if (cond < 0.0) cond = 0.0;
+                    redundancy[k] += miWithSel - cond;
+                    curScores[k] = miWithTarget[k] - redundancy[k] * penaltyScale;
+                }
+            }
+
+            if (selCount < numToSelect)
+            {
+                var trimmed = new int[selCount];
+                Array.Copy(selected, 0, trimmed, 0, selCount);
+                selected = trimmed;
+            }
+
+            Array.Sort(selected);
+            _jmiScores = scoresVec;
+            _selectedIndices = selected;
+            return true;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(yBins);
+            ArrayPool<int>.Shared.Return(yCounts);
+            ArrayPool<int>.Shared.Return(xBins);
+            ArrayPool<int>.Shared.Return(xCountsAll);
+            ArrayPool<int>.Shared.Return(joint2);
+            ArrayPool<int>.Shared.Return(syBins);
+            ArrayPool<int>.Shared.Return(syCounts);
+            ArrayPool<int>.Shared.Return(joint3);
+            ArrayPool<double>.Shared.Return(miWithTarget);
+            ArrayPool<double>.Shared.Return(redundancy);
+            ArrayPool<double>.Shared.Return(curScores);
+            ArrayPool<byte>.Shared.Return(remaining);
+        }
+    }
+
+    private static double ComputeMiBitsClamped(
+        int[] joint,
+        int[] aCounts,
+        int offsetA,
+        int aCard,
+        int[] bCounts,
+        int offsetB,
+        int bCard,
+        double invN,
+        double invLn2)
+    {
+        double sum = 0.0;
+        for (int a = 0; a < aCard; a++)
+        {
+            int ca = aCounts[offsetA + a];
+            if (ca == 0) continue;
+            double pa = ca * invN;
+            int rowOffset = a * bCard;
+            for (int b = 0; b < bCard; b++)
+            {
+                int cab = joint[rowOffset + b];
+                if (cab > 0)
+                {
+                    double pab = cab * invN;
+                    double pb = bCounts[offsetB + b] * invN;
+                    sum += pab * Math.Log(pab / (pa * pb));
+                }
+            }
+        }
+
+        sum *= invLn2;
+        return sum > 0.0 ? sum : 0.0;
+    }
+
     /// <inheritdoc />
 
     public Matrix<T> FitTransform(Matrix<T> data, Vector<T> target)
@@ -138,6 +463,56 @@ public class JointMISelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("JointMISelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rows = data.Rows;
+            int srcCols = data.Columns;
+            int dstCols = _selectedIndices.Length;
+            if (rows > 0)
+            {
+                for (int k = 0; k < dstCols; k++)
+                {
+                    if ((uint)_selectedIndices[k] >= (uint)srcCols)
+                        throw new ArgumentOutOfRangeException(nameof(data), $"Column index {_selectedIndices[k]} is out of range [0, {srcCols}).");
+                }
+            }
+            var result = new Matrix<T>(rows, dstCols);
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < rows; i++)
+                {
+                    int srcRow = i * srcCols;
+                    int dstRow = i * dstCols;
+                    for (int k = 0; k < dstCols; k++)
+                    {
+                        Unsafe.Add(ref dstRef, dstRow + k) = Unsafe.Add(ref srcRef, srcRow + _selectedIndices[k]);
+                    }
+                }
+            }
+            else
+            {
+                ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < rows; i++)
+                {
+                    int srcRow = i * srcCols;
+                    int dstRow = i * dstCols;
+                    for (int k = 0; k < dstCols; k++)
+                    {
+                        Unsafe.Add(ref dstRef, dstRow + k) = Unsafe.Add(ref srcRef, srcRow + _selectedIndices[k]);
+                    }
+                }
+            }
+
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

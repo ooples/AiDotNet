@@ -140,6 +140,18 @@ public class HuggingFaceLoaderTests : IDisposable
         Assert.Equal(loaded.VocabularySize, reloaded.VocabularySize);
     }
 
+    [Fact]
+    public void TokenizerOverrideReadsAnExplicitFileIndependentlyOfTheWeights()
+    {
+        CreateTokenizerJsonFile("bpe");
+        var file = Path.Combine(_tempDir, "explicit.json");
+        File.Move(Path.Combine(_tempDir, "tokenizer.json"), file);
+        var source = AiDotNet.ModelLoading.Pretrained.PretrainedSource.Safetensors(_tempDir).WithTokenizer(file);
+        var loaded = AiDotNet.ModelLoading.Pretrained.PretrainedFiles.OpenTokenizer(source);
+        var expected = HuggingFaceTokenizerLoader.LoadFromTokenizerJson(file);
+        Assert.Equal(expected.Tokenize("test"), loaded.Tokenize("test"));
+    }
+
     [Fact(Timeout = 60000)]
     public async Task LoadFromTokenizerJson_WithBpeModel_LoadsCorrectly()
     {
@@ -308,6 +320,45 @@ public class HuggingFaceLoaderTests : IDisposable
         File.WriteAllText(Path.Combine(_tempDir, "tokenizer.json"),
             JsonConvert.SerializeObject(tokenizerJson));
     }
+    // The ids are those of Hugging Face's tokenizers library for the same file.
+    [Theory(Timeout = 60000)]
+    [InlineData("always", "a</s>a", new[] { 4, 6, 4 })]
+    [InlineData("always", "a</s> b[ ", new[] { 4, 6, 1, 3, 5, 1 })]
+    [InlineData("always", "ab <mask> a", new[] { 4, 3, 7, 4 })]
+    [InlineData("always", "</s>[a", new[] { 6, 1, 5, 2 })]
+    [InlineData("always", "a<gap>  a a", new[] { 4, 8, 4, 4 })]
+    [InlineData("first", "a</s>a", new[] { 4, 6, 2 })]
+    [InlineData("first", "a</s> b[ ", new[] { 4, 6, 1, 3, 5, 1 })]
+    [InlineData("first", "ab <mask> a", new[] { 4, 3, 7, 4 })]
+    [InlineData("first", "</s>[a", new[] { 6, 5, 2 })]
+    [InlineData("first", "a<gap>  a a", new[] { 4, 8, 2, 4 })]
+    public async Task LoadFromTokenizerJson_UnigramAddedTokens_SplitTheTextAsHuggingFaceDoes(string scheme, string text, int[] expected)
+    {
+        await Task.Yield();
+        var json = new
+        {
+            model = new
+            {
+                type = "Unigram", unk_id = 0,
+                vocab = new object[]
+                {
+                    new object[] { "<unk>", 0.0 }, new object[] { "\u2581", -2.0 }, new object[] { "a", -2.0 }, new object[] { "b", -2.0 },
+                    new object[] { "\u2581a", -1.5 }, new object[] { "[", -2.0 }, new object[] { "</s>", 0.0 },
+                },
+            },
+            added_tokens = new[]
+            {
+                new { id = 6, content = "</s>", special = true, lstrip = false, rstrip = false },
+                new { id = 7, content = "<mask>", special = true, lstrip = true, rstrip = false },
+                new { id = 8, content = "<gap>", special = true, lstrip = false, rstrip = true },
+            },
+            pre_tokenizer = new { type = "Metaspace", replacement = "\u2581", prepend_scheme = scheme, split = true },
+        };
+        var path = Path.Combine(_tempDir, "tokenizer.json");
+        File.WriteAllText(path, JsonConvert.SerializeObject(json));
+        Assert.Equal(expected, HuggingFaceTokenizerLoader.LoadFromTokenizerJson(path).Encode(text).TokenIds);
+    }
+
     [Fact(Timeout = 60000)]
     public async Task LoadFromTokenizerJson_UnigramMetaspaceWithoutPostProcessor_MatchesHuggingFace()
     {
