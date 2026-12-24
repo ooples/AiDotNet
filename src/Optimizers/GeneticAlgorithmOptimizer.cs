@@ -53,6 +53,12 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
     /// </summary>
     private GeneticBase<T, TInput, TOutput> _geneticAlgorithm;
 
+    /// <summary>A penalty that makes the fitness of a candidate worse, or null for none.</summary>
+    internal Func<IFullModel<T, TInput, TOutput>, double>? CandidatePenalty
+    {
+        set => _geneticAlgorithm.Penalty = value;
+    }
+
     /// <summary>
     /// Initializes a new instance of the GeneticAlgorithmOptimizer class.
     /// </summary>
@@ -90,7 +96,7 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
 
             _geneticAlgorithm = new StandardGeneticAlgorithm<T, TInput, TOutput>(
                 modelFactory,
-                fitnessCalculator ?? new MeanSquaredErrorFitnessCalculator<T, TInput, TOutput>());
+                fitnessCalculator ?? Options.FitnessCalculator);
         }
         else
         {

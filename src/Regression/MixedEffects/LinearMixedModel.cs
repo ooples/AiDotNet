@@ -168,7 +168,10 @@ public partial class LinearMixedModel<T> : RegressionBase<T>
     /// Initializes a new Linear Mixed-Effects Model.
     /// </summary>
     /// <param name="options">Configuration options.</param>
-    /// <param name="regularization">Optional regularization.</param>
+    /// <param name="regularization">
+    /// The penalty on the fixed effects except the intercept, or null for none. The variance components are estimated
+    /// without it. None, L1, L2 and Elastic Net are supported.
+    /// </param>
     public LinearMixedModel(
         LinearMixedModelOptions<T>? options = null,
         IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
@@ -442,6 +445,9 @@ public partial class LinearMixedModel<T> : RegressionBase<T>
             groups, fixedX.Columns, q, _options.EstimationMethod == MixedEffectsEstimationMethod.REML,
             MixedModelCovarianceForm.Unstructured, estimateSigma2: true, halfVariance, startD,
             _options.MaxIterations, _options.Tolerance, mask);
+        var (l1, l2) = GetPenalty();
+        fit = LinearMixedModelEm<T>.Penalize(
+            groups, fit, _options.EstimationMethod == MixedEffectsEstimationMethod.REML, _options.UseIntercept ? 0 : null, l1, l2);
 
         if (_options.Verbose)
         {

@@ -637,10 +637,13 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
     /// The weights of the L1 and squared L2 penalties that <see cref="Regularization"/> stands for.
     /// </summary>
     /// <exception cref="NotSupportedException">The regularizer is a custom type, whose penalty is unknown.</exception>
-    private protected (double L1, double L2) GetPenalty()
+    private protected (double L1, double L2) GetPenalty() => PenaltyOf(Regularization, GetType().Name);
+
+    /// <summary>The weights of the L1 and squared L2 penalties that a regularizer stands for.</summary>
+    internal static (double L1, double L2) PenaltyOf(IRegularization<T, Matrix<T>, Vector<T>> regularization, string model)
     {
-        var options = Regularization.GetOptions();
-        return Regularization switch
+        var options = regularization.GetOptions();
+        return regularization switch
         {
             NoRegularization<T, Matrix<T>, Vector<T>> => (0.0, 0.0),
             L1Regularization<T, Matrix<T>, Vector<T>> => (options.Strength, 0.0),
@@ -648,8 +651,8 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
             ElasticNetRegularization<T, Matrix<T>, Vector<T>> =>
                 (options.Strength * options.L1Ratio, options.Strength * (1.0 - options.L1Ratio)),
             _ => throw new NotSupportedException(
-                $"{GetType().Name} is solved directly and supports the None, L1, L2 and Elastic Net regularizers, not " +
-                $"{Regularization.GetType().Name}, whose penalty it cannot read."),
+                $"{model} is solved directly and supports the None, L1, L2 and Elastic Net regularizers, not " +
+                $"{regularization.GetType().Name}, whose penalty it cannot read."),
         };
     }
 

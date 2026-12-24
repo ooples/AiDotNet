@@ -104,6 +104,9 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
     /// </summary>
     protected IFitnessCalculator<T, TInput, TOutput> FitnessCalculator { get; set; }
 
+    /// <summary>A penalty that makes the fitness of a candidate worse, or null for none.</summary>
+    internal Func<IFullModel<T, TInput, TOutput>, double>? Penalty { get; set; }
+
     /// <summary>
     /// The random number generator used for stochastic operations.
     /// </summary>
@@ -465,6 +468,14 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
         var evaluationData = EvaluateModelForGenetics(input);
         var currentFitnessScore = FitnessCalculator.CalculateFitnessScore(evaluationData);
 
+        if (Penalty is not null)
+        {
+            T penalty = NumOps.FromDouble(Penalty(model));
+            currentFitnessScore = FitnessCalculator.IsHigherScoreBetter
+                ? NumOps.Subtract(currentFitnessScore, penalty)
+                : NumOps.Add(currentFitnessScore, penalty);
+        }
+
         // Update the individual's fitness
         individual.SetFitness(currentFitnessScore);
 
@@ -487,8 +498,11 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
         DataSetStats<T, TInput, TOutput>? validationSet = null;
         if (inputData.XValidation != null && InputHelper<T, TInput>.GetInputSize(inputData.XValidation) > 0)
         {
-            validationSet = CalculateDataSetStatsForGenetics(
-                model, inputData.XValidation, inputData.YValidation, predictionType);
+            validationSet = ReferenceEquals(inputData.XValidation, inputData.XTrain)
+                && ReferenceEquals(inputData.YValidation, inputData.YTrain)
+                    ? trainingSet
+                    : CalculateDataSetStatsForGenetics(
+                        model, inputData.XValidation, inputData.YValidation, predictionType);
         }
 
         return new ModelEvaluationData<T, TInput, TOutput>

@@ -189,6 +189,8 @@ every stored value is still compared. After changing the cases, run
 reference or exemption, and when a stored case is checked by no test.
 
 `mixed_effects_robust_errors.py` prints the standard errors in `UnitTests/Regression/MixedEffectsRobustErrorTests.cs`.
+`mixed_effects_penalties.py` prints the penalized fixed effects in
+`UnitTests/Regression/MixedEffectsPenaltyTests.cs`.
 
 ## Models saved by a published release
 

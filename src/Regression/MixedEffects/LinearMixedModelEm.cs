@@ -63,8 +63,9 @@ internal sealed class MixedModelGroup<T>
 internal sealed class MixedModelFit<T>
 {
     public MixedModelFit(Vector<T> beta, Matrix<T> betaCovariance, Matrix<T> d, T sigma2, Vector<T>[] blups, T logLikelihood,
-        int iterations, bool converged)
+        int iterations, bool converged, Matrix<T>? bread = null)
     {
+        Bread = bread ?? betaCovariance;
         BetaCovariance = betaCovariance;
         Beta = beta;
         D = d;
@@ -78,8 +79,14 @@ internal sealed class MixedModelFit<T>
     /// <summary>Generalized-least-squares fixed effects at the fitted variance components.</summary>
     public Vector<T> Beta { get; }
 
-    /// <summary>Covariance of the fixed effects, (sum X_g' V_g^-1 X_g)^-1.</summary>
+    /// <summary>
+    /// Covariance of the fixed effects, (sum X_g' V_g^-1 X_g)^-1 without a penalty. Empty with an L1 penalty, whose
+    /// estimates have no such covariance.
+    /// </summary>
     public Matrix<T> BetaCovariance { get; }
+
+    /// <summary>The change of the fixed effects with their score, the outer factor of the robust covariance.</summary>
+    public Matrix<T> Bread { get; }
 
     /// <summary>Random-effect covariance matrix.</summary>
     public Matrix<T> D { get; }
@@ -207,6 +214,101 @@ internal static class LinearMixedModelEm<T>
     }
 
     /// <summary>
+    /// The fixed effects that minimize sigma2 / 2 sum r_g' V_g^-1 r_g + l1 sum |b_j| + l2 / 2 sum b_j^2 at the variance
+    /// components of <paramref name="fit"/>, with r = y - X b, and the random effects that go with them.
+    /// </summary>
+    /// <remarks>
+    /// Holding the variance components at their unpenalized estimates is what statsmodels' MixedLM.fit_regularized does;
+    /// its weight for a coefficient is 2 l1 / sigma2 here. Without random effects this is penalized least squares.
+    /// </remarks>
+    /// <param name="intercept">The column that has no penalty, or null.</param>
+    public static MixedModelFit<T> Penalize(
+        IReadOnlyList<MixedModelGroup<T>> groups, MixedModelFit<T> fit, bool reml, int? intercept, double l1, double l2)
+    {
+        PenalizedLeastSquares.RequirePenalty(l1, nameof(l1));
+        PenalizedLeastSquares.RequirePenalty(l2, nameof(l2));
+        int p = fit.Beta.Length;
+        int q = fit.D.Rows;
+        if ((l1 == 0.0 && l2 == 0.0) || p == 0) return fit;
+
+        // Without random effects V is sigma2 I, and the solution does not depend on sigma2, which may be zero.
+        T variance = q == 0 ? NumOps.One : fit.Sigma2;
+        var step = Evaluate(groups, p, q, reml, variance, fit.D);
+        double scale = NumOps.ToDouble(variance);
+        var gram = Tensor<T>.FromMatrix(step.Precision).Cast<double>().ToMatrix().Multiply(scale);
+        var right = step.Right.AsTensor().Cast<double>().ToVector().Multiply(scale);
+
+        // The intercept that fits best for given slopes is put into the system, which leaves the penalized slopes.
+        int[] slopes = Enumerable.Range(0, p).Where(j => j != intercept).ToArray();
+        double pivot = intercept is int free ? gram[free, free] : 0.0;
+        double Reduced(double entry, int row, double other)
+            => intercept is int column && pivot > 0.0 ? entry - (gram[row, column] * other / pivot) : entry;
+        var reduced = new Matrix<double>(slopes.Length, slopes.Length);
+        var reducedRight = new Vector<double>(slopes.Length);
+        for (int i = 0; i < slopes.Length; i++)
+        {
+            reducedRight[i] = Reduced(right[slopes[i]], slopes[i], intercept is int own ? right[own] : 0.0);
+            for (int j = 0; j < slopes.Length; j++)
+            {
+                reduced[i, j] = Reduced(
+                    gram[slopes[i], slopes[j]], slopes[i], intercept is int column ? gram[column, slopes[j]] : 0.0);
+            }
+        }
+
+        // G = R'R and h = R'z make the quadratic a sum of squares, |z - R b|^2 / 2 up to a constant.
+        var beta = new Vector<double>(p);
+        if (slopes.Length > 0)
+        {
+            var svd = new SvdDecomposition<double>(reduced);
+            var root = new Matrix<double>(slopes.Length, slopes.Length);
+            var target = new Vector<double>(slopes.Length);
+            for (int k = 0; k < svd.Rank; k++)
+            {
+                double size = Math.Sqrt(svd.S[k]);
+                for (int j = 0; j < slopes.Length; j++)
+                {
+                    root[k, j] = size * svd.Vt[k, j];
+                    target[k] += svd.U[j, k] * reducedRight[j] / size;
+                }
+            }
+
+            var solution = PenalizedLeastSquares.Fit(
+                root, target, fitIntercept: false, l1, l2, maxIterations: 100_000, tolerance: 1e-12).Coefficients;
+            for (int j = 0; j < slopes.Length; j++) beta[slopes[j]] = solution[j];
+        }
+
+        if (intercept is int constant && pivot > 0.0)
+        {
+            beta[constant] = (right[constant] - slopes.Sum(j => gram[constant, j] * beta[j])) / pivot;
+        }
+
+        // Var(b) = sigma2 K G K with K = (G + l2 I)^-1, where l2 I leaves the intercept out. An L1 penalty has no counterpart.
+        var covariance = new Matrix<T>(0, 0);
+        var bread = covariance;
+        if (l1 == 0.0)
+        {
+            var penalized = new Matrix<double>(p, p);
+            for (int i = 0; i < p; i++)
+            {
+                for (int j = 0; j < p; j++) penalized[i, j] = gram[i, j] + (i == j && i != intercept ? l2 : 0.0);
+            }
+
+            var inverse = new SvdDecomposition<double>(penalized).Invert();
+            double sigma2 = NumOps.ToDouble(fit.Sigma2);
+            bread = ToT(inverse.Multiply(sigma2));
+            covariance = ToT(inverse.Multiply(gram).Multiply(inverse).Multiply(sigma2));
+        }
+
+        var fixedEffects = beta.AsTensor().Cast<T>().ToVector();
+        var atSolution = Evaluate(groups, p, q, reml, variance, fit.D, fixedEffects);
+        return new MixedModelFit<T>(
+            fixedEffects, covariance, fit.D, fit.Sigma2, atSolution.Blups, atSolution.LogLikelihood, fit.Iterations,
+            fit.Converged, bread);
+
+        static Matrix<T> ToT(Matrix<double> values) => Tensor<double>.FromMatrix(values).Cast<T>().ToMatrix();
+    }
+
+    /// <summary>
     /// The robust ("sandwich") covariance of the fixed effects, A (sum_g s_g s_g') A with A = (sum X_g' V_g^-1 X_g)^-1
     /// and the group scores s_g = X_g' V_g^-1 r_g (Liang and Zeger 1986). It stays valid when the assumed covariance V
     /// is wrong, given enough groups. This is SAS PROC MIXED's EMPIRICAL option, clubSandwich's CR0.
@@ -215,9 +317,9 @@ internal static class LinearMixedModelEm<T>
     /// <param name="fit">The fitted model.</param>
     public static Matrix<T> RobustCovariance(IEnumerable<MixedModelGroup<T>> groups, MixedModelFit<T> fit)
     {
-        var a = fit.BetaCovariance;
+        var a = fit.Bread;
         // An exact fit has no residuals, so every score is zero (and V is singular).
-        if (!NumOps.GreaterThan(fit.Sigma2, NumOps.Zero)) return a;
+        if (!NumOps.GreaterThan(fit.Sigma2, NumOps.Zero)) return fit.BetaCovariance;
         int q = fit.D.Rows;
         var identity = Matrix<T>.CreateIdentity(q).Multiply(fit.Sigma2);
         var middle = new Matrix<T>(a.Rows, a.Rows);
@@ -256,6 +358,9 @@ internal static class LinearMixedModelEm<T>
     {
         public Vector<T> Beta = new Vector<T>(0);
         public Matrix<T> BetaCovariance = new Matrix<T>(0, 0);
+        // sum X_g' V_g^-1 X_g and sum X_g' V_g^-1 y_g
+        public Matrix<T> Precision = new Matrix<T>(0, 0);
+        public Vector<T> Right = new Vector<T>(0);
         public Vector<T>[] Blups = Array.Empty<Vector<T>>();
         public Matrix<T> EffectExpectation = new Matrix<T>(0, 0);
         public T ResidualExpectation = MathHelper.GetNumericOperations<T>().Zero;
@@ -374,6 +479,8 @@ internal static class LinearMixedModelEm<T>
         {
             Beta = beta,
             BetaCovariance = a,
+            Precision = xvx,
+            Right = xvy,
             Blups = blups,
             EffectExpectation = effectExpectation,
             ResidualExpectation = residualExpectation,

@@ -170,7 +170,10 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
     /// Initializes a new Generalized Linear Mixed-Effects Model.
     /// </summary>
     /// <param name="options">Configuration options.</param>
-    /// <param name="regularization">Optional regularization.</param>
+    /// <param name="regularization">
+    /// The penalty on the fixed effects except the intercept, or null for none. The variance components and the dispersion
+    /// are estimated without it. PQL supports L1, L2 and Elastic Net; Laplace supports L2.
+    /// </param>
     public GeneralizedLinearMixedModel(
         GLMMOptions<T>? options = null,
         IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
@@ -238,6 +241,14 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
         // `_useOLS = true` was set unconditionally, making the generalized mixed-effects estimation below
         // unreachable. A caller asking for a generalized linear mixed model received a plain linear fit, so neither the link function nor the random effects had any effect.
         // The real estimation now runs.
+        var (l1, l2) = GetPenalty();
+        if (l1 > 0.0 && _options.EstimationMethod == GLMMEstimationMethod.Laplace)
+        {
+            throw new NotSupportedException(
+                $"An L1 penalty needs {nameof(GLMMEstimationMethod)}.{nameof(GLMMEstimationMethod.PQL)}: the Laplace search " +
+                "cannot set coefficients to exactly zero. Use PQL or an L2 penalty.");
+        }
+
         TrainingFeatureCount = x.Columns;
 
         _nObservations = x.Rows;
@@ -252,12 +263,12 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
         switch (_options.EstimationMethod)
         {
             case GLMMEstimationMethod.PQL:
-                FitPQL(fixedX, x, y);
+                FitPQL(fixedX, x, y, l1, l2);
                 break;
             case GLMMEstimationMethod.Laplace:
                 // PQL gives the starting point; the Laplace-approximated likelihood is then maximized from it.
-                FitPQL(fixedX, x, y);
-                FitLaplace(fixedX, x, y);
+                FitPQL(fixedX, x, y, l1: 0.0, l2: 0.0);
+                FitLaplace(fixedX, x, y, l2);
                 break;
             default:
                 throw new NotSupportedException(
@@ -498,8 +509,12 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
     /// For the Gaussian family with the identity link z = y and w = 1, so a single step is the linear mixed model's
     /// maximum-likelihood fit.
     /// </para>
+    /// <para>
+    /// With a penalty, the steps then go on at the variance components and dispersion found without it, and each one
+    /// penalizes the fixed effects of its working model.
+    /// </para>
     /// </remarks>
-    private void FitPQL(Matrix<T> fixedX, Matrix<T> fullX, Vector<T> y)
+    private void FitPQL(Matrix<T> fixedX, Matrix<T> fullX, Vector<T> y, double l1, double l2)
     {
         T tolerance = NumOps.FromDouble(_options.Tolerance);
         var observedY = y.GetSubVector(0, _nObservations);
@@ -515,6 +530,7 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
         // Start where glm() does: the link of a starting mean that keeps every observation inside the family's domain.
         var eta = ApplyLink(StartingMean(observedY));
         bool first = true;
+        bool penalized = false;
 
         for (int outerIter = 0; outerIter < _options.MaxIterations; outerIter++)
         {
@@ -545,9 +561,15 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
             }
 
             var groups = MixedModelDesign<T>.Blocks(ScaleRows(fixedX, sqrtW), ScaleRows(z, sqrtW), Engine.Multiply(workingY, sqrtW), rows);
-            var fit = LinearMixedModelEm<T>.Fit(
-                groups, fixedX.Columns, q, reml: false, MixedModelCovarianceForm.Unstructured, estimateDispersion, sigma2, d,
-                _options.MaxIterations, _options.Tolerance, mask);
+            var fit = penalized
+                ? LinearMixedModelEm<T>.Penalize(
+                    groups,
+                    new MixedModelFit<T>(
+                        new Vector<T>(fixedX.Columns), new Matrix<T>(0, 0), d, sigma2, Array.Empty<Vector<T>>(), NumOps.Zero, 0, true),
+                    reml: false, intercept: fixedX.Columns - 1, l1, l2)
+                : LinearMixedModelEm<T>.Fit(
+                    groups, fixedX.Columns, q, reml: false, MixedModelCovarianceForm.Unstructured, estimateDispersion, sigma2, d,
+                    _options.MaxIterations, _options.Tolerance, mask);
 
             _fixedEffects = fit.Beta;
             sigma2 = fit.Sigma2;
@@ -572,7 +594,13 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
                 NumOps.Add(Engine.DotProduct(eta, eta), NumOps.FromDouble(1e-300)));
             bool converged = outerIter > 0 && NumOps.LessThan(relativeChange, tolerance);
             _logLikelihood = newLogLik;
-            if (converged)
+            bool last = converged || outerIter == _options.MaxIterations - 1;
+            if (last && !penalized && (l1 > 0.0 || l2 > 0.0))
+            {
+                penalized = true;
+                outerIter = -1;
+            }
+            else if (converged)
             {
                 break;
             }

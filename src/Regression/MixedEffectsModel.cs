@@ -133,7 +133,10 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
     /// Initializes a new instance of Mixed-Effects Model.
     /// </summary>
     /// <param name="options">Configuration options.</param>
-    /// <param name="regularization">Optional regularization.</param>
+    /// <param name="regularization">
+    /// The penalty on the fixed effects except the intercept, or null for none. The variance components are estimated
+    /// without it. None, L1, L2 and Elastic Net are supported.
+    /// </param>
     public MixedEffectsModel(MixedEffectsModelOptions? options = null,
         IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
         : base(null, regularization)
@@ -167,6 +170,7 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
             throw new ArgumentException($"groupIndices has {groupIndices.Length} entries for {x.Rows} rows.", nameof(groupIndices));
         }
 
+        var (l1, l2) = RegressionBase<T>.PenaltyOf(Regularization, GetType().Name);
         _numFeatures = x.Columns;
         _groupIndices = groupIndices;
 
@@ -210,6 +214,8 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
         var fit = LinearMixedModelEm<T>.Fit(
             blocks, design.Columns, q, _options.OptimizationMethod == MixedEffectsOptimization.REML, form,
             estimateSigma2: true, half, startD, _options.MaxIterations, _options.Tolerance);
+        fit = LinearMixedModelEm<T>.Penalize(
+            blocks, fit, _options.OptimizationMethod == MixedEffectsOptimization.REML, intercept: 0, l1, l2);
 
         // Store results
         _fixedEffects = fit.Beta;
@@ -222,6 +228,12 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
             {
                 _randomEffects[uniqueGroups[g]] = fit.Blups[g];
             }
+        }
+
+        if (l1 > 0.0)
+        {
+            _fixedEffectStdErrors = null;
+            return;
         }
 
         // Standard errors of the generalized-least-squares fixed effects. GetFixedEffects reports the intercept for the
@@ -367,9 +379,19 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
     /// <summary>
     /// Gets the standard errors of fixed effects.
     /// </summary>
-    /// <returns>Vector of standard errors.</returns>
+    /// <returns>Vector of standard errors. With an L2 penalty they are those of the penalized estimates.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// The model was trained with an L1 penalty. It sets coefficients to exactly zero, and estimates like that have no
+    /// standard errors of this kind.
+    /// </exception>
     public Vector<T> GetFixedEffectStandardErrors()
     {
+        if (_fixedEffects is not null && _fixedEffectStdErrors is null)
+        {
+            throw new InvalidOperationException(
+                "Fixed effects that were estimated with an L1 penalty have no standard errors. Train without it, or with L2.");
+        }
+
         return _fixedEffectStdErrors ?? new Vector<T>(0);
     }
 

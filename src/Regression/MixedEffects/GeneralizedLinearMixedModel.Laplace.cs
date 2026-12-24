@@ -41,10 +41,12 @@ public partial class GeneralizedLinearMixedModel<T>
     }
 
     /// <summary>
-    /// Maximizes the Laplace-approximated likelihood, starting from the PQL fit already stored on the model.
+    /// Maximizes the Laplace-approximated likelihood, starting from the PQL fit already stored on the model. With an L2
+    /// penalty the fixed effects then minimize phi times the negative log-likelihood plus the penalty, at the variance
+    /// components and the dispersion found without it.
     /// </summary>
     [AiDotNet.Attributes.ScalarKernel("Unpacks a parameter vector of a handful of entries (fixed effects, Cholesky factor, dispersion) and stores the fitted groups' modes.")]
-    private void FitLaplace(Matrix<T> fixedX, Matrix<T> fullX, Vector<T> y)
+    private void FitLaplace(Matrix<T> fixedX, Matrix<T> fullX, Vector<T> y, double l2)
     {
         int groupColumn = MixedModelDesign<T>.GroupColumn(_randomEffects);
         var z = MixedModelDesign<T>.RandomDesign(fullX, _randomEffects);
@@ -124,6 +126,19 @@ public partial class GeneralizedLinearMixedModel<T>
 
         int maxEvaluations = _options.MaxIterations * Math.Max(1, start.Length) * 4;
         var best = NelderMead(Objective, start, _options.Tolerance, maxEvaluations);
+
+        if (l2 > 0.0)
+        {
+            var found = best;
+            double phi = NumOps.ToDouble(Unpack(found).Phi);
+            double[] WithBeta(double[] beta) => beta.Concat(found.Skip(p)).ToArray();
+
+            // The intercept is the last fixed effect and has no penalty.
+            var beta = NelderMead(
+                theta => (phi * Objective(WithBeta(theta))) + (0.5 * l2 * theta.Take(p - 1).Sum(b => b * b)),
+                found.Take(p).ToArray(), _options.Tolerance, _options.MaxIterations * p * 4);
+            best = WithBeta(beta);
+        }
 
         // Store the optimum: beta, D = L L', phi, and each group's conditional mode u = L v.
         var (bestBeta, bestL, bestPhi) = Unpack(best);

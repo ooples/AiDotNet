@@ -33,7 +33,7 @@ public class GeneticAlgorithmRegressionTests : RegressionModelTestBase
     /// generations without improvement ended runs after 25-162 generations with probe errors up to 0.085. A port of
     /// this exact algorithm (standardized features and target, genes [b1, b2, intercept], 30 validation rows as the
     /// fitness set) run over 400 seeds on two data draws gave a worst probe error of 0.0036 (p99 0.0019) at this budget,
-    /// so 0.01 holds with a factor of about three to spare. Before the fix the evolved solution was discarded and
+    /// so 0.01 holds with a factor of about three to spare. The fitness set is now all 200 rows. Before the fix the evolved solution was discarded and
     /// replaced by a least-squares refit on the first 70% of the rows, and a lower-is-better run stopped after its
     /// first generation because the default fitness threshold (double.MaxValue) was always "reached".
     /// </remarks>

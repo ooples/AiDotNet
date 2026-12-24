@@ -102,7 +102,11 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
     /// </summary>
     /// <param name="options">Optional regression options for the model.</param>
     /// <param name="gaOptions">Optional configuration options for the genetic algorithm optimizer.</param>
-    /// <param name="regularization">Optional regularization strategy to prevent overfitting.</param>
+    /// <param name="regularization">
+    /// The penalty on the coefficients except the intercept, or null for none. It has the same meaning as in
+    /// <see cref="MultipleRegression{T}"/> when the fitness is R-squared (the default) or the mean squared error; with
+    /// another fitness calculator the same amount makes a candidate's score worse.
+    /// </param>
     /// <param name="outlierRemoval">Optional component for removing outliers.</param>
     /// <param name="preprocessingPipeline">Optional preprocessing pipeline for data transformation.</param>
     /// <remarks>
@@ -158,23 +162,22 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
     /// <param name="y">A vector of target values corresponding to each sample in x.</param>
     /// <remarks>
     /// <para>
-    /// This method trains the Genetic Algorithm Regression model by first preprocessing the data, then splitting it
-    /// into training, validation, and test sets, and finally using a genetic algorithm to find the optimal model
-    /// parameters. The genetic algorithm evolves a population of potential solutions over multiple generations,
+    /// This method trains the Genetic Algorithm Regression model by first preprocessing the data and removing outliers, and
+    /// then using a genetic algorithm to find the optimal model parameters. Every remaining row takes part.
+    /// The genetic algorithm evolves a population of potential solutions over multiple generations,
     /// gradually improving the model's fit to the training data.
     /// </para>
     /// <para><b>For Beginners:</b> This method teaches the model how to make predictions using your data.
     /// 
     /// The training process involves several steps:
     /// 1. Preprocessing the data (normalizing features, removing outliers, etc.)
-    /// 2. Splitting the data into separate sets for training and testing
-    /// 3. Running the genetic algorithm, which:
+    /// 2. Running the genetic algorithm, which:
     ///    - Creates a starting population of random solutions
     ///    - Evaluates how well each solution performs
     ///    - Selects the best solutions to "reproduce"
     ///    - Creates new solutions through crossover and mutation
     ///    - Repeats this process over multiple generations
-    /// 4. Selects the best performing solution as the final model
+    /// 3. Selects the best performing solution as the final model
     /// 
     /// After training, the model will be ready to make predictions on new data.
     /// 
@@ -206,24 +209,12 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
             : x;
         var preprocessedY = y;
 
-        // Split the data using the base class options. Each split needs at least one row: a
-        // proportional split alone empties the validation or test set on small inputs.
+        var (l1, l2) = GetPenalty();
+        (preprocessedX, preprocessedY) = _outlierRemoval.RemoveOutliers(preprocessedX, preprocessedY);
         int totalSamples = preprocessedX.Rows;
-        if (totalSamples < 3)
+        if (totalSamples == 0)
         {
-            throw new ArgumentException(
-                $"Genetic algorithm regression needs at least 3 samples to form " +
-                $"train/validation/test splits, but received {totalSamples}.", nameof(x));
-        }
-
-        int trainSize = Math.Max(1, (int)(totalSamples * 0.7));  // 70% training
-        int valSize = Math.Max(1, (int)(totalSamples * 0.15));   // 15% validation
-        int testSize = totalSamples - trainSize - valSize;
-
-        if (testSize < 1)
-        {
-            testSize = 1;
-            trainSize = totalSamples - valSize - testSize;
+            throw new ArgumentException("Genetic algorithm regression needs at least one row to train on.", nameof(x));
         }
 
         // The genes start in [-1, 1] and mutate by about 0.1, so the evolution runs on standardized data: every feature
@@ -252,25 +243,15 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
             standardizedY[i] = (yData[i] - yCenter) / yScale;
         }
 
-        // The rows are split at random (seeded by Options.Seed), not in their given order: with sorted input the
-        // first 70% never covered the last 30% of the range.
-        var order = new int[totalSamples];
-        for (int i = 0; i < totalSamples; i++) order[i] = i;
-        var random = AiDotNet.Helpers.FitSeed.Start(Options.Seed, out int usedSeed);
+        AiDotNet.Helpers.FitSeed.Start(Options.Seed, out int usedSeed);
         UsedSeed = usedSeed;
-        for (int i = totalSamples - 1; i > 0; i--)
-        {
-            int j = random.Next(i + 1);
-            (order[i], order[j]) = (order[j], order[i]);
-        }
 
-        // Without an intercept every split is mirrored, (x, y) and (-x, -y): the evolved VectorModel always carries a
-        // bias of its own, and on mirrored data the squared error is 2 sum (y - x b)^2 + 2 m c^2 for bias c, so the
-        // bias's optimum is exactly 0 and every coefficient's optimum is the no-intercept least-squares one.
+        // Every row takes part, as in least squares. Without an intercept the rows are mirrored, (x, y) and (-x, -y): the
+        // evolved VectorModel always carries a bias of its own, and on mirrored data the squared error is
+        // 2 sum (y - x b)^2 + 2 m c^2 for bias c, so the bias's optimum is exactly 0 and every coefficient's optimum is
+        // the no-intercept least-squares one.
         bool mirror = !HasIntercept;
-        var (xTrain, yTrain) = StandardizedRows(standardizedX, standardizedY, columns, order, 0, trainSize, mirror);
-        var (xVal, yVal) = StandardizedRows(standardizedX, standardizedY, columns, order, trainSize, valSize, mirror);
-        var (xTest, yTest) = StandardizedRows(standardizedX, standardizedY, columns, order, trainSize + valSize, testSize, mirror);
+        var (rowsX, rowsY) = StandardizedRows(standardizedX, standardizedY, columns, mirror);
 
         // The candidate is a VectorModel over the standardized features. Its parameter vector is
         // [b_1 .. b_p, bias]: the bias is its own Intercept, added to every prediction, so no column of ones is needed.
@@ -281,10 +262,37 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
         };
         _optimizer = new GeneticAlgorithmOptimizer<T, Matrix<T>, Vector<T>>(standardizedModel, runOptions);
 
-        var result = _optimizer.Optimize(OptimizerHelper<T, Matrix<T>, Vector<T>>.CreateOptimizationInputData(xTrain, yTrain, xVal, yVal, xTest, yTest));
+        if (l1 > 0.0 || l2 > 0.0)
+        {
+            // Least squares with a penalty is RSS / 2 + l1 sum |beta| + l2 / 2 sum beta^2. Divided by half the target's
+            // sum of squares, RSS / 2 becomes the mean squared error of the standardized target, and one minus R^2, so
+            // the same term belongs to both. The bias has no penalty.
+            _optimizer.CandidatePenalty = candidate =>
+            {
+                var parameters = ((IParameterizable<T, Matrix<T>, Vector<T>>)candidate).GetParameters();
+                double penalty = 0.0;
+                for (int j = 0; j < columns; j++)
+                {
+                    double beta = yScale * NumOps.ToDouble(parameters[j]) / xScale[j];
+                    penalty += (l1 * Math.Abs(beta)) + (0.5 * l2 * beta * beta);
+                }
 
-        var evolved = (result.BestSolution as IParameterizable<T, Matrix<T>, Vector<T>>)?.GetParameters() ?? new Vector<T>(columns + 1);
-        double[] genes = evolved.AsTensor().Contiguous().Cast<double>().ToArray();
+                return 2.0 * penalty / (totalSamples * yScale * yScale);
+            };
+        }
+
+        var genes = new double[columns + 1];
+        // A target without variation is predicted by the intercept alone, and has no R^2 to select candidates by.
+        if (standardizedY.Any(value => value != 0.0))
+        {
+            var result = _optimizer.Optimize(OptimizerHelper<T, Matrix<T>, Vector<T>>.CreateOptimizationInputData(
+                rowsX, rowsY, rowsX, rowsY, rowsX, rowsY));
+            if (result.BestSolution is IParameterizable<T, Matrix<T>, Vector<T>> best)
+            {
+                genes = best.GetParameters().AsTensor().Contiguous().Cast<double>().ToArray();
+            }
+        }
+
         if (genes.Length != columns + 1)
         {
             throw new InvalidOperationException(
@@ -354,27 +362,14 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
     }
 
     /// <summary>
-    /// The rows order[start .. start + selected) of the standardized data, as a feature matrix and a target vector;
-    /// with <paramref name="mirror"/> each row is followed (after the block) by its negation (-x, -y).
+    /// The standardized data as a feature matrix and a target vector; with <paramref name="mirror"/> the negation
+    /// (-x, -y) of every row follows.
     /// </summary>
-    private static (Matrix<T> X, Vector<T> Y) StandardizedRows(double[] x, double[] y, int columns, int[] order, int start,
-        int selected, bool mirror)
+    private static (Matrix<T> X, Vector<T> Y) StandardizedRows(double[] x, double[] y, int columns, bool mirror)
     {
-        int count = mirror ? 2 * selected : selected;
-        var xs = new double[count * columns];
-        var ys = new double[count];
-        for (int r = 0; r < selected; r++)
-        {
-            int row = order[start + r];
-            Array.Copy(x, row * columns, xs, r * columns, columns);
-            ys[r] = y[row];
-            if (mirror)
-            {
-                int m = selected + r;
-                for (int j = 0; j < columns; j++) xs[m * columns + j] = -x[row * columns + j];
-                ys[m] = -y[row];
-            }
-        }
+        int count = mirror ? 2 * y.Length : y.Length;
+        var xs = mirror ? x.Concat(x.Select(value => -value)).ToArray() : x;
+        var ys = mirror ? y.Concat(y.Select(value => -value)).ToArray() : y;
 
         var matrix = count == 0 || columns == 0
             ? new Matrix<T>(count, columns)
