@@ -289,26 +289,26 @@ public class MaternKernel<T> : ITrainableKernel<T>
     }
 
     /// <inheritdoc/>
-    public IReadOnlyList<KernelParameter> Parameters => new[] { KernelArguments.Fixed("Nu", _nu), KernelArguments.Learned("LengthScale", _lengthScale), KernelArguments.Fixed("Variance", _variance) };
+    /// <remarks>The smoothness isn't among them: it is a choice of the model, as in scikit-learn and GPyTorch.</remarks>
+    public IReadOnlyList<KernelParameter> Parameters => new[] { KernelArguments.Learned("LengthScale", _lengthScale), KernelArguments.Fixed("Variance", _variance) };
 
     /// <inheritdoc/>
     public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
     {
-        KernelArguments.RequireValues(values, 3);
-        return new MaternKernel<T>(values[0], values[1], values[2]);
+        KernelArguments.RequireValues(values, 2);
+        return new MaternKernel<T>(_nu, values[0], values[1]);
     }
 
     /// <inheritdoc/>
-    /// <remarks>The smoothness is never learned, and its entry gets nothing.</remarks>
     public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
     {
-        KernelArguments.RequirePair(x1, x2, gradients, 3);
+        KernelArguments.RequirePair(x1, x2, gradients, 2);
         double squared = KernelArguments.SquaredDistance(x1, x2);
         double scaled = Math.Sqrt(squared) / _lengthScale;
         double z = Math.Sqrt(2.0 * _nu) * scaled;
         if (z <= 0.0)
         {
-            gradients[2] += _numOps.ToDouble(weight);
+            gradients[1] += _numOps.ToDouble(weight);
             return;
         }
 
@@ -321,7 +321,7 @@ public class MaternKernel<T> : ITrainableKernel<T>
             _ => Math.Exp((1.0 - _nu) * Math.Log(2.0) - StatisticalSpecialFunctions.LogGamma(_nu) + (_nu + 1.0) * Math.Log(z)
                           + StatisticalSpecialFunctions.LogBesselK(Math.Abs(_nu - 1.0), z)),
         };
-        gradients[1] += _numOps.ToDouble(weight) * _variance * byLogLength / _lengthScale;
-        gradients[2] += _numOps.ToDouble(weight) * _numOps.ToDouble(Calculate(x1, x2)) / _variance;
+        gradients[0] += _numOps.ToDouble(weight) * _variance * byLogLength / _lengthScale;
+        gradients[1] += _numOps.ToDouble(weight) * _numOps.ToDouble(Calculate(x1, x2)) / _variance;
     }
 }

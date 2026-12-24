@@ -252,7 +252,6 @@ public class KernelReferenceTests
         double[] values = kernel.Parameters.Select(parameter => parameter.Value).ToArray();
         for (int p = 0; p < values.Length; p++)
         {
-            if (kernel.Parameters[p].Name.EndsWith("Nu", StringComparison.Ordinal)) continue;
             double step = 1e-3 * values[p];
             ITrainableKernel<double> At(double places)
                 => kernel.WithParameters(values.Select((value, i) => i == p ? value + places * step : value).ToArray());

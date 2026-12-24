@@ -192,7 +192,7 @@ def coregionalization(a, b):
 # The kernel, scikit-learn's kernel, and for each of its parameters the place among the parameters of the C# kernel.
 PARAMETERS = [
     ("Gaussian", sk.RBF(0.8), [0]),
-    *((f"Matern {nu}", sk.Matern(0.8, nu=nu), [1]) for nu in (0.5, 1.5, 2.5)),
+    *((f"Matern {nu}", sk.Matern(0.8, nu=nu), [0]) for nu in (0.5, 1.5, 2.5)),
     ("RationalQuadratic", sk.RationalQuadratic(length_scale=0.8, alpha=1.5), [1, 0]),
     ("ExpSineSquared", sk.ExpSineSquared(length_scale=0.8, periodicity=1.9), [1, 0]),
     ("Constant", sk.ConstantKernel(2.5), [0]),
