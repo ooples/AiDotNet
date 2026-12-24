@@ -19776,6 +19776,23 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    }");
         }
 
+        // A function or a tokenizer the caller passes in is not in the network's file: loading must name it.
+        string? unsavedPart = model.ClassName switch
+        {
+            "Bark" or "ChatGLM3TextConditioner" or "DistilledT5TextConditioner" or "GemmaTextConditioner" or "Gpt4VisionNeuralNetwork"
+                or "Qwen2TextConditioner" or "T5TextConditioner" => "tokenizer",
+            "DeepRitzMethod" => "energyFunctional",
+            "UniversalDifferentialEquation" => "knownDynamics",
+            "VariationalPINN" => "weakFormResidual",
+            "VoiceCraft" => "options.TextPhonemizer",
+            _ => null,
+        };
+        if (unsavedPart is not null)
+        {
+            sb.AppendLine();
+            sb.AppendLine($"    protected override string PartAFileCannotHold => \"{model.ClassName}'s {unsavedPart}\";");
+        }
+
         if (model.ClassName == "WavLMSER")
         {
             // WavLM-SER is a single-label emotion classifier trained with
