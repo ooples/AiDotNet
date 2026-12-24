@@ -119,6 +119,12 @@ override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.OnMutableConst
 *REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.ThrowIfCannotTrain() -> void
 *REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
 *REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.TrainingUnavailableReason.get -> string?
+*REMOVED*AiDotNet.Models.Options.ADMMOptimizerOptions<T, TInput, TOutput>.ElasticNetMixing.get -> double
+*REMOVED*AiDotNet.Models.Options.ADMMOptimizerOptions<T, TInput, TOutput>.ElasticNetMixing.set -> void
+*REMOVED*AiDotNet.Models.Options.ADMMOptimizerOptions<T, TInput, TOutput>.RegularizationStrength.get -> double
+*REMOVED*AiDotNet.Models.Options.ADMMOptimizerOptions<T, TInput, TOutput>.RegularizationStrength.set -> void
+*REMOVED*AiDotNet.Models.Options.ADMMOptimizerOptions<T, TInput, TOutput>.RegularizationType.get -> AiDotNet.Enums.RegularizationType
+*REMOVED*AiDotNet.Models.Options.ADMMOptimizerOptions<T, TInput, TOutput>.RegularizationType.set -> void
 *REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumInternalNodes.get -> int
 *REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumLeaves.get -> int
 *REMOVED*AiDotNet.Models.Options.TabNetOptions<T>.HiddenDimension.get -> int
