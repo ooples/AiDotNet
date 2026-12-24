@@ -23,7 +23,9 @@ internal sealed class RLTrainingLoop<T>
 {
     private const string RewardMetric = "AverageReward";
     private const int RecentWindow = 100;
-    private const int TrainingStateVersion = 2;
+    private const string EvaluationMetric = "EvaluationReward";
+    private const int TrainingStateVersion = 3;
+    private const int GuidBytes = 16;
     private const double RewardLimit = 10.0;
     private const double RewardEpsilon = 1e-8;
 
@@ -61,6 +63,7 @@ internal sealed class RLTrainingLoop<T>
     private double _lossSum;
     private long _lossCount;
     private readonly List<string> _savedHere = new();
+    private Guid _runId = Guid.NewGuid();
     private int _episode;
     private int _steps;
     private double _best = double.NegativeInfinity;
@@ -407,7 +410,7 @@ internal sealed class RLTrainingLoop<T>
         double? stoppingScore = _options.EvaluationConfig is null ? recent : evaluated;
         bool improved = Improves(stoppingScore);
         _stopped = ShouldStop(stoppingScore);
-        SaveCheckpoints(recent, improved, last: _stopped || _episode >= episodes);
+        SaveCheckpoints(recent, evaluated, improved, last: _stopped || _episode >= episodes);
         _options.OnEpisodeComplete?.Invoke(new RLEpisodeMetrics<T>
         {
             Episode = _episode,
@@ -521,38 +524,42 @@ internal sealed class RLTrainingLoop<T>
             && ((score is double value && stopping.RewardThreshold is double threshold && value >= threshold)
                 || (_bestEpisode > 0 && _episode - _bestEpisode >= stopping.PatienceEpisodes));
 
-    private void SaveCheckpoints(double recent, bool improved, bool last)
+    private void SaveCheckpoints(double recent, double? evaluated, bool improved, bool last)
     {
         if (_checkpoints is null) return;
         var config = _options.CheckpointConfig ?? new RLCheckpointConfig();
         if (!last && _episode % config.SaveEveryEpisodes != 0 && !(improved && config.SaveOnBestReward)) return;
 
-        _savedHere.Add(_checkpoints.SaveModelCheckpoint(
-            _agent, _episode, _steps, new Dictionary<string, T> { [RewardMetric] = _numOps.FromDouble(recent) }, WriteTrainingState));
+        var metrics = new Dictionary<string, T> { [RewardMetric] = _numOps.FromDouble(recent) };
+        if (evaluated is double score) metrics[EvaluationMetric] = _numOps.FromDouble(score);
+        string newest = _checkpoints.SaveModelCheckpoint(_agent, _episode, _steps, metrics, WriteTrainingState);
+        _savedHere.Add(newest);
 
-        // Keep the best ones and the newest; files from other runs are not touched.
+        // A periodic save between evaluations can be the newest, but has no evaluation score to rank.
+        string metric = RetentionMetric;
         var rewards = _checkpoints.ListCheckpoints()
-            .Where(saved => saved.Metrics.ContainsKey(RewardMetric))
+            .Where(saved => saved.Metrics.ContainsKey(metric))
             .ToDictionary(saved => saved.CheckpointId, SavedReward);
-        string newest = _savedHere[_savedHere.Count - 1];
-        var surplus = _savedHere.Where(rewards.ContainsKey).OrderByDescending(id => rewards[id])
-            .Skip(config.KeepBestN).Where(id => id != newest).ToList();
-        foreach (string id in surplus)
+        var keep = new HashSet<string>(_savedHere.Where(rewards.ContainsKey)
+            .OrderByDescending(id => rewards[id]).Take(config.KeepBestN)) { newest };
+        foreach (string id in _savedHere.Where(id => !keep.Contains(id)).ToList())
         {
             _checkpoints.DeleteCheckpoint(id);
             _savedHere.Remove(id);
         }
     }
 
-    private double SavedReward(CheckpointMetadata<T> saved) => _numOps.ToDouble(saved.Metrics[RewardMetric]);
+    private string RetentionMetric => _options.EvaluationConfig is null ? RewardMetric : EvaluationMetric;
+
+    private double SavedReward(CheckpointMetadata<T> saved) => _numOps.ToDouble(saved.Metrics[RetentionMetric]);
 
     private void WriteTrainingState(Stream stream)
     {
         using var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true);
         writer.Write(TrainingStateVersion);
+        writer.Write(_runId.ToByteArray());
         writer.Write(_episode);
         writer.Write(_steps);
-        writer.Write(_player?.Collected ?? 0);
         writer.Write(_best);
         writer.Write(_bestEpisode);
         WriteValues(writer, _rewards);
@@ -561,10 +568,34 @@ internal sealed class RLTrainingLoop<T>
         writer.Write(_lossCount);
         _observations.Write(writer);
         _returns.Write(writer);
+        writer.Write(_player?.Collected ?? 0); // Since version 3.
         writer.Write(_bestPolicyScore);
         writer.Write(_bestPolicy?.Length ?? 0);
         if (_bestPolicy is not null) writer.Write(_bestPolicy);
         _bestObservations.Write(writer);
+
+        // The caller receives the current ID after publication. Resume adds it separately.
+        writer.Write(_savedHere.Count);
+        foreach (string id in _savedHere) writer.Write(Guid.Parse(id).ToByteArray());
+    }
+
+    private static Guid ReadId(BinaryReader reader)
+    {
+        byte[] bytes = reader.ReadBytes(GuidBytes);
+        if (bytes.Length != GuidBytes) throw new InvalidDataException("The checkpoint has a truncated identifier.");
+        return new Guid(bytes);
+    }
+
+    private bool BelongsToRun(string id)
+    {
+        // A saved list can contain already-pruned IDs. Never claim a different run's files on its word alone.
+        using var stream = _checkpoints!.OpenTrainingState(id);
+        if (stream is null || stream.Length < sizeof(int)) return false;
+        using var reader = new BinaryReader(stream);
+        int version = reader.ReadInt32();
+        // A v1 resume uses its own checkpoint ID as the new run ID. It has no evidence for any older files.
+        if (version == 1) return id == _runId.ToString();
+        return (version is 2 or TrainingStateVersion) && stream.Length >= sizeof(int) + GuidBytes && ReadId(reader) == _runId;
     }
 
     private void Resume()
@@ -572,19 +603,15 @@ internal sealed class RLTrainingLoop<T>
         if (_checkpoints is null) throw new InvalidOperationException("Resuming needs a checkpoint directory.");
         var latest = _checkpoints.ListCheckpoints().OrderByDescending(saved => saved.CreatedAt).FirstOrDefault();
         if (latest is null) return;
-        if (!_checkpoints.RestoreModelState(latest.CheckpointId, _agent))
-            throw new InvalidOperationException($"Checkpoint '{latest.CheckpointId}' holds no agent state.");
         using var stream = _checkpoints.OpenTrainingState(latest.CheckpointId)
             ?? throw new InvalidOperationException($"Checkpoint '{latest.CheckpointId}' was not saved by a reinforcement learning run.");
         using var reader = new BinaryReader(stream);
         int version = reader.ReadInt32();
-        if (version != TrainingStateVersion)
-            throw new InvalidDataException($"Checkpoint '{latest.CheckpointId}' has training state version {version}; {TrainingStateVersion} was expected.");
+        if (version is not (1 or 2 or TrainingStateVersion))
+            throw new InvalidDataException($"Checkpoint '{latest.CheckpointId}' has unsupported training state version {version}.");
+        _runId = version == 1 ? Guid.Parse(latest.CheckpointId) : ReadId(reader);
         _episode = reader.ReadInt32();
         _steps = reader.ReadInt32();
-        int collected = reader.ReadInt32();
-        if (collected < 0 || collected > _steps) throw new InvalidDataException("The saved training state is damaged.");
-        if (_player is not null) _player.Collected = collected;
         _best = reader.ReadDouble();
         _bestEpisode = reader.ReadInt32();
         ReadValues(reader, _rewards, _episode);
@@ -593,15 +620,39 @@ internal sealed class RLTrainingLoop<T>
         _lossCount = reader.ReadInt64();
         _observations.Read(reader, _environment.ObservationSpaceDimension);
         _returns.Read(reader, 1);
-        _bestPolicyScore = reader.ReadDouble();
-        int length = reader.ReadInt32();
-        if (length < 0 || length > stream.Length) throw new InvalidDataException("The saved training state is damaged.");
-        byte[] best = reader.ReadBytes(length);
-        if (best.Length != length) throw new InvalidDataException("The saved training state is damaged.");
-        _bestObservations.Read(reader, _environment.ObservationSpaceDimension);
-        bool kept = _options.KeepBestPolicy && length > 0;
-        _bestPolicy = kept ? best : null;
-        if (!kept) _bestPolicyScore = double.NegativeInfinity;
+        _bestPolicy = null;
+        _bestPolicyScore = double.NegativeInfinity;
+        _savedHere.Clear();
+        if (version >= 2)
+        {
+            int collected = version >= 3 ? reader.ReadInt32() : 0;
+            if (collected < 0 || collected > _steps) throw new InvalidDataException("The saved training state is damaged.");
+            if (_player is not null) _player.Collected = collected;
+            double bestScore = reader.ReadDouble();
+            int length = reader.ReadInt32();
+            if (length < 0 || length > stream.Length) throw new InvalidDataException("The saved training state is damaged.");
+            byte[] best = reader.ReadBytes(length);
+            if (best.Length != length) throw new InvalidDataException("The saved training state is damaged.");
+            _bestObservations.Read(reader, _environment.ObservationSpaceDimension);
+            if (_options.KeepBestPolicy && length > 0)
+            {
+                _bestPolicy = best;
+                _bestPolicyScore = bestScore;
+            }
+
+            int count = reader.ReadInt32();
+            if (count < 0 || count >= _episode)
+                throw new InvalidDataException("The saved checkpoint count does not fit the episode history.");
+            var seen = new HashSet<string> { latest.CheckpointId };
+            for (int i = 0; i < count; i++)
+            {
+                string id = ReadId(reader).ToString();
+                if (seen.Add(id) && BelongsToRun(id)) _savedHere.Add(id);
+            }
+        }
+        _savedHere.Add(latest.CheckpointId);
+        if (!_checkpoints.RestoreModelState(latest.CheckpointId, _agent))
+            throw new InvalidOperationException($"Checkpoint '{latest.CheckpointId}' holds no agent state.");
         if (_normalizesObservations && _normalizer is not null && _observations.Count > 0) _normalizer.Follow(_observations);
         _log?.Invoke($"Resuming after episode {_episode}.");
     }

@@ -3481,6 +3481,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         AdoptModelOptimizer();
         PromoteStreamingOptimizerForRegularization();
         EnsureStreamingCheckpointsCanBeWritten();
+        int distillationGenerations = _knowledgeDistillationOptions?.ResolveGenerations() ?? 1;
+        bool averagesStudent = _knowledgeDistillationOptions?.UseEMA == true;
+        bool severalGenerations = distillationGenerations > 1;
+        if (_checkpointManager is not null && (averagesStudent || severalGenerations))
+            RequireDistillationCheckpointManager();
         ApplyConfiguredLossFunction();
         ApplyConfiguredLearningRateScheduler();
         ApplyConfiguredCreditRule();
@@ -3569,7 +3574,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             lengthSetElsewhere: _streamingTrainingOptions?.MaxSteps is not null);
         int epochs = optimizerOptions?.MaxIterations ?? _knowledgeDistillationOptions?.ConfiguredEpochs ?? 100;
         // Born-again distillation trains the student once per generation, for that many epochs each.
-        int distillationGenerations = _knowledgeDistillationOptions?.ResolveGenerations() ?? 1;
         int generationEpochs = Math.Max(1, epochs);
         epochs = checked(epochs * distillationGenerations);
 
@@ -3888,8 +3892,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 _resumedStreamingQatState = null;
                 _activeStreamingQat = streamingQat;
-                bool averagesStudent = _knowledgeDistillationOptions?.UseEMA == true;
-                bool severalGenerations = distillationGenerations > 1;
                 DistillationRunState? resumedDistillation = null;
                 if (globalStep > 0 && (averagesStudent || severalGenerations))
                 {

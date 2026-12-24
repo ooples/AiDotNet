@@ -246,12 +246,15 @@ public partial class IQLAgent<T> : ContinuousOffPolicyAgentBase<T>
         T criticLoss = NumOps.Add(
             TrainCritic(_critic1, stateActions, criticTargets, sample.Weights, _options.QLossFunction),
             TrainCritic(_critic2, stateActions, criticTargets, sample.Weights, _options.QLossFunction));
-        if (TargetsFollow(CompletedUpdates + 1))
+        return NumOps.Add(NumOps.Add(valueLoss, policyLoss), criticLoss);
+    }
+
+    private protected override void AfterUpdate(long updates)
+    {
+        if (TargetsFollow(updates))
         {
             FollowOnline(_critic1, _targetCritic1);
             FollowOnline(_critic2, _targetCritic2);
         }
-
-        return NumOps.Add(NumOps.Add(valueLoss, policyLoss), criticLoss);
     }
 }
