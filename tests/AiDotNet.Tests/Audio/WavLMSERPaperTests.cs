@@ -150,6 +150,17 @@ public class WavLMSERPaperTests
     }
 
     [Fact]
+    public void HeldOutLoss_UsesUnregularizedLogits()
+    {
+        using var model = Create(("Seed", 3), ("DropoutRate", 0.2), ("LayerDropRate", 0.5));
+        model.LoadTorchWeights(Weight);
+        var input = Clips();
+        var probabilities = model.Predict(input);
+        double expected = -0.5 * (Math.Log(probabilities[0, 1]) + Math.Log(probabilities[1, 4]));
+        Assert.Equal(expected, model.EvaluateHeldOutLoss(input, Labels(), model.DefaultLossFunction), 8);
+    }
+
+    [Fact]
     public void TrainingSteps_MatchPyTorch()
     {
         // The loss before each of three AdamW steps (learning rate 1e-3, weight decay 0.01) and after the last one.

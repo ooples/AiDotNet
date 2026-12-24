@@ -139,6 +139,16 @@ public class Emotion2VecPaperTests
     }
 
     [Fact]
+    public void HeldOutLoss_UsesUnregularizedLogits()
+    {
+        using var model = Create(("Seed", 3), ("DropoutRate", 0.2), ("LayerDropRate", 0.5));
+        model.LoadTorchWeights(Weight, audioEncoderLayers: 1);
+        var input = Clips();
+        double expected = model.DefaultLossFunction.ComputeTapeLoss(model.Predict(input), Labels()).ToArray()[0];
+        Assert.Equal(expected, model.EvaluateHeldOutLoss(input, Labels(), model.DefaultLossFunction), 8);
+    }
+
+    [Fact]
     public void TrainingSteps_MatchPyTorch()
     {
         // The loss before each of three AdamW steps (learning rate 1e-3, weight decay 0.01) and after the last one.
