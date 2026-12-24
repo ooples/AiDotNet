@@ -1,5 +1,3 @@
-using AiDotNet.DecompositionMethods.MatrixDecomposition;
-
 namespace AiDotNet.Regression;
 
 /// <summary>
@@ -38,16 +36,18 @@ internal static class PenalizedTotalLeastSquares
             return coefficients;
         }
 
-        var svd = new SvdDecomposition<double>(design);
+        // The reduced SVD also handles a leading all-zero column after centering a constant feature.
+        var (_, singularTensor, rightVectors) = Linalg.Svd(Tensor<double>.FromMatrix(design), fullMatrices: false);
+        var axes = rightVectors.ToMatrix();
         var projections = design.Transpose().Multiply(target);
         double cutoff = Math.Max(design.Rows, columns) * MachineEpsilon;
-        var singularValues = svd.S.AsSpan();
-        double largest = svd.S.Max();
+        var singularValues = singularTensor.ToArray();
+        double largest = singularValues.Max();
 
         // Restrict b to the row space. Even a direction orthogonal to the target can be part of the minimum
         // because its coefficient increases the denominator of the residual term.
         var directions = new List<(Vector<double> Axis, double Eigenvalue, double Projection)>();
-        for (int k = 0; k < Math.Min(singularValues.Length, svd.Vt.Rows); k++)
+        for (int k = 0; k < Math.Min(singularValues.Length, axes.Rows); k++)
         {
             double singular = singularValues[k];
             if (singular <= cutoff * largest)
@@ -55,7 +55,7 @@ internal static class PenalizedTotalLeastSquares
                 continue;
             }
 
-            var axis = svd.Vt.GetRow(k);
+            var axis = axes.GetRow(k);
             double projection = axis.DotProduct(projections);
             if (Math.Abs(projection) <= cutoff * singular * Math.Sqrt(total)) projection = 0.0;
             directions.Add((axis, singular * singular, projection));
