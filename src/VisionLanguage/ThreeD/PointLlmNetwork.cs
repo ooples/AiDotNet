@@ -65,7 +65,8 @@ internal sealed class PointLlmNetwork<T>
     /// The input embeddings <c>[1, L', width]</c> of ids holding one visual placeholder, which the point tokens
     /// <c>[n, width]</c> replace, and the labels stretched to match (the point tokens are not scored).
     /// </summary>
-    public (Tensor<T> Embeddings, int[,]? Labels) Sequence(IReadOnlyList<int> ids, IReadOnlyList<int>? labels, Tensor<T> pointTokens)
+    public (Tensor<T> Embeddings, int[,]? Labels) Sequence(IReadOnlyList<int> ids, IReadOnlyList<int>? labels, Tensor<T> pointTokens,
+        Tensor<T>? alignmentMarkers = null)
     {
         int at = -1;
         for (int i = 0; i < ids.Count; i++)
@@ -73,16 +74,45 @@ internal sealed class PointLlmNetwork<T>
                 at = at < 0 ? i : throw new ArgumentException("A conversation is about one point cloud.", nameof(ids));
         if (at < 0) throw new ArgumentException("The sequence has no place for the point cloud.", nameof(ids));
         int width = Llm.Configuration.Hidden, count = pointTokens.Shape[0];
-        Tensor<T> Embed(int start, int length)
-        {
-            var row = new int[1, length];
-            for (int i = 0; i < length; i++) row[0, i] = ids[start + i];
-            return _engine.Reshape(Llm.Embed(row), new[] { length, width });
-        }
         var parts = new List<Tensor<T>>();
-        if (at > 0) parts.Add(Embed(0, at));
+        void Embed(int start, int length)
+        {
+            if (alignmentMarkers is null)
+            {
+                var row = new int[1, length];
+                for (int i = 0; i < length; i++) row[0, i] = ids[start + i];
+                parts.Add(_engine.Reshape(Llm.Embed(row), new[] { length, width }));
+                return;
+            }
+
+            // Gather only the frozen words in this prompt on the host. Keeping the full
+            // vocabulary off the tape avoids a vocabulary-sized gradient and GPU upload.
+            var holder = Llm.Embeddings ?? throw new InvalidOperationException("PointLLM needs token embeddings.");
+            var table = LlamaNetwork<T>.Paged(holder.Weights).AsSpan();
+            int firstMarker = Llm.Configuration.VocabSize - 2;
+            int end = start + length;
+            while (start < end)
+            {
+                int id = ids[start];
+                if ((uint)id >= (uint)Llm.Configuration.VocabSize) throw new ArgumentOutOfRangeException(nameof(ids));
+                if (id >= firstMarker)
+                {
+                    parts.Add(_engine.TensorSlice(alignmentMarkers, new[] { id - firstMarker, 0 }, new[] { 1, width }));
+                    start++;
+                    continue;
+                }
+                int begin = start++;
+                while (start < end && (uint)ids[start] < (uint)firstMarker) start++;
+                var words = new Tensor<T>(new[] { start - begin, width });
+                var destination = words.AsWritableSpan();
+                for (int i = begin; i < start; i++)
+                    table.Slice(ids[i] * width, width).CopyTo(destination.Slice((i - begin) * width, width));
+                parts.Add(words);
+            }
+        }
+        if (at > 0) Embed(0, at);
         parts.Add(pointTokens);
-        if (at + 1 < ids.Count) parts.Add(Embed(at + 1, ids.Count - at - 1));
+        if (at + 1 < ids.Count) Embed(at + 1, ids.Count - at - 1);
         int total = ids.Count - 1 + count;
         var embeddings = _engine.Reshape(_engine.TensorConcatenate(parts.ToArray(), 0), new[] { 1, total, width });
         if (labels is null) return (embeddings, null);
