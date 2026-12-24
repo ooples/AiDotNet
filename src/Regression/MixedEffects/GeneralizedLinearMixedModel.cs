@@ -94,6 +94,12 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
     private Vector<T>? _fixedEffects;
 
     /// <summary>
+    /// Standard errors of the fixed effects, null when they do not exist.
+    /// </summary>
+    [AiDotNet.Attributes.FittedParameter]
+    private Vector<T>? _fixedEffectStandardErrors;
+
+    /// <summary>
     /// Variance decomposition results.
     /// </summary>
     private VarianceDecomposition<T>? _varianceDecomposition;
@@ -124,6 +130,25 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
     /// Gets the fixed effects coefficients.
     /// </summary>
     public Vector<T> FixedEffects => _fixedEffects ?? throw new InvalidOperationException("Model not trained.");
+
+    /// <summary>
+    /// The standard errors of <see cref="FixedEffects"/>, in the same order.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// The model is not trained, or it was trained with an L1 penalty, whose estimates have no standard errors; or ComputeConfidenceIntervals is false.
+    /// </exception>
+    public Vector<T> FixedEffectStandardErrors => _fixedEffectStandardErrors ?? throw new InvalidOperationException(
+        _fixedEffects is null
+            ? "Model not trained."
+            : "This model has no standard errors of its fixed effects. It was trained with an L1 penalty, without ComputeConfidenceIntervals, or saved by a release " +
+              "that did not compute them.");
+
+    /// <summary>
+    /// Confidence intervals of <see cref="FixedEffects"/> at the level of the options, from the normal distribution.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">As for <see cref="FixedEffectStandardErrors"/>.</exception>
+    public (Vector<T> Lower, Vector<T> Upper) FixedEffectConfidenceIntervals
+        => MixedModelInference<T>.Intervals(FixedEffects, FixedEffectStandardErrors, _options.ConfidenceLevel);
 
     /// <summary>
     /// Gets the random effects specifications with estimated values.
@@ -172,7 +197,7 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
     /// <param name="options">Configuration options.</param>
     /// <param name="regularization">
     /// The penalty on the fixed effects except the intercept, or null for none. The variance components and the dispersion
-    /// are estimated without it. PQL supports L1, L2 and Elastic Net; Laplace supports L2.
+    /// are estimated without it. PQL supports L1, L2 and Elastic Net; the other methods support L2.
     /// </param>
     public GeneralizedLinearMixedModel(
         GLMMOptions<T>? options = null,
@@ -242,11 +267,18 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
         // unreachable. A caller asking for a generalized linear mixed model received a plain linear fit, so neither the link function nor the random effects had any effect.
         // The real estimation now runs.
         var (l1, l2) = GetPenalty();
-        if (l1 > 0.0 && _options.EstimationMethod == GLMMEstimationMethod.Laplace)
+        if (l1 > 0.0 && _options.EstimationMethod != GLMMEstimationMethod.PQL)
         {
             throw new NotSupportedException(
-                $"An L1 penalty needs {nameof(GLMMEstimationMethod)}.{nameof(GLMMEstimationMethod.PQL)}: the Laplace search " +
+                $"An L1 penalty needs {nameof(GLMMEstimationMethod)}.{nameof(GLMMEstimationMethod.PQL)}: the other searches " +
                 "cannot set coefficients to exactly zero. Use PQL or an L2 penalty.");
+        }
+
+        if (!_options.BoundVarianceComponents && _options.EstimationMethod != GLMMEstimationMethod.PQL)
+        {
+            throw new NotSupportedException(
+                $"{_options.EstimationMethod} integrates over the random effects, which needs variances that are not negative. Use " +
+                $"{nameof(GLMMEstimationMethod)}.{nameof(GLMMEstimationMethod.PQL)} for components without that bound.");
         }
 
         TrainingFeatureCount = x.Columns;
@@ -268,15 +300,20 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
             case GLMMEstimationMethod.Laplace:
                 // PQL gives the starting point; the Laplace-approximated likelihood is then maximized from it.
                 FitPQL(fixedX, x, y, l1: 0.0, l2: 0.0);
-                FitLaplace(fixedX, x, y, l2);
+                FitMarginalLikelihood(fixedX, x, y, l2, quadraturePoints: 1);
+                break;
+            case GLMMEstimationMethod.AdaptiveGaussHermite:
+                FitPQL(fixedX, x, y, l1: 0.0, l2: 0.0);
+                FitMarginalLikelihood(fixedX, x, y, l2, _options.QuadraturePoints);
                 break;
             default:
                 throw new NotSupportedException(
-                    $"GLMM estimation method {_options.EstimationMethod} is not implemented; use PQL or Laplace.");
+                    $"GLMM estimation method {_options.EstimationMethod} is unknown.");
         }
 
-        // Compute variance decomposition
-        _varianceDecomposition = ComputeVarianceDecomposition();
+        _varianceDecomposition = MixedModelInference<T>.Components(
+            _randomEffects, _dispersion, errors: null, _options.ConfidenceLevel, _options.BoundVarianceComponents);
+        _fixedEffectStandardErrors = _options.ComputeConfidenceIntervals && l1 == 0.0 ? StandardErrors(fixedX, x, y, l2) : null;
 
         // Surface the fitted parameters on the base class. The fixed-effects vector carries the
         // intercept as its LAST entry (see ExtractFixedEffectsMatrix), so split it out rather than
@@ -348,14 +385,6 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
 
         var design = fixedX.Columns == _nFixedParams ? fixedX : fixedX.GetSubMatrix(0, 0, fixedX.Rows, _nFixedParams);
         return Engine.MatrixVectorMultiply(design, fixedEffects.GetSubVector(0, _nFixedParams));
-    }
-
-    /// <summary>
-    /// The [0, 0] entry of a covariance matrix.
-    /// </summary>
-    private static T FirstDiagonal(Matrix<T> covariance)
-    {
-        return covariance[0, 0];
     }
 
     /// <summary>
@@ -500,8 +529,8 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
     /// <para>
     /// Each outer step linearizes the model at the current fit: with eta = X beta + Z u and mu = g^-1(eta), the working
     /// response z = eta + (y - mu) g'(mu) and working weight w = 1 / (g'(mu)^2 V(mu)) define a weighted linear mixed
-    /// model z = X beta + Z u + e, Var(e) = phi / w. That model is fitted by maximum likelihood with EM (rows scaled by
-    /// sqrt(w); see <see cref="LinearMixedModelEm{T}"/>), as MASS::glmmPQL fits it with lme(method = "ML"). The
+    /// model z = X beta + Z u + e, Var(e) = phi / w. That model is fitted by maximum likelihood (rows scaled by
+    /// sqrt(w); see <see cref="LinearMixedModelScoring{T}"/>), as MASS::glmmPQL fits it with lme(method = "ML"). The
     /// dispersion phi is held at 1 for the binomial and Poisson families, whose variance function fixes it, and
     /// estimated otherwise. Steps repeat until the log-likelihood changes by less than the tolerance.
     /// </para>
@@ -534,18 +563,12 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
 
         for (int outerIter = 0; outerIter < _options.MaxIterations; outerIter++)
         {
-            // Working response z = eta + (y - mu) g'(mu) and weight w = 1 / (g'(mu)^2 V(mu))
-            var mu = ApplyInverseLink(eta);
-            var gPrime = LinkDerivative(mu);
-            var v = VarianceFunction(mu);
-            var workingY = Engine.Add(eta, Engine.Multiply(Engine.Subtract(observedY, mu), gPrime));
-            var weights = Engine.Reciprocal(Engine.Multiply(Engine.Multiply(gPrime, gPrime), v));
-            var sqrtW = Engine.Sqrt(weights);
+            var (workingY, sqrtW) = Working(eta, observedY);
 
             if (first)
             {
                 // Start the variance components from the working model's least-squares residual variance, split
-                // evenly between the residual and the random effects (EM never leaves a zero variance).
+                // evenly between the residual and the random effects.
                 var wls = SolveOLS(ScaleRows(fixedX, sqrtW), Engine.Multiply(workingY, sqrtW));
                 var residual = Engine.Multiply(Engine.Subtract(workingY, FixedPredictions(fixedX, wls)), sqrtW);
                 T half = NumOps.Divide(Engine.DotProduct(residual, residual),
@@ -569,7 +592,7 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
                     reml: false, intercept: fixedX.Columns - 1, l1, l2)
                 : LinearMixedModelEm<T>.Fit(
                     groups, fixedX.Columns, q, reml: false, MixedModelCovarianceForm.Unstructured, estimateDispersion, sigma2, d,
-                    _options.MaxIterations, _options.Tolerance, mask);
+                    _options.MaxIterations, _options.Tolerance, mask, bounded: _options.BoundVarianceComponents);
 
             _fixedEffects = fit.Beta;
             sigma2 = fit.Sigma2;
@@ -584,7 +607,7 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
 
             if (_options.Verbose)
             {
-                Console.WriteLine($"PQL step {outerIter + 1}: EM iterations = {fit.Iterations}, log-likelihood = {newLogLik}");
+                Console.WriteLine($"PQL step {outerIter + 1}: iterations = {fit.Iterations}, log-likelihood = {newLogLik}");
             }
 
             // glmmPQL's rule: stop when the linear predictor stops moving, sum (eta - eta_old)^2 / sum eta^2 < tolerance.
@@ -696,29 +719,30 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
     }
 
     /// <summary>
-    /// Computes the variance decomposition.
+    /// The working response z = eta + (y - mu) g'(mu) and the square root of its weight w = 1 / (g'(mu)^2 V(mu)).
     /// </summary>
-    private VarianceDecomposition<T> ComputeVarianceDecomposition()
+    private (Vector<T> Response, Vector<T> SqrtWeights) Working(Vector<T> eta, Vector<T> y)
     {
-        var decomp = new VarianceDecomposition<T>
-        {
-            ResidualVariance = new VarianceComponent<T>("Residual")
-            {
-                Variance = _dispersion
-            }
-        };
+        var mu = ApplyInverseLink(eta);
+        var gPrime = LinkDerivative(mu);
+        var weights = Engine.Reciprocal(Engine.Multiply(Engine.Multiply(gPrime, gPrime), VarianceFunction(mu)));
+        return (Engine.Add(eta, Engine.Multiply(Engine.Subtract(y, mu), gPrime)), Engine.Sqrt(weights));
+    }
 
-        foreach (var re in _randomEffects)
-        {
-            var vc = new VarianceComponent<T>(re.Name)
-            {
-                Variance = re.CovarianceMatrix != null ? FirstDiagonal(re.CovarianceMatrix) : NumOps.Zero,
-                CovarianceMatrix = re.CovarianceMatrix
-            };
-            decomp.RandomEffectVariances.Add(vc);
-        }
-
-        return decomp;
+    /// <summary>
+    /// Standard errors of the fixed effects in the working linear model at the fit, as MASS::glmmPQL and lme4's glmer give
+    /// them.
+    /// </summary>
+    private Vector<T> StandardErrors(Matrix<T> fixedX, Matrix<T> x, Vector<T> y, double l2)
+    {
+        var (response, sqrtW) = Working(PredictLinearPredictor(x), y);
+        var z = MixedModelDesign<T>.RandomDesign(x, _randomEffects);
+        var (_, rows) = MixedModelDesign<T>.Groups(x, MixedModelDesign<T>.GroupColumn(_randomEffects));
+        var groups = MixedModelDesign<T>.Blocks(
+            ScaleRows(fixedX, sqrtW), ScaleRows(z, sqrtW), Engine.Multiply(response, sqrtW), rows);
+        var fit = LinearMixedModelEm<T>.At(groups, fixedX.Columns, z.Columns, reml: false, _dispersion, BuildCovariance());
+        fit = LinearMixedModelEm<T>.Penalize(groups, fit, reml: false, intercept: fixedX.Columns - 1, l1: 0.0, l2);
+        return Engine.Sqrt(fit.BetaCovariance.Diagonal());
     }
 
     /// <summary>

@@ -75,10 +75,28 @@ public class GLMMOptions<T> : RegressionOptions<T>
     /// <list type="bullet">
     /// <item><description>PQL: Faster, works well for most problems</description></item>
     /// <item><description>Laplace: More accurate for sparse data or small clusters</description></item>
-    /// <item><description>AdaptiveGaussHermite: not implemented; Train throws NotSupportedException</description></item>
+    /// <item><description>AdaptiveGaussHermite: More accurate still, slower; see <see cref="QuadraturePoints"/></description></item>
     /// </list>
     /// </remarks>
     public GLMMEstimationMethod EstimationMethod { get; set; } = GLMMEstimationMethod.PQL;
+
+    /// <summary>
+    /// Gets or sets the number of points for each random effect with <see cref="GLMMEstimationMethod.AdaptiveGaussHermite"/>.
+    /// </summary>
+    /// <value>Default is 9.</value>
+    /// <remarks>
+    /// One point is the Laplace approximation. A model with several random effects for each group needs this number to the power
+    /// of their count. Training refuses more than 100000 combinations. The other methods do not use this setting.
+    /// </remarks>
+    public int QuadraturePoints
+    {
+        get => _quadraturePoints;
+        set => _quadraturePoints = value is >= 1 and <= 100
+            ? value
+            : throw new ArgumentOutOfRangeException(nameof(QuadraturePoints), "QuadraturePoints must be between 1 and 100.");
+    }
+
+    private int _quadraturePoints = 9;
 
     /// <summary>
     /// Gets or sets the maximum number of iterations.
@@ -96,6 +114,10 @@ public class GLMMOptions<T> : RegressionOptions<T>
     /// Gets or sets whether to bound variance components to be non-negative.
     /// </summary>
     /// <value>Default is true.</value>
+    /// <remarks>
+    /// False lets PQL estimate negative components, as long as the covariance of the working response stays valid. Training
+    /// throws when the likelihood then has no maximum, and with the other methods, which need valid variances.
+    /// </remarks>
     public bool BoundVarianceComponents { get; set; } = true;
 
     /// <summary>
@@ -108,7 +130,7 @@ public class GLMMOptions<T> : RegressionOptions<T>
     public required T NegBinomialTheta { get; set; }
 
     /// <summary>
-    /// Gets or sets whether to compute confidence intervals for fixed effects.
+    /// Gets or sets whether to compute standard errors and confidence intervals for fixed effects.
     /// </summary>
     /// <value>Default is true.</value>
     public bool ComputeConfidenceIntervals { get; set; } = true;
@@ -117,7 +139,21 @@ public class GLMMOptions<T> : RegressionOptions<T>
     /// Gets or sets the confidence level.
     /// </summary>
     /// <value>Default is 0.95.</value>
-    public double ConfidenceLevel { get; set; } = 0.95;
+    public double ConfidenceLevel
+    {
+        get => _confidenceLevel;
+        set
+        {
+            if (!(value > 0.0 && value < 1.0))
+            {
+                throw new ArgumentOutOfRangeException(nameof(ConfidenceLevel), "ConfidenceLevel must be between 0 and 1.");
+            }
+
+            _confidenceLevel = value;
+        }
+    }
+
+    private double _confidenceLevel = 0.95;
 
     /// <summary>
     /// Gets or sets whether to print verbose output.
@@ -267,8 +303,8 @@ public enum GLMMEstimationMethod
     Laplace,
 
     /// <summary>
-    /// Adaptive Gauss-Hermite quadrature - most accurate but slowest. Not implemented: Train throws NotSupportedException
-    /// rather than silently fitting by another method.
+    /// Adaptive Gauss-Hermite quadrature - most accurate but slowest: like Laplace, but it evaluates the likelihood at
+    /// several values of the random effects instead of one.
     /// </summary>
     AdaptiveGaussHermite
 }

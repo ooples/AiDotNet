@@ -83,9 +83,14 @@ public class LinearMixedModelOptions<T> : RegressionOptions<T>
     }
 
     /// <summary>
-    /// Gets or sets whether to compute confidence intervals for variance components.
+    /// Gets or sets whether to compute standard errors and confidence intervals of the variance components.
     /// </summary>
     /// <value>Default is true.</value>
+    /// <remarks>
+    /// They come from the second derivatives of the likelihood. The intervals are symmetric for the logarithm of a variance,
+    /// or for the variance itself when <see cref="BoundVarianceComponents"/> is false. A variance estimated as zero has none
+    /// (not a number).
+    /// </remarks>
     public bool ComputeVarianceCI { get; set; } = true;
 
     /// <summary>
@@ -93,7 +98,7 @@ public class LinearMixedModelOptions<T> : RegressionOptions<T>
     /// </summary>
     /// <value>Default is 0.95 (95% confidence).</value>
     private double _confidenceLevel = 0.95;
-    /// <summary>Confidence level of the intervals reported for the fixed effects (for example 0.95).</summary>
+    /// <summary>Confidence level of the intervals of the fixed effects and the variance components (for example 0.95).</summary>
     public double ConfidenceLevel
     {
         get => _confidenceLevel;
@@ -112,7 +117,10 @@ public class LinearMixedModelOptions<T> : RegressionOptions<T>
     /// </summary>
     /// <value>Default is true.</value>
     /// <remarks>
-    /// When true, variance components are constrained to be non-negative.
+    /// When true, the covariance matrix of the random effects has no negative variances. When false, a component may become
+    /// negative as long as the covariance of the observations stays valid. That happens when members of a group differ more
+    /// than members of different groups. Training throws when the likelihood then has no maximum, and with
+    /// <see cref="MixedEffectsOptimizer.EM"/>, which cannot produce negative components.
     /// </remarks>
     public bool BoundVarianceComponents { get; set; } = true;
 
@@ -121,7 +129,8 @@ public class LinearMixedModelOptions<T> : RegressionOptions<T>
     /// </summary>
     /// <value>Default is true.</value>
     /// <remarks>
-    /// BLUPs (Best Linear Unbiased Predictors) are the estimated random effects for each group.
+    /// BLUPs (Best Linear Unbiased Predictors) are the estimated random effects for each group. Without them the model keeps no
+    /// effects of the groups, and predictions use the fixed effects alone.
     /// </remarks>
     public bool ComputeBLUPs { get; set; } = true;
 
@@ -138,13 +147,21 @@ public class LinearMixedModelOptions<T> : RegressionOptions<T>
     /// <summary>
     /// Gets or sets the optimizer to use.
     /// </summary>
-    /// <value>Default is EM algorithm.</value>
-    public MixedEffectsOptimizer Optimizer { get; set; } = MixedEffectsOptimizer.EM;
+    /// <value>Default is Newton-Raphson.</value>
+    /// <remarks>
+    /// All three maximize the same likelihood. Newton-Raphson and Fisher scoring need a few steps. EM is slow close to the
+    /// maximum and may need thousands of <see cref="MaxIterations"/> and a small <see cref="Tolerance"/> to reach it.
+    /// </remarks>
+    public MixedEffectsOptimizer Optimizer { get; set; } = MixedEffectsOptimizer.NewtonRaphson;
 
     /// <summary>
     /// Gets or sets whether to use singular value decomposition for numerical stability.
     /// </summary>
     /// <value>Default is true.</value>
+    /// <remarks>
+    /// It solves for the fixed effects and also works when feature columns are combinations of others. False uses the Cholesky
+    /// decomposition, which is faster and makes training throw for such columns.
+    /// </remarks>
     public bool UseSVD { get; set; } = true;
 
     /// <summary>

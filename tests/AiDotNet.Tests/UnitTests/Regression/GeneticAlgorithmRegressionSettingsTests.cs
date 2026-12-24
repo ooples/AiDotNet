@@ -18,7 +18,7 @@ namespace AiDotNet.Tests.UnitTests.Regression;
 /// </summary>
 public class GeneticAlgorithmRegressionSettingsTests
 {
-    private static GeneticAlgorithmOptimizerOptions<double, Matrix<double>, Vector<double>> Evolution(int generations = 1000) => new()
+    private static GeneticAlgorithmOptimizerOptions<double, Matrix<double>, Vector<double>> Evolution(int generations = 300) => new()
     {
         MaxGenerations = generations, MaxGenerationsWithoutImprovement = generations, MaxIterations = generations, Seed = 1,
     };

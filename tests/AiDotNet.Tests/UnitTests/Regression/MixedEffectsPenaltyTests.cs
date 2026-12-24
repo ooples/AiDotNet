@@ -155,7 +155,7 @@ public class MixedEffectsPenaltyTests
         var model = Poisson(GLMMEstimationMethod.Laplace, Penalty("L2", 5.0));
         model.Train(data, counts);
 
-        Close(new[] { 0.4318748910290907, -0.2774420653172961, 0.9275887201013165 }, model.FixedEffects, 1e-3);
+        Close(new[] { 0.4318748910290907, -0.2774420653172961, 0.9275887201013165 }, model.FixedEffects, 1e-5);
     }
 
     private static (Matrix<double> X, Vector<double> Counts, Matrix<double> Data) Counts()

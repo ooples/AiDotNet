@@ -32169,3 +32169,9 @@ override AiDotNet.Regression.GammaRegression<T>.RegisterState(AiDotNet.Models.Mo
 override AiDotNet.Regression.InverseGaussianRegression<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Regression.NegativeBinomialRegression<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Regression.GeneralizedAdditiveModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Regression.MixedEffects.GeneralizedLinearMixedModel<T>.FixedEffectConfidenceIntervals.get -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! Lower, AiDotNet.Tensors.LinearAlgebra.Vector<T>! Upper)
+AiDotNet.Regression.MixedEffects.GeneralizedLinearMixedModel<T>.FixedEffectStandardErrors.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Regression.MixedEffects.LinearMixedModel<T>.FixedEffectConfidenceIntervals.get -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! Lower, AiDotNet.Tensors.LinearAlgebra.Vector<T>! Upper)
+AiDotNet.Regression.MixedEffects.LinearMixedModel<T>.FixedEffectStandardErrors.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Models.Options.GLMMOptions<T>.QuadraturePoints.get -> int
+AiDotNet.Models.Options.GLMMOptions<T>.QuadraturePoints.set -> void

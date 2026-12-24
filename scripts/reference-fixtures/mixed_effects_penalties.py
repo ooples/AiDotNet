@@ -83,3 +83,66 @@ for _ in range(3):
     best = minimize(lambda b: -laplace(b, start[3]) + 0.5 * 5.0 * (b[1:] ** 2).sum(), best, method="Nelder-Mead",
                     options=options).x
 print("poisson l2=5.0", best.tolist())
+
+# Standard errors for MixedModelOptionTests. The fixed effects of the unpenalized Poisson model: the inverse of
+# X' V^-1 X in the working linear model at the fit.
+beta, sd = start[:3], start[3]
+eta = X @ beta
+for k in range(groups):
+    rows = g == k
+    if rows.any():
+        v = minimize(lambda v: -(counts[rows] * (eta[rows] + sd * v[0]) - np.exp(eta[rows] + sd * v[0])).sum()
+                     + 0.5 * v[0] ** 2, [0.0], options={"gtol": 1e-12}).x[0]
+        eta[rows] = eta[rows] + sd * v
+W = np.linalg.inv(np.diag(np.exp(-eta)) + sd * sd * (g[:, None] == g[None, :]))
+print("poisson standard errors", np.sqrt(np.diag(np.linalg.inv(X.T @ W @ X))).tolist())
+
+
+# The variance components of the linear model: numerical second derivatives of the restricted log-likelihood.
+def restricted(t):
+    V = np.eye(n) * t[0] + t[1] * (g[:, None] == g[None, :])
+    W = np.linalg.inv(V)
+    A = X.T @ W @ X
+    r = y - X @ np.linalg.solve(A, X.T @ W @ y)
+    return -0.5 * (np.linalg.slogdet(V)[1] + np.linalg.slogdet(A)[1] + r @ W @ r)
+
+
+t = minimize(lambda t: -restricted(t), [s2, d], method="Nelder-Mead", options=options).x
+step = np.eye(2) * 1e-4
+H = np.array([[-(restricted(t + a + b) - restricted(t + a - b) - restricted(t - a + b) + restricted(t - a - b)) / 4e-8
+               for a in step] for b in step])
+error = np.sqrt(np.diag(np.linalg.inv(H)))
+print("variance components", t.tolist(), "standard errors", error.tolist(),
+      "intervals", (t * np.exp(-1.959963984540054 * error / t)).tolist(), (t * np.exp(1.959963984540054 * error / t)).tolist())
+V = np.eye(n) * t[0] + t[1] * (g[:, None] == g[None, :])
+print("fixed effect standard errors", np.sqrt(np.diag(np.linalg.inv(X.T @ np.linalg.inv(V) @ X))).tolist())
+
+
+# The Poisson model with the integral over the random intercept computed by 60-point adaptive Gauss-Hermite quadrature.
+nodes, weights = np.polynomial.hermite.hermgauss(60)
+
+
+def quadrature(beta, sd):
+    total = 0.0
+    for k in range(groups):
+        rows = g == k
+        if not rows.any():
+            continue
+        eta0, c, v = X[rows] @ beta, counts[rows], 0.0
+        for _ in range(100):
+            mu = np.exp(eta0 + sd * v)
+            change = (sd * (c - mu).sum() - v) / (1.0 + sd * sd * mu.sum())
+            v += change
+            if abs(change) < 1e-14:
+                break
+        spread = 1.0 / np.sqrt(1.0 + sd * sd * np.exp(eta0 + sd * v).sum())
+        points = v + np.sqrt(2.0) * spread * nodes
+        logs = [(c * (eta0 + sd * u) - np.exp(eta0 + sd * u)).sum() - 0.5 * u * u + x * x for u, x in zip(points, nodes)]
+        total += max(logs) + np.log((weights * np.exp(np.array(logs) - max(logs))).sum() * spread / np.sqrt(np.pi))
+    return total
+
+
+best = start
+for _ in range(3):
+    best = minimize(lambda t: -quadrature(t[:3], t[3]), best, method="Nelder-Mead", options=options).x
+print("poisson quadrature", best.tolist())

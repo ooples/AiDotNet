@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.DecompositionMethods.MatrixDecomposition;
+using AiDotNet.Models.Options;
 
 namespace AiDotNet.Regression.MixedEffects;
 
@@ -107,7 +108,8 @@ internal sealed class MixedModelFit<T>
 
 /// <summary>
 /// Maximum-likelihood and restricted-maximum-likelihood estimation of a linear mixed model with one
-/// grouping factor, by the EM algorithm of Laird and Ware (1982) and Laird, Lange and Stram (1987).
+/// grouping factor, by scoring (<see cref="LinearMixedModelScoring{T}"/>) or by the EM algorithm of Laird and Ware (1982)
+/// and Laird, Lange and Stram (1987).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -147,15 +149,20 @@ internal static class LinearMixedModelEm<T>
     /// fixes the dispersion); true estimates it.</param>
     /// <param name="sigma2">Starting (or, when held, the fixed) residual variance.</param>
     /// <param name="d">Starting random-effect covariance.</param>
-    /// <param name="maxIterations">Maximum number of EM steps.</param>
+    /// <param name="maxIterations">Maximum number of steps.</param>
     /// <param name="tolerance">Stop when the (restricted) log-likelihood changes by less than this.</param>
     /// <param name="blockMask">Optional 0/1 mask applied to D after each M-step: separate random-effect terms on the same
     /// grouping factor are independent, so the covariances between their blocks stay zero.</param>
+    /// <param name="optimizer">The algorithm. EM needs many more steps near the maximum than the others.</param>
+    /// <param name="bounded">False lets variances become negative as long as the marginal covariance stays positive; EM
+    /// cannot do that.</param>
+    /// <param name="useSvd">See <see cref="InvertPrecision"/>.</param>
     [AiDotNet.Attributes.ScalarKernel("Iterates over EM steps and, within a step, over groups; each group contributes one q x q solve and a few small matrix products on its own cross-products, with no element-wise array loop to vectorize.")]
     public static MixedModelFit<T> Fit(
         IReadOnlyList<MixedModelGroup<T>> groups, int p, int q, bool reml, MixedModelCovarianceForm form,
         bool estimateSigma2, T sigma2, Matrix<T> d, int maxIterations, double tolerance,
-        Matrix<T>? blockMask = null)
+        Matrix<T>? blockMask = null, MixedEffectsOptimizer optimizer = MixedEffectsOptimizer.NewtonRaphson, bool bounded = true,
+        bool useSvd = true)
     {
         int totalCount = groups.Sum(g => g.Count);
         int effectGroups = Math.Max(1, groups.Count(g => g.HasRandomEffects));
@@ -165,7 +172,7 @@ internal static class LinearMixedModelEm<T>
             // No random effects: V = sigma2 I, so beta is least squares whatever sigma2 is, and sigma2 has its closed
             // form RSS / N (ML) or RSS / (N - rank X) (REML). No iteration is needed, and none is attempted, because an
             // exact fit (RSS = 0) has sigma2 = 0 on the boundary where V is singular.
-            var ols = Evaluate(groups, p, q, reml, NumOps.One, d);
+            var ols = Evaluate(groups, p, q, reml, NumOps.One, d, useSvd: useSvd);
             T rss = NumOps.Zero;
             foreach (var group in groups)
             {
@@ -181,8 +188,26 @@ internal static class LinearMixedModelEm<T>
                 ols.LogLikelihood, 0, true);
         }
 
+        if (optimizer != MixedEffectsOptimizer.EM)
+        {
+            double start = NumOps.ToDouble(sigma2);
+            var scoring = new LinearMixedModelScoring<T>(groups, p, q, reml, estimateSigma2 ? null : start, useSvd);
+            var (scale, components, steps, reached) = scoring.Fit(
+                d, start, form, blockMask, optimizer == MixedEffectsOptimizer.NewtonRaphson, bounded, maxIterations, tolerance);
+            return At(groups, p, q, reml, estimateSigma2 ? NumOps.FromDouble(scale) : sigma2,
+                Tensor<double>.FromMatrix(components).Cast<T>().ToMatrix(), steps, reached, useSvd);
+        }
+
+        if (!bounded)
+        {
+            throw new NotSupportedException(
+                $"The EM algorithm keeps variances positive. Use {nameof(MixedEffectsOptimizer)}." +
+                $"{nameof(MixedEffectsOptimizer.NewtonRaphson)} or {nameof(MixedEffectsOptimizer.FisherScoring)} for components " +
+                "without that bound.");
+        }
+
         double previous = double.NegativeInfinity;
-        Step step = Evaluate(groups, p, q, reml, sigma2, d);
+        Step step = Evaluate(groups, p, q, reml, sigma2, d, useSvd: useSvd);
         int iteration = 0;
         bool converged = false;
         while (iteration < maxIterations)
@@ -207,10 +232,63 @@ internal static class LinearMixedModelEm<T>
             {
                 d = AiDotNetEngine.Current.TensorMultiply(Tensor<T>.FromMatrix(d), Tensor<T>.FromMatrix(blockMask)).ToMatrix();
             }
-            step = Evaluate(groups, p, q, reml, sigma2, d);
+            step = Evaluate(groups, p, q, reml, sigma2, d, useSvd: useSvd);
         }
 
         return new MixedModelFit<T>(step.Beta, step.BetaCovariance, d, sigma2, step.Blups, step.LogLikelihood, iteration, converged);
+    }
+
+    /// <summary>The fixed effects, their covariance and the random effects at given variance components.</summary>
+    public static MixedModelFit<T> At(
+        IReadOnlyList<MixedModelGroup<T>> groups, int p, int q, bool reml, T sigma2, Matrix<T> d, int iterations = 0,
+        bool converged = true, bool useSvd = true)
+    {
+        var step = Evaluate(groups, p, q, reml, sigma2, d, useSvd: useSvd);
+        return new MixedModelFit<T>(step.Beta, step.BetaCovariance, d, sigma2, step.Blups, step.LogLikelihood, iterations, converged);
+    }
+
+    /// <summary>
+    /// The inverse of sum X_g' V_g^-1 X_g, its rank and the logarithm of its determinant.
+    /// </summary>
+    /// <param name="useSvd">
+    /// True uses the pseudo-inverse: with collinear fixed-effect columns the matrix is singular, and the minimum-norm
+    /// solution is the one least squares gives (the predictions are unique even when the coefficients are not). The
+    /// determinant is then the product of the singular values above the rank cutoff. False uses the Cholesky factor, which is
+    /// faster and refuses collinear columns.
+    /// </param>
+    public static (Matrix<T> Inverse, int Rank, double LogDeterminant) InvertPrecision(Matrix<T> precision, bool useSvd)
+    {
+        int p = precision.Rows;
+        if (p == 0) return (new Matrix<T>(0, 0), 0, 0.0);
+        var engine = AiDotNetEngine.Current;
+        if (useSvd)
+        {
+            var svd = new SvdDecomposition<T>(precision);
+            int rank = svd.Rank;
+            return (svd.Invert(), rank, rank == 0 ? 0.0 : NumOps.ToDouble(engine.Sum(engine.Log(svd.S.GetSubVector(0, rank)))));
+        }
+
+        var pivots = precision.Diagonal();
+        CholeskyDecomposition<T>? cholesky = null;
+        try
+        {
+            cholesky = new CholeskyDecomposition<T>(precision);
+        }
+        catch (ArgumentException)
+        {
+            // Reported below, together with factors that only rounding kept positive.
+        }
+
+        double smallest = typeof(T) == typeof(float) ? 1e-6 : 1e-12;
+        if (cholesky is null || Enumerable.Range(0, p).Any(i =>
+            !(NumOps.ToDouble(cholesky.L[i, i]) * NumOps.ToDouble(cholesky.L[i, i]) > smallest * NumOps.ToDouble(pivots[i]))))
+        {
+            throw new InvalidOperationException(
+                "Fixed-effect columns are combinations of others, so the Cholesky factorization fails. Set UseSVD to true or " +
+                "remove those columns.");
+        }
+
+        return (cholesky.Invert(), p, 2.0 * NumOps.ToDouble(engine.Sum(engine.Log(cholesky.L.Diagonal()))));
     }
 
     /// <summary>
@@ -369,7 +447,7 @@ internal static class LinearMixedModelEm<T>
 
     [AiDotNet.Attributes.ScalarKernel("Loops over groups; each group contributes one q x q solve and a few small matrix products on its own cross-products, with no element-wise array loop to vectorize.")]
     private static Step Evaluate(IReadOnlyList<MixedModelGroup<T>> groups, int p, int q, bool reml, T sigma2, Matrix<T> d,
-        Vector<T>? fixedBeta = null)
+        Vector<T>? fixedBeta = null, bool useSvd = true)
     {
         T inverseSigma2 = NumOps.Divide(NumOps.One, sigma2);
         var identityQ = Matrix<T>.CreateIdentity(q);
@@ -393,10 +471,7 @@ internal static class LinearMixedModelEm<T>
             logDetV += (group.Count - q) * Math.Log(NumOps.ToDouble(sigma2)) + (q == 0 ? 0.0 : LogDeterminant(inner));
         }
 
-        // Pseudo-inverse: with collinear fixed-effect columns X'V^-1X is singular, and the minimum-norm GLS solution is
-        // the one least squares gives (the predictions are unique even when the coefficients are not).
-        var xvxSvd = new SvdDecomposition<T>(xvx);
-        var a = xvxSvd.Invert();
+        var (a, rank, logDetPrecision) = InvertPrecision(xvx, useSvd);
         var beta = fixedBeta is not null && fixedBeta.Length == p ? fixedBeta : a.Multiply(xvy);
         T sigma4 = NumOps.Multiply(sigma2, sigma2);
 
@@ -469,10 +544,7 @@ internal static class LinearMixedModelEm<T>
         double logLikelihood = -0.5 * (totalCount * Math.Log(2.0 * Math.PI) + logDetV + quadratic);
         if (reml)
         {
-            // log of the pseudo-determinant: the product of the singular values above the rank cutoff
-            int rank = xvxSvd.Rank;
-            logLikelihood += 0.5 * rank * Math.Log(2.0 * Math.PI)
-                - 0.5 * (rank == 0 ? 0.0 : NumOps.ToDouble(AiDotNetEngine.Current.Sum(AiDotNetEngine.Current.Log(xvxSvd.S.GetSubVector(0, rank)))));
+            logLikelihood += (0.5 * rank * Math.Log(2.0 * Math.PI)) - (0.5 * logDetPrecision);
         }
 
         return new Step

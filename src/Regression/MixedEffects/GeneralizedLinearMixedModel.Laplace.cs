@@ -1,10 +1,10 @@
-using AiDotNet.DecompositionMethods.MatrixDecomposition;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.Regression.MixedEffects;
 
 /// <summary>
-/// Laplace-approximation estimation for <see cref="GeneralizedLinearMixedModel{T}"/>.
+/// Maximum-likelihood estimation for <see cref="GeneralizedLinearMixedModel{T}"/> with the random effects integrated out, by
+/// the Laplace approximation or adaptive Gauss-Hermite quadrature.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -16,37 +16,292 @@ namespace AiDotNet.Regression.MixedEffects;
 /// log L_g = sum_i log f(y_i | eta_hat_i) - v_hat'v_hat / 2 - log det(I + L'Z_g' W Z_g L) / 2,
 /// </para>
 /// <para>
-/// with W the Fisher weights 1 / (phi V(mu) g'(mu)^2) at the mode. The mode is found by Fisher scoring per group, and
-/// the sum over groups is maximized over beta, the lower-triangular L and (for families with a free dispersion) log phi
-/// by Nelder-Mead from the PQL fit. For the Gaussian family with the identity link the integrand is exactly Gaussian,
-/// so the criterion is the exact marginal likelihood and the fit is maximum likelihood.
+/// with W the Fisher weights 1 / (phi V(mu) g'(mu)^2) at the mode. Quadrature (Pinheiro and Bates 1995) evaluates the
+/// integrand at several points around the mode, spread by the same second-order term; with one point it is the Laplace
+/// approximation. The modes of all groups are found together by Fisher scoring, and the sum over groups is maximized over
+/// beta, the lower-triangular L and (for families with a free dispersion) log phi by BFGS from the PQL fit. For the Gaussian
+/// family with the identity link the integrand is exactly Gaussian, so the fit is maximum likelihood.
 /// </para>
 /// </remarks>
 public partial class GeneralizedLinearMixedModel<T>
 {
-    private sealed class LaplaceGroup
+    /// <summary>
+    /// The approximated marginal likelihood of all groups, in double precision whatever T is.
+    /// </summary>
+    private sealed class MarginalLikelihood
     {
-        public LaplaceGroup(Matrix<T> x, Matrix<T> z, Vector<T> y, int q)
+        private readonly GeneralizedLinearMixedModel<double> _family;
+        private readonly Matrix<double> _x;
+        private readonly Matrix<double> _z;
+        private readonly Vector<double> _y;
+        private readonly int[][] _rows;
+        private readonly int _q;
+        private readonly double[][] _nodes;
+        private readonly double[] _logWeights;
+        // Each search for the modes starts from the last ones.
+        private double[][] _modes;
+
+        public MarginalLikelihood(
+            GeneralizedLinearMixedModel<double> family, Matrix<double> x, Matrix<double> z, Vector<double> y, int[][] rows,
+            int quadraturePoints)
         {
-            X = x;
-            Z = z;
-            Y = y;
-            Mode = new Vector<T>(q);
+            _family = family;
+            _x = x;
+            _z = z;
+            _y = y;
+            _rows = rows;
+            _q = z.Columns;
+            _modes = rows.Select(_ => new double[_q]).ToArray();
+            (_nodes, _logWeights) = Nodes(quadraturePoints, _q);
         }
 
-        public Matrix<T> X { get; }
-        public Matrix<T> Z { get; }
-        public Vector<T> Y { get; }
-        public Vector<T> Mode { get; set; }
+        /// <summary>The conditional mode of v for every group at the last evaluation.</summary>
+        public IReadOnlyList<double[]> Modes => _modes;
+
+        [AiDotNet.Attributes.ScalarKernel("Sums per-row terms into one q x q system for each group (q random effects, a handful); the link and density functions run on whole vectors.")]
+        public double Evaluate(Vector<double> beta, Matrix<double> factor, double phi)
+        {
+            int n = _y.Length;
+            var offset = _x.Multiply(beta);
+            var design = _q == 0 ? new Matrix<double>(n, 0) : _z.Multiply(factor);
+
+            Vector<double> Predictor(double[][] modes)
+            {
+                var eta = new Vector<double>(offset);
+                for (int g = 0; g < _rows.Length; g++)
+                {
+                    foreach (int i in _rows[g])
+                    {
+                        double value = offset[i];
+                        for (int k = 0; k < _q; k++) value += design[i, k] * modes[g][k];
+                        eta[i] = value;
+                    }
+                }
+
+                return eta;
+            }
+
+            // log f(y_g | v) - v'v / 2 of every group
+            double[] Heights(double[][] modes, Vector<double> eta)
+            {
+                var density = _family.LogDensity(_y, _family.ApplyInverseLink(eta), phi);
+                var heights = new double[_rows.Length];
+                for (int g = 0; g < _rows.Length; g++)
+                {
+                    foreach (int i in _rows[g]) heights[g] += density[i];
+                    foreach (double value in modes[g]) heights[g] -= 0.5 * value * value;
+                }
+
+                return heights;
+            }
+
+            (Matrix<double>[] Information, Vector<double>[] Gradient) Derivatives(double[][] modes, Vector<double> eta)
+            {
+                var (score, weight) = _family.ScoreAndWeight(_y, eta, phi);
+                var information = new Matrix<double>[_rows.Length];
+                var gradient = new Vector<double>[_rows.Length];
+                for (int g = 0; g < _rows.Length; g++)
+                {
+                    var matrix = Matrix<double>.CreateIdentity(_q);
+                    var slope = new Vector<double>(_q);
+                    for (int k = 0; k < _q; k++) slope[k] = -modes[g][k];
+                    foreach (int i in _rows[g])
+                    {
+                        for (int k = 0; k < _q; k++)
+                        {
+                            slope[k] += design[i, k] * score[i];
+                            for (int m = 0; m < _q; m++) matrix[k, m] += design[i, k] * weight[i] * design[i, m];
+                        }
+                    }
+
+                    information[g] = matrix;
+                    gradient[g] = slope;
+                }
+
+                return (information, gradient);
+            }
+
+            var current = _modes;
+            var predictor = Predictor(current);
+            var heights = Heights(current, predictor);
+            if (heights.Any(double.IsNaN) || heights.Any(double.IsInfinity))
+            {
+                current = _modes = _rows.Select(_ => new double[_q]).ToArray();
+                predictor = Predictor(current);
+                heights = Heights(current, predictor);
+            }
+
+            var active = Enumerable.Repeat(_q > 0, _rows.Length).ToArray();
+            for (int iteration = 0; iteration < 100 && active.Any(flag => flag); iteration++)
+            {
+                var (information, gradient) = Derivatives(current, predictor);
+                var steps = new Vector<double>[_rows.Length];
+                for (int g = 0; g < _rows.Length; g++)
+                {
+                    if (active[g] && LinearMixedModelScoring<double>.Cholesky(information[g]) is { } lower)
+                    {
+                        steps[g] = LinearMixedModelScoring<double>.Solve(lower, gradient[g]);
+                    }
+                    else
+                    {
+                        active[g] = false;
+                        steps[g] = new Vector<double>(_q);
+                    }
+                }
+
+                // A group whose integrand falls takes half the step, the others keep theirs.
+                var sizes = active.Select(flag => flag ? 1.0 : 0.0).ToArray();
+                for (int halving = 0; halving <= 30; halving++)
+                {
+                    var candidate = current
+                        .Select((mode, g) => mode.Select((value, k) => value + (sizes[g] * steps[g][k])).ToArray()).ToArray();
+                    var candidatePredictor = Predictor(candidate);
+                    var candidateHeights = Heights(candidate, candidatePredictor);
+                    bool retry = false;
+                    for (int g = 0; g < _rows.Length; g++)
+                    {
+                        if (sizes[g] == 0.0 || candidateHeights[g] >= heights[g] - (1e-13 * (1.0 + Math.Abs(heights[g])))) continue;
+                        sizes[g] = halving == 30 ? 0.0 : 0.5 * sizes[g];
+                        retry = true;
+                    }
+
+                    if (retry && halving < 30) continue;
+                    if (retry)
+                    {
+                        // Groups without any better step stay where they are.
+                        candidate = current
+                            .Select((mode, g) => mode.Select((value, k) => value + (sizes[g] * steps[g][k])).ToArray()).ToArray();
+                        candidatePredictor = Predictor(candidate);
+                        candidateHeights = Heights(candidate, candidatePredictor);
+                    }
+
+                    (current, predictor, heights) = (candidate, candidatePredictor, candidateHeights);
+                    break;
+                }
+
+                for (int g = 0; g < _rows.Length; g++)
+                {
+                    active[g] = active[g] && steps[g].Any(value => Math.Abs(sizes[g] * value) >= 1e-11);
+                }
+            }
+
+            _modes = current;
+            if (_q == 0) return heights.Sum();
+
+            var (final, _) = Derivatives(current, predictor);
+            var factors = new Matrix<double>[_rows.Length];
+            double total = 0.0;
+            for (int g = 0; g < _rows.Length; g++)
+            {
+                if (LinearMixedModelScoring<double>.Cholesky(final[g]) is not { } lower) return double.NaN;
+                factors[g] = lower;
+                for (int k = 0; k < _q; k++) total -= Math.Log(lower[k, k]);
+            }
+
+            if (_nodes.Length == 1) return total + heights.Sum();
+
+            // log sum_k w_k exp(h(v_k) + |x_k|^2) with v_k = mode + sqrt(2) C^-T x_k, information = C C'
+            var logTerms = new double[_nodes.Length][];
+            for (int node = 0; node < _nodes.Length; node++)
+            {
+                var x = _nodes[node];
+                var points = current.Select((mode, g) =>
+                {
+                    var shift = LinearMixedModelScoring<double>.SolveTransposed(factors[g], new Vector<double>(x));
+                    return mode.Select((value, k) => value + (Math.Sqrt(2.0) * shift[k])).ToArray();
+                }).ToArray();
+                double logWeight = _logWeights[node] + x.Sum(value => value * value);
+                logTerms[node] = Heights(points, Predictor(points)).Select(height => height + logWeight).ToArray();
+            }
+
+            for (int g = 0; g < _rows.Length; g++)
+            {
+                double largest = logTerms.Max(terms => terms[g]);
+                total += largest + Math.Log(logTerms.Sum(terms => Math.Exp(terms[g] - largest)));
+            }
+
+            return total;
+        }
+
+        /// <summary>
+        /// The points of the q-dimensional Gauss-Hermite rule and the logarithms of their weights divided by pi^(q/2).
+        /// </summary>
+        [AiDotNet.Attributes.ScalarKernel("Finds the few roots of one Hermite polynomial.")]
+        private static (double[][] Nodes, double[] LogWeights) Nodes(int count, int q)
+        {
+            var roots = new double[count];
+            var logs = new double[count];
+            for (int i = 0; i < count; i++)
+            {
+                roots[i] = Root(count, i);
+                double below = Hermite(count - 1, roots[i]);
+                logs[i] = Math.Log(1.0 / (count * below * below));
+            }
+
+            double[][] nodes = { Array.Empty<double>() };
+            double[] weights = { 0.0 };
+            for (int k = 0; k < q; k++)
+            {
+                var previous = weights;
+                nodes = nodes.SelectMany(node => roots.Select(root => node.Concat(new[] { root }).ToArray())).ToArray();
+                weights = previous.SelectMany(weight => logs.Select(log => weight + log)).ToArray();
+            }
+
+            return (nodes, weights);
+        }
+
+        // The Hermite polynomial that is orthonormal for exp(-x^2) / sqrt(pi).
+        private static double Hermite(int degree, double x)
+        {
+            double previous = 0.0, value = 1.0;
+            for (int k = 1; k <= degree; k++)
+            {
+                (previous, value) = (value, (Math.Sqrt(2.0 / k) * x * value) - (Math.Sqrt((k - 1.0) / k) * previous));
+            }
+
+            return value;
+        }
+
+        private static double Root(int count, int index)
+        {
+            // Every root lies within +-sqrt(2 n + 1), and neighbours are at least about pi / sqrt(2 n + 1) apart.
+            double limit = Math.Sqrt((2.0 * count) + 1.0);
+            double step = 0.2 / limit;
+            int found = -1;
+            for (double left = -limit - (0.5 * step); ; left += step)
+            {
+                double right = left + step;
+                if (Math.Sign(Hermite(count, left)) == Math.Sign(Hermite(count, right))) continue;
+                if (++found < index) continue;
+                for (int i = 0; i < 100; i++)
+                {
+                    double middle = 0.5 * (left + right);
+                    if (Math.Sign(Hermite(count, middle)) == Math.Sign(Hermite(count, left))) left = middle; else right = middle;
+                }
+
+                return 0.5 * (left + right);
+            }
+        }
     }
 
     /// <summary>
-    /// Maximizes the Laplace-approximated likelihood, starting from the PQL fit already stored on the model. With an L2
+    /// d log f / d eta = (y - mu) / (phi V g') and the Fisher weight 1 / (phi V g'^2) of every observation.
+    /// </summary>
+    private (Vector<T> Score, Vector<T> Weight) ScoreAndWeight(Vector<T> y, Vector<T> eta, T phi)
+    {
+        var mu = ClampUnit(ApplyInverseLink(eta));
+        var gPrime = LinkDerivative(mu);
+        var spread = Engine.Multiply(Engine.Multiply(VarianceFunction(mu), phi), gPrime);
+        return (Engine.Divide(Engine.Subtract(y, mu), spread), Engine.Reciprocal(Engine.Multiply(spread, gPrime)));
+    }
+
+    /// <summary>
+    /// Maximizes the marginal likelihood, starting from the PQL fit already stored on the model. With an L2
     /// penalty the fixed effects then minimize phi times the negative log-likelihood plus the penalty, at the variance
     /// components and the dispersion found without it.
     /// </summary>
     [AiDotNet.Attributes.ScalarKernel("Unpacks a parameter vector of a handful of entries (fixed effects, Cholesky factor, dispersion) and stores the fitted groups' modes.")]
-    private void FitLaplace(Matrix<T> fixedX, Matrix<T> fullX, Vector<T> y, double l2)
+    private void FitMarginalLikelihood(Matrix<T> fixedX, Matrix<T> fullX, Vector<T> y, double l2, int quadraturePoints)
     {
         int groupColumn = MixedModelDesign<T>.GroupColumn(_randomEffects);
         var z = MixedModelDesign<T>.RandomDesign(fullX, _randomEffects);
@@ -54,8 +309,23 @@ public partial class GeneralizedLinearMixedModel<T>
         var mask = MixedModelDesign<T>.BlockMask(_randomEffects);
         int p = fixedX.Columns;
         int q = z.Columns;
+        if (q * Math.Log(quadraturePoints) > Math.Log(100_000.0))
+        {
+            throw new ArgumentException(
+                $"{quadraturePoints} quadrature points for each of {q} random effects are more than 100000 combinations. Set " +
+                $"{nameof(GLMMOptions<T>.QuadraturePoints)} lower or use {nameof(GLMMEstimationMethod)}." +
+                $"{nameof(GLMMEstimationMethod.Laplace)}.");
+        }
+
         bool estimateDispersion = _options.Family is not (GLMMFamily.Binomial or GLMMFamily.Poisson or GLMMFamily.NegativeBinomial);
-        var groups = rows.Select(r => new LaplaceGroup(fixedX.GetRows(r), z.GetRows(r), RegressionEngineOps.Gather(y, r), q)).ToList();
+        var family = new GeneralizedLinearMixedModel<double>(new GLMMOptions<double>
+        {
+            Family = _options.Family, LinkFunction = _options.LinkFunction,
+            NegBinomialTheta = NumOps.ToDouble(_options.NegBinomialTheta),
+        });
+        var likelihood = new MarginalLikelihood(
+            family, Tensor<T>.FromMatrix(fixedX).Cast<double>().ToMatrix(), Tensor<T>.FromMatrix(z).Cast<double>().ToMatrix(),
+            y.AsTensor().Cast<double>().ToVector(), rows, quadraturePoints);
 
         // Lower-triangular entries of L that the block structure leaves free (terms on the same factor are independent).
         var free = new List<(int Row, int Column)>();
@@ -70,7 +340,8 @@ public partial class GeneralizedLinearMixedModel<T>
             }
         }
 
-        // Start: PQL's beta, a Cholesky factor of its D (diagonal square roots when D is not positive definite), its phi.
+        // Start: PQL's beta, a Cholesky factor of its D, its phi. A standard deviation of zero is a stationary point of the
+        // likelihood, so the search starts off it.
         var start = new double[p + free.Count + (estimateDispersion ? 1 : 0)];
         var beta0 = _fixedEffects ?? new Vector<T>(p);
         for (int i = 0; i < p; i++)
@@ -78,8 +349,9 @@ public partial class GeneralizedLinearMixedModel<T>
             start[i] = NumOps.ToDouble(beta0[i]);
         }
 
-        var d0 = BuildCovariance();
-        var l0 = StartingFactor(d0, q);
+        var d0 = Tensor<T>.FromMatrix(BuildCovariance()).Cast<double>().ToMatrix();
+        for (int i = 0; i < q; i++) d0[i, i] += 1e-3;
+        var l0 = LinearMixedModelScoring<double>.Cholesky(d0) ?? Matrix<double>.CreateIdentity(q);
         for (int k = 0; k < free.Count; k++)
         {
             start[p + k] = l0[free[k].Row, free[k].Column];
@@ -90,65 +362,48 @@ public partial class GeneralizedLinearMixedModel<T>
             start[^1] = Math.Log(Math.Max(NumOps.ToDouble(_dispersion), 1e-12));
         }
 
-        (Vector<T> Beta, Matrix<T> L, T Phi) Unpack(double[] theta)
+        (Vector<double> Beta, Matrix<double> L, double Phi) Unpack(double[] theta)
         {
-            var beta = new Vector<T>(p);
-            for (int i = 0; i < p; i++)
-            {
-                beta[i] = NumOps.FromDouble(theta[i]);
-            }
-
-            var l = new Matrix<T>(q, q);
+            var l = new Matrix<double>(q, q);
             for (int k = 0; k < free.Count; k++)
             {
-                l[free[k].Row, free[k].Column] = NumOps.FromDouble(theta[p + k]);
+                l[free[k].Row, free[k].Column] = theta[p + k];
             }
 
-            T phi = estimateDispersion ? NumOps.FromDouble(Math.Exp(theta[^1])) : NumOps.One;
-            return (beta, l, phi);
+            return (new Vector<double>(theta.Take(p).ToArray()), l, estimateDispersion ? Math.Exp(theta[^1]) : 1.0);
         }
 
         double Objective(double[] theta)
         {
             var (beta, l, phi) = Unpack(theta);
-            double total = 0.0;
-            foreach (var group in groups)
-            {
-                total += GroupLaplace(group, beta, l, phi, updateMode: true);
-                if (double.IsNaN(total))
-                {
-                    return double.PositiveInfinity;
-                }
-            }
-
-            return -total;
+            double value = -likelihood.Evaluate(beta, l, phi);
+            return double.IsNaN(value) ? double.PositiveInfinity : value;
         }
 
-        int maxEvaluations = _options.MaxIterations * Math.Max(1, start.Length) * 4;
-        var best = NelderMead(Objective, start, _options.Tolerance, maxEvaluations);
-
+        var best = Minimize(Objective, start, _options.Tolerance, _options.MaxIterations);
         if (l2 > 0.0)
         {
             var found = best;
-            double phi = NumOps.ToDouble(Unpack(found).Phi);
+            double phi = Unpack(found).Phi;
             double[] WithBeta(double[] beta) => beta.Concat(found.Skip(p)).ToArray();
 
             // The intercept is the last fixed effect and has no penalty.
-            var beta = NelderMead(
+            best = WithBeta(Minimize(
                 theta => (phi * Objective(WithBeta(theta))) + (0.5 * l2 * theta.Take(p - 1).Sum(b => b * b)),
-                found.Take(p).ToArray(), _options.Tolerance, _options.MaxIterations * p * 4);
-            best = WithBeta(beta);
+                found.Take(p).ToArray(), _options.Tolerance, _options.MaxIterations));
         }
 
         // Store the optimum: beta, D = L L', phi, and each group's conditional mode u = L v.
         var (bestBeta, bestL, bestPhi) = Unpack(best);
         double logLikelihood = -Objective(best);
-        _fixedEffects = bestBeta;
-        _dispersion = bestPhi;
+        _fixedEffects = bestBeta.AsTensor().Cast<T>().ToVector();
+        _dispersion = NumOps.FromDouble(bestPhi);
         _logLikelihood = NumOps.FromDouble(logLikelihood);
         var fit = new MixedModelFit<T>(
-            bestBeta, new Matrix<T>(p, p), bestL.Multiply(bestL.Transpose()), bestPhi,
-            groups.Select(g => bestL.Multiply(g.Mode)).ToArray(), _logLikelihood, 0, true);
+            _fixedEffects, new Matrix<T>(p, p),
+            Tensor<double>.FromMatrix(bestL.Multiply(bestL.Transpose())).Cast<T>().ToMatrix(), _dispersion,
+            likelihood.Modes.Select(v => bestL.Multiply(new Vector<double>(v)).AsTensor().Cast<T>().ToVector()).ToArray(),
+            _logLikelihood, 0, true);
         MixedModelDesign<T>.Distribute(_randomEffects, fit, ids);
     }
 
@@ -174,236 +429,98 @@ public partial class GeneralizedLinearMixedModel<T>
         return d;
     }
 
-    [AiDotNet.Attributes.ScalarKernel("Reads a q x q factor (q random effects, a handful) into a double array.")]
-    private static double[,] StartingFactor(Matrix<T> d, int q)
-    {
-        var result = new double[q, q];
-        Matrix<T>? factor = null;
-        try
-        {
-            factor = new CholeskyDecomposition<T>(d).L;
-        }
-        catch (ArgumentException)
-        {
-            factor = null;
-        }
-        catch (InvalidOperationException)
-        {
-            factor = null;
-        }
-
-        for (int i = 0; i < q; i++)
-        {
-            for (int j = 0; j <= i; j++)
-            {
-                double value = factor is not null ? NumOps.ToDouble(factor[i, j]) : 0.0;
-                if (factor is null && i == j)
-                {
-                    value = Math.Sqrt(Math.Max(NumOps.ToDouble(d[i, i]), 1e-8));
-                }
-
-                result[i, j] = double.IsNaN(value) ? (i == j ? 1e-4 : 0.0) : value;
-            }
-        }
-
-        return result;
-    }
-
     /// <summary>
-    /// One group's Laplace log-likelihood at (beta, L, phi); finds the mode of v by Fisher scoring with step halving.
+    /// BFGS (Nocedal and Wright 2006, algorithm 6.1) with central differences and a backtracking line search. It stops after
+    /// a step that promised less than a hundredth of <paramref name="tolerance"/>, relative to the value.
     /// </summary>
-    [AiDotNet.Attributes.ScalarKernel("Fisher-scoring iterations on one group's q-dimensional mode; each step is a q x q solve on the group's matrices.")]
-    private double GroupLaplace(LaplaceGroup group, Vector<T> beta, Matrix<T> l, T phi, bool updateMode)
+    [AiDotNet.Attributes.ScalarKernel("Quasi-Newton steps over a handful of parameters; the cost is in the function, not in the updates.")]
+    private static double[] Minimize(Func<double[], double> f, double[] start, double tolerance, int maxIterations)
     {
-        int q = l.Rows;
-        var offset = group.X.Multiply(beta);
-        var zl = q == 0 ? new Matrix<T>(group.Y.Length, 0) : group.Z.Multiply(l);
-        var zlt = zl.Transpose();
-        var v = new Vector<T>(group.Mode);
-
-        double Penalized(Vector<T> candidate)
-        {
-            var eta = q == 0 ? offset : Engine.Add(offset, zl.Multiply(candidate));
-            var mu = ApplyInverseLink(eta);
-            return NumOps.ToDouble(Engine.Sum(LogDensity(group.Y, mu, phi))) - 0.5 * NumOps.ToDouble(candidate.DotProduct(candidate));
-        }
-
-        Matrix<T> Information(Vector<T> candidate, out Vector<T> gradient)
-        {
-            var eta = q == 0 ? offset : Engine.Add(offset, zl.Multiply(candidate));
-            var mu = ClampUnit(ApplyInverseLink(eta));
-            var gPrime = LinkDerivative(mu);
-            var variance = Engine.Multiply(VarianceFunction(mu), phi);
-
-            // d log f / d eta = (y - mu) / (phi V g'), Fisher weight 1 / (phi V g'^2)
-            var score = Engine.Divide(Engine.Subtract(group.Y, mu), Engine.Multiply(variance, gPrime));
-            var weight = Engine.Reciprocal(Engine.Multiply(variance, Engine.Multiply(gPrime, gPrime)));
-            gradient = Engine.Subtract(zlt.Multiply(score), candidate);
-            var weighted = Engine.TensorMultiply(
-                Tensor<T>.FromMatrix(zl),
-                Engine.TensorBroadcastTo(new Tensor<T>(new[] { zl.Rows, 1 }, weight), new[] { zl.Rows, q })).ToMatrix();
-            return zlt.Multiply(weighted).Add(Matrix<T>.CreateIdentity(q));
-        }
-
-        double current = Penalized(v);
-        Matrix<T> information = Matrix<T>.CreateIdentity(q);
-        if (q > 0)
-        {
-            for (int iteration = 0; iteration < 100; iteration++)
-            {
-                information = Information(v, out var gradient);
-                var step = new LuDecomposition<T>(information).Solve(gradient);
-                double stepSize = 1.0;
-                bool moved = false;
-                for (int halving = 0; halving < 30; halving++)
-                {
-                    var candidate = Engine.Add(v, Engine.Multiply(step, NumOps.FromDouble(stepSize)));
-                    double value = Penalized(candidate);
-                    if (value >= current)
-                    {
-                        moved = value > current;
-                        v = candidate;
-                        current = value;
-                        break;
-                    }
-
-                    stepSize *= 0.5;
-                }
-
-                if (!moved || NumOps.ToDouble(Engine.TensorMaxValue(Engine.TensorAbs(Tensor<T>.FromVector(Engine.Multiply(step, NumOps.FromDouble(stepSize)))))) < 1e-12)
-                {
-                    break;
-                }
-            }
-
-            information = Information(v, out _);
-        }
-
-        if (updateMode)
-        {
-            group.Mode = v;
-        }
-
-        double logDet = q == 0
-            ? 0.0
-            : NumOps.ToDouble(Engine.Sum(Engine.Log(Engine.Abs(new LuDecomposition<T>(information).U.Diagonal()))));
-        return current - 0.5 * logDet;
-    }
-
-    /// <summary>
-    /// Nelder-Mead simplex minimization (Nelder and Mead 1965; standard coefficients 1, 2, 0.5, 0.5), restarted once at
-    /// its result so a collapsed simplex does not stop it early.
-    /// </summary>
-    [AiDotNet.Attributes.ScalarKernel("Derivative-free simplex search over a handful of parameters; every step is scalar bookkeeping on the simplex vertices.")]
-    private static double[] NelderMead(Func<double[], double> f, double[] start, double tolerance, int maxEvaluations)
-    {
+        int n = start.Length;
         var x = (double[])start.Clone();
-        for (int restart = 0; restart < 2; restart++)
+        double value = f(x);
+
+        (double[] Gradient, double[] Curvature) Slopes(double[] at, double center)
         {
-            x = NelderMeadOnce(f, x, tolerance, maxEvaluations);
+            var gradient = new double[n];
+            var curvature = new double[n];
+            for (int j = 0; j < n; j++)
+            {
+                double width = 6e-6 * Math.Max(1.0, Math.Abs(at[j]));
+                var probe = (double[])at.Clone();
+                probe[j] = at[j] + width;
+                double above = f(probe);
+                probe[j] = at[j] - width;
+                double below = f(probe);
+                gradient[j] = (above - below) / (2.0 * width);
+                curvature[j] = (above + below - (2.0 * center)) / (width * width);
+            }
+
+            return (gradient, curvature);
+        }
+
+        var (slope, bend) = Slopes(x, value);
+        double[,] Scaled()
+        {
+            var inverse = new double[n, n];
+            for (int j = 0; j < n; j++) inverse[j, j] = bend[j] > 0.1 ? 1.0 / bend[j] : 1.0 / Math.Max(1.0, Math.Abs(slope[j]));
+            return inverse;
+        }
+
+        var h = Scaled();
+        bool fresh = true;
+        for (int iteration = 0; iteration < maxIterations; iteration++)
+        {
+            var direction = new double[n];
+            double descent = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                for (int j = 0; j < n; j++) direction[i] -= h[i, j] * slope[j];
+                descent += direction[i] * slope[i];
+            }
+
+            var next = x;
+            double nextValue = double.PositiveInfinity;
+            double size = 1.0;
+            // Rounding hides smaller changes of the value.
+            double noise = 1e-14 * (1.0 + Math.Abs(value));
+            for (int halving = 0; descent < 0.0 && halving < 50; halving++, size *= 0.5)
+            {
+                next = x.Select((entry, j) => entry + (size * direction[j])).ToArray();
+                nextValue = f(next);
+                if (nextValue <= value + (1e-4 * size * descent) + noise) break;
+                nextValue = double.PositiveInfinity;
+            }
+
+            if (double.IsInfinity(nextValue))
+            {
+                if (fresh) break;
+                (h, fresh) = (Scaled(), true);
+                continue;
+            }
+
+            var (nextSlope, nextBend) = Slopes(next, nextValue);
+            var moved = next.Select((entry, j) => entry - x[j]).ToArray();
+            var turned = nextSlope.Select((entry, j) => entry - slope[j]).ToArray();
+            (x, value, slope, bend) = (next, nextValue, nextSlope, nextBend);
+            if (-0.5 * descent <= Math.Max(0.01 * tolerance, 1e-14) * (1.0 + Math.Abs(value))) break;
+
+            double product = moved.Zip(turned, (a, b) => a * b).Sum();
+            if (product <= 1e-12 * Math.Sqrt(moved.Sum(a => a * a) * turned.Sum(b => b * b))) continue;
+            fresh = false;
+            var hy = new double[n];
+            for (int i = 0; i < n; i++)
+            {
+                for (int j = 0; j < n; j++) hy[i] += h[i, j] * turned[j];
+            }
+
+            double scale = (product + turned.Zip(hy, (a, b) => a * b).Sum()) / (product * product);
+            for (int i = 0; i < n; i++)
+            {
+                for (int j = 0; j < n; j++) h[i, j] += (scale * moved[i] * moved[j]) - (((hy[i] * moved[j]) + (moved[i] * hy[j])) / product);
+            }
         }
 
         return x;
-    }
-
-    [AiDotNet.Attributes.ScalarKernel("Derivative-free simplex search over a handful of parameters; every step is scalar bookkeeping on the simplex vertices.")]
-    private static double[] NelderMeadOnce(Func<double[], double> f, double[] start, double tolerance, int maxEvaluations)
-    {
-        int n = start.Length;
-        var simplex = new double[n + 1][];
-        var values = new double[n + 1];
-        simplex[0] = (double[])start.Clone();
-        values[0] = f(simplex[0]);
-        for (int i = 0; i < n; i++)
-        {
-            var vertex = (double[])start.Clone();
-            vertex[i] += vertex[i] != 0.0 ? 0.05 * Math.Abs(vertex[i]) : 0.00025;
-            simplex[i + 1] = vertex;
-            values[i + 1] = f(vertex);
-        }
-
-        int evaluations = n + 1;
-        while (evaluations < maxEvaluations)
-        {
-            var order = Enumerable.Range(0, n + 1).OrderBy(i => values[i]).ToArray();
-            simplex = order.Select(i => simplex[i]).ToArray();
-            values = order.Select(i => values[i]).ToArray();
-
-            double spread = Math.Abs(values[n] - values[0]);
-            double size = 0.0;
-            for (int i = 1; i <= n; i++)
-            {
-                for (int j = 0; j < n; j++)
-                {
-                    size = Math.Max(size, Math.Abs(simplex[i][j] - simplex[0][j]));
-                }
-            }
-
-            if (spread <= tolerance * (Math.Abs(values[0]) + tolerance) && size <= Math.Sqrt(tolerance))
-            {
-                break;
-            }
-
-            var centroid = new double[n];
-            for (int i = 0; i < n; i++)
-            {
-                for (int j = 0; j < n; j++)
-                {
-                    centroid[j] += simplex[i][j] / n;
-                }
-            }
-
-            double[] Along(double coefficient)
-            {
-                var point = new double[n];
-                for (int j = 0; j < n; j++)
-                {
-                    point[j] = centroid[j] + coefficient * (simplex[n][j] - centroid[j]);
-                }
-
-                return point;
-            }
-
-            var reflected = Along(-1.0);
-            double fr = f(reflected);
-            evaluations++;
-            if (fr < values[0])
-            {
-                var expanded = Along(-2.0);
-                double fe = f(expanded);
-                evaluations++;
-                (simplex[n], values[n]) = fe < fr ? (expanded, fe) : (reflected, fr);
-            }
-            else if (fr < values[n - 1])
-            {
-                (simplex[n], values[n]) = (reflected, fr);
-            }
-            else
-            {
-                var contracted = fr < values[n] ? Along(-0.5) : Along(0.5);
-                double fc = f(contracted);
-                evaluations++;
-                if (fc < Math.Min(fr, values[n]))
-                {
-                    (simplex[n], values[n]) = (contracted, fc);
-                }
-                else
-                {
-                    for (int i = 1; i <= n; i++)
-                    {
-                        for (int j = 0; j < n; j++)
-                        {
-                            simplex[i][j] = simplex[0][j] + 0.5 * (simplex[i][j] - simplex[0][j]);
-                        }
-
-                        values[i] = f(simplex[i]);
-                        evaluations++;
-                    }
-                }
-            }
-        }
-
-        int bestIndex = Array.IndexOf(values, values.Min());
-        return simplex[bestIndex];
     }
 }

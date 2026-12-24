@@ -95,6 +95,12 @@ public partial class LinearMixedModel<T> : RegressionBase<T>
     private Vector<T>? _fixedEffects;
 
     /// <summary>
+    /// Standard errors of the fixed effects, null when they do not exist.
+    /// </summary>
+    [AiDotNet.Attributes.FittedParameter]
+    private Vector<T>? _fixedEffectStandardErrors;
+
+    /// <summary>
     /// Variance decomposition results.
     /// </summary>
     private VarianceDecomposition<T>? _varianceDecomposition;
@@ -126,6 +132,25 @@ public partial class LinearMixedModel<T> : RegressionBase<T>
     /// Gets the fixed effects coefficients.
     /// </summary>
     public Vector<T> FixedEffects => _fixedEffects ?? throw new InvalidOperationException("Model not trained.");
+
+    /// <summary>
+    /// The standard errors of <see cref="FixedEffects"/>, in the same order.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// The model is not trained, or it was trained with an L1 penalty, whose estimates have no standard errors.
+    /// </exception>
+    public Vector<T> FixedEffectStandardErrors => _fixedEffectStandardErrors ?? throw new InvalidOperationException(
+        _fixedEffects is null
+            ? "Model not trained."
+            : "This model has no standard errors of its fixed effects. It was trained with an L1 penalty or saved by a release " +
+              "that did not compute them.");
+
+    /// <summary>
+    /// Confidence intervals of <see cref="FixedEffects"/> at the level of the options, from the normal distribution.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">As for <see cref="FixedEffectStandardErrors"/>.</exception>
+    public (Vector<T> Lower, Vector<T> Upper) FixedEffectConfidenceIntervals
+        => MixedModelInference<T>.Intervals(FixedEffects, FixedEffectStandardErrors, _options.ConfidenceLevel);
 
     /// <summary>
     /// Gets the random effects specifications with estimated values.
@@ -216,7 +241,7 @@ public partial class LinearMixedModel<T> : RegressionBase<T>
     }
 
     /// <summary>
-    /// Trains the Linear Mixed-Effects Model using the EM algorithm.
+    /// Trains the Linear Mixed-Effects Model with the optimizer of the options.
     /// </summary>
     /// <param name="x">Feature matrix (including grouping variables).</param>
     /// <param name="y">Response vector.</param>
@@ -268,17 +293,18 @@ public partial class LinearMixedModel<T> : RegressionBase<T>
         // Extract fixed effects design matrix (exclude grouping columns)
         var fixedX = ExtractFixedEffectsMatrix(x);
 
-        // Fit by EM (ML or REML, per EstimationMethod); see LinearMixedModelEm for the algorithm. Every optimizer
-        // choice runs EM: it is the only one implemented.
-        FitEM(fixedX, x, y);
-
-        // Compute variance decomposition
-        _varianceDecomposition = ComputeVarianceDecomposition();
+        // Fit by ML or REML, per EstimationMethod; see LinearMixedModelEm and LinearMixedModelScoring for the algorithms.
+        FitVarianceComponents(fixedX, x, y);
 
         // Compute R-squared if requested
         if (_options.ComputeRSquared)
         {
             ComputeRSquaredValues(fixedX, x, y);
+        }
+
+        if (!_options.ComputeBLUPs)
+        {
+            foreach (var effect in _randomEffects) effect.GroupCoefficients = [];
         }
 
         // Surface the fit through the base class's Intercept/Coefficients contract. The first
@@ -344,14 +370,6 @@ public partial class LinearMixedModel<T> : RegressionBase<T>
 
         var design = fixedX.Columns == _nFixedParams ? fixedX : fixedX.GetSubMatrix(0, 0, fixedX.Rows, _nFixedParams);
         return Engine.MatrixVectorMultiply(design, fixedEffects.GetSubVector(0, _nFixedParams));
-    }
-
-    /// <summary>
-    /// The [0, 0] entry of a covariance matrix.
-    /// </summary>
-    private static T FirstDiagonal(Matrix<T> covariance)
-    {
-        return covariance[0, 0];
     }
 
     /// <summary>
@@ -426,9 +444,9 @@ public partial class LinearMixedModel<T> : RegressionBase<T>
     /// </summary>
     /// <remarks>
     /// Starts from the ordinary-least-squares fit with its residual variance split evenly between the residual and
-    /// the random effects. EM never leaves a zero variance, so the start must be positive.
+    /// the random effects. No algorithm leaves a zero variance, so the start must be positive.
     /// </remarks>
-    private void FitEM(Matrix<T> fixedX, Matrix<T> fullX, Vector<T> y)
+    private void FitVarianceComponents(Matrix<T> fixedX, Matrix<T> fullX, Vector<T> y)
     {
         int groupColumn = MixedModelDesign<T>.GroupColumn(_randomEffects);
         var z = MixedModelDesign<T>.RandomDesign(fullX, _randomEffects);
@@ -441,49 +459,30 @@ public partial class LinearMixedModel<T> : RegressionBase<T>
         var mask = MixedModelDesign<T>.BlockMask(_randomEffects);
         var startD = Matrix<T>.CreateDiagonal(Engine.Fill(q, NumOps.Divide(halfVariance, NumOps.FromDouble(Math.Max(1, q)))));
 
+        bool reml = _options.EstimationMethod == MixedEffectsEstimationMethod.REML;
         var fit = LinearMixedModelEm<T>.Fit(
-            groups, fixedX.Columns, q, _options.EstimationMethod == MixedEffectsEstimationMethod.REML,
-            MixedModelCovarianceForm.Unstructured, estimateSigma2: true, halfVariance, startD,
-            _options.MaxIterations, _options.Tolerance, mask);
+            groups, fixedX.Columns, q, reml, MixedModelCovarianceForm.Unstructured, estimateSigma2: true, halfVariance, startD,
+            _options.MaxIterations, _options.Tolerance, mask, _options.Optimizer, _options.BoundVarianceComponents, _options.UseSVD);
+        (double, double[])? errors = _options.ComputeVarianceCI
+            ? new LinearMixedModelScoring<T>(groups, fixedX.Columns, q, reml, heldSigma2: null, _options.UseSVD)
+                .StandardErrors(fit.D, NumOps.ToDouble(fit.Sigma2), mask)
+            : null;
         var (l1, l2) = GetPenalty();
         fit = LinearMixedModelEm<T>.Penalize(
-            groups, fit, _options.EstimationMethod == MixedEffectsEstimationMethod.REML, _options.UseIntercept ? 0 : null, l1, l2);
+            groups, fit, reml, _options.UseIntercept ? 0 : null, l1, l2);
 
         if (_options.Verbose)
         {
-            Console.WriteLine($"EM stopped after {fit.Iterations} iterations (converged: {fit.Converged}); log-likelihood = {fit.LogLikelihood}");
+            Console.WriteLine($"{_options.Optimizer} stopped after {fit.Iterations} iterations (converged: {fit.Converged}); log-likelihood = {fit.LogLikelihood}");
         }
 
         _fixedEffects = fit.Beta;
         _residualVariance = fit.Sigma2;
         _logLikelihood = fit.LogLikelihood;
         MixedModelDesign<T>.Distribute(_randomEffects, fit, ids);
-    }
-
-    /// <summary>
-    /// Computes the variance decomposition.
-    /// </summary>
-    private VarianceDecomposition<T> ComputeVarianceDecomposition()
-    {
-        var decomp = new VarianceDecomposition<T>
-        {
-            ResidualVariance = new VarianceComponent<T>("Residual")
-            {
-                Variance = _residualVariance
-            }
-        };
-
-        foreach (var re in _randomEffects)
-        {
-            var vc = new VarianceComponent<T>(re.Name)
-            {
-                Variance = re.CovarianceMatrix != null ? FirstDiagonal(re.CovarianceMatrix) : NumOps.Zero,
-                CovarianceMatrix = re.CovarianceMatrix
-            };
-            decomp.RandomEffectVariances.Add(vc);
-        }
-
-        return decomp;
+        _varianceDecomposition = MixedModelInference<T>.Components(
+            _randomEffects, fit.Sigma2, errors, _options.ConfidenceLevel, _options.BoundVarianceComponents);
+        _fixedEffectStandardErrors = l1 > 0.0 ? null : Engine.Sqrt(fit.BetaCovariance.Diagonal());
     }
 
     /// <summary>
