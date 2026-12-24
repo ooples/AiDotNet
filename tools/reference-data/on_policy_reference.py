@@ -10,6 +10,8 @@ was copied:
   A2C, A3C   Mnih et al. 2016: n-step returns, RMSProp with decay 0.99. "a2c_separate" trains the value network with its
              own optimizer; "a3c" is one worker, whose rollout ends with the episode.
   REINFORCE  Williams 1992: the discounted return of a whole episode, summed over its steps, with Adam.
+             "reinforce_episodes" makes one update from three episodes: their sums are averaged, the sample mean over
+             episodes that estimates the gradient of the expected return.
 
 Writes tests/AiDotNet.Tests/ReinforcementLearning/ReferenceData/on_policy_reference.json.
 """
@@ -107,7 +109,12 @@ def case(name, seed, continuous=False, rollout=STEPS, lam=1.0, entropy=0.0, boun
                     objective = torch.min(ratio * adv, ratio.clamp(1 - clip, 1 + clip) * adv)
                 else:
                     objective = log * adv
-                policy_loss = -(objective.sum() if total else objective.mean()) - entropy * h.mean()
+                if total:  # one episode at a time, summed over its steps, then the mean over the episodes
+                    last = [i for i in range(rollout) if d[i] or t[i] or i == rollout - 1]
+                    sums = [objective[first:end + 1].sum() for first, end in zip([0] + [i + 1 for i in last], last)]
+                    policy_loss = -torch.stack(sums).mean() - entropy * h.mean()
+                else:
+                    policy_loss = -objective.mean() - entropy * h.mean()
                 value_loss = torch.zeros(())
                 if baseline:
                     now = tanh_mlp(value, s[b])[:, 0]
@@ -133,6 +140,7 @@ def main():
         "a2c_separate": case("a2c_separate", 24, continuous=True, entropy=0.01, rms=True, value_rate=0.02),
         "a3c": case("a3c", 25, rollout=4, entropy=0.01, rms=True, ends=(3, 7), cut=()),
         "reinforce": case("reinforce", 26, bound=None, baseline=False, total=True, eps=1e-8, ends=(7,), cut=()),
+        "reinforce_episodes": case("reinforce_episodes", 27, bound=None, baseline=False, total=True, eps=1e-8),
     }
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tests", "AiDotNet.Tests",
                         "ReinforcementLearning", "ReferenceData", "on_policy_reference.json")

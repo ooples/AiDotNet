@@ -52,13 +52,18 @@ public partial class REINFORCEAgent<T> : OnPolicyAgentBase<T>
     /// <inheritdoc/>
     internal override LearningSchedule Learning => new(LearningUnit.Episode, _options.StepsPerUpdate);
 
+    /// <summary>The training loop ends with an episode, so whatever is left consists of whole episodes.</summary>
+    internal override T LearnFromRemaining() => CollectedSteps == 0 ? NumOps.Zero : LearnFromCollected();
+
     /// <summary>PyTorch's default, which its REINFORCE example uses.</summary>
     private protected override double AdamEpsilon => 1e-8;
 
-    private protected override Tensor<T> PolicyObjective(
-        Tensor<T> logProbabilities, Tensor<T> advantages, Tensor<T> oldLogProbabilities)
-    {
-        var mean = base.PolicyObjective(logProbabilities, advantages, oldLogProbabilities);
-        return _options.SumOverSteps ? Engine.TensorMultiplyScalar(mean, NumOps.FromDouble(advantages.Length)) : mean;
-    }
+    /// <summary>
+    /// The objective is the mean over all steps. Steps per episode times that is the sum over the steps of an episode,
+    /// averaged over the episodes. The factor travels with the data because it can change while the batch keeps its size.
+    /// </summary>
+    private protected override Vector<T> WeightAdvantages(Vector<T> advantages, PolicyRollout<T> rollout)
+        => _options.SumOverSteps
+            ? Engine.Multiply(advantages, NumOps.FromDouble((double)rollout.Count / rollout.Episodes))
+            : advantages;
 }

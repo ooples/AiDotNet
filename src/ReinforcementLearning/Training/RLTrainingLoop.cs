@@ -23,7 +23,7 @@ internal sealed class RLTrainingLoop<T>
 {
     private const string RewardMetric = "AverageReward";
     private const int RecentWindow = 100;
-    private const int TrainingStateVersion = 1;
+    private const int TrainingStateVersion = 2;
     private const double RewardLimit = 10.0;
     private const double RewardEpsilon = 1e-8;
 
@@ -62,6 +62,7 @@ internal sealed class RLTrainingLoop<T>
     private int _bestEpisode;
     private double _bestPolicyScore = double.NegativeInfinity;
     private byte[]? _bestPolicy;
+    private Player? _player;
 
     internal RLTrainingLoop(
         RLTrainingOptions<T> options, IRLAgent<T> agent, IExplorationStrategy<T>? exploration = null,
@@ -142,16 +143,16 @@ internal sealed class RLTrainingLoop<T>
         var clock = System.Diagnostics.Stopwatch.StartNew();
         if (_options.Seed is int seed) _environment.Seed(seed);
         _exploration?.Reset();
+        if (_parallel is null) _player = new Player(_agent, _environment) { Collected = _ownAgent?.CollectedSteps ?? 0 };
         if (_options.CheckpointConfig is { ResumeFromLatest: true }) Resume();
         _options.OnTrainingStart?.Invoke();
         _log?.Invoke($"Training {_agent.GetType().Name} in {_environment.GetType().Name} for {episodes} episodes.");
 
-        if (_parallel is null)
+        if (_player is { } player)
         {
-            var player = new Player(_agent, _environment);
             while (_episode < episodes && !_stopped) FinishEpisode(PlayEpisode(player), episodes, clock);
         }
-        else
+        else if (_parallel is not null)
         {
             RunWorkers(_parallel, episodes, clock);
         }
@@ -161,6 +162,10 @@ internal sealed class RLTrainingLoop<T>
             using var best = new MemoryStream(_bestPolicy, writable: false);
             _agent.LoadState(best);
             _log?.Invoke(FormattableString.Invariant($"Returning the policy with the best evaluation, {_bestPolicyScore:F2}."));
+        }
+        else if (_ownAgent is { CollectedSteps: > 0 } agent)
+        {
+            LearnFromRemaining(agent);
         }
 
         clock.Stop();
@@ -179,6 +184,22 @@ internal sealed class RLTrainingLoop<T>
             $"Training finished after {_episode} episodes; average reward of the last {Math.Min(RecentWindow, _rewards.Count)}: {RecentMean(_rewards):F2}."));
         _options.OnTrainingComplete?.Invoke(summary);
         return new RLTrainingResult<T>(summary, _normalizer, _curiosityCount > 0 ? _curiositySum / _curiosityCount : null);
+    }
+
+    /// <summary>Uses the steps of an unfinished batch if the agent can, and says so if they have to wait.</summary>
+    private void LearnFromRemaining(ReinforcementLearningAgentBase<T> agent)
+    {
+        int remaining = agent.CollectedSteps;
+        T loss = agent.LearnFromRemaining();
+        if (agent.CollectedSteps == 0)
+        {
+            RecordLoss(_numOps.ToDouble(loss));
+            _log?.Invoke($"Made a last update from the remaining {remaining} steps.");
+        }
+        else
+        {
+            _log?.Invoke($"{remaining} collected steps do not fill an update. The agent keeps them for its next training.");
+        }
     }
 
     /// <summary>Who plays: an agent with its environment and what it has collected since it last learned.</summary>
@@ -500,6 +521,7 @@ internal sealed class RLTrainingLoop<T>
         writer.Write(TrainingStateVersion);
         writer.Write(_episode);
         writer.Write(_steps);
+        writer.Write(_player?.Collected ?? 0);
         writer.Write(_best);
         writer.Write(_bestEpisode);
         WriteValues(writer, _rewards);
@@ -528,6 +550,9 @@ internal sealed class RLTrainingLoop<T>
             throw new InvalidDataException($"Checkpoint '{latest.CheckpointId}' has training state version {version}; {TrainingStateVersion} was expected.");
         _episode = reader.ReadInt32();
         _steps = reader.ReadInt32();
+        int collected = reader.ReadInt32();
+        if (collected < 0 || collected > _steps) throw new InvalidDataException("The saved training state is damaged.");
+        if (_player is not null) _player.Collected = collected;
         _best = reader.ReadDouble();
         _bestEpisode = reader.ReadInt32();
         ReadValues(reader, _rewards, _episode);

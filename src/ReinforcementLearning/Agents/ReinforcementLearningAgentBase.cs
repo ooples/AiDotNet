@@ -262,6 +262,15 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
     /// <summary>When the training loop asks this agent to learn.</summary>
     internal virtual LearningSchedule Learning => LearningSchedule.EveryStep;
 
+    /// <summary>The steps the agent holds for its next update, for the training loop.</summary>
+    internal virtual int CollectedSteps => 0;
+
+    /// <summary>
+    /// Learns from what is left when training ends, if it can be used before its batch is full. Agents that need a full
+    /// batch keep their steps, which are saved with them.
+    /// </summary>
+    internal virtual T LearnFromRemaining() => NumOps.Zero;
+
     /// <summary>The number of weight updates made so far, or null for an agent that does not count them.</summary>
     internal virtual long? WeightUpdates => null;
 

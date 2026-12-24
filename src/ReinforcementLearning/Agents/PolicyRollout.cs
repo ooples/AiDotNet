@@ -5,7 +5,8 @@ namespace AiDotNet.ReinforcementLearning.Agents;
 internal sealed class PolicyRollout<T>
 {
     internal PolicyRollout(
-        Tensor<T> states, Tensor<T> actions, Vector<T> advantages, Vector<T> returns, Vector<T> logProbabilities, Vector<T> values)
+        Tensor<T> states, Tensor<T> actions, Vector<T> advantages, Vector<T> returns, Vector<T> logProbabilities, Vector<T> values,
+        int episodes)
     {
         Count = advantages.Length;
         States = states;
@@ -14,11 +15,15 @@ internal sealed class PolicyRollout<T>
         Returns = returns;
         LogProbabilities = logProbabilities;
         Values = values;
+        Episodes = episodes;
         StateRows = RLTensorOps.Rows(states, Count);
         ActionRows = RLTensorOps.Rows(actions, Count);
     }
 
     internal int Count { get; }
+
+    /// <summary>The number of episodes the steps belong to, whole or in part.</summary>
+    internal int Episodes { get; }
 
     /// <summary>One state per row.</summary>
     internal Tensor<T> States { get; }

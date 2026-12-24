@@ -69,6 +69,8 @@ public class OnPolicyReferenceTests
         }, steps)),
         "a3c" => new A3CAgent<double>(Shared(new A3COptions<double> { EntropyCoefficient = 0.01 }, steps)),
         "reinforce" => new REINFORCEAgent<double>(Shared(new REINFORCEOptions<double>(), steps)),
+        // Episodes of 3, 2 and 3 steps: the sixth step is reached inside the third, which is still played to its end.
+        "reinforce_episodes" => new REINFORCEAgent<double>(Shared(new REINFORCEOptions<double>(), steps - 2)),
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
 
@@ -97,7 +99,7 @@ public class OnPolicyReferenceTests
     }
 
     public static IEnumerable<object[]> Cases()
-        => new[] { "ppo", "ppo_continuous", "a2c", "a2c_separate", "a3c", "reinforce" }.Select(name => new object[] { name });
+        => new[] { "ppo", "ppo_continuous", "a2c", "a2c_separate", "a3c", "reinforce", "reinforce_episodes" }.Select(name => new object[] { name });
 
     [Theory]
     [MemberData(nameof(Cases))]
