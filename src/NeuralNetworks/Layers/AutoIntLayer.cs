@@ -99,6 +99,10 @@ public partial class AutoIntLayer<T> : LayerBase<T>, IShapeContract
         if (outputCount <= 0) throw new ArgumentOutOfRangeException(nameof(outputCount));
         if (numLayers <= 0) throw new ArgumentOutOfRangeException(nameof(numLayers));
         if (attentionDimension <= 0) throw new ArgumentOutOfRangeException(nameof(attentionDimension));
+        if (!(embeddingDropoutRate >= 0 && embeddingDropoutRate < 1))
+            throw new ArgumentOutOfRangeException(nameof(embeddingDropoutRate), embeddingDropoutRate, "A dropout rate is at least 0 and below 1.");
+        if (!(deepDropoutRate >= 0 && deepDropoutRate < 1))
+            throw new ArgumentOutOfRangeException(nameof(deepDropoutRate), deepDropoutRate, "A dropout rate is at least 0 and below 1.");
         if (!(deepBatchNormDecay >= 0 && deepBatchNormDecay < 1))
             throw new ArgumentOutOfRangeException(nameof(deepBatchNormDecay), deepBatchNormDecay, "Must be at least 0 and below 1.");
 

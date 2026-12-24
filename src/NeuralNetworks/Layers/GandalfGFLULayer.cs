@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -199,6 +200,26 @@ public partial class GandalfGFLULayer<T> : LayerBase<T>, IShapeContract
             v = v * v * v;
             double u = 1.0 - rand.NextDouble();
             if (Math.Log(u) < 0.5 * normal * normal + d - d * v + d * Math.Log(v)) return d * v;
+        }
+    }
+
+    /// <inheritdoc/>
+    internal override void ValidateParameterLayout(ParameterLayoutNode layout)
+    {
+        // A stage used to store both projections as [outputs, inputs]. The square gate
+        // matrix cannot reveal its orientation. The candidate matrix can, so reject the
+        // entire old stage before either matrix is read as a DenseLayer [inputs, outputs].
+        for (int stage = 0; stage < _numStages; stage++)
+        {
+            int candidate = 2 * stage + 1;
+            if (candidate >= layout.Children.Length) break;
+            foreach (var shape in layout.Children[candidate].TensorShapes)
+            {
+                if (shape.Length == 2 && shape[0] > 0 && shape[1] == 2L * shape[0])
+                    throw new InvalidDataException(
+                        $"GandalfGFLULayer stage {stage} was saved by an earlier version using FullyConnectedLayer " +
+                        "weights in [outputs, inputs] order. Load this checkpoint with that version of AiDotNet.");
+            }
         }
     }
 

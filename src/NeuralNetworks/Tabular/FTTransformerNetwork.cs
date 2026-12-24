@@ -210,7 +210,10 @@ public partial class FTTransformerNetwork<T> : TabularNeuralNetworkBase<T>
     public Vector<T> GetAttentionFeatureImportance(Tensor<T> rows)
     {
         if (rows is null) throw new ArgumentNullException(nameof(rows));
-        if (Layers.Count == 0 || Layers[0] is not TabularTokenizerLayer<T> tokenizer)
+        // Replaying only the tokenizer and attention blocks is valid for the default stack. A custom
+        // stack can start with the same tokenizer but transform its output before the first block.
+        if (Architecture.Layers is { Count: > 0 } || Layers.Count < 2 || Layers[0] is not TabularTokenizerLayer<T> tokenizer
+            || Layers[1] is not TabularTransformerBlockLayer<T>)
             throw new InvalidOperationException("The attention of custom layers can't be read as column importance.");
         var blocks = Layers.OfType<TabularTransformerBlockLayer<T>>().ToList();
         if (blocks.Any(block => !block.AttendsToSingleTokens))
