@@ -2484,11 +2484,7 @@ public static partial class CompiledTapeTrainingStep<T>
                             if (!TrySelectClosurePlan(closureObjective, parameters, out var guardedPlan, out compiledThisCall,
                                     out reboundClosureEntry)
                                 || guardedPlan is null)
-                            {
-                                // Nothing has been trained by a plan yet, so the step can still run on the eager tape.
-                                if (!committed) CurrentState.lastFallbackUnreplayableClosureStep = false;
                                 return false;
-                            }
                             plan = guardedPlan;
                         }
 

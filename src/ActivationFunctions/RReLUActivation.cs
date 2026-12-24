@@ -139,7 +139,7 @@ public class RReLUActivation<T> : ActivationFunctionBase<T>
                 t.AsWritableSpan()[0] = _alpha;
             });
             return Engine.TensorSubtract(Engine.ReLU(input),
-                Engine.TensorBroadcastMultiply(Engine.ReLU(Engine.TensorNegate(input)), slope));
+                Engine.TensorMultiply(Engine.ReLU(Engine.TensorNegate(input)), slope));
         }
 
         if (_isTraining)

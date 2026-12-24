@@ -355,8 +355,8 @@ public partial class DyLoRAAdapter<T> : LoRAAdapterBase<T>
         var factors = _loraLayer.GetTrainableParameters();
         return _loraLayer.ForwardWithFactors(
             input,
-            Engine.TensorBroadcastMultiply(factors[0], keep),
-            Engine.TensorBroadcastMultiply(factors[1], Engine.Reshape(keep, [_maxRank, 1])));
+            Engine.TensorMultiply(factors[0], keep),
+            Engine.TensorMultiply(factors[1], Engine.Reshape(keep, [_maxRank, 1])));
     }
 
     /// <summary>

@@ -126,7 +126,9 @@ internal sealed class StepTensorTrace<T>
         }
 
         var seen = new HashSet<object>(TensorReferenceComparer<object>.Instance);
-        foreach (var read in ExternalReads(scope, parameters, loss, out var signature))
+        // Declared outside the loop: a variable declared in its header ends with it.
+        ObjectiveSignature traceSignature;
+        foreach (var read in ExternalReads(scope, parameters, loss, out traceSignature))
         {
             if (read is not ISignatureTensor tensor || tensor.SignatureShape.Any(d => d == 0)) continue;
             var storage = tensor.SignatureStorageIdentity;
@@ -136,7 +138,7 @@ internal sealed class StepTensorTrace<T>
             else
                 result.BuiltByForward++;
         }
-        result.Signature = signature;
+        result.Signature = traceSignature;
         return result;
     }
 
