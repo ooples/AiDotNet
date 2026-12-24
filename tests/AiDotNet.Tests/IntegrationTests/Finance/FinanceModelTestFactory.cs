@@ -1168,6 +1168,16 @@ internal static class FinanceModelTestFactory
 
     private static void NormalizeOptions(object options)
     {
+        if (options.GetType().GetProperty(nameof(ChronosFinanceOptions<double>.T5))?.GetValue(options)
+            is ChronosT5Settings settings)
+        {
+            NormalizeOptions(settings);
+            settings.KeyValueDim = settings.ModelDim / settings.NumHeads;
+            settings.TrainingSteps = 1;
+            settings.MinPast = 2;
+            settings.NumSamples = 2;
+        }
+
         SetInt(options, "LookbackWindow", 8);
         SetInt(options, "SequenceLength", 8);
         SetInt(options, "ContextLength", 8);
