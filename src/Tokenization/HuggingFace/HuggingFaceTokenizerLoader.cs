@@ -767,7 +767,6 @@ namespace AiDotNet.Tokenization.HuggingFace
                 EndOfWordSuffix = model["end_of_word_suffix"]?.Value<string>(),
                 MetaspaceReplacement = metaspaceReplacement,
                 ByteFallback = model["byte_fallback"]?.Type == JTokenType.Boolean && (model["byte_fallback"]?.Value<bool>() ?? false),
-                EndOfWordSuffix = model["end_of_word_suffix"]?.Type == JTokenType.String ? model["end_of_word_suffix"]?.Value<string>() ?? string.Empty : string.Empty,
                 FuseUnknown = model["fuse_unk"]?.Type == JTokenType.Boolean && (model["fuse_unk"]?.Value<bool>() ?? false),
                 Decoders = decoders,
                 PostProcessorPrefix = prefix,
