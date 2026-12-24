@@ -68,13 +68,14 @@ public class AdaBoostClassifierOptions<T> : ClassifierOptions<T>
     /// Gets or sets the algorithm variant to use.
     /// </summary>
     /// <value>
-    /// The algorithm: SAMME or SAMME.R. Default is SAMME.R.
+    /// The algorithm: SAMME or SAMME.R. Default is SAMME, as in scikit-learn.
     /// </value>
     /// <remarks>
-    /// SAMME.R (Real) uses probability estimates and typically performs better.
-    /// SAMME uses class predictions only and is the original algorithm.
+    /// SAMME lets every weak learner vote for one class and weights the vote by the learner's accuracy.
+    /// SAMME.R (Real) adds up the learners' log-probabilities instead. With single-split trees and more than two
+    /// classes these are poor estimates, and it often predicts worse; scikit-learn has removed it.
     /// </remarks>
-    public AdaBoostAlgorithm Algorithm { get; set; } = AdaBoostAlgorithm.SAMME_R;
+    public AdaBoostAlgorithm Algorithm { get; set; } = AdaBoostAlgorithm.SAMME;
 
 }
 
@@ -84,14 +85,12 @@ public class AdaBoostClassifierOptions<T> : ClassifierOptions<T>
 public enum AdaBoostAlgorithm
 {
     /// <summary>
-    /// SAMME algorithm using discrete class predictions.
-    /// Original AdaBoost algorithm.
+    /// SAMME: weighted votes of the predicted classes. With two classes this is the original AdaBoost.
     /// </summary>
     SAMME,
 
     /// <summary>
-    /// SAMME.R algorithm using probability estimates.
-    /// Generally performs better than SAMME.
+    /// SAMME.R: sums of the learners' log-probabilities.
     /// </summary>
     SAMME_R
 }

@@ -120,9 +120,19 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     private T _yStd;
 
     /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("NGBoostRegression._scalings", () => _scalings = new Vector<T>(0));
+    }
+
+    /// <inheritdoc/>
     private protected override void RestoreEarlierVersion()
     {
-        _standardizedTargets = true;
+        // Files from after 0.236.1 can lack the header too, but have the scalings: they need no change.
+        _standardizedTargets = _scalings.Length == 0;
+        if (!_standardizedTargets) return;
+
         // This version subtracts every round's trees; that one added them.
         _scalings = new Vector<T>(Enumerable.Repeat(NumOps.FromDouble(-1.0), _trees.Count));
     }
