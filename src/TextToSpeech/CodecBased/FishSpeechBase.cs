@@ -384,6 +384,26 @@ public abstract partial class FishSpeechBase<T> : TtsModelBase<T>, ICodecTts<T>,
         return part;
     }
 
+    /// <summary>Selects the prior turns and the current text that condition the next long-form segment.</summary>
+    internal List<int[,]> SelectHistory(IReadOnlyList<int[,]> history, int promptTokens)
+    {
+        int budget = _options.ContextLength - 1024 - promptTokens;
+        // "Pick last 2000 tokens": count is advanced twice per segment, as the release does.
+        int count = 0, i = 0;
+        for (int k = history.Count - 1, step = 0; k >= 0; k--, step++)
+        {
+            i = step;
+            int length = history[k].GetLength(1);
+            count += length;
+            if (count + length > budget) break;
+        }
+        if (i != 0 && i % 2 == 0) i--;
+        // Python's global_encoded[-i:] with i = 0 is the whole list.
+        return i < history.Count - 2
+            ? history.Take(2).Concat(i == 0 ? history : history.Skip(history.Count - i)).ToList()
+            : history.ToList();
+    }
+
     /// <summary>
     /// <c>generate_long</c>: each segment is generated after the references (1.5: and the system prompt) and as many earlier
     /// segments and their generated frames as the context budget allows, always keeping the first segment and its frames.
@@ -397,26 +417,13 @@ public abstract partial class FishSpeechBase<T> : TtsModelBase<T>, ICodecTts<T>,
         if (format.SystemPrompt() is { } system) prompts.Add(system);
         foreach (var (text, codes) in references) prompts.Add(SegmentOf(text, codes));
         bool usePrompt = references.Count > 0;
-        int budget = o.ContextLength - 1024 - prompts.Sum(p => p.GetLength(1));
+        int promptTokens = prompts.Sum(p => p.GetLength(1));
         var history = new List<int[,]>();
         var audio = new List<Tensor<T>>();
         foreach (var text in texts)
         {
             history.Add(SegmentOf(text, null));
-            // "Pick last 2000 tokens": count is advanced twice per segment, as the release does.
-            int count = 0, i = 0;
-            for (int k = history.Count - 1, step = 0; k >= 0; k--, step++)
-            {
-                i = step;
-                int length = history[k].GetLength(1);
-                count += length;
-                if (count + length > budget) break;
-            }
-            if (i != 0 && i % 2 == 0) i--;
-            // Python's global_encoded[-i:] with i = 0 is the whole list.
-            var partial = i < history.Count - 2
-                ? history.Take(2).Concat(i == 0 ? history : history.Skip(history.Count - i)).ToList()
-                : history.ToList();
+            var partial = SelectHistory(history, promptTokens);
             if (usePrompt) partial = prompts.Concat(partial).ToList();
             var prompt = Concatenate(partial);
             int promptLength = prompt.GetLength(1);

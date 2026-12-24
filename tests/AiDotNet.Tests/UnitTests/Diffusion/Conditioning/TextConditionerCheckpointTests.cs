@@ -1,0 +1,385 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using AiDotNet.Data.Loaders;
+using AiDotNet.Diffusion.Conditioning;
+using AiDotNet.ModelLoading.Pretrained;
+using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.LinearAlgebra;
+using Newtonsoft.Json.Linq;
+using Xunit;
+
+namespace AiDotNet.Tests.UnitTests.Diffusion.Conditioning;
+
+/// <summary>Loading, copying, training and the options of the text conditioners that load published weights.</summary>
+public class TextConditionerCheckpointTests
+{
+    private static TextConditioningBase<double> Create(string name, PretrainedSource? source, Action<TextConditionerOptions>? edit = null)
+    {
+        TextConditionerOptions options = name switch
+        {
+            "clip_quick" or "clip_gelu" => new CLIPTextConditionerOptions { Pretrained = source },
+            "siglip" => new SigLIPTextConditionerOptions { Pretrained = source },
+            "siglip2" => new SigLIP2TextConditionerOptions { Pretrained = source },
+            "distilled" => new DistilledT5TextConditionerOptions { Pretrained = source, NumLayers = 2 },
+            _ => new T5TextConditionerOptions { Pretrained = source },
+        };
+        edit?.Invoke(options);
+        var tokenizer = TextEncoderReference.Tokenizer();
+        return options switch
+        {
+            CLIPTextConditionerOptions o => new CLIPTextConditioner<double>(tokenizer, options: o),
+            SigLIPTextConditionerOptions o => new SigLIPTextConditioner<double>(tokenizer, options: o),
+            SigLIP2TextConditionerOptions o => new SigLIP2TextConditioner<double>(tokenizer, options: o),
+            DistilledT5TextConditionerOptions o => new DistilledT5TextConditioner<double>(tokenizer, options: o),
+            T5TextConditionerOptions o => new T5TextConditioner<double>(tokenizer, options: o),
+            _ => throw new ArgumentException(name),
+        };
+    }
+
+    private static string Fixture(string name) => name switch { "siglip2" => "siglip", "distilled" => "t5_v11", _ => name };
+
+    private static string DirectoryOf(PretrainedSource source) => source.Locator;
+
+    [Theory(Timeout = 120000)]
+    [InlineData("clip_quick")]
+    [InlineData("siglip")]
+    [InlineData("siglip2")]
+    [InlineData("t5_v11")]
+    public async Task EncoderDepthMustConsumeEveryPublishedBlock(string name)
+    {
+        await Task.Yield();
+        using var reference = new TextEncoderReference(Fixture(name));
+        var checkpoint = reference.Checkpoint();
+        using var full = Create(name, checkpoint);
+        TextEncoderReference.Same(TextEncoderReference.Values(reference.Case, "output"), full.EncodeText(reference.Ids), "full");
+        var error = Assert.Throws<InvalidDataException>(() => Create(name, checkpoint, o => o.NumLayers = 1));
+        Assert.Contains(".1.", error.Message);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData("clip_quick")]
+    [InlineData("siglip")]
+    [InlineData("siglip2")]
+    public async Task BareTextWeightsCanBeLoadedThroughAShardIndex(string name)
+    {
+        await Task.Yield();
+        using var reference = new TextEncoderReference(Fixture(name));
+        string Bare(string key) => key.StartsWith("text_model.", StringComparison.Ordinal)
+            ? key.Substring("text_model.".Length) : key;
+        var source = reference.Checkpoint(rename: Bare);
+        string directory = DirectoryOf(source);
+        const string shard = "shard.safetensors";
+        File.Move(Path.Combine(directory, "model.safetensors"), Path.Combine(directory, shard));
+        var map = new JObject();
+        foreach (var key in TextEncoderReference.Required<JObject>(reference.Case, "state").Properties())
+            map[Bare(key.Name)] = shard;
+        File.WriteAllText(Path.Combine(directory, "model.safetensors.index.json"), new JObject { ["weight_map"] = map }.ToString());
+        using var model = Create(name, source);
+        TextEncoderReference.Same(TextEncoderReference.Values(reference.Case, "output"), model.EncodeText(reference.Ids), "unprefixed");
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData("CLIPModel")]
+    [InlineData("CLIPTextModelWithProjection")]
+    public async Task ProjectedClipNeedsItsPublishedProjection(string architecture)
+    {
+        await Task.Yield();
+        using var reference = new TextEncoderReference("clip_gelu");
+        var source = reference.Checkpoint(rename: name => name == "text_projection.weight" ? null : name,
+            config: c => c["architectures"] = new JArray(architecture));
+        var error = Assert.Throws<InvalidDataException>(() => Create("clip_gelu", source));
+        Assert.Contains("text_projection.weight", error.Message);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Siglip2AcceptsNaFlexTextConfigurations(bool whole)
+    {
+        await Task.Yield();
+        using var reference = new TextEncoderReference("siglip");
+        var source = reference.Checkpoint(config: config =>
+        {
+            config["model_type"] = "siglip2_text_model";
+            if (!whole) return;
+            var text = config.DeepClone();
+            config.RemoveAll();
+            config["model_type"] = "siglip2";
+            config["text_config"] = text;
+        });
+        using var model = Create("siglip2", source);
+        TextEncoderReference.Same(TextEncoderReference.Values(reference.Case, "output"), model.EncodeText(reference.Ids), "NaFlex");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task DistilledT5OnlySkipsUnselectedTeacherBlocksAndTiedAliases()
+    {
+        await Task.Yield();
+        using var reference = new TextEncoderReference("t5_v11");
+        var options = new DistilledT5TextConditionerOptions
+        {
+            Pretrained = reference.Checkpoint(), TeacherLayers = new[] { 0, 1 }, NumLayers = 2,
+        };
+        var copy = TextEncoderCheckpoint.Prepare(options);
+        options.TeacherLayers[1] = 0;
+        copy.Validate();
+        Assert.Equal(new[] { 0, 1 }, copy.TeacherLayers);
+        foreach (string unexpected in new[] { "encoder.block.0.extra", "encoder.block.9.extra", "encoder.extra" })
+        {
+            var source = reference.Checkpoint(rename: name => name == "encoder.embed_tokens.weight" ? unexpected : name);
+            var error = Assert.Throws<InvalidDataException>(() => Create("distilled", source, o => o.NumLayers = 1));
+            Assert.Contains(unexpected, error.Message);
+        }
+    }
+
+    [Fact]
+    public void HalfAttentionKeepsFullyMaskedQueriesFiniteEvenWithLargeNegativeScores()
+    {
+        var engine = new CpuEngine();
+        var padding = TextEncoderMath<Half>.PaddingBias(new Tensor<Half>(new[] { 1, 2 }), 1, 2);
+        Assert.NotNull(padding);
+        var bias = engine.TensorAdd(padding, TextEncoderMath<Half>.CausalBias(2));
+        Assert.All(bias.Cast<double>().ToArray(), x => Assert.InRange(x, -65504.0, 0.0));
+        Tensor<Half> Pair(double a, double b) => new Tensor<double>(new[] { a, b }, new[] { 2, 1 }).Cast<Half>();
+        var output = TextEncoderMath<Half>.Attend(engine, Pair(-60000, -60000), Pair(1, 1), Pair(1, 3),
+            1, 2, 1, 1, 1.0, bias, 0.0, new Random(7));
+        Assert.Equal(new[] { 1.0, 2.0 }, output.Cast<double>().ToArray());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task LeftPaddingInHalfStaysFiniteThroughTwoClipBlocks()
+    {
+        await Task.Yield();
+        using var reference = new TextEncoderReference("clip_quick");
+        using var model = new CLIPTextConditioner<Half>(TextEncoderReference.Tokenizer(),
+            options: new CLIPTextConditionerOptions { Pretrained = reference.Checkpoint() });
+        var mask = reference.Mask.Cast<Half>();
+        mask[0, 0] = default;
+        var result = model.EncodeText(reference.Ids.Cast<Half>(), mask);
+        Assert.All(result.Cast<double>().ToArray(), x => Assert.InRange(x, -65504.0, 65504.0));
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData("clip_quick")]
+    [InlineData("siglip")]
+    [InlineData("siglip2")]
+    [InlineData("t5_v11")]
+    [InlineData("distilled")]
+    public async Task MissingWeightsConfigOrTensor_Throws_InsteadOfRandomWeights(string name)
+    {
+        await Task.Yield();
+        using var reference = new TextEncoderReference(Fixture(name));
+
+        var noWeights = reference.Checkpoint();
+        File.Delete(Path.Combine(DirectoryOf(noWeights), "model.safetensors"));
+        Assert.Throws<FileNotFoundException>(() => Create(name, noWeights));
+
+        var noConfig = reference.Checkpoint();
+        File.Delete(Path.Combine(DirectoryOf(noConfig), "config.json"));
+        Assert.Throws<FileNotFoundException>(() => Create(name, noConfig));
+
+        // The last block's feed-forward output is missing.
+        var noTensor = reference.Checkpoint(rename: n => n.EndsWith("layers.1.mlp.fc2.weight", StringComparison.Ordinal)
+            || n.EndsWith("block.1.layer.1.DenseReluDense.wo.weight", StringComparison.Ordinal) ? null : n);
+        Assert.ThrowsAny<Exception>(() => Create(name, noTensor));
+
+        Assert.Throws<NotSupportedException>(() => Create(name, reference.Checkpoint(config: c => c["model_type"] = "bert")));
+        Assert.Throws<NotSupportedException>(() => Create(name, PretrainedSource.Gguf("model.gguf")));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task NoTokenizerAndNoCheckpoint_Throws()
+    {
+        await Task.Yield();
+        Assert.Throws<ArgumentNullException>(() => new CLIPTextConditioner<double>());
+        Assert.Throws<ArgumentNullException>(() => new T5TextConditioner<double>());
+        Assert.Throws<ArgumentNullException>(() => new SigLIPTextConditioner<double>());
+        // The checkpoint directory has no tokenizer files.
+        using var reference = new TextEncoderReference("t5_v11");
+        Assert.Throws<FileNotFoundException>(() =>
+            new T5TextConditioner<double>(options: new T5TextConditionerOptions { Pretrained = reference.Checkpoint() }));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task TorchPickle_LoadsTheSameWeightsAsSafetensors()
+    {
+        await Task.Yield();
+        using var reference = new TextEncoderReference("t5_v10");
+        var source = reference.Checkpoint();
+        File.Delete(Path.Combine(DirectoryOf(source), "model.safetensors"));
+        File.Copy(TextEncoderReference.FixturePath("text_conditioner_t5_v10.bin"), Path.Combine(DirectoryOf(source), "pytorch_model.bin"));
+        // The file holds float32 values, so the outputs agree to that precision.
+        TextEncoderReference.Same(TextEncoderReference.Values(reference.Case, "output"),
+            Create("t5_v10", source).EncodeText(reference.Ids), "output", 1e-5);
+    }
+
+    [Theory(Timeout = 300000)]
+    [InlineData("clip_gelu")]
+    [InlineData("siglip")]
+    [InlineData("siglip2")]
+    [InlineData("t5_v11")]
+    [InlineData("distilled")]
+    public async Task CloneAndSerialize_KeepWeightsAndSizes_WithoutTheCheckpoint(string name)
+    {
+        await Task.Yield();
+        using var reference = new TextEncoderReference(Fixture(name));
+        var source = reference.Checkpoint();
+        var model = Create(name, source);
+        var expected = model.EncodeText(reference.Ids);
+        var expectedPooled = model.GetPooledEmbedding(expected).ToArray();
+        var bytes = model.Serialize();
+        var other = Create(name, source);
+        other.SetParameters(new Vector<double>(other.GetParameters().Length));
+        other.Deserialize(bytes);
+        var restored = other.EncodeText(reference.Ids);
+        Assert.Equal(expected.ToArray(), restored.ToArray());
+        Assert.Equal(expectedPooled, other.GetPooledEmbedding(restored).ToArray());
+
+        // A copy takes its weights from the original; the published files may be gone by then.
+        Directory.Delete(DirectoryOf(source), recursive: true);
+        var clone = (TextConditioningBase<double>)model.Clone();
+        var encoded = clone.EncodeText(reference.Ids);
+        Assert.Equal(expected.ToArray(), encoded.ToArray());
+        Assert.Equal(expectedPooled, clone.GetPooledEmbedding(encoded).ToArray());
+    }
+
+    [Theory(Timeout = 300000)]
+    [InlineData("clip_gelu")]
+    [InlineData("siglip")]
+    [InlineData("t5_v11")]
+    public async Task Builder_TrainsPredictsSavesAndLoads(string name)
+    {
+        await Task.Yield();
+        using var reference = new TextEncoderReference(name);
+        var source = reference.Checkpoint();
+        var model = Create(name, source);
+        var before = model.GetParameters().ToArray();
+        int batch = reference.Ids.Shape[0], length = reference.Ids.Shape[1];
+        var target = new Tensor<double>(new[] { batch, length, model.EmbeddingDimension },
+            new Vector<double>(TextEncoderReference.Values(reference.Case, "target")));
+        var optimizer = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(model,
+            new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                MaxIterations = 3, BatchSize = batch, UseEarlyStopping = false, InitialLearningRate = 1e-3,
+            });
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(optimizer)
+            .ConfigureDataLoader(DataLoaders.FromTensors(reference.Ids, target))
+            .BuildAsync();
+        Assert.NotEqual(before, model.GetParameters().ToArray());
+
+        var expected = result.Predict(reference.Ids).ToArray();
+        string path = Path.Combine(DirectoryOf(source), "result.bin");
+        result.SaveModel(path);
+        var loaded = AiModelResult<double, Tensor<double>, Tensor<double>>.LoadModel(path, _ => Create(name, source));
+        Assert.Equal(expected, loaded.Predict(reference.Ids).ToArray());
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData("clip_quick")]
+    [InlineData("siglip")]
+    [InlineData("t5_v11")]
+    public async Task EpsilonAndDepthOverrides_ChangeALoadedEncoder(string name)
+    {
+        await Task.Yield();
+        using var reference = new TextEncoderReference(name);
+        var source = reference.Checkpoint();
+        var plain = Create(name, source).EncodeText(reference.Ids).ToArray();
+        void Differs(Action<TextConditionerOptions> edit) =>
+            Assert.NotEqual(plain, Create(name, source, edit).EncodeText(reference.Ids).ToArray());
+
+        // Keep the published two-layer configuration but export only the first block. The override
+        // must consume that exact checkpoint. A two-block file with an unread block is rejected above.
+        var firstBlock = reference.Checkpoint(rename: key =>
+            key.StartsWith("text_model.encoder.layers.1.", StringComparison.Ordinal)
+            || key.StartsWith("encoder.layers.1.", StringComparison.Ordinal)
+            || key.StartsWith("encoder.block.1.", StringComparison.Ordinal) ? null : key);
+        using var shallow = Create(name, firstBlock, o => o.NumLayers = 1);
+        Assert.NotEqual(plain, shallow.EncodeText(reference.Ids).ToArray());
+        Differs(o =>
+        {
+            if (o is CLIPTextConditionerOptions clip) clip.LayerNormEpsilon = 0.1;
+            if (o is SigLIPTextConditionerOptions siglip) siglip.LayerNormEpsilon = 0.1;
+            if (o is T5TextConditionerOptions t5) t5.LayerNormEpsilon = 0.1;
+        });
+        if (name == "t5_v11") Differs(o => ((T5TextConditionerOptions)o).RelativeAttentionMaxDistance = 9);
+        // A width the stored tensors do not have.
+        Assert.ThrowsAny<Exception>(() => Create(name, source, o => o.HiddenSize = 24));
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData("clip_quick")]
+    [InlineData("siglip")]
+    [InlineData("t5_v11")]
+    public async Task Dropout_ActsOnlyWhileTraining(string name)
+    {
+        await Task.Yield();
+        using var reference = new TextEncoderReference(name);
+        var model = Create(name, reference.Checkpoint(), o =>
+        {
+            if (o is CLIPTextConditionerOptions clip) clip.AttentionDropout = 0.5;
+            if (o is SigLIPTextConditionerOptions siglip) siglip.AttentionDropout = 0.5;
+            if (o is T5TextConditionerOptions t5) t5.DropoutRate = 0.5;
+        });
+        model.SetTrainingMode(true);
+        double[] training;
+        using (new GradientTape<double>()) training = model.EncodeText(reference.Ids).ToArray();
+        Assert.NotEqual(TextEncoderReference.Values(reference.Case, "output"), training);
+        model.SetTrainingMode(false);
+        TextEncoderReference.Same(TextEncoderReference.Values(reference.Case, "output"), model.EncodeText(reference.Ids), "output");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task SizeOptions_SetTheirSizes()
+    {
+        await Task.Yield();
+        var clip = new CLIPTextConditioner<double>(TextEncoderReference.Tokenizer(), options: new CLIPTextConditionerOptions
+        {
+            HiddenSize = 8, NumLayers = 1, NumHeads = 2, IntermediateSize = 10, ProjectionSize = 3, VocabularySize = 20, MaxSequenceLength = 6,
+        });
+        Assert.Equal(6, clip.MaxSequenceLength);
+        Assert.Equal((20 + 6) * 8 + 4 * 72 + (8 * 10 + 10) + (10 * 8 + 8) + 4 * 8 + 2 * 8 + 8 * 3, clip.ParameterCount);
+        Assert.Equal(new[] { 1, 3 }, clip.GetPooledEmbedding(clip.EncodeText(clip.Tokenize("a cat"))).Shape.ToArray());
+
+        var siglip = new SigLIP2TextConditioner<double>(TextEncoderReference.Tokenizer(), options: new SigLIP2TextConditionerOptions
+        {
+            HiddenSize = 8, NumLayers = 1, NumHeads = 2, IntermediateSize = 10, ProjectionSize = 3, VocabularySize = 20, MaxSequenceLength = 6,
+        });
+        Assert.Equal((20 + 6) * 8 + 4 * 72 + (8 * 10 + 10) + (10 * 8 + 8) + 4 * 8 + 2 * 8 + 8 * 3 + 3, siglip.ParameterCount);
+
+        var t5 = new T5TextConditioner<double>(TextEncoderReference.Tokenizer(), options: new T5TextConditionerOptions
+        {
+            HiddenSize = 8, NumLayers = 1, NumHeads = 3, KeyValueSize = 5, FeedForwardSize = 10, VocabularySize = 20,
+            MaxSequenceLength = 7, RelativeAttentionBuckets = 8,
+        });
+        Assert.Equal(20 * 8 + 8 * 3 + 4 * 8 * 15 + 3 * 8 * 10 + 3 * 8, t5.ParameterCount);
+        Assert.Equal(new[] { 1, 7, 8 }, t5.EncodeText(t5.Tokenize("a cat")).Shape.ToArray());
+
+        Assert.Throws<ArgumentException>(() => new T5TextConditioner<double>(TextEncoderReference.Tokenizer(),
+            options: new T5TextConditionerOptions { VocabularySize = 8 }));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AttentionMask_IsRefusedWhereItCannotBeHonoured()
+    {
+        await Task.Yield();
+        var model = new Qwen2TextConditioner<double>(TextEncoderReference.Tokenizer(),
+            options: new Qwen2TextConditionerOptions { HiddenSize = 8, NumLayers = 1, NumHeads = 2, NumKvHeads = 1 });
+        var ids = new Tensor<double>(new[] { 1, 3 }, new Vector<double>(new[] { 5.0, 6.0, 0.0 }));
+        var all = new Tensor<double>(new[] { 1, 3 }, new Vector<double>(new[] { 1.0, 1.0, 1.0 }));
+        var padded = new Tensor<double>(new[] { 1, 3 }, new Vector<double>(new[] { 1.0, 1.0, 0.0 }));
+        Assert.Equal(model.EncodeText(ids).ToArray(), model.EncodeText(ids, all).ToArray());
+        Assert.Throws<NotSupportedException>(() => model.EncodeText(ids, padded));
+        Assert.Throws<ArgumentException>(() => model.EncodeText(ids, new Tensor<double>(new[] { 1, 2 })));
+    }
+}
