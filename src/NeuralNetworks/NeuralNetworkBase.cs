@@ -16186,6 +16186,27 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     protected bool TryTrainDeclaredObjectives(Tensor<T> input, Tensor<T> target)
         => TryTrainDeclaredObjectives(input, target, runStandardStep: false);
 
+    private static void PrepareLaterObjectiveWrites(IReadOnlyList<Training.TrainingObjective<T>> objectives)
+    {
+        // An earlier plan can read a network that is updated later (InfoGAN's generator reads Q).
+        // Detach the clone's pending writes before tracing that read so replay sees the same storage.
+        for (int i = 1; i < objectives.Count; i++)
+        {
+            var objective = objectives[i];
+            Guard.NotNull(objective);
+            var owner = objective.Network;
+            // A custom parameter provider is only valid after the objective's forward.
+            // Never force a lazy initialization or claim read-only networks outside the step.
+            if (owner is null || objective.Parameters is not null || owner.HasUninitializedParameters)
+                continue;
+
+            var parameters = owner.CollectModelTrainableTensors();
+            for (int p = 0; p < parameters.Count; p++)
+                if (parameters[p].HasPendingCopyOnWritePeer)
+                    parameters[p].EnsureOwnedForDeviceWrite();
+        }
+    }
+
     private bool TryTrainDeclaredObjectives(Tensor<T> input, Tensor<T> target, bool runStandardStep)
     {
         bool wasTraining = IsTrainingMode;
@@ -16209,6 +16230,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 });
                 return true;
             }
+            PrepareLaterObjectiveWrites(objectives);
             foreach (var objective in objectives)
             {
                 Guard.NotNull(objective);
@@ -20717,6 +20739,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (request.Optimizer is not Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer
             || request.ExtraParameters is { Count: > 0 } || _mixedPrecisionContext is not null || _distributedCoordinator is not null)
             return false;
+
+        // A caller can keep one arena open across an entire fit. The plan owns its reusable
+        // buffers. Let backward kernels and the optimizer release their scratch after each
+        // update without enrolling those allocations in the caller's arena.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var step = _compiledGradients ??= new Training.CompiledGradientsStep<T>();
         if (!step.TryStep(request, optimizer.PrepareLayerStatistics, out var parameters, out var gradients, out var lossTensor))
         {

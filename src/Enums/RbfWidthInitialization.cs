@@ -22,4 +22,10 @@ public enum RbfWidthInitialization
     /// output zero for every input, so this is kept only for reproducing older runs.
     /// </summary>
     Uniform,
+
+    /// <summary>
+    /// Start with width sqrt(d) for d standardized features and independent unit-variance centres.
+    /// Their expected squared distance from an input is 2d, so the Gaussian at that distance is exp(-1).
+    /// </summary>
+    StandardizedInput,
 }

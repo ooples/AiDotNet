@@ -30,6 +30,28 @@ namespace AiDotNet.Tests.IntegrationTests.NeuralNetworks;
 [Collection("TrainingDiagnosticsSequential")]
 public class DeclaredObjectiveFacadeTests
 {
+    [Fact(Timeout = 60000)]
+    public async Task A_cloned_InfoGAN_can_replay_the_generator_after_Q_updates()
+    {
+        await Task.Yield();
+        var generator = new NeuralNetworkArchitecture<float>(InputType.OneDimensional,
+            NeuralNetworkTaskType.Regression, inputSize: 6, outputSize: 4);
+        var discriminator = new NeuralNetworkArchitecture<float>(InputType.OneDimensional,
+            NeuralNetworkTaskType.BinaryClassification, inputSize: 4, outputSize: 1);
+        var q = new NeuralNetworkArchitecture<float>(InputType.OneDimensional,
+            NeuralNetworkTaskType.Regression, inputSize: 4, outputSize: 2);
+        using var source = new InfoGAN<float>(generator, discriminator, q, latentCodeSize: 2, inputType: InputType.OneDimensional);
+        var input = new Tensor<float>(new[] { 0.1f, 0.5f, -0.2f, 0.3f }, new[] { 1, 4 });
+        var target = new Tensor<float>(new[] { 0.4f, -0.6f, 0.3f, 0.7f }, new[] { 1, 4 });
+        source.Predict(input);
+        var original = source.QNetwork.GetParameters().ToArray();
+        using var clone = Assert.IsType<InfoGAN<float>>(source.Clone());
+        clone.Train(input, target);
+        clone.Train(input, target);
+        Assert.NotEqual(original, clone.QNetwork.GetParameters().ToArray());
+        Assert.Equal(original, source.QNetwork.GetParameters().ToArray());
+    }
+
     private static NeuralNetworkArchitecture<double> Series(int inputs, int outputs)
         => new(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: inputs, outputSize: outputs);
 
