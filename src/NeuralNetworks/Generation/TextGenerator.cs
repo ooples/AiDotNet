@@ -150,7 +150,9 @@ internal sealed class TextGenerator
         int token;
         if (_decoding.Sample)
         {
-            Center(scores);
+            // Below one, division can overflow. Above one, divide first so opposite
+            // finite extremes shrink before Draw subtracts their maximum.
+            if (_decoding.Temperature < 1.0) Center(scores);
             Warp(scores, keepAtLeast: 1);
             var picked = Draw(scores, 1);
             token = picked.Length > 0 ? picked[0] : throw NothingLeft();
@@ -474,11 +476,15 @@ internal static class GeneratedTextBuilder
         int count = sequence.Tokens.Length, spoken = sequence.EndsWithStopToken ? count - 1 : count;
         var tokens = new GeneratedToken[count];
         var window = new List<int>(WindowTokens);
-        int consumed = 0, matched = 0, covered = 0;
+        int consumed = 0, matched = 0, covered = 0, nextVisible = 0;
         for (int i = 0; i < count; i++)
         {
             int reached = length;
-            if (i < spoken - 1 && covered < length)
+            if (i < nextVisible)
+            {
+                reached = covered;
+            }
+            else if (i < spoken - 1 && covered < length)
             {
                 // Retain overlap for word boundaries and split UTF-8 characters. The
                 // overlap can start mid-character, so measure it in the new window.
@@ -487,12 +493,13 @@ internal static class GeneratedTextBuilder
                     int kept = LeastOverlapTokens;
                     while (kept < MostOverlapTokens && StartsInsideCharacter(tokenizer, window.GetRange(WindowTokens - kept, kept))) kept++;
                     window.RemoveRange(0, WindowTokens - kept);
-                    consumed = Settled(tokenizer, window, sequence.Tokens[i]).Length;
+                    consumed = Settled(tokenizer, window, sequence.Tokens, i, spoken).Text.Length;
                 }
                 window.Add(sequence.Tokens[i]);
                 // The token completing a character owns it. Match only new characters
                 // against the final decode, including text later removed by trimming.
-                string part = Settled(tokenizer, window, sequence.Tokens[i + 1]);
+                string part;
+                (part, nextVisible) = Settled(tokenizer, window, sequence.Tokens, i + 1, spoken);
                 while (consumed < part.Length && matched < full.Length && part[consumed] == full[matched])
                 {
                     consumed++;
@@ -514,18 +521,25 @@ internal static class GeneratedTextBuilder
         return text.Length > 0 && text[0] == Replacement;
     }
 
-    // The part of the tokens' text that the next token leaves as it is. Replacement characters at the end stand for a
-    // character still to be completed, or belong to the text; they belong to it when the text goes on after them.
-    private static string Settled(ITokenizer tokenizer, List<int> ids, int next)
+    // A trailing U+FFFD can be a literal or the prefix of a character. Look ahead to the next
+    // token that contributes bytes. Skip invisible tokens in Build too, so they cannot claim a
+    // span, split the byte sequence across windows or cause repeated scans of the same run.
+    private static (string Text, int Next) Settled(ITokenizer tokenizer, List<int> ids, int[] tokens, int next, int spoken)
     {
         string text = tokenizer.Decode(ids, skipSpecialTokens: true);
         int certain = text.TrimEnd(Replacement).Length;
-        if (certain == text.Length) return text;
-        string longer = tokenizer.Decode(new List<int>(ids) { next }, skipSpecialTokens: true);
-        int same = 0;
-        while (same < text.Length && same < longer.Length && text[same] == longer[same]) same++;
-        // The longer text's last character may itself still change.
-        return text.Substring(0, Math.Max(certain, Math.Min(same, longer.Length - 1)));
+        if (certain == text.Length) return (text, next);
+        for (; next < spoken; next++)
+        {
+            string longer = tokenizer.Decode(new List<int>(ids) { tokens[next] }, skipSpecialTokens: true);
+            if (longer == text && tokenizer.Decode(new List<int> { tokens[next] }, skipSpecialTokens: true).Length == 0)
+                continue;
+            int same = 0;
+            while (same < text.Length && same < longer.Length && text[same] == longer[same]) same++;
+            // The longer text's last character may itself still change.
+            return (text.Substring(0, Math.Max(certain, Math.Min(same, longer.Length - 1))), next);
+        }
+        return (text, next);
     }
 
     private static (string Full, int Start, int Length) Range(GeneratedSequence sequence, ITokenizer tokenizer, IReadOnlyList<string> stops, bool trim)

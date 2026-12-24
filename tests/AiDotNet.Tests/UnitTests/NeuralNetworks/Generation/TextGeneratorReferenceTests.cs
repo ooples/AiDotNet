@@ -357,6 +357,42 @@ public class TextGeneratorReferenceTests
     }
 
     [Fact(Timeout = 60000)]
+    public async Task TokenSpans_SkippedTokensDoNotClaimReplacementCharacters()
+    {
+        await Task.Yield();
+        const int special = 256;
+        var tokenizer = new Mock<ITokenizer>();
+        tokenizer.Setup(t => t.Decode(It.IsAny<List<int>>(), true)).Returns((List<int> ids, bool _) =>
+            System.Text.Encoding.UTF8.GetString(ids.Where(id => id != special).Select(id => (byte)id).ToArray()));
+
+        // A special token can occur inside the UTF-8 encoding of U+FFFD or immediately after it.
+        // In both cases the last byte of the character owns its span, even at the window boundary.
+        foreach (int prefix in new[] { 0, 13 })
+        {
+            var ids = Enumerable.Repeat((int)'x', prefix)
+                .Concat(new[] { 0xef, 0xbf, 0xbd, special, 'a', 0xef, 0xbf, special, 0xbd, special }).ToArray();
+            var sequence = new GeneratedSequence(ids, new double[ids.Length],
+                Enumerable.Repeat(Array.Empty<(int, double)>(), ids.Length).ToArray(), new int[ids.Length], StopReason.MaxLength, false);
+            var result = GeneratedTextBuilder.Build(sequence, tokenizer.Object, Array.Empty<string>(), trim: false);
+            Assert.Equal(new string('x', prefix) + "\uFFFDa\uFFFD", result.Text);
+            Assert.Equal(Enumerable.Repeat(1, prefix).Concat(new[] { 0, 0, 1, 0, 1, 0, 0, 0, 1, 0 }),
+                result.Tokens.Select(t => t.TextLength));
+        }
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task Sampling_RescalingExtremeScoresAndTemperatureKeepsTheSameDraws()
+    {
+        await Task.Yield();
+        int[] Draws(double scale) => Generator(new FixedState(new[] { scale, -scale }),
+            new TextDecoding { MaxNewTokens = 128, Sample = true, Temperature = scale, Seed = 23, StopTokenIds = Array.Empty<int>() },
+            Array.Empty<int>()).Generate(1, _ => "")[0].Tokens;
+        var expected = Draws(1);
+        Assert.Contains(1, expected);
+        Assert.Equal(expected, Draws(double.MaxValue));
+    }
+
+    [Fact(Timeout = 60000)]
     public async Task ExtremeScoresAndTemperatures_KeepTheirProbabilities()
     {
         await Task.Yield();
