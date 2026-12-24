@@ -20,6 +20,7 @@ text_conditioner_t5_v10.bin, that model's float32 state dict as torch.save write
 """
 import argparse
 import json
+import math
 import os
 import sys
 
@@ -223,7 +224,7 @@ def differs(a, b):
         return a != b
     if isinstance(a, list):
         return len(a) != len(b) or any(differs(x, y) for x, y in zip(a, b))
-    return abs(a - b) > 1e-10
+    return not math.isfinite(a) or not math.isfinite(b) or abs(a - b) > 1e-10
 
 
 def main():

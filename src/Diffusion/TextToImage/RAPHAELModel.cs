@@ -192,6 +192,7 @@ public partial class RAPHAELModel<T> : LatentDiffusionModelBase<T>
 
     // This model's former default; there is no official code.
     /// <inheritdoc />
+    /// <remarks>No published source was found for this number.</remarks>
     protected override int PublishedInferenceSteps => 30;
 
     /// <inheritdoc />

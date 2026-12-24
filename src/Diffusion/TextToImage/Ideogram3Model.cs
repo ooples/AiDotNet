@@ -233,6 +233,7 @@ public partial class Ideogram3Model<T> : LatentDiffusionModelBase<T>
     #region Generation Methods
 
     /// <inheritdoc />
+    /// <remarks>No published source was found for this number.</remarks>
     protected override int PublishedInferenceSteps => IDEOGRAM_DEFAULT_STEPS;
 
     /// <inheritdoc />

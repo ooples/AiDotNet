@@ -189,8 +189,15 @@ public class SDXLAddEmbeddingTests
     [InlineData(false)]
     public void PoolTextEmbedding_ReadsTheEndOfTextToken(bool dual)
     {
+        // Legacy CLIP pooling uses argmax. EOS must follow every possible content token in this vocabulary.
+        var vocabulary = new AiDotNet.Tokenization.Vocabulary.Vocabulary("<unk>");
+        foreach (var token in new[] { "<|startoftext|>", "a", "c", "t", "<|endoftext|>" })
+            vocabulary.AddToken(token);
+        var tokenizer = new AiDotNet.Tokenization.Algorithms.BpeTokenizer(
+            vocabulary, new Dictionary<(string, string), int>(),
+            AiDotNet.Tokenization.Models.SpecialTokens.Clip(), AiDotNet.Tokenization.ClipTokenizerFactory.ClipPattern);
         AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<double> Clip() => new(
-            AiDotNet.Tokenization.ClipTokenizerFactory.CreateSimple(),
+            tokenizer,
             options: new AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions
             {
                 HiddenSize = 12, NumLayers = 1, NumHeads = 3, IntermediateSize = 16, ProjectionSize = 12, MaxSequenceLength = 9,
@@ -217,6 +224,9 @@ public class SDXLAddEmbeddingTests
             for (int i = 0; i < 12; i++) Assert.Equal(penultimate[0, s, i], states[0, s, (dual ? 12 : 0) + i]);
 
         var ids = second.Tokenize("a cat");
+        double eos = vocabulary.GetTokenId("<|endoftext|>");
+        Assert.Equal(eos, ids.ToArray().Max());
+        Assert.InRange(Array.IndexOf(ids.ToArray(), eos), 2, 7);
         var own = second.EncodeText(ids);
         Assert.Equal(second.GetPooledEmbedding(own.Clone(), ids).ToArray(), pooled);
         // The last position holds padding, which is what a slice of the dual encoding used to be pooled at.
@@ -258,6 +268,15 @@ public class SDXLAddEmbeddingTests
         Assert.Equal(encoded, model.EncodeNegative(string.Empty, prompt).ToArray());
 
         var encoding = Create(new SDXLOptions<double> { ForceZerosForEmptyPrompt = false });
+        var primary = clip.EncodeText(clip.Tokenize("a cat"));
+        var guidance = model.EncodeGuidanceNegative(null, primary);
+        Assert.Equal(primary.Shape.ToArray(), guidance.Shape.ToArray());
+        Assert.All(guidance.ToArray(), value => Assert.Equal(0.0, value));
+        Assert.All(model.PoolTextEmbedding(guidance).ToArray(), value => Assert.Equal(0.0, value));
+        var unconditional = clip.GetUnconditionalEmbedding(1).ToArray();
+        Assert.Equal(unconditional, model.EncodeGuidanceNegative(string.Empty, primary).ToArray());
+        Assert.Equal(unconditional, encoding.EncodeGuidanceNegative(null, primary).ToArray());
+        Assert.Equal(primary.ToArray(), model.EncodeGuidanceNegative("a cat", primary).ToArray());
         Assert.Equal(encoding.EncodeTextDual(string.Empty).ToArray(), encoding.EncodeNegative(null, prompt).ToArray());
         Assert.Contains(encoding.EncodeNegative(null, prompt).ToArray(), value => value != 0.0);
     }
@@ -292,6 +311,18 @@ public class SDXLAddEmbeddingTests
         Assert.NotNull(added);
         Assert.Equal(!forceZeros, added?.ToArray().Take(12).Any(value => value != 0.0));
         Assert.Contains(refiner.EncodeNegative(clip, string.Empty, prompt).Sequence.ToArray(), value => value != 0.0);
+
+        // Both constructor seed paths must generate the same initial noise. An explicit seed wins.
+        double[] Refine(int? seed, int optionSeed)
+        {
+            var seeded = new SDXLRefiner<double>(
+                unet, vae, new DDIMScheduler<double>(SchedulerConfig<double>.CreateStableDiffusion()), clip,
+                seed: seed, options: new SDXLRefinerOptions { Seed = optionSeed, ForceZerosForEmptyPrompt = forceZeros });
+            return seeded.Refine(new Tensor<double>(new[] { 1, 3, 16, 16 }), "a cat", numInferenceSteps: 2).ToArray();
+        }
+        var reference = Refine(42, 17);
+        Assert.Equal(reference, Refine(null, 42));
+        Assert.NotEqual(reference, Refine(null, 17));
     }
 
     [Fact]

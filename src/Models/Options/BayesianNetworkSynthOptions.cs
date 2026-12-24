@@ -60,6 +60,7 @@ public class BayesianNetworkSynthOptions<T> : RiskModelOptions<T>
         UsefulnessThreshold = other.UsefulnessThreshold;
         DomainLowerBounds = other.DomainLowerBounds is { } lower ? new Vector<T>(lower.ToArray()) : null;
         DomainUpperBounds = other.DomainUpperBounds is { } upper ? new Vector<T>(upper.ToArray()) : null;
+        AllowNonPrivateTraining = other.AllowNonPrivateTraining;
         NumBins = other.NumBins;
         MaxIterations = other.MaxIterations;
         LaplaceSmoothing = other.LaplaceSmoothing;
@@ -98,14 +99,14 @@ public class BayesianNetworkSynthOptions<T> : RiskModelOptions<T>
     /// <summary>
     /// Gets or sets the public lower bound of each column's domain, used for the equal-width bins.
     /// </summary>
-    /// <value>Defaults to <c>null</c>, which takes the observed column minimum.</value>
+    /// <value>Defaults to <c>null</c>, which makes fitting throw unless <see cref="AllowNonPrivateTraining"/> is set.</value>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> These are the smallest values each numeric column can take, known without looking at
     /// the private data (for example 0 for an age). Together with <see cref="DomainUpperBounds"/> they set the bin
     /// edges, so the bins reveal nothing about the data itself.
     /// </para>
-    /// PrivBayes assumes attribute domains are public. Without bounds the observed minimum and maximum of
+    /// PrivBayes assumes attribute domains are public. Without bounds, and only when <see cref="AllowNonPrivateTraining"/> is set, the observed minimum and maximum of
     /// each numeric column define the bins, and those values are released without noise, outside the
     /// differential-privacy guarantee. Supply both bounds (one entry per column) for the full guarantee;
     /// values outside them fall into the end bins. Entries for categorical columns are ignored.
@@ -125,7 +126,7 @@ public class BayesianNetworkSynthOptions<T> : RiskModelOptions<T>
     /// <summary>
     /// Gets or sets the public upper bound of each column's domain, used for the equal-width bins.
     /// </summary>
-    /// <value>Defaults to <c>null</c>, which takes the observed column maximum.</value>
+    /// <value>Defaults to <c>null</c>, which makes fitting throw unless <see cref="AllowNonPrivateTraining"/> is set.</value>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> These are the largest values each numeric column can take, known without looking at
@@ -135,6 +136,22 @@ public class BayesianNetworkSynthOptions<T> : RiskModelOptions<T>
     /// See <see cref="DomainLowerBounds"/> for how the bounds are used.
     /// </remarks>
     public Vector<T>? DomainUpperBounds { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether to train even though the output will not be differentially private.
+    /// </summary>
+    /// <value>Defaults to <c>false</c>: fitting throws instead of returning data that only looks protected.</value>
+    /// <remarks>
+    /// <para>The privacy proof needs column domains that are known without looking at the data:
+    /// <see cref="DomainLowerBounds"/> and <see cref="DomainUpperBounds"/> for numeric columns and the declared
+    /// <see cref="AiDotNet.NeuralNetworks.SyntheticData.ColumnMetadata.Categories"/> for categorical ones. With this option
+    /// a missing domain is read from the data, which reveals the extreme values and categories that occur.</para>
+    /// <para>
+    /// <b>For Beginners:</b> Leave this off when the data describes real people. Turn it on only for data that needs no
+    /// protection, and never describe the result as private.
+    /// </para>
+    /// </remarks>
+    public bool AllowNonPrivateTraining { get; set; }
 
     /// <summary>
     /// Gets or sets the number of discretization bins for continuous features.

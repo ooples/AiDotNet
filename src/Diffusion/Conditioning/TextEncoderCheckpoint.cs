@@ -43,5 +43,37 @@ internal static class TextEncoderCheckpoint
             ? new PretrainedFiles(source).OpenWeights(PretrainedFiles.TransformersWeights, include)
             : null;
 
+    // Published standalone text encoders can omit the text_model prefix used in a dual encoder.
+    internal static bool IsClipTextTensor(string name) =>
+        name.StartsWith("text_model.", StringComparison.Ordinal)
+        || name.StartsWith("embeddings.", StringComparison.Ordinal)
+        || name.StartsWith("encoder.", StringComparison.Ordinal)
+        || name.StartsWith("final_layer_norm.", StringComparison.Ordinal)
+        || name.StartsWith("head.", StringComparison.Ordinal);
+
+    // Older transformers versions persist position indices that the encoder creates from the input length.
+    internal static bool IsPositionBuffer(string name) =>
+        name is "text_model.embeddings.position_ids" or "embeddings.position_ids";
+
+    internal static void RequireT5WeightsUsed(PretrainedWeights checkpoint, int teacherDepth = 0, int[]? selected = null)
+    {
+        var weights = checkpoint.Weights;
+        checkpoint.RequireAllUsed(name =>
+        {
+            // The encoder can also publish a tied copy of the token table under its own name.
+            if (name == "encoder.embed_tokens.weight" && weights.Contains("shared.weight"))
+                return weights.ShapeOf(name) is { } alias && weights.ShapeOf("shared.weight") is { } shared
+                    && alias.SequenceEqual(shared);
+
+            const string prefix = "encoder.block.";
+            if (selected is null || !name.StartsWith(prefix, StringComparison.Ordinal)) return false;
+            int end = name.IndexOf('.', prefix.Length);
+            return end > prefix.Length
+                && int.TryParse(name.Substring(prefix.Length, end - prefix.Length), System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out int block)
+                && block < teacherDepth && Array.IndexOf(selected, block) < 0;
+        });
+    }
+
     private static PretrainedSource? SourceOf(TextConditionerOptions options) => (options as IPretrainedTextOptions)?.Pretrained;
 }

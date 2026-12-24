@@ -97,6 +97,7 @@ public class AIMGenerator<T> : SyntheticTabularGeneratorBase<T>
     protected override void FitInternal(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs)
     {
         ValidateOptions();
+        PrivateDomain.Require("AIM", columns, _options.DomainLowerBounds, _options.DomainUpperBounds, _options.AllowNonPrivateTraining);
         _numCols = columns.Count;
         var discretizer = DomainDiscretizer<T>.Fit(data, columns, _options.NumBins,
             _options.DomainLowerBounds, _options.DomainUpperBounds, out var codes);

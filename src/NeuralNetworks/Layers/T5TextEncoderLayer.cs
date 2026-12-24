@@ -187,11 +187,11 @@ internal sealed partial class T5TextEncoderLayer<T> : LayerBase<T>, IShapeContra
         using (new NoGradScope<T>())
         using (AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording())
         {
-            var indices = new T[length * length];
+            var indices = new double[length * length];
             for (int i = 0; i < length; i++)
                 for (int j = 0; j < length; j++)
-                    indices[i * length + j] = NumOps.FromDouble(TextToSpeech.CodecBased.T5RelativePosition.Bucket(j - i, true, _numBuckets, _maxDistance));
-            buckets = new Tensor<T>(indices, new[] { indices.Length });
+                    indices[i * length + j] = TextToSpeech.CodecBased.T5RelativePosition.Bucket(j - i, true, _numBuckets, _maxDistance);
+            buckets = new Tensor<double>(indices, new[] { indices.Length }).Cast<T>();
             padding = TextEncoderMath<T>.PaddingBias(attentionMask, batch, length);
         }
 
@@ -201,7 +201,8 @@ internal sealed partial class T5TextEncoderLayer<T> : LayerBase<T>, IShapeContra
         var bias = Engine.TensorPermute(
             Engine.Reshape(TextEncoderMath<T>.Lookup(Engine, _relativeBias, buckets), new[] { length, length, _numHeads }), new[] { 2, 0, 1 });
         if (padding is not null)
-            bias = Engine.TensorAdd(padding, Engine.Reshape(bias, new[] { 1, _numHeads, length, length }));
+            bias = Engine.TensorAdd(padding, Engine.Reshape(TextEncoderMath<T>.BoundMaskedLogits(Engine, bias),
+                new[] { 1, _numHeads, length, length }));
 
         var x = Drop(TextEncoderMath<T>.Lookup(Engine, _tokens, ids));
         for (int i = 0; i < _numLayers; i++)

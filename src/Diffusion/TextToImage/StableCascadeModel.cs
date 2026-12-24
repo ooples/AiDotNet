@@ -313,7 +313,7 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
-    // diffusers' StableCascadePriorPipeline default; stage B has its own ten steps.
+    // The prior's steps on the published model card; stage B has its own ten.
     /// <inheritdoc />
     protected override int PublishedInferenceSteps => 20;
 

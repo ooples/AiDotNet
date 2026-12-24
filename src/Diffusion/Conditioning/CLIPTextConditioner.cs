@@ -76,8 +76,13 @@ public partial class CLIPTextConditioner<T> : TextConditioningBase<T>
         // The stack is built here because CreateDefaultLayers reads this class's fields. Its weights are allocated when
         // first used, so a large variant costs nothing yet.
         InitializeLayers();
-        using var checkpoint = TextEncoderCheckpoint.OpenWeights(options, name => name.StartsWith("text_model.", StringComparison.Ordinal) || name.StartsWith("text_projection.", StringComparison.Ordinal));
-        if (checkpoint is not null) LoadTorchWeights(checkpoint.Weights);
+        using var checkpoint = TextEncoderCheckpoint.OpenWeights(options, name =>
+            TextEncoderCheckpoint.IsClipTextTensor(name) || name.StartsWith("text_projection.", StringComparison.Ordinal));
+        if (checkpoint is not null)
+        {
+            LoadTorchWeights(checkpoint.Weights);
+            checkpoint.RequireAllUsed(TextEncoderCheckpoint.IsPositionBuffer);
+        }
     }
 
     /// <summary>Whether pooling applies the projection. Hugging Face's <c>CLIPTextModel</c>, which Stable Diffusion 1.x ships,
@@ -90,6 +95,11 @@ public partial class CLIPTextConditioner<T> : TextConditioningBase<T>
         Encoder("A published CLIP checkpoint").LoadTorchWeights(
             source.Contains("text_model.final_layer_norm.weight") ? source.WithPrefix("text_model.") : source);
         bool projected = source.Contains("text_projection.weight");
+        if (!projected && Options is CLIPTextConditionerOptions { CheckpointConfig: { } config }
+            && ((string?)config["model_type"] == "clip"
+                || config["architectures"] is Newtonsoft.Json.Linq.JArray architectures
+                    && architectures.Any(a => (string?)a is "CLIPModel" or "CLIPTextModelWithProjection")))
+            throw new InvalidDataException("The configured CLIP encoder requires text_projection.weight.");
         if (projected)
             TextEncoderMath<T>.LoadLinear(Engine, _textProjection, _configuration.HiddenSize, _configuration.ProjectionSize, source, "text_projection");
         if (Options is CLIPTextConditionerOptions options) options.WithoutProjection = !projected;
@@ -145,14 +155,14 @@ public partial class CLIPTextConditioner<T> : TextConditioningBase<T>
     private int[] EndPositions(Tensor<T> tokenIds)
     {
         int length = tokenIds.Shape[tokenIds.Rank - 1];
-        var ids = tokenIds.ToArray();
+        var ids = tokenIds.Cast<double>().ToArray();
         var positions = new int[length == 0 ? 0 : ids.Length / length];
         for (int b = 0; b < positions.Length; b++)
         {
             double best = double.NegativeInfinity;
             for (int i = 0; i < length; i++)
             {
-                double id = NumOps.ToDouble(ids[b * length + i]);
+                double id = ids[b * length + i];
                 double score = _configuration.EndTokenId == ClipTextConfiguration.LegacyEndTokenId ? id : id == _configuration.EndTokenId ? 1 : 0;
                 if (score <= best) continue;
                 best = score;

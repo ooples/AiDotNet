@@ -224,7 +224,7 @@ public partial class Flux1Model<T> : LatentDiffusionModelBase<T>
             _variant == FluxVariant.Schnell ? FluxPredictorVariant.Schnell : FluxPredictorVariant.Dev);
         _predictor = predictor ?? new FluxDoubleStreamPredictor<T>(transformer.With(PredictorSize), lossFunction: null, seed);
 
-        // The scale is the published one (black-forest-labs/flux src/flux/util.py: scale_factor).
+        // 16-channel VAE (same architecture as SD3)
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: FLUX_LATENT_CHANNELS,

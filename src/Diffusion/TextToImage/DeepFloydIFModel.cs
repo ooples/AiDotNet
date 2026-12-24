@@ -288,7 +288,7 @@ public partial class DeepFloydIFModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
-    // diffusers' IFPipeline default.
+    // smart100 of the official README; diffusers' IFPipeline default.
     /// <inheritdoc />
     protected override int PublishedInferenceSteps => 100;
 

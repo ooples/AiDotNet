@@ -106,7 +106,7 @@ public partial class Step1XEditModel<T> : LatentDiffusionModelBase<T>
             BetaStart = 0.0001,
             BetaEnd = 0.02,
             BetaSchedule = BetaSchedule.Linear,
-            DefaultInferenceSteps = DEFAULT_STEPS
+            DefaultInferenceSteps = 0 // Use the published generation schedule and the shorter Predict schedule.
         },
             scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow()), architecture)
     {

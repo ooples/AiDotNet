@@ -303,6 +303,7 @@ public partial class StableSRModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    // ddpm_steps of the official README.
     /// <inheritdoc />
     protected override int PublishedInferenceSteps => DEFAULT_INFERENCE_STEPS;
 

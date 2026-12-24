@@ -2725,7 +2725,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Cross-validation runs on the FULL prepared data, not the train partition: it does its own
+    /// Cross-validation runs on ALL the rows, not the train partition, and prepares them per fold: it does its own
     /// per-fold splitting, so handing it an already-split partition would nest one split inside
     /// another and shrink every fold. It runs after the main fit so the returned model is the one
     /// the caller asked for — the cross-validation reports how that configuration generalizes rather
@@ -2738,18 +2738,22 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </remarks>
     private void RunConfiguredCrossValidation(
         AiModelResult<T, TInput, TOutput> result,
-        TInput preparedX, TOutput preparedY,
+        TInput x, TOutput y,
         IOptimizer<T, TInput, TOutput>? optimizer,
         TrainingRowData<T, TInput, TOutput>? rowData)
     {
-        if (_crossValidator is null || _model is null || optimizer is null)
+        var untrained = _untrainedForFolds ?? _model;
+        _untrainedForFolds = null;
+        if (_crossValidator is null || untrained is null || optimizer is null)
         {
             return;
         }
 
         try
         {
-            result.CrossValidationResult = _crossValidator.Validate(_model, preparedX, preparedY, optimizer, rowData);
+            RefuseAugmentation();
+            result.CrossValidationResult = CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(
+                _crossValidator, untrained, x, y, CreateFoldOptimizer(untrained, optimizer), FoldPreparation(), rowData);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -2760,6 +2764,93 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 $"Cross-validation with {ModelName(_crossValidator)} failed{fold}: {ex.Message} To build the model without " +
                 $"cross-validation scores, remove {nameof(ConfigureCrossValidation)}.", ex);
         }
+    }
+
+    // The model as it was before a search or the final training, which see the rows that the folds are scored on. A model
+    // that fits completely in Train starts over each time and needs no copy.
+    private IFullModel<T, TInput, TOutput>? _untrainedForFolds;
+
+    private void KeepUntrainedModelForFolds()
+        => _untrainedForFolds = _crossValidator is not null && _model is not null and not IDirectFitModel { FitsInTrain: true }
+            ? _model.DeepCopy()
+            : null;
+
+    /// <summary>
+    /// A copy of the optimizer with a trial's values. They are set before it is built, because some optimizers read their
+    /// options only then. An optimizer that cannot be copied gets them itself and starts over.
+    /// </summary>
+    private IOptimizer<T, TInput, TOutput> CreateSearchedOptimizer(
+        IOptimizer<T, TInput, TOutput> configured, IFullModel<T, TInput, TOutput> model, Dictionary<string, object> values)
+    {
+        var draft = CreateFoldOptimizer(model, configured);
+        ApplyTrialHyperparameters(draft.GetOptions(), values);
+        var searched = ReferenceEquals(draft, configured) ? configured : CreateFoldOptimizer(model, draft);
+        searched.Reset();
+        searched.SetModel(model);
+        if (!ReferenceEquals(searched, configured) && searched is OptimizerBase<T, TInput, TOutput> own
+            && configured is OptimizerBase<T, TInput, TOutput> { DataParallel: { } processes })
+        {
+            processes.Connect(own);
+        }
+
+        return searched;
+    }
+
+    /// <summary>
+    /// Copies a result with every score negated. The search optimizer keeps its own trials as it ranked them.
+    /// </summary>
+    private static HyperparameterOptimizationResult<T> WithNegatedScores(HyperparameterOptimizationResult<T> result)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        var trials = result.AllTrials.ToDictionary(trial => trial, trial => trial.WithScores(ops.Negate));
+        var best = result.BestTrial is null ? null
+            : trials.TryGetValue(result.BestTrial, out var copy) ? copy : result.BestTrial.WithScores(ops.Negate);
+        return new HyperparameterOptimizationResult<T>
+        {
+            BestTrial = best,
+            AllTrials = result.AllTrials.Select(trial => trials[trial]).ToList(),
+            BestParameters = result.BestParameters,
+            BestObjectiveValue = best is null ? result.BestObjectiveValue : best.ObjectiveValue,
+            SearchSpace = result.SearchSpace,
+            TotalTrials = result.TotalTrials,
+            CompletedTrials = result.CompletedTrials,
+            PrunedTrials = result.PrunedTrials,
+            FailedTrials = result.FailedTrials,
+            TotalTime = result.TotalTime,
+            StartTime = result.StartTime,
+            EndTime = result.EndTime,
+        };
+    }
+
+    /// <summary>
+    /// A copy of the optimizer for the folds, so that the returned model's optimizer keeps the state of the final
+    /// training. An optimizer that cannot be copied is lent to the folds.
+    /// </summary>
+    private IOptimizer<T, TInput, TOutput> CreateFoldOptimizer(
+        IFullModel<T, TInput, TOutput> untrained, IOptimizer<T, TInput, TOutput> optimizer)
+    {
+        if (optimizer is not GradientBasedOptimizerBase<T, TInput, TOutput> trained) return optimizer;
+        GradientBasedOptimizerBase<T, TInput, TOutput> copy;
+        try
+        {
+            copy = (GradientBasedOptimizerBase<T, TInput, TOutput>)CloneEngine.RebuildOptimizer(trained, untrained);
+        }
+        catch (InvalidOperationException ex)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                $"[AiDotNet] Could not rebuild {trained.GetType().FullName} for {untrained.GetType().FullName}. Reusing the original optimizer. {ex}");
+            return optimizer;
+        }
+
+        copy.CallerChoseModelLoss = _configuredLossFunction is not null;
+        if (_cacheConfig is not null) copy.ApplyCacheConfiguration(_cacheConfig);
+        if (_regularization is not null) copy.SetRegularization(_regularization);
+        if (_mixedPrecisionConfig is not null && trained.IsMixedPrecisionEnabled)
+        {
+            copy.EnableMixedPrecision(ResolveMixedPrecisionConfig(_mixedPrecisionConfig));
+        }
+
+        return copy;
     }
 
     /// <summary>
@@ -3397,6 +3488,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         ApplyStreamingRegularization();
         ApplyDiffusionOptimizer();
 
+        RejectUnappliedDistributedSettings();
         var distBackend = ResolveStreamingDistributedBackend();
         if (distBackend is not null && !distBackend.IsInitialized)
         {
@@ -4775,7 +4867,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 postTrainingStageRanAfterQat = true;
             }
 
-            resultModel = WrapStreamingModelForDistributed(_model, distBackend);
+            // The finished model outlives the build, so it gets the caller's backend.
+            resultModel = WrapStreamingModelForDistributed(_model, ResolveConfiguredBackend());
         }
         finally
         {
@@ -5178,7 +5271,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         OptimizationInputData<T, TInput, TOutput>? evaluationData = null,
         long? maxSteps = null)
     {
-        var effectiveOpt = (_optimizer ?? resolvedOptimizer) as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>;
+        var effectiveOpt = (resolvedOptimizer ?? _optimizer) as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>;
         if (effectiveOpt is not null
             && neuralNetwork is NeuralNetworks.NeuralNetworkBase<T> neuralNetworkBase)
         {
@@ -5195,6 +5288,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int configuredBatchSize = ResolveConfiguredDirectBatchSize(defaultBatchSize: 32);
         int batchSize = Math.Min(Math.Max(1, configuredBatchSize), Math.Max(1, rows));
         int iterations = 0;
+        var processes = (effectiveOpt as OptimizerBase<T, TInput, TOutput>)?.DataParallel;
+        if (processes is not null)
+        {
+            processes.Begin(model, (TInput)(object)xTrain, configuredSeed: null);
+            batchSize = processes.GlobalBatchSize(Math.Max(1, configuredBatchSize), rows);
+        }
+
         // The batches come from xTrain: a model whose objective is defined over the whole training set (GloVe's
         // corpus counts, Hopfield's Hebbian sums) reads it there, so its fit does not depend on the batch size.
         using var trainingSetScope = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(rows, new object(), xTrain);
@@ -5208,16 +5308,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 int end = Math.Min(start + batchSize, rows);
                 var batchRows = new int[end - start];
                 for (int j = 0; j < batchRows.Length; j++) batchRows[j] = start + j;
-                neuralNetwork.Train(GatherRows(xTrain, batchRows), GatherRows(yTrain, batchRows));
+                if (processes is not null) TrainSharedBatch(processes, GatherRows(xTrain, batchRows), GatherRows(yTrain, batchRows));
+                else neuralNetwork.Train(GatherRows(xTrain, batchRows), GatherRows(yTrain, batchRows));
                 lossSum = AddLossScalars(lossSum, neuralNetwork.GetLastLoss());
                 batches++;
                 iterations++;
             }
 
             T meanLoss = numOps.Divide(lossSum, numOps.FromDouble(Math.Max(1, batches)));
-            if (!run.EndEpoch(epoch, meanLoss, () => neuralNetwork.HasValidationScore
+            bool stop = !run.EndEpoch(epoch, meanLoss, () => neuralNetwork.HasValidationScore
                     ? ComputeMeanSquaredError(neuralNetwork.Predict(xTrain), yTrain, numOps)
-                    : meanLoss))
+                    : meanLoss);
+            if (processes?.Any(stop) ?? stop)
             {
                 break;
             }
@@ -5230,6 +5332,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             BestSolution = model,
             Iterations = iterations,
         };
+
+        void TrainSharedBatch(DistributedTraining.DataParallelRun<T, TInput, TOutput> shared, Tensor<T> x, Tensor<T> y)
+        {
+            if (effectiveOpt is null || neuralNetwork is not NeuralNetworks.NeuralNetworkBase<T> network)
+            {
+                throw new NotSupportedException(
+                    $"{neuralNetwork.GetType().Name} cannot be trained on several processes together with mixed precision " +
+                    "or memory settings. Remove those settings, or train in one process.");
+            }
+
+            shared.NetworkStep(network, x, y, effectiveOpt);
+        }
     }
 
     /// <summary>
@@ -5701,6 +5815,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             federatedClientRanges = aggregated.ClientRanges;
         }
 
+        RejectUnappliedDistributedSettings();
+        var processes = _inMemoryProcesses;
+        RejectInMemoryTrainersOnMultipleProcesses(processes);
+        (x, y) = ShareInMemoryRows(processes, x, y);
+
         // Convert and validate inputs
         int xSamples = ConversionsHelper.GetSampleCount<T, TInput>(x);
         int ySamples = ConversionsHelper.GetSampleCount<T, TOutput>(y);
@@ -5937,11 +6056,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // initial parameters along the gradient, which replaces the model's fit with a far worse one and reports no
         // error (#2759: ridge regression R2 -1097 under Adam against 0.979 from its closed form). Such a model is
         // trained through its Train whatever gradient optimizer was configured or would have been the default,
-        // unless the build is federated, distributed or distilling, which are gradient methods by definition.
+        // unless the build is federated or distilling, which are gradient methods by definition. On several processes each
+        // one fits it on all rows, as one process does.
         IOptimizer<T, TInput, TOutput> optimizer;
         bool gradientTrainingRequired = _federatedLearningOptions is not null
-            || _distributedBackend is not null
-            || _distributedConfiguration is not null
             || _knowledgeDistillationOptions is not null
             || _configuredDistillationStrategy is not null;
         bool fitsInTrain = !gradientTrainingRequired
@@ -6099,64 +6217,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             mixedPrecisionStatus = "not requested";
         }
 
-        // Enable distributed training if backend or configuration was explicitly provided
-        if (_distributedBackend != null || _distributedConfiguration != null)
-        {
-            // Use provided backend or default to InMemory for single-process
-            var backend = _distributedBackend ?? new DistributedTraining.InMemoryCommunicationBackend<T>(rank: 0, worldSize: 1);
-
-            // Use provided configuration or create default from backend
-            var shardingConfig = _distributedConfiguration ?? new DistributedTraining.ShardingConfiguration<T>(backend);
-
-            // Check if model/optimizer are already sharded to avoid double-wrapping
-            bool isModelAlreadySharded = _model is DistributedTraining.IShardedModel<T, TInput, TOutput>;
-            bool isOptimizerAlreadySharded = optimizer is DistributedTraining.IShardedOptimizer<T, TInput, TOutput>;
-
-            // Only wrap if not already sharded
-            if (isModelAlreadySharded || isOptimizerAlreadySharded)
-            {
-                // Model or optimizer already sharded - skip wrapping to avoid double-wrapping
-                model = _model;
-                finalOptimizer = optimizer;
-            }
-            else
-            {
-                // Switch on strategy to create appropriate model/optimizer pair
-                (model, finalOptimizer) = _distributedStrategy switch
-                {
-                    DistributedStrategy.DDP => CreateDistributedPair(
-                        new DistributedTraining.DDPModel<T, TInput, TOutput>(_model, shardingConfig),
-                        new DistributedTraining.DDPOptimizer<T, TInput, TOutput>(optimizer, shardingConfig)),
-                    DistributedStrategy.FSDP => CreateDistributedPair(
-                        new DistributedTraining.FSDPModel<T, TInput, TOutput>(_model, shardingConfig),
-                        new DistributedTraining.FSDPOptimizer<T, TInput, TOutput>(optimizer, shardingConfig)),
-                    DistributedStrategy.ZeRO1 => CreateDistributedPair(
-                        new DistributedTraining.ZeRO1Model<T, TInput, TOutput>(_model, shardingConfig),
-                        new DistributedTraining.ZeRO1Optimizer<T, TInput, TOutput>(optimizer, shardingConfig)),
-                    DistributedStrategy.ZeRO2 => CreateDistributedPair(
-                        new DistributedTraining.ZeRO2Model<T, TInput, TOutput>(_model, shardingConfig),
-                        new DistributedTraining.ZeRO2Optimizer<T, TInput, TOutput>(optimizer, shardingConfig)),
-                    DistributedStrategy.ZeRO3 => CreateDistributedPair(
-                        new DistributedTraining.ZeRO3Model<T, TInput, TOutput>(_model, shardingConfig),
-                        new DistributedTraining.ZeRO3Optimizer<T, TInput, TOutput>(optimizer, shardingConfig)),
-                    DistributedStrategy.PipelineParallel => CreateDistributedPair(
-                        new DistributedTraining.PipelineParallelModel<T, TInput, TOutput>(
-                            _model, shardingConfig,
-                            microBatchCount: _pipelineMicroBatchCount,
-                            partitionStrategy: _pipelinePartitionStrategy,
-                            schedule: _pipelineSchedule,
-                            checkpointConfig: _pipelineCheckpointConfig),
-                        new DistributedTraining.PipelineParallelOptimizer<T, TInput, TOutput>(optimizer, shardingConfig)),
-                    DistributedStrategy.TensorParallel => CreateDistributedPair(
-                        new DistributedTraining.TensorParallelModel<T, TInput, TOutput>(_model, shardingConfig),
-                        new DistributedTraining.TensorParallelOptimizer<T, TInput, TOutput>(optimizer, shardingConfig)),
-                    DistributedStrategy.Hybrid => CreateDistributedPair(
-                        new DistributedTraining.HybridShardedModel<T, TInput, TOutput>(_model, shardingConfig),
-                        new DistributedTraining.HybridShardedOptimizer<T, TInput, TOutput>(optimizer, shardingConfig)),
-                    _ => throw new InvalidOperationException($"Unsupported distributed strategy: {_distributedStrategy}")
-                };
-            }
-        }
+        // The optimizer runs its own loop on the plain model and shares its steps with the other processes, if there are
+        // any. The trained model is wrapped for the configured strategy at the end.
+        using var sharedTraining = ConnectOptimizer(processes, optimizer, fitsInTrain);
 
         bool usePartitionedFederatedData = _federatedLearningOptions != null && federatedClientRanges != null;
         int expectedFederatedSampleCount = 0;
@@ -6332,21 +6395,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             // Apply data preparation (SMOTE, outlier removal, etc.) to training data ONLY after split.
             // Applying before split would leak test/validation information via synthetic samples.
-            if (_dataPreparationPipeline != null && _dataPreparationPipeline.Count > 0)
-            {
-                if (XTrain is Matrix<T> trainMatrix && yTrain is Vector<T> trainVector)
-                {
-                    var (prepX, prepY) = _dataPreparationPipeline.FitResample(trainMatrix, trainVector);
-                    XTrain = (TInput)(object)prepX;
-                    yTrain = (TOutput)(object)prepY;
-                }
-                else if (XTrain is Tensor<T> trainTensor && yTrain is Tensor<T> trainYTensor)
-                {
-                    var (prepX, prepY) = _dataPreparationPipeline.FitResampleTensor(trainTensor, trainYTensor);
-                    XTrain = (TInput)(object)prepX;
-                    yTrain = (TOutput)(object)prepY;
-                }
-            }
+            (XTrain, yTrain) = ResampleTrainingRows(XTrain, yTrain);
 
             // TARGET scaling (ConfigureTargetScaling): fit on TRAINING targets only, transform val/test
             // into the same scaled space so in-build metrics compare like-with-like. Predict inverse-
@@ -6626,6 +6675,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
+        RequireSamePreparedRows(processes, XTrain, yTrain, XVal, yVal);
+
         // Start training monitor session
         if (_trainingMonitor is not null)
         {
@@ -6639,6 +6690,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     ["start_time"] = trainingStartTime
                 });
         }
+
+        ShareStartingWeights(processes, model);
+        KeepUntrainedModelForFolds();
 
         // ============================================================================
         // Hyperparameter Optimization (if configured)
@@ -6660,67 +6714,84 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     _trainingMonitor.LogMessage(monitorSessionId, LogLevel.Info, "Starting hyperparameter optimization...");
                 }
 
+                // The trials are scored with an error. A search that looks for the highest value gets it negated.
+                bool negates = _hyperparameterOptimizer
+                    is HyperparameterOptimization.HyperparameterOptimizerBase<T, TInput, TOutput> { LooksForHighest: true };
+                T Score(T error)
+                {
+                    double value = Convert.ToDouble(error);
+                    if (double.IsNaN(value) || double.IsInfinity(value)) error = numOps.MaxValue;
+                    return negates ? numOps.Negate(error) : error;
+                }
+
                 // Create objective function that trains the model and returns validation loss
                 T ObjectiveFunction(Dictionary<string, object> trialHyperparameters)
                 {
-                    // Apply trial hyperparameters first so Reset() initializes adaptive state from them
-                    var optimizerOptions = finalOptimizer.GetOptions();
-                    ApplyTrialHyperparameters(optimizerOptions, trialHyperparameters);
-
-                    // Reset optimizer state to reinitialize adaptive parameters from new hyperparameters
-                    finalOptimizer.Reset();
-
-                    // Ensure the optimizer has a model set (required if optimizer was constructed without one)
-                    finalOptimizer.SetModel(model);
-
-                    // Log hyperparameters for this trial to experiment tracker
-                    if (experimentRun is not null)
+                    // Every trial trains its own copy of the configured model, which stays as it is for the final training.
+                    var trialModel = model.DeepCopy();
+                    IOptimizer<T, TInput, TOutput>? trialOptimizer = null;
+                    try
                     {
-                        foreach (var kvp in trialHyperparameters)
+                        trialOptimizer = CreateSearchedOptimizer(finalOptimizer, trialModel, trialHyperparameters);
+
+                        // Log hyperparameters for this trial to experiment tracker
+                        if (experimentRun is not null)
                         {
-                            experimentRun.LogParameter($"hpo_trial_{kvp.Key}", kvp.Value);
+                            foreach (var kvp in trialHyperparameters)
+                            {
+                                experimentRun.LogParameter($"hpo_trial_{kvp.Key}", kvp.Value);
+                            }
                         }
-                    }
 
-                    // Train with current hyperparameters
-                    RequireOptimizerTrainsObjective(finalOptimizer, model, XTrain, yTrain);
+                        // Train with current hyperparameters
+                        RequireOptimizerTrainsObjective(trialOptimizer, trialModel, XTrain, yTrain);
 #pragma warning disable CS8604 // XVal/yVal/XTest/yTest assigned by DataSplitter.Split
-                    OptimizationResult<T, TInput, TOutput> trialResult;
-                    // Zero-alloc training scope (#1804): reuse Engine-op scratch across the trial's steps.
-                    using (var __trainArena = AiDotNet.Tensors.Helpers.TensorArena.Create())
-                    {
-                        trialResult = finalOptimizer.Optimize(
-                            OptimizerHelper<T, TInput, TOutput>.CreateOptimizationInputData(
-                                XTrain, yTrain, XVal, yVal, XTest, yTest));
-                    }
+                        OptimizationResult<T, TInput, TOutput> trialResult;
+                        // Zero-alloc training scope (#1804): reuse Engine-op scratch across the trial's steps.
+                        using (var __trainArena = AiDotNet.Tensors.Helpers.TensorArena.Create())
+                        {
+                            trialResult = trialOptimizer.Optimize(
+                                OptimizerHelper<T, TInput, TOutput>.CreateOptimizationInputData(
+                                    XTrain, yTrain, XVal, yVal, XTest, yTest));
+                        }
 #pragma warning restore CS8604
 
-                    // Return validation MSE as objective (minimizing)
-                    if (trialResult.ValidationResult.ErrorStats is not null)
-                    {
-                        return trialResult.ValidationResult.ErrorStats.MSE;
+                        // The validation error, or the training error without validation rows. Neither is a failed trial.
+                        return Score(TrialError(trialResult, XVal, yVal, XTrain, yTrain, convertedX.Columns));
                     }
-
-                    // Fallback to training loss if validation unavailable
-                    if (trialResult.TrainingResult.ErrorStats is not null)
+                    finally
                     {
-                        return trialResult.TrainingResult.ErrorStats.MSE;
+                        try
+                        {
+                            if (ReferenceEquals(trialOptimizer, finalOptimizer))
+                            {
+                                // A non-copyable optimizer is borrowed. Keep its original connection alive.
+                                finalOptimizer.SetModel(model);
+                            }
+                            else
+                            {
+                                if (trialOptimizer is OptimizerBase<T, TInput, TOutput> own)
+                                    own.DataParallel?.Disconnect(own);
+                                if (trialOptimizer is IDisposable disposable) disposable.Dispose();
+                                else if (trialOptimizer is IGradientBasedOptimizer<T, TInput, TOutput> gradient)
+                                    gradient.DisposeGpuState();
+                            }
+                        }
+                        finally
+                        {
+                            if (!ReferenceEquals(trialModel, model)) (trialModel as IDisposable)?.Dispose();
+                        }
                     }
-
-                    // Return maximum value for failed trials to penalize them heavily
-                    // when minimizing (zero would incorrectly indicate perfect performance)
-                    return numOps.MaxValue;
                 }
 
                 // Run hyperparameter optimization
                 // No arena scope here (#1804): the HPO sampler runs no tensor ops of its own;
-                // all actual training happens inside ObjectiveFunction -> finalOptimizer.Optimize,
+                // all actual training happens inside ObjectiveFunction -> trialOptimizer.Optimize,
                 // which is already arena-scoped above. An outer arena here would only redundantly
                 // enclose the per-trial arena.
-                hyperparameterOptimizationResult = _hyperparameterOptimizer.Optimize(
-                    ObjectiveFunction,
-                    _hyperparameterSearchSpace,
-                    _hyperparameterTrials);
+                hyperparameterOptimizationResult = RunSearch(
+                    _hyperparameterOptimizer, _hyperparameterSearchSpace, processes, ObjectiveFunction);
+                if (negates) hyperparameterOptimizationResult = WithNegatedScores(hyperparameterOptimizationResult);
 
                 // Extract best trial information
                 if (hyperparameterOptimizationResult.BestTrial is not null)
@@ -6747,10 +6818,29 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
                 }
 
-                // Reset optimizer for final training
-                finalOptimizer.Reset();
+                // The final training uses the winning values. The configured optimizer gets them too, because the rest of
+                // the build reads its options.
+                if (bestHyperparameters is not null)
+                {
+                    ApplyTrialHyperparameters(finalOptimizer.GetOptions(), bestHyperparameters);
+                    finalOptimizer = CreateSearchedOptimizer(finalOptimizer, model, bestHyperparameters);
+                    // Direct steps, batch sizing and checkpoints must all see the same live optimizer.
+                    // Leave the adopted optimizer's restore callback in place for ReleaseModelOptimizer.
+                    _optimizer = finalOptimizer;
+                    if (_trainsWithModelOptimizer && !ReferenceEquals(optimizer, finalOptimizer)
+                        && model is NeuralNetworks.NeuralNetworkBase<T> winningNetwork
+                        && finalOptimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> winningOptimizer)
+                    {
+                        winningNetwork.SetBaseTrainOptimizer(winningOptimizer);
+                    }
+                }
+                else
+                {
+                    finalOptimizer.Reset();
+                    finalOptimizer.SetModel(model);
+                }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (processes is null)
             {
                 // Hyperparameter optimization is optional - log warning and continue
                 if (_trainingMonitor is not null && monitorSessionId is not null)
@@ -7388,6 +7478,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // the training split as the model sees it (after data preparation, preprocessing and augmentation), never on
         // the validation or test rows, so the result predicts through the defended model.
         optimizationResult.BestSolution = ApplyConfiguredAdversarialDefense(optimizationResult.BestSolution, XTrain, yTrain);
+        ShareTrainedModel(processes, optimizationResult.BestSolution, trainedTogether: sharedTraining is not null);
+        sharedTraining?.Dispose();
 
         var trainingEndTime = DateTime.UtcNow;
         var trainingDuration = trainingEndTime - trainingStartTime;
@@ -7616,6 +7708,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 yTrain);
         }
 
+        optimizationResult.BestSolution = WrapInMemoryModel(optimizationResult.BestSolution);
+
         // Return AiModelResult with CV results, agent data, JIT compilation, reasoning config, and training infrastructure
         var options = new AiModelResultOptions<T, TInput, TOutput>
         {
@@ -7698,7 +7792,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // dropped its argument and AiModelResult.CrossValidationResult stayed null — which its own
         // documentation reads as "cross-validation was not performed", so a caller who asked for it was
         // told it had not run.
-        RunConfiguredCrossValidation(finalResult, preparedX, preparedY, optimizer, rowData);
+        RunConfiguredCrossValidation(finalResult, x, y, optimizer, rowData);
         ComputeConfiguredMetrics(finalResult, optimizationResult.TestResult);
         ComputeClusterEvaluation(finalResult, preparedX, preparedY);
         ComputeFinancialEvaluation(finalResult, optimizationResult.TestResult);
