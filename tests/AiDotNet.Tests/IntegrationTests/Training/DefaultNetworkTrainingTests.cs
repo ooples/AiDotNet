@@ -19,6 +19,7 @@ using AiDotNet.Interfaces;
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.LoRA;
 using AiDotNet.LossFunctions;
+using AiDotNet.Models.Results;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
