@@ -3,7 +3,6 @@ using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
-using AiDotNet.Regression;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Validation;
 using Newtonsoft.Json;
@@ -114,7 +113,7 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
     /// <param name="options">The size and number of the labelsets and the seed; null for the defaults.</param>
     /// <param name="regularization">Regularization method.</param>
     public RAkELClassifier(RAkELOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : this(OwnRegression, options, regularization)
+        : this(LabelCombinationRegression.Marker<T>, options, regularization)
     {
     }
 
@@ -146,10 +145,6 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
 
     private RAkELOptions<T> LabelsetOptions => (RAkELOptions<T>)Options;
 
-    // Stands for the built-in regression, which is fitted for all combinations at once and is no IClassifier.
-    private static IClassifier<T> OwnRegression()
-        => throw new InvalidOperationException("The built-in regression is fitted without a classifier.");
-
     /// <summary>
     /// Core training implementation for RAkEL.
     /// </summary>
@@ -162,7 +157,7 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
         var random = (LabelsetOptions.RandomSeed ?? LabelsetOptions.Seed) is { } seed
             ? RandomHelper.CreateSeededRandom(seed)
             : RandomHelper.CreateSecureRandom();
-        bool own = _classifierFactory.Equals((Func<IClassifier<T>>)OwnRegression);
+        bool own = LabelCombinationRegression.IsMarker(_classifierFactory);
         var classifiers = new List<IClassifier<T>>();
 
         // Generate random labelsets
@@ -215,7 +210,7 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
 
             if (own)
             {
-                _labelsetWeights.Add(FitCombinations(rows, numSamples, features.Columns, trueClasses, numClasses));
+                _labelsetWeights.Add(LabelCombinationRegression.Fit<T>(rows, features.Columns, trueClasses, numClasses));
             }
             else if (numClasses > 1)
             {
@@ -226,22 +221,6 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
         }
 
         _labelsetClassifiers = classifiers.ToArray();
-    }
-
-    /// <summary>
-    /// [x | 1]: the first NumFeatures columns of <paramref name="x"/> followed by a bias column.
-    /// </summary>
-    private Tensor<T> AugmentWithBias(Matrix<T> x)
-    {
-        var features = Tensor<T>.FromMatrix(x);
-        if (x.Columns != NumFeatures)
-        {
-            features = features.Slice(1, 0, NumFeatures);
-        }
-
-        var ones = new Tensor<T>(new[] { x.Rows, 1 });
-        Engine.TensorFill(ones, NumOps.One);
-        return Engine.TensorConcatenate(new[] { features, ones }, 1);
     }
 
     private Tensor<T> CombinationProbabilities(IClassifier<T> classifier, Matrix<T> input, int combinations)
@@ -265,30 +244,6 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
     {
         int[] indices = Array.ConvertAll(DoubleArrays.From(predicted), k => (int)Math.Round(k));
         return Engine.TensorOneHot<T>(new Tensor<int>(indices, new[] { indices.Length }), combinations);
-    }
-
-    /// <summary>
-    /// Fits logistic regression over the label combinations, with an L2 penalty of 1 (scikit-learn's default) and up to 1000 iterations.
-    /// The result is [features + 1, combinations] with the intercepts in the last row.
-    /// </summary>
-    private static Matrix<T> FitCombinations(double[] rows, int count, int features, int[] combinationOfRow, int combinations)
-    {
-        var weights = new double[(features + 1) * combinations];
-        if (count > 0 && combinations > 1)
-        {
-            var fit = LogisticFit.Fit(rows, count, features, combinationOfRow, combinations, weights: null,
-                new LogisticFitSettings { MaxIterations = 1000 });
-            int outputs = fit.Intercepts.Length;
-            for (int o = 0; o < outputs; o++)
-            {
-                // With two combinations there is one output, for the second; the first keeps weights of zero.
-                int column = combinations - outputs + o;
-                for (int f = 0; f < features; f++) weights[f * combinations + column] = fit.Coefficients[o * features + f];
-                weights[features * combinations + column] = fit.Intercepts[o];
-            }
-        }
-
-        return DoubleArrays.ToMatrix<T>(weights, features + 1, combinations);
     }
 
     /// <summary>
@@ -396,7 +351,6 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
         }
 
         var engine = Engine;
-        var augmented = AugmentWithBias(input);
         var labelVotes = new Tensor<T>(new[] { numSamples, NumLabels });
 
         // Accumulate votes from each labelset classifier
@@ -418,7 +372,7 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
 
             // Without weights a classifier of the caller's was trained, or none when every row had the same combination.
             var probs = ls < _labelsetWeights.Count
-                ? engine.Softmax(engine.TensorMatMul(augmented, Tensor<T>.FromMatrix(_labelsetWeights[ls])), 1)
+                ? LabelCombinationRegression.Probabilities(input, _labelsetWeights[ls])
                 : numClasses == 1
                     ? Certain(new Vector<T>(numSamples), 1)
                     : CombinationProbabilities(_labelsetClassifiers[nextClassifier++], input, numClasses);

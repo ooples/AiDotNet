@@ -126,6 +126,38 @@ public class LabelChainPaperTests
         var sets = new RAkELClassifier<double>();
         sets.Train(Rows(c, "x"), Rows(c, "y"));
         Near(Rows(c, "powersetProbabilities"), sets.PredictMultiLabelProbabilities(Rows(c, "q")), 1e-3);
+
+        var powerset = new LabelPowerset<double>();
+        powerset.Train(Rows(c, "x"), Rows(c, "y"));
+        Near(sets.PredictMultiLabelProbabilities(Rows(c, "q")), powerset.PredictMultiLabelProbabilities(Rows(c, "q")), 1e-12);
+    }
+
+    [Fact]
+    public void Gradient_of_the_default_powerset_is_the_slope_of_its_loss()
+    {
+        var c = Case("iris");
+        var (x, y) = (Rows(c, "x"), Rows(c, "y"));
+        var model = new LabelPowerset<double>();
+        model.Train(x, y);
+        var gradient = model.ComputeGradients(x, y);
+        var parameters = model.GetParameters();
+        Assert.Equal(parameters.Length, gradient.Length);
+
+        // One step down the slope lowers the loss by the step times the squared length of the gradient.
+        const double Step = 1e-6;
+        double before = CombinationLoss(model, x, y), expected = gradient.ToArray().Sum(g => g * g) * Step;
+        model.ApplyGradients(gradient, Step);
+        Assert.True(Math.Abs(before - CombinationLoss(model, x, y) - expected) <= 0.01 * expected);
+    }
+
+    // Mean cross-entropy for one-hot labels, where every combination is one label.
+    private static double CombinationLoss(LabelPowerset<double> model, Matrix<double> x, Matrix<double> y)
+    {
+        var probabilities = model.PredictMultiLabelProbabilities(x);
+        double sum = 0.0;
+        for (int i = 0; i < y.Rows; i++)
+            for (int j = 0; j < y.Columns; j++) sum -= y[i, j] * Math.Log(probabilities[i, j]);
+        return sum / y.Rows;
     }
 
     [Fact]
@@ -158,6 +190,8 @@ public class LabelChainPaperTests
             var pairs = new (MultiLabelClassifierBase<double> Trained, MultiLabelClassifierBase<double> Opened)[]
             {
                 (new BinaryRelevance<double>(link), new BinaryRelevance<double>()),
+                (new LabelPowerset<double>(), new LabelPowerset<double>()),
+                (new LabelPowerset<double>(() => new KNeighborsClassifier<double>()), new LabelPowerset<double>()),
                 (new ClassifierChainClassifier<double>(link, new ClassifierChainOptions<double> { Order = Order(c) }), new ClassifierChainClassifier<double>()),
                 (new RAkELClassifier<double>(new RAkELOptions<double> { RandomSeed = 1 }), new RAkELClassifier<double>()),
             };
@@ -355,6 +389,7 @@ public class LabelChainPaperTests
     [InlineData("chain")]
     [InlineData("own regression")]
     [InlineData("neighbors")]
+    [InlineData("powerset")]
     public void The_builder_trains_saves_and_loads_models_with_several_labels(string kind)
     {
         var c = Case("several labels");
@@ -364,6 +399,7 @@ public class LabelChainPaperTests
         {
             "chain" => new ClassifierChainClassifier<double>(DefaultLink, Options(c)),
             "neighbors" => new RAkELClassifier<double>(() => new KNeighborsClassifier<double>(), sets),
+            "powerset" => new LabelPowerset<double>(),
             _ => new RAkELClassifier<double>(sets),
         };
         var direct = Create();

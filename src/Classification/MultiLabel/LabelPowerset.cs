@@ -98,8 +98,16 @@ public partial class LabelPowerset<T> : MultiLabelClassifierBase<T>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
+        // Files of earlier versions hold the classifier without its type. The default was Gaussian naive Bayes then. They are only
+        // read: this entry stays empty in new files, and the next one names the type.
+        Func<IClassifier<T>> earlier = LabelCombinationRegression.IsMarker(_classifierFactory)
+            ? () => new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>()
+            : _classifierFactory;
         state.DeclareChild<IClassifier<T>>(
-            "LabelPowerset.Classifier", () => _classifier, classifier => _classifier = classifier, _classifierFactory);
+            "LabelPowerset.Classifier", () => null, classifier => _classifier = classifier ?? _classifier, earlier);
+        state.DeclareChild<IClassifier<T>>(
+            "LabelPowerset.TypedClassifier", () => _classifier, classifier => _classifier = classifier,
+            (Type _) => LabelCombinationRegression.IsMarker(_classifierFactory) ? null : _classifierFactory());
         state.DeclareAfterRestore("LabelPowerset.$classifier", InvalidateParameterComponents);
     }
 
@@ -108,14 +116,20 @@ public partial class LabelPowerset<T> : MultiLabelClassifierBase<T>
     protected override void RegisterComponents()
     {
         RegisterParameterComponent(_classifier);
+        if (_combinationWeights.Rows > 0)
+        {
+            RegisterParameterComponent(
+                "combination-weights",
+                new AiDotNet.Models.Parameters.MatrixCollectionParameterSource<T>(() => new List<Matrix<T>> { _combinationWeights }));
+        }
     }
     #region Fields
 
     /// <summary>
-    /// Initializes a new instance with default settings using Gaussian Naive Bayes as the base classifier.
+    /// Initializes a new instance with default settings using logistic regression as the base classifier.
     /// </summary>
     public LabelPowerset()
-        : this(() => new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>())
+        : this(LabelCombinationRegression.Marker<T>)
     {
     }
 
@@ -135,6 +149,9 @@ public partial class LabelPowerset<T> : MultiLabelClassifierBase<T>
     /// The trained multi-class classifier.
     /// </summary>
     private IClassifier<T>? _classifier;
+
+    /// <summary>The weights of the default regression, or empty when a classifier of the caller's was trained.</summary>
+    private Matrix<T> _combinationWeights = new Matrix<T>(0, 0);
 
     /// <summary>
     /// Maps class indices to label combinations.
@@ -222,9 +239,21 @@ public partial class LabelPowerset<T> : MultiLabelClassifierBase<T>
         // Transform multi-label y into single-label class indices
         var transformedY = TransformToClassLabels(y);
 
-        // Train multi-class classifier
-        _classifier = _classifierFactory();
-        _classifier.Train(x, transformedY);
+        if (LabelCombinationRegression.IsMarker(_classifierFactory))
+        {
+            _classifier = null;
+            int[] combinations = Array.ConvertAll(DoubleArrays.From(transformedY), k => (int)Math.Round(k));
+            _combinationWeights = LabelCombinationRegression.Fit<T>(DoubleArrays.From(x), x.Columns, combinations, _numCombinations);
+        }
+        else
+        {
+            // Train multi-class classifier
+            _combinationWeights = new Matrix<T>(0, 0);
+            _classifier = _classifierFactory();
+            _classifier.Train(x, transformedY);
+        }
+
+        InvalidateParameterComponents();
     }
 
     /// <summary>
@@ -425,7 +454,7 @@ public partial class LabelPowerset<T> : MultiLabelClassifierBase<T>
     /// </remarks>
     public override Matrix<T> PredictMultiLabelProbabilities(Matrix<T> input)
     {
-        if (_classifier is null || _classToLabels is null)
+        if ((_classifier is null && _combinationWeights.Rows == 0) || _classToLabels is null)
         {
             throw new InvalidOperationException("Model must be trained before making predictions.");
         }
@@ -436,7 +465,10 @@ public partial class LabelPowerset<T> : MultiLabelClassifierBase<T>
         }
 
         var engine = Engine;
-        if (ClassifierProbabilities.Predict<T>(_classifier, input) is { } classProbs)
+        var classProbs = _classifier is null
+            ? LabelCombinationRegression.Probabilities(input, _combinationWeights).ToMatrix()
+            : ClassifierProbabilities.Predict<T>(_classifier, input);
+        if (classProbs is not null)
         {
             // Use class probabilities to compute label probabilities:
             // P(label) = sum of the probabilities of classes that include that label
@@ -457,7 +489,8 @@ public partial class LabelPowerset<T> : MultiLabelClassifierBase<T>
         }
 
         // Fall back to hard predictions: the labels of the predicted class (unknown classes give no labels)
-        var predictions = _classifier.Predict(input);
+        var classifier = _classifier ?? throw new InvalidOperationException("Model must be trained before making predictions.");
+        var predictions = classifier.Predict(input);
         var classValues = engine.TensorArange<T>(0, _numCombinations + 1);
         var rows = engine.TensorSubtractScalar(
             engine.TensorSearchSorted(classValues, predictions.AsTensor(), true), 1);
@@ -507,7 +540,7 @@ public partial class LabelPowerset<T> : MultiLabelClassifierBase<T>
     /// </remarks>
     public override Vector<T> ComputeGradients(Matrix<T> input, Matrix<T> target, ILossFunction<T>? lossFunction = null)
     {
-        if (_classifier is null || _labelsToClass is null)
+        if ((_classifier is null && _combinationWeights.Rows == 0) || _labelsToClass is null)
         {
             return new Vector<T>(0);
         }
@@ -523,6 +556,11 @@ public partial class LabelPowerset<T> : MultiLabelClassifierBase<T>
                 throw new ArgumentException($"Label combination '{key}' was not seen during training.", nameof(target));
             }
             classIndices[i] = classIdx;
+        }
+
+        if (_classifier is null)
+        {
+            return LabelCombinationRegression.Gradient(input, classIndices, _combinationWeights);
         }
 
         var classTargets = ClassIndexValues(classIndices, _numCombinations);
@@ -542,6 +580,12 @@ public partial class LabelPowerset<T> : MultiLabelClassifierBase<T>
     /// </remarks>
     public override void ApplyGradients(Vector<T> gradients, T learningRate)
     {
+        if (_classifier is null)
+        {
+            base.ApplyGradients(gradients, learningRate);
+            return;
+        }
+
         (_classifier as IGradientComputable<T, Matrix<T>, Vector<T>>)?.ApplyGradients(gradients, learningRate);
     }
 
