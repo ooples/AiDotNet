@@ -101,7 +101,7 @@ internal readonly struct DetectionImageTransform
     internal int Right { get; }
 
     private DetectionImageTransform(int imageHeight, int imageWidth, int resizedHeight, int resizedWidth,
-        int bottom, int right, PixelInterpolation interpolation = PixelInterpolation.OpenCv)
+        int bottom, int right, PixelInterpolation interpolation)
     {
         _interpolation = interpolation;
         (_imageHeight, _imageWidth) = (imageHeight, imageWidth);
@@ -144,7 +144,7 @@ internal readonly struct DetectionImageTransform
 
         if (mode != ImageResizeMode.Stretch)
             throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown image resize mode.");
-        return new DetectionImageTransform(imageHeight, imageWidth, RoundUp(inputHeight), RoundUp(inputWidth), 0, 0);
+        return new DetectionImageTransform(imageHeight, imageWidth, RoundUp(inputHeight), RoundUp(inputWidth), 0, 0, interpolation);
     }
 
     private static int RoundUp(int size) => checked((size + Stride - 1) / Stride * Stride);

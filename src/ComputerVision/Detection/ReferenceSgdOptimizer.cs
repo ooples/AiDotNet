@@ -50,11 +50,19 @@ internal sealed class ReferenceSgdOptimizer<T> : MomentumOptimizer<T, Tensor<T>,
             if (_weightDecay != 0)
                 gradient = Engine.TensorAdd(gradient, Engine.TensorMultiplyScalar(parameter, NumOps.FromDouble(_weightDecay)));
 
-            // The first step's velocity is the gradient itself.
-            var velocity = _velocity.TryGetValue(parameter, out var previous)
-                ? Engine.TensorAdd(Engine.TensorMultiplyScalar(previous, CurrentMomentum), gradient)
-                : Engine.TensorMultiplyScalar(gradient, NumOps.One);
-            _velocity[parameter] = velocity;
+            // Only the scratch tensors can belong to this step's arena. The velocity survives its rewind.
+            if (!_velocity.TryGetValue(parameter, out var velocity))
+            {
+                using (TensorArena.Suspend())
+                    velocity = CreateOptimizerStateTensor(parameter.Shape.ToArray(),
+                        typeof(T) == typeof(float) && Engine is DirectGpuTensorEngine);
+                _velocity.Add(parameter, velocity);
+                Engine.TensorCopy(gradient, velocity);
+            }
+            else
+            {
+                Engine.TensorCopy(Engine.TensorAdd(Engine.TensorMultiplyScalar(velocity, CurrentMomentum), gradient), velocity);
+            }
 
             Engine.TensorSubtractInPlace(parameter, Engine.TensorMultiplyScalar(velocity, CurrentLearningRate));
         }
