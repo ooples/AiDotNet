@@ -180,24 +180,20 @@ public class TabTransformerOptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets what the network learns when it is pre-trained on rows without answers.</summary>
     /// <value><see cref="TabularPretrainingMethod.ReplacedTokenDetection"/> by default, which the paper uses in its own comparisons.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to TabTransformerNetwork.Pretrain, which TabTransformerNetworkPaperTests covers.")]
     [AiDotNet.Attributes.PaperDefault(TabularPretrainingMethod.ReplacedTokenDetection, Source = "Huang et al. 2020, Secs. 2 and 3 and appendix B")]
     public TabularPretrainingMethod PretrainingMethod { get; set; } = TabularPretrainingMethod.ReplacedTokenDetection;
 
     /// <summary>Gets or sets the share of a row's categorical cells that pre-training replaces or masks.</summary>
     /// <value>0.3 by default, as in the paper. At least one cell of each row is chosen.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to TabTransformerNetwork.Pretrain, which TabTransformerNetworkPaperTests covers.")]
     [AiDotNet.Attributes.PaperDefault(0.3, Source = "Huang et al. 2020, Secs. 2 and 3 and appendix B")]
     public double PretrainingReplacementRate { get; set; } = 0.3;
 
     /// <summary>Gets or sets how often pre-training goes through the rows.</summary>
     /// <value>10 by default. The paper gives no number.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to TabTransformerNetwork.Pretrain, which TabTransformerNetworkPaperTests covers.")]
     public int PretrainingEpochs { get; set; } = 10;
 
     /// <summary>Gets or sets the number of rows in one pre-training step.</summary>
     /// <value>256 by default. The paper gives no number.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to TabTransformerNetwork.Pretrain, which TabTransformerNetworkPaperTests covers.")]
     public int PretrainingBatchSize { get; set; } = 256;
 
     /// <summary>The number of vectors of each categorical column, with the one for missing values, or null for none.</summary>
