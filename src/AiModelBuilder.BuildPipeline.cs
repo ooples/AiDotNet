@@ -2972,7 +2972,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     /// <summary>Whether the data are one sequence <c>[time, features]</c> for the network, which is cut in time order.</summary>
     private bool IsOneSeries(TInput x)
-        => _model is NeuralNetworkBase<T> network && x is Tensor<T> { Rank: 2 } series && network.IsOneSample(series);
+        => _model is NeuralNetworks.NeuralNetworkBase<T> network && x is Tensor<T> { Rank: 2 } series && network.IsOneSample(series);
 
     /// <summary>Refuses one sequence whose target cannot be cut with it.</summary>
     private static void RequireTargetPerStep(TInput x, TOutput y)
@@ -2989,7 +2989,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <summary>Refuses a cut of one sequence into parts the model cannot read as sequences.</summary>
     private void RequireReadableParts(TInput whole, params (string Name, TInput? Data)[] parts)
     {
-        if (_model is not NeuralNetworkBase<T> network || whole is not Tensor<T> series) return;
+        if (_model is not NeuralNetworks.NeuralNetworkBase<T> network || whole is not Tensor<T> series) return;
         foreach (var (name, data) in parts)
         {
             if (data is not Tensor<T> part || (part.Shape[0] > 0 && network.IsOneSample(part))) continue;
