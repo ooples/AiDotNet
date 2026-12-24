@@ -101,6 +101,44 @@ public sealed class BestEpochScoreTests
         public bool Converged(double tolerance) => FitnessChangeBelow(0, 0, tolerance);
     }
 
+    [AiDotNet.Attributes.TensorLayout(TensorAxis.Batch, TensorAxis.Features,
+        Direction = AiDotNet.Attributes.TensorLayoutDirection.Input, BatchOptional = true)]
+    private sealed class DeclaredRows { }
+
+    [Fact]
+    public void HeldOutLoss_RequiresAnExplicitBatchAxis()
+    {
+        Assert.True(Adam.DeclaresLeadingBatch(typeof(DeclaredRows), 2));
+        Assert.False(Adam.DeclaresLeadingBatch(typeof(DeclaredRows), 1));
+        Assert.False(Adam.DeclaresLeadingBatch(typeof(object), 2));
+        using var tagger = Tagger("SpERT");
+        Assert.False(Adam.DeclaresLeadingBatch(tagger.GetType(), 2));
+    }
+
+    [Fact]
+    public void ScoreOverride_ResetsHistoryWhenTwoDifferentMetricsBothMinimize()
+    {
+        var optimizer = new ObservedAdam(new AdamOptions { UseAdaptiveLearningRate = true });
+        var scheduler = Assert.IsType<AiDotNet.LearningRateSchedulers.AdaptiveFitnessScheduler>(optimizer.LearningRateScheduler);
+        var first = new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>();
+        var restoreFirst = optimizer.UseFitnessCalculator(first);
+        optimizer.Observe(1);
+        double before = optimizer.GetCurrentLearningRate();
+        var restoreSecond = optimizer.UseFitnessCalculator(
+            new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>());
+        optimizer.Observe(5);
+        double advanced = optimizer.GetCurrentLearningRate();
+        Assert.True(advanced < before);
+        restoreSecond();
+        Assert.Equal(advanced, optimizer.GetCurrentLearningRate());
+        var restoreSame = optimizer.UseFitnessCalculator(first);
+        optimizer.Observe(2);
+        Assert.True(optimizer.GetCurrentLearningRate() > advanced);
+        restoreSame();
+        restoreFirst();
+        Assert.Equal(3, scheduler.CurrentStep);
+    }
+
     [Fact]
     public void ScoreOverride_PreservesTheAdvancedRateAndStep()
     {

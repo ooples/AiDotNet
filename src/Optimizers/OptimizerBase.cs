@@ -996,12 +996,28 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         }
     }
 
+    // A target per token also matches input.Shape[0]. Only split when every matching
+    // input layout agrees that axis zero represents independent samples.
+    internal static bool DeclaresLeadingBatch(Type modelType, int rank)
+    {
+        bool matched = false;
+        foreach (var layout in ShapeInference.InputLayouts(modelType))
+        {
+            var axes = layout.AxesForRank(rank);
+            if (axes is null) continue;
+            if (axes.Length == 0 || axes[0] != AiDotNet.Enums.TensorAxis.Batch) return false;
+            matched = true;
+        }
+        return matched;
+    }
+
     // The loss in chunks of EvaluationBatchSize rows, as predictions are made, so its memory is that of one chunk.
     private T MeanHeldOutLoss(
         NeuralNetworks.NeuralNetworkBase<T> network, ILossFunction<T> loss, Tensor<T> input, Tensor<T> target)
     {
         int rows = input.Rank > 1 ? input.Shape[0] : 1;
-        bool splits = rows > 1 && target.Rank > 0 && target.Shape[0] == rows;
+        bool splits = rows > 1 && target.Rank > 0 && target.Shape[0] == rows
+            && DeclaresLeadingBatch(network.GetType(), input.Rank);
         while (true)
         {
             int chunk = Math.Max(1, Math.Min(EvaluationBatchSize, _heldOutRows));
