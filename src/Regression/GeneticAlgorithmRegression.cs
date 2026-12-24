@@ -56,7 +56,7 @@ namespace AiDotNet.Regression;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
     [ResearchPaper("Adaptation in Natural and Artificial Systems", "https://doi.org/10.7551/mitpress/1090.001.0001")]
-public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
+public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>, ITrainingEpochReporter<T>
 {
     /// <summary>
     /// Configuration options for the genetic algorithm optimizer.
@@ -84,6 +84,22 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
     /// </summary>
     [FittedParameter]
     private IFullModel<T, Matrix<T>, Vector<T>>? _bestModel;
+
+    [Newtonsoft.Json.JsonIgnore]
+    private Func<TrainingProgress<T>, bool>? _generationCallback;
+
+    /// <summary>
+    /// Gets or sets a function that is called after every generation with the best squared error so far on standardized
+    /// data. When it returns false, the evolution stops there and the model keeps the best solution found.
+    /// </summary>
+    /// <remarks>
+    /// The builder sets this for its training callbacks, monitor, stopping criterion and cancellation. It is not saved.
+    /// </remarks>
+    Func<TrainingProgress<T>, bool>? ITrainingEpochReporter<T>.TrainingEpochCallback
+    {
+        get => _generationCallback;
+        set => _generationCallback = value;
+    }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="GeneticAlgorithmRegression{T}"/> class.
@@ -146,8 +162,8 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
     /// <param name="y">A vector of target values corresponding to each sample in x.</param>
     /// <remarks>
     /// <para>
-    /// This method trains the Genetic Algorithm Regression model by first preprocessing the data, then splitting it
-    /// into training, validation, and test sets, and finally using a genetic algorithm to find the optimal model
+    /// This method trains the Genetic Algorithm Regression model by first preprocessing and standardizing the data
+    /// and then using a genetic algorithm to find the optimal model
     /// parameters. The genetic algorithm evolves a population of potential solutions over multiple generations,
     /// gradually improving the model's fit to the training data.
     /// </para>
@@ -194,24 +210,11 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
             : x;
         var preprocessedY = y;
 
-        // Split the data using the base class options. Each split needs at least one row: a
-        // proportional split alone empties the validation or test set on small inputs.
         int totalSamples = preprocessedX.Rows;
         if (totalSamples < 3)
         {
             throw new ArgumentException(
-                $"Genetic algorithm regression needs at least 3 samples to form " +
-                $"train/validation/test splits, but received {totalSamples}.", nameof(x));
-        }
-
-        int trainSize = Math.Max(1, (int)(totalSamples * 0.7));  // 70% training
-        int valSize = Math.Max(1, (int)(totalSamples * 0.15));   // 15% validation
-        int testSize = totalSamples - trainSize - valSize;
-
-        if (testSize < 1)
-        {
-            testSize = 1;
-            trainSize = totalSamples - valSize - testSize;
+                $"Genetic algorithm regression needs at least 3 samples, but received {totalSamples}.", nameof(x));
         }
 
         // The genes start in [-1, 1] and mutate by about 0.1, so the evolution runs on standardized data: every feature
@@ -240,25 +243,15 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
             standardizedY[i] = (yData[i] - yCenter) / yScale;
         }
 
-        // The rows are split at random (seeded by Options.Seed), not in their given order: with sorted input the
-        // first 70% never covered the last 30% of the range.
-        var order = new int[totalSamples];
-        for (int i = 0; i < totalSamples; i++) order[i] = i;
-        var random = AiDotNet.Helpers.FitSeed.Start(Options.Seed, out int usedSeed);
+        // The evolution is the fit, so it is scored on every row. Holding rows back for a validation score would take them
+        // from the fit without anything to choose by it: the model is linear, and held-out scores come from the caller.
+        int usedSeed = AiDotNet.Helpers.FitSeed.Choose(Options.Seed);
         UsedSeed = usedSeed;
-        for (int i = totalSamples - 1; i > 0; i--)
-        {
-            int j = random.Next(i + 1);
-            (order[i], order[j]) = (order[j], order[i]);
-        }
 
-        // Without an intercept every split is mirrored, (x, y) and (-x, -y): the evolved VectorModel always carries a
+        // Without an intercept the rows are mirrored, (x, y) and (-x, -y): the evolved VectorModel always carries a
         // bias of its own, and on mirrored data the squared error is 2 sum (y - x b)^2 + 2 m c^2 for bias c, so the
         // bias's optimum is exactly 0 and every coefficient's optimum is the no-intercept least-squares one.
-        bool mirror = !HasIntercept;
-        var (xTrain, yTrain) = StandardizedRows(standardizedX, standardizedY, columns, order, 0, trainSize, mirror);
-        var (xVal, yVal) = StandardizedRows(standardizedX, standardizedY, columns, order, trainSize, valSize, mirror);
-        var (xTest, yTest) = StandardizedRows(standardizedX, standardizedY, columns, order, trainSize + valSize, testSize, mirror);
+        var (xFit, yFit) = StandardizedRows(standardizedX, standardizedY, columns, totalSamples, !HasIntercept);
 
         // The candidate is a VectorModel over the standardized features. Its parameter vector is
         // [b_1 .. b_p, bias]: the bias is its own Intercept, added to every prediction, so no column of ones is needed.
@@ -269,7 +262,23 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
         };
         _optimizer = new GeneticAlgorithmOptimizer<T, Matrix<T>, Vector<T>>(standardizedModel, runOptions);
 
-        var result = _optimizer.Optimize(OptimizerHelper<T, Matrix<T>, Vector<T>>.CreateOptimizationInputData(xTrain, yTrain, xVal, yVal, xTest, yTest));
+        if (_generationCallback is { } callback)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            _optimizer.SetEpochProgressCallback((generation, error) => callback(new TrainingProgress<T>(
+                generation, runOptions.MaxGenerations, error, metrics: null, elapsed: watch.Elapsed)));
+        }
+
+        AiDotNet.Models.Results.OptimizationResult<T, Matrix<T>, Vector<T>> result;
+        try
+        {
+            result = _optimizer.Optimize(
+                OptimizerHelper<T, Matrix<T>, Vector<T>>.CreateOptimizationInputData(xFit, yFit, xFit, yFit, xFit, yFit));
+        }
+        finally
+        {
+            _optimizer.SetEpochProgressCallback(null);
+        }
 
         var evolved = (result.BestSolution as IParameterizable<T, Matrix<T>, Vector<T>>)?.GetParameters() ?? new Vector<T>(columns + 1);
         double[] genes = evolved.AsTensor().Contiguous().Cast<double>().ToArray();
@@ -341,23 +350,21 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
     }
 
     /// <summary>
-    /// The rows order[start .. start + selected) of the standardized data, as a feature matrix and a target vector;
-    /// with <paramref name="mirror"/> each row is followed (after the block) by its negation (-x, -y).
+    /// The rows of the standardized data as a feature matrix and a target vector; with <paramref name="mirror"/> the
+    /// block of rows is followed by its negation (-x, -y).
     /// </summary>
-    private static (Matrix<T> X, Vector<T> Y) StandardizedRows(double[] x, double[] y, int columns, int[] order, int start,
-        int selected, bool mirror)
+    private static (Matrix<T> X, Vector<T> Y) StandardizedRows(double[] x, double[] y, int columns, int rows, bool mirror)
     {
-        int count = mirror ? 2 * selected : selected;
+        int count = mirror ? 2 * rows : rows;
         var xs = new double[count * columns];
         var ys = new double[count];
-        for (int r = 0; r < selected; r++)
+        for (int row = 0; row < rows; row++)
         {
-            int row = order[start + r];
-            Array.Copy(x, row * columns, xs, r * columns, columns);
-            ys[r] = y[row];
+            Array.Copy(x, row * columns, xs, row * columns, columns);
+            ys[row] = y[row];
             if (mirror)
             {
-                int m = selected + r;
+                int m = rows + row;
                 for (int j = 0; j < columns; j++) xs[m * columns + j] = -x[row * columns + j];
                 ys[m] = -y[row];
             }
