@@ -130,9 +130,6 @@ public static partial class CompiledTapeTrainingStep<T>
         internal int planOptimizerStep = -1;
         internal System.Collections.Generic.HashSet<AiDotNet.Tensors.Engines.Compilation.OptimizerType>? fusedUnavailableTypes;
         internal System.Exception? lastFallbackException;
-        // The last call declined because no compiled plan can replay the closure objective this step (see
-        // LastFallbackWasUnreplayableClosureStep).
-        internal bool lastFallbackUnreplayableClosureStep;
         // Unexpected replay-contract failures are surfaced without an automatic eager route.
         internal List<(Tensor<T> Input, Tensor<T> Target)>? persistentByShape;
         internal int[]? cachedCompositeShapeKey;
@@ -585,13 +582,6 @@ public static partial class CompiledTapeTrainingStep<T>
 
     internal static bool WasLastDistributedReplayEvaluated()
         => CurrentState.distributedReplayEvaluated;
-
-    /// <summary>
-    /// Whether the last call declined because no compiled plan can replay the closure objective this step: its probe
-    /// aborted (the objective read its own forward on the host) or was unsignable, its data could not be copied into
-    /// the matching plan, or it drew a signature past the per-lifecycle cap. The configured plan itself is intact.
-    /// </summary>
-    internal static bool LastFallbackWasUnreplayableClosureStep => CurrentState.lastFallbackUnreplayableClosureStep;
 
     // Optimizer invariants are checked before either execution route can update parameters.
     // Frozen optimizer inputs shared by compiled replay and explicitly declared graph breaks.
@@ -1919,14 +1909,12 @@ public static partial class CompiledTapeTrainingStep<T>
         if (!PlanSupportsContinueOptimizer())
         {
             Fd("closure objective needs ICompiledTrainingPlan.ContinueOptimizerFrom, which the linked Tensors build lacks");
-            CurrentState.lastFallbackUnreplayableClosureStep = true;
             _lastFallbackException = new InvalidOperationException("The linked training plan has no optimizer-continuation replay contract.");
             return false;
         }
         if (closure.UnsignableReason is { } unsignable)
         {
             Fd("closure objective is unsignable: " + unsignable);
-            CurrentState.lastFallbackUnreplayableClosureStep = true;
             _lastFallbackException = new InvalidOperationException("Closure objective replay contract is missing: " + unsignable);
             return false;
         }
@@ -1938,12 +1926,11 @@ public static partial class CompiledTapeTrainingStep<T>
         CompiledStepRandom<T>.CaptureScope? probeDraws = null;
         if (configured is null && closure.PlanCount == 0)
         {
-            var first = CompileClosurePlan(objective, parameters, out var firstGuard, out var firstLeaves, out var firstShapes, out var firstReason);
+            var first = CompileClosurePlan(objective, parameters, out var firstGuard, out var firstLeaves, out var firstShapes, out _, out var firstReason);
             if (firstGuard is null)
             {
                 first.Dispose();
                 string why = firstReason ?? "the objective could not be signed";
-                CurrentState.lastFallbackUnreplayableClosureStep = true;
                 _lastFallbackException = new InvalidOperationException("Closure objective replay contract is missing: " + why);
                 closure.MarkUnsignable(why);
                 ReportClosureFallback(closure, ClosureFallbackReason.Unsignable, why);
@@ -2025,13 +2012,17 @@ public static partial class CompiledTapeTrainingStep<T>
                     // treat as a plan cache miss so a plan for this shape is compiled below.
                     entry = null;
                 }
+                else if (probe == ClosureGuardResult.Unsignable)
+                {
+                    // Nothing can tell whether a cached plan still fits, so none replays. A plan traced from this
+                    // step holds this step's data and continues the optimizer: compiled below, used once.
+                    ReportClosureFallback(closure, ClosureFallbackReason.Unsignable, reason);
+                    entry = null;
+                }
                 else
                 {
-                    ReportClosureFallback(closure,
-                        probe == ClosureGuardResult.Aborted ? ClosureFallbackReason.Aborted : ClosureFallbackReason.Unsignable,
-                        reason);
+                    ReportClosureFallback(closure, ClosureFallbackReason.Aborted, reason);
                     // A missing replay contract is an error, never authorization to run eager gradients.
-                    CurrentState.lastFallbackUnreplayableClosureStep = true;
                     _lastFallbackException = new InvalidOperationException(
                         "Closure objective replay failed (" + probe + "): " + reason);
                     return false;
@@ -2052,13 +2043,13 @@ public static partial class CompiledTapeTrainingStep<T>
                 ClosureObjectiveGuard<T>? tracedGuard;
                 object[]? tracedLeaves;
                 CompiledOpShapeCache? tracedShapes;
+                bool trainsItsOwnStep;
                 string? tracedReason;
                 using (probeDraws is null ? null : CompiledStepRandom<T>.ReplayDraws(probeDraws))
-                    traced = CompileClosurePlan(objective, parameters, out tracedGuard, out tracedLeaves, out tracedShapes, out tracedReason);
-                if (tracedGuard is null)
+                    traced = CompileClosurePlan(objective, parameters, out tracedGuard, out tracedLeaves, out tracedShapes, out trainsItsOwnStep, out tracedReason);
+                if (tracedGuard is null && !trainsItsOwnStep)
                 {
                     traced.Dispose();
-                    CurrentState.lastFallbackUnreplayableClosureStep = true;
                     _lastFallbackException = new InvalidOperationException("Closure objective replay contract is missing: " + tracedReason);
                     return false;
                 }
@@ -2084,6 +2075,8 @@ public static partial class CompiledTapeTrainingStep<T>
     /// <summary>
     /// Traces <paramref name="objective"/> once and compiles it, recording the trace's signature for replay
     /// (<paramref name="guard"/> is null, with <paramref name="reason"/>, when the trace cannot be signed).
+    /// <paramref name="trainsItsOwnStep"/> is true when the plan computes the traced step correctly, even if it has no
+    /// guard to replay another: nothing is wrong with it but a captured value that cannot be compared.
     /// </summary>
     internal static ICompiledTrainingPlan<T> CompileClosurePlan(
         Func<Tensor<T>> objective,
@@ -2091,6 +2084,7 @@ public static partial class CompiledTapeTrainingStep<T>
         out ClosureObjectiveGuard<T>? guard,
         out object[]? leaves,
         out CompiledOpShapeCache? shapes,
+        out bool trainsItsOwnStep,
         out string? reason)
     {
         // A compiled plan keeps its traced buffers: they must be fresh and outside any per-step arena.
@@ -2098,10 +2092,13 @@ public static partial class CompiledTapeTrainingStep<T>
         using var closureRecording = ClosureObjectiveGuard<T>.BeginRecording();
         using var stepRandom = CompiledStepRandom<T>.BeginRecording();
         CompiledTrainingPlan<T> plan;
+        string? unsignable;
         using (TensorArena.Suspend())
         using (var scope = GraphMode.EnableTraining(parameters))
         {
             var loss = objective();
+            if (loss.LazySource is LazyNode<T> { BackwardFn: null })
+                throw new InvalidOperationException("The closure loss has no backward operation.");
             if (scope.NodeCount == 0)
                 throw new InvalidOperationException("The closure objective recorded no tensor operations.");
             // The plan's external leaves, in the order the guard copies a later step's data into them: the entry
@@ -2109,11 +2106,15 @@ public static partial class CompiledTapeTrainingStep<T>
             // compilation, which may rewrite the node list.
             var traced = ObjectiveSignature.Build(scope.Nodes, parameters, out var tracedLeaves);
             leaves = traced.Signable ? tracedLeaves : null;
+            unsignable = traced.UnsignableReason;
             shapes = scope.CompiledOpShapes.Snapshot();
             plan = scope.CompileTraining(parameters, loss);
         }
         CompiledStepRandom<T>.Attach(plan, stepRandom);
         guard = ClosureObjectiveGuard<T>.TakeRecorded(out reason);
+        // The guard also refuses traces whose gradient the plan would lose; those must not train.
+        trainsItsOwnStep = guard is not null
+            || (unsignable is not null && string.Equals(reason, unsignable, StringComparison.Ordinal));
         guard?.AttachTo(plan);
         return plan;
     }
@@ -2202,7 +2203,6 @@ public static partial class CompiledTapeTrainingStep<T>
         // warmup, cosine annealing, or manual per-step LR updates never invalidate _configuredPlan or break
         // captured full-step CUDA Graphs. (Rprop takes no learning rate and requires lrSchedule == null.)
         lrSchedule = ResolveEffectivePlanSchedule(optimizerType, learningRate, lrSchedule);
-        CurrentState.lastFallbackUnreplayableClosureStep = false;
         // Declared graph breaks bypass probing and consume their random draws once.
 
         if (!TensorCodecOptions.Current.EnableCompilation) { Fd("EnableCompilation=false"); return false; }
