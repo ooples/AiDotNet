@@ -1297,6 +1297,7 @@ internal sealed class TapeTrainingStepper<T>
                     parameterBuffer: null)),
                 distNet.InvalidateLayerWeightCaches);
 
+            RecordDistributedGradient(distCoord, reachedLocally: false);
             hooks.OnGradients?.Invoke(emptyGrads);
             if (idleStepped && distCoord.IsShardedStrategy)
             {
@@ -1353,7 +1354,7 @@ internal sealed class TapeTrainingStepper<T>
                 distCoord.BeginBackwardStep(termParameters, termRankWeight);
 
                 var termGradients = new Dictionary<Tensor<T>, Tensor<T>>(termParameters.Count, TensorReferenceComparer<Tensor<T>>.Instance);
-                CopySelectedParameterGradients(termParameters, allTermGrads, termGradients, out _);
+                CopySelectedParameterGradients(termParameters, allTermGrads, termGradients, out var termReached);
 
                 hooks.BeforeUpdate?.Invoke();
                 distNet.MarkDistributedMutationStarted();
@@ -1377,6 +1378,7 @@ internal sealed class TapeTrainingStepper<T>
                         parameterBuffer: null)),
                     distNet.InvalidateLayerWeightCaches);
 
+                RecordDistributedGradient(distCoord, termReached.Count > 0);
                 hooks.OnGradients?.Invoke(termGradients);
                 if (termStepped && distCoord.IsShardedStrategy)
                 {
@@ -1430,6 +1432,8 @@ internal sealed class TapeTrainingStepper<T>
                 CopySelectedParameterGradients(parameters, all, gradients, out _);
             }
 
+            // The reducer fills missing gradient slots, so inspect membership before it runs.
+            bool reachedLocally = gradients.Count > 0;
             hooks.BeforeUpdate?.Invoke();
             distNet.MarkDistributedMutationStarted();
             bool stepped = distCoord.SynchronizeUnscaleClipAndStep(
@@ -1452,6 +1456,7 @@ internal sealed class TapeTrainingStepper<T>
                     parameterBuffer: null)),
                 distNet.InvalidateLayerWeightCaches);
 
+            RecordDistributedGradient(distCoord, reachedLocally);
             hooks.OnGradients?.Invoke(gradients);
             if (stepped && distCoord.IsShardedStrategy)
             {
@@ -1512,6 +1517,7 @@ internal sealed class TapeTrainingStepper<T>
 
                 var termGradients = new Dictionary<Tensor<T>, Tensor<T>>(termParameters.Count, TensorReferenceComparer<Tensor<T>>.Instance);
                 CopySelectedParameterGradients(termParameters, allTermGrads, termGradients, out var termReached);
+                EagerTrainingLog.RecordGradients(termReached.Count > 0);
 
                 bool termHasOverflow = mpNet.UnscaleAndCheckMixedPrecisionGradients(mpCtx, termReached, termGradients);
                 NeuralNetworks.NeuralNetworkBase<T>.RestoreMixedPrecisionMasterWeights(mpSnapshots, mpTargets, ref mpRestored);
@@ -1603,6 +1609,12 @@ internal sealed class TapeTrainingStepper<T>
             if (wasTraining) network.SetTrainingMode(true);
         }
     }
+
+    // Every rank participates once, including ranks with no samples. Wait until
+    // the gradient exchange has drained so this collective cannot overtake a bucket.
+    internal static void RecordDistributedGradient(
+        DistributedTraining.DistributedTapeCoordinator<T> coordinator, bool reachedLocally)
+        => EagerTrainingLog.RecordGradients(!coordinator.AllRanks(!reachedLocally));
 
     private static void CopySelectedParameterGradients(
         IReadOnlyList<Tensor<T>> parameters,

@@ -1648,15 +1648,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             // leaving this one to the epoch cadence would silently stop every other optimizer from
             // adapting at all.
             _adaptiveSchedulerStepsOnFitness = true;
-            _learningRateScheduler = new LearningRateSchedulers.AdaptiveFitnessScheduler(
-                baseLearningRate: options.InitialLearningRate,
-                decay: options.LearningRateDecay,
-                minLearningRate: options.MinLearningRate,
-                maxLearningRate: options.MaxLearningRate,
-                // The metric fed to the scheduler is this optimizer's fitness score, whose direction
-                // depends on the calculator (a loss vs R²/accuracy). Passing the direction keeps the
-                // rule identical to the inline one it replaces, which compared via IsBetterFitness.
-                higherIsBetter: FitnessCalculator.IsHigherScoreBetter);
+            _learningRateScheduler = CreateAdaptiveScheduler(options);
         }
 
         _schedulerStepMode = options.SchedulerStepMode;
@@ -7316,6 +7308,15 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         => AiDotNet.NeuralNetworks.GraphCaptureCompatibility.IsActive
            || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive;
 
+    // Initial construction and a search restart must use the same fitness direction and bounds.
+    private LearningRateSchedulers.AdaptiveFitnessScheduler CreateAdaptiveScheduler(
+        GradientBasedOptimizerOptions<T, TInput, TOutput> options) => new(
+            baseLearningRate: options.InitialLearningRate,
+            decay: options.LearningRateDecay,
+            minLearningRate: options.MinLearningRate,
+            maxLearningRate: options.MaxLearningRate,
+            higherIsBetter: FitnessCalculator.IsHigherScoreBetter);
+
     /// <summary>
     /// Updates the options for the gradient-based optimizer.
     /// </summary>
@@ -7329,6 +7330,10 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     {
         if (options is GradientBasedOptimizerOptions<T, TInput, TOutput> gradientOptions)
         {
+            // Reset starts a scheduler at its own base rate. Only the implicit fitness
+            // scheduler belongs to these options; preserve a caller-supplied schedule.
+            if (_adaptiveSchedulerStepsOnFitness)
+                _learningRateScheduler = CreateAdaptiveScheduler(gradientOptions);
             GradientOptions = gradientOptions;
             _schedulerStepMode = gradientOptions.SchedulerStepMode;
         }

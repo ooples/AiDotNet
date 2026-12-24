@@ -973,9 +973,11 @@ public static partial class CompiledTapeTrainingStep<T>
             foreach (var parameter in parameters)
                 if (gradients.TryGetValue(parameter, out var gradient) && gradient is not null)
                     trained[parameter] = gradient;
+            bool reached = trained.Count > 0;
             request.OnGradients?.Invoke(trained);
             if (!TryPreflightOptimizer(contract, clip, updateClip: true)
                 || !TryApplyGradientsThroughConfiguredPlan(trained)) return false;
+            EagerTrainingLog.RecordGradients(reached);
             CurrentState.closureState?.RecordOutsidePlanStep(request.GraphBreakReason);
             if (CurrentState.closureState is { } closure)
             {
@@ -1012,6 +1014,51 @@ public static partial class CompiledTapeTrainingStep<T>
         if (CurrentState.planOptimizerStep >= 0) CurrentState.planOptimizerStep++;
         return true;
     }
+
+    // A dense gradient buffer exists for every selected parameter, including disconnected ones.
+    // Tensors retains backward functions only for ancestors of the loss. Read their differentiable
+    // operand slots once per compiled graph without running a second, potentially stateful forward.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<CompiledTrainingPlan<T>,
+        System.Runtime.CompilerServices.StrongBox<bool>> PlanReachability = new();
+
+    internal static bool LossReachesSelectedParameter(ICompiledTrainingPlan<T> plan)
+        => plan is CompiledTrainingPlan<T> compiled && PlanReachability.GetValue(compiled,
+            static p => new System.Runtime.CompilerServices.StrongBox<bool>(CheckGradientPath(p))).Value;
+
+    private static bool CheckGradientPath(CompiledTrainingPlan<T> plan)
+    {
+        var selected = new HashSet<Tensor<T>>(plan.OptimizedParameters, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+        if (selected.Contains(plan.LossOutput)) return true;
+        if (plan.ForwardStepsForSerialization is not { } steps) return false;
+        foreach (var step in steps)
+        {
+            if (step.BackwardFn is null) continue;
+            if (step.DifferentiableInputIndices is { } indices)
+            {
+                foreach (var i in indices)
+                    if (selected.Contains(step.Inputs[i])) return true;
+            }
+            else
+            {
+                foreach (var input in step.Inputs)
+                    if (selected.Contains(input)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool CheckPlanBeforeUpdate(ICompiledTrainingPlan<T>? plan, FusedTrainingStepRequest<T>? evidence,
+        DistributedTraining.DistributedTapeCoordinator<T>? coordinator = null)
+    {
+        bool local = plan is not null && LossReachesSelectedParameter(plan);
+        bool reached = coordinator is null ? local : !coordinator.AllRanks(!local);
+        if (evidence is not null) evidence.ReachesSelectedParameter = reached;
+        if (!reached)
+            _lastFallbackException = new InvalidOperationException(
+                "The compiled loss has no differentiable path to a selected parameter.");
+        return reached;
+    }
+
     internal static bool? ConfiguredPlanTrainsLiveParameters(IEnumerable<Tensor<T>> liveParameters)
     {
         if (CurrentState.planOptimizerStep == -2 && _cachedParameters is { Length: > 0 } distributedCached)
@@ -1704,7 +1751,8 @@ public static partial class CompiledTapeTrainingStep<T>
         FusedMixedPrecision? mixedPrecision = null,
         // Re-collects the trainable layers after the lazy-initialization forward; see
         // FusedTrainingStepRequest.LayersAfterLazyInitialization. Null = layers is final.
-        Func<IReadOnlyList<ITrainableLayer<T>>>? layersAfterLazyInitialization = null)
+        Func<IReadOnlyList<ITrainableLayer<T>>>? layersAfterLazyInitialization = null,
+        FusedTrainingStepRequest<T>? evidence = null)
     {
         // A replay updates weights on the device without advancing their versions; derived caches must rebuild.
         AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.NoteLayersMutated(layers, extraTensors);
@@ -1758,7 +1806,8 @@ public static partial class CompiledTapeTrainingStep<T>
                 distributedReplayTolerance: distributedReplayTolerance,
                 closureObjective: closureObjective,
                 mixedPrecision: mixedPrecision,
-                layersAfterLazyInitialization: layersAfterLazyInitialization);
+                layersAfterLazyInitialization: layersAfterLazyInitialization,
+                evidence: evidence);
         }
         finally
         {
@@ -2130,7 +2179,8 @@ public static partial class CompiledTapeTrainingStep<T>
         FusedMixedPrecision? mixedPrecision = null,
         // Re-collects the trainable layers after the lazy-initialization forward; see
         // FusedTrainingStepRequest.LayersAfterLazyInitialization. Null = layers is final.
-        Func<IReadOnlyList<ITrainableLayer<T>>>? layersAfterLazyInitialization = null)
+        Func<IReadOnlyList<ITrainableLayer<T>>>? layersAfterLazyInitialization = null,
+        FusedTrainingStepRequest<T>? evidence = null)
     {
         lossValue = MathHelper.GetNumericOperations<T>().Zero;
         if (deferredLoss is not null) deferredLoss.Value = null;
@@ -2177,6 +2227,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 new DistributedFusedConfig(optimizerType, learningRate, beta1, beta2, epsilon, weightDecay, lrSchedule,
                     fusedExtras, l2Regularization, l2AfterClip, useBf16Moments, int8MomentBlockSize),
                 mixedPrecision,
+                evidence,
                 out lossValue);
         }
         // Allowlist of optimizer kernels wired through ConfigureOptimizer in the
@@ -2489,6 +2540,8 @@ public static partial class CompiledTapeTrainingStep<T>
                 if (compiledThisCall)
                     CompiledStepRandom<T>.Attach(plan, stepRandom);
             }
+
+            if (!CheckPlanBeforeUpdate(plan, evidence)) return false;
 
             // STRICT SINGLE-PLAN POLICY: optimizer state lives inside the
             // compiled plan (ConfigureOptimizer attaches m/v buffers directly
@@ -3277,6 +3330,7 @@ public static partial class CompiledTapeTrainingStep<T>
         double distributedReplayTolerance,
         DistributedFusedConfig fusedConfig,
         FusedMixedPrecision? mixedPrecision,
+        FusedTrainingStepRequest<T>? evidence,
         out T lossValue)
     {
         var numOps = MathHelper.GetNumericOperations<T>();
@@ -3329,6 +3383,13 @@ public static partial class CompiledTapeTrainingStep<T>
                 persistentTgt);
             collectivesStarted = false;
 
+            // An idle rank participates in the same reachability vote as active ranks after tracing.
+            if (!hasNonEmpty)
+            {
+                collectivesStarted = true;
+                if (!CheckPlanBeforeUpdate(null, evidence, distCoord)) return false;
+                collectivesStarted = false;
+            }
             var engaged = CurrentState.distributedCompiledUpdate as DistributedCompiledUpdate;
             if (!hasNonEmpty && engaged?.Plan is { } idlePlan)
             {
@@ -3437,6 +3498,10 @@ public static partial class CompiledTapeTrainingStep<T>
                     RefreshCompiledStochasticState(layers);
                     CompiledStepRandom<T>.RedrawFor(plan);
                 }
+
+                collectivesStarted = true;
+                if (!CheckPlanBeforeUpdate(plan, evidence, distCoord)) return false;
+                collectivesStarted = false;
 
                 bool useInPlanUpdate = engaged is not null;
                 if (!useInPlanUpdate && distCoord.CompiledOptimizerUpdate)

@@ -47,6 +47,9 @@ internal sealed class FusedTrainingStepRequest<T>
     // A rejected closure's draws belong only to this request's immediate eager retry.
     internal CompiledStepRandom<T>.CaptureScope? RetryDraws { get; set; }
 
+    // Filled by the current plan before it can update the optimizer, including on idle ranks.
+    internal bool? ReachesSelectedParameter { get; set; }
+
     internal IDisposable? BeginEagerRetry()
     {
         var draws = RetryDraws;
@@ -394,6 +397,7 @@ internal sealed class FusedTrainingSession<T>
     {
         Guard.NotNull(request);
         request.RetryDraws = null;
+        request.ReachesSelectedParameter = null;
         // Mixed precision rides the compiled plan (PyTorch's autocast + GradScaler): every matmul of the step -- the
         // trace, the replay and the replay-agreement forward -- multiplies in the configured precision, and the plan
         // scales and unscales the loss gradient itself. The FP32 master weights are the plan's parameters.
@@ -659,6 +663,9 @@ internal sealed class FusedTrainingSession<T>
         // The trace step of a plan whose replay will be checked (against the eager forward, or by a closure
         // objective's signature): keep what it takes to redo it eagerly.
         bool wasCommitted = IsCommitted;
+        // A first trace can advance running buffers before the graph reveals that the loss
+        // is disconnected. Retain only step state, before any verification forward.
+        var firstStepState = !wasCommitted ? Capture(LiveStepState(request, LiveTrainedTensors(request))) : null;
         PendingTrace? trace = null;
         double? eagerLossOfTracedStep = null;
         if (request.VerifyReplayAgreement && request.ClosureObjective is null && !IsCommitted
@@ -694,9 +701,7 @@ internal sealed class FusedTrainingSession<T>
         // same batch reuses them instead of consuming the generators a second time.
         // A closure objective's first step may prove unsignable after its trace has drawn, so it keeps them too.
         bool firstClosureStep = request.ClosureObjective is not null && !IsCommitted;
-        // The trace may update running buffers before the signature check rejects it.
-        var closureState = firstClosureStep ? Capture(LiveStepState(request, LiveTrainedTensors(request))) : null;
-        var stepDraws = !isDistributed && (trace is not null || snapshot is not null || firstClosureStep)
+        var stepDraws = !isDistributed && (!wasCommitted || snapshot is not null)
             ? CompiledStepRandom<T>.CaptureDraws() : null;
         var stepArena = TensorArena.Create(poolWhenNested: true);
         try
@@ -735,8 +740,9 @@ internal sealed class FusedTrainingSession<T>
                 distributedReplayTolerance: ReplayAgreementTolerance,
                 closureObjective: request.ClosureObjective,
                 mixedPrecision: _mixedPrecision,
-                layersAfterLazyInitialization: request.LayersAfterLazyInitialization);
-            if (!ran && firstClosureStep && stepDraws is not null)
+                layersAfterLazyInitialization: request.LayersAfterLazyInitialization,
+                evidence: request);
+            if (!ran && (firstClosureStep || request.ReachesSelectedParameter == false) && stepDraws is not null)
             {
                 // Copy before releasing the trace arena. The caller can have an outer arena too.
                 using var suspend = TensorArena.Suspend();
@@ -751,7 +757,8 @@ internal sealed class FusedTrainingSession<T>
 
         if (!ran)
         {
-            if (closureState is { Length: > 0 }) RestoreTrainedTensors(closureState);
+            if ((firstClosureStep || request.ReachesSelectedParameter == false) && firstStepState is { Length: > 0 })
+                RestoreTrainedTensors(firstStepState);
             if (isDistributed && CompiledTapeTrainingStep<T>.TryConsumeDistributedReplayDisagreement(out string? disagreeReason))
             {
                 Warn(disagreeReason);
@@ -934,7 +941,7 @@ internal sealed class FusedTrainingSession<T>
         // counter exists to answer "did the fused path engage at all?" after a run (#1930), and the network's own
         // hit event fires only at PerStep, so FusedOptimizerHits stayed 0 through any number of fused steps.
         AiDotNet.Configuration.TrainingDiagnosticsConfig.RecordFusedOptimizerPath(hit: true, reason: null);
-        EagerTrainingLog.RecordGradients(any: true);
+        EagerTrainingLog.RecordGradients(request.ReachesSelectedParameter);
         return FusedStepOutcome.Stepped;
     }
 

@@ -41,7 +41,7 @@ internal sealed class EagerTrainingLog
     private readonly List<string> _reasons = new();
     private int _steps;
     private int _stepsWithoutGradient;
-    private bool _anyGradient;
+    private bool _everyStepDisconnected = true;
 
     private EagerTrainingLog(EagerTrainingLog? outer) => _outer = outer;
 
@@ -62,17 +62,21 @@ internal sealed class EagerTrainingLog
     /// </summary>
     internal int StepsOfTrainingWithoutGradient
     {
-        get { lock (_gate) return _anyGradient || _stepsWithoutGradient < _steps ? 0 : _stepsWithoutGradient; }
+        get { lock (_gate) return _everyStepDisconnected && _stepsWithoutGradient >= _steps ? _stepsWithoutGradient : 0; }
     }
 
-    /// <summary>Records whether a training step, eager or compiled, gave any weight a gradient.</summary>
-    internal static void RecordGradients(bool any)
+    // A zero vector alone says nothing about the connection to the loss.
+    internal static void RecordGradientVector(bool anyNonZero)
+        => RecordGradients(anyNonZero ? true : null);
+
+    /// <summary>Records whether a step reached any weight. Null means the producer cannot establish connectivity.</summary>
+    internal static void RecordGradients(bool? any)
     {
         for (var log = s_current.Value; log is not null; log = log._outer)
         {
             lock (log._gate)
             {
-                if (any) log._anyGradient = true;
+                if (any != false) log._everyStepDisconnected = false;
                 else log._stepsWithoutGradient++;
             }
         }

@@ -55,13 +55,13 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 
-    private static Adam Optimizer(int epochs = Epochs, double rate = Rate, bool halveEachEpoch = true, bool earlyStopping = false)
+    private static Adam Optimizer(int epochs = Epochs, double rate = Rate, bool halveEachEpoch = true, bool earlyStopping = false, bool adaptive = false)
         => new(null, new AdamOptions
         {
             InitialLearningRate = rate,
             MaxIterations = epochs,
             BatchSize = BatchSize,
-            UseAdaptiveLearningRate = false,
+            UseAdaptiveLearningRate = adaptive,
             UseEarlyStopping = earlyStopping,
             LearningRateScheduler = halveEachEpoch ? new StepLRScheduler(rate, stepSize: 1, gamma: 0.5) : null,
             SchedulerStepMode = SchedulerStepMode.StepPerEpoch,
@@ -540,12 +540,14 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         }
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task HyperparameterSearch_TunesTheModelsOwnOptimizer()
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HyperparameterSearch_TunesTheModelsOwnOptimizer(bool adaptive)
     {
         var space = new HyperparameterSearchSpace();
         space.AddContinuous("learning_rate", 1e-3, 2e-2);
-        var own = Optimizer(halveEachEpoch: false);
+        var own = Optimizer(halveEachEpoch: false, adaptive: adaptive);
         var (x, y) = Data();
 
         var result = await new Builder().ConfigureModel(Network(own))
@@ -561,7 +563,7 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         Assert.True(own.CurrentStep >= Epochs * StepsPerEpoch(false), $"{own.CurrentStep} steps after the search");
 
         // The returned network was trained as a build with the winning rate and no search trains it.
-        var direct = await new Builder().ConfigureModel(Network(Optimizer(rate: winner, halveEachEpoch: false)))
+        var direct = await new Builder().ConfigureModel(Network(Optimizer(rate: winner, halveEachEpoch: false, adaptive: adaptive)))
             .ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
         var searched = Weights(result);
         Assert.True(MaxDifference(searched, Weights(direct)) < 1e-6, "the winning rate did not train the returned network");
@@ -570,5 +572,49 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         static float[] Weights(AiModelResult<float, Tensor<float>, Tensor<float>> built)
             => Assert.IsType<FeedForwardNeuralNetwork<float>>(built.Model).GetParameters().ToArray();
         static double MaxDifference(float[] a, float[] b) => a.Zip(b, (p, q) => Math.Abs((double)p - q)).Max();
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GradientEvidence_ReachesIdleRanksEvenWhenTheReducedGradientIsZero(bool reached)
+    {
+        await Task.Yield();
+        string session = "gradient-evidence-" + Guid.NewGuid().ToString("N");
+        var results = await Task.WhenAll(Enumerable.Range(0, 2).Select(rank => Task.Run(() =>
+        {
+            var backend = new InMemoryCommunicationBackend<float>(rank, 2, session);
+            try
+            {
+                backend.Initialize();
+                var coordinator = new DistributedTapeCoordinator<float>(backend, DistributedStrategy.DDP);
+                var tape = AiDotNet.Training.EagerTrainingLog.Collect();
+                using (AiDotNet.Training.EagerTrainingLog.Step("distributed tape"))
+                    AiDotNet.Training.TapeTrainingStepper<float>.RecordDistributedGradient(coordinator, rank == 0 && reached);
+                int disconnected = tape.StepsOfTrainingWithoutGradient;
+
+                // Rank zero's two analytic gradients cancel, or it is stationary at positive loss.
+                // In both cases the idle rank receives a zero vector and the same evidence.
+                var first = Builder.BroadcastRunningSums(backend, 0, new Vector<float>(1),
+                    rank == 0 ? 2f : 0f, rank == 0 && reached);
+                var sums = Builder.BroadcastRunningSums(backend, 1, first.GradientSum, first.LossSum, first.AnyGradient);
+                var analytic = AiDotNet.Training.EagerTrainingLog.Collect();
+                using (AiDotNet.Training.EagerTrainingLog.Step("analytic gradient"))
+                    AiDotNet.Training.EagerTrainingLog.RecordGradientVector(sums.AnyGradient);
+                return (disconnected, sums, analytic.StepsOfTrainingWithoutGradient);
+            }
+            finally
+            {
+                if (backend.IsInitialized) backend.Shutdown();
+            }
+        })));
+        Assert.All(results, result =>
+        {
+            Assert.Equal(reached ? 0 : 1, result.disconnected);
+            Assert.Equal(2f, result.sums.LossSum);
+            Assert.Equal(0f, result.sums.GradientSum[0]);
+            Assert.Equal(reached, result.sums.AnyGradient);
+            Assert.Equal(0, result.StepsOfTrainingWithoutGradient);
+        });
     }
 }
