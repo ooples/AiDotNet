@@ -504,6 +504,8 @@ internal static class HoltWintersEstimation
     /// <summary>
     /// The lower and upper quantiles of simulated futures, for a model that is not linear in its state: each path adds
     /// normal errors of standard deviation <paramref name="sigma"/> and feeds them back through the recursion.
+    /// A multiplicative trend conditions the innovation on a positive next level and growth factor, so fractional
+    /// damping is defined on every path. Rejection sampling keeps the distribution within that domain.
     /// </summary>
     internal static (double[] Lower, double[] Upper) SimulateIntervals(
         HoltWintersForm form, HoltWintersPoint state, int observed, int steps, double sigma, double confidence, int seed)
@@ -519,9 +521,31 @@ internal static class HoltWintersEstimation
             var seasonal = (double[])state.Seasonal.Clone();
             for (int h = 0; h < steps; h++)
             {
-                double value = Predict(form, level, trend, state.Phi, seasonal, offset + h) + sigma * NormalDistribution.Sample(random);
-                values[h][path] = value;
-                Step(form, state, value, offset + h, ref level, ref trend, seasonal);
+                int t = offset + h;
+                int position = form.Period == 0 ? -1 : t % form.Period;
+                double oldSeason = position < 0 ? 0.0 : seasonal[position];
+                double mean = Predict(form, level, trend, state.Phi, seasonal, t);
+                for (int attempt = 0; ; attempt++)
+                {
+                    if (attempt == 128)
+                        throw new InvalidOperationException("The fitted smoothing model cannot produce a finite forecast path.");
+                    double value = mean + sigma * NormalDistribution.Sample(random);
+                    if (position >= 0 && !form.AdditiveSeason && !form.MultiplicativeTrend)
+                        value = Math.Max(value, VanishingDivisor);
+                    double nextLevel = level, nextTrend = trend;
+                    Step(form, state, value, t, ref nextLevel, ref nextTrend, seasonal);
+                    if (Finite(value) && Finite(nextLevel) && Finite(nextTrend) && (position < 0 || Finite(seasonal[position]))
+                        && (!form.MultiplicativeTrend || (value > 0.0 && nextLevel > 0.0 && nextTrend > 0.0)))
+                    {
+                        values[h][path] = value;
+                        level = nextLevel;
+                        trend = nextTrend;
+                        break;
+                    }
+
+                    // Step changes only this season's position. Undo it before drawing a replacement shock.
+                    if (position >= 0) seasonal[position] = oldSeason;
+                }
             }
         }
 
@@ -536,6 +560,8 @@ internal static class HoltWintersEstimation
         }
 
         return (lower, upper);
+
+        static bool Finite(double x) => !double.IsNaN(x) && !double.IsInfinity(x);
     }
 
     // Nelder-Mead from `start` with the given first steps, restarted until a restart no longer improves.

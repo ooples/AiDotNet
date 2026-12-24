@@ -37,6 +37,11 @@ def main():
     warnings.simplefilter("ignore")
     lines, wrong = [f"{FIRST} {LAST}"], []
     supported = holidays.list_supported_countries(include_aliases=False)
+    # The package exports lazy loaders for DE and DEU, so subclass checks miss the aliases.
+    codes = {country: set() for country in supported}
+    for code in holidays.list_supported_countries(include_aliases=True):
+        codes[holidays.country_holidays(code, expand=False).country].add(code)
+    codes["TR"].add("TU")  # Prophet's additional alias for Turkey.
     for country in sorted(supported):
         table = named(country, range(FIRST, LAST + 1))
         # prophet asks only for the years in its data: that must give the same days as asking for all years at once.
@@ -44,11 +49,7 @@ def main():
             low, high = ((datetime.date(y, 1, 1) - datetime.date(1970, 1, 1)).days for y in (year, year + 1))
             if named(country, [year]) != {n: own for n, days in table.items() if (own := {d for d in days if low <= d < high})}:
                 wrong.append(f"{country} {year}")
-        kind = getattr(holidays, country)
-        codes = sorted({country} | {name for name in dir(holidays) if 2 <= len(name) <= 3 and name.isupper()
-                                    and isinstance(getattr(holidays, name), type) and issubclass(getattr(holidays, name), kind)}
-                       | ({"TU"} if country == "TR" else set()))
-        lines.append("=" + " ".join(codes))
+        lines.append("=" + " ".join(sorted(codes[country])))
         for name, days in sorted(table.items()):
             ordered = sorted(days)
             lines.append(name + "\t" + " ".join(str(b - a) for a, b in zip([0] + ordered, ordered)))

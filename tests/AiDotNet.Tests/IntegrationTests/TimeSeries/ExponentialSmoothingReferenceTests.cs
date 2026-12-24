@@ -33,6 +33,56 @@ namespace AiDotNet.Tests.IntegrationTests.TimeSeries;
 /// </remarks>
 public class ExponentialSmoothingReferenceTests
 {
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(1e-18)]
+    [InlineData(-1e-18)]
+    [InlineData(0.3)]
+    public void BoxCox_RoundTripsIncludingNearTheLogarithm(double lambda)
+    {
+        foreach (double y in new[] { 0.01, 0.5, 1.0, 1.0 + 1e-12, 2.0, 12.0, 37.0 })
+        {
+            double transformed = BoxCoxTransform.Forward(y, lambda);
+            if (Math.Abs(lambda) <= 1e-18) Assert.Equal(Math.Log(y), transformed, 12);
+            Assert.Equal(y, BoxCoxTransform.Inverse(transformed, lambda), 11);
+        }
+    }
+
+    [Fact]
+    public void DampedMultiplicativeIntervals_StayFiniteWhenNoiseExceedsTheLevel()
+    {
+        var form = new HoltWintersForm(TrendComponent.Multiplicative, damped: true, period: 0, additiveSeason: true);
+        var state = new HoltWintersPoint { Level = 1, Trend = 1, Alpha = 1, Beta = 1, Phi = 0.9 };
+        var (lower, upper) = HoltWintersEstimation.SimulateIntervals(form, state, 37, 12, 3.0, 0.95, 17);
+        for (int i = 0; i < lower.Length; i++)
+        {
+            Assert.True(lower[i] > 0.0);
+            Assert.True(lower[i] < upper[i] && upper[i] < double.PositiveInfinity);
+        }
+    }
+
+    [Fact]
+    public void Forecast_RechecksPositiveHistoryBeforeReplayingMultiplicativeComponents()
+    {
+        double[] y = Enumerable.Range(0, 40).Select(t => (10.0 + t) * (1.0 + 0.15 * (t % 4))).ToArray();
+        var history = new Vector<double>(y.ToArray());
+        history[8] = 0.0;
+        foreach (var options in new[]
+        {
+            new ExponentialSmoothingOptions<double> { TrendComponent = TrendComponent.Multiplicative },
+            new ExponentialSmoothingOptions<double> { Seasonality = SeasonalComponent.Multiplicative, SeasonalPeriod = 4 },
+            new ExponentialSmoothingOptions<double>
+            {
+                TrendComponent = TrendComponent.Additive, Seasonality = SeasonalComponent.Auto, SeasonalPeriod = 4
+            },
+            new ExponentialSmoothingOptions<double> { UseBoxCox = true, BoxCoxLambda = 0.0 }
+        })
+        {
+            var model = Train(options, y);
+            Assert.Throws<ArgumentException>(() => model.Forecast(history, 1));
+        }
+    }
+
     private static readonly Lazy<Dictionary<string, JsonElement>> Cases = new(() =>
     {
         string path = Path.Combine(

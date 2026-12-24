@@ -194,6 +194,11 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
         {
             GenerateKernels(seqLen);
         }
+        else if (_kernelShapeTable is null)
+        {
+            // A deliberate refit of an older model keeps its drawn kernels and uses the current training options.
+            StoreKernelTables();
+        }
 
         // Transform sequences using ROCKET kernels
         var transformedData = TransformSequences(sequences);
@@ -249,10 +254,9 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
             throw new InvalidOperationException("Model has not been trained.");
         }
 
-        // A model saved by 0.237.1 or earlier after Train(Matrix, Vector): its head has one weight per time step, not two per
-        // kernel.
+        // A legacy matrix head reads one weight per time step. A transformed head reads two per kernel per channel.
         EnsureKernels();
-        if (NumFeatures != 2 * _kernels.Count)
+        if (NumFeatures != 2L * _kernels.Count * NumChannels)
         {
             return RidgeClassifierCv<T>.PredictTimeSteps(sequences, _internalWeights, ClassLabels ?? ClassIndexLabels(), NumFeatures);
         }
@@ -396,6 +400,11 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
             _kernels.Add(new RocketKernel(weights, dilation, bias, padding));
         }
 
+        StoreKernelTables();
+    }
+
+    private void StoreKernelTables()
+    {
         // The kernels are drawn once and are part of the fitted model: kept as flat tables the model state carries.
         _kernelWeightTable = _kernels.SelectMany(kernel => kernel.Weights).ToArray();
         _kernelBiasTable = _kernels.Select(kernel => kernel.Bias).ToArray();
@@ -438,7 +447,9 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
         var series = numChannels > 1
             ? engine.Reshape(engine.TensorPermute(sequences, new[] { 0, 2, 1 }), new[] { rows, 1, seqLen })
             : engine.Reshape(sequences, new[] { rows, 1, seqLen });
-        if (_rocketOptions.Normalize)
+        // Normalization and the flat kernel tables were introduced together. A legacy sequence head with
+        // only the kernel list was fitted on raw values and must keep those units, including after a copy.
+        if (_kernelShapeTable is not null && _rocketOptions.Normalize)
         {
             // Dempster et al. 2020 / sktime's Rocket(normalise=True): every series to zero mean and unit (population)
             // standard deviation, (x - mean) / (std + 1e-8), before the kernels see it.

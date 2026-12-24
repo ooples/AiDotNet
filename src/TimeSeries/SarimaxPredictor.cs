@@ -93,8 +93,9 @@ internal sealed class SarimaxPredictor
     /// </summary>
     internal TimeSeriesFitStatistics Statistics()
     {
-        double likelihood = 0.0;
-        for (int t = _model.Form.Degree; t < _series.Length; t++)
+        // A perfect fit has an unbounded Gaussian likelihood. The filter floors variance only for numerical stability.
+        double likelihood = _model.Variance == 0.0 ? double.PositiveInfinity : 0.0;
+        for (int t = _model.Form.Degree; _model.Variance > 0.0 && t < _series.Length; t++)
         {
             if (double.IsNaN(_series[t])) continue;
             double error = _series[t] - Fitted[t];
@@ -146,8 +147,7 @@ internal sealed class SarimaxPredictor
         int infinite = Array.FindIndex(series, double.IsInfinity);
         if (infinite >= 0) throw new ArgumentException($"The value at index {infinite} is infinite. Use NaN for a missing value.", nameof(series));
 
-        (int period, int d, int seasonalD) = ArimaEstimation.ResolveOrders(
-            Interpolated(series), settings.Period, settings.DetectPeriod, settings.D, settings.D < 0, settings.SeasonalD, settings.SeasonalD < 0);
+        (int period, int d, int seasonalD) = ResolveOrders(series, settings.Period, settings.DetectPeriod, settings.D, settings.SeasonalD);
         var form = new SarimaxForm(settings.P, d, settings.Q, settings.SeasonalP, seasonalD, settings.SeasonalQ, period);
         (bool constant, bool linear) = TrendTerms(settings, form.D + form.SeasonalD);
 
@@ -188,6 +188,9 @@ internal sealed class SarimaxPredictor
                     $"Trend is ConstantAndLinear, but {differences} differences remove both terms, so they cannot be estimated. Use Auto or None.");
         }
     }
+
+    internal static (int Period, int D, int SeasonalD) ResolveOrders(double[] series, int period, bool detectPeriod, int d, int seasonalD)
+        => ArimaEstimation.ResolveOrders(Interpolated(series), period, detectPeriod, d, d < 0, seasonalD, seasonalD < 0);
 
     // The choice of orders needs every value: gaps are filled on a straight line between their neighbours.
     private static double[] Interpolated(double[] series)

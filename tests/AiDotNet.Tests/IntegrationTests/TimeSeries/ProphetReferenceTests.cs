@@ -22,6 +22,90 @@ namespace AiDotNet.Tests.IntegrationTests.TimeSeries;
 /// </remarks>
 public class ProphetReferenceTests
 {
+    [Theory]
+    [InlineData(1)]
+    [InlineData(7)]
+    public void CopyPreservesInheritedOptionsAndOwnsItsRegressors(int features)
+    {
+        var source = new ProphetOptions<double, Matrix<double>, Vector<double>>
+        {
+            NumFeatures = features, Seed = 17, Regressors = new List<ProphetRegressor> { new() }
+        };
+        var copy = new ProphetOptions<double, Matrix<double>, Vector<double>>(source);
+        Assert.Equal(features, copy.NumFeatures);
+        Assert.Equal(source.Seed, copy.Seed);
+        Assert.NotSame(source.Regressors[0], copy.Regressors[0]);
+        Assert.Null(copy.YearlyFourierOrder);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void ColumnErrorsReferToTheOriginalUnsortedRow(int column)
+    {
+        var settings = new ProphetSettings
+        {
+            Growth = ProphetGrowth.Logistic, CapacityColumn = 2, FloorColumn = 3,
+            Regressors = new[] { new ProphetRegressor() },
+            Seasonalities = new[] { new ProphetSeasonality { Name = "special", Period = 6, FourierOrder = 2, ConditionColumn = 4 } }
+        };
+        double[] time = { 7, 5, 3, 10, 1 };
+        double[] y = { 1, double.NaN, 2, 3, 4 };
+        double[][] x = { time, new[] { 8.0, 0, 1, 2, 4 }, new[] { 9.0, 9, 9, 9, 9 }, new double[5], new double[5] };
+        var design = ProphetDesign.Learn(settings, x, y).Design;
+        x[column][4] = double.NaN;
+        Assert.Contains("row 4", Assert.Throws<ArgumentException>(() => ProphetDesign.Learn(settings, x, y)).Message);
+        Assert.Contains("row 4", Assert.Throws<ArgumentException>(() => design.Prepare(x)).Message);
+    }
+
+    [Fact]
+    public void Forecast_UsesTheOriginalTimeAxisWhenTheFirstTargetIsMissing()
+    {
+        const int n = 70;
+        var history = WeeklySeries(n, 4);
+        history[0] = double.NaN;
+        var model = new ProphetModel<double, Matrix<double>, Vector<double>>();
+        model.Train(Days(n), history);
+        var expected = model.Predict(Days(4, 43831.0 + n));
+        Assert.Equal(expected.ToArray(), model.Forecast(history, 4).ToArray());
+    }
+
+    [Fact]
+    public void AnomalyCalibration_ExcludesTheSameMissingRowsFromTargetsAndRegressors()
+    {
+        const int n = 60;
+        var x = new Matrix<double>(n, 2);
+        for (int i = 0; i < n; i++) (x[i, 0], x[i, 1]) = (43831.0 + i, i % 5);
+        var y = WeeklySeries(n, 4);
+        x[7, 1] = y[7] = double.NaN;
+        int[] kept = Enumerable.Range(0, n).Where(i => i != 7).ToArray();
+        var options = new ProphetOptions<double, Matrix<double>, Vector<double>>
+        {
+            EnableAnomalyDetection = true, Regressors = new List<ProphetRegressor> { new() }
+        };
+        var model = new ProphetModel<double, Matrix<double>, Vector<double>>(options);
+        model.Train(x, y);
+        var observed = new ProphetModel<double, Matrix<double>, Vector<double>>(options);
+        observed.Train(x.GetRows(kept), y.GetElements(kept));
+        Assert.Equal(observed.GetAnomalyThreshold(), model.GetAnomalyThreshold(), 10);
+    }
+
+    [Fact]
+    public void Sampler_KeepsTheStepFoundAfterTheLastWarmUpRestart()
+    {
+        // Unit steps leave the sampler stuck at the mode of this narrow normal.
+        var sampler = new NoUTurnSampler((x, gradient) =>
+        {
+            gradient[0] = -1e6 * x[0];
+            return -0.5 * 1e6 * x[0] * x[0];
+        }, 1, new Random(17));
+        var samples = sampler.Run(new[] { 0.0 }, 1, 40, default);
+        Assert.NotNull(samples);
+        Assert.True(samples!.Select(x => x[0]).Distinct().Count() > 1);
+    }
+
     // In units of the noise's standard deviation.
     private const double Tolerance = 1e-4;
 
@@ -381,6 +465,22 @@ public class ProphetReferenceTests
         Assert.Equal(upper.ToArray(), loaded.PredictWithIntervals(rows).UpperBound.ToArray());
     }
 
+    [Theory]
+    [InlineData("DE", "DEU")]
+    [InlineData("US", "USA")]
+    [InlineData("GB", "GBR")]
+    [InlineData("GB", "UK")]
+    [InlineData("TR", "TU")]
+    public void Country_holiday_aliases_have_the_same_dated_holidays(string country, string alias)
+    {
+        var expected = CountryHolidayCalendar.For(country);
+        var actual = CountryHolidayCalendar.For(alias);
+        Assert.NotEmpty(expected);
+        Assert.Equal(expected.Count, actual.Count);
+        foreach (var holiday in expected)
+            Assert.Equal(holiday.Value, actual[holiday.Key]);
+    }
+
     [Fact]
     public void Country_holidays_are_those_of_the_holidays_package()
     {
@@ -526,5 +626,46 @@ public class ProphetReferenceTests
         var years = new ProphetModel<double, Matrix<double>, Vector<double>>(
             new ProphetOptions<double, Matrix<double>, Vector<double>> { CountryHolidays = "US" });
         Assert.Contains("1970", Assert.Throws<ArgumentException>(() => years.Train(Days(n, 0.0), WeeklySeries(n, 5))).Message);
+    }
+
+    [Fact]
+    public void Anomalies_need_a_threshold_from_the_last_fit_or_from_the_caller()
+    {
+        Vector<double> y = WeeklySeries(60, 9);
+        var model = new ProphetModel<double, Matrix<double>, Vector<double>>();
+        model.Train(Days(60), y);
+        Assert.IsType<ProphetOptions<double, Matrix<double>, Vector<double>>>(model.GetOptions()).EnableAnomalyDetection = true;
+
+        Assert.Throws<InvalidOperationException>(() => model.DetectAnomalies(Days(60), y));
+        model.SetAnomalyThreshold(100.0);
+        Assert.DoesNotContain(true, model.DetectAnomalies(Days(60), y));
+        model.Train(Days(60), y);
+        Assert.InRange(model.GetAnomalyThreshold(), 0.1, 10.0);
+    }
+
+    [Fact]
+    public void A_first_month_that_is_missing_does_not_move_the_forecast()
+    {
+        // Months are not evenly spaced, so the forecast steps on from the first row by the usual distance.
+        double[] days = Enumerable.Range(0, 48).Select(month => new DateTime(2020, 1, 1).AddMonths(month).ToOADate()).ToArray();
+        var x = new Matrix<double>(48, 1);
+        for (int i = 0; i < 48; i++) x[i, 0] = days[i];
+        ProphetModel<double, Matrix<double>, Vector<double>> Fitted(Vector<double> y)
+        {
+            var trained = new ProphetModel<double, Matrix<double>, Vector<double>>();
+            trained.Train(x, y);
+            return trained;
+        }
+
+        Vector<double> series = WeeklySeries(48, 10);
+        series[0] = double.NaN;
+        var model = Fitted(series);
+        var next = new Matrix<double>(1, 1);
+        next[0, 0] = days[0] + 48 * 31.0;
+
+        Assert.Equal(model.Predict(next)[0], model.Forecast(series, 1)[0]);
+        var restored = new ProphetModel<double, Matrix<double>, Vector<double>>();
+        restored.Deserialize(model.Serialize());
+        Assert.Equal(model.Predict(next)[0], restored.Forecast(series, 1)[0]);
     }
 }

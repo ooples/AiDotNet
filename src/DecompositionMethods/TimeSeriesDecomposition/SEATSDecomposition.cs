@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.TimeSeries;
 
 namespace AiDotNet.DecompositionMethods.TimeSeriesDecomposition;
 
@@ -652,11 +653,12 @@ public class SEATSDecomposition<T> : TimeSeriesDecompositionBase<T>
     /// <returns>A vector representing the trend component.</returns>
     private Vector<T> ExtractTrendComponent(SARIMAModel<T> model)
     {
-        // Extract trend component using the non-seasonal part of the SARIMA model
+        // Resolve the nonseasonal submodel independently, before selecting its drift.
+        int d = SarimaxPredictor.ResolveOrders(ArimaEstimation.ToDoubles(TimeSeries), 0, false, _sarimaOptions.D, 0).D;
         var _trendOptions = new SARIMAOptions<T>
         {
             P = _sarimaOptions.P,
-            D = _sarimaOptions.D,
+            D = d,
             Q = _sarimaOptions.Q,
             SeasonalPeriod = 0, // The trend submodel has no seasonal component.
             SeasonalP = 0,
@@ -664,7 +666,7 @@ public class SEATSDecomposition<T> : TimeSeriesDecompositionBase<T>
             SeasonalQ = 0,
             AutoDetectSeasonality = false,
             // The series has a level (a drift once differenced); past one difference a constant would be a quadratic trend.
-            Trend = _sarimaOptions.D <= 1 ? AutoRegressiveTrend.Constant : AutoRegressiveTrend.Auto
+            Trend = d <= 1 ? AutoRegressiveTrend.Constant : AutoRegressiveTrend.Auto
         };
 
         var _trendModel = new SARIMAModel<T>(_trendOptions);
@@ -697,17 +699,19 @@ public class SEATSDecomposition<T> : TimeSeriesDecompositionBase<T>
             return new Vector<T>(TimeSeries.Length);
         }
 
-        // Extract seasonal component using the seasonal part of the SARIMA model
+        var orders = SarimaxPredictor.ResolveOrders(ArimaEstimation.ToDoubles(TimeSeries),
+            _sarimaOptions.SeasonalPeriod, _sarimaOptions.AutoDetectSeasonality, 0, _sarimaOptions.SeasonalD);
         var _seasonalOptions = new SARIMAOptions<T>
         {
             P = 0,
             D = 0,
             Q = 0,
             SeasonalP = _sarimaOptions.SeasonalP,
-            SeasonalD = _sarimaOptions.SeasonalD,
+            SeasonalD = orders.SeasonalD,
             SeasonalQ = _sarimaOptions.SeasonalQ,
-            SeasonalPeriod = _sarimaOptions.SeasonalPeriod,
-            Trend = _sarimaOptions.SeasonalD <= 1 ? AutoRegressiveTrend.Constant : AutoRegressiveTrend.Auto
+            SeasonalPeriod = orders.Period,
+            AutoDetectSeasonality = false,
+            Trend = orders.SeasonalD <= 1 ? AutoRegressiveTrend.Constant : AutoRegressiveTrend.Auto
         };
 
         var _seasonalModel = new SARIMAModel<T>(_seasonalOptions);

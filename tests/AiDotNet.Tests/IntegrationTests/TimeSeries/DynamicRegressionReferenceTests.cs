@@ -23,6 +23,18 @@ namespace AiDotNet.Tests.IntegrationTests.TimeSeries;
 /// </summary>
 public class DynamicRegressionReferenceTests
 {
+    [Fact]
+    public void ZeroPenalisedSlopes_StillRefitTheMeanUnderCorrelatedErrors()
+    {
+        double[] series = { 5, 4, 3, 2, 1, 2, 1, 0, -1, -2, 0, 1, 2, 4, 5, 4 };
+        double[] x = Enumerable.Range(0, series.Length).Select(i => Math.Sin(i)).ToArray();
+        var fit = DynamicRegressionEstimation.Estimate(series, new[] { x }, 1, 0, 0, (100.0, 1.0), 200, 1e-9);
+        var interceptOnly = DynamicRegressionEstimation.Estimate(series, Array.Empty<double[]>(), 1, 0, 0, null, 200, 1e-9);
+        Assert.Equal(0.0, fit.Slopes[0]);
+        Assert.True(Math.Abs(fit.Mean - series.Average()) > 0.1);
+        Assert.Equal(interceptOnly.Mean, fit.Mean, 5);
+    }
+
     // In units of the innovations' standard deviation.
     private const double Tolerance = 1e-3;
 

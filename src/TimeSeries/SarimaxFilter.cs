@@ -27,13 +27,13 @@ internal sealed class SarimaxFilter
     private int[] _at, _stateAt;
     private int _time;
 
-    private SarimaxFilter(SarimaxParameters model)
+    private SarimaxFilter(SarimaxParameters model, double[]? ar = null, double[]? movingAverage = null)
     {
         _model = model;
         _form = model.Form;
-        _ar = model.ArWeights();
+        _ar = ar ?? model.ArWeights();
         _lags = Enumerable.Range(0, _ar.Length).Where(i => _ar[i] != 0.0).ToArray();
-        double[] ma = model.MaWeights();
+        double[] ma = movingAverage ?? model.MaWeights();
         int r = _form.States;
         _impulse = new double[r];
         _impulse[0] = 1.0;
@@ -47,6 +47,93 @@ internal sealed class SarimaxFilter
         double diffuse = DiffuseVariance * Math.Max(1.0, model.Variance);
         for (int i = 0; i < _arma; i++) _covariance[i, i] = diffuse;
         StartStationary();
+    }
+
+    // The initial levels have diffuse uncertainty. Its contribution depends only on the pattern of observed
+    // rows and the differencing orders. Store a gain only when an observation identifies another initial level.
+    internal static Dictionary<int, (double[] Gain, double Variance)> InitialLevels(SarimaxForm form, double[] series)
+    {
+        var levels = new Dictionary<int, (double[], double)>();
+        if (form.Degree == 0) return levels;
+        var zero = new double[form.States];
+        var diffuse = new SarimaxFilter(new SarimaxParameters(form), zero, zero);
+        Array.Clear(diffuse._impulse, 0, diffuse._impulse.Length);
+        Array.Clear(diffuse._covariance, 0, diffuse._covariance.Length);
+        for (int i = 0; i < form.Degree; i++) diffuse._covariance[i, i] = 1.0;
+        var gain = new double[diffuse._size];
+        for (int t = 0; t < series.Length && levels.Count < form.Degree; t++)
+        {
+            if (!double.IsNaN(series[t]))
+            {
+                diffuse.Observe(gain, out double variance);
+                if (variance > 1e-10)
+                {
+                    levels.Add(t, ((double[])gain.Clone(), variance));
+                    diffuse.ReduceCovariance(gain, variance);
+                }
+            }
+            diffuse.AdvanceCovariance();
+        }
+        return levels;
+    }
+
+    // Exact diffuse Kalman filter. Whiten the response and every design column with the same innovations.
+    // Missing rows advance time without conditioning. Diffuse updates identify a level but contribute no residual.
+    internal static double WhitenObserved(SarimaxForm form, double[] ar, double[] ma, double[] series,
+        double[][] regressors, int[] powers, Dictionary<int, (double[] Gain, double Variance)> levels, double[] output)
+    {
+        double logs = 0.0;
+        int columns = powers.Length + 1;
+        for (int c = 0; c < columns; c++)
+        {
+            bool response = c == powers.Length;
+            int power = response ? -1 : powers[c];
+            var parameters = new SarimaxParameters(form)
+            {
+                Variance = 1.0,
+                // For a state intercept, filtering zero observations with a negative input yields the positive response.
+                Intercept = power == 0 ? -1.0 : 0.0,
+                InterceptSlope = power == 1 ? -1.0 : 0.0,
+            };
+            var filter = new SarimaxFilter(parameters, ar, ma);
+            for (int i = 0; i < form.Degree; i++) filter._covariance[i, i] = 0.0;
+            var gain = new double[filter._size];
+            int row = 0;
+            for (int t = 0; t < series.Length; t++)
+            {
+                if (!double.IsNaN(series[t]))
+                {
+                    double value = response ? series[t] : power >= 0 ? 0.0 : regressors[c][t];
+                    double error = value - filter.Observe(gain, out double variance);
+                    if (levels.TryGetValue(t, out var level))
+                    {
+                        filter.MoveState(level.Gain, error / level.Variance);
+                        // Finite part of P - P Z' (Z P Z')^-1 Z P as the initial variance tends to infinity.
+                        for (int i = 0; i < filter._size; i++)
+                        {
+                            double weight = level.Gain[i] / level.Variance;
+                            for (int j = 0; j < filter._size; j++)
+                            {
+                                double other = level.Gain[j] / level.Variance;
+                                filter._covariance[i, j] += weight * (variance * other - gain[j]) - gain[i] * other;
+                            }
+                        }
+                        if (response) logs += Math.Log(level.Variance);
+                    }
+                    else
+                    {
+                        if (!(variance > 0.0)) return double.NaN;
+                        output[row++ * columns + c] = error / Math.Sqrt(variance);
+                        if (response) logs += Math.Log(variance);
+                        filter.MoveState(gain, error / variance);
+                        filter.ReduceCovariance(gain, variance);
+                    }
+                }
+                filter.AdvanceState();
+                filter.AdvanceCovariance();
+            }
+        }
+        return logs;
     }
 
     /// <summary>The one-step predictions of the observations (the regression part included), and their variances.</summary>

@@ -295,7 +295,8 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
     /// <para>
     /// The errors are taken as normal with the variance of the training errors. Without a multiplicative component the
     /// variance of an error h steps ahead has a closed form (Hyndman et al. 2008, table 6.1), the one statsmodels'
-    /// <c>ETSModel</c> uses; with one, the range is read from 5000 simulated futures, repeatable through the Seed option.
+    /// <c>ETSModel</c> uses. With a multiplicative component the range comes from 5000 simulated futures, repeatable
+    /// through the Seed option. For a multiplicative trend, shocks are redrawn until both level and growth are positive.
     /// </para>
     /// <para><b>For Beginners:</b> A forecast is never exact. The range says how far off it may be: with 0.95, about 95 of
     /// 100 future values should fall inside. It widens the further ahead you look.</para>
@@ -467,6 +468,8 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
 
         double[] values = ArimaEstimation.ToDoubles(history);
         EnsureFinite(values, nameof(history));
+        if (EsOptions.TrendComponent == TrendComponent.Multiplicative) EnsurePositive(values, "A multiplicative trend", nameof(history));
+        if (Period > 0 && !_additiveSeasonal) EnsurePositive(values, "A multiplicative season", nameof(history));
         if (EsOptions.UseBoxCox) EnsurePositive(values, "The Box-Cox transform", nameof(history));
         HoltWintersForm form = Form(_additiveSeasonal);
         double[] transformed = Transformed(values);

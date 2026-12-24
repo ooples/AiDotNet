@@ -4,11 +4,21 @@ namespace AiDotNet.TimeSeries;
 internal static class BoxCoxTransform
 {
     internal static double Forward(double value, double lambda)
-        => lambda == 0.0 ? Math.Log(value) : (Math.Exp(lambda * Math.Log(value)) - 1.0) / lambda;
+    {
+        double log = Math.Log(value), x = lambda * log;
+        if (lambda == 0.0) return log;
+        return Math.Abs(x) < 1e-4 ? log * (1.0 + x * (0.5 + x * (1.0 / 6.0 + x / 24.0))) : (Math.Exp(x) - 1.0) / lambda;
+    }
 
     /// <summary>The inverse; not a number for a value no positive number transforms to.</summary>
     internal static double Inverse(double value, double lambda)
-        => lambda == 0.0 ? Math.Exp(value) : Math.Exp(Math.Log(1.0 + lambda * value) / lambda);
+    {
+        if (lambda == 0.0) return Math.Exp(value);
+        double x = lambda * value;
+        return Math.Exp(Math.Abs(x) < 1e-4
+            ? value * (1.0 - x * (0.5 - x * (1.0 / 3.0 - x / 4.0)))
+            : Math.Log(1.0 + x) / lambda);
+    }
 
     internal static double[] Forward(double[] values, double lambda) => Array.ConvertAll(values, v => Forward(v, lambda));
 

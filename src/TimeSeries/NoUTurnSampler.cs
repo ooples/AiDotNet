@@ -103,7 +103,7 @@ internal sealed class NoUTurnSampler
             if (windowEnd + 2 * window >= warmup - last) windowEnd = warmup - last - 1;
         }
 
-        if (warmup > 0) _step = Math.Exp(logStepMean);
+        if (adapted > 0) _step = Math.Exp(logStepMean);
         var result = new double[draws][];
         for (int i = 0; i < draws; i++)
         {
