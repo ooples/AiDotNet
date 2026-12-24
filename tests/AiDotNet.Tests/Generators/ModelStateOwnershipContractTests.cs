@@ -221,6 +221,67 @@ public sealed class ModelStateOwnershipContractTests
         Assert.DoesNotContain("NonNeuralBufferModel._sampleWeights", generated, StringComparison.Ordinal);
     }
 
+    public interface IConstructorValueProbe
+    {
+        string ReadValues();
+    }
+
+    /// <summary>
+    /// A constructor's copy of a size or setting must follow the file. DocOwl kept the sizes of the instance it was
+    /// loaded into, because its copies were readonly and the generator passed over every readonly number.
+    /// </summary>
+    [Fact]
+    public void ReadonlyValuesOfTheConstructorComeFromTheFile()
+    {
+        const string source = """
+            using AiDotNet.Attributes;
+            using AiDotNet.Enums;
+            using AiDotNet.LossFunctions;
+            using AiDotNet.NeuralNetworks;
+            using AiDotNet.Tensors.LinearAlgebra;
+            namespace AiDotNet.Tests.GeneratedOwnership;
+            public partial class SizedNetwork<T> : NeuralNetworkBase<T>,
+                AiDotNet.Tests.Generators.ModelStateOwnershipContractTests.IConstructorValueProbe
+            {
+                private readonly int _width;
+                private readonly bool _causal;
+                private readonly double _threshold;
+                private readonly float _ratio;
+                private readonly InputType _kind;
+                private readonly int[] _stages;
+                private readonly bool _useNativeMode;
+                [External] private readonly int _device;
+                public int Heads { get; }
+                public int Twice => _width * 2;
+                public SizedNetwork(int width, InputType kind) : base(new NeuralNetworkArchitecture<T>(
+                    inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+                    inputSize: 4, outputSize: 1), new MeanSquaredErrorLoss<T>())
+                {
+                    _width = width; _causal = width > 4; _threshold = width / 8.0; _ratio = width / 4f; _kind = kind;
+                    _stages = new[] { width, 2 }; _useNativeMode = width > 4; _device = width; Heads = width + 1;
+                }
+                protected override void InitializeLayers() { }
+                public override AiDotNet.Models.ModelMetadata<T> GetModelMetadata() => new() { Name = "SizedNetwork" };
+                public string ReadValues() => string.Join("|", _width, _causal, _threshold * 8, _ratio * 4, _kind,
+                    string.Join(",", _stages), Heads, Twice, _useNativeMode, _device);
+            }
+            """;
+        var (assembly, generated) = CompileSource(source);
+        Assert.DoesNotContain("SizedNetwork.Twice", generated, StringComparison.Ordinal);
+        Type type = (assembly.GetType("AiDotNet.Tests.GeneratedOwnership.SizedNetwork`1")
+            ?? throw new InvalidOperationException("The generated sized network was not compiled.")).MakeGenericType(typeof(float));
+
+        using var saved = Assert.IsAssignableFrom<NeuralNetworkBase<float>>(
+            Activator.CreateInstance(type, 6, AiDotNet.Enums.InputType.ThreeDimensional));
+        using var loaded = Assert.IsAssignableFrom<NeuralNetworkBase<float>>(
+            Activator.CreateInstance(type, 3, AiDotNet.Enums.InputType.OneDimensional));
+        loaded.Deserialize(saved.Serialize());
+
+        // The last two describe the receiving instance: how it runs, and a member marked as not the model's own.
+        Assert.Equal("6|True|6|6|ThreeDimensional|6,2|7|12|False|3",
+            Assert.IsAssignableFrom<IConstructorValueProbe>(loaded).ReadValues());
+    }
+
     private static (Func<IStateProbe> Factory, string StateSource) CompileProbe(StorageMutability mutability)
     {
         string fieldModifier = mutability == StorageMutability.Readonly ? "readonly " : string.Empty;

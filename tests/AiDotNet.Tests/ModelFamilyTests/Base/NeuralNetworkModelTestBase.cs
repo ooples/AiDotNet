@@ -2720,6 +2720,49 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     }
 
     /// <summary>
+    /// Loads a saved network into one that was built with other sizes, and expects the saved network's answers.
+    /// </summary>
+    /// <remarks>
+    /// A clone cannot show this fault, because it is built with the original's sizes. DocOwl kept the sizes its
+    /// constructor had copied, while the file replaced its layers and options, so it answered with both mixed.
+    /// </remarks>
+    [ScaledFact(120000)]
+    public async Task Load_IntoANetworkOfOtherSizes_KeepsTheSavedAnswers()
+    {
+        await Task.Yield();
+        using var _arena = TensorArena.Create();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        using var network = CreateNetwork();
+        SetEvalMode(network);
+        var input = CreateRandomTensor(EffectiveInputShape, rng);
+        var expected = network.Predict(input);
+        byte[] file = network.Serialize();
+
+        // A network without options, or one that accepts no other number, has nothing to compare.
+        if (OptionSensitivityHarness.BuildWithOtherSizes(CreateNetwork) is not { } other) return;
+
+        using var loaded = other.Model;
+        string changed = string.Join(", ", other.Changed);
+        PrepareRebuiltNetwork(loaded);
+        loaded.Deserialize(file);
+        SetEvalMode(loaded);
+        var actual = loaded.Predict(input);
+
+        Assert.True(expected.Length == actual.Length,
+            $"The loaded network answers with {actual.Length} values instead of {expected.Length}. Built with another {changed}.");
+        bool isFloat = typeof(T) == typeof(float);
+        double atol = isFloat ? 1e-4 : 1e-10;
+        double rtol = isFloat ? 1e-3 : 0.0;
+        for (int i = 0; i < expected.Length; i++)
+        {
+            double a = ConvertToDouble(expected[i]);
+            double b = ConvertToDouble(actual[i]);
+            Assert.True(Math.Abs(a - b) <= atol + rtol * Math.Abs(a),
+                $"Value {i} of the loaded network is {b} instead of {a}. Built with another {changed}.");
+        }
+    }
+
+    /// <summary>
     /// Proves that a clone evaluates the same training objective as its original, for a model that
     /// declares one.
     /// </summary>

@@ -869,6 +869,89 @@ public static class OptionSensitivityHarness
         }
     }
 
+    /// <summary>
+    /// Builds the fixture's model with as many whole-number options changed as it accepts together, or returns null when
+    /// it has no options or accepts no other number.
+    /// </summary>
+    /// <remarks>
+    /// All numbers are changed at once first. When the constructor refuses that, the list is halved until the refused
+    /// numbers are found, so a model with many options still takes few builds.
+    /// </remarks>
+    internal static (TModel Model, IReadOnlyList<string> Changed)? BuildWithOtherSizes<TModel>(Func<TModel> create)
+        where TModel : class
+    {
+        var shell = Seeded(create);
+        TModel? model = null;
+        try
+        {
+            var declared = FindDeclaredOptionsType(shell.GetType());
+            if (declared is null || FindHeldOptions(shell, declared) is not { } held) return null;
+
+            var accepted = new List<PropertyInfo>();
+
+            bool TryBuild(IEnumerable<PropertyInfo> properties)
+            {
+                var copy = (ModelOptions)CloneEngine.CopyConfiguration(held);
+                try
+                {
+                    foreach (var property in properties)
+                        property.SetValue(copy, OtherSize((int)(property.GetValue(held) ?? 0)));
+                    ReplaceReferences(shell, held, copy);
+                    try
+                    {
+                        var built = Seeded(() => (TModel)CloneEngine.CopyConfiguration(shell));
+                        (model as IDisposable)?.Dispose();
+                        model = built;
+                        return true;
+                    }
+                    finally
+                    {
+                        ReplaceReferences(shell, copy, held);
+                    }
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    return false;
+                }
+            }
+
+            void Change(List<PropertyInfo> properties)
+            {
+                if (properties.Count == 0) return;
+                if (TryBuild(accepted.Concat(properties)))
+                {
+                    accepted.AddRange(properties);
+                    return;
+                }
+
+                if (properties.Count == 1) return;
+                int half = properties.Count / 2;
+                Change(properties.GetRange(0, half));
+                Change(properties.GetRange(half, properties.Count - half));
+            }
+
+            Change(held.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                .Where(property => property.CanRead && property.CanWrite && property.GetIndexParameters().Length == 0)
+                .Where(property => (Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType) == typeof(int))
+                .Where(property => property.Name != nameof(ModelOptions.Seed) && property.GetValue(held) is int value && value > 0)
+                .OrderBy(property => property.Name, StringComparer.Ordinal)
+                .ToList());
+
+            if (model is null || accepted.Count == 0) return null;
+            var result = model;
+            model = null;
+            return (result, accepted.Select(property => property.Name).ToList());
+        }
+        finally
+        {
+            (model as IDisposable)?.Dispose();
+            (shell as IDisposable)?.Dispose();
+        }
+    }
+
+    /// <summary>Half of an even number, so widths stay divisible by head counts and models stay small.</summary>
+    private static int OtherSize(int value) => value >= 4 && value % 2 == 0 ? value / 2 : value + 1;
+
     /// <summary>Pins a null <c>Seed</c> so both builds draw any option-seeded randomness identically.</summary>
     private static void PinSeed(ModelOptions options)
     {

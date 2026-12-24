@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace AiDotNet.Generators;
@@ -219,6 +220,8 @@ public class ModelStateGenerator : IIncrementalGenerator
             {
                 IFieldSymbol f when !f.IsConst => f.Type,
                 IPropertySymbol { IsIndexer: false } p when p.GetMethod is not null && p.SetMethod is not null => p.Type,
+                IPropertySymbol { IsIndexer: false, SetMethod: null } p
+                    when p.ExplicitInterfaceImplementations.IsEmpty && BackingField(p) is not null => p.Type,
                 _ => null,
             };
             if (memberType is null) continue;
@@ -280,6 +283,28 @@ public class ModelStateGenerator : IIncrementalGenerator
             var classification = ParameterMemberSemanticModel.ClassifyWithRegistrations(
                 member, registrations);
             hasScratchState |= classification.Kind == ParameterMemberSemanticModel.Kind.Scratch;
+
+            // A SIZE OR SETTING THE CONSTRUCTOR COPIED. A load replaces the layers and the options, so a readonly copy
+            // of one of them kept the value of the instance that was loaded into, and predictions mixed both models.
+            // The type that declares the hook is left out: its readonly values describe the instance, not the model.
+            if (ReadOnlyStorageName(member) is { } storageName && ConstructorValueCall(
+                    type, member, memberType, storageName, numeric) is { } valueCall)
+            {
+                if (!declaresHook
+                    && classification.Kind is not ParameterMemberSemanticModel.Kind.Scratch
+                        and not ParameterMemberSemanticModel.Kind.Alias
+                        and not ParameterMemberSemanticModel.Kind.External
+                        and not ParameterMemberSemanticModel.Kind.Conflicting
+                    && !DescribesHowTheInstanceRuns(member.Name)
+                    && !HandWrittenStateMentions(type, member.Name))
+                {
+                    members.Add((member.Name, valueCall));
+                }
+
+                continue;
+            }
+
+            if (member is IPropertySymbol { SetMethod: null }) continue;
 
             // The same double ownership on the registry-owning bases. ModelParameterGenerator registers
             // every parameter-source member (a layer, a sub-network, an encoder), and the base's payload
@@ -565,6 +590,86 @@ public class ModelStateGenerator : IIncrementalGenerator
         spc.AddSource($"{type.ToDisplayString().Replace('<', '_').Replace('>', '_').Replace(',', '_')}.State.g.cs",
             Render(type, numeric, members, declaresHook, emitSerializationSurface));
     }
+
+    /// <summary>The field behind an auto-property, or null when the property computes its value.</summary>
+    private static IFieldSymbol? BackingField(IPropertySymbol property)
+        => property.ContainingType.GetMembers().OfType<IFieldSymbol>()
+            .FirstOrDefault(field => SymbolEqualityComparer.Default.Equals(field.AssociatedSymbol, property));
+
+    /// <summary>The name of the field that holds a value only a constructor can assign, or null for other members.</summary>
+    private static string? ReadOnlyStorageName(ISymbol member)
+        => member switch
+        {
+            IFieldSymbol { IsReadOnly: true } field => field.Name,
+            IPropertySymbol { SetMethod: null } property => BackingField(property)?.Name,
+            _ => null,
+        };
+
+    /// <summary>
+    /// Declares a readonly number, switch, enum or integer list, or returns null for any other type.
+    /// </summary>
+    /// <remarks>
+    /// The field is assigned by name, because C# allows an assignment only in a constructor. Text is left out: it can be
+    /// a path on the computer that saved the model.
+    /// </remarks>
+    private static string? ConstructorValueCall(
+        INamedTypeSymbol type, ISymbol member, ITypeSymbol memberType, string storageName, string numeric)
+    {
+        string id = $"{type.Name}.{member.Name}";
+        string owner = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        string Assign(string value)
+            => $"(typeof({owner}).GetField(\"{storageName}\", global::System.Reflection.BindingFlags.Instance "
+                + "| global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.NonPublic "
+                + "| global::System.Reflection.BindingFlags.DeclaredOnly) "
+                + $"?? throw new global::System.MissingFieldException(\"{type.Name}\", \"{storageName}\")).SetValue(this, {value})";
+
+        string get = $"() => {member.Name}";
+        if (memberType.TypeKind == TypeKind.Enum)
+        {
+            string enumType = memberType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            return $"state.DeclareInt64(\"{id}\", () => (long){member.Name}, v => {Assign($"({enumType})v")});";
+        }
+
+        if (memberType is ITypeParameterSymbol)
+        {
+            return memberType.Name == numeric && memberType.NullableAnnotation != NullableAnnotation.Annotated
+                ? $"state.DeclareScalar(\"{id}\", {get}, v => {Assign("v")});"
+                : null;
+        }
+
+        if (memberType is IArrayTypeSymbol { Rank: 1, ElementType.SpecialType: SpecialType.System_Int32 })
+            return $"state.Declare(\"{id}\", {get}, v => {{ if (v is not null) {Assign("v")}; }});";
+
+        return memberType.SpecialType switch
+        {
+            SpecialType.System_Int32 => $"state.DeclareInt32(\"{id}\", {get}, v => {Assign("v")});",
+            SpecialType.System_Int64 => $"state.DeclareInt64(\"{id}\", {get}, v => {Assign("v")});",
+            SpecialType.System_Double => $"state.DeclareDouble(\"{id}\", {get}, v => {Assign("v")});",
+            SpecialType.System_Single => $"state.DeclareDouble(\"{id}\", {get}, v => {Assign("(float)v")});",
+            SpecialType.System_Boolean => $"state.DeclareBoolean(\"{id}\", {get}, v => {Assign("v")});",
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// Whether a switch says how this instance runs its network rather than what the network is. An instance that has an
+    /// ONNX session open keeps running it, whatever the file says.
+    /// </summary>
+    private static bool DescribesHowTheInstanceRuns(string name)
+        => name.EndsWith("useNativeMode", System.StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Whether the type's own save or load code names the member. It then writes, restores or compares the value itself,
+    /// and a value restored beforehand would defeat its comparison.
+    /// </summary>
+    private static bool HandWrittenStateMentions(INamedTypeSymbol type, string name)
+        => type.GetMembers().OfType<IMethodSymbol>()
+            .Where(method => method.Name.StartsWith("Serialize", System.StringComparison.Ordinal)
+                || method.Name.StartsWith("Deserialize", System.StringComparison.Ordinal)
+                || method.Name is "RegisterState" or "SaveState" or "LoadState")
+            .SelectMany(method => method.DeclaringSyntaxReferences)
+            .Any(reference => reference.GetSyntax().DescendantTokens()
+                .Any(token => token.IsKind(SyntaxKind.IdentifierToken) && token.ValueText == name));
 
     /// <summary>Whether a field is one of the framework's lazy registry initialization latches.</summary>
     private static bool IsRegistryLifecycleLatch(ISymbol member)
