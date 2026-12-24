@@ -119,6 +119,7 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
     private double _stepExposedCommMilliseconds;
     private bool _stepMetadataRecorded;
     private bool _backwardStepBegun;
+    private bool _aGradientReachedAWeight;
     private bool _disposed;
 
     /// <summary>
@@ -905,9 +906,15 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         }
 
         // (a) Flush & synchronize GradientBucketReducer (AllReduce for DDP/ZeRO1, ReduceScatter for ZeRO2/FSDP).
+        bool reachedHere = gradients.Count > 0;
         reducer.FlushAndSynchronize(gradients, out Vector<T>? reducedLocalShard);
         _stepCommMilliseconds += reducer.LastTotalCollectiveMilliseconds;
         _stepExposedCommMilliseconds += reducer.LastExposedWaitMilliseconds;
+
+        // One more reduced element per step, and only until a gradient has reached a weight on some rank: normally the
+        // first step.
+        _aGradientReachedAWeight = _aGradientReachedAWeight || !AllRanks(!reachedHere);
+        Training.EagerTrainingLog.RecordGradients(_aGradientReachedAWeight);
 
         var uniqueParams = GetOrDeduplicateParameters(trainableParameters, out int totalElements);
         int worldSize = Math.Max(1, WorldSize);

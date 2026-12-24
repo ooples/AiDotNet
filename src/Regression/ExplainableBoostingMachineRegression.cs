@@ -259,7 +259,7 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         // As in InterpretML, the intercept takes up the mean residual of the averaged model over every row. Penalties,
         // smoothing and held-out rows leave one.
         double correction = 0;
-        double[] scores = fit.Scores(bins);
+        double[] scores = _numFeatures == 0 ? new double[n] : fit.Scores(bins);
         for (int i = 0; i < scores.Length; i++) correction += (targets[i] - fit.Intercept - scores[i]) / n;
 
         _intercept = NumOps.FromDouble(fit.Intercept + correction);

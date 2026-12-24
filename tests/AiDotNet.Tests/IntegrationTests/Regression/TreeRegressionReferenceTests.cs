@@ -251,6 +251,60 @@ public class TreeRegressionReferenceTests
         Assert.Contains("Train the model again", error.Message);
     }
 
+    /// <summary>
+    /// The importances are those the release reported: the regressor's from the file, the classifier's as shares of the 52
+    /// splits counted in the file. They were all 0 because those files hold no gains.
+    /// </summary>
+    [Theory]
+    [InlineData("HistGradientBoostingRegression", 0.16844417855996388, 0.8315558214400361)]
+    [InlineData("HistGradientBoostingClassifier", 29.0 / 52, 23.0 / 52)]
+    public void Histogram_boosting_saved_by_0_236_1_keeps_its_importances(string name, double first, double second)
+    {
+        var loaded = CreateReleased(name);
+        loaded.Deserialize(Unzip(Reference.Value.Released[name].File));
+        var again = CreateReleased(name);
+        again.Deserialize(loaded.Serialize());
+        foreach (var model in new[] { loaded, again })
+        {
+            var importances = model.GetFeatureImportance();
+            Assert.Equal(2, importances.Count);
+            Assert.Equal(first, importances["Feature_0"], 12);
+            Assert.Equal(second, importances["Feature_1"], 12);
+        }
+    }
+
+    [Theory]
+    [InlineData("\"FeatureIndex\":1", "\"FeatureIndex\":9", "splits on feature 9")]
+    [InlineData("\"BinThreshold\":10", "\"BinThreshold\":-1", "bin threshold -1")]
+    [InlineData("\"RightChild\":{", "\"RightChilx\":{", "one side")]
+    public void Damaged_histogram_boosting_trees_of_0_236_1_are_refused(string text, string damaged, string reason)
+    {
+        // One character is one byte in this encoding, so the lengths stored in the file stay right.
+        var bytes = System.Text.Encoding.GetEncoding("iso-8859-1");
+        string file = bytes.GetString(Unzip(Reference.Value.Released["HistGradientBoostingClassifier"].File));
+        int at = file.IndexOf(text, StringComparison.Ordinal);
+        Assert.True(at >= 0);
+        byte[] changed = bytes.GetBytes(file.Substring(0, at) + damaged + file.Substring(at + text.Length));
+
+        var error = Assert.Throws<InvalidDataException>(() => CreateReleased("HistGradientBoostingClassifier").Deserialize(changed));
+        Assert.Contains(reason, error.Message);
+    }
+
+    /// <summary>The refusal comes while the file is read; the model used to lose its training targets by then.</summary>
+    [Fact]
+    public async Task A_quantile_forest_that_refuses_a_file_of_0_236_1_still_predicts()
+    {
+        var x = ReleasedInputs();
+        var model = new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions { NumberOfTrees = 3, Seed = 1 });
+        model.Train(x, new Vector<double>(Enumerable.Range(0, x.Rows).Select(i => x[i, 0] - x[i, 1]).ToArray()));
+        double[] before = (await model.PredictQuantileAsync(x, 0.8)).ToArray();
+
+        Assert.Throws<InvalidDataException>(
+            () => model.Deserialize(Unzip(Reference.Value.Released["QuantileRegressionForests"].File)));
+
+        Assert.Equal(before, (await model.PredictQuantileAsync(x, 0.8)).ToArray());
+    }
+
     /// <summary>The release gave distributions of the standardized targets; only the point predictions were right.</summary>
     [Fact]
     public async Task NGBoost_saved_by_0_236_1_refuses_distributions_until_trained_again()

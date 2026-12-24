@@ -496,6 +496,26 @@ public class ProphetReferenceTests
         Assert.Equal(upper.ToArray(), loaded.PredictWithIntervals(rows).UpperBound.ToArray());
     }
 
+    /// <summary>Format 2 had no origin of the time axis, so every value after it would be read one place too early.</summary>
+    [Fact]
+    public void A_model_saved_in_state_format_2_is_refused()
+    {
+        var x = new Matrix<double>(40, 1);
+        var y = new Vector<double>(40);
+        for (int i = 0; i < 40; i++) (x[i, 0], y[i]) = (i, 3 + 0.5 * i);
+        var model = new ProphetModel<double, Matrix<double>, Vector<double>>();
+        model.Train(x, y);
+        byte[] saved = model.Serialize();
+        byte[] marker = BitConverter.GetBytes(ProphetModel<double, Matrix<double>, Vector<double>>.StateFormatMarker);
+        int at = Enumerable.Range(0, saved.Length - 8).Single(i => saved.Skip(i).Take(4).SequenceEqual(marker));
+        BitConverter.GetBytes(2).CopyTo(saved, at + 4);
+
+        Exception error = Assert.ThrowsAny<Exception>(
+            () => new ProphetModel<double, Matrix<double>, Vector<double>>().Deserialize(saved));
+        while (error.InnerException is { } inner) error = inner;
+        Assert.Contains("state format 2", error.Message);
+    }
+
     [Theory]
     [InlineData("DE", "DEU")]
     [InlineData("US", "USA")]

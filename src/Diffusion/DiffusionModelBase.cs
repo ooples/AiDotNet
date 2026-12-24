@@ -43,8 +43,13 @@ namespace AiDotNet.Diffusion;
 public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusionModel<T>, IOwnTrainingSetup<T>, IConfigurableModel<T>, IModelShape, IDisposable,
     AiDotNet.Interfaces.IStreamingModelSerializer,
     AiDotNet.Interfaces.ISelfSupervisedModel, AiDotNet.Models.Parameters.IParameterManifestProvider,
-    AiDotNet.Models.Parameters.IParameterSurfaceLifecycle, AiDotNet.Models.Parameters.IParameterChunkSource<T>
+    AiDotNet.Models.Parameters.IParameterSurfaceLifecycle, AiDotNet.Models.Parameters.IParameterChunkSource<T>,
+    IGradientReachSource
 {
+    [AiDotNet.Attributes.Scratch] private bool? _lastGradientReachedAWeight;
+
+    bool? IGradientReachSource.LastGradientReachedAWeight => _lastGradientReachedAWeight;
+
     /// <summary>
     /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
     /// </summary>
@@ -2572,6 +2577,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
             throw new ArgumentNullException(nameof(input));
         if (target == null)
             throw new ArgumentNullException(nameof(target));
+        _lastGradientReachedAWeight = null;
 
         // Sample a random timestep
         var timestep = RandomGenerator.Next(_scheduler.Config.TrainTimesteps);
@@ -2631,6 +2637,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         // still get a flat Vector<T>, though the internal Train path prefers the
         // per-tensor direct apply via TryTapeDirectTrainStep to avoid the flat
         // round-trip entirely.
+        _lastGradientReachedAWeight = paramTensors.Any(grads.ContainsKey);
         return FlattenGradients(paramTensors, grads);
     }
 

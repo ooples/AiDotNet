@@ -397,7 +397,18 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
             if (EarlierVersionProblem is { } problem) throw SavedModelFormat.EarlierVersion(GetType(), problem);
 
             // The state block repeats the settings and importances in front of it, without the rounding of MaxFeatures.
-            AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
+            // A model may still refuse the file while it is read, and then keeps what it had.
+            byte[] before = AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, Array.Empty<byte>());
+            try
+            {
+                AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
+            }
+            catch
+            {
+                AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, before);
+                throw;
+            }
+
             // Those versions had the soft-tree settings but predicted with hard splits whatever they were.
             _trainedSpreads = null;
             ChangeSoftOptions(new SoftTreeSettings(false, 1.0, scaled: false, default, columns: null));

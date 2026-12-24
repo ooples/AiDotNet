@@ -124,6 +124,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     {
         base.RegisterState(state);
         state.ResetWhenAbsent("NGBoostRegression._scalings", () => _scalings = new Vector<T>(0));
+        state.ResetWhenAbsent("NGBoostRegression._standardizedTargets", () => _standardizedTargets = false);
     }
 
     /// <inheritdoc/>

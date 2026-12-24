@@ -373,6 +373,8 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
         CyclicProgress = _options.CyclicProgress,
         MaxRounds = _options.MaxRounds,
         EarlyStoppingRounds = _options.EarlyStoppingRounds ?? 0,
+        // As the regressor by default. Greedy rounds draw the order anew whatever this says.
+        FixedOrder = true,
         EarlyStoppingTolerance = _options.EarlyStoppingTolerance,
         InnerBags = _options.InnerBags,
     };

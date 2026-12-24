@@ -95,7 +95,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     // The format of this model's saved state, written after the base payload (SerializeCore). Earlier payloads carry no
     // marker; their coefficients belong to a different curve.
     internal const int StateFormatMarker = 0x50525048; // "PRPH"
-    internal const int CurrentStateFormat = 2;
+    internal const int CurrentStateFormat = 3;
 
     /// <summary>
     /// Initializes a new instance of the model.
@@ -492,7 +492,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     }
 
     /// <summary>
-    /// Reads the current state format only. An earlier one held the coefficients of a different curve, so it is refused and
+    /// Reads the current state format only. An earlier one held the coefficients of a different curve, or no origin of the time axis, so it is refused and
     /// the model must be trained and saved again.
     /// </summary>
     /// <exception cref="InvalidDataException">The payload is not in the current state format.</exception>
@@ -508,7 +508,8 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         {
             throw new InvalidDataException(
                 $"This {GetType().Name} was saved in state format {format}; only format {CurrentStateFormat} can be loaded. " +
-                "Earlier versions fitted a different curve, whose coefficients would give wrong forecasts here. Train the model and save it again.");
+                "Earlier versions fitted a different curve or saved its time axis in another layout, which would give wrong forecasts here. " +
+                "Train the model and save it again.");
         }
 
         var changepoints = new double[ProphetDesign.ReadCount(reader)];

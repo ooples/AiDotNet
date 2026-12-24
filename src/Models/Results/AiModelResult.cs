@@ -102,6 +102,10 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         System.Threading.Interlocked.Exchange(ref _modelEngine, retained)?.Dispose();
     }
 
+    /// <summary>Lets go of the engine without disposing the model, for a result that no caller receives.</summary>
+    internal void ReleaseModelEngine()
+        => System.Threading.Interlocked.Exchange(ref _modelEngine, null)?.Dispose();
+
     internal IDisposable? EnterModelEngine(bool training = false)
     {
         var engine = System.Threading.Volatile.Read(ref _modelEngine);

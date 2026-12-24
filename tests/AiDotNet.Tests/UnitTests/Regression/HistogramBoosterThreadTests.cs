@@ -96,6 +96,22 @@ public class HistogramBoosterThreadTests
             if (piece == 7) throw new InvalidOperationException();
         }));
     }
+
+    /// <summary>An engine selected for a build lives in the execution context, which the helper threads did not get.</summary>
+    [Fact]
+    public void Every_piece_sees_the_callers_execution_context()
+    {
+        var selected = new AsyncLocal<int> { Value = 5 };
+        var seen = new int[64];
+        using var bothRun = new Barrier(2);
+        WorkSharing.For(seen.Length, new ParallelOptions { MaxDegreeOfParallelism = 2 }, piece =>
+        {
+            // The first two pieces wait for each other, so a helper thread certainly takes one.
+            if (piece < 2) Assert.True(bothRun.SignalAndWait(TimeSpan.FromSeconds(60)));
+            seen[piece] = selected.Value;
+        });
+        Assert.All(seen, value => Assert.Equal(5, value));
+    }
 }
 
 /// <summary>

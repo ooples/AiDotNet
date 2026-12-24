@@ -490,7 +490,7 @@ public class CustomObjectiveFusedRoutingTests
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task AlternatingObjectivesOfAClonedModel_ReadEachOthersUpdates()
     {
-        await System.Threading.Tasks.Task.CompletedTask;
+        await System.Threading.Tasks.Task.Yield();
         var source = new FeedForwardNeuralNetwork<float>(new NeuralNetworkArchitecture<float>(
             inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
             complexity: NetworkComplexity.Simple, inputSize: 6, outputSize: 2) { RandomSeed = 42 });

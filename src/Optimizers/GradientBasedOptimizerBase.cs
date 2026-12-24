@@ -1648,15 +1648,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             // leaving this one to the epoch cadence would silently stop every other optimizer from
             // adapting at all.
             _adaptiveSchedulerStepsOnFitness = true;
-            _learningRateScheduler = new LearningRateSchedulers.AdaptiveFitnessScheduler(
-                baseLearningRate: options.InitialLearningRate,
-                decay: options.LearningRateDecay,
-                minLearningRate: options.MinLearningRate,
-                maxLearningRate: options.MaxLearningRate,
-                // The metric fed to the scheduler is this optimizer's fitness score, whose direction
-                // depends on the calculator (a loss vs R²/accuracy). Passing the direction keeps the
-                // rule identical to the inline one it replaces, which compared via IsBetterFitness.
-                higherIsBetter: FitnessCalculator.IsHigherScoreBetter);
+            _learningRateScheduler = AdaptiveSchedule(options);
         }
 
         _schedulerStepMode = options.SchedulerStepMode;
@@ -1746,6 +1738,23 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _currentLearningRate = learningRate;
         CurrentLearningRate = NumOps.FromDouble(learningRate);
         if (_epochLrSchedule is not null) _epochLrSchedule.LearningRate = learningRate;
+    }
+
+    private LearningRateSchedulers.AdaptiveFitnessScheduler AdaptiveSchedule(
+        GradientBasedOptimizerOptions<T, TInput, TOutput> options) => new(
+            baseLearningRate: options.InitialLearningRate,
+            decay: options.LearningRateDecay,
+            minLearningRate: options.MinLearningRate,
+            maxLearningRate: options.MaxLearningRate,
+            // The metric fed to the scheduler is this optimizer's fitness score, whose direction
+            // depends on the calculator (a loss vs R²/accuracy). Passing the direction keeps the
+            // rule identical to the inline one it replaces, which compared via IsBetterFitness.
+            higherIsBetter: FitnessCalculator.IsHigherScoreBetter);
+
+    /// <inheritdoc/>
+    private protected override void RenewOwnSchedule()
+    {
+        if (_adaptiveSchedulerStepsOnFitness) _learningRateScheduler = AdaptiveSchedule(GradientOptions);
     }
 
     /// <summary>

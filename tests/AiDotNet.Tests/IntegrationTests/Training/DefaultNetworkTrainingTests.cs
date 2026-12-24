@@ -525,6 +525,22 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         Assert.Contains("DDPMModel was not trained", error.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Restart_StartsTheAdaptiveScheduleAtThePresentRate()
+    {
+        var options = new AdamOptions { InitialLearningRate = 0.02, UseAdaptiveLearningRate = true };
+        var adaptive = new Adam(null, options);
+        ((AdamOptions)adaptive.GetOptions()).InitialLearningRate = 0.005;
+        adaptive.RestartWithItsOptions();
+        Assert.Equal(0.005, adaptive.GetCurrentLearningRate(), 12);
+
+        // A schedule that the caller configured keeps its own rate.
+        var configured = Optimizer(rate: 0.02);
+        ((AdamOptions)configured.GetOptions()).InitialLearningRate = 0.005;
+        configured.RestartWithItsOptions();
+        Assert.Equal(0.02, configured.GetCurrentLearningRate(), 12);
+    }
+
     [Fact(Timeout = 120000)]
     public async Task HyperparameterSearch_TunesTheModelsOwnOptimizer()
     {

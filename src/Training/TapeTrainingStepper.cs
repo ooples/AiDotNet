@@ -659,7 +659,8 @@ internal sealed class TapeTrainingStepper<T>
                 }
             }
 
-            EagerTrainingLog.RecordGradients(reached.Count > 0);
+            // The ranks of a distributed step agree on this in SynchronizeUnscaleClipAndStep.
+            if (ownerNet?.DistributedCoordinator is null) EagerTrainingLog.RecordGradients(reached.Count > 0);
             T inverseCount = NumOps.FromDouble(1.0 / microBatchCount);
             foreach (var sum in accumulated.Values)
                 engine.TensorMultiplyScalarInPlace(sum, inverseCount);
@@ -1512,6 +1513,7 @@ internal sealed class TapeTrainingStepper<T>
 
                 var termGradients = new Dictionary<Tensor<T>, Tensor<T>>(termParameters.Count, TensorReferenceComparer<Tensor<T>>.Instance);
                 CopySelectedParameterGradients(termParameters, allTermGrads, termGradients, out var termReached);
+                EagerTrainingLog.RecordGradients(termReached.Count > 0);
 
                 bool termHasOverflow = mpNet.UnscaleAndCheckMixedPrecisionGradients(mpCtx, termReached, termGradients);
                 NeuralNetworks.NeuralNetworkBase<T>.RestoreMixedPrecisionMasterWeights(mpSnapshots, mpTargets, ref mpRestored);

@@ -132,6 +132,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         public int MicroBatches { get; set; }
 
+        /// <summary>False while every sample of the build so far, on every rank, is known to have reached no weight.</summary>
         public bool AnyGradient { get; set; }
     }
 
@@ -207,8 +208,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     $"{parameterCount} were expected; streaming training needs one gradient per parameter.");
             }
 
-            // A model that fits the sample exactly has a zero gradient too.
-            state.AnyGradient = state.AnyGradient || numOps.ToDouble(loss) == 0 || HasNonZero(gradient);
+            state.AnyGradient = state.AnyGradient || MayHaveReachedAWeight(model);
             return (gradient, loss);
         }
 
@@ -249,7 +249,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
                 }
 
-                (runningSum, lossSum) = BroadcastRunningSums(distBackend, turn, runningSum, lossSum);
+                (runningSum, lossSum, state.AnyGradient) =
+                    BroadcastRunningSums(distBackend, turn, runningSum, lossSum, state.AnyGradient);
             }
 
             gradientSum = runningSum;
@@ -285,32 +286,35 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return true;
     }
 
-    private static bool HasNonZero(Vector<T> values)
+    // The gradient's values do not tell: a model at a minimum has a zero gradient too. A model that does not report what
+    // its last gradient reached gets the benefit of the doubt.
+    private static bool MayHaveReachedAWeight(object model) => model switch
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        foreach (T value in values.AsSpan())
-        {
-            if (!numOps.Equals(value, numOps.Zero)) return true;
-        }
-
-        return false;
-    }
+        IGradientReachSource source => source.LastGradientReachedAWeight ?? true,
+        IGradientPresenceSource { LastGradientRuns: { } runs } => runs.Any(run => run.HasGradient),
+        _ => true,
+    };
 
     /// <summary>
-    /// Hands the running gradient and loss sums from the rank whose turn it is to every other rank, in one
-    /// collective that carries both.
+    /// Hands the running gradient and loss sums, and whether any gradient reached a weight so far, from the rank whose
+    /// turn it is to every other rank, in one collective that carries all three. Each rank adds its own samples to what
+    /// it received, so after the last turn every rank holds the same values.
     /// </summary>
-    private static (Vector<T> GradientSum, T LossSum) BroadcastRunningSums(
+    private static (Vector<T> GradientSum, T LossSum, bool AnyGradient) BroadcastRunningSums(
         DistributedTraining.ICommunicationBackend<T> backend,
         int root,
         Vector<T> gradientSum,
-        T lossSum)
+        T lossSum,
+        bool anyGradient)
     {
+        var numOps = MathHelper.GetNumericOperations<T>();
         int parameterCount = gradientSum.Length;
+        var scalars = new Vector<T>(new[] { lossSum, anyGradient ? numOps.One : numOps.Zero });
         Vector<T> running = backend.Broadcast(
-            Vector<T>.Concatenate(new List<Vector<T>> { gradientSum, new Vector<T>(new[] { lossSum }) }),
+            Vector<T>.Concatenate(new List<Vector<T>> { gradientSum, scalars }),
             root);
-        return (running.GetSubVector(0, parameterCount), running[parameterCount]);
+        return (running.GetSubVector(0, parameterCount), running[parameterCount],
+            numOps.GreaterThan(running[parameterCount + 1], numOps.Zero));
     }
 
     /// <summary>
@@ -335,8 +339,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return numOps.Zero;
         }
 
-        // Other ranks' samples can have a gradient when this rank's have none.
-        Training.EagerTrainingLog.RecordGradients(state.AnyGradient || HasNonZero(gradientSum));
+        Training.EagerTrainingLog.RecordGradients(state.AnyGradient);
 
         // Every rank holds the same parameters and the same sums, so the penalty and the update are the same on
         // every rank.

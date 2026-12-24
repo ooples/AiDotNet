@@ -102,6 +102,10 @@ public class ExplainableBoostingMachineOptions : DecisionTreeOptions
     /// Gets or sets how many rounds cut the feature pairs at random places before the cuts are searched for.
     /// </summary>
     /// <value>Default is 100, InterpretML's interaction_smoothing_rounds for regression; 0 turns them off.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> These rounds sketch the rough shape of the effect that two features have together. The
+    /// rounds after them add the details that the data support.</para>
+    /// </remarks>
     public int InteractionSmoothingRounds { get; set; } = 100;
 
     /// <summary>
@@ -122,6 +126,11 @@ public class ExplainableBoostingMachineOptions : DecisionTreeOptions
     /// </summary>
     /// <value>Default is 0, InterpretML's cyclic_progress: a cyclic round only measures the gains that the greedy rounds
     /// then follow. With <see cref="GreedyRatio"/> 0 every cyclic round changes the model.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A cyclic round tries every feature once. At 0 it only finds out which features help most,
+    /// and the greedy rounds after it do the learning. Raise it to let these rounds learn as well, so that every feature gets
+    /// its turn.</para>
+    /// </remarks>
     public double CyclicProgress { get; set; }
 
     /// <summary>
@@ -129,8 +138,12 @@ public class ExplainableBoostingMachineOptions : DecisionTreeOptions
     /// </summary>
     /// <value>Default is 2 (one cut), InterpretML's max_leaves for regression. At least 2.</value>
     /// <remarks>
+    /// <para>
     /// The random cuts of the smoothing rounds make this many slices of each feature, in pairs too. A searched step on a pair
     /// always has three leaves, as in InterpretML.
+    /// </para>
+    /// <para><b>For Beginners:</b> One step sorts the values of a feature into this many groups and moves the curve up or down
+    /// for each group. More groups follow the data faster, but also its noise.</para>
     /// </remarks>
     public int MaxLeaves { get; set; } = 2;
 
@@ -154,6 +167,10 @@ public class ExplainableBoostingMachineOptions : DecisionTreeOptions
     /// features.
     /// </summary>
     /// <value>Default is 5, InterpretML's interactions='5x' for regression.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> With 10 features and a value of 5, the model looks for 50 pairs of features that work
+    /// together. Lower it for a model that is faster to train and easier to read.</para>
+    /// </remarks>
     public double InteractionsPerFeature { get; set; } = 5.0;
 
     /// <summary>
@@ -233,8 +250,12 @@ public class ExplainableBoostingMachineOptions : DecisionTreeOptions
     /// </summary>
     /// <value>Default is 1e-5, InterpretML's early_stopping_tolerance.</value>
     /// <remarks>
+    /// <para>
     /// A negative value keeps boosting a little beyond the lowest error. The step with the lowest held-out error is still
     /// the one that is kept.
+    /// </para>
+    /// <para><b>For Beginners:</b> Training stops when it no longer gets better. This says how small an improvement still
+    /// counts as better: raise it to stop sooner.</para>
     /// </remarks>
     public double EarlyStoppingTolerance { get; set; } = 1e-5;
 

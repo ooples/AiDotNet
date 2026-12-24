@@ -47,7 +47,8 @@ internal sealed class WorkSharing
         }
 
         var work = new WorkSharing(count, body);
-        for (int i = 0; i < helpers; i++) ThreadPool.UnsafeQueueUserWorkItem(state => (state as WorkSharing)?.Take(), work);
+        // With the caller's execution context: a body may read the engine that is selected in it.
+        for (int i = 0; i < helpers; i++) ThreadPool.QueueUserWorkItem(state => (state as WorkSharing)?.Take(), work);
         work.Take();
         // A helper that starts late finds nothing left, so only pieces already begun are waited for.
         work._finished.Wait();

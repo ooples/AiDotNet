@@ -21,11 +21,15 @@ internal static class BoostedModelBinding
         /// <summary>The starting score of every output.</summary>
         public double[]? Start { get; set; }
 
+        /// <summary>The regressor's importances, one per feature. The classifier saved none: it counted its splits.</summary>
+        public double[]? Importances { get; set; }
+
         public void Clear()
         {
             Trees = null;
             Edges = null;
             Start = null;
+            Importances = null;
         }
     }
 
@@ -85,6 +89,10 @@ internal static class BoostedModelBinding
         state.Declare(thresholds, new Func<Vector<T>[]?>(() => null), new Action<Vector<T>[]?>(
             value => earlier.Edges = value?.Select(edges => edges.Select(ops.ToDouble).ToArray()).ToArray()));
         ReadOnly(thresholds, () => earlier.Edges = null);
+        string importances = modelName + "._featureImportances";
+        state.Declare(importances, new Func<Vector<T>?>(() => null), new Action<Vector<T>?>(
+            value => earlier.Importances = value?.Select(ops.ToDouble).ToArray()));
+        ReadOnly(importances, () => earlier.Importances = null);
     }
 
     // The same scores as that version: a row goes left when its value is at most the edge its split names. Past the last
@@ -94,24 +102,30 @@ internal static class BoostedModelBinding
         if (earlier.Trees is not { } trees || earlier.Edges is not { } edges || earlier.Start is not { Length: > 0 } start) return null;
         if (trees.Count % start.Length != 0)
         {
-            throw new InvalidDataException($"The saved histogram boosting model holds {trees.Count} trees for {start.Length} outputs.");
+            throw Broken($"holds {trees.Count} trees for {start.Length} outputs");
         }
 
-        BoostedTree Convert(EarlierNode root)
+        static InvalidDataException Broken(string what) => new($"The saved histogram boosting model {what}.");
+
+        BoostedTree Convert(EarlierNode? root)
         {
             var nodes = new List<BoostedTree.Node>();
-            int Add(EarlierNode node)
+            int Add(EarlierNode? node)
             {
+                if (node is null) throw Broken("holds an empty tree");
                 int index = nodes.Count;
                 var made = new BoostedTree.Node { Feature = -1, Value = learningRate * node.LeafValue, CategorySet = -1 };
                 nodes.Add(made);
-                if (node.Left is not { } left || node.Right is not { } right) return index;
-
-                double[] of = edges[node.FeatureIndex];
+                if (node.Left is null && node.Right is null) return index;
+                if (node.Left is not { } left || node.Right is not { } right) throw Broken("holds a split with one side");
+                if (node.FeatureIndex < 0 || node.FeatureIndex >= edges.Length || edges[node.FeatureIndex] is not { } of)
+                    throw Broken($"splits on feature {node.FeatureIndex}, for which it holds no bins");
+                if (node.BinThreshold < 0) throw Broken($"holds the bin threshold {node.BinThreshold}");
                 bool all = node.BinThreshold >= of.Length;
                 made.Feature = node.FeatureIndex;
                 made.Value = all ? double.PositiveInfinity : of[node.BinThreshold];
                 made.MissingGoesLeft = classifier || all;
+                made.Gain = 1;
                 made.Left = Add(left);
                 made.Right = Add(right);
                 nodes[index] = made;
@@ -128,7 +142,28 @@ internal static class BoostedModelBinding
             rounds.Add(trees.GetRange(t, start.Length).Select(Convert).ToArray());
         }
 
+        if (!classifier) SpreadImportances(rounds, earlier.Importances, edges.Length);
         return new BoostedTreeModel(edges.Length, start, rounds, new double[]?[edges.Length], ColumnSpreads.Empty(edges.Length));
+    }
+
+    // Those files hold no gains. The classifier's importances were each feature's share of the splits, so a gain of 1 for
+    // every split gives them back. The regressor saved its shares: each is spread over the splits on its feature.
+    private static void SpreadImportances(List<BoostedTree[]> rounds, double[]? importances, int features)
+    {
+        if (importances is null || importances.Length != features)
+            throw new InvalidDataException($"The saved histogram boosting model does not hold one importance for each of its {features} features.");
+
+        var trees = rounds.SelectMany(round => round).ToList();
+        var splits = new int[features];
+        foreach (var node in trees.SelectMany(tree => tree.Nodes).Where(node => node.Feature >= 0)) splits[node.Feature]++;
+        foreach (var tree in trees)
+        {
+            for (int i = 0; i < tree.Nodes.Length; i++)
+            {
+                int feature = tree.Nodes[i].Feature;
+                if (feature >= 0) tree.Nodes[i].Gain = importances[feature] / splits[feature];
+            }
+        }
     }
 
     /// <summary>

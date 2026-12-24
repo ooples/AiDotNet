@@ -106,13 +106,17 @@ public class ExplainableBoostingClassifierOptions<T> : ClassifierOptions<T>
     /// Gets or sets how many rounds cut the feature pairs at random places before the cuts are searched for.
     /// </summary>
     /// <value>Default is 75, InterpretML's interaction_smoothing_rounds for classification; 0 turns them off.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> These rounds sketch the rough shape of the effect that two features have together. The
+    /// rounds after them add the details that the data support.</para>
+    /// </remarks>
     public int InteractionSmoothingRounds { get; set; } = 75;
 
     /// <summary>
     /// Gets or sets the greedy ratio: after each cyclic pass that measures every term's gain, this many rounds'
     /// worth of steps (ratio times the number of features) boost the term with the largest gain.
     /// </summary>
-    /// <value>Default is 10, InterpretML's default. 0 boosts cyclically only.</value>
+    /// <value>Default is 10, InterpretML's default. 0 boosts cyclically only, in the fixed order of the features.</value>
     public double GreedyRatio { get; set; } = 10.0;
 
     /// <summary>
@@ -120,6 +124,11 @@ public class ExplainableBoostingClassifierOptions<T> : ClassifierOptions<T>
     /// </summary>
     /// <value>Default is 0, InterpretML's cyclic_progress: a cyclic round only measures the gains that the greedy rounds
     /// then follow. With <see cref="GreedyRatio"/> 0 every cyclic round changes the model.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A cyclic round tries every feature once. At 0 it only finds out which features help most,
+    /// and the greedy rounds after it do the learning. Raise it to let these rounds learn as well, so that every feature gets
+    /// its turn.</para>
+    /// </remarks>
     public double CyclicProgress { get; set; }
 
     /// <summary>
@@ -127,8 +136,12 @@ public class ExplainableBoostingClassifierOptions<T> : ClassifierOptions<T>
     /// </summary>
     /// <value>Default is 2 (one cut), InterpretML's max_leaves for classification. At least 2.</value>
     /// <remarks>
+    /// <para>
     /// The random cuts of the smoothing rounds make this many slices of each feature, in pairs too. A searched step on a pair
     /// always has three leaves, as in InterpretML.
+    /// </para>
+    /// <para><b>For Beginners:</b> One step sorts the values of a feature into this many groups and moves the curve up or down
+    /// for each group. More groups follow the data faster, but also its noise.</para>
     /// </remarks>
     public int MaxLeaves { get; set; } = 2;
 
@@ -171,6 +184,10 @@ public class ExplainableBoostingClassifierOptions<T> : ClassifierOptions<T>
     /// features.
     /// </summary>
     /// <value>Default is 3, InterpretML's interactions='3x' for classification.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> With 10 features and a value of 3, the model looks for 30 pairs of features that work
+    /// together. Lower it for a model that is faster to train and easier to read.</para>
+    /// </remarks>
     public double InteractionsPerFeature { get; set; } = 3.0;
 
     /// <summary>
