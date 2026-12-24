@@ -13,7 +13,7 @@ namespace AiDotNet.Tests.UnitTests.Finance;
 
 /// <summary>
 /// Issue #3099 item 1: RevIN (Kim et al. 2022) is reversible, so a forecaster that normalizes each window must put its
-/// forecast back on that window's scale: P(a x + b) = a P(x) + b. These eight normalized without the reverse, so
+/// forecast back on that window's scale: P(a x + b) = a P(x) + b. These models normalized without the reverse, so
 /// P(100 x + 50) equalled P(x).
 /// </summary>
 public class ForecasterRevInIssue3099Tests
@@ -23,6 +23,8 @@ public class ForecasterRevInIssue3099Tests
 
     public static IEnumerable<object[]> Models()
     {
+        yield return new object[] { "LLMTime", new Func<ForecastingModelBase<double>>(() => new LLMTime<double>(Arch(), new LLMTimeOptions<double>
+            { ContextLength = 16, ForecastHorizon = 2, HiddenDimension = 8, NumLayers = 1, NumHeads = 2, DropoutRate = 0, Seed = 3 })) };
         yield return new object[] { "GPT4TS", new Func<ForecastingModelBase<double>>(() => new GPT4TS<double>(Arch(), new GPT4TSOptions<double>
             { ContextLength = 16, ForecastHorizon = 2, PatchLength = 4, HiddenDimension = 8, NumLayers = 1, NumHeads = 2, DropoutRate = 0, Seed = 3 })) };
         yield return new object[] { "Sundial", new Func<ForecastingModelBase<double>>(() => new Sundial<double>(Arch(), new SundialOptions<double>

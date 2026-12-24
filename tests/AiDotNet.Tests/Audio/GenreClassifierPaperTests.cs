@@ -3,6 +3,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Audio.Classification;
 using AiDotNet.Interfaces;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -93,6 +94,71 @@ public class GenreClassifierPaperTests
         Assert.Equal(69, f[Index("UP0")]);
         Assert.Equal(3, f[Index("FP0")]);
         Assert.True(f[Index("FA0")] > 0);
+    }
+
+    [Fact]
+    public void InitialMeans_HonorExplicitArchitectureThenOptionsSeed()
+    {
+        double[] Means(int? architectureSeed, int? optionSeed)
+        {
+            var architecture = new NeuralNetworkArchitecture<double>(inputFeatures: MusicalSurfaceFeatures.Length, outputSize: 2)
+            {
+                RandomSeed = architectureSeed
+            };
+            using var model = new GenreClassifier<double>(architecture, new GenreClassifierOptions
+            {
+                CustomGenres = new[] { "a", "b" }, Seed = optionSeed
+            });
+            Assert.Equal(architectureSeed ?? optionSeed, model.UsedSeed);
+            var layer = Assert.IsType<GaussianMixtureClassifierLayer<double>>(Assert.Single(model.Layers));
+            return layer.GetTrainableParameters()[0].ToArray();
+        }
+
+        var expected = Means(73, null);
+        Assert.Equal(expected, Means(73, 29));
+        Assert.Equal(expected, Means(null, 73));
+        Assert.NotEqual(expected, Means(null, 29));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void FittedMeans_SingleRecordingExposesItsFeatures(int components)
+    {
+        using var model = new GenreClassifier<double>(new GenreClassifierOptions
+        {
+            CustomGenres = new[] { "a", "b" }, MixtureComponents = components, Seed = 41
+        });
+        int width = MusicalSurfaceFeatures.Length;
+        var input = new Tensor<double>(Enumerable.Range(1, width).Select(i => i / 32.0).ToArray(), new[] { 1, width });
+        var layer = Assert.IsType<GaussianMixtureClassifierLayer<double>>(Assert.Single(model.Layers));
+        var initial = layer.GetTrainableParameters()[0].ToArray();
+        model.Train(input, new Tensor<double>(new[] { 1.0, 0.0 }, new[] { 1, 2 }));
+
+        var means = layer.GetTrainableParameters()[0];
+        for (int k = 0; k < components; k++)
+            for (int j = 0; j < width; j++)
+            {
+                Assert.Equal(input[0, j], means[0, k, j], 12);
+                Assert.Equal(initial[(components + k) * width + j], means[1, k, j]);
+            }
+    }
+
+    [Fact]
+    public void FittedMeans_SingleComponentAveragesMultipleRecordings()
+    {
+        using var model = new GenreClassifier<double>(new GenreClassifierOptions
+        {
+            CustomGenres = new[] { "a", "b" }, MixtureComponents = 1, Seed = 41
+        });
+        int width = MusicalSurfaceFeatures.Length;
+        var input = new Tensor<double>(Enumerable.Range(1, 2 * width).Select(i => i / 32.0).ToArray(), new[] { 2, width });
+        model.Train(input, new Tensor<double>(new[] { 1.0, 0.0, 1.0, 0.0 }, new[] { 2, 2 }));
+
+        var layer = Assert.IsType<GaussianMixtureClassifierLayer<double>>(Assert.Single(model.Layers));
+        var means = layer.GetTrainableParameters()[0];
+        for (int j = 0; j < width; j++)
+            Assert.Equal((input[0, j] + input[1, j]) / 2, means[0, 0, j], 12);
     }
 
     [Fact(Timeout = 60000)]
