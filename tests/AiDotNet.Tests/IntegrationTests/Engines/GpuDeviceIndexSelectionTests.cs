@@ -19,6 +19,7 @@ using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.DirectGpu;
 using AiDotNet.Tensors.Engines.DirectGpu.CUDA;
 using AiDotNet.Tensors.Engines.DirectGpu.OpenCL;
+using AiDotNet.Tensors.Engines.DevicePrimitives;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 using System.Threading;
@@ -423,6 +424,62 @@ public class GpuDeviceIndexSelectionTests
         {
             GpuBackendOptions.RequiredBackend = previous;
             AiDotNetEngine.CancelDeferredGpuAutoDetection();
+            Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", disabled);
+        }
+    }
+
+    // Only the connection and its base memory may outlive the models. No collection is forced: what a model holds
+    // has to go with its result, not with a finalizer.
+    [SkippableTheory]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    public async Task ModelsOnOneDeviceShareItsConnectionAndLeaveNoMemoryBehind(int index, bool train)
+    {
+        var disabled = Environment.GetEnvironmentVariable("AIDOTNET_DISABLE_GPU");
+        try
+        {
+            Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", null);
+            Skip.IfNot(CudaBackend.IsCudaAvailable, "Needs CUDA.");
+            Skip.If(index == 1 && !HasSecondCudaDevice(), "Needs two CUDA devices.");
+            var config = new GpuAccelerationConfig
+            {
+                UsageLevel = GpuUsageLevel.AlwaysGpu, DeviceType = GpuDeviceType.CUDA, DeviceIndex = index
+            };
+            CudaBackend? connection = null;
+            var allocated = new List<long>();
+            var reserved = new List<long>();
+            for (int i = 0; i < 12; i++)
+            {
+                using (var model = Model())
+                using (var result = train
+                    ? await Build(model, config, () => Task.CompletedTask).BuildAsync()
+                    : new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+                        .ConfigureModel(model).ConfigureGpuAcceleration(config).BuildForInference())
+                using (var input = new Tensor<float>(new[] { 1, 3 }, new Vector<float>(new float[] { 0.3f, -0.2f, 0.9f })))
+                using (var output = result.Predict(input))
+                {
+                    Assert.Equal(2, output.ToArray().Length);
+                    using var scope = result.EnterModelEngine();
+                    var backend = Assert.IsType<CudaBackend>(Assert.IsType<DirectGpuTensorEngine>(AiDotNetEngine.Current).GetBackend());
+                    Assert.Equal(index, backend.DeviceOrdinal);
+                    Assert.Same(connection ??= backend, backend);
+                }
+
+                Assert.NotNull(connection);
+                var account = ((IDeviceMemoryAccounted)connection).MemoryAccount;
+                allocated.Add(account.AllocatedBytes);
+                reserved.Add(account.ReservedBytes);
+            }
+
+            // The first model also brings what the connection itself keeps.
+            string levels = $"allocated {string.Join(", ", allocated)}; reserved {string.Join(", ", reserved)}";
+            for (int i = 2; i < allocated.Count; i++)
+                Assert.True(allocated[i] == allocated[1] && reserved[i] <= reserved[1], levels);
+        }
+        finally
+        {
             Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", disabled);
         }
     }
