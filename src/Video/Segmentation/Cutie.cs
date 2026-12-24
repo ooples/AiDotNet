@@ -78,7 +78,7 @@ namespace AiDotNet.Video.Segmentation;
                 ReferenceBatchSize = 16,
                 Source = "Cheng et al. 2024, Sec. 4: the AdamW optimizer with a learning rate of 1e-4, "
                         + "a batch size of 16 and a weight decay of 0.001.")]
-public partial class Cutie<T> : NeuralNetworkBase<T>
+public partial class Cutie<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoMaskPropagation<T>
 {
     private readonly CutieOptions _options;
 
@@ -360,6 +360,36 @@ public partial class Cutie<T> : NeuralNetworkBase<T>
         return masks;
     }
 
+    /// <inheritdoc/>
+    Tensor<T> AiDotNet.Interfaces.IVideoMaskPropagation<T>.PropagateMask(Tensor<T> frames, Tensor<T> mask, int maskFrame)
+    {
+        if (!_useNativeMode)
+            throw new NotSupportedException("The Cutie ONNX adapter accepts only an image. Use the native model to propagate a mask.");
+
+        return ComputerVision.Segmentation.Common.VideoMaskOps.Run(frames, mask, maskFrame, anyFrame: false, nameof(Cutie<T>), (video, regions) =>
+        {
+            // The memory of another video is put back afterwards.
+            var banks = new[] { _memoryBank };
+            var kept = banks.Select(bank => bank.ToArray()).ToArray();
+            bool training = IsTrainingMode;
+            SetTrainingMode(false);
+            try
+            {
+                return ComputerVision.Segmentation.Common.VideoMaskOps.EachObject(video.Count, regions, region =>
+                    TrackObject(video, Engine.Reshape(region, new[] { 1, 1, region.Shape[0], region.Shape[1] })));
+            }
+            finally
+            {
+                SetTrainingMode(training);
+                for (int i = 0; i < banks.Length; i++)
+                {
+                    banks[i].Clear();
+                    banks[i].AddRange(kept[i]);
+                }
+            }
+        });
+    }
+
     /// <summary>
     /// Segments a single frame using the current memory state.
     /// </summary>
@@ -500,7 +530,7 @@ public partial class Cutie<T> : NeuralNetworkBase<T>
         }
 
         activations["MemoryAttention"] = attended;
-        activations["MaskDecoder"] = DecodeMask(attended);
+        activations["MaskDecoder"] = DecodeMask(attended, _inputHeight, _inputWidth);
         return activations;
     }
 
@@ -545,7 +575,7 @@ public partial class Cutie<T> : NeuralNetworkBase<T>
         }
 
         // 4. Mask decoder (layers 14+).
-        var mask = DecodeMask(attended);
+        var mask = DecodeMask(attended, _inputHeight, _inputWidth);
         return hasBatch ? mask : RemoveBatchDimension(mask);
     }
 
@@ -569,7 +599,7 @@ public partial class Cutie<T> : NeuralNetworkBase<T>
         {
             var features = EncodeImage(frame);
             var attended = AttendToMemory(features);
-            return DecodeMask(attended);
+            return DecodeMask(attended, frame.Shape[2], frame.Shape[3]);
         }
         else
         {
@@ -784,7 +814,7 @@ public partial class Cutie<T> : NeuralNetworkBase<T>
         }
     }
 
-    private Tensor<T> DecodeMask(Tensor<T> features)
+    private Tensor<T> DecodeMask(Tensor<T> features, int height, int width)
     {
         // Mask decoder (layers 14+). The decoder stack ALREADY interleaves its own UpsamplingLayer(2)
         // between conv blocks (see CreateDefaultCutieLayers), so it upsamples the feature map back
@@ -798,17 +828,17 @@ public partial class Cutie<T> : NeuralNetworkBase<T>
 
         // The decoder's strided upsampling may land a power-of-two short of the input resolution;
         // finish with vectorized 2x nearest upsamples until BOTH axes reach the target.
-        while (decoded.Shape[2] < _inputHeight || decoded.Shape[3] < _inputWidth)
+        while (decoded.Shape[2] < height || decoded.Shape[3] < width)
             decoded = Upsample2x(decoded);
 
         // Upsample2x doubles BOTH axes, so it can overshoot: when only one axis was short it still
         // doubles the already-correct one, and a non-power-of-two gap lands past the target. Crop each
         // axis back to the exact input resolution (tape-aware narrow at offset 0) so the returned mask is
-        // exactly [batch, 1, _inputHeight, _inputWidth] regardless of the gap shape.
-        if (decoded.Shape[2] > _inputHeight)
-            decoded = Engine.TensorNarrow(decoded, dim: 2, start: 0, length: _inputHeight);
-        if (decoded.Shape[3] > _inputWidth)
-            decoded = Engine.TensorNarrow(decoded, dim: 3, start: 0, length: _inputWidth);
+        // exactly [batch, 1, height, width] regardless of the gap shape.
+        if (decoded.Shape[2] > height)
+            decoded = Engine.TensorNarrow(decoded, dim: 2, start: 0, length: height);
+        if (decoded.Shape[3] > width)
+            decoded = Engine.TensorNarrow(decoded, dim: 3, start: 0, length: width);
 
         return decoded;
     }
