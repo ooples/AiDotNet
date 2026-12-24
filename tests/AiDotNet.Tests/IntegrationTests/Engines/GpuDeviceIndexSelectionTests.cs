@@ -707,6 +707,36 @@ public class ModelEngineLeaseTests
     }
 
     [Fact]
+    public async Task NestedCpuOffloadRestoresTheModelAndLeavesTheProcessEngineAlone()
+    {
+        var baseline = AiDotNetEngine.Current;
+        var previous = ModelEngineLease.Current;
+        var model = new TrackingEngine();
+        var options = new GpuExecutionOptions();
+        using (var lease = ModelEngineLease.Create(model, ownsEngine: true, options: options))
+        using (lease.Enter())
+        {
+            Assert.Same(model, AiDotNetEngine.Current);
+            using (CpuEngineScope.Enter())
+            {
+                var cpu = Assert.IsType<CpuEngine>(AiDotNetEngine.Current);
+                Assert.Null(ModelEngineLease.CurrentOptions);
+                using (CpuEngineScope.Enter())
+                {
+                    await Task.Yield();
+                    Assert.Same(cpu, AiDotNetEngine.Current);
+                }
+                Assert.Same(cpu, AiDotNetEngine.Current);
+            }
+            Assert.Same(model, AiDotNetEngine.Current);
+            Assert.Same(options, ModelEngineLease.CurrentOptions);
+        }
+        Assert.Equal(1, model.DisposeCount);
+        Assert.Same(previous, ModelEngineLease.Current);
+        Assert.Same(baseline, AiDotNetEngine.Current);
+    }
+
+    [Fact]
     public async Task NestedAndParallelCallsRestoreEngineAndOptionsAfterFailures()
     {
         var outer = new CpuEngine();
