@@ -7,6 +7,7 @@ position resize is covered too:
   vit        timm VisionTransformer: one projection for query, key and value.
   dinov2     Hugging Face Dinov2Model with masked patches: layer scale, bicubic positions.
   dinov2reg  Hugging Face Dinov2WithRegistersModel, gated feed-forward: antialiased bicubic positions.
+  eva02      timm Eva as EVA-02 builds it: indexed rotary positions, a gated feed-forward block with a norm, no key bias.
   dinov3     Hugging Face DINOv3ViTModel, gated feed-forward: rotary positions, registers.
 The reference computes some steps in float32 even in a float64 model; they are patched to float64, as the C# side does.
 
@@ -44,15 +45,27 @@ def in_float64(function):
 
 
 def models():
+    import timm.models.eva as eva
     import timm.models.vision_transformer as vit
     import transformers.models.dinov2.modeling_dinov2 as dinov2
     import transformers.models.dinov2_with_registers.modeling_dinov2_with_registers as dinov2reg
     import transformers.models.dinov3_vit.modeling_dinov3_vit as dinov3
     import transformers.models.clip.modeling_clip as clip
     import transformers.models.siglip.modeling_siglip as siglip
-    from transformers import CLIPVisionConfig, Dinov2Config, Dinov2WithRegistersConfig, DINOv3ViTConfig, SiglipVisionConfig
+    import transformers.models.internvl.modeling_internvl as internvl
+    import transformers.models.vitdet.modeling_vitdet as vitdet
+    from transformers import InternVLVisionConfig, VitDetConfig, CLIPVisionConfig, Dinov2Config, Dinov2WithRegistersConfig, DINOv3ViTConfig, SiglipVisionConfig
+    # timm's rotary tables are float32 by default arguments too, so those are replaced as well.
+    import inspect
+    import timm.layers.pos_embed_sincos as sincos
+    import torch
+    sincos.torch = Float64Torch()
+    for _, function in inspect.getmembers(sincos, inspect.isfunction):
+        if function.__defaults__:
+            function.__defaults__ = tuple(torch.float64 if d is torch.float32 else d for d in function.__defaults__)
     vit.resample_abs_pos_embed = in_float64(vit.resample_abs_pos_embed)
-    for module in (dinov2, dinov2reg, dinov3, clip, siglip):
+    eva.resample_abs_pos_embed = in_float64(eva.resample_abs_pos_embed)
+    for module in (dinov2, dinov2reg, dinov3, clip, siglip, internvl):
         module.torch = Float64Torch()
     size = dict(hidden_size=WIDTH, num_hidden_layers=DEPTH, num_attention_heads=HEADS, patch_size=PATCH, image_size=16,
                 attn_implementation="eager")
@@ -73,12 +86,39 @@ def models():
         tokens = m.forward_features(x)
         return tokens, tokens[:, 0]
 
+    class Windowed(torch.nn.Module):
+        """ViTDet's plain backbone, one windowed and one global block, with a final LayerNorm; the pooled output is the mean."""
+
+        def __init__(self):
+            super().__init__()
+            self.model = vitdet.VitDetModel(VitDetConfig(
+                hidden_size=WIDTH, num_hidden_layers=DEPTH, num_attention_heads=HEADS, mlp_ratio=2, image_size=16,
+                pretrain_image_size=16, patch_size=PATCH, window_block_indices=[0], window_size=3))
+            self.norm = torch.nn.LayerNorm(WIDTH, eps=1e-6)
+
+        def forward(self, x):
+            tokens = self.norm(self.model(x).last_hidden_state.flatten(2).transpose(1, 2))
+            return tokens, tokens.mean(1)
+
+    def internvit(**options):
+        def run(m, x, mask):  # the model has no pooled output; the tower's is the patches' mean
+            tokens = m(pixel_values=x).last_hidden_state
+            return tokens, tokens[:, 1:].mean(1)
+
+        return internvl.InternVLVisionModel(InternVLVisionConfig(**size, intermediate_size=INNER, **options)), run
+
     return {
+        "internvit300m": internvit(attention_bias=True),
+        "internvit6b": internvit(norm_type="rms_norm", use_qk_norm=True),
+        "windows": (Windowed(), lambda m, x, mask: m(x)),
         "clip": (clip_model, run_clip),
         "siglip": (siglip.SiglipVisionModel(SiglipVisionConfig(**size, intermediate_size=INNER)),
                    lambda m, x, mask: pooled(m(pixel_values=x, interpolate_pos_encoding=True))),
         "vit": (vit.VisionTransformer(img_size=16, patch_size=PATCH, embed_dim=WIDTH, depth=DEPTH, num_heads=HEADS,
                                       mlp_ratio=INNER / WIDTH, num_classes=0, dynamic_img_size=True), run_vit),
+        "eva02": (eva.Eva(img_size=16, patch_size=PATCH, embed_dim=WIDTH, depth=DEPTH, num_heads=HEADS, mlp_ratio=INNER / WIDTH,
+                          num_classes=0, global_pool="token", qkv_fused=False, swiglu_mlp=True, scale_mlp=True, use_rot_pos_emb=True,
+                          ref_feat_shape=(3, 3), dynamic_img_size=True), run_vit),
         "dinov2": (dinov2.Dinov2Model(Dinov2Config(**size, mlp_ratio=2)),
                    lambda m, x, mask: pooled(m(pixel_values=x, bool_masked_pos=mask))),
         "dinov2reg": (dinov2reg.Dinov2WithRegistersModel(Dinov2WithRegistersConfig(
@@ -110,6 +150,26 @@ def compute():
 
         def published(state):
             """The names of the published DINOv2 checkpoints, which transformers renames (and splits) while loading."""
+            if name == "windows":  # timm's names; ViTDet drops the class token's position, so the tower's table starts after it
+                for new, old in (("patch_embed.proj", "embeddings.projection"), ("pos_embed", "embeddings.position_embeddings"),
+                                 ("blocks.", "encoder.layer."), (".attn.", ".attention.")):
+                    state = {k.replace("model.", "").replace(old, new): v for k, v in state.items()}
+                state["pos_embed"] = state["pos_embed"][:, 1:]
+                return state
+            if name.startswith("internvit"):  # the InternVL checkpoints' names, with one matrix for query, key and value
+                renamed = {}
+                for key, v in state.items():
+                    if ".q_proj." in key:
+                        v = torch.cat([v, state[key.replace("q_proj", "k_proj")], state[key.replace("q_proj", "v_proj")]])
+                    for new, old in (("class_embedding", "cls_token"), ("position_embedding", "position_embeddings"),
+                                     ("patch_embedding", "patch_embeddings.projection"), ("encoder.layers.", "encoder.layer."),
+                                     (".attn.qkv.", ".attention.q_proj."), (".attn.proj.", ".attention.projection_layer."),
+                                     (".attn.", ".attention."), (".norm1.", ".layernorm_before."), (".norm2.", ".layernorm_after."),
+                                     (".ls1", ".lambda_1"), (".ls2", ".lambda_2")):
+                        key = key.replace(old, new)
+                    if ".k_proj." not in key and ".v_proj." not in key:
+                        renamed[key] = v
+                return renamed
             if name not in ("dinov2", "dinov2reg"):
                 return state
             renamed = {}
