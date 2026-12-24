@@ -131,6 +131,7 @@ internal sealed class WhisperRecognizer<T>
         return new Tensor<T>(rows, new[] { ids.Length, Vocabulary });
     }
 
+    private static readonly int FirstAmbiguousId = NumOps.ToDouble(NumOps.FromDouble(257)) == 257 ? 2048 : 256;
     internal static readonly bool NeedsTokenSelectors = NumOps.ToDouble(NumOps.FromDouble(50259)) != 50259;
 
     /// <summary>Only decoder inputs use the most likely tokens. Keep the entire distribution for the loss.</summary>
@@ -193,7 +194,7 @@ internal sealed class WhisperRecognizer<T>
         {
             double value = values[i];
             // Even a seemingly integral Half ID at 2048 could have been 2049 before conversion.
-            if (NeedsTokenSelectors && value >= (NumOps.ToDouble(NumOps.FromDouble(257)) == 257 ? 2048 : 256))
+            if (NeedsTokenSelectors && value >= FirstAmbiguousId)
                 throw new ArgumentException("This numeric type can round transcript IDs. Supply a distribution per token or use float or double.", nameof(target));
             if (!(value >= 0 && value < Transcriber.Eot) || value != Math.Truncate(value))
                 throw new ArgumentException($"Transcript token {value} is not a text token (0 to {Transcriber.Eot - 1}).", nameof(target));
