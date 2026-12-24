@@ -64,12 +64,8 @@ namespace AiDotNet.NeuralNetworks;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("3D U-Net: Learning Dense Volumetric Segmentation from Sparse Annotation", "https://arxiv.org/abs/1606.06650", Year = 2016, Authors = "Ozgun Cicek, Ahmed Abdulkadir, Soeren S. Lienkamp, Thomas Brox, Olaf Ronneberger")]
-[PaperOptimizer(OptimizerKind.SgdMomentum, LearningRate = 1e-3, Momentum = 0.99,
-                Source = "Cicek et al. 2016, Section 3.2: Caffe's stochastic gradient descent. The momentum is that of the U-Net it extends (Ronneberger et al. 2015, Section 3); neither paper states the learning rate, so 1e-3 is this library's.")]
 public partial class UNet3D<T> : VolumetricModelLayoutBase<T>
 {
-    private const double DefaultLearningRate = 1e-3;
-
     private readonly UNet3DOptions _options;
 
     /// <summary>
@@ -144,7 +140,7 @@ public partial class UNet3D<T> : VolumetricModelLayoutBase<T>
     /// Initializes a new instance of the <see cref="UNet3D{T}"/> class.
     /// </summary>
     /// <param name="architecture">The architecture defining the structure of the neural network.</param>
-    /// <param name="optimizer">The optimizer; null for stochastic gradient descent with momentum 0.99 at the options' learning rate.</param>
+    /// <param name="optimizer">The optimizer; null for Adam at the options' learning rate. The paper trains with stochastic gradient descent.</param>
     /// <param name="lossFunction">The loss; null for the weighted softmax cross-entropy of a network with several classes, the
     /// binary cross-entropy for yes/no labels, and the squared error for regression.</param>
     /// <param name="options">The sizes of the network and the settings of its loss; null for the defaults.</param>
@@ -183,21 +179,19 @@ public partial class UNet3D<T> : VolumetricModelLayoutBase<T>
         BaseFilters = options.BaseFilters;
         NumClasses = architecture.OutputSize;
         _lossFunction = lossFunction;
-        _optimizer = optimizer ?? PublishedRecipe();
+        _optimizer = optimizer ?? DefaultOptimizer();
 
         InitializeLayers();
     }
 
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> PublishedRecipe()
-    {
-        var optimizer = Optimizers.PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
-            learningRateOverride: _options.LearningRate == DefaultLearningRate ? null : _options.LearningRate)
-            ?? throw new InvalidOperationException("The network declares its training recipe.");
-        // MaxGradNorm of the options decides about clipping.
-        if (optimizer.GetOptions() is GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> settings)
-            settings.EnableGradientClipping = false;
-        return optimizer;
-    }
+    // The paper trains with plain stochastic gradient descent and states no learning rate or momentum. Adam found small
+    // structures sooner than the momentum of 0.99 of the 2D U-Net. MaxGradNorm of the options decides about clipping.
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> DefaultOptimizer() =>
+        new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        {
+            InitialLearningRate = _options.LearningRate,
+            EnableGradientClipping = false
+        });
 
     // What the network's outputs are: one class per voxel, independent labels, or plain numbers.
     private static bool UsesSoftmax(NeuralNetworkArchitecture<T> architecture) =>

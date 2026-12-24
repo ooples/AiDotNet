@@ -43,18 +43,20 @@ public class UNet3DPaperTests
     private static NeuralNetworkArchitecture<T> Architecture<T>(int[] size, int classes, NeuralNetworkTaskType task) =>
         new(inputType: InputType.ThreeDimensional, taskType: task, inputDepth: size[0], inputHeight: size[1], inputWidth: size[2], outputSize: classes);
 
-    private static UNet3D<double> Build(Case c, bool ownStatistics = true, ILossFunction<double>? loss = null) => new(
+    private static UNet3D<double> Build(Case c, bool ownStatistics = true, ILossFunction<double>? loss = null,
+        IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>? optimizer = null) => new(
         Architecture<double>(c.Size, c.Classes, c.Classes > 1 ? NeuralNetworkTaskType.MultiClassClassification : NeuralNetworkTaskType.BinaryClassification),
-        lossFunction: loss,
-        options: new UNet3DOptions
+        optimizer, loss,
+        new UNet3DOptions
         {
             VoxelResolution = c.Padding ? 8 : 18, NumEncoderBlocks = c.Steps, BaseFilters = 2, InputChannels = c.Inputs, LearningRate = 0.01,
             UsePadding = c.Padding, NormalizeWithCurrentStatistics = ownStatistics, ClassWeights = c.Weights, IgnoredLabel = c.Ignored
         });
 
-    private static UNet3D<double> Filled(Case c, bool ownStatistics = true, ILossFunction<double>? loss = null)
+    private static UNet3D<double> Filled(Case c, bool ownStatistics = true, ILossFunction<double>? loss = null,
+        IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>? optimizer = null)
     {
-        var network = Build(c, ownStatistics, loss);
+        var network = Build(c, ownStatistics, loss, optimizer);
         network.LoadTorchWeights(TorchTensorSource.From(Values));
         return network;
     }
@@ -166,8 +168,9 @@ public class UNet3DPaperTests
         Assert.Equal(wanted.Count, found.Count);
         for (int i = 0; i < found.Count; i++) Close(wanted[i].Value.GetDouble(), found[i], 1e-8, "gradient of " + wanted[i].Name);
 
-        // Two steps of the default optimizer.
-        var trained = Filled(c);
+        // Two steps of stochastic gradient descent with momentum.
+        var trained = Filled(c, optimizer: new MomentumOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new MomentumOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.01, InitialMomentum = 0.99, EnableGradientClipping = false }));
         trained.Train(x, Labels(c));
         trained.Train(x, Labels(c));
         TrainingMode(trained);
@@ -189,9 +192,9 @@ public class UNet3DPaperTests
         // Section 2 states 19,069,955, without the scales and shifts of batch normalization.
         Assert.Equal(19_069_955, count - network.Layers.OfType<BatchNormalizationLayer<float>>().Sum(n => 2L * n.GetGamma().Length));
 
-        var momentum = Assert.IsType<MomentumOptimizerOptions<float, Tensor<float>, Tensor<float>>>(
-            Assert.IsType<MomentumOptimizer<float, Tensor<float>, Tensor<float>>>(network.TrainingOptimizer).GetOptions());
-        Assert.Equal((0.99, 1e-3, false), (momentum.InitialMomentum, momentum.InitialLearningRate, momentum.EnableGradientClipping));
+        var adam = Assert.IsType<AdamOptimizerOptions<float, Tensor<float>, Tensor<float>>>(
+            Assert.IsType<AdamOptimizer<float, Tensor<float>, Tensor<float>>>(network.TrainingOptimizer).GetOptions());
+        Assert.Equal((1e-3, false), (adam.InitialLearningRate, adam.EnableGradientClipping));
 
         // The published input, 132x132x116, gives 44x44x28.
         var unpadded = new UNet3DOptions { UsePadding = false, VoxelResolution = 132 };

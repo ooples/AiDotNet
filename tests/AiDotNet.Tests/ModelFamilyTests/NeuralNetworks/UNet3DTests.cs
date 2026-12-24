@@ -39,8 +39,5 @@ public class UNet3DTests : NeuralNetworkModelTestBase<float>
                 inputWidth: Voxels,
                 inputDepth: Voxels,
                 outputSize: 1),
-            // The published rate suits long runs; these checks take a few steps.
-            optimizer: new AiDotNet.Optimizers.AdamOptimizer<float, Tensor<float>, Tensor<float>>(null,
-                new AiDotNet.Models.Options.AdamOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 1e-3 }),
             options: new UNet3DOptions { VoxelResolution = Voxels, NumEncoderBlocks = 2, BaseFilters = 8 });
 }
