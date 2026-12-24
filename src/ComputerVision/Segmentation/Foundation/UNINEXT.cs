@@ -135,6 +135,8 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     // at construction); null for pooled prompts.
     private Tensor<T>? _classMask;
     private Tensor<T>? _classMap;
+    // The class names the class prompts, mask and map were derived from (the prompt state is valid only for these).
+    private string[]? _promptClassNames;
     // With a BertTextEncoder: UNINEXT's own trainable BERT (its layers in Layers, trained at LANG_LR) and the caption's
     // token ids and valid tokens, re-encoded on every forward.
     private BertNetwork<T>? _bert;
@@ -193,16 +195,20 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     /// <param name="optimizer">Gradient-based optimizer (null: the paper's AdamW).</param>
     /// <param name="lossFunction">Loss function (null: UNINEXT's set-prediction loss).</param>
     /// <param name="options">Optional model options; <see cref="UNINEXTOptions.ClassNames"/> names the classes.</param>
+    // Optional arguments on both native constructors: the clone engine rebuilds a model through this one, passing null
+    // for a loss function or optimizer the model was built without, which only an optional parameter accepts.
+#pragma warning disable RS0026, RS0027
     public UNINEXT(
         NeuralNetworkArchitecture<T> architecture,
         ITextEncoder<T> textEncoder,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
-        ILossFunction<T>? lossFunction,
-        UNINEXTOptions? options)
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
+        ILossFunction<T>? lossFunction = null,
+        UNINEXTOptions? options = null)
         : this(options ?? new UNINEXTOptions(), architecture, optimizer, lossFunction,
                textEncoder ?? throw new ArgumentNullException(nameof(textEncoder)))
     {
     }
+#pragma warning restore RS0026, RS0027
 
     private UNINEXT(
         UNINEXTOptions options,
@@ -703,6 +709,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         var names = _options.ClassNames ?? Enumerable.Range(0, _numClasses).Select(i => $"class {i}").ToArray();
         if (names.Length != _numClasses)
             throw new ArgumentException($"ClassNames has {names.Length} names but NumClasses is {_numClasses}.");
+        _promptClassNames = names.ToArray();
         int textDim = _configuration.Uninext?.TextDim ?? BertBaseWidth;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
@@ -735,9 +742,24 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     }
 
     /// <summary>The class prompts are model state: a text encoder's output is not re-derivable without the encoder.</summary>
+    /// <remarks>The prompts are saved with the class names they encode, and a restore into a model with other class names
+    /// (a different list, order or spelling) is refused before any prompt is installed: the token mask and class map are
+    /// re-derived from this model's names, and the prompts are matched to classes by index, so pairing them with another
+    /// class list would assign predictions to the wrong classes.</remarks>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
+        state.DeclareByteVector("UNINEXT.ClassNames",
+            () => _promptClassNames is null ? null : new Vector<byte>(ClassNamesSignature(_promptClassNames)),
+            value =>
+            {
+                if (value is null) return;
+                var current = _promptClassNames is null ? null : ClassNamesSignature(_promptClassNames);
+                if (current is null || !value.ToArray().SequenceEqual(current))
+                    throw new InvalidOperationException(
+                        $"The saved class prompts encode the classes [{string.Join(", ", ClassNames(value.ToArray()))}], but this model's classes are " +
+                        $"[{string.Join(", ", _promptClassNames ?? Array.Empty<string>())}]. Build the model with the saved class names to restore it.");
+            });
         state.DeclareDoubleVector("UNINEXT.ClassPrompts",
             () => _classPrompts is null ? null : new Vector<double>(_classPrompts.Cast<double>().ToArray()),
             value =>
@@ -750,6 +772,34 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
                     throw new InvalidOperationException($"The saved class prompts hold {value.Length} values; this network needs {prompts.Length}.");
                 _classPrompts = new Tensor<double>(value.ToArray(), prompts.Shape.ToArray()).Cast<T>();
             });
+    }
+
+    /// <summary>The class names as UTF-8 bytes, each preceded by its byte length (4 bytes, little-endian).</summary>
+    private static byte[] ClassNamesSignature(string[] names)
+    {
+        var bytes = new List<byte>();
+        foreach (var name in names)
+        {
+            var encoded = System.Text.Encoding.UTF8.GetBytes(name);
+            bytes.AddRange(BitConverter.GetBytes(encoded.Length));
+            bytes.AddRange(encoded);
+        }
+        return bytes.ToArray();
+    }
+
+    /// <summary>The class names a <see cref="ClassNamesSignature"/> holds.</summary>
+    private static List<string> ClassNames(byte[] signature)
+    {
+        var names = new List<string>();
+        for (int i = 0; i + 4 <= signature.Length;)
+        {
+            int length = BitConverter.ToInt32(signature, i);
+            i += 4;
+            if (length < 0 || i + length > signature.Length) break;
+            names.Add(System.Text.Encoding.UTF8.GetString(signature, i, length));
+            i += length;
+        }
+        return names;
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks

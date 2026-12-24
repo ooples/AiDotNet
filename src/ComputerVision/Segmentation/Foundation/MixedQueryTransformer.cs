@@ -173,16 +173,20 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
     /// <param name="optimizer">Gradient-based optimizer (null: AdamW).</param>
     /// <param name="lossFunction">Loss function (null: the set-prediction loss).</param>
     /// <param name="options">Optional model options; <see cref="MixedQueryTransformerOptions.ClassNames"/> names the classes.</param>
+    // Optional arguments on both native constructors: the clone engine rebuilds a model through this one, passing null
+    // for a loss function or optimizer the model was built without, which only an optional parameter accepts.
+#pragma warning disable RS0026, RS0027
     public MixedQueryTransformer(
         NeuralNetworkArchitecture<T> architecture,
         AiDotNet.VisionLanguage.Interfaces.ITextEncoder<T> textEncoder,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
-        ILossFunction<T>? lossFunction,
-        MixedQueryTransformerOptions? options)
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
+        ILossFunction<T>? lossFunction = null,
+        MixedQueryTransformerOptions? options = null)
         : this(options ?? new MixedQueryTransformerOptions(), architecture,
                textEncoder ?? throw new ArgumentNullException(nameof(textEncoder)), optimizer, lossFunction)
     {
     }
+#pragma warning restore RS0026, RS0027
 
     private MixedQueryTransformer(
         MixedQueryTransformerOptions options,
