@@ -13,7 +13,7 @@ namespace AiDotNet.Tests.TextToSpeech;
 /// (tools/reference-data/indextts2_frontend_reference.py): normalization, BPE pieces and ids, and segments.
 /// </summary>
 /// <remarks>The BPE model is IndexTeam/IndexTTS-2's <c>bpe.model</c>; set <c>INDEXTTS2_DIR</c> to the release directory.
-/// Without it only the normalization is checked.</remarks>
+/// Normalization and segmentation run even without the BPE vocabulary.</remarks>
 public class IndexTts2FrontEndReferenceTests
 {
     private static JObject Fixture()
@@ -25,9 +25,79 @@ public class IndexTts2FrontEndReferenceTests
         return JObject.Parse(File.ReadAllText(path));
     }
 
-    // Pronunciation annotations are not available, and hyphenated terms follow index-tts 1.5, which does not protect them.
-    private static bool Annotated(string text) => System.Text.RegularExpressions.Regex.IsMatch(text, "<[^>\n]+\\|[^>\n]+>");
-    private static bool HasHyphenatedTerm(string text) => System.Text.RegularExpressions.Regex.IsMatch(text, "[A-Za-z0-9]-[A-Za-z0-9]");
+    private static bool Annotated(string text) =>
+        System.Text.RegularExpressions.Regex.IsMatch(text, @"<[^<>|\r\n]+\|[^<>|\r\n]+>");
+
+    // IndexTTS 1.5 sends hyphenated terms directly to the normalizer. Only these two cases
+    // differ from the IndexTTS2 text fixture. Pieces and ids use the release's bpe.model
+    // with Python SentencePiece after spacing CJK characters and uppercasing.
+    private static (string? Normalized, string[] Pieces, int[] Ids) Expected(JToken c) =>
+        (string?)c["text"] switch
+        {
+            "约瑟夫·高登-莱维特（Joseph Gordon-Levitt is an American actor）" =>
+                ("约瑟夫-高登-莱维特'Joseph Gordon减Levitt is an American actor'",
+                 new[] { "▁", "约", "▁", "瑟", "▁", "夫", "▁", "-", "▁", "高", "▁", "登", "▁", "-", "▁", "莱", "▁", "维", "▁", "特", "▁",
+                         "'", "JO", "SE", "P", "H", "▁GO", "R", "DON", "▁", "减", "▁", "LE", "VI", "T", "T", "▁IS", "▁AN",
+                         "▁AMERICAN", "▁ACT", "OR", "'" },
+                 new[] { 10201, 4421, 10201, 3684, 10201, 1223, 10201, 11901, 10201, 6755, 10201, 3876, 10201, 11901, 10201,
+                         5034, 10201, 4495, 10201, 3514, 10201, 10206, 11802, 10556, 10549, 10539, 10284, 10364, 11623, 10201,
+                         432, 10201, 10678, 11362, 10224, 10224, 10218, 10273, 11018, 11398, 10391, 10206 }),
+            "GPT-5-nano and F5-TTS are tech terms; CosyVoice-2 too." =>
+                ("GPT negative five-nano and F five-TTS are tech terms, CosyVoice negative two too.",
+                 new[] { "▁", "G", "P", "T", "▁NEGATIVE", "▁FIVE", "-", "NA", "NO", "▁AND", "▁", "F", "▁FIVE", "-", "T", "T",
+                         "S", "▁ARE", "▁", "TECH", "▁TERMS", ",", "▁", "CO", "S", "Y", "V", "O", "ICE", "▁NEGATIVE", "▁TWO",
+                         "▁TOO", "." },
+                 new[] { 10201, 10381, 10549, 10224, 11139, 10352, 11901, 10971, 10612, 10205, 10201, 10421, 10352, 11901, 10224,
+                         10224, 10208, 10236, 10201, 11883, 10785, 10209, 10201, 10720, 10208, 10344, 10508, 10395, 11218, 11139,
+                         10270, 10376, 10216 }),
+            _ => ((string?)c["normalized"], c["pieces"]!.Select(v => (string)v!).ToArray(), c["ids"]!.Select(v => (int)v).ToArray())
+        };
+
+    // Version 1.5 splits an overflowing buffer immediately, then joins adjacent segments
+    // that fit. Keep the fixture's boundaries wherever that produces the same result.
+    private static int[] SegmentSizes(JToken c, int limit)
+    {
+        if (limit == 120)
+        {
+            if (c["text"]!.ToString() == "约瑟夫·高登-莱维特（Joseph Gordon-Levitt is an American actor）") return new[] { 42 };
+            if (c["text"]!.ToString() == "GPT-5-nano and F5-TTS are tech terms; CosyVoice-2 too.") return new[] { 33 };
+            return c["segments"]!.Select(s => s.Count()).ToArray();
+        }
+
+        return (string?)c["text"] switch
+        {
+            "共465篇，约315万字" =>
+                new[] { 12, 1, 12, 6 },
+            "2002年的第一场雪，下在了2003年" =>
+                new[] { 12, 9, 5, 11 },
+            "他这条裤子是2012年买的，花了200块钱" =>
+                new[] { 12, 1, 12, 1, 12, 1 },
+            "电话：135-4567-8900" =>
+                new[] { 5, 8, 12, 2 },
+            "约瑟夫·高登-莱维特（Joseph Gordon-Levitt is an American actor）" =>
+                new[] { 8, 5, 12, 1, 12, 4 },
+            "蒂莫西·唐纳德·库克（英文名：Timothy Donald Cook），通称蒂姆·库克（Tim Cook），美国商业经理、工业工程师和工业开发商，现任苹果公司首席执行官。" =>
+                new[] { 8, 8, 10, 3, 10, 12, 1, 12, 1, 12, 1, 12, 10, 4, 12, 7 },
+            "GPT-5-nano and F5-TTS are tech terms; CosyVoice-2 too." =>
+                new[] { 7, 6, 9, 11 },
+            "We'll meet on Jan. 5, 2024 -- don't be late!" =>
+                new[] { 12, 5, 9, 4 },
+            "这是第一句。这是第二句！这是第三句？还有第四句，以及第五句……最后一句。" =>
+                new[] { 11, 12, 11, 11, 2, 12, 7 },
+            "Mr. Smith paid 1,234 dollars; Dr. Brown paid 99.9% of it (roughly)." =>
+                new[] { 12, 6, 8, 11 },
+            _ => c["segments12"]!.Select(s => s.Count()).ToArray()
+        };
+    }
+
+    [Theory]
+    [InlineData("Say <left> | <right>.")]
+    [InlineData("Say <|reading>.")]
+    [InlineData("Say <word|>.")]
+    public void IncompleteAnnotations_AreOrdinaryText(string text)
+    {
+        Assert.NotEmpty(new IndexTtsTextNormalizer().Normalize(text));
+    }
 
     [Fact]
     public void PronunciationAnnotation_GivesAClearError()
@@ -45,7 +115,7 @@ public class IndexTts2FrontEndReferenceTests
             if (c["normalized"]!.Type == JTokenType.Null) continue;
             string text = (string?)c["text"] ?? "";
             if (Annotated(text)) Assert.Throws<NotSupportedException>(() => normalizer.Normalize(text));
-            else if (!HasHyphenatedTerm(text)) Assert.Equal((string?)c["normalized"], normalizer.Normalize(text));
+            else Assert.Equal(Expected(c).Normalized, normalizer.Normalize(text));
         }
     }
 
@@ -54,21 +124,28 @@ public class IndexTts2FrontEndReferenceTests
     {
         string? dir = Environment.GetEnvironmentVariable("INDEXTTS2_DIR");
         string model = dir is null ? "" : Path.Combine(dir, "bpe.model");
-        if (!File.Exists(model)) return;
-        var tokenizer = new IndexTtsTokenizer(new SentencePieceModel(File.ReadAllBytes(model)), new IndexTtsTextNormalizer());
+        var tokenizer = File.Exists(model)
+            ? new IndexTtsTokenizer(new SentencePieceModel(File.ReadAllBytes(model)), new IndexTtsTextNormalizer())
+            : null;
         foreach (var c in Fixture()["cases"]!)
         {
             string text = (string?)c["text"] ?? "";
-            if (Annotated(text) || HasHyphenatedTerm(text)) continue;
-            var pieces = tokenizer.Tokenize(text);
-            Assert.Equal(c["pieces"]!.Select(v => (string)v!).ToList(), pieces);
-            Assert.Equal(c["ids"]!.Select(v => (int)v).ToArray(), tokenizer.ToIds(pieces));
-            foreach (var (key, max) in new[] { ("segments", 120), ("segments12", 12) })
+            if (Annotated(text)) continue;
+            var (_, pieces, ids) = Expected(c);
+            if (tokenizer is not null)
             {
-                var expected = c[key]!.Select(s => s.Select(v => (string)v!).ToList()).ToList();
+                var actualPieces = tokenizer.Tokenize(text);
+                Assert.Equal(pieces, actualPieces);
+                Assert.Equal(ids, tokenizer.ToIds(actualPieces));
+            }
+
+            // The stored examples have no repeated quote at a boundary. Checking both the sizes
+            // and every flattened piece fixes each segment independently of the local vocabulary.
+            foreach (int max in new[] { 120, 12 })
+            {
                 var actual = IndexTtsTokenizer.SplitSegments(pieces, max);
-                Assert.Equal(expected.Count, actual.Count);
-                for (int i = 0; i < expected.Count; i++) Assert.Equal(expected[i], actual[i]);
+                Assert.Equal(SegmentSizes(c, max), actual.Select(segment => segment.Count));
+                Assert.Equal(pieces, actual.SelectMany(segment => segment));
             }
         }
     }
@@ -90,7 +167,34 @@ public class IndexTts2FrontEndReferenceTests
         Assert.Equal(new[] { 5 }, IndexTtsTokenizer.SplitSegments(new[] { "a", ",", "b", "c", "." }, 6).Select(s => s.Count));
         Assert.Equal(new[] { 4, 3 }, IndexTtsTokenizer.SplitSegments(new[] { "a", "b", "c", ",", "d", "e", "f" }, 4).Select(s => s.Count));
         Assert.Equal(new[] { 4, 3 }, IndexTtsTokenizer.SplitSegments(new[] { "a", "b", "c", "-", "d", "e", "f" }, 4).Select(s => s.Count));
-        Assert.Equal(new[] { 4, 4, 1 }, IndexTtsTokenizer.SplitSegments(new[] { "a", "b", "c", "d", "e", "f", "g", "h", "i" }, 4).Select(s => s.Count));
+        Assert.Equal(new[] { 4, 1, 4 }, IndexTtsTokenizer.SplitSegments(new[] { "a", "b", "c", "d", "e", "f", "g", "h", "i" }, 4).Select(s => s.Count));
         Assert.Empty(IndexTtsTokenizer.SplitSegments(Array.Empty<string>(), 4));
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(1, 0)]
+    [InlineData(0, 120)]
+    [InlineData(120, 1)]
+    [InlineData(-1, -1)]
+    public void SegmentSplit_UnusableDelimitersFallBackToLength(int comma, int hyphen)
+    {
+        var tokens = Enumerable.Range(0, 2000).Select(i => $"piece{i}").ToArray();
+        if (comma >= 0) tokens[comma] = ",";
+        if (hyphen >= 0) tokens[hyphen] = "-";
+        var segments = IndexTtsTokenizer.SplitSegments(tokens);
+        Assert.Equal(tokens, segments.SelectMany(segment => segment));
+        Assert.All(segments, segment => Assert.InRange(segment.Count, 1, 120));
+        Assert.Equal(120, segments[0].Count);
+    }
+
+    [Fact]
+    public void SegmentSplit_SkipsUnusableCommasAndFindsALaterHyphen()
+    {
+        var tokens = new[] { ",", "b", "-", "d", "e" };
+        var segments = IndexTtsTokenizer.SplitSegments(tokens, 4);
+        Assert.Equal(new[] { 3, 2 }, segments.Select(segment => segment.Count));
+        Assert.Equal(tokens, segments.SelectMany(segment => segment));
+        Assert.Throws<ArgumentOutOfRangeException>(() => IndexTtsTokenizer.SplitSegments(tokens, 0));
     }
 }
