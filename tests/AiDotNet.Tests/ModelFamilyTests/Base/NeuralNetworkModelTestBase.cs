@@ -1643,7 +1643,8 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             : $"Two runs of Train from the same start already differ, so this model is not reproducible: {unstable}");
     }
 
-    private (List<double[]> Parameters, Exception? Error) TrainedParameters(
+    // The weights are kept in the model's own type: as doubles, two copies of a published float model did not fit in CI's memory.
+    private (List<T[]> Parameters, Exception? Error) TrainedParameters(
         Func<INeuralNetworkModel<T>> create, Tensor<T> input, Tensor<T> target, bool outerOptimizer)
     {
         using var created = create();
@@ -1674,21 +1675,13 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         }
         catch (Exception error) when (error is NotSupportedException or ArgumentException or InvalidOperationException)
         {
-            return (new List<double[]>(), error);
+            return (new List<T[]>(), error);
         }
 
-        var parameters = new List<double[]>();
-        foreach (var chunk in network.GetParameterChunks())
-        {
-            var values = new double[chunk.Length];
-            for (int i = 0; i < values.Length; i++) values[i] = ConvertToDouble(chunk[i]);
-            parameters.Add(values);
-        }
-
-        return (parameters, null);
+        return (network.GetParameterChunks().Select(chunk => chunk.ToArray()).ToList(), null);
     }
 
-    private static string? DescribeParameterDifference(List<double[]> expected, List<double[]> actual)
+    private static string? DescribeParameterDifference(List<T[]> expected, List<T[]> actual)
     {
         if (expected.Count != actual.Count) return $"{expected.Count} parameter tensors against {actual.Count}";
         double tolerance = typeof(T) == typeof(double) ? 1e-9 : 1e-5;
@@ -1698,7 +1691,7 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                 return $"tensor {tensor} has {expected[tensor].Length} values against {actual[tensor].Length}";
             for (int i = 0; i < expected[tensor].Length; i++)
             {
-                double wanted = expected[tensor][i], got = actual[tensor][i];
+                double wanted = ConvertToDouble(expected[tensor][i]), got = ConvertToDouble(actual[tensor][i]);
                 if (wanted.Equals(got)) continue;
                 if (IsFinite(wanted) && IsFinite(got)
                     && Math.Abs(wanted - got) <= tolerance * Math.Max(1.0, Math.Abs(wanted))) continue;
