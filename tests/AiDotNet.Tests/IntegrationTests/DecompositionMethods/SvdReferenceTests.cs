@@ -20,28 +20,6 @@ namespace AiDotNet.Tests.IntegrationTests.DecompositionMethods;
 /// </remarks>
 public class SvdReferenceTests
 {
-    [Theory]
-    [InlineData(4, 3)]
-    [InlineData(3, 4)]
-    public void Randomized_ZeroMatrix_ReturnsThinFactors(int rows, int columns)
-    {
-        var svd = new SvdDecomposition<double>(new Matrix<double>(rows, columns), SvdAlgorithmType.Randomized);
-        int k = Math.Min(rows, columns);
-        Assert.Equal((rows, k), (svd.U.Rows, svd.U.Columns));
-        Assert.Equal((k, columns), (svd.Vt.Rows, svd.Vt.Columns));
-        Assert.Equal(k, svd.S.Length);
-        for (int i = 0; i < k; i++) Assert.Equal(0.0, svd.S[i]);
-    }
-
-    [Fact]
-    public void Randomized_SubnormalMaximum_PreservesSingularValue()
-    {
-        var matrix = new Matrix<double>(1, 1);
-        matrix[0, 0] = 1e-310;
-        var svd = new SvdDecomposition<double>(matrix, SvdAlgorithmType.Randomized);
-        Assert.InRange(svd.S[0] / 1e-310, 0.999999999, 1.000000001);
-    }
-
     private const double DoubleTolerance = 1e-12;
     private const double SingleTolerance = 2e-6;
 
@@ -131,6 +109,40 @@ public class SvdReferenceTests
                 Assert.Equal(before[i, j], matrix[i, j]);
             }
         }
+    }
+
+    [Theory]
+    [InlineData(4, 3)]
+    [InlineData(3, 4)]
+    public void RandomizedZeroMatrix_HasThinOrthonormalFactors(int rows, int columns)
+    {
+        var svd = new SvdDecomposition<double>(new Matrix<double>(rows, columns), SvdAlgorithmType.Randomized);
+        int k = Math.Min(rows, columns);
+        Assert.Equal((rows, k, k, k, columns), (svd.U.Rows, svd.U.Columns, svd.S.Length, svd.Vt.Rows, svd.Vt.Columns));
+        for (int i = 0; i < k; i++)
+        {
+            Assert.Equal(0.0, svd.S[i]);
+            for (int j = 0; j < k; j++)
+            {
+                double expected = i == j ? 1.0 : 0.0;
+                Assert.Equal(expected, Enumerable.Range(0, rows).Sum(r => svd.U[r, i] * svd.U[r, j]), 12);
+                Assert.Equal(expected, Enumerable.Range(0, columns).Sum(c => svd.Vt[i, c] * svd.Vt[j, c]), 12);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(1e-310)]
+    [InlineData(-1e-310)]
+    [InlineData(double.Epsilon)]
+    public void RandomizedSvd_PreservesSubnormalValues(double value)
+    {
+        var matrix = new Matrix<double>(1, 1);
+        matrix[0, 0] = value;
+        var svd = new SvdDecomposition<double>(matrix, SvdAlgorithmType.Randomized);
+        Assert.True(svd.S[0] > 0);
+        Assert.InRange(Math.Abs(Math.Abs(value) - svd.S[0]), 0.0, double.Epsilon);
+        Assert.InRange(Math.Abs(value - svd.U[0, 0] * svd.S[0] * svd.Vt[0, 0]), 0.0, double.Epsilon);
     }
 
     [Fact]

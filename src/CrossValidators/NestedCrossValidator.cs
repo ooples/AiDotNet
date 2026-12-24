@@ -236,6 +236,7 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
                 $"ValidationIndices not available for outer fold {outerFoldResult.FoldIndex}. " +
                 "Ensure the outer cross-validator populates ValidationIndices in FoldResult.");
             var outerValidationX = InputHelper<T, TInput>.GetBatch(X, validationIndices);
+            var outerValidationY = InputHelper<T, TOutput>.GetBatch(y, validationIndices);
             // Chunked outer-fold Predict (#1296): full validation/train
             // tensors went through one Predict call each, OOM-prone on NN
             // models. NeuralBatchHelper dispatches NN -> PredictInBatches,

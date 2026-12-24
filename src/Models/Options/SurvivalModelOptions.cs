@@ -8,11 +8,6 @@ namespace AiDotNet.Models.Options;
 /// <c>Predict</c> returns, and the times that scores look at.
 /// </summary>
 /// <remarks>
-/// <para><b>Reference:</b> Klein and Moeschberger (2003), <see href="https://doi.org/10.1007/b97377">Survival
-/// Analysis: Techniques for Censored and Truncated Data</see>.</para>
-/// <para>These settings describe the data and the prediction to return. The model determines the number of fitted
-/// parameters. A Kaplan-Meier curve has one step per distinct event time, while a Cox model also fits one coefficient
-/// per feature.</para>
 /// <para>
 /// The event column is used by <c>Train(x, y)</c>, where <c>y</c> holds the times. Events passed separately, as in
 /// <c>Build(features, times, events)</c> or <c>FitSurvival(x, times, events)</c>, are used as they are.
@@ -21,6 +16,8 @@ namespace AiDotNet.Models.Options;
 /// <b>For Beginners:</b> Survival data says how long each subject was followed and whether the event was seen in that
 /// time. This tells the model where to find the second part.
 /// </para>
+/// <para>These shared settings describe the input and output of a fitted model. Its size depends on the estimator, from one curve to a forest of trees.</para>
+/// <para><b>Reference:</b> Klein and Moeschberger (2003), <see href="https://doi.org/10.1007/b97377">Survival Analysis: Techniques for Censored and Truncated Data</see>.</para>
 /// </remarks>
 public class SurvivalModelOptions : ModelOptions
 {
@@ -72,11 +69,11 @@ public class SurvivalModelOptions : ModelOptions
     /// <summary>
     /// Whether <see cref="EventColumn"/> was set, so that its default doesn't contradict <see cref="EventColumnName"/>.
     /// </summary>
-    /// <value>False until the caller sets <see cref="EventColumn"/>, even if the assigned value is null.</value>
+    /// <value>False until the caller assigns an event column.</value>
     /// <remarks>
     /// Json.NET leaves <see cref="EventColumn"/> out while this is false and sets it when it reads the column: it looks
     /// for a member with this exact name, so renaming it would break that.
-    /// <para><b>For Beginners:</b> This flag distinguishes the default first column from an explicit choice of the first column.</para>
+    /// <para><b>For Beginners:</b> This records an explicit choice, even when the choice is zero or null. An untouched default lets the column name decide.</para>
     /// </remarks>
     [JsonIgnore]
     internal bool EventColumnSpecified { get; set; }
@@ -88,7 +85,7 @@ public class SurvivalModelOptions : ModelOptions
     /// <remarks>
     /// The name is looked up in the model's <c>FeatureNames</c>, which must then name every column of <c>x</c>, the
     /// event column included. If <see cref="EventColumn"/> is set too, both must mean the same column.
-    /// <para><b>For Beginners:</b> Use the column name when your data source can change the order of columns.</para>
+    /// <para><b>For Beginners:</b> Use the column name when its position can change. A name must identify the event indicator in the training data.</para>
     /// </remarks>
     public string? EventColumnName { get; set; }
 
@@ -114,7 +111,7 @@ public class SurvivalModelOptions : ModelOptions
     /// Null by default. Needed with <see cref="SurvivalPredictionType.SurvivalProbability"/>, and refused without it.
     /// </value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> If you train with times in months, use 12 to predict the probability of remaining event-free for one year.</para>
+    /// <para><b>For Beginners:</b> Use the training time unit. For example, supply 12 for a one-year probability when times are in months.</para>
     /// </remarks>
     public double? PredictionTime { get; set; }
 
@@ -130,7 +127,7 @@ public class SurvivalModelOptions : ModelOptions
     /// infinite. It is used with <see cref="SurvivalPredictionType.SurvivalTime"/> only, and any other value than 0.5 is
     /// refused without it. <c>PredictMedianSurvivalTime</c> always uses 0.5.
     /// </para>
-    /// <para><b>For Beginners:</b> Use 0.5 for the median or 0.75 to find when three out of four subjects are still event-free.</para>
+    /// <para><b>For Beginners:</b> Choose the fraction expected to remain event-free. A larger fraction generally corresponds to an earlier time.</para>
     /// </remarks>
     public double PredictionSurvivalShare { get; set; } = 0.5;
 

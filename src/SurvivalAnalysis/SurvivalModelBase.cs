@@ -300,7 +300,7 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
     // The rows trained with separately supplied events. Readonly, so that saved files leave them out.
     private readonly SuppliedRows _suppliedRows = new();
 
-    /// <summary>The last training's times and events when the events were not a column of x.</summary>
+    /// <summary>Identifies the exact training cohort when events were supplied separately.</summary>
     private sealed class SuppliedRows
     {
         public T[]? Features;
@@ -498,32 +498,26 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
             return Vector<T>.CreateDefault(features.Rows, NeverReached(share));
         }
 
+        var engine = AiDotNetEngine.Current;
         if (!UsesCovariates)
         {
-            // Kaplan-Meier and Nelson-Aalen have one curve for every subject.
+            // Kaplan-Meier and Nelson-Aalen share one curve. Read its crossing once for the cohort.
             var baseline = GetBaselineSurvival(TrainedEventTimes);
-            int left = 0, right = baseline.Length;
-            T threshold = NumOps.FromDouble(share);
-            while (left < right)
-            {
-                int middle = left + (right - left) / 2;
-                if (NumOps.GreaterThan(baseline[middle], threshold)) left = middle + 1;
-                else right = middle;
-            }
-            return Vector<T>.CreateDefault(features.Rows,
-                left == baseline.Length ? NeverReached(share) : TrainedEventTimes[left]);
+            var earlier = engine.TensorGreaterThan(baseline.AsTensor().Cast<double>(), share);
+            int index = checked((int)engine.TensorSum(earlier));
+            var time = index < TrainedEventTimes.Length ? TrainedEventTimes[index] : NeverReached(share);
+            return Vector<T>.CreateDefault(features.Rows, time);
         }
 
         var survivalProbs = PredictSurvivalProbability(features, TrainedEventTimes);
-        var engine = AiDotNetEngine.Current;
         int n = survivalProbs.Rows;
         int m = TrainedEventTimes.Length;
 
         // The time as lifelines defines it (qth_survival_time with q = share): the first event time at which
         // S(t) <= share, with no interpolation, and +infinity when the curve never gets there. The survival curve is
         // non-increasing, so the number of leading points with S(t) > share indexes that time; summing the matching time
-        // steps reads it off per subject.
-        var above = engine.TensorGreaterThan(Tensor<T>.FromMatrix(survivalProbs), NumOps.FromDouble(share));
+        // steps reads it off per subject. Compare in the caller's precision so nearby shares stay distinct.
+        var above = engine.TensorGreaterThan(Tensor<T>.FromMatrix(survivalProbs).Cast<double>(), share).Cast<T>();
         var times = TrainedEventTimes.AsTensor();
         var median = Tensor<T>.CreateDefault(new[] { n }, TrainedEventTimes[0]);
         if (m > 1)

@@ -71,6 +71,37 @@ public class SavedDiffusionModelTests
     }
 
     [Fact]
+    public void FactoryFreeLoadOfInjectedComponents_RequiresTheFactoryOverload()
+    {
+        using var model = Create("flagdit");
+        // Supply a small JSON skeleton to exercise the factory-free path without allocating the
+        // full-size default network. Its dimensions differ from those of the injected predictor.
+        var skeleton = new Dictionary<string, object>
+        {
+            ["$type"] = model.GetType().AssemblyQualifiedName ?? string.Empty,
+            ["options"] = new DiffusionModelOptions<float>
+            {
+                NoisePredictor = new DiffusionNoisePredictorOptions
+                {
+                    HiddenSize = 64, NumLayers = 2, NumHeads = 2, NumKeyValueHeads = 1
+                },
+                Vae = new DiffusionVaeOptions { BaseChannels = 8, NumResBlocksPerLevel = 1 }
+            }
+        };
+        var json = JsonConvert.SerializeObject(new
+        {
+            OptimizationResult = new { BestSolution = skeleton },
+            SerializedModelData = model.Serialize()
+        });
+
+        var result = new AiModelResult<float, Tensor<float>, Tensor<float>>();
+        var error = Assert.Throws<InvalidOperationException>(() => result.Deserialize(System.Text.Encoding.UTF8.GetBytes(json)));
+        Assert.Contains("LoadModel(filePath, modelFactory)", error.Message);
+        Assert.Contains("noise predictor", error.Message);
+        Assert.Contains("do not fit this LuminaImage2Model", error.ToString());
+    }
+
+    [Fact]
     public void WeightsOfAnotherNetwork_AreRefusedWithWhatToDo()
     {
         var state = InReleasedLayout(Create("flagdit"));
@@ -90,10 +121,11 @@ public class SavedDiffusionModelTests
         using var today = new MemoryStream();
         former.SaveState(today);
 
-        foreach (var (state, advice) in new[]
+        // A file of the released version holds no seed, so loading it leaves none.
+        foreach (var (state, advice, savedSeed) in new[]
                  {
-                     (InReleasedLayout(former), "Pass that scheduler to the model's constructor"),
-                     (today.ToArray(), "Pass the checkpoint's scheduler ('ddim'"),
+                     (InReleasedLayout(former), "Pass that scheduler to the model's constructor", (int?)null),
+                     (today.ToArray(), "Pass the checkpoint's scheduler ('ddim'", former.UsedSeed),
                  })
         {
             var error = Assert.Throws<InvalidOperationException>(() => Create("flagdit").LoadState(new MemoryStream(state)));
@@ -102,6 +134,7 @@ public class SavedDiffusionModelTests
 
             var same = Create("flagdit", seed: 2, scheduler: new DDIMScheduler<float>(SchedulerConfig<float>.CreateStableDiffusion()));
             same.LoadState(new MemoryStream(state));
+            Assert.Equal(savedSeed, same.UsedSeed);
             Assert.Equal(former.Predict(Latents("flagdit")).ToArray(), same.Predict(Latents("flagdit")).ToArray());
         }
     }
@@ -159,8 +192,6 @@ public class SavedDiffusionModelTests
             foreach (float value in chunk) writer.Write((double)value);
         }
 
-        writer.Write(model.UsedSeed.HasValue);
-        if (model.UsedSeed is int seed) writer.Write(seed);
         writer.Flush();
         return released.ToArray();
     }

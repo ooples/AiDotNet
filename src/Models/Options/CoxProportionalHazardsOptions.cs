@@ -7,13 +7,13 @@ namespace AiDotNet.Models.Options;
 /// The settings of <see cref="AiDotNet.SurvivalAnalysis.CoxProportionalHazards{T}"/>, the Cox model.
 /// </summary>
 /// <remarks>
-/// <para><b>Reference:</b> Cox (1972), <see href="https://doi.org/10.1111/j.2517-6161.1972.tb00899.x">Regression Models and Life-Tables</see>.</para>
-/// <para>The model fits one log hazard ratio per feature and estimates a baseline cumulative hazard at each
-/// distinct event time. The iteration limit, tolerance and penalty retain AiDotNet's constructor defaults
-/// from <c>CoxProportionalHazards.cs</c> at revision <c>f471433315</c>.</para>
 /// <para>
 /// <b>For Beginners:</b> The defaults suit most data. Raise <see cref="L2Penalty"/> if there are many features and few events.
 /// </para>
+/// <para>The fit stores one log hazard coefficient per feature and a baseline hazard step at each distinct event time.</para>
+/// <para><b>Reference:</b> Cox (1972), <see href="https://doi.org/10.1111/j.2517-6161.1972.tb00899.x">Regression Models and Life-Tables</see>.</para>
+/// <para>The numerical defaults preserve the
+/// <see href="https://github.com/ooples/AiDotNet/blob/b86bb26aeef85cbf4ef7cb5db5642a2bb17a821c/src/SurvivalAnalysis/CoxProportionalHazards.cs">original AiDotNet constructor settings</see>.</para>
 /// </remarks>
 [NoPaperDefaults(
     "Cox 1972, full text searched, Sec. 5 and 6 read. Estimates come from 'iterative use of (14) and (16) in the usual way', without an iteration count or tolerance; no penalty appears; for ties Sec. 6 names no method that Ties offers.")]
@@ -39,30 +39,30 @@ public class CoxProportionalHazardsOptions : SurvivalModelOptions
     /// <summary>
     /// Gets or sets the most Newton steps the fit may take.
     /// </summary>
-    /// <value>The AiDotNet default is 100 Newton steps.</value>
+    /// <value>AiDotNet allows 100 iterations by default.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Raise this limit if the fit stops while the coefficients are still changing.</para>
+    /// <para><b>For Beginners:</b> Each step updates the fit. Increase the limit if the solver needs more steps to converge.</para>
     /// </remarks>
     public int MaxIterations { get; set; } = 100;
 
     /// <summary>
     /// Gets or sets the size of a step below which the fit has converged.
     /// </summary>
-    /// <value>The AiDotNet default is 1e-6.</value>
+    /// <value>AiDotNet uses 1e-6 by default.</value>
     /// <remarks>
     /// Measured in units of each coefficient's curvature, so it doesn't depend on the units of the features. 0 runs until no
     /// step improves the fit any more.
-    /// <para><b>For Beginners:</b> A smaller tolerance asks for finer adjustments and can require more steps.</para>
+    /// <para><b>For Beginners:</b> A smaller threshold asks the solver to keep refining the estimate as long as steps improve the fit.</para>
     /// </remarks>
     public double Tolerance { get; set; } = 1e-6;
 
     /// <summary>
     /// Gets or sets how strongly large coefficients are held back.
     /// </summary>
-    /// <value>0 by default: no penalty.</value>
+    /// <value>AiDotNet uses 0 by default, which applies no penalty.</value>
     /// <remarks>
     /// The fit maximizes the partial log-likelihood minus <c>L2Penalty / 2</c> times the sum of the squared coefficients.
-    /// <para><b>For Beginners:</b> Increasing the penalty shrinks the estimated effects of features toward zero.</para>
+    /// <para><b>For Beginners:</b> A larger penalty shrinks the effects of individual features, which can stabilize a fit with few events.</para>
     /// </remarks>
     public double L2Penalty { get; set; }
 
@@ -73,7 +73,7 @@ public class CoxProportionalHazardsOptions : SurvivalModelOptions
     /// <remarks>
     /// <see cref="CoxTieMethod.Breslow"/> matches the default of statsmodels <c>PHReg</c>. The baseline hazard is Breslow's
     /// estimator either way, as in lifelines.
-    /// <para><b>For Beginners:</b> If several events occur on the same day, this setting controls how the fit accounts for their unknown order.</para>
+    /// <para><b>For Beginners:</b> Choose the method your analysis uses to handle several events observed at the same time.</para>
     /// </remarks>
     public CoxTieMethod Ties { get; set; } = CoxTieMethod.Efron;
 

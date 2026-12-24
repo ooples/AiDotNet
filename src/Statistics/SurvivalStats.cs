@@ -19,29 +19,29 @@ public sealed class SurvivalStats
 {
     private readonly Lazy<(double? Index, string Reason)> _score;
 
-    // Restores a saved score.
-    [JsonConstructor]
-    private SurvivalStats(double? concordanceIndex, string? reason)
-        => _score = new Lazy<(double?, string)>(() => (concordanceIndex, reason ?? string.Empty));
-
-    [JsonProperty]
+    [JsonProperty("Reason")]
     private string Reason => _score.Value.Reason;
 
-    /// <summary>
-    /// Initializes a score that could not be calculated.
-    /// </summary>
+    // Restores a saved score.
+    [JsonConstructor]
+    internal SurvivalStats(double? concordanceIndex, string? reason)
+        => _score = new Lazy<(double?, string)>(() => (concordanceIndex, reason ?? string.Empty));
+
+    /// <summary>Initializes a score that could not be calculated.</summary>
     internal SurvivalStats(string reason) : this(null, reason) { }
 
-    /// <summary>
-    /// Calculates the score.
-    /// </summary>
-    /// <param name="concordanceIndex">Calculates the index, or throws an error that says why these rows do not allow it.</param>
-    /// <param name="defer">Wait until the score is requested for a non-preferred optimization split.</param>
-    internal SurvivalStats(Func<double> concordanceIndex, bool defer = false)
+    /// <summary>Calculates the index immediately.</summary>
+    internal SurvivalStats(Func<double> concordanceIndex) : this(concordanceIndex, defer: false) { }
+
+    /// <summary>Calculates the index at most once, optionally when first requested.</summary>
+    internal SurvivalStats(Func<double> concordanceIndex, bool defer)
     {
         _score = new Lazy<(double?, string)>(() =>
         {
-            try { return (concordanceIndex(), string.Empty); }
+            try
+            {
+                return (concordanceIndex(), string.Empty);
+            }
             catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
             {
                 return (null, exception.Message);
@@ -53,7 +53,7 @@ public sealed class SurvivalStats
     /// <summary>
     /// Gets how often the model gives the higher risk to the one of two rows that had the event first.
     /// </summary>
-    /// <value>From 0 to 1; higher is better, and 0.5 is no better than chance.</value>
+    /// <value>From 0 to 1. Higher is better, and 0.5 is no better than chance.</value>
     public double? ConcordanceIndex => _score.Value.Index;
 
     /// <summary>
@@ -91,8 +91,8 @@ public sealed class SurvivalStats
     internal static DataSetStats<T, TInput, TOutput>? TryScore<T, TInput, TOutput>(
         IFullModel<T, TInput, TOutput>? model, TInput x, TOutput y, TOutput predictions, bool deferConcordance = false)
     {
-        if (model is not SurvivalModelBase<T> survival || x is not Matrix<T> rows ||
-            y is not Vector<T> times || predictions is not Vector<T> predicted)
+        if (model is not SurvivalModelBase<T> survival || x is not Matrix<T> rows || y is not Vector<T> times
+            || predictions is not Vector<T> predicted)
         {
             return null;
         }

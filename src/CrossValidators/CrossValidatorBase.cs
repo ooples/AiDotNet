@@ -372,7 +372,8 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : IRecordsUsedSeed,
             // NeuralNetworkBase.PredictInBatches when the model is a tensor
             // NN and falls through to the unchunked Predict for closed-form
             // / tree / linear models.
-            var trainingPredictions = NeuralBatchHelper.PredictMaybeBatched(foldModel, SelectedColumns(prepared.Features(XTrain), selectedFeatures));
+            var trainingPredictions = NeuralBatchHelper.PredictMaybeBatched(
+                foldModel, SelectedColumns(prepared.Features(XTrain), selectedFeatures));
             var validationFeatures = SelectedColumns(prepared.Features(XValidation), selectedFeatures);
             var validationPredictions = NeuralBatchHelper.PredictMaybeBatched(foldModel, validationFeatures);
             evaluationTimer.Stop();
@@ -409,8 +410,10 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : IRecordsUsedSeed,
             };
 
             if (foldModel is AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>)
+            {
                 foldResult.SurvivalStats = SurvivalStats.TryScore(foldModel, validationFeatures,
                     prepared.Targets(yValidation), validationPredictions)?.SurvivalStats;
+            }
             foldResults.Add(foldResult);
             foldIndex++;
         }

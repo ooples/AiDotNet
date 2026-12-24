@@ -6,16 +6,16 @@ namespace AiDotNet.Models.Options;
 /// The settings of <see cref="AiDotNet.SurvivalAnalysis.NelsonAalenEstimator{T}"/>, the Nelson-Aalen estimate of the cumulative hazard.
 /// </summary>
 /// <remarks>
-/// <para><b>Reference:</b> Aalen (1978), <see href="https://doi.org/10.1214/aos/1176344247">Nonparametric Inference for a Family of Counting Processes</see>. The full text was unavailable.</para>
-/// <para>This nonparametric estimator fits a single curve for the cohort with one cumulative hazard value per
-/// distinct event time. It fits no feature coefficients.</para>
-/// <para><b>For Beginners:</b> Identify observed events with <see cref="SurvivalModelOptions.EventColumn"/> or
-/// <see cref="SurvivalModelOptions.EventColumnName"/>. Choose the output with <see cref="SurvivalModelOptions.PredictionType"/>.
-/// Use <see cref="SurvivalModelOptions.PredictionTime"/> for a probability at a particular time or
-/// <see cref="SurvivalModelOptions.PredictionSurvivalShare"/> for the time when a chosen share remains event-free.</para>
+/// <para>
+/// <b>For Beginners:</b> Identify the event column and choose the output with <see cref="SurvivalModelOptions.PredictionType"/>.
+/// Use <see cref="SurvivalModelOptions.PredictionTime"/> for a probability at a given time or
+/// <see cref="SurvivalModelOptions.PredictionSurvivalShare"/> for the time at which a given fraction remains event-free.
+/// </para>
+/// <para>The estimator accumulates one hazard increment per distinct event time and has no fitted feature coefficients.</para>
+/// <para><b>Reference:</b> Aalen (1978), <see href="https://doi.org/10.1214/aos/1176344247">Nonparametric Inference for a Family of Counting Processes</see>.</para>
 /// </remarks>
 [NoPaperDefaults(
-    "Aalen 1978: the full text was not accessible. AiDotNet selects the event-column and prediction settings for its data and output interfaces.")]
+    "The full text of Aalen (1978) was unavailable for verification. Event column and prediction settings belong to the AiDotNet interface.")]
 public class NelsonAalenEstimatorOptions : SurvivalModelOptions
 {
     /// <summary>Creates the default settings.</summary>

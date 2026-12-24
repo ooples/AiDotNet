@@ -6,16 +6,16 @@ namespace AiDotNet.Models.Options;
 /// The settings of <see cref="AiDotNet.SurvivalAnalysis.KaplanMeierEstimator{T}"/>, the Kaplan-Meier estimate of the survival curve.
 /// </summary>
 /// <remarks>
+/// <para>
+/// <b>For Beginners:</b> Identify the event column and choose the output with <see cref="SurvivalModelOptions.PredictionType"/>.
+/// Use <see cref="SurvivalModelOptions.PredictionTime"/> for a probability at a given time or
+/// <see cref="SurvivalModelOptions.PredictionSurvivalShare"/> for the time at which a given fraction remains event-free.
+/// </para>
+/// <para>The product-limit estimate has one survival step per distinct event time and no fitted feature coefficients.</para>
 /// <para><b>Reference:</b> Kaplan and Meier (1958), <see href="https://doi.org/10.2307/2281868">Nonparametric Estimation from Incomplete Observations</see>.</para>
-/// <para>This nonparametric estimator fits a single curve for the cohort with one survival probability per
-/// distinct event time. It fits no feature coefficients.</para>
-/// <para><b>For Beginners:</b> Identify observed events with <see cref="SurvivalModelOptions.EventColumn"/> or
-/// <see cref="SurvivalModelOptions.EventColumnName"/>. Choose the output with <see cref="SurvivalModelOptions.PredictionType"/>.
-/// Use <see cref="SurvivalModelOptions.PredictionTime"/> for a probability at a particular time or
-/// <see cref="SurvivalModelOptions.PredictionSurvivalShare"/> for the time when a chosen share remains event-free.</para>
 /// </remarks>
 [NoPaperDefaults(
-    "Kaplan and Meier 1958, full text searched. AiDotNet selects the event-column and prediction settings for its data and output interfaces.")]
+    "Kaplan and Meier (1958) was checked in full. Event column and prediction settings belong to the AiDotNet interface.")]
 public class KaplanMeierEstimatorOptions : SurvivalModelOptions
 {
     /// <summary>Creates the default settings.</summary>

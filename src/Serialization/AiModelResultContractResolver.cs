@@ -125,8 +125,9 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
                 .ToList();
         }
 
-        // A diffusion model's networks are saved in the model's own bytes (SerializedModelData). Their JSON would hold only
-        // the sizes that happen to be public, from which loading would build them a second time, wrongly or not at all.
+        // SerializedModelData holds the diffusion weights. JSON cannot reconstruct injected networks
+        // from their public properties. LoadModel(filePath, modelFactory) supplies them, and a
+        // factory-free restore must report incompatible dimensions instead of guessing a network.
         if (ImplementsRawGeneric(type, typeof(IDiffusionModel<>)))
         {
             // Track constructor failures only on the per-load resolver, never on the shared serialization cache.

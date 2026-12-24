@@ -6,14 +6,13 @@ namespace AiDotNet.Models.Options;
 /// The settings of <see cref="AiDotNet.SurvivalAnalysis.RandomSurvivalForest{T}"/>, the random survival forest.
 /// </summary>
 /// <remarks>
-/// <para><b>Reference:</b> Ishwaran et al. (2008), <see href="https://doi.org/10.1214/08-AOAS169">Random Survival Forests</see>.</para>
-/// <para>Each tree chooses splits using log-rank statistics. Its leaves store cumulative hazard estimates at the
-/// training event times. The default forest has 100 trees with at most 10 splits on any path. The tree count,
-/// depth limit, minimum leaf size and feature sampling rule come from the
-/// <see href="https://github.com/ooples/AiDotNet/blob/f471433315fcab9586f586408af3c3b7c56fde15/src/SurvivalAnalysis/RandomSurvivalForest.cs">original AiDotNet settings</see>.</para>
 /// <para>
 /// <b>For Beginners:</b> More trees give steadier predictions and take longer. Smaller trees fit the training data less closely.
 /// </para>
+/// <para>Each tree has at most 2 to the power of MaxDepth leaves. Each leaf stores a cumulative hazard curve on the event-time grid.</para>
+/// <para><b>Reference:</b> Ishwaran et al. (2008), <see href="https://doi.org/10.1214/08-AOAS169">Random Survival Forests</see>.</para>
+/// <para>The numerical defaults preserve the
+/// <see href="https://github.com/ooples/AiDotNet/blob/b86bb26aeef85cbf4ef7cb5db5642a2bb17a821c/src/SurvivalAnalysis/RandomSurvivalForest.cs">original AiDotNet constructor settings</see>.</para>
 /// </remarks>
 public class RandomSurvivalForestOptions : SurvivalModelOptions
 {
@@ -38,37 +37,37 @@ public class RandomSurvivalForestOptions : SurvivalModelOptions
     /// <summary>
     /// Gets or sets the number of trees.
     /// </summary>
-    /// <value>100 by default.</value>
+    /// <value>AiDotNet uses 100 by default.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Each tree contributes a hazard estimate. More trees reduce variation between fits.</para>
+    /// <para><b>For Beginners:</b> Averaging more trees usually gives steadier predictions and takes more time.</para>
     /// </remarks>
     public int NumTrees { get; set; } = 100;
 
     /// <summary>
     /// Gets or sets how many splits deep a tree may grow.
     /// </summary>
-    /// <value>10 by default.</value>
+    /// <value>AiDotNet uses 10 by default.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> A depth of 10 allows up to 1,024 leaves per tree. A lower limit reduces memory use.</para>
+    /// <para><b>For Beginners:</b> A smaller limit lets a tree make fewer successive decisions before it returns a prediction.</para>
     /// </remarks>
     public int MaxDepth { get; set; } = 10;
 
     /// <summary>
     /// Gets or sets the fewest training rows a leaf may hold.
     /// </summary>
-    /// <value>6 by default.</value>
+    /// <value>AiDotNet uses 6 by default.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Larger leaves base each estimate on more subjects but can hide differences between small groups.</para>
+    /// <para><b>For Beginners:</b> Larger leaves estimate each curve from more subjects and can smooth out random fluctuations.</para>
     /// </remarks>
     public int MinSamplesLeaf { get; set; } = 6;
 
     /// <summary>
     /// Gets or sets how many randomly chosen features each split considers.
     /// </summary>
-    /// <value>0 by default: the square root of the number of features, rounded up.</value>
+    /// <value>AiDotNet uses 0 by default to select the square root of the feature count, rounded up.</value>
     /// <remarks>
     /// A number above the number of features means all of them.
-    /// <para><b>For Beginners:</b> With 25 features, the default lets each split consider five randomly selected features.</para>
+    /// <para><b>For Beginners:</b> Each split considers a random subset of features. Smaller subsets encourage trees to differ.</para>
     /// </remarks>
     public int MaxFeatures { get; set; }
 
@@ -77,7 +76,7 @@ public class RandomSurvivalForestOptions : SurvivalModelOptions
     /// </summary>
     /// <value>True by default, as in Ishwaran et al. (2008).</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Sampling with replacement lets the same subject appear several times in one tree and no times in another.</para>
+    /// <para><b>For Beginners:</b> Each tree draws its own training sample. Some subjects can appear more than once and others can be omitted.</para>
     /// </remarks>
     [PaperDefault(true, Source = "Ishwaran et al. 2008, Sec. 2, step 1 of the algorithm: draw B bootstrap samples")]
     public bool Bootstrap { get; set; } = true;

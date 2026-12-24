@@ -77,6 +77,19 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
 {
     private readonly KaplanMeierEstimatorOptions _options;
 
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // Each fit can have a different number of unique event times. Read the new curve
+        // against the restored time axis, even when this instance already holds another fit.
+        state.DeclareAfterRestore("KaplanMeierEstimator.CurveLayout", () =>
+        {
+            _survivalProbabilities = TrainedEventTimes is { } times ? new Vector<T>(times.Length) : null;
+            BaselineSurvivalFunction = _survivalProbabilities;
+        });
+    }
+
 
     /// <inheritdoc />
     /// <remarks>The estimated survival curve. Kaplan-Meier is non-parametric, so the curve IS the fitted state; the hand-written restore also refreshed BaselineSurvivalFunction from it, which is kept.</remarks>
@@ -170,23 +183,16 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
         _numberAtRisk = atRisk.Cast<int>().ToVector();
         _numberEvents = deaths.Cast<int>().ToVector();
 
-        // Without censoring the product telescopes. Divide the exact remaining counts once,
-        // so a curve reaching one half does not round just above the requested median.
-        if (engine.TensorSum(deaths) == times.Length)
-        {
-            var total = Tensor<double>.CreateDefault(new[] { numTimes }, (double)times.Length);
-            _survivalProbabilities = engine.TensorDivide(
-                engine.TensorSubtract(total, engine.TensorCumSum(deaths, 0)), total).Cast<T>().ToVector();
-            BaselineSurvivalFunction = _survivalProbabilities;
-            return;
-        }
-
         // Kaplan-Meier product-limit estimator; a time with nobody at risk leaves the curve unchanged.
         var survivalFraction = engine.TensorWhere(
             engine.TensorGreaterThan(atRisk, 0.0),
             engine.TensorDivide(engine.TensorSubtract(atRisk, deaths), atRisk),
             Tensor<double>.CreateDefault(new[] { numTimes }, 1.0));
-        _survivalProbabilities = engine.TensorCumProd(survivalFraction, 0).Cast<T>().ToVector();
+        // Without censoring the fractions telescope. Compute the exact remaining proportion directly
+        // so a median tie stays at one half even when multiplying the individual steps would round up.
+        _survivalProbabilities = (engine.TensorSum(deaths) == times.Length
+            ? engine.TensorDivideScalar(engine.TensorSubtract(atRisk, deaths), (double)times.Length)
+            : engine.TensorCumProd(survivalFraction, 0)).Cast<T>().ToVector();
 
         BaselineSurvivalFunction = _survivalProbabilities;
     }
