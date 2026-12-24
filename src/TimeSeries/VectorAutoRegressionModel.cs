@@ -746,6 +746,10 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
     // How the coefficients were estimated, for the metadata.
     private protected virtual string EstimatorName => "least squares";
 
+    /// <inheritdoc/>
+    private protected override string? FaultOfEarlierVersions =>
+        "returned the training values as its predictions for the training rows and one constant for every later row.";
+
     /// <summary>
     /// Creates a new instance of the VectorAutoRegressionModel class.
     /// </summary>

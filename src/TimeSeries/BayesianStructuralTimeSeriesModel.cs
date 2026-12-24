@@ -718,6 +718,10 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
     /// </remarks>
 
 
+    /// <inheritdoc/>
+    private protected override string? FaultOfEarlierVersions =>
+        "returned the training values as its predictions for the training rows.";
+
     /// <summary>
     /// Creates a new instance of the BSTS model with the same options.
     /// </summary>

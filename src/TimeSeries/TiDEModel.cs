@@ -525,6 +525,10 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
         };
     }
 
+    /// <inheritdoc/>
+    private protected override string? FaultOfEarlierVersions =>
+        "had one hidden layer in place of TiDE's encoder and decoder, so its weights do not fit this version's network.";
+
     /// <inheritdoc />
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
         => new TiDEModel<T>(new TiDEOptions<T>(_options));

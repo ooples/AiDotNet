@@ -404,6 +404,10 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
 
 
+    /// <inheritdoc/>
+    private protected override string? FaultOfEarlierVersions =>
+        "returned the training values as its predictions for the training rows.";
+
     /// <summary>
     /// Creates a new instance of the AR model with the same options.
     /// </summary>

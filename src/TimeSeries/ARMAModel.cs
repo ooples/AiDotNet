@@ -161,6 +161,9 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainedResiduals;
 
+    // Loaded from a file of 0.237.1 or earlier: predicts as that version did, until it is trained again.
+    private bool _predictsAsSaved;
+
     /// <summary>
     /// Creates a new ARMA model with the specified options.
     /// </summary>
@@ -219,6 +222,8 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
         {
             throw new ArgumentNullException(nameof(input));
         }
+
+        if (_predictsAsSaved) return PredictAsSaved(input.Rows);
 
         // Each row asks about a time: its own time index when training was given one, otherwise its row number.
         // A time inside training gets the one-step prediction from the observations before it; a time past the
@@ -519,6 +524,8 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
                 nameof(y));
         }
 
+        _predictsAsSaved = false;
+
         // The training series is kept for in-sample predictions.
         _trainedSeries = y.Clone();
 
@@ -539,6 +546,51 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
 
         // Store learned coefficients as ModelParameters for GetParameters() / serialization
         ModelParameters = Vector<T>.Concatenate(_arCoefficients, _maCoefficients);
+    }
+
+    /// <inheritdoc/>
+    private protected override void ClearStateBeforeRestore()
+    {
+        base.ClearStateBeforeRestore();
+        _predictsAsSaved = false;
+    }
+
+    /// <inheritdoc/>
+    private protected override void RestoreEarlierFile()
+    {
+        if (_maCoefficients.Length > 0)
+        {
+            throw new InvalidDataException(
+                SavedByEarlierVersion + "left the moving-average terms out of its forecasts. " + TrainAgain);
+        }
+
+        if (_trainedSeries.Length == 0)
+        {
+            throw new InvalidDataException("it does not hold the training series. " + TrainAgain);
+        }
+
+        // That version fitted the autoregression around the plain mean of the series.
+        SetConstantBaseline(NumOps.ToDouble(StatisticsHelper<T>.CalculateMean(_trainedSeries)));
+        _predictsAsSaved = true;
+    }
+
+    // The predictions of 0.237.1 and earlier: row i is time i of the training series, whatever the input holds, and lags
+    // before the first value count as the mean.
+    private Vector<T> PredictAsSaved(int rows)
+    {
+        double[] ar = ArimaEstimation.ToDoubles(_arCoefficients);
+        List<double> deviations = WithoutBaseline(ArimaEstimation.ToDoubles(_trainedSeries)).ToList();
+        int trained = deviations.Count;
+        var values = new double[rows];
+        for (int t = 0; t < rows; t++)
+        {
+            double deviation = 0.0;
+            for (int lag = 1; lag <= Math.Min(ar.Length, t); lag++) deviation += ar[lag - 1] * deviations[t - lag];
+            if (t >= trained) deviations.Add(deviation);
+            values[t] = deviation + DeterministicBaselineAt(t);
+        }
+
+        return ArimaEstimation.ToVector<T>(values);
     }
 
     // The differencing polynomial of a series that is not differenced.

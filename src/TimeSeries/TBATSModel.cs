@@ -725,6 +725,10 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         _maCoefficients = new Vector<T>(Math.Max(0, _tbatsOptions.ARMAOrder));
     }
 
+    /// <inheritdoc/>
+    private protected override string? FaultOfEarlierVersions =>
+        "returned the training values as its predictions for the training rows.";
+
     /// <summary>
     /// Creates a new instance of the TBATS model with the same options.
     /// </summary>

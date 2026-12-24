@@ -641,6 +641,10 @@ public partial class TransferFunctionModel<T> : TimeSeriesModelBase<T>
         return metadata;
     }
 
+    /// <inheritdoc/>
+    private protected override string? FaultOfEarlierVersions =>
+        "returned the training values as its predictions for the training rows.";
+
     /// <summary>
     /// Creates a new instance of the Transfer Function Model with the same options.
     /// </summary>

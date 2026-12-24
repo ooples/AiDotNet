@@ -942,6 +942,10 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
         _residual = Vector<T>.Empty();
     }
 
+    /// <inheritdoc/>
+    private protected override string? FaultOfEarlierVersions =>
+        "gave every row the seasonal values of the last season, counted from the wrong point when the series did not end with a whole season.";
+
     /// <summary>
     /// Creates a new instance of the STL decomposition model with the same options.
     /// </summary>

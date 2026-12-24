@@ -548,6 +548,10 @@ public partial class InterventionAnalysisModel<T> : TimeSeriesModelBase<T>
         _y = Vector<T>.Empty();
     }
 
+    /// <inheritdoc/>
+    private protected override string? FaultOfEarlierVersions =>
+        "returned the training values as its predictions for the training rows.";
+
     /// <summary>
     /// Creates a new instance of the intervention analysis model with the same options.
     /// </summary>

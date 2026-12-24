@@ -405,6 +405,10 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
         };
     }
 
+    /// <inheritdoc/>
+    private protected override string? FaultOfEarlierVersions =>
+        "had no LSTM gates in its encoder and decoder, so its weights do not fit this version's network.";
+
     /// <inheritdoc />
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {

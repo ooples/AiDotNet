@@ -952,6 +952,10 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
         return metaData;
     }
 
+    /// <inheritdoc/>
+    private protected override string? FaultOfEarlierVersions =>
+        "returned the training values as its predictions for the training rows.";
+
     /// <summary>
     /// Creates a new instance of the Neural Network ARIMA model with the same configuration.
     /// </summary>

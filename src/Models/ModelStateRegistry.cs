@@ -276,6 +276,27 @@ public static class ModelStateEnvelope
     internal static byte[] ExtractOwnedAfterParameters<T>(ModelStateRegistry<T> state, byte[] payload)
         => Extract(state, payload, restoreAfterParameters: true);
 
+    /// <summary>Whether the payload carries a value under this name; a file saved before the value existed does not.</summary>
+    internal static bool Holds(byte[] payload, string name)
+    {
+        if (payload.Length < TrailerLength || BitConverter.ToInt32(payload, payload.Length - sizeof(int)) != Magic) return false;
+        int blockLength = BitConverter.ToInt32(payload, payload.Length - TrailerLength);
+        int innerLength = payload.Length - TrailerLength - blockLength;
+        if (blockLength < sizeof(int) || innerLength < 0) return false;
+
+        using var block = new MemoryStream(payload, innerLength, blockLength);
+        using var reader = new BinaryReader(block, System.Text.Encoding.UTF8);
+        for (int left = reader.ReadInt32(); left > 0 && block.Position < block.Length; left--)
+        {
+            if (reader.ReadString() == name) return true;
+            int length = reader.ReadInt32();
+            if (length < 0 || length > block.Length - block.Position) return false;
+            block.Position += length;
+        }
+
+        return false;
+    }
+
     private static byte[] WithoutBlock<T>(ModelStateRegistry<T> state, byte[] payload, bool? restoreAfterParameters)
     {
         state?.RestoreAbsent(restoreAfterParameters);

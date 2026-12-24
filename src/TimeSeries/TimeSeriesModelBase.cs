@@ -826,6 +826,16 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         return true;
     }
 
+    /// <summary>Makes one level the whole baseline.</summary>
+    private protected void SetConstantBaseline(double level)
+    {
+        _baselineLevel = level;
+        _baselineSlope = 0.0;
+        _baselineSeasonal = Array.Empty<double>();
+        _baselineCoefficients = Array.Empty<double>();
+        _trendAnchor = 0.0;
+    }
+
     /// <summary>The fitted baseline at a time counted from the first training observation.</summary>
     private protected double DeterministicBaselineAt(int time) =>
         ArimaEstimation.BaselineAt(_baselineLevel, _baselineSlope, _baselineSeasonal, time);
@@ -2013,11 +2023,22 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     /// </remarks>
     public virtual void Deserialize(byte[] data)
     {
+        if (data is null) throw new ArgumentNullException(nameof(data), "Serialized data cannot be null.");
+
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
         byte[] envelopedData = data;
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        bool earlierFit = IsEarlierFit(data);
+        if (earlierFit && FaultOfEarlierVersions is { } fault)
+        {
+            throw RefusedCheckpoint(
+                $"This {GetType().Name} checkpoint cannot be loaded: {SavedByEarlierVersion}{fault} {TrainAgain}", null);
+        }
+
         ClearStateBeforeRestore();
+        (_timeAxisKnown, _timeAxisStart, _timeAxisStep, _timeAxisLength) = (false, 0.0, 0.0, 0);
+        SetConstantBaseline(0.0);
         // A checkpoint that does not carry the feature width (one saved before it existed) leaves it unknown rather
         // than this instance's previous fit; one that carries it restores it below.
         _trainedFeatureColumns = UnknownFeatureWidth;
@@ -2029,11 +2050,6 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         {
             IsTrained = false;
             throw RefusedCheckpoint($"This {GetType().Name} checkpoint cannot be loaded because of a model it contains. {ex.Message}", ex);
-        }
-
-        if (data == null)
-        {
-            throw new ArgumentNullException(nameof(data), "Serialized data cannot be null.");
         }
 
         try
@@ -2202,6 +2218,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
             // without any per-model serialization override.
             _ = AiDotNet.Models.ModelStateEnvelope.ExtractOwnedAfterParameters(
                 DeclaredState, envelopedData);
+            if (earlierFit) RestoreEarlierFile();
         }
         catch (Exception ex)
         {
@@ -2220,6 +2237,34 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
                 $"This {GetType().Name} checkpoint is marked trained but lacks {missing}, which the model needs to " +
                 "predict; it was probably saved by an earlier version. Retrain the model and save it again.", null);
         }
+    }
+
+    private protected const string SavedByEarlierVersion = "it was saved by AiDotNet 0.237.1 or earlier, which ";
+    private protected const string TrainAgain = "Train the model again and save it.";
+
+    /// <summary>
+    /// What was wrong with this model in 0.237.1 and earlier, as the end of the sentence "it was saved by AiDotNet 0.237.1 or
+    /// earlier, which ...", or null when its fits can still be used. A trained file of those versions is refused with it.
+    /// </summary>
+    private protected virtual string? FaultOfEarlierVersions => null;
+
+    /// <summary>Derives, from what a trained file of 0.237.1 or earlier holds, the state this version predicts from.</summary>
+    /// <exception cref="InvalidDataException">This particular fit cannot be used.</exception>
+    private protected virtual void RestoreEarlierFile()
+    {
+    }
+
+    // Whether the file holds a trained model of 0.237.1 or earlier: those versions did not save the time axis.
+    private static bool IsEarlierFit(byte[] data)
+    {
+        // The lag order, the trend flag, the seasonal period, the correction flag and the model type come before the trained
+        // flag; since the first numbered format, a marker and the format number come before them.
+        const int Settings = 3 * sizeof(int) + 2;
+        int trained = data.Length >= sizeof(int) && BitConverter.ToInt32(data, 0) == SerializationMagic
+            ? Settings + 2 * sizeof(int)
+            : Settings;
+        return data.Length > trained && data[trained] != 0
+            && !AiDotNet.Models.ModelStateEnvelope.Holds(data, "TimeSeriesModelBase._timeAxisLength");
     }
 
     private const string RefusedCheckpointMark = "AiDotNet.TimeSeries.RefusedCheckpoint";
@@ -3148,11 +3193,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         IsTrained = false;
         _trainedFeatureColumns = UnknownFeatureWidth;
 
-        _baselineLevel = 0.0;
-        _baselineSlope = 0.0;
-        _baselineSeasonal = Array.Empty<double>();
-        _baselineCoefficients = Array.Empty<double>();
-        _trendAnchor = 0.0;
+        SetConstantBaseline(0.0);
 
         // Clear evaluation metrics
         LastEvaluationMetrics.Clear();
