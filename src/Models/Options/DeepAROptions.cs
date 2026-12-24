@@ -180,13 +180,14 @@ public class DeepAROptions<T> : TimeSeriesRegressionOptions<T>
     /// </summary>
     /// <remarks>
     /// An input tensor holds one window, so the age is counted from its first step. To give the real age, put it in one more
-    /// column over the history and the steps to forecast. The columns are then the series, the age, the covariates. An ONNX model
-    /// reads its input as it is, so this does nothing there.
+    /// column over the history and the steps to forecast. The columns are then the series, the age, the covariates.
+    /// A trained DeepAR keeps the setting it was trained with. An ONNX model reads its input as it is, so there true and false
+    /// are both refused.
     /// <para><b>For Beginners:</b> The age tells the network how long a series has been running, so it can learn that new
     /// products behave differently from old ones.</para>
     /// </remarks>
-    /// <value>True by default, as in the paper.</value>
-    public bool UseAgeFeature { get; set; } = true;
+    /// <value>Null by default: on, as in the paper, and not applicable to an ONNX model.</value>
+    public bool? UseAgeFeature { get; set; }
 
     /// <summary>The likelihood named by <see cref="LikelihoodType"/>.</summary>
     /// <exception cref="ArgumentException">For any other name.</exception>

@@ -23,7 +23,7 @@ public sealed class DeepARForecasterCovariateTests
 {
     private const int Length = 6, Horizon = 3, Steps = Length + Horizon;
 
-    private static DeepAROptions<double> Options(int covariates, bool age) => new()
+    private static DeepAROptions<double> Options(int covariates, bool? age) => new()
     {
         LookbackWindow = Length, ForecastHorizon = Horizon, HiddenSize = 5, NumLayers = 2, DropoutRate = 0, NumSamples = 40,
         EmbeddingDimension = 3, CovariateSize = covariates, UseAgeFeature = age, Seed = 9,
@@ -172,8 +172,31 @@ public sealed class DeepARForecasterCovariateTests
 
         Assert.Contains("CovariateSize = 2", refused.Message);
         Assert.Contains("ONNX", refused.Message);
-        // Without covariates the same call gets as far as the file.
-        Assert.Throws<System.IO.FileNotFoundException>(() => new DeepAR<double>(architecture, "missing.onnx", Options(0, true)));
+        foreach (bool age in new[] { true, false })
+            Assert.Contains($"UseAgeFeature = {age}",
+                Assert.Throws<ArgumentException>(() => new DeepAR<double>(architecture, "missing.onnx", Options(0, age))).Message);
+        // With both unset the same call gets as far as the file.
+        Assert.Throws<System.IO.FileNotFoundException>(() => new DeepAR<double>(architecture, "missing.onnx", Options(0, null)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnUnsetAge_IsOn_AndAFileWithTrueOrFalseLoadsIntoIt(bool saved)
+    {
+        using var unset = new DeepAR<double>(new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1), Options(1, null));
+        using var on = Model(1, 1, true);
+        Assert.Equal(on.ParameterCount, unset.ParameterCount);
+        Assert.Equal(on.Forecast(Input(1, 1)).ToArray(), unset.Forecast(Input(1, 1)).ToArray());
+
+        // Earlier versions always wrote true or false, as a set value still is.
+        using var model = Model(1, 1, saved);
+        model.Train(Input(1, 1), Target(1));
+        unset.Deserialize(model.Serialize());
+
+        Assert.Equal(saved, ((DeepAROptions<double>)unset.GetOptions()).UseAgeFeature);
+        Assert.Equal(model.Forecast(Input(1, 1)).ToArray(), unset.Forecast(Input(1, 1)).ToArray());
     }
 
     [Fact]
