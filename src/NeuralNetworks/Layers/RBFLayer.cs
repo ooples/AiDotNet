@@ -116,7 +116,7 @@ public partial class RBFLayer<T> : LayerBase<T>, IShapeContract
 
     /// <summary>
     /// Where the centres come from; see <see cref="RbfCenterInitialization"/>. Not readonly: placement and
-    /// SetParameters switch it to <see cref="RbfCenterInitialization.AsInitialized"/>, and the generated layer state
+    /// loading a fitted layer switch it to <see cref="RbfCenterInitialization.AsInitialized"/>, and the generated layer state
     /// reads this field, so a clone or a saved model never places its centres a second time.
     /// </summary>
     private RbfCenterInitialization _centerInitialization;
@@ -185,8 +185,10 @@ public partial class RBFLayer<T> : LayerBase<T>, IShapeContract
     /// <remarks>
     /// <para>
     /// This constructor creates a new RBF layer with the specified dimensions and radial basis function.
-    /// The centers are initialized randomly around the origin, and the widths are initialized with random
-    /// values between 0 and 1. The scale of the random initialization for centers depends on the layer dimensions.
+    /// By default the first input batch supplies the centers, including a batch passed during inference.
+    /// Saved weights may contain those rows. Choose <see cref="RbfCenterInitialization.AsInitialized"/> to
+    /// keep independent centers, or <see cref="RbfCenterInitialization.FromFirstTrainingBatch"/> to use
+    /// training rows only. The default width follows the center spread.
     /// </para>
     /// <para><b>For Beginners:</b> This creates a new RBF layer for your neural network.
     /// 
@@ -522,7 +524,8 @@ public partial class RBFLayer<T> : LayerBase<T>, IShapeContract
     /// </summary>
     private void PlaceCentersFromFirstBatch(Tensor<T> input2D)
     {
-        if (_centerInitialization != RbfCenterInitialization.FromFirstBatch) return;
+        if (_centerInitialization != RbfCenterInitialization.FromFirstBatch
+            && !(_centerInitialization == RbfCenterInitialization.FromFirstTrainingBatch && IsTrainingMode)) return;
         int rows = input2D.Shape[0], dims = _inputSize, count = _numCenters;
         if (rows <= 0 || dims <= 0 || count <= 0 || input2D.Length != rows * dims) return;
 
@@ -568,6 +571,16 @@ public partial class RBFLayer<T> : LayerBase<T>, IShapeContract
         _centerInitialization = RbfCenterInitialization.AsInitialized;
     }
 
+    /// <summary>
+    /// Restores the stored centers and widths. A populated layer payload supplies the centers even when
+    /// the receiving layer was just constructed with a pending first-batch placement.
+    /// </summary>
+    protected override void OnParameterValuesChanged()
+    {
+        base.OnParameterValuesChanged();
+        _centerInitialization = RbfCenterInitialization.AsInitialized;
+    }
+
     private void InitializeParameters()
     {
         InitializeLayerWeights(_centers, _inputSize, _numCenters);
@@ -581,10 +594,10 @@ public partial class RBFLayer<T> : LayerBase<T>, IShapeContract
             for (int i = 0; i < widthSpan.Length; i++)
                 widthSpan[i] = NumOps.FromDouble(Random.NextDouble());
         }
+        else if (_widthInitialization == RbfWidthInitialization.StandardizedInput)
+            _widths.Fill(NumOps.FromDouble(Math.Sqrt(_inputSize)));
         else
-        {
             _widths.Fill(CenterSpreadWidth());
-        }
 
         // Register after initialization so tensor references are final
         RegisterTrainableParameter(_centers, PersistentTensorRole.Weights);

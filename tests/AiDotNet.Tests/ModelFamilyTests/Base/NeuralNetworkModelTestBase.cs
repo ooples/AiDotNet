@@ -8235,6 +8235,12 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         bool hasReplaceableDefaults;
         using (var shapeProbe = CreateNetwork())
         {
+            if (shapeProbe is AiDotNet.Diffusion.Conditioning.DistilledT5TextConditioner<T>
+                && option == nameof(AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.TeacherLayers))
+            {
+                AiDotNet.Tests.UnitTests.Diffusion.Conditioning.DistilledT5TextConditionerPaperTests.AssertTeacherLayerOption<T>(GetType());
+                return;
+            }
             if (shapeProbe is AiDotNet.Finance.Forecasting.Neural.DeepFactor<T>
                 && option is "NumSeries" or "NumFeatures" or "Epochs" or "BatchSize")
             {
