@@ -45,6 +45,23 @@ namespace AiDotNet.Models.Options;
 public class RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerOptions<T, TInput, TOutput>
 {
     /// <summary>
+    /// Creates the options with their defaults. Unlike other optimizers, RMSProp starts without momentum
+    /// (<c>InitialMomentum = 0</c>, <c>UseAdaptiveMomentum = false</c>), as Hinton describes it and as PyTorch does.
+    /// </summary>
+    /// <remarks>
+    /// Training through a builder or <c>Optimize</c> used to add a momentum of 0.9 to the raw gradient. Set
+    /// <c>InitialMomentum = 0.9</c> and <c>UseAdaptiveMomentum = true</c> to get that back. For RMSProp with momentum as
+    /// papers use it, set <see cref="Momentum"/>. The centered update reads <c>InitialMomentum</c>, so it has no
+    /// momentum by default either.
+    /// </remarks>
+    public RootMeanSquarePropagationOptimizerOptions()
+    {
+        InitialMomentum = 0.0;
+        // The adaptive rule keeps the momentum between MinMomentum and MaxMomentum, so it would raise 0 to 0.5.
+        UseAdaptiveMomentum = false;
+    }
+
+    /// <summary>
     /// Gets or sets the batch size for mini-batch gradient descent.
     /// </summary>
     /// <value>A positive integer, defaulting to 32.</value>
@@ -144,11 +161,12 @@ public class RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput> : Gra
     public bool Centered { get; set; }
 
     /// <summary>
-    /// Gets or sets the momentum of the uncentered update: <c>v ← μ·v + η·g/√(s + ε)</c>, <c>θ ← θ − v</c>. Default 0
-    /// (no momentum). The centered update keeps using the optimizer's <c>InitialMomentum</c>, as it always has.
+    /// Gets or sets momentum on the normalized update. The default is 0 (no momentum).
+    /// Centered RMSProp uses <c>InitialMomentum</c> unless <see cref="UsePyTorchFormula"/> is enabled.
     /// </summary>
-    /// <remarks>TensorFlow's RMSProp and PyTorch's <c>momentum</c> argument both apply momentum this way; papers
-    /// trained with it (EfficientNet, MnasNet, MobileNetV3) state "RMSProp with momentum 0.9".</remarks>
+    /// <remarks>This is PyTorch's <c>momentum</c> argument. TensorFlow keeps the learning rate inside the velocity, which
+    /// differs once the rate changes: see <see cref="VelocityIncludesLearningRate"/>. Papers trained with it (EfficientNet,
+    /// MnasNet, MobileNetV3) state "RMSProp with momentum 0.9".</remarks>
     public double Momentum { get; set; }
 
     /// <summary>
@@ -156,6 +174,28 @@ public class RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput> : Gra
     /// <c>g/(√s + ε)</c> (PyTorch, the default).
     /// </summary>
     public bool EpsilonInsideRoot { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether the update follows PyTorch's <c>torch.optim.RMSprop</c> exactly:
+    /// <c>v ← Decay·v + (1 − Decay)·g²</c>, <c>b ← Momentum·b + g/(√v + ε)</c>, <c>θ ← θ − η·b</c>. When
+    /// <see cref="Centered"/> is set, <c>√(v − avg²) + ε</c> replaces <c>√v + ε</c>. Default false.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// By default the learning rate is applied after accumulating momentum. Set <see cref="VelocityIncludesLearningRate"/>
+    /// for the classic velocity that preserves each earlier step's learning rate. The centered update normally adds
+    /// ε inside the square root and takes its momentum from <c>InitialMomentum</c>. This option changes both to PyTorch's form.
+    /// </para>
+    /// <para>
+    /// Only the formula changes. PyTorch's own defaults are <c>Decay = 0.99</c> (its <c>alpha</c>) and a learning rate of
+    /// 0.01; set both to reproduce a PyTorch run that used its defaults.
+    /// </para>
+    /// <para>
+    /// The optimizer's constructor throws an <see cref="ArgumentException"/> when this is combined with
+    /// <see cref="EpsilonInsideRoot"/>, <see cref="VelocityIncludesLearningRate"/> or a non-zero <c>InitialMomentum</c>.
+    /// </para>
+    /// </remarks>
+    public bool UsePyTorchFormula { get; set; }
 
     /// <summary>
     /// The value every parameter's running mean of squared gradients starts at. 0 (the default) is PyTorch's
@@ -180,4 +220,33 @@ public class RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput> : Gra
     }
 
     private double _initialMeanSquare;
+
+    /// <summary>
+    /// Gets or sets whether the velocity carries the learning rate. False (the default) is PyTorch's form,
+    /// <c>v = μ·v + d; θ = θ − η·v</c> with <c>d = g/√s</c>; true is the classic form, <c>v = μ·v + η·d; θ = θ − v</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The two agree while the learning rate is constant. When it changes, PyTorch's form applies the current rate to the
+    /// whole accumulated velocity, so a decay takes effect at once; the classic form keeps every past gradient at the rate it
+    /// arrived with, so a decay takes effect over the next 1/(1 − μ) steps. TensorFlow's RMSProp and Graves (2013) use the classic form.
+    /// </para>
+    /// <para><b>For Beginners:</b> Leave this off unless you reproduce a result that was trained with one of those
+    /// libraries and a changing learning rate.</para>
+    /// </remarks>
+    public bool VelocityIncludesLearningRate
+    {
+        get => _velocityIncludesLearningRate ?? false;
+        set => _velocityIncludesLearningRate = value;
+    }
+
+    /// <summary>
+    /// Null until something sets the property: options saved by a version without it leave it null, which tells a restore
+    /// to keep the form the optimizer is configured with.
+    /// </summary>
+    private bool? _velocityIncludesLearningRate;
+
+    /// <summary>Takes the velocity form of <paramref name="configured"/> when these restored options don't state one.</summary>
+    internal void KeepVelocityFormOf(RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput> configured)
+        => _velocityIncludesLearningRate ??= configured._velocityIncludesLearningRate;
 }

@@ -48,6 +48,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </remarks>
     public TOutput PredictText(IEnumerable<string> documents)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (documents is null)
         {
             throw new ArgumentNullException(nameof(documents));
@@ -100,6 +101,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         IReadOnlyList<string>? stopSequences = null,
         IReadOnlyList<int>? stopTokenIds = null)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (prompt is null)
             throw new ArgumentNullException(nameof(prompt));
         if (maxNewTokens <= 0)
@@ -174,6 +176,7 @@ public partial class AiModelResult<T, TInput, TOutput>
 
     internal (string Word, int FirstTokenId) PredictNextWordWithFirstToken(string prompt, int maxSubwordTokens = 8)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (prompt is null)
             throw new ArgumentNullException(nameof(prompt));
         if (maxSubwordTokens <= 0)
@@ -296,6 +299,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         int maxSteps,
         Func<int, Vector<T>, (int PickedTokenId, bool Continue)> onStep)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model == null)
             throw new InvalidOperationException("Model is not initialized.");
 
