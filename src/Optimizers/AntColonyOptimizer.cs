@@ -351,11 +351,12 @@ public partial class AntColonyOptimizer<T, TInput, TOutput> : OptimizerBase<T, T
         // min(features, parameters) coordinates. The pheromone matrix covers features only, not the intercept.
         int pheromoneSize = pheromones.Rows;
         var increment = new Tensor<T>(new[] { pheromoneSize, pheromones.Columns });
+        var amounts = DepositAmounts(scores);
         for (int k = 0; k < solutions.Count; k++)
         {
             var parameters = InterfaceGuard.Parameterizable(solutions[k]).GetParameters();
             int paramLimit = Math.Min(pheromoneSize, parameters.Length);
-            var scaled = (Vector<T>)engine.Multiply(engine.Abs(parameters), DepositAmount(scores[k], scores));
+            var scaled = (Vector<T>)engine.Multiply(engine.Abs(parameters), amounts[k]);
 
             var source = new Vector<T>(pheromoneSize);
             scaled.AsSpan().Slice(0, paramLimit).CopyTo(source.AsWritableSpan());
@@ -375,18 +376,25 @@ public partial class AntColonyOptimizer<T, TInput, TOutput> : OptimizerBase<T, T
 
     // Ties receive equal deposits. Rank only the current ants, since signed losses
     // can make a reciprocal of the raw score negative or unbounded.
-    internal T DepositAmount(T fitness, IReadOnlyList<T> scores)
+    internal T[] DepositAmounts(IReadOnlyList<T> scores)
     {
-        double value = NumOps.ToDouble(fitness);
-        if (double.IsNaN(value) || double.IsInfinity(value)) return NumOps.Zero;
-        int rank = 1;
-        foreach (var score in scores)
+        if (scores.Count == 0) return Array.Empty<T>();
+        var factors = new double[scores.Count];
+        using var mask = Engine.TensorIsFinite(new Vector<T>(scores).AsTensor());
+        var finite = mask.AsSpan();
+        for (int i = 0; i < scores.Count; i++)
         {
-            double candidate = NumOps.ToDouble(score);
-            if (!double.IsNaN(candidate) && !double.IsInfinity(candidate)
-                && FitnessCalculator.IsBetterFitness(score, fitness)) rank++;
+            if (finite[i] == AiDotNet.Tensors.Bit.False) continue;
+            int rank = 1;
+            for (int j = 0; j < scores.Count; j++)
+            {
+                if (finite[j] == AiDotNet.Tensors.Bit.True && FitnessCalculator.IsBetterFitness(scores[j], scores[i]))
+                    rank++;
+            }
+            factors[i] = 1.0 / rank;
         }
-        return NumOps.Divide(_currentPheromoneIntensity, NumOps.FromDouble(rank));
+        var weights = new Vector<double>(factors).AsTensor().Cast<T>().ToVector();
+        return Engine.Multiply(weights, _currentPheromoneIntensity).ToArray();
     }
 
 
