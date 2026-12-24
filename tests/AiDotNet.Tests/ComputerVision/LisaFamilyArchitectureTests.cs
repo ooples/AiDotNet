@@ -3,7 +3,6 @@ using System.Linq;
 using AiDotNet.ComputerVision.Segmentation.Referring;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
-using AiDotNet.Tensors.Engines.Optimization;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.Helpers;
 using Xunit;
@@ -157,46 +156,11 @@ public class LisaFamilyArchitectureTests
         Assert.Equal(clip, network.Clip.PatchEmbedding.GetParameters().ToArray());
         Assert.Equal(samEncoder, network.SamLayers[0].GetParameters().ToArray());
         Assert.NotEqual(decoder, network.Sam.IouToken.GetParameters().ToArray());
-    }
 
-    [Fact]
-    public void LISA_ResizedImages_TrainCompiled_AsUncompiled()
-        => TrainsCompiledAsUncompiled(() => new LISA<double>(Architecture(32), new DeterministicTextEncoder<double>(), options: TinyLisa()));
-
-    [Fact]
-    public void VideoLISA_ResizedImages_TrainCompiled_AsUncompiled()
-        => TrainsCompiledAsUncompiled(() => new VideoLISA<double>(Architecture(32), new DeterministicTextEncoder<double>(), options: TinyVideoLisa()));
-
-    // CLIP's images are resized on the host. A plan must take each step's own pixels, not keep the first image's.
-    private static void TrainsCompiledAsUncompiled(Func<NeuralNetworkBase<double>> create)
-    {
-        var first = Pattern(1, 3, 32, 32);
-        var second = new Tensor<double>(first.ToArray().Select(v => 1 - v).ToArray(), first.Shape.ToArray());
-        var target = new Tensor<double>(new[] { 1, 2, 32, 32 });
-        for (int i = 0; i < target.Length; i++) target[i] = (i / 32) % 32 < 16 ? 1 : 0;
-
-        double[] Trained(bool compiled)
-        {
-            var previous = TensorCodecOptions.Current;
-            if (!compiled) TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = false });
-            try
-            {
-                using var model = create();
-                foreach (var image in new[] { first, second, first, second }) model.Train(image, target);
-                if (compiled)
-                    Assert.True(model.CustomFusedStepCount == 4 && model.CustomEagerStepCount == 0,
-                        $"{model.CustomFusedStepCount} of 4 steps ran compiled ({model.LastObjectiveMissReason ?? model.LastFusedGateMissReason}).");
-                return model.GetParameters().ToArray();
-            }
-            finally
-            {
-                TensorCodecOptions.SetCurrent(previous);
-            }
-        }
-
-        var expected = Trained(compiled: false);
-        var actual = Trained(compiled: true);
-        Assert.Equal(expected.Length, actual.Length);
-        for (int i = 0; i < expected.Length; i++) Assert.InRange(actual[i] - expected[i], -1e-8, 1e-8);
+        // These images are resized for CLIP outside the recorded operations. A compiled step would keep the first image.
+        Assert.True(network.ResizesForClip(32, 32));
+        Assert.False(network.ResizesForClip(28, 28));
+        Assert.Contains("opts out", model.LastFusedGateMissReason);
+        model.Train(new Tensor<double>(image.ToArray().Select(v => 1 - v).ToArray(), image.Shape.ToArray()), target);
     }
 }

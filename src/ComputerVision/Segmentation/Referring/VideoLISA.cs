@@ -230,10 +230,7 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
     /// <summary>
     /// The mask logits <c>[B, K, H, W]</c> of the K class names, each image a one-frame video.
     /// </summary>
-    protected override Tensor<T> Forward(Tensor<T> input) => Forward(input, null);
-
-    // clip: the images already resized and normalized for CLIP, when the caller did that.
-    private Tensor<T> Forward(Tensor<T> input, Tensor<T>? clip)
+    protected override Tensor<T> Forward(Tensor<T> input)
     {
         bool hasBatch = input.Rank == 4; if (!hasBatch) input = Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1], input.Shape[2] });
         var prompts = _options.ResolveClassNames().Select(name => PromptIds($"Please segment the {name.ToLowerInvariant()} in this scene.")).ToList();
@@ -241,7 +238,7 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
         for (int b = 0; b < input.Shape[0]; b++)
         {
             var image = Engine.TensorSlice(input, new[] { b, 0, 0, 0 }, new[] { 1, input.Shape[1], input.Shape[2], input.Shape[3] });
-            var visual = VisualTokens(image, clip is null ? null : Engine.TensorSlice(clip, new[] { b, 0, 0, 0 }, new[] { 1, clip.Shape[1], clip.Shape[2], clip.Shape[3] }));
+            var visual = VisualTokens(image);
             // SAM encodes the image once; each class prompt only decodes its own [SEG] embedding.
             var encoded = EncodeFrames(image);
             var masks = prompts.Select(p => SegmentFrames(encoded, Network.SegEmbedding(p.Before, visual, p.After), image.Shape[2], image.Shape[3])).ToArray();
@@ -253,30 +250,18 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
     }
 
     [Scratch]
-    private bool _resizesInForward;
+    private bool _resizesForClip;
 
     /// <inheritdoc/>
-    /// <remarks>Off only for a step that resizes images for CLIP inside its forward (gradient accumulation, for one): see
-    /// <see cref="LisaNetwork{T}.ResizesForClip"/>. An ordinary step resizes them before its plan runs.</remarks>
-    protected override bool SupportsFusedCompiledTraining => !_resizesInForward;
+    /// <remarks>Off for a step whose images are resized for CLIP: see <see cref="LisaNetwork{T}.ResizesForClip"/>.</remarks>
+    protected override bool SupportsFusedCompiledTraining => !_resizesForClip;
 
     /// <inheritdoc/>
     protected override void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
     {
         base.OnTrainingStepStarting(input, target);
-        _resizesInForward = _useNativeMode && Network.ResizesForClip(input.Shape[input.Rank - 2], input.Shape[input.Rank - 1]);
+        _resizesForClip = Network.ResizesForClip(input.Shape[input.Rank - 2], input.Shape[input.Rank - 1]);
     }
-
-    /// <inheritdoc/>
-    private protected override Tensor<T>? PrepareOnHost(Tensor<T> input)
-    {
-        if (!_useNativeMode || !Network.ResizesForClip(input.Shape[input.Rank - 2], input.Shape[input.Rank - 1])) return null;
-        _resizesInForward = false;
-        return Network.ClipInput(input.Rank == 4 ? input : AddBatchDimension(input));
-    }
-
-    /// <inheritdoc/>
-    private protected override Tensor<T> ForwardPrepared(Tensor<T> input, Tensor<T> prepared) => Forward(input, prepared);
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
@@ -288,12 +273,12 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
     /// The LLM's visual tokens <c>[1, S + D·Patches, H]</c> of frames <c>[F, C, H, W]</c>: the official sparse frame
     /// indices, each sampled frame's CLIP tokens, then Sparse Dense Sampling.
     /// </summary>
-    private Tensor<T> VisualTokens(Tensor<T> frames, Tensor<T>? clip = null)
+    private Tensor<T> VisualTokens(Tensor<T> frames)
     {
         var network = Network;
         var sparse = LisaNetwork<T>.SparseIndices(frames.Shape[0], _options.SparseFrames);
         var unique = sparse.Distinct().ToArray();
-        clip ??= network.ClipInput(unique.Length == frames.Shape[0] && unique.SequenceEqual(Enumerable.Range(0, frames.Shape[0]))
+        var clip = network.ClipInput(unique.Length == frames.Shape[0] && unique.SequenceEqual(Enumerable.Range(0, frames.Shape[0]))
             ? frames
             : Engine.TensorIndexSelect(frames, new Tensor<int>(new[] { unique.Length }, new Vector<int>(unique)), 0));
         var tokens = network.ImageTokens(clip);                                                        // [U, n, H]

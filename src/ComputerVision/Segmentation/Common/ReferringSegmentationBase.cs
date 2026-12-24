@@ -203,25 +203,6 @@ public abstract partial class ReferringSegmentationBase<T> : SegmentationModelBa
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => ClassifyPixels(base.ForwardForTraining(input));
 
     /// <summary>
-    /// What a training step computes from its images outside the recorded operations, such as Pillow's rounding resize, or
-    /// null when there is nothing. A compiled plan binds it anew in every step, where work inside the forward would keep the
-    /// first step's values.
-    /// </summary>
-    private protected virtual Tensor<T>? PrepareOnHost(Tensor<T> input) => null;
-
-    /// <summary>The training forward on images whose <see cref="PrepareOnHost"/> result is already known.</summary>
-    private protected virtual Tensor<T> ForwardPrepared(Tensor<T> input, Tensor<T> prepared) => ForwardForTraining(input);
-
-    /// <inheritdoc/>
-    private protected override bool TryApplyInternalLearningRule(Tensor<T> input, Tensor<T> target)
-    {
-        if (PrepareOnHost(input) is not { } prepared) return false;
-        TrainWithCustomObjective(input, target,
-            (x, y) => ApplyCompositeObjective(LossFunction.ComputeTapeLoss(ForwardPrepared(x, prepared), y), x));
-        return true;
-    }
-
-    /// <summary>
     /// The GPU-resident forward: the base layer walk followed by <see cref="ClassifyPixels"/>, the same output
     /// as Forward and Predict instead of the decoder's pixel embeddings.
     /// </summary>
