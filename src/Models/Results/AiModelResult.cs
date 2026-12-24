@@ -1966,6 +1966,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public ModelMetadata<T> GetModelMetadata()
     {
+        ModelMetaData.ReadVerificationStatus((Model ?? OptimizationResult?.BestSolution)?.GetType());
         return ModelMetaData;
     }
 
@@ -6243,7 +6244,9 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// This method will throw an exception if the deserialization process fails for any component.
     /// </para>
     /// </remarks>
-    public void Deserialize(byte[] data)
+    public void Deserialize(byte[] data) => DeserializeCore(data, hasFactoryModel: false);
+
+    private void DeserializeCore(byte[] data, bool hasFactoryModel)
     {
         if (data is null || data.Length == 0)
             throw new ArgumentException("Deserialization data cannot be null or empty.", nameof(data));
@@ -6261,7 +6264,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 TypeNameHandling = TypeNameHandling.Auto,
                 SerializationBinder = new SafeSerializationBinder(),
                 Converters = JsonConverterRegistry.GetAllConverters(),
-                ContractResolver = new AiModelResultContractResolver()
+                ContractResolver = new AiModelResultContractResolver(hasFactoryModel)
             };
 
             // Files saved before networks were written by reference hold the network's JSON. A supplied model takes its
@@ -6570,8 +6573,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             Model = model
         };
 
-        // Deserialize the data
-        result.Deserialize(data);
+        // Use the factory instance for the model-owned bytes, including networks without a JSON constructor.
+        result.DeserializeCore(data, hasFactoryModel: true);
 
         return result;
     }
@@ -6592,7 +6595,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             // Only the metadata is read here, so a network this file cannot rebuild is no reason to fail.
             Error = SkipSavedNetwork
         };
-        var deserializedObject = JsonConvert.DeserializeObject<AiModelResult<T, TInput, TOutput>>(jsonString, settings);
+        // Metadata must be readable before the caller can construct the concrete model.
+        var deserializedObject = JsonConvert.DeserializeAnonymousType(jsonString, new { ModelMetaData = (ModelMetadata<T>?)null }, settings);
         return deserializedObject?.ModelMetaData ?? new();
     }
 
