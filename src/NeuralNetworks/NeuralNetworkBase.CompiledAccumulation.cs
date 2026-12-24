@@ -213,9 +213,6 @@ public abstract partial class NeuralNetworkBase<T>
         if (FusedTrainingDisabledByConfiguration) return "compiled training disabled by the model's configuration";
         if (TrainingForwardSkipsLayersPerStep) return PerStepLayerSkipReason;
         if (LossFunction is LossFunctions.LossFunctionBase<T> { ReadsTargetOnHost: true }) return "the loss decodes its target on the host";
-        if (this is ICompositeLoss<T> { DeclaredOutputs: { } declaredTerms }
-            && declaredTerms.Any(term => term.Loss is LossFunctions.LossFunctionBase<T> { ReadsTargetOnHost: true }))
-            return "a declared term loss decodes its target on the host";
         if (IsGradientCheckpointingEnabled && Engine is not DirectGpuTensorEngine) return "gradient checkpointing on a host engine";
         if (AuxiliaryInput is not null) return "auxiliary-input training requires the eager tape";
         if (_mixedPrecisionContext is not null && typeof(T) != typeof(float)) return "mixed precision trains float models only";

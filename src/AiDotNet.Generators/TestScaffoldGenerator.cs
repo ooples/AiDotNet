@@ -19986,6 +19986,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // CRAFT trains at 1e-3 here, where the paper goes on from pretrained weights at 1e-4. On this fixture's image the authors'
             // code, from random weights, reaches H-mean 1.0 within the 60 steps with seven of eight seeds at either rate: after
             // 5 to 25 steps at 1e-4, where the eighth has not after 160, and after 5 steps at 1e-3, where the eighth takes 105.
+            // ABCNet's weights start from the options' fixed RandomSeed (42), so every run starts from the same ones. The reference network of
+            // tools/reference-data/abcnet_reference.py on the same image, checked every 5 steps, seeds 0 to 7: H-mean 1.0 after 50, 45, 30,
+            // 65, 55, 140 and 50 steps, and not within 160 with seed 7.
             sb.AppendLine(model.ClassName switch
             {
                 "CRAFT" => $"        => new {typeName}<double>(new AiDotNet.Models.Options.CRAFTOptions<double> {{ InputSize = options.InputSize, LearningRate = 1e-3 }});",

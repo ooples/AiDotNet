@@ -32522,3 +32522,25 @@ AiDotNet.ComputerVision.Detection.TextDetection.TextRegion<T>.Text.get -> string
 AiDotNet.ComputerVision.Detection.TextDetection.TextRegion<T>.Text.set -> void
 AiDotNet.ComputerVision.Detection.TextDetection.TextRegion<T>.ControlPoints.get -> System.Collections.Generic.IReadOnlyList<(T X, T Y)>?
 AiDotNet.ComputerVision.Detection.TextDetection.TextRegion<T>.ControlPoints.set -> void
+*REMOVED*AiDotNet.Interfaces.ICompositeLoss<T>
+*REMOVED*AiDotNet.Interfaces.ICompositeLoss<T>.ComputeOutputs(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*AiDotNet.Interfaces.ICompositeLoss<T>.DeclaredOutputs.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputSpec<T>>!
+*REMOVED*AiDotNet.Interfaces.OutputSpec<T>
+*REMOVED*AiDotNet.Interfaces.OutputSpec<T>.Deconstruct(out string! Name, out AiDotNet.Interfaces.ILossFunction<T>! Loss, out double Weight) -> void
+*REMOVED*AiDotNet.Interfaces.OutputSpec<T>.Equals(AiDotNet.Interfaces.OutputSpec<T> other) -> bool
+*REMOVED*AiDotNet.Interfaces.OutputSpec<T>.Loss.get -> AiDotNet.Interfaces.ILossFunction<T>!
+*REMOVED*AiDotNet.Interfaces.OutputSpec<T>.Loss.init -> void
+*REMOVED*AiDotNet.Interfaces.OutputSpec<T>.Name.get -> string!
+*REMOVED*AiDotNet.Interfaces.OutputSpec<T>.Name.init -> void
+*REMOVED*AiDotNet.Interfaces.OutputSpec<T>.OutputSpec() -> void
+*REMOVED*AiDotNet.Interfaces.OutputSpec<T>.OutputSpec(string! name, AiDotNet.Interfaces.ILossFunction<T>! loss) -> void
+*REMOVED*AiDotNet.Interfaces.OutputSpec<T>.OutputSpec(string! Name, AiDotNet.Interfaces.ILossFunction<T>! Loss, double Weight) -> void
+*REMOVED*AiDotNet.Interfaces.OutputSpec<T>.Weight.get -> double
+*REMOVED*AiDotNet.Interfaces.OutputSpec<T>.Weight.init -> void
+*REMOVED*AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.Train(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! targets) -> void
+*REMOVED*override AiDotNet.Interfaces.OutputSpec<T>.GetHashCode() -> int
+*REMOVED*static AiDotNet.Interfaces.OutputSpec<T>.operator !=(AiDotNet.Interfaces.OutputSpec<T> left, AiDotNet.Interfaces.OutputSpec<T> right) -> bool
+*REMOVED*static AiDotNet.Interfaces.OutputSpec<T>.operator ==(AiDotNet.Interfaces.OutputSpec<T> left, AiDotNet.Interfaces.OutputSpec<T> right) -> bool
+*REMOVED*virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.DeclaredLayerGraphs.get -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Graph.LayerGraph<T>!>?
+*REMOVED*~override AiDotNet.Interfaces.OutputSpec<T>.Equals(object obj) -> bool
+*REMOVED*~override AiDotNet.Interfaces.OutputSpec<T>.ToString() -> string

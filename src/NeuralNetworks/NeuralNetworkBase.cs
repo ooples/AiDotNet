@@ -7236,38 +7236,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// failure.
     /// </para>
     /// <para>
-    /// Uses the LINEAR reading of Layers, which is correct for the overwhelming majority of models and
-    /// wrong for branched ones - exactly the case that produced the first ABCNet's false conv -> dense report. A
-    /// model that declares a LayerGraph should validate through its own runs instead.
+    /// Uses the LINEAR reading of Layers, which is correct for the overwhelming majority of models. For a branched
+    /// model it can report two layers that never meet.
     /// </para>
     /// </remarks>
-    /// <summary>
-    /// The model's DECLARED wiring, when it has any. Null means "read Layers as a linear chain".
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// THIS IS THE FIX FOR THE VALIDATOR'S REAL DEFECT. Validating Layers directly assumes the list IS
-    /// the dataflow, and for a branched model it is not - it is several independent branches flattened
-    /// into one list. Measured across every constructible model, all four surviving layout reports were
-    /// exactly this and none was a defect: TRIE pairs the VISUAL encoder's last convolution with the TEXT
-    /// encoder's first dense; VideoMAE pairs the classification head with the first layer of the
-    /// reconstruction decoder; SAM2's own factory says "other branches must be created separately";
-    /// the first ABCNet's recognition branch was entered through a permute+reshape.
-    /// </para>
-    /// <para>
-    /// A flat list cannot distinguish a branch boundary from a genuine mismatch - the information is not
-    /// there to recover, which is why no cleverness in the validator can fix this and the model has to
-    /// say. Declaring a graph costs one override and removes the guess entirely: runs come from
-    /// ContiguousRuns, which breaks at a fan-out and at an edge transform, so only layers that genuinely
-    /// meet are ever compared.
-    /// </para>
-    /// <para>
-    /// Returning null is not a failure - the linear reading is correct for the overwhelming majority of
-    /// models. It is only the branched ones that must speak up.
-    /// </para>
-    /// </remarks>
-    protected virtual IEnumerable<Graph.LayerGraph<T>>? DeclaredLayerGraphs => null;
-
     protected void ReportLayerContractMismatches()
     {
         if (Layers is null || Layers.Count < 2) return;
@@ -7275,23 +7247,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var mismatches = new List<LayerContractValidator.LayoutMismatch>();
         try
         {
-            var declared = DeclaredLayerGraphs;
-            if (declared is not null)
-            {
-                // Only genuinely-adjacent pairs, per the model's own wiring.
-                foreach (var graph in declared)
-                {
-                    if (graph is null) continue;
-                    foreach (var run in graph.ContiguousRuns())
-                    {
-                        mismatches.AddRange(LayerContractValidator.Validate(run));
-                    }
-                }
-            }
-            else
-            {
-                mismatches.AddRange(LayerContractValidator.Validate(Layers));
-            }
+            mismatches.AddRange(LayerContractValidator.Validate(Layers));
         }
         catch
         {
@@ -7563,57 +7519,27 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             System.Diagnostics.Trace.TraceWarning("[AiDotNet] " + report);
         }
     }
+
     /// <summary>
-    /// Produces one target per declared output from the single target the caller supplied.
+    /// Adds the auxiliary terms the training forward produced to the loss of the prediction, on the tape.
     /// </summary>
+    /// <param name="lossTensor">The loss of the prediction.</param>
+    /// <param name="input">The input this step trains on.</param>
+    /// <returns>The sum, or <paramref name="lossTensor"/> itself when the forward produced no auxiliary term.</returns>
     /// <remarks>
-    /// <para>
-    /// The generic training surface passes ONE (input, expectedOutput) pair, so a composite objective
-    /// needs a target per term. Where the supplied target already matches an output element-for-element
-    /// it is used directly; otherwise the output's own values are used as a self-target, which
-    /// contributes ZERO loss and zero gradient for that term.
-    /// </para>
-    /// <para>
-    /// A zero term is the honest fallback: it leaves the branch unsupervised, exactly as before, rather
-    /// than inventing a target that would train the branch toward a number nobody chose. A caller who
-    /// wants real supervision for every head passes real targets - which is what the dedicated
-    /// multi-target training overloads and the declaration-aware test harness are for.
-    /// </para>
-    /// </remarks>
-    /// <summary>
-    /// Replaces a single-output loss with the model's DECLARED weighted objective, on the tape.
-    /// </summary>
-    /// <param name="lossTensor">The single-output loss already computed.</param>
-    /// <param name="input">The input this step is training on.</param>
-    /// <returns>The composed objective, or the original loss when no composite is declared.</returns>
-    /// <remarks>
-    /// <para>
-    /// A model whose paper objective is a weighted sum over several heads cannot express it through one
-    /// prediction tensor: whatever the prediction omits gets no gradient, so that branch trains not at
-    /// all - silently, because the loss still falls and every generic invariant still passes. ABCNet is
-    /// the case in hand; its recognition head was never supervised and nothing noticed.
-    /// </para>
-    /// <para>
-    /// SHARED BY EVERY TAPE-LOSS PATH, and that is the point of extracting it. This class computes a
-    /// tape loss in four places - the main TrainWithTape, the gradient-accumulation chunk loop, the
-    /// streaming path, and the standalone tape helper. Wiring the objective into ONE of them left the
-    /// composite silently inert for any model that happened to route through another, which is exactly
-    /// the bug this method exists to prevent recurring.
-    /// </para>
+    /// Every tape-loss path calls this, so an auxiliary term reaches the gradient whichever path a model takes.
     /// </remarks>
     protected Tensor<T> ApplyCompositeObjective(Tensor<T> lossTensor, Tensor<T> input)
     {
-        var objective = ComposeDeclaredObjective(lossTensor, input);
-
         // A training-time regularizer the forward produced (a mask-sparsity penalty, a commitment
         // term). It is added here, the funnel every tape-loss path shares, so it reaches the gradient
         // in all of them; a scalar returned outside the tape would be reported and never trained on.
         // Under gradient checkpointing the terms produced inside segments were collected per segment (see
         // CheckpointSegments); the model returns whatever it produced after the last one.
         var auxiliary = SumAuxiliaryTerms(TakeCheckpointAuxiliaryLoss(), ConsumeAuxiliaryTapeLoss());
-        if (auxiliary is null) return objective;
+        if (auxiliary is null) return lossTensor;
         RequireScalarAuxiliary(auxiliary);
-        return Engine.TensorAdd(objective, Engine.Reshape(auxiliary, objective._shape));
+        return Engine.TensorAdd(lossTensor, Engine.Reshape(auxiliary, lossTensor._shape));
     }
 
     /// <summary>
@@ -7770,148 +7696,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <summary>The examples a training input holds on its leading axis (one for an unbatched input).</summary>
     private static int LeadingAxisExamples(Tensor<T> input)
         => input.Length == 0 ? 0 : input.Shape.Length > 1 ? input.Shape[0] : 1;
-
-    private Tensor<T> ComposeDeclaredObjective(Tensor<T> lossTensor, Tensor<T> input)
-    {
-        if (this is not ICompositeLoss<T> composite) return lossTensor;
-        var specs = composite.DeclaredOutputs;
-        if (specs is null || specs.Count == 0) return lossTensor;
-
-        var outputs = composite.ComputeOutputs(input);
-        if (outputs is null || outputs.Count != specs.Count) return lossTensor;
-
-        var targets = SplitCompositeTargets(specs, outputs, lossTensor);
-        if (targets.Count != specs.Count) return lossTensor;
-
-        // REPLACE ONLY IF SOMETHING IS ACTUALLY SUPERVISED. Without caller-supplied per-output
-        // targets, every head whose shape does not match the single supplied target falls back to a
-        // self-target and contributes exactly zero. Substituting an all-zero objective for a working
-        // single-output loss does not merely fail to help - it stops the model training at all, which
-        // is how this first went wrong: ABCNet's GradientFlow and Training_ShouldChangeParameters both
-        // went red with "no parameters changed".
-        if (!_compositeTargetsAreReal) return lossTensor;
-
-        Tensor<T>? total = null;
-        for (int i = 0; i < specs.Count; i++)
-        {
-            if (specs[i].Loss is not LossFunctionBase<T> termLoss) continue;
-            if (outputs[i] is null || targets[i] is null) continue;
-
-            var term = WeightDeclaredTerm(termLoss.ComputeTapeLoss(outputs[i], targets[i]), specs[i].Weight);
-            total = total is null ? term : Engine.TensorAdd(total, term);
-        }
-
-        // Replaces rather than adds: the declaration IS the objective, and adding both would
-        // double-count whichever head the single prediction already represented.
-        return total ?? lossTensor;
-    }
-
-    /// <summary>
-    /// Scales one declared head's loss term by its declared weight on the tape (unit weights are
-    /// passed through unchanged so the tape records no extra node for them).
-    /// </summary>
-    private Tensor<T> WeightDeclaredTerm(Tensor<T> term, double weight)
-    {
-        if (Math.Abs(weight - 1.0) <= double.Epsilon) return term;
-        return Engine.TensorMultiplyScalar(term, NumOps.FromDouble(weight));
-    }
-
-    /// <summary>Whether the last target split produced at least one genuinely supervised term.</summary>
-    private bool _compositeTargetsAreReal;
-
-    /// <summary>Targets supplied per declared output for the next training step, if any.</summary>
-    private IReadOnlyList<Tensor<T>>? _compositeTargets;
-
-    /// <summary>
-    /// Trains a composite-objective model with ONE TARGET PER DECLARED OUTPUT.
-    /// </summary>
-    /// <param name="input">The model input.</param>
-    /// <param name="targets">One target per entry of <c>ICompositeLoss.DeclaredOutputs</c>, in order.</param>
-    /// <remarks>
-    /// <para>
-    /// The single-target Train cannot supervise a multi-head objective: it has one tensor and the
-    /// declaration has several outputs of different shapes, so every head the tensor does not match
-    /// falls back to a self-target and contributes NO gradient. That is honest but it leaves the branch
-    /// untrained, which is the defect this whole mechanism exists to fix.
-    /// </para>
-    /// <para>
-    /// The declaration is what makes this callable without guesswork: a caller - or a test harness -
-    /// reads DeclaredOutputs, sees each head's name and the shape its output takes, and supplies a
-    /// matching target. Neither PyTorch nor Keras can do that, because in neither does the model state
-    /// what it needs.
-    /// </para>
-    /// </remarks>
-    public void Train(Tensor<T> input, IReadOnlyList<Tensor<T>> targets)
-    {
-        if (this is not ICompositeLoss<T>)
-        {
-            throw new NotSupportedException(
-                $"{GetType().Name} does not declare a composite objective (it does not implement "
-                + "ICompositeLoss), so there is nothing for per-output targets to line up with. Use "
-                + "Train(input, expectedOutput).");
-        }
-
-        Guard.NotNull(input);
-        Guard.NotNull(targets);
-
-        _compositeTargets = targets;
-        try
-        {
-            // The primary target is the first head's, so the single-output plumbing still has
-            // something shaped correctly to work with; the composite path overrides the objective.
-            Train(input, targets.Count > 0 ? targets[0] : input);
-        }
-        finally
-        {
-            _compositeTargets = null;
-        }
-    }
-
-    private List<Tensor<T>> SplitCompositeTargets(
-        IReadOnlyList<OutputSpec<T>> specs, IReadOnlyList<Tensor<T>> outputs, Tensor<T>? supplied)
-    {
-        // Caller-supplied per-output targets win outright - they are the only ones that can supervise
-        // a head whose shape differs from the primary prediction.
-        if (_compositeTargets is not null && _compositeTargets.Count == specs.Count)
-        {
-            _compositeTargetsAreReal = true;
-            return new List<Tensor<T>>(_compositeTargets);
-        }
-
-        _compositeTargetsAreReal = false;
-
-        var targets = new List<Tensor<T>>(specs.Count);
-        for (int i = 0; i < specs.Count && i < outputs.Count; i++)
-        {
-            var output = outputs[i];
-            // A declared output the model did not produce leaves nothing to score; the supplied
-            // target is the only sensible stand-in and the term contributes what it contributes.
-            if (output is null)
-            {
-                if (supplied is not null) targets.Add(supplied);
-                continue;
-            }
-
-            if (supplied is not null && supplied.Length == output.Length)
-            {
-                var suppliedShape = supplied.Shape.ToArray();
-                var outputShape = output.Shape.ToArray();
-                _compositeTargetsAreReal = true;
-                targets.Add(suppliedShape.Length == outputShape.Length
-                        && Enumerable.SequenceEqual(suppliedShape, outputShape)
-                    ? supplied
-                    : Engine.Reshape(supplied, outputShape));
-                continue;
-            }
-
-            // No target of the right size for this head. Detached so the self-target is a CONSTANT -
-            // left attached it would be a target that moves with the prediction, which trains the head
-            // toward whatever it already says.
-            targets.Add(Engine.StopGradient(output));
-        }
-
-        return targets;
-    }
 
     protected abstract void InitializeLayers();
 
@@ -10912,8 +10696,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             var context = new TapeStepContext<T>(
                 fullParams, avgGrads, avgLoss,
                 input, target,
-                // The composite objective re-runs the heads on the step's INPUT; passing the prediction ran the model
-                // on its own output.
                 // An accumulated declared objective is whole after the first of the two.
                 (inp, tgt) => (wholeBatchObjective ??= DeclaredMicroBatchObjective(inp, tgt)) is { } whole
                     ? whole()
@@ -11670,7 +11452,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// The last layer when the training step may stop the forward before it and take the loss from
     /// <see cref="IFusedReadoutLossLayer{T}.TryComputeFusedLoss"/> - an LM head fused with cross-entropy never forms its
     /// <c>[rows, vocabulary]</c> output, on the tape or anywhere else. Only for the plain layer chain: no weight
-    /// streaming, no gradient checkpointing, no composite objective, and a model that does not override
+    /// streaming, no gradient checkpointing, and a model that does not override
     /// <see cref="ForwardForTraining"/> (its forward may not be a layer chain). Null = use the full forward.
     /// The readout must also be initialized. The compiled step runs the forward to initialize every layer before it
     /// collects the parameters it trains, and a lazy head reached only inside the loss misses that forward: MobileNetV2
@@ -11689,7 +11471,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (!allowUninitialized && Layers[^1] is Layers.LayerBase<T> { IsInitialized: false }) return null;
         // A staged step compiles the model's own forward and loss, so a readout taken out of them would keep every step on
         // the eager tape. Its head scores a few classes per point: there is no vocabulary-sized output to avoid.
-        if (_weightLifetimeConfigured || this is ICompositeLoss<T> || AdaptsTrainingOutput || StagesCompiledTrainingStep)
+        if (_weightLifetimeConfigured || AdaptsTrainingOutput || StagesCompiledTrainingStep)
             return null;
         if (_forwardForTrainingOverridden < 0)
         {
@@ -19282,8 +19064,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // (zero-alloc) rather than Shape.ToArray().
             expected = AlignTargetToOutputShape(output, expected);
 
-            // Same declared objective as every other tape-loss path. Wiring only some of them left the
-            // composite inert for whichever path a model happened to take - ABCNet took this one.
+            // The same funnel as every other tape-loss path, so auxiliary terms count here too.
             lossTensor = ApplyCompositeObjective(loss.ComputeTapeLoss(output, expected), input);
             }
             }
@@ -19387,7 +19168,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // `tgt`. Moving alignment into the loss callback is what the
             // reviewer suggested and it also keeps the gradient chain intact
             // (we reshape the leaf target, never the tape-tracked prediction).
-            // The composite objective re-runs the heads on the forward's INPUT, not on its prediction.
             var forwardInput = input;
             Tensor<T> ComputeForward(Tensor<T> inp, Tensor<T> tgt) => GuardedTrainingForward(forwardInput = inp);
 
@@ -20680,7 +20460,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             || _mixedPrecisionContext is not null
             || IsGradientCheckpointingEnabled
             || _weightLifetimeConfigured
-            || this is ICompositeLoss<T>
             || HasCustomTrainableParameterSelection()
             || CreditAssignment.LocalObjectiveGradientComputer<T>.BlockInputDetachedObserver is not null
             || CreditAssignment.LocalObjectiveGradientComputer<T>.ResultObserver is not null)
@@ -20810,15 +20589,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 "model opts out of fused compiled training (dynamic/stateful forward)");
         if (TrainingForwardSkipsLayersPerStep)
             return EmitFusedMissAndFallback(PerStepLayerSkipReason);
-        // The primary loss and every declared composite term (ComposeDeclaredObjective runs each term's tape loss).
         if (LossFunction is AiDotNet.LossFunctions.LossFunctionBase<T> { ReadsTargetOnHost: true })
             return EmitFusedMissAndFallback(
                 $"{LossFunction.GetType().Name} decodes its target on the host, which a compiled plan cannot replay");
-        if (this is ICompositeLoss<T> { DeclaredOutputs: { } declaredTerms }
-            && declaredTerms.FirstOrDefault(term => term.Loss is AiDotNet.LossFunctions.LossFunctionBase<T> { ReadsTargetOnHost: true })
-                is { Loss: { } hostReadingTerm })
-            return EmitFusedMissAndFallback(
-                $"the declared term loss {hostReadingTerm.GetType().Name} decodes its target on the host, which a compiled plan cannot replay");
         // Class-index labels are one-hot encoded by engine ops the plan replays, but their range check runs on the host
         // and only while tracing; repeat it for this batch so an invalid label still throws.
         if (LossFunction is AiDotNet.LossFunctions.LossFunctionBase<T> indexLoss)
@@ -28464,7 +28237,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// spuriously zero. The derivative of that rounded scalar is not a useful gradient oracle.
     /// </para>
     /// <para>
-    /// Composite objectives and non-MSE losses retain the normal objective funnel because their
+    /// Non-MSE losses retain the normal objective funnel because their
     /// semantics cannot be reconstructed generically. This method is internal and exists solely for
     /// conformance diagnostics; production training still uses <see cref="BuildTrainingObjective"/>.
     /// </para>
@@ -28477,8 +28250,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         using var _ = new NoGradScope<T>();
 
         var resolved = lossFunction ?? LossFunction;
-        bool usesCompositeObjective = this is ICompositeLoss<T> && _compositeTargetsAreReal;
-        if (resolved is LossFunctions.MeanSquaredErrorLoss<T> && !usesCompositeObjective)
+        if (resolved is LossFunctions.MeanSquaredErrorLoss<T>)
         {
             // The same pair BuildTrainingObjective differentiates (the current draw, not a new one), so the finite
             // difference measures the objective the analytic gradient is taken of.
