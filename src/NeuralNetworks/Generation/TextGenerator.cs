@@ -57,12 +57,19 @@ internal sealed class TextGenerator
         seed is { } value ? Tensors.Helpers.RandomHelper.CreateSeededRandom(value) : Tensors.Helpers.RandomHelper.CreateSecureRandom();
 
     /// <summary>
-    /// Writes <paramref name="count"/> sequences, best first for beam search and in drawing order otherwise. Sequences drawn
-    /// at random that read the same as an earlier one, by <paramref name="text"/>, are drawn again.
+    /// Writes <paramref name="count"/> distinct texts, best first for beam search and in drawing order otherwise.
+    /// The caller supplies the decoded <paramref name="text"/> used to compare completed sequences.
     /// </summary>
     public IReadOnlyList<GeneratedSequence> Generate(int count, Func<GeneratedSequence, string> text)
     {
-        if (_decoding.BeamCount > 1) return SearchBeams().Take(count).ToList();
+        if (_decoding.BeamCount > 1)
+        {
+            var results = SearchBeams(count > 1 ? text : null);
+            if (results.Count < count)
+                throw new InvalidOperationException(
+                    $"Beam search found {results.Count} distinct texts for {count} requested. Increase the beam count or ask for fewer.");
+            return results.Take(count).ToList();
+        }
         if (count == 1) return new[] { Write(1)[0] };
 
         var found = new List<GeneratedSequence>();
@@ -156,14 +163,14 @@ internal sealed class TextGenerator
     private static InvalidOperationException NothingLeft() =>
         new($"No token is allowed next. Relax {nameof(TextGenerationOptions.NoRepeatNGramSize)} or {nameof(TextGenerationOptions.MinNewTokens)}.");
 
-    private List<GeneratedSequence> SearchBeams()
+    private List<GeneratedSequence> SearchBeams(Func<GeneratedSequence, string>? text)
     {
         int beams = _decoding.BeamCount;
         // At least one continuation per beam stays, even when every end token is among the best.
         int keep = checked(Math.Max(2, 1 + _ends.Count) * beams);
         _state.Restart();
         var running = Enumerable.Range(0, beams).Select(b => (Score: b == 0 ? 0.0 : -1e9, Draft: new Draft())).ToList();
-        var finished = new List<(double Score, GeneratedSequence Sequence)>();
+        var finished = new List<(double Score, GeneratedSequence Sequence, string? Text)>();
         double[] totals = Array.Empty<double>();
         for (int length = 1; ; length++)
         {
@@ -199,9 +206,9 @@ internal sealed class TextGenerator
                 var tokens = new List<int>(running[beam].Draft.Tokens) { token };
                 if (Ending(tokens) is { } reason)
                 {
-                    if (rank >= beams) continue;
+                    if (rank >= beams && (text is null || length < _decoding.MaxNewTokens)) continue;
                     var ended = running[beam].Draft.With(token, log[token], Others(log, token), RowOf(beam)).Finish(reason, EndsWithStopToken(tokens));
-                    finished.Add((score / Math.Pow(length, _decoding.LengthPenalty), ended));
+                    finished.Add((score / Math.Pow(length, _decoding.LengthPenalty), ended, text?.Invoke(ended)));
                 }
                 else if (open)
                 {
@@ -210,7 +217,11 @@ internal sealed class TextGenerator
                 }
             }
             // Equal scores keep their order, so an earlier text stays ahead.
-            finished = finished.OrderByDescending(f => f.Score).Take(beams).ToList();
+            // Different end tokens can produce identical text. Keep the best
+            // scoring copy before pruning or deciding to stop the search.
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            finished = finished.OrderByDescending(f => f.Score)
+                .Where(f => f.Text is null || seen.Add(f.Text)).Take(beams).ToList();
             running = next;
             if (running.Count == 0) break;
             if (finished.Count == beams)
@@ -439,19 +450,38 @@ internal static class GeneratedTextBuilder
         var (full, start, length) = Range(sequence, tokenizer, stops, trim);
         int count = sequence.Tokens.Length, spoken = sequence.EndsWithStopToken ? count - 1 : count;
         var tokens = new GeneratedToken[count];
-        var prefix = new List<int>(spoken);
-        int covered = 0;                                                   // characters of the text covered so far
+        var window = new List<int>(16);
+        int consumed = 0, matched = 0, covered = 0;
         for (int i = 0; i < count; i++)
         {
             int reached = length;
-            if (i < spoken - 1)
+            if (i < spoken - 1 && covered < length)
             {
-                prefix.Add(sequence.Tokens[i]);
-                // A character still missing bytes reads as U+FFFD and belongs to the token that completes it.
-                string soFar = tokenizer.Decode(prefix, skipSpecialTokens: true).TrimEnd('\uFFFD');
-                int same = 0;
-                while (same < soFar.Length && same < full.Length && soFar[same] == full[same]) same++;
-                reached = Math.Max(covered, Math.Min(Math.Max(same - start, 0), length));
+                // Retain overlap for word boundaries and split UTF-8 characters. The
+                // overlap can start mid-character, so measure it in the new window.
+                if (window.Count == 16)
+                {
+                    int drop = 12;
+                    string overlap;
+                    while (true)
+                    {
+                        overlap = tokenizer.Decode(window.GetRange(drop, window.Count - drop), skipSpecialTokens: true);
+                        if (drop == 8 || overlap.Length == 0 || overlap[0] != '\uFFFD') break;
+                        drop--;
+                    }
+                    window.RemoveRange(0, drop);
+                    consumed = overlap.TrimEnd('\uFFFD').Length;
+                }
+                window.Add(sequence.Tokens[i]);
+                // The token completing a character owns it. Match only new characters
+                // against the final decode, including text later removed by trimming.
+                string part = tokenizer.Decode(window, skipSpecialTokens: true).TrimEnd('\uFFFD');
+                while (consumed < part.Length && matched < full.Length && part[consumed] == full[matched])
+                {
+                    consumed++;
+                    matched++;
+                }
+                reached = Math.Min(Math.Max(matched - start, 0), length);
             }
             tokens[i] = new GeneratedToken(sequence.Tokens[i], sequence.LogProbabilities[i], covered, reached - covered,
                 sequence.Alternatives[i].Select(a => new AlternativeToken(a.Id,

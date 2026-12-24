@@ -109,12 +109,13 @@ def _json_loss(value: float | None) -> float | str | None:
 
 def train(model: nn.Module, model_shape: tuple[int, ...], data: ScaleDataset, device: torch.device, epochs: int,
           batch_size: int, seed: int, optimizer: torch.optim.Optimizer, cuda_graphs: bool, synchronize, begin_step,
-          monitor_factory) -> dict[str, object]:
+          monitor_factory, criterion=None) -> dict[str, object]:
     if int(np.prod(model_shape)) != data.sample_size:
         raise ValueError(f"{data.name} samples hold {data.sample_size} values; the model reads {int(np.prod(model_shape))}")
     if data.test_samples % TEST_BATCH:
         raise ValueError(f"{data.name} has {data.test_samples} test samples, not a multiple of {TEST_BATCH}")
-    criterion = nn.CrossEntropyLoss()
+    if criterion is None:
+        criterion = nn.CrossEntropyLoss()
     pin = device.type == "cuda"
     steps = data.train_samples // batch_size
     epochs_report: list[dict[str, object]] = []
