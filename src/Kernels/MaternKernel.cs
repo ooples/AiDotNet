@@ -38,7 +38,7 @@ namespace AiDotNet.Kernels;
 /// - For very noisy data, ν = 1/2 might help
 /// </para>
 /// </remarks>
-public class MaternKernel<T> : IKernelFunction<T>
+public class MaternKernel<T> : ITrainableKernel<T>
 {
     /// <summary>
     /// The smoothness parameter (ν).
@@ -144,7 +144,7 @@ public class MaternKernel<T> : IKernelFunction<T>
             throw new ArgumentException("Vectors must have the same length.");
 
         // Closed forms for nu = 1/2, 3/2, 5/2 run generically in T with engine ops.
-        if (Math.Abs(_nu - 0.5) < 0.01 || Math.Abs(_nu - 1.5) < 0.01 || Math.Abs(_nu - 2.5) < 0.01)
+        if (_nu is 0.5 or 1.5 or 2.5)
         {
             var engine = AiDotNetEngine.Current;
             var diffVector = engine.Subtract(x1, x2);
@@ -171,19 +171,15 @@ public class MaternKernel<T> : IKernelFunction<T>
     private T ComputeClosedFormMatern(T r)
     {
         T variance = _numOps.FromDouble(_variance);
-        if (_numOps.LessThan(r, _numOps.FromDouble(1e-10)))
-        {
-            return variance;
-        }
 
         T scaledR = _numOps.Divide(r, _numOps.FromDouble(_lengthScale));
-        if (Math.Abs(_nu - 0.5) < 0.01)
+        if (_nu == 0.5)
         {
             // Matérn 1/2 (exponential)
             return _numOps.Multiply(variance, _numOps.Exp(_numOps.Negate(scaledR)));
         }
 
-        if (Math.Abs(_nu - 1.5) < 0.01)
+        if (_nu == 1.5)
         {
             // Matérn 3/2
             T sqrt3R = _numOps.Multiply(_numOps.FromDouble(Math.Sqrt(3.0)), scaledR);
@@ -290,5 +286,42 @@ public class MaternKernel<T> : IKernelFunction<T>
     public static MaternKernel<T> Matern52(double lengthScale = 1.0, double variance = 1.0)
     {
         return new MaternKernel<T>(nu: 2.5, lengthScale: lengthScale, variance: variance);
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => new[] { KernelArguments.Fixed("Nu", _nu), KernelArguments.Learned("LengthScale", _lengthScale), KernelArguments.Fixed("Variance", _variance) };
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, 3);
+        return new MaternKernel<T>(values[0], values[1], values[2]);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>The smoothness is never learned, and its entry gets nothing.</remarks>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, 3);
+        double squared = KernelArguments.SquaredDistance(x1, x2);
+        double scaled = Math.Sqrt(squared) / _lengthScale;
+        double z = Math.Sqrt(2.0 * _nu) * scaled;
+        if (z <= 0.0)
+        {
+            gradients[2] += _numOps.ToDouble(weight);
+            return;
+        }
+
+        // The derivative of z^nu K_nu(z) is -z^nu K_(nu - 1)(z).
+        double byLogLength = _nu switch
+        {
+            0.5 => z * Math.Exp(-z),
+            1.5 => z * z * Math.Exp(-z),
+            2.5 => z * z * (1.0 + z) / 3.0 * Math.Exp(-z),
+            _ => Math.Exp((1.0 - _nu) * Math.Log(2.0) - StatisticalSpecialFunctions.LogGamma(_nu) + (_nu + 1.0) * Math.Log(z)
+                          + StatisticalSpecialFunctions.LogBesselK(Math.Abs(_nu - 1.0), z)),
+        };
+        gradients[1] += _numOps.ToDouble(weight) * _variance * byLogLength / _lengthScale;
+        gradients[2] += _numOps.ToDouble(weight) * _numOps.ToDouble(Calculate(x1, x2)) / _variance;
     }
 }

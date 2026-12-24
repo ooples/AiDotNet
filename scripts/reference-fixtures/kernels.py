@@ -189,6 +189,21 @@ def coregionalization(a, b):
     return sum(np.array(shares)[np.ix_(first, second)] * kernel(a, b) for kernel, shares in parts)
 
 
+# The kernel, scikit-learn's kernel, and for each of its parameters the place among the parameters of the C# kernel.
+PARAMETERS = [
+    ("Gaussian", sk.RBF(0.8), [0]),
+    *((f"Matern {nu}", sk.Matern(0.8, nu=nu), [1]) for nu in (0.5, 1.5, 2.5)),
+    ("RationalQuadratic", sk.RationalQuadratic(length_scale=0.8, alpha=1.5), [1, 0]),
+    ("ExpSineSquared", sk.ExpSineSquared(length_scale=0.8, periodicity=1.9), [1, 0]),
+    ("Constant", sk.ConstantKernel(2.5), [0]),
+    ("Mixed", sk.ConstantKernel(1.4) * sk.RBF(0.8) + sk.WhiteKernel(0.3), [0, 1, 2]),
+]
+
+
+def parameter_gradient(points, name, kernel, places):
+    return {"kernel": name, "places": places, "values": kernel(points, eval_gradient=True)[1].tolist()}
+
+
 def main():
     found = {"gpytorch": gpytorch.__version__, "torch": torch.__version__.split("+")[0], "scikit-learn": sklearn.__version__,
              "scipy": scipy.__version__, "numpy": np.__version__}
@@ -268,6 +283,7 @@ def main():
         "positive": {name: np.asarray(kernel(counts, others)).tolist() for name, kernel in positive.items()},
         "gradients": [gradient(kind, x[:3, :2], z[:3, :2], length, scale) for kind in ("RBF", "Matern52", "Matern32")
                       for length, scale in ((1.0, 1.0), (0.7, 2.5))],
+        "parameterGradients": [parameter_gradient(x, *test) for test in PARAMETERS],
         "subsequences": [{"first": a, "second": b, "length": n, "decay": decay, "value": subsequences(a, b, n, decay)}
                          for a, b in itertools.combinations_with_replacement(words, 2) for n in (1, 2, 3) for decay in (0.5, 0.9)
                          if min(len(a), len(b)) >= n],

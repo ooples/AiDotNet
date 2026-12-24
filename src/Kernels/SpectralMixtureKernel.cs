@@ -37,7 +37,7 @@ namespace AiDotNet.Kernels;
 /// - Audio signals: Multiple frequency components
 /// </para>
 /// </remarks>
-public class SpectralMixtureKernel<T> : IKernelFunction<T>, IColumnKernel<T>
+public class SpectralMixtureKernel<T> : ITrainableKernel<T>, IColumnKernel<T>
 {
     /// <summary>
     /// The weights for each mixture component.
@@ -455,5 +455,72 @@ public class SpectralMixtureKernel<T> : IKernelFunction<T>, IColumnKernel<T>
         }
 
         return result;
+    }
+
+    /// <summary>The places of the frequencies above 0. The others stay as given.</summary>
+    private IEnumerable<int> LearnedFrequencies() => Enumerable.Range(0, _frequencies.Length).Where(i => _frequencies[i] > 0.0);
+
+    private string Place(int i) => _means is null ? $"{i + 1}" : $"{i / _means.Columns + 1}.{i % _means.Columns + 1}";
+
+    private SpectralMixtureKernel<T> With(IReadOnlyList<double> values)
+    {
+        double[] weights = values.Take(_numComponents).ToArray(), frequencies = GetFrequencies();
+        int next = _numComponents;
+        foreach (int i in LearnedFrequencies()) frequencies[i] = values[next++];
+        double[] bandwidths = values.Skip(next).ToArray();
+        if (_means is null) return new SpectralMixtureKernel<T>(weights, frequencies, bandwidths);
+
+        int features = _means.Columns;
+        Matrix<T> Rows(double[] list) => Matrix<T>.FromRowVectors(Enumerable.Range(0, _numComponents)
+            .Select(q => new Vector<T>(list.Skip(q * features).Take(features).Select(_numOps.FromDouble))).ToArray());
+        return new SpectralMixtureKernel<T>(new Vector<T>(weights.Select(_numOps.FromDouble)), Rows(frequencies), Rows(bandwidths));
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => _weights.Select((weight, q) => KernelArguments.Learned($"Weight{q + 1}", weight))
+        .Concat(LearnedFrequencies().Select(i => KernelArguments.Learned("Frequency" + Place(i), _frequencies[i])))
+        .Concat(_bandwidths.Select((bandwidth, i) => KernelArguments.Learned("Bandwidth" + Place(i), bandwidth))).ToArray();
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, _weights.Length + LearnedFrequencies().Count() + _bandwidths.Length);
+        return With(values);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, _weights.Length + LearnedFrequencies().Count() + _bandwidths.Length);
+        int features = x1.Length, perFeature = _means is null ? 0 : 1, width = _means?.Columns ?? 1;
+        if (perFeature == 1 && features != width)
+            throw new ArgumentException($"The kernel has frequencies for {width} features, but the vectors have {features}.");
+        int firstBandwidth = gradients.Length - _bandwidths.Length, next = _numComponents;
+        var places = new int[_frequencies.Length];
+        for (int i = 0; i < places.Length; i++) places[i] = _frequencies[i] > 0.0 ? next++ : -1;
+
+        double factor = _numOps.ToDouble(weight);
+        var factors = new double[features];
+        double[] steps = Array.ConvertAll(KernelArguments.Differences(x1, x2), difference => 2.0 * Math.PI * difference);
+        for (int q = 0; q < _numComponents; q++)
+        {
+            for (int d = 0; d < features; d++)
+            {
+                int i = q * width + perFeature * d;
+                double step = steps[d], spread = step * _bandwidths[i];
+                factors[d] = Math.Exp(-0.5 * spread * spread) * Math.Cos(step * _frequencies[i]);
+            }
+
+            double[] others = KernelArguments.ProductsOfOthers(factors);
+            gradients[q] += factor * factors.Aggregate(1.0, (product, value) => product * value);
+            for (int d = 0; d < features; d++)
+            {
+                int i = q * width + perFeature * d;
+                double step = steps[d], spread = step * _bandwidths[i];
+                double scale = factor * _weights[q] * others[d];
+                if (places[i] >= 0) gradients[places[i]] -= scale * Math.Exp(-0.5 * spread * spread) * Math.Sin(step * _frequencies[i]) * step;
+                gradients[firstBandwidth + i] -= scale * factors[d] * spread * step;
+            }
+        }
     }
 }

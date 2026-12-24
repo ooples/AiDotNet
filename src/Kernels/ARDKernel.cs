@@ -38,7 +38,7 @@ namespace AiDotNet.Kernels;
 /// - Features with large optimized length scales can be pruned
 /// </para>
 /// </remarks>
-public class ARDKernel<T> : IKernelFunction<T>, IColumnKernel<T>
+public class ARDKernel<T> : ITrainableKernel<T>, IColumnKernel<T>
 {
     /// <summary>
     /// The length scales for each input dimension.
@@ -225,4 +225,34 @@ public class ARDKernel<T> : IKernelFunction<T>, IColumnKernel<T>
     /// </summary>
     /// <returns>The variance parameter.</returns>
     public double GetVariance() => _variance;
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => KernelArguments.Doubles(_lengthScales)
+        .Select((length, d) => KernelArguments.Learned($"LengthScale{d + 1}", length))
+        .Append(KernelArguments.Fixed("Variance", _variance)).ToArray();
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, _lengthScales.Length + 1);
+        return new ARDKernel<T>(new Vector<T>(values.Take(_lengthScales.Length).Select(_numOps.FromDouble)), values[_lengthScales.Length]);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, _lengthScales.Length + 1);
+        int features = _lengthScales.Length;
+        if (x1.Length != features)
+            throw new ArgumentException($"Vector length ({x1.Length}) must match the number of configured dimensions ({features}).");
+        double factor = _numOps.ToDouble(weight) * _numOps.ToDouble(Calculate(x1, x2));
+        double[] lengths = KernelArguments.Doubles(_lengthScales), differences = KernelArguments.Differences(x1, x2);
+        for (int d = 0; d < features; d++)
+        {
+            double scaled = differences[d] / lengths[d];
+            gradients[d] += factor * scaled * scaled / lengths[d];
+        }
+
+        gradients[features] += factor / _variance;
+    }
 }

@@ -33,7 +33,7 @@ namespace AiDotNet.Kernels;
 /// and any application where you need to model repeating patterns that evolve over time.
 /// </para>
 /// </remarks>
-public class LocallyPeriodicKernel<T> : IKernelFunction<T>
+public class LocallyPeriodicKernel<T> : ITrainableKernel<T>
 {
     /// <summary>
     /// Controls how smooth the pattern is within one cycle. Smaller values allow sharper peaks.
@@ -165,5 +165,29 @@ public class LocallyPeriodicKernel<T> : IKernelFunction<T>
 
         T decay = _numOps.Exp(_numOps.Multiply(_numOps.FromDouble(-0.5), _numOps.Square(_numOps.Divide(distance, _decayLengthScale))));
         return _numOps.Multiply(_numOps.Square(_amplitude), _numOps.Multiply(expTerm, decay));
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => new[] { KernelArguments.Learned("LengthScale", _numOps.ToDouble(_lengthScale)), KernelArguments.Learned("Period", _numOps.ToDouble(_period)), KernelArguments.Fixed("Amplitude", _numOps.ToDouble(_amplitude)), KernelArguments.Learned("DecayLengthScale", _numOps.ToDouble(_decayLengthScale)) };
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, 4);
+        return new LocallyPeriodicKernel<T>(values[0], values[1], values[2], values[3]);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, 4);
+        double lengthScale = _numOps.ToDouble(_lengthScale), period = _numOps.ToDouble(_period), decay = _numOps.ToDouble(_decayLengthScale);
+        double squared = KernelArguments.SquaredDistance(x1, x2);
+        double angle = Math.PI * Math.Sqrt(squared) / period, sine = Math.Sin(angle);
+        double value = _numOps.ToDouble(weight) * _numOps.ToDouble(Calculate(x1, x2)), factor = value * 4.0 * sine / (lengthScale * lengthScale);
+        gradients[0] += factor * sine / lengthScale;
+        gradients[1] += factor * Math.Cos(angle) * angle / period;
+        gradients[2] += 2.0 * value / _numOps.ToDouble(_amplitude);
+        gradients[3] += value * squared / (decay * decay * decay);
     }
 }

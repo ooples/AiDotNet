@@ -26,7 +26,7 @@ namespace AiDotNet.Kernels;
 /// gives some weight to moderately distant points.
 /// </para>
 /// </remarks>
-public class ExponentialKernel<T> : IKernelFunction<T>
+public class ExponentialKernel<T> : ITrainableKernel<T>
 {
     /// <summary>
     /// The scaling parameter that controls how quickly similarity decreases with distance.
@@ -117,5 +117,24 @@ public class ExponentialKernel<T> : IKernelFunction<T>
         var distance = _numOps.Sqrt(squaredDistance);
 
         return _numOps.Exp(_numOps.Divide(_numOps.Negate(distance), _sigma));
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => new[] { KernelArguments.Learned("Sigma", _numOps.ToDouble(_sigma)) };
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, 1);
+        return new ExponentialKernel<T>(values[0]);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, 1);
+        double width = _numOps.ToDouble(_sigma);
+        double distance = Math.Sqrt(KernelArguments.SquaredDistance(x1, x2));
+        gradients[0] += _numOps.ToDouble(weight) * Math.Exp(-distance / width) * distance / (width * width);
     }
 }

@@ -33,8 +33,10 @@ namespace AiDotNet.Kernels;
 /// - ScaleKernel(maternKernel, outputScale: 1.0) and optimize the scale
 /// </para>
 /// </remarks>
-public class ScaleKernel<T> : IKernelFunction<T>, IColumnKernel<T>
+public class ScaleKernel<T> : ITrainableKernel<T>, IColumnKernel<T>
 {
+    private readonly KernelParts<T> _parts;
+
     /// <summary>
     /// The base kernel being scaled.
     /// </summary>
@@ -73,6 +75,7 @@ public class ScaleKernel<T> : IKernelFunction<T>, IColumnKernel<T>
 
         _baseKernel = baseKernel;
         _outputScale = outputScale;
+        _parts = new KernelParts<T>(_baseKernel);
         _numOps = MathHelper.GetNumericOperations<T>();
     }
 
@@ -185,5 +188,23 @@ public class ScaleKernel<T> : IKernelFunction<T>, IColumnKernel<T>
     {
         var matern = new MaternKernel<T>(nu, lengthScale);
         return new ScaleKernel<T>(matern, outputScale);
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => new[] { KernelArguments.Learned("OutputScale", _outputScale) }.Concat(_parts.Parameters()).ToArray();
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, _parts.Count + 1);
+        return new ScaleKernel<T>(_parts.With(values, 1)[0], values[0]);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, _parts.Count + 1);
+        gradients[0] += _numOps.ToDouble(weight) * _numOps.ToDouble(_baseKernel.Calculate(x1, x2));
+        _parts.AddGradients(0, x1, x2, _numOps.ToDouble(weight) * _outputScale, gradients, 1);
     }
 }

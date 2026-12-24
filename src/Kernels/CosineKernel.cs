@@ -30,7 +30,7 @@ namespace AiDotNet.Kernels;
 /// - Any application where magnitude doesn't matter, only direction
 /// </para>
 /// </remarks>
-public class CosineKernel<T> : IKernelFunction<T>
+public class CosineKernel<T> : ITrainableKernel<T>
 {
     /// <summary>
     /// Operations for performing numeric calculations with type T.
@@ -86,5 +86,22 @@ public class CosineKernel<T> : IKernelFunction<T>
 
         double cosineSim = VectorHelper.CosineSimilarity(x1, x2);
         return _numOps.FromDouble(_outputScale * cosineSim);
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => new[] { KernelArguments.Fixed("OutputScale", _outputScale) };
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, 1);
+        return new CosineKernel<T>(values[0]);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, 1);
+        gradients[0] += _numOps.ToDouble(weight) * VectorHelper.CosineSimilarity(x1, x2);
     }
 }

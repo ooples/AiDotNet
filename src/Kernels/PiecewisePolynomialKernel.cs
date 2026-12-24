@@ -27,7 +27,7 @@ namespace AiDotNet.Kernels;
 /// for r below 1, and 0 from there on.
 /// </para>
 /// </remarks>
-public class PiecewisePolynomialKernel<T> : IKernelFunction<T>
+public class PiecewisePolynomialKernel<T> : ITrainableKernel<T>
 {
     private readonly int _q;
     private readonly T _lengthScale;
@@ -70,14 +70,46 @@ public class PiecewisePolynomialKernel<T> : IKernelFunction<T>
         double r = _numOps.ToDouble(_numOps.Divide(x1.EuclideanDistance(x2), _lengthScale));
         if (r >= 1.0) return _numOps.Zero;
 
-        double j = x1.Length / 2 + _q + 1;
-        double polynomial = _q switch
+        double j = Exponent(x1.Length);
+        return _numOps.FromDouble(Math.Pow(1.0 - r, j + _q) * Polynomial(r, j).Value);
+    }
+
+    private double Exponent(int features) => features / 2 + _q + 1;
+
+    /// <summary>The polynomial of degree q and its derivative at r.</summary>
+    private (double Value, double Slope) Polynomial(double r, double j)
+    {
+        double first = j + _q, second = 0.0, third = 0.0;
+        if (_q == 0) return (1.0, 0.0);
+        if (_q == 2) second = (j * j + 4.0 * j + 3.0) / 3.0;
+        if (_q == 3)
         {
-            0 => 1.0,
-            1 => (j + 1.0) * r + 1.0,
-            2 => ((j * j + 4.0 * j + 3.0) / 3.0 * r + j + 2.0) * r + 1.0,
-            _ => (((j * j * j + 9.0 * j * j + 23.0 * j + 15.0) / 15.0 * r + (6.0 * j * j + 36.0 * j + 45.0) / 15.0) * r + j + 3.0) * r + 1.0,
-        };
-        return _numOps.FromDouble(Math.Pow(1.0 - r, j + _q) * polynomial);
+            second = (6.0 * j * j + 36.0 * j + 45.0) / 15.0;
+            third = (j * j * j + 9.0 * j * j + 23.0 * j + 15.0) / 15.0;
+        }
+
+        return (((third * r + second) * r + first) * r + 1.0, (3.0 * third * r + 2.0 * second) * r + first);
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => new[] { KernelArguments.Learned("LengthScale", _numOps.ToDouble(_lengthScale)) };
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, 1);
+        return new PiecewisePolynomialKernel<T>(_q, values[0]);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, 1);
+        double length = _numOps.ToDouble(_lengthScale), r = Math.Sqrt(KernelArguments.SquaredDistance(x1, x2)) / length;
+        if (r >= 1.0) return;
+
+        double j = Exponent(x1.Length), rest = Math.Pow(1.0 - r, j + _q - 1.0);
+        (double polynomial, double slope) = Polynomial(r, j);
+        gradients[0] += _numOps.ToDouble(weight) * rest * ((j + _q) * polynomial - (1.0 - r) * slope) * r / length;
     }
 }

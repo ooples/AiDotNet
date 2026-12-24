@@ -32,7 +32,7 @@ namespace AiDotNet.Kernels;
 /// - Any domain where you expect repeating behavior
 /// </para>
 /// </remarks>
-public class ExpSineSquaredKernel<T> : IKernelFunction<T>
+public class ExpSineSquaredKernel<T> : ITrainableKernel<T>
 {
     /// <summary>
     /// The period of the repeating pattern.
@@ -157,5 +157,26 @@ public class ExpSineSquaredKernel<T> : IKernelFunction<T>
             _numOps.FromDouble(_lengthScale * _lengthScale));
 
         return _numOps.Exp(exponent);
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => new[] { KernelArguments.Learned("Period", _period), KernelArguments.Learned("LengthScale", _lengthScale) };
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, 2);
+        return new ExpSineSquaredKernel<T>(values[0], values[1]);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, 2);
+        double squared = KernelArguments.SquaredDistance(x1, x2);
+        double angle = Math.PI * Math.Sqrt(squared) / _period, sine = Math.Sin(angle);
+        double factor = _numOps.ToDouble(weight) * Math.Exp(-2.0 * sine * sine / (_lengthScale * _lengthScale)) * 4.0 * sine / (_lengthScale * _lengthScale);
+        gradients[0] += factor * Math.Cos(angle) * angle / _period;
+        gradients[1] += factor * sine / _lengthScale;
     }
 }

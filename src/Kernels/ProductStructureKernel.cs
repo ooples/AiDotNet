@@ -27,8 +27,10 @@ namespace AiDotNet.Kernels;
 /// Product kernels can capture stronger interactions but are less interpretable.
 /// </para>
 /// </remarks>
-public class ProductStructureKernel<T> : IKernelFunction<T>, IColumnKernel<T>
+public class ProductStructureKernel<T> : ITrainableKernel<T>, IColumnKernel<T>
 {
+    private readonly KernelParts<T> _parts;
+
     /// <summary>
     /// Kernels for each feature group.
     /// </summary>
@@ -82,6 +84,7 @@ public class ProductStructureKernel<T> : IKernelFunction<T>, IColumnKernel<T>
         _groupKernels = (IKernelFunction<T>[])groupKernels.Clone();
         _featureGroups = featureGroups.Select(g => (int[])g.Clone()).ToArray();
         _numOps = MathHelper.GetNumericOperations<T>();
+        _parts = new KernelParts<T>(_groupKernels);
     }
 
     /// <summary>
@@ -309,5 +312,23 @@ public class ProductStructureKernel<T> : IKernelFunction<T>, IColumnKernel<T>
         }
 
         return WithRBF(groups, Enumerable.Repeat(baseLengthscale, numFeatures).ToArray());
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => _parts.Parameters().ToArray();
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, _parts.Count);
+        return new ProductStructureKernel<T>(_parts.With(values, 0), _featureGroups);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, _parts.Count);
+        _parts.AddProductGradients(
+            i => (x1.GetElements(_featureGroups[i]), x2.GetElements(_featureGroups[i])), _numOps.ToDouble(weight), gradients);
     }
 }

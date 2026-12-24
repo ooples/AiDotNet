@@ -22,7 +22,7 @@ namespace AiDotNet.Kernels;
 /// similar to how a good teacher might not let one bad test score heavily impact a student's overall grade.
 /// </para>
 /// </remarks>
-public class CauchyKernel<T> : IKernelFunction<T>
+public class CauchyKernel<T> : ITrainableKernel<T>
 {
     /// <summary>
     /// The scaling parameter that controls the width of the kernel.
@@ -102,5 +102,25 @@ public class CauchyKernel<T> : IKernelFunction<T>
         var squaredDistance = diff.DotProduct(diff);
 
         return _numOps.Divide(_numOps.One, _numOps.Add(_numOps.One, _numOps.Divide(squaredDistance, _numOps.Square(_sigma))));
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => new[] { KernelArguments.Learned("Sigma", _numOps.ToDouble(_sigma)) };
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, 1);
+        return new CauchyKernel<T>(values[0]);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, 1);
+        double width = _numOps.ToDouble(_sigma);
+        double squared = KernelArguments.SquaredDistance(x1, x2);
+        double value = 1.0 / (1.0 + squared / (width * width));
+        gradients[0] += _numOps.ToDouble(weight) * value * value * 2.0 * squared / (width * width * width);
     }
 }

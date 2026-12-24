@@ -31621,3 +31621,96 @@ AiDotNet.Kernels.SpectralMixtureKernel<T>.SpectralMixtureKernel(AiDotNet.Tensors
 AiDotNet.Kernels.ProbabilityProductKernel<T>
 AiDotNet.Kernels.ProbabilityProductKernel<T>.ProbabilityProductKernel(double rho = 0.5) -> void
 AiDotNet.Kernels.ProbabilityProductKernel<T>.Calculate(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2) -> T
+AiDotNet.Interfaces.ITrainableKernel<T>
+AiDotNet.Interfaces.ITrainableKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Interfaces.ITrainableKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Interfaces.ITrainableKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.KernelParameter
+AiDotNet.Kernels.KernelParameter.KernelParameter() -> void
+AiDotNet.Kernels.KernelParameter.KernelParameter(string! name, double value, double lowerBound = 1E-05, double upperBound = 100000, bool isTrainable = true) -> void
+AiDotNet.Kernels.KernelParameter.Name.get -> string!
+AiDotNet.Kernels.KernelParameter.Value.get -> double
+AiDotNet.Kernels.KernelParameter.LowerBound.get -> double
+AiDotNet.Kernels.KernelParameter.UpperBound.get -> double
+AiDotNet.Kernels.KernelParameter.IsTrainable.get -> bool
+AiDotNet.Kernels.ANOVAKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.ANOVAKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.ANOVAKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.ARDKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.ARDKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.ARDKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.AdditiveStructureKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.AdditiveStructureKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.AdditiveStructureKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.CauchyKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.CauchyKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.CauchyKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.ChiSquareKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.ChiSquareKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.ChiSquareKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.CircularKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.CircularKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.CircularKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.ConstantKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.ConstantKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.ConstantKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.CosineKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.CosineKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.CosineKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.DotProductKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.DotProductKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.DotProductKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.ExpSineSquaredKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.ExpSineSquaredKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.ExpSineSquaredKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.ExponentialKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.ExponentialKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.ExponentialKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.GaussianKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.GaussianKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.GaussianKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.InverseMultiquadricKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.InverseMultiquadricKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.InverseMultiquadricKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.LaplacianKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.LaplacianKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.LaplacianKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.LocallyPeriodicKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.LocallyPeriodicKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.LocallyPeriodicKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.MaternKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.MaternKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.MaternKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.PiecewisePolynomialKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.PiecewisePolynomialKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.PiecewisePolynomialKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.PolynomialKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.PolynomialKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.PolynomialKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.ProductKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.ProductKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.ProductKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.ProductStructureKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.ProductStructureKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.ProductStructureKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.RationalQuadraticKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.RationalQuadraticKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.RationalQuadraticKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.ScaleKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.ScaleKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.ScaleKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.SpectralDeltaKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.SpectralDeltaKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.SpectralDeltaKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.SpectralMixtureKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.SpectralMixtureKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.SpectralMixtureKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.SphericalKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.SphericalKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.SphericalKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.SumKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.SumKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.SumKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void
+AiDotNet.Kernels.WhiteNoiseKernel<T>.Parameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Kernels.KernelParameter>!
+AiDotNet.Kernels.WhiteNoiseKernel<T>.WithParameters(System.Collections.Generic.IReadOnlyList<double>! values) -> AiDotNet.Interfaces.ITrainableKernel<T>!
+AiDotNet.Kernels.WhiteNoiseKernel<T>.AddGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2, T weight, double[]! gradients) -> void

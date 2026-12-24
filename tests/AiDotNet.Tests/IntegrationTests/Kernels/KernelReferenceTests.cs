@@ -32,7 +32,7 @@ public class KernelReferenceTests
     private static Matrix<T> Square<T>(double a, double b, double c)
         => Matrix<T>.FromRowVectors(new[] { Point<T>(new[] { a, b }), Point<T>(new[] { b, c }) });
 
-    private static Matrix<T> Rows<T>(params double[][] rows) => Matrix<T>.FromRowVectors(rows.Select(row => Point<T>(row)).ToArray());
+    private static Matrix<T> MatrixOf<T>(params double[][] rows) => Matrix<T>.FromRowVectors(rows.Select(row => Point<T>(row)).ToArray());
 
     private static IKernelFunction<T> Kernel<T>(string name)
     {
@@ -53,8 +53,8 @@ public class KernelReferenceTests
             "Constant" => new ConstantKernel<T>(2.5),
             "SpectralMixture" => new SpectralMixtureKernel<T>(new[] { 0.6, 1.1 }, new[] { 0.2, 0.7 }, new[] { 0.1, 0.3 }),
             "SpectralMixture features" => new SpectralMixtureKernel<T>(Point<T>(new[] { 0.6, 1.1 }),
-                Rows<T>(new[] { 0.2, 0.7, 0.4 }, new[] { 0.5, 0.1, 0.3 }), Rows<T>(new[] { 0.1, 0.3, 0.2 }, new[] { 0.25, 0.15, 0.05 })),
-            "SpectralDelta" => new SpectralDeltaKernel<T>(Rows<T>(new[] { 0.2, 0.7, 0.4 }, new[] { 0.5, 0.1, 0.3 }), 0.8),
+                MatrixOf<T>(new[] { 0.2, 0.7, 0.4 }, new[] { 0.5, 0.1, 0.3 }), MatrixOf<T>(new[] { 0.1, 0.3, 0.2 }, new[] { 0.25, 0.15, 0.05 })),
+            "SpectralDelta" => new SpectralDeltaKernel<T>(MatrixOf<T>(new[] { 0.2, 0.7, 0.4 }, new[] { 0.5, 0.1, 0.3 }), 0.8),
             "LocallyPeriodic" => new LocallyPeriodicKernel<T>(0.8, 1.9, 1.3, 1.5),
             "Polynomial defaults" => new PolynomialKernel<T>(),
             "Sigmoid defaults" => new SigmoidKernel<T>(),
@@ -208,7 +208,7 @@ public class KernelReferenceTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new PiecewisePolynomialKernel<double>(4));
         Assert.Throws<ArgumentOutOfRangeException>(() => new ANOVAKernel<double>(1.0, 0));
         Assert.Throws<ArgumentOutOfRangeException>(() => new WhiteNoiseKernel<double>(-1.0));
-        var mixture = new SpectralMixtureKernel<double>(Point<double>(new[] { 1.0 }), Rows<double>(new[] { 0.2, 0.7, 0.4 }), Rows<double>(new[] { 0.1, 0.3, 0.2 }));
+        var mixture = new SpectralMixtureKernel<double>(Point<double>(new[] { 1.0 }), MatrixOf<double>(new[] { 0.2, 0.7, 0.4 }), MatrixOf<double>(new[] { 0.1, 0.3, 0.2 }));
         Assert.Throws<ArgumentException>(() => mixture.Calculate(counts, counts));
     }
 
@@ -236,4 +236,110 @@ public class KernelReferenceTests
             Assert.Throws<ArgumentOutOfRangeException>(create);
         }
     }
+
+    [Theory]
+    [MemberData(nameof(Names))]
+    public void The_gradients_are_the_slopes_of_the_values(string set, string name)
+    {
+        if (Kernel<double>(name) is not ITrainableKernel<double> kernel) return;
+        Vector<double>[] rows = Rows(Reference.Value.GetProperty(set == "signed" ? "x" : "counts")).Select(row => Point<double>(row)).ToArray();
+        Vector<double>[] columns = Rows(Reference.Value.GetProperty(set == "signed" ? "z" : "others")).Select(row => Point<double>(row)).ToArray();
+        CheckSlopes(kernel, rows, columns);
+    }
+
+    private static void CheckSlopes(ITrainableKernel<double> kernel, Vector<double>[] rows, Vector<double>[] columns)
+    {
+        double[] values = kernel.Parameters.Select(parameter => parameter.Value).ToArray();
+        for (int p = 0; p < values.Length; p++)
+        {
+            if (kernel.Parameters[p].Name.EndsWith("Nu", StringComparison.Ordinal)) continue;
+            double step = 1e-3 * values[p];
+            ITrainableKernel<double> At(double places)
+                => kernel.WithParameters(values.Select((value, i) => i == p ? value + places * step : value).ToArray());
+            ITrainableKernel<double> farBelow = At(-2.0), below = At(-1.0), above = At(1.0), farAbove = At(2.0);
+            foreach (Vector<double> x in rows)
+            {
+                foreach (Vector<double> z in columns)
+                {
+                    double slope = (farBelow.Calculate(x, z) - 8.0 * below.Calculate(x, z) + 8.0 * above.Calculate(x, z) - farAbove.Calculate(x, z)) / (12.0 * step);
+                    double[] gradients = Enumerable.Repeat(1.0, values.Length).ToArray();
+                    kernel.AddGradients(x, z, 2.0, gradients);
+                    Assert.True(Math.Abs(gradients[p] - 1.0 - 2.0 * slope) <= 1e-6 * Math.Max(1.0, Math.Abs(slope)),
+                        $"{kernel.GetType().Name}: {kernel.Parameters[p].Name} has the slope {slope}, not {(gradients[p] - 1.0) / 2.0}");
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void Parameters_of_combined_kernels_are_those_of_their_parts()
+    {
+        var shared = new GaussianKernel<double>(0.8);
+        var periodic = new ExpSineSquaredKernel<double>(1.9, 0.7);
+        Vector<double>[] rows = Rows(Reference.Value.GetProperty("x")).Select(row => Point<double>(row)).ToArray();
+        Vector<double>[] columns = Rows(Reference.Value.GetProperty("z")).Select(row => Point<double>(row)).ToArray();
+        var kernels = new (ITrainableKernel<double> Kernel, int Count)[]
+        {
+            (new ScaleKernel<double>(shared, 1.7), 2),
+            (new SumKernel<double>(new ScaleKernel<double>(shared, 1.7), periodic, new LinearKernel<double>(), new WhiteNoiseKernel<double>(0.3)), 5),
+            (new ProductKernel<double>(shared, periodic, new CosineKernel<double>(), shared), 4),
+            (new AdditiveStructureKernel<double>(3, shared, Point<double>(new[] { 0.5, 1.0, 2.0 })), 1),
+            (new AdditiveStructureKernel<double>(new IKernelFunction<double>[] { shared, periodic }, new[] { new[] { 0 }, new[] { 1, 2 } }), 3),
+            (new ProductStructureKernel<double>(new IKernelFunction<double>[] { shared, periodic }, new[] { new[] { 0 }, new[] { 1, 2 } }), 3),
+        };
+        foreach ((ITrainableKernel<double> kernel, int count) in kernels)
+        {
+            Assert.Equal(count, kernel.Parameters.Count);
+            Assert.Equal(count, kernel.Parameters.Select(parameter => parameter.Name).Distinct().Count());
+            CheckSlopes(kernel, rows, columns);
+            double[] doubled = kernel.Parameters.Select(parameter => 2.0 * parameter.Value).ToArray();
+            Assert.Equal(doubled, kernel.WithParameters(doubled).Parameters.Select(parameter => parameter.Value));
+            Assert.Throws<ArgumentException>(() => kernel.WithParameters(new double[count + 1]));
+            Assert.Throws<ArgumentException>(() => kernel.AddGradients(rows[0], columns[0], 1.0, new double[count + 1]));
+        }
+
+        Assert.Equal(0.8, shared.Parameters[0].Value);
+    }
+
+    [Fact]
+    public void Gradients_are_those_of_scikit_learn()
+    {
+        Vector<double>[] rows = Rows(Reference.Value.GetProperty("x")).Select(row => Point<double>(row)).ToArray();
+        foreach (JsonElement test in Reference.Value.GetProperty("parameterGradients").EnumerateArray())
+        {
+            string name = test.GetProperty("kernel").GetString() ?? string.Empty;
+            var kernel = Assert.IsAssignableFrom<ITrainableKernel<double>>(name switch
+            {
+                "Mixed" => new SumKernel<double>(
+                    new ProductKernel<double>(new ConstantKernel<double>(1.4), new GaussianKernel<double>(0.8)), new WhiteNoiseKernel<double>(0.3)),
+                _ => Kernel<double>(name),
+            });
+            int[] places = test.GetProperty("places").EnumerateArray().Select(place => place.GetInt32()).ToArray();
+            double[][][] expected = test.GetProperty("values").EnumerateArray().Select(Rows).ToArray();
+            for (int i = 0; i < rows.Length; i++)
+            {
+                for (int j = 0; j < rows.Length; j++)
+                {
+                    var gradients = new double[kernel.Parameters.Count];
+                    kernel.AddGradients(rows[i], rows[j], 1.0, gradients);
+                    for (int p = 0; p < places.Length; p++)
+                    {
+                        // scikit-learn's derivatives are with respect to the logarithm.
+                        double actual = gradients[places[p]] * kernel.Parameters[places[p]].Value;
+                        Assert.True(Math.Abs(actual - expected[i][j][p]) < 1e-12, $"{name} at {i}, {j}, {p}: {actual} instead of {expected[i][j][p]}");
+                    }
+                }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(1.0, 0.0, 2.0)]
+    [InlineData(1.0, -1.0, 2.0)]
+    [InlineData(1.0, 2.0, 1.0)]
+    [InlineData(3.0, 1.0, 2.0)]
+    [InlineData(double.NaN, 1.0, 2.0)]
+    [InlineData(1.0, 0.5, double.PositiveInfinity)]
+    public void A_parameter_lies_within_its_positive_bounds(double value, double lower, double upper)
+        => Assert.Throws<ArgumentOutOfRangeException>(() => new KernelParameter("LengthScale", value, lower, upper));
 }

@@ -30,8 +30,10 @@ namespace AiDotNet.Kernels;
 /// - RBF(short) + RBF(long): Capture both local and global patterns
 /// </para>
 /// </remarks>
-public class SumKernel<T> : IKernelFunction<T>, IColumnKernel<T>
+public class SumKernel<T> : ITrainableKernel<T>, IColumnKernel<T>
 {
+    private readonly KernelParts<T> _parts;
+
     /// <summary>
     /// The list of kernels to sum together.
     /// </summary>
@@ -73,6 +75,7 @@ public class SumKernel<T> : IKernelFunction<T>, IColumnKernel<T>
         }
 
         _kernels = kernels;
+        _parts = new KernelParts<T>(_kernels);
     }
 
     /// <inheritdoc/>
@@ -120,4 +123,21 @@ public class SumKernel<T> : IKernelFunction<T>, IColumnKernel<T>
     /// </para>
     /// </remarks>
     public IKernelFunction<T>[] GetKernels() => _kernels;
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => _parts.Parameters().ToArray();
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, _parts.Count);
+        return new SumKernel<T>(_parts.With(values, 0));
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, _parts.Count);
+        for (int i = 0; i < _kernels.Length; i++) _parts.AddGradients(i, x1, x2, MathHelper.GetNumericOperations<T>().ToDouble(weight), gradients, 0);
+    }
 }

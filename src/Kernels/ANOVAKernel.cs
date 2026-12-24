@@ -24,7 +24,7 @@ namespace AiDotNet.Kernels;
 /// capture these kinds of relationships in the data.
 /// </para>
 /// </remarks>
-public class ANOVAKernel<T> : IKernelFunction<T>
+public class ANOVAKernel<T> : ITrainableKernel<T>
 {
     /// <summary>
     /// The width parameter that controls the influence of distance between points.
@@ -113,5 +113,30 @@ public class ANOVAKernel<T> : IKernelFunction<T>
         var diff = engine.Subtract(x1, x2);
         var terms = engine.Exp(engine.Multiply(engine.Multiply(diff, diff), _numOps.Negate(_sigma)));
         return _numOps.Power(engine.Sum(terms), _numOps.FromDouble(_degree));
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => new[] { KernelArguments.Learned("Sigma", _numOps.ToDouble(_sigma)) };
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, 1);
+        return new ANOVAKernel<T>(values[0], _degree);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, 1);
+        double sigma = _numOps.ToDouble(_sigma), sum = 0.0, slope = 0.0;
+        foreach (double difference in KernelArguments.Differences(x1, x2))
+        {
+            double squared = difference * difference, term = Math.Exp(-sigma * squared);
+            sum += term;
+            slope -= squared * term;
+        }
+
+        gradients[0] += _numOps.ToDouble(weight) * _degree * Math.Pow(sum, _degree - 1) * slope;
     }
 }

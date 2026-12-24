@@ -37,8 +37,10 @@ namespace AiDotNet.Kernels;
 /// - High-dimensional problems where full interactions are intractable
 /// </para>
 /// </remarks>
-public class AdditiveStructureKernel<T> : IKernelFunction<T>, IColumnKernel<T>
+public class AdditiveStructureKernel<T> : ITrainableKernel<T>, IColumnKernel<T>
 {
+    private readonly KernelParts<T> _parts;
+
     /// <summary>
     /// The component kernels.
     /// </summary>
@@ -125,6 +127,7 @@ public class AdditiveStructureKernel<T> : IKernelFunction<T>, IColumnKernel<T>
         }
 
         _numOps = MathHelper.GetNumericOperations<T>();
+        _parts = new KernelParts<T>(_componentKernels);
         _weights = CreateValidatedWeights(weights, _numComponents, "Weights length must match number of components.", _numOps);
     }
 
@@ -172,6 +175,7 @@ public class AdditiveStructureKernel<T> : IKernelFunction<T>, IColumnKernel<T>
         }
 
         _numOps = MathHelper.GetNumericOperations<T>();
+        _parts = new KernelParts<T>(_componentKernels);
         _weights = CreateValidatedWeights(weights, _numComponents, "Weights length must match number of features.", _numOps);
     }
 
@@ -342,5 +346,26 @@ public class AdditiveStructureKernel<T> : IKernelFunction<T>, IColumnKernel<T>
     {
         var rbf = new GaussianKernel<T>(lengthScale);
         return new AdditiveStructureKernel<T>(numFeatures, rbf);
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => _parts.Parameters().ToArray();
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, _parts.Count);
+        return new AdditiveStructureKernel<T>(_parts.With(values, 0), _featureGroups, _weights);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, _parts.Count);
+        for (int i = 0; i < _numComponents; i++)
+        {
+            _parts.AddGradients(i, ExtractFeatures(x1, _featureGroups[i]), ExtractFeatures(x2, _featureGroups[i]),
+                _numOps.ToDouble(weight) * _numOps.ToDouble(_weights[i]), gradients, 0);
+        }
     }
 }

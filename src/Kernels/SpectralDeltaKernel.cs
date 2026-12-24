@@ -15,9 +15,10 @@ namespace AiDotNet.Kernels;
 /// <see cref="SpectralMixtureKernel{T}"/>, whose cycles fade with distance, these repeat forever.
 /// </para>
 /// </remarks>
-public class SpectralDeltaKernel<T> : IKernelFunction<T>, IColumnKernel<T>
+public class SpectralDeltaKernel<T> : ITrainableKernel<T>, IColumnKernel<T>
 {
     private readonly Matrix<T> _frequencies;
+    private readonly double[][] _rows;
     private readonly double _lengthScale;
     private readonly INumericOperations<T> _numOps;
 
@@ -44,6 +45,7 @@ public class SpectralDeltaKernel<T> : IKernelFunction<T>, IColumnKernel<T>
         _frequencies = frequencies.Clone();
         _lengthScale = KernelArguments.Positive(lengthScale, nameof(lengthScale));
         _numOps = MathHelper.GetNumericOperations<T>();
+        _rows = Enumerable.Range(0, frequencies.Rows).Select(row => KernelArguments.Doubles(frequencies.GetRow(row))).ToArray();
     }
 
     /// <inheritdoc/>
@@ -74,5 +76,55 @@ public class SpectralDeltaKernel<T> : IKernelFunction<T>, IColumnKernel<T>
         var difference = engine.Multiply(engine.Subtract(x1, x2), _numOps.FromDouble(2.0 * Math.PI / _lengthScale));
         var cosines = engine.Cos(_frequencies.Multiply(difference));
         return _numOps.Divide(engine.Sum(cosines), _numOps.FromDouble(_frequencies.Rows));
+    }
+
+    /// <summary>The places of the frequencies above 0. The others stay as given.</summary>
+    private IEnumerable<(int Row, int Column)> LearnedFrequencies()
+        => from row in Enumerable.Range(0, _frequencies.Rows)
+           from column in Enumerable.Range(0, _frequencies.Columns)
+           where _rows[row][column] > 0.0
+           select (row, column);
+
+    private SpectralDeltaKernel<T> With(IReadOnlyList<double> values)
+    {
+        double[][] rows = Array.ConvertAll(_rows, row => (double[])row.Clone());
+        int next = 0;
+        foreach ((int row, int column) in LearnedFrequencies()) rows[row][column] = values[next++];
+        return new SpectralDeltaKernel<T>(
+            Matrix<T>.FromRowVectors(rows.Select(row => new Vector<T>(row.Select(_numOps.FromDouble))).ToArray()), values[next]);
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => LearnedFrequencies()
+        .Select(place => KernelArguments.Learned($"Frequency{place.Row + 1}.{place.Column + 1}", _rows[place.Row][place.Column]))
+        .Append(KernelArguments.Learned("LengthScale", _lengthScale)).ToArray();
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, LearnedFrequencies().Count() + 1);
+        return With(values);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, LearnedFrequencies().Count() + 1);
+        int features = _frequencies.Columns, next = 0;
+        if (x1.Length != features)
+            throw new ArgumentException($"The kernel has frequencies for {features} features, but the vectors have {x1.Length}.");
+        double factor = _numOps.ToDouble(weight) / _frequencies.Rows;
+        double[] steps = Array.ConvertAll(KernelArguments.Differences(x1, x2), difference => 2.0 * Math.PI * difference / _lengthScale);
+        foreach (double[] row in _rows)
+        {
+            double angle = row.Zip(steps, (frequency, step) => frequency * step).Sum();
+            double sine = factor * Math.Sin(angle);
+            for (int d = 0; d < features; d++)
+            {
+                if (row[d] > 0.0) gradients[next++] -= sine * steps[d];
+            }
+
+            gradients[gradients.Length - 1] += sine * angle / _lengthScale;
+        }
     }
 }

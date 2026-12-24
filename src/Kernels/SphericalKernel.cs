@@ -37,7 +37,7 @@ namespace AiDotNet.Kernels;
 /// - Large datasets where computational efficiency is important
 /// </para>
 /// </remarks>
-public class SphericalKernel<T> : IKernelFunction<T>
+public class SphericalKernel<T> : ITrainableKernel<T>
 {
     /// <summary>
     /// The radius parameter that determines the range of influence for the kernel.
@@ -141,5 +141,24 @@ public class SphericalKernel<T> : IKernelFunction<T>
         var linear = _numOps.Multiply(_numOps.FromDouble(1.5), normalizedDistance);
         var cubic = _numOps.Multiply(_numOps.FromDouble(0.5), _numOps.Multiply(normalizedDistance, _numOps.Square(normalizedDistance)));
         return _numOps.Add(_numOps.Subtract(_numOps.One, linear), cubic);
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => new[] { KernelArguments.Learned("Sigma", _numOps.ToDouble(_sigma)) };
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, 1);
+        return new SphericalKernel<T>(values[0]);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, 1);
+        double width = _numOps.ToDouble(_sigma);
+        double share = Math.Sqrt(KernelArguments.SquaredDistance(x1, x2)) / width;
+        if (share < 1.0) gradients[0] += _numOps.ToDouble(weight) * 1.5 * (1.0 - share * share) * share / width;
     }
 }

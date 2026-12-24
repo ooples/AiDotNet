@@ -37,7 +37,7 @@ namespace AiDotNet.Kernels;
 /// - Image recognition
 /// </para>
 /// </remarks>
-public class PolynomialKernel<T> : IKernelFunction<T>
+public class PolynomialKernel<T> : ITrainableKernel<T>
 {
     /// <summary>
     /// The degree of the polynomial used in the kernel function.
@@ -160,5 +160,34 @@ public class PolynomialKernel<T> : IKernelFunction<T>
         var dotProduct = x1.DotProduct(x2);
         var scaled = _numOps.Multiply(_numOps.FromDouble(_gamma ?? 1.0 / Math.Max(1, x1.Length)), dotProduct);
         return _numOps.Power(_numOps.Add(scaled, _coef0), _degree);
+    }
+
+    private double Coef0 => _numOps.ToDouble(_coef0);
+
+    /// <summary>The offset when it is above 0, and the factor when it was given. The degree is never learned.</summary>
+    private IEnumerable<KernelParameter> Learned()
+    {
+        if (Coef0 > 0.0) yield return KernelArguments.Learned("Coef0", Coef0);
+        if (_gamma is { } gamma) yield return KernelArguments.Learned("Gamma", gamma);
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => Learned().ToArray();
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, Learned().Count());
+        return new PolynomialKernel<T>(_numOps.ToDouble(_degree), Coef0 > 0.0 ? values[0] : Coef0, _gamma is null ? null : values[values.Count - 1]);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, Learned().Count());
+        double degree = _numOps.ToDouble(_degree), dot = _numOps.ToDouble(x1.DotProduct(x2)), factor = _gamma ?? 1.0 / Math.Max(1, x1.Length);
+        double slope = _numOps.ToDouble(weight) * degree * Math.Pow(factor * dot + Coef0, degree - 1.0);
+        if (Coef0 > 0.0) gradients[0] += slope;
+        if (_gamma is not null) gradients[gradients.Length - 1] += slope * dot;
     }
 }

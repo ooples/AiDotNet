@@ -31,7 +31,7 @@ namespace AiDotNet.Kernels;
 /// and interpolation, especially when you want to capture both local and more distant relationships in your data.
 /// </para>
 /// </remarks>
-public class InverseMultiquadricKernel<T> : IKernelFunction<T>
+public class InverseMultiquadricKernel<T> : ITrainableKernel<T>
 {
     /// <summary>
     /// The shape parameter that controls how quickly similarity decreases with distance.
@@ -126,5 +126,24 @@ public class InverseMultiquadricKernel<T> : IKernelFunction<T>
         var diff = x1.Subtract(x2);
         var squaredDistance = diff.DotProduct(diff);
         return _numOps.Divide(_numOps.One, _numOps.Sqrt(_numOps.Add(squaredDistance, _numOps.Multiply(_c, _c))));
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => new[] { KernelArguments.Learned("C", _numOps.ToDouble(_c)) };
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, 1);
+        return new InverseMultiquadricKernel<T>(values[0]);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, 1);
+        double width = _numOps.ToDouble(_c);
+        double squared = KernelArguments.SquaredDistance(x1, x2);
+        gradients[0] -= _numOps.ToDouble(weight) * width * Math.Pow(squared + width * width, -1.5);
     }
 }

@@ -25,7 +25,7 @@ namespace AiDotNet.Kernels;
 /// patterns and completely ignore distant relationships.
 /// </para>
 /// </remarks>
-public class CircularKernel<T> : IKernelFunction<T>
+public class CircularKernel<T> : ITrainableKernel<T>
 {
     /// <summary>
     /// The scaling parameter that controls the radius of influence for the kernel.
@@ -119,5 +119,24 @@ public class CircularKernel<T> : IKernelFunction<T>
         // The share that two discs of diameter sigma at this distance have in common.
         var chord = _numOps.Multiply(normalizedDistance, _numOps.Sqrt(_numOps.Subtract(_numOps.One, _numOps.Square(normalizedDistance))));
         return _numOps.Divide(_numOps.Multiply(_numOps.FromDouble(2.0), _numOps.Subtract(theta, chord)), MathHelper.Pi<T>());
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => new[] { KernelArguments.Learned("Sigma", _numOps.ToDouble(_sigma)) };
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, 1);
+        return new CircularKernel<T>(values[0]);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, 1);
+        double width = _numOps.ToDouble(_sigma);
+        double share = Math.Sqrt(KernelArguments.SquaredDistance(x1, x2)) / width;
+        if (share < 1.0) gradients[0] += _numOps.ToDouble(weight) * 4.0 / Math.PI * Math.Sqrt(1.0 - share * share) * share / width;
     }
 }

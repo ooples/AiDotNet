@@ -32,7 +32,7 @@ namespace AiDotNet.Kernels;
 /// the model to capture a non-zero mean function.
 /// </para>
 /// </remarks>
-public class DotProductKernel<T> : IKernelFunction<T>
+public class DotProductKernel<T> : ITrainableKernel<T>
 {
     /// <summary>
     /// The variance of the constant offset (σ₀²).
@@ -108,5 +108,24 @@ public class DotProductKernel<T> : IKernelFunction<T>
         T dotProduct = AiDotNetEngine.Current.DotProduct(x1, x2);
 
         return _numOps.Add(_numOps.FromDouble(_sigma0Squared), dotProduct);
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => _sigma0Squared > 0.0
+        ? new[] { KernelArguments.Learned("Sigma0Squared", _sigma0Squared) }
+        : Array.Empty<KernelParameter>();
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, _sigma0Squared > 0.0 ? 1 : 0);
+        return values.Count == 0 ? this : new DotProductKernel<T>(values[0]);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, _sigma0Squared > 0.0 ? 1 : 0);
+        if (gradients.Length > 0) gradients[0] += _numOps.ToDouble(weight);
     }
 }

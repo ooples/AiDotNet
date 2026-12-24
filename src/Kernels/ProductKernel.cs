@@ -34,8 +34,10 @@ namespace AiDotNet.Kernels;
 /// at similar phase" (either condition helps).
 /// </para>
 /// </remarks>
-public class ProductKernel<T> : IKernelFunction<T>, IColumnKernel<T>
+public class ProductKernel<T> : ITrainableKernel<T>, IColumnKernel<T>
 {
+    private readonly KernelParts<T> _parts;
+
     /// <summary>
     /// The list of kernels to multiply together.
     /// </summary>
@@ -77,6 +79,7 @@ public class ProductKernel<T> : IKernelFunction<T>, IColumnKernel<T>
         }
 
         _kernels = kernels;
+        _parts = new KernelParts<T>(_kernels);
     }
 
     /// <inheritdoc/>
@@ -130,4 +133,21 @@ public class ProductKernel<T> : IKernelFunction<T>, IColumnKernel<T>
     /// </para>
     /// </remarks>
     public IKernelFunction<T>[] GetKernels() => _kernels;
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => _parts.Parameters().ToArray();
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, _parts.Count);
+        return new ProductKernel<T>(_parts.With(values, 0));
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, _parts.Count);
+        _parts.AddProductGradients(_ => (x1, x2), MathHelper.GetNumericOperations<T>().ToDouble(weight), gradients);
+    }
 }

@@ -25,7 +25,7 @@ namespace AiDotNet.Kernels;
 /// It's often a good first choice when you're not sure which kernel to use.
 /// </para>
 /// </remarks>
-public class GaussianKernel<T> : IKernelFunction<T>
+public class GaussianKernel<T> : ITrainableKernel<T>
 {
     /// <summary>
     /// The bandwidth parameter that controls how quickly similarity decreases with distance.
@@ -72,7 +72,7 @@ public class GaussianKernel<T> : IKernelFunction<T>
     /// </remarks>
     public GaussianKernel(double sigma = 1.0)
     {
-        _sigma = sigma;
+        _sigma = KernelArguments.Positive(sigma, nameof(sigma));
         _numOps = MathHelper.GetNumericOperations<T>();
     }
 
@@ -117,5 +117,23 @@ public class GaussianKernel<T> : IKernelFunction<T>
 
         T exponent = _numOps.Divide(squaredDistance, _numOps.FromDouble(2 * _sigma * _sigma));
         return _numOps.Exp(_numOps.Negate(exponent));
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => new[] { KernelArguments.Learned("LengthScale", _sigma) };
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, 1);
+        return new GaussianKernel<T>(values[0]);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, 1);
+        double squared = KernelArguments.SquaredDistance(x1, x2);
+        gradients[0] += _numOps.ToDouble(weight) * Math.Exp(-squared / (2.0 * _sigma * _sigma)) * squared / (_sigma * _sigma * _sigma);
     }
 }

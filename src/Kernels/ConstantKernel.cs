@@ -33,7 +33,7 @@ namespace AiDotNet.Kernels;
 /// other - not very useful! But combined with other kernels, it's a powerful tool.
 /// </para>
 /// </remarks>
-public class ConstantKernel<T> : IKernelFunction<T>
+public class ConstantKernel<T> : ITrainableKernel<T>
 {
     /// <summary>
     /// The constant value returned by this kernel for all inputs.
@@ -109,5 +109,24 @@ public class ConstantKernel<T> : IKernelFunction<T>
             throw new ArgumentException("Vectors must have the same length.");
 
         return _numOps.FromDouble(_constantValue);
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => _constantValue > 0.0
+        ? new[] { KernelArguments.Learned("Value", _constantValue) }
+        : Array.Empty<KernelParameter>();
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, _constantValue > 0.0 ? 1 : 0);
+        return values.Count == 0 ? this : new ConstantKernel<T>(values[0]);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, _constantValue > 0.0 ? 1 : 0);
+        if (gradients.Length > 0) gradients[0] += _numOps.ToDouble(weight);
     }
 }

@@ -26,7 +26,7 @@ namespace AiDotNet.Kernels;
 /// frequencies, or proportions.
 /// </para>
 /// </remarks>
-public class ChiSquareKernel<T> : IKernelFunction<T>
+public class ChiSquareKernel<T> : ITrainableKernel<T>
 {
     /// <summary>
     /// Operations for performing numeric calculations with type T.
@@ -93,5 +93,23 @@ public class ChiSquareKernel<T> : IKernelFunction<T>
         T sum = KernelVectorOps<T>.SafeChiSquaredSum(x1, x2);
 
         return _numOps.Exp(_numOps.Negate(_numOps.Multiply(_gamma, sum)));
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => new[] { KernelArguments.Learned("Gamma", _numOps.ToDouble(_gamma)) };
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, 1);
+        return new ChiSquareKernel<T>(values[0]);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, 1);
+        double sum = _numOps.ToDouble(KernelVectorOps<T>.SafeChiSquaredSum(x1, x2));
+        gradients[0] -= _numOps.ToDouble(weight) * sum * Math.Exp(-_numOps.ToDouble(_gamma) * sum);
     }
 }

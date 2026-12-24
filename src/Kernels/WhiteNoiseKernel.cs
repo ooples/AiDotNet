@@ -27,7 +27,7 @@ namespace AiDotNet.Kernels;
 /// to create a more complete model of your data.
 /// </para>
 /// </remarks>
-public class WhiteNoiseKernel<T> : IKernelFunction<T>
+public class WhiteNoiseKernel<T> : ITrainableKernel<T>
 {
     /// <summary>
     /// The noise variance (σ²), which controls the magnitude of the noise.
@@ -98,5 +98,24 @@ public class WhiteNoiseKernel<T> : IKernelFunction<T>
         bool isSamePoint = ReferenceEquals(x1, x2) || x1.Length == 0
             || _numOps.Equals(engine.TensorMaxValue(engine.Abs(engine.Subtract(x1, x2)).AsTensor()), _numOps.Zero);
         return isSamePoint ? _numOps.FromDouble(_noiseVariance) : _numOps.Zero;
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => _noiseVariance > 0.0
+        ? new[] { KernelArguments.Learned("NoiseVariance", _noiseVariance) }
+        : Array.Empty<KernelParameter>();
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, _noiseVariance > 0.0 ? 1 : 0);
+        return values.Count == 0 ? this : new WhiteNoiseKernel<T>(values[0]);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, _noiseVariance > 0.0 ? 1 : 0);
+        if (gradients.Length > 0) gradients[0] += _numOps.ToDouble(weight) * _numOps.ToDouble(Calculate(x1, x2)) / _noiseVariance;
     }
 }

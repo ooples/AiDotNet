@@ -36,7 +36,7 @@ namespace AiDotNet.Kernels;
 /// - RBF seems too restrictive
 /// </para>
 /// </remarks>
-public class RationalQuadraticKernel<T> : IKernelFunction<T>
+public class RationalQuadraticKernel<T> : ITrainableKernel<T>
 {
     /// <summary>
     /// The length scale parameter.
@@ -278,5 +278,27 @@ public class RationalQuadraticKernel<T> : IKernelFunction<T>
     public bool IsEffectivelyRBF()
     {
         return _alpha > 100;
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => new[] { KernelArguments.Learned("LengthScale", _lengthScale), KernelArguments.Learned("Alpha", _alpha), KernelArguments.Fixed("Variance", _variance) };
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, 3);
+        return new RationalQuadraticKernel<T>(values[0], values[1], values[2]);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, 3);
+        double squared = KernelArguments.SquaredDistance(x1, x2);
+        double share = squared / (2.0 * _alpha * _lengthScale * _lengthScale), growth = 1.0 + share, factor = _numOps.ToDouble(weight);
+        double power = Math.Pow(growth, -_alpha);
+        gradients[0] += factor * _variance * power / growth * squared / (_lengthScale * _lengthScale * _lengthScale);
+        gradients[1] += factor * _variance * power * (share / growth - Math.Log(growth));
+        gradients[2] += factor * power;
     }
 }

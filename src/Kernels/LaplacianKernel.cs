@@ -32,7 +32,7 @@ namespace AiDotNet.Kernels;
 /// and anomaly detection, especially when dealing with high-dimensional or sparse data.
 /// </para>
 /// </remarks>
-public class LaplacianKernel<T> : IKernelFunction<T>
+public class LaplacianKernel<T> : ITrainableKernel<T>
 {
     /// <summary>
     /// The bandwidth parameter that controls how quickly similarity decreases with distance.
@@ -133,5 +133,24 @@ public class LaplacianKernel<T> : IKernelFunction<T>
             return _numOps.One;
 
         return _numOps.Exp(_numOps.Negate(_numOps.Divide(distance, _sigma)));
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<KernelParameter> Parameters => new[] { KernelArguments.Learned("Sigma", _numOps.ToDouble(_sigma)) };
+
+    /// <inheritdoc/>
+    public ITrainableKernel<T> WithParameters(IReadOnlyList<double> values)
+    {
+        KernelArguments.RequireValues(values, 1);
+        return new LaplacianKernel<T>(values[0]);
+    }
+
+    /// <inheritdoc/>
+    public void AddGradients(Vector<T> x1, Vector<T> x2, T weight, double[] gradients)
+    {
+        KernelArguments.RequirePair(x1, x2, gradients, 1);
+        double width = _numOps.ToDouble(_sigma);
+        double distance = _numOps.ToDouble(x1.Subtract(x2).Transform(_numOps.Abs).Sum());
+        gradients[0] += _numOps.ToDouble(weight) * Math.Exp(-distance / width) * distance / (width * width);
     }
 }
