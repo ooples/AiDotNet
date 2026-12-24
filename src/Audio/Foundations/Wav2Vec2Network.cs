@@ -322,6 +322,31 @@ internal sealed class Wav2Vec2Network<T>
         return new Output(hidden, features, states, raw, applied);
     }
 
+    /// <summary>The fewest samples the feature encoder turns into one frame.</summary>
+    public int ReceptiveField
+    {
+        get
+        {
+            int receptive = 1;
+            for (int i = Configuration.ConvKernels.Length - 1; i >= 0; i--)
+                receptive = ((receptive - 1) * Configuration.ConvStrides[i]) + Configuration.ConvKernels[i];
+            return receptive;
+        }
+    }
+
+    /// <summary>Waveforms <c>[S]</c> or <c>[B, S]</c>, with zeros after them when they are shorter than one frame needs.</summary>
+    public Tensor<T> PadToOneFrame(Tensor<T> waveform)
+    {
+        int field = ReceptiveField, length = waveform.Shape[waveform.Rank - 1];
+        if (waveform.Rank > 2 || length >= field) return waveform;
+        var padded = new Tensor<T>(waveform.Rank == 1 ? new[] { field } : new[] { waveform.Shape[0], field });
+        int rows = waveform.Rank == 1 ? 1 : waveform.Shape[0];
+        var source = waveform.Contiguous().AsSpan();
+        var target = padded.AsWritableSpan();
+        for (int r = 0; r < rows; r++) source.Slice(r * length, length).CopyTo(target.Slice(r * field, length));
+        return padded;
+    }
+
     // The feature encoder's convolutions, [B, L, C].
     private Tensor<T> Convolve(Tensor<T> audio, bool freeze = false)
     {

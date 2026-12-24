@@ -552,7 +552,7 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
     {
         if (Encoder is null) throw new NotSupportedException("An ONNX file gives only its own output; layer features need the native network.");
         using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        return Encoder.Forward(waveform, training: false, _random);
+        return Encoder.Forward(Encoder.PadToOneFrame(waveform), training: false, _random);
     }
 
     private Tensor<T> Unbatch(Tensor<T> waveform, Tensor<T> x)
