@@ -52,6 +52,46 @@ public class PointLLMPaperTests
     private static Tensor<double> Cloud(int points = Points)
         => new(new[] { points, Channels }, new Vector<double>(EastReferenceTests.Uniforms("points", points * Channels)));
 
+    [Theory]
+    [InlineData(9, 1, "MaxSequenceLength")]
+    [InlineData(1, 1, "MaxSequenceLength")]
+    [InlineData(512, 0, "MaxGenerationLength")]
+    [InlineData(512, -1, "MaxGenerationLength")]
+    public void ImpossibleTokenLimitsFailAtConstruction(int context, int generation, string parameter)
+    {
+        var options = Small();
+        options.MaxSequenceLength = context;
+        options.MaxGenerationLength = generation;
+        Assert.Throws<ArgumentOutOfRangeException>(parameter, () => new PointLLM<double>(Architecture(), options));
+    }
+
+    private sealed class AlignmentProbe : PointLLM<double>
+    {
+        internal AlignmentProbe() : base(PointLLMPaperTests.Architecture(), Small(PointLLMTrainingStage.FeatureAlignment)) { }
+
+        internal IReadOnlyList<Tensor<double>> Selected()
+        {
+            var candidates = new List<LayerBase<double>>(Network.Projector);
+            candidates.AddRange(Network.LanguageLayers);
+            return SelectTrainableParametersForTraining(AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(candidates));
+        }
+    }
+
+    [Fact]
+    public void AlignmentOptimizerOnlySeesTheProjectorAndTwoStableMarkerRows()
+    {
+        using var model = new AlignmentProbe();
+        var projector = AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(
+            new List<LayerBase<double>>(model.Network.Projector));
+        var selected = model.Selected();
+        Assert.Equal(projector.Count + 1, selected.Count);
+        for (int i = 0; i < projector.Count; i++) Assert.Same(projector[i], selected[i]);
+        var markers = selected[projector.Count];
+        Assert.Equal(new[] { 2, 32 }, markers.Shape.ToArray());
+        Assert.Same(markers, model.Selected()[projector.Count]);
+        Assert.DoesNotContain(selected, p => ReferenceEquals(p, model.Network.Llm.Embeddings?.Weights));
+    }
+
     private static VisualConversation<double> Sample() => new(Cloud(), new[]
     {
         new VisualConversationTurn("What is this?", "A small red couch."),
