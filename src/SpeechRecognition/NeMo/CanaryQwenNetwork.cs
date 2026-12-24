@@ -26,12 +26,13 @@ internal sealed class CanaryQwenNetwork<T> : ILayerAliasOwner<T>
         new[] { "<tool_response>", "</tool_response>", "<think>", "</think>", AudioLocator }));
     /// <summary>The release's <c>audio_locator_tag</c>.</summary>
     public const string AudioLocator = "<|audioplaceholder|>";
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _llmWidth, _vocabulary;
 
     public CanaryQwenNetwork(IEngine engine, ConformerAsrConfiguration encoder, LlamaConfiguration llm, List<LayerBase<T>> layers, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _llmWidth = llm.Hidden;
         _vocabulary = llm.VocabSize;
         Encoder = new ConformerAsrNetwork<T>(engine, EncoderLayers, encoder with { Decoder = ConformerAsrDecoder.None });
