@@ -32101,3 +32101,4 @@ AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>.NoScoreReason.
 AiDotNet.Models.Results.FoldResult<T, TInput, TOutput>.NoScoreReason.get -> string?
 AiDotNet.Models.Results.OptimizationResult<T, TInput, TOutput>.DatasetResult.NoScoreReason.get -> string?
 AiDotNet.Models.DataSetStats<T, TInput, TOutput>.NoScoreReason.get -> string?
+AiDotNet.Interfaces.TrainingProgress<T>.NoLossReason.get -> string?

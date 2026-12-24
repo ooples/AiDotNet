@@ -54,9 +54,19 @@ public sealed class TrainingProgress<T>
     /// <b>For Beginners:</b> Loss is a single number that says how wrong the model currently
     /// is — lower is better. Watching it fall epoch over epoch is the simplest sign that
     /// training is working. A value that becomes NaN (not-a-number) or shoots upward means
-    /// training has diverged.
+    /// training has diverged. If <see cref="NoLossReason"/> has a text, there is no loss to look at.
     /// </remarks>
     public T Loss { get; }
+
+    /// <summary>
+    /// Gets why there is no loss, or <c>null</c> when there is one.
+    /// </summary>
+    /// <remarks>
+    /// <para>Causal and survival models have none. <see cref="Loss"/> is then not a number, or the largest value of a type
+    /// that has no such value, so it never counts as the best loss, and <see cref="Metrics"/> has no "loss".</para>
+    /// <para><b>For Beginners:</b> Check this before you use <see cref="Loss"/> in a callback of your own.</para>
+    /// </remarks>
+    public string? NoLossReason { get; internal init; }
 
     /// <summary>
     /// Gets any additional named metrics recorded for the epoch (e.g. "accuracy",
