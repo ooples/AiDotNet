@@ -460,6 +460,7 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         // in-place-trained working solution (Adam's single-trajectory contract), so no best-
         // solution deep copy is needed. See GradientBasedOptimizerOptions.UseTrainingLossAsFitness.
         bool useTrainingLoss = _options.UseTrainingLossAsFitness;
+        ScoredTrainingBatches = useTrainingLoss;
 
         try
         {
