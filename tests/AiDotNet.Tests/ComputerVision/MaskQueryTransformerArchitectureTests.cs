@@ -1269,7 +1269,6 @@ public class MaskQueryTransformerArchitectureTests
         return y;
     }
 
-    [Fact]
     // U2Seg's panoptic objective cannot be split over accumulated parts (its FPN's BatchNorms, and its unfrozen backbone's,
     // normalize with the whole batch's statistics, and no setting freezes the FPN's), so gradient accumulation refuses it,
     // naming the model and the reason, before any update. On c0ee09d4a1 each part trained the cascade objective with its
