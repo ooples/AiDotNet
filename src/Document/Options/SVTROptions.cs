@@ -37,6 +37,23 @@ public class SVTROptions : DocumentNeuralNetworkOptions
         TpsMarginX = other.TpsMarginX;
         TpsMarginY = other.TpsMarginY;
         Charset = other.Charset;
+        ImageSize = other.ImageSize;
+        ImageWidth = other.ImageWidth;
+        ImageHeight = other.ImageHeight;
+        PatchSize = other.PatchSize;
+        MaxSequenceLength = other.MaxSequenceLength;
+        VocabSize = other.VocabSize;
+        HiddenDim = other.HiddenDim;
+        NumHeads = other.NumHeads;
+        NumLayers = other.NumLayers;
+        NumEncoderLayers = other.NumEncoderLayers;
+        NumDecoderLayers = other.NumDecoderLayers;
+        VisionDim = other.VisionDim;
+        VisionLayers = other.VisionLayers;
+        BackboneChannels = other.BackboneChannels;
+        NumClasses = other.NumClasses;
+        MaxGradNorm = other.MaxGradNorm;
+        EncoderLayerCount = other.EncoderLayerCount;
     }
 
     /// <summary>Post-TPS input height used by the reference SVTR-Tiny network.</summary>

@@ -38,6 +38,8 @@ public class UNet3DOptions : VoxelModelOptions
         NumEncoderBlocks = other.NumEncoderBlocks;
         BaseFilters = other.BaseFilters;
         MaxGradNorm = other.MaxGradNorm;
+        LearningRate = other.LearningRate;
+        EncoderLayerCount = other.EncoderLayerCount;
     }
 
     /// <summary>

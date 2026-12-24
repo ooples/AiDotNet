@@ -93,6 +93,11 @@ public class TabTransformerOptions<T> : RiskModelOptions<T>
         CategoricalCardinalities = other.CategoricalCardinalities is null
             ? null
             : (int[])other.CategoricalCardinalities.Clone();
+        NumFeatures = other.NumFeatures;
+        ConfidenceLevel = other.ConfidenceLevel;
+        TimeHorizon = other.TimeHorizon;
+        LossFunction = other.LossFunction;
+        EncoderLayerCount = other.EncoderLayerCount;
     }
 
     /// <summary>

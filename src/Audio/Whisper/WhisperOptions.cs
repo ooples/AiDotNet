@@ -57,6 +57,9 @@ public class WhisperOptions : AudioNeuralNetworkOptions
         MaxTokens = other.MaxTokens;
         BeamSize = other.BeamSize;
         Temperature = other.Temperature;
+        ReturnTimestamps = other.ReturnTimestamps;
+        MaxGradNorm = other.MaxGradNorm;
+        EncoderLayerCount = other.EncoderLayerCount;
     }
 
     /// <summary>

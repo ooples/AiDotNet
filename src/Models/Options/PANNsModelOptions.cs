@@ -48,6 +48,8 @@ public class PANNsModelOptions : AudioNeuralNetworkOptions
         MaxGradientNorm = other.MaxGradientNorm;
         MinFrequency = other.MinFrequency;
         MaxFrequency = other.MaxFrequency;
+        ReturnTimestamps = other.ReturnTimestamps;
+        MaxGradNorm = other.MaxGradNorm;
     }
 
     /// <summary>Audio sample rate in Hz used by the STFT frontend.</summary>

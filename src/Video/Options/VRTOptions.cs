@@ -29,6 +29,15 @@ public class VRTOptions : VideoHyperparameterOptions
         LearningRate = other.LearningRate;
         CharbonnierEpsilon = other.CharbonnierEpsilon;
         NumBlocks = other.NumBlocks;
+        NumFeatures = other.NumFeatures;
+        NumLayers = other.NumLayers;
+        NumFrames = other.NumFrames;
+        EmbedDim = other.EmbedDim;
+        NumHeads = other.NumHeads;
+        NumClasses = other.NumClasses;
+        ScaleFactor = other.ScaleFactor;
+        NumIterations = other.NumIterations;
+        MaxGradNorm = other.MaxGradNorm;
     }
 
     /// <summary>

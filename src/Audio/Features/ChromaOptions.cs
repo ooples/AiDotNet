@@ -21,6 +21,11 @@ public class ChromaOptions : AudioFeatureOptions
 
         Normalize = other.Normalize;
         TuningFrequency = other.TuningFrequency;
+        SampleRate = other.SampleRate;
+        FftSize = other.FftSize;
+        HopLength = other.HopLength;
+        WindowLength = other.WindowLength;
+        CenterPad = other.CenterPad;
     }
 
     /// <summary>

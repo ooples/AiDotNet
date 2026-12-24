@@ -49,6 +49,7 @@ public class AVHuBERTOptions : ModelOptions
         ModelPath = other.ModelPath;
         OnnxOptions = new OnnxModelOptions(other.OnnxOptions);
         Language = other.Language;
+        Seed = other.Seed;
     }
 
     /// <summary>Audio sample rate in Hz.</summary>

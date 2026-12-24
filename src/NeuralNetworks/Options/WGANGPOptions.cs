@@ -27,6 +27,12 @@ public class WGANGPOptions : GanOptions
         Beta2 = other.Beta2;
         CriticIterations = other.CriticIterations;
         GradientPenaltyCoefficient = other.GradientPenaltyCoefficient;
+        LatentSize = other.LatentSize;
+        GeneratorChannels = other.GeneratorChannels;
+        DiscriminatorChannels = other.DiscriminatorChannels;
+        ImageChannels = other.ImageChannels;
+        InitialLearningRate = other.InitialLearningRate;
+        MaxGradNorm = other.MaxGradNorm;
     }
 
     /// <summary>Gets or sets Adam's learning rate (Algorithm 1 default: 1e-4).</summary>

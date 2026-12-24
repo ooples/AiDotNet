@@ -73,6 +73,15 @@ public class DepthAnythingV2Options : VideoHyperparameterOptions
         NumFeatures = other.NumFeatures;
         NumEncoderBlocks = other.NumEncoderBlocks;
         PatchSize = other.PatchSize;
+        NumLayers = other.NumLayers;
+        NumFrames = other.NumFrames;
+        EmbedDim = other.EmbedDim;
+        NumHeads = other.NumHeads;
+        NumClasses = other.NumClasses;
+        ScaleFactor = other.ScaleFactor;
+        NumIterations = other.NumIterations;
+        MaxGradNorm = other.MaxGradNorm;
+        EncoderLayerCount = other.EncoderLayerCount;
     }
 
     /// <summary>

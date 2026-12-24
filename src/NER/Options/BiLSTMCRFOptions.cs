@@ -84,6 +84,8 @@ public class BiLSTMCRFOptions : NeuralNetworkOptions
         LearningRate = other.LearningRate;
         DropoutRate = other.DropoutRate;
         LabelNames = [.. other.LabelNames];
+        EncoderLayerCount = other.EncoderLayerCount;
+        Seed = other.Seed;
     }
 
     #region Architecture

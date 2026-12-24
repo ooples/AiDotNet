@@ -21,6 +21,11 @@ public class SpectralFeatureOptions : AudioFeatureOptions
 
         FeatureTypes = other.FeatureTypes;
         RolloffPercentage = other.RolloffPercentage;
+        SampleRate = other.SampleRate;
+        FftSize = other.FftSize;
+        HopLength = other.HopLength;
+        WindowLength = other.WindowLength;
+        CenterPad = other.CenterPad;
     }
 
     /// <summary>

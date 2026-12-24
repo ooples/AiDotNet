@@ -26,6 +26,11 @@ public class MfccOptions : AudioFeatureOptions
         AppendDeltaDelta = other.AppendDeltaDelta;
         FMin = other.FMin;
         FMax = other.FMax;
+        SampleRate = other.SampleRate;
+        FftSize = other.FftSize;
+        HopLength = other.HopLength;
+        WindowLength = other.WindowLength;
+        CenterPad = other.CenterPad;
     }
 
     /// <summary>

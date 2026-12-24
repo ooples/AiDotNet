@@ -41,6 +41,7 @@ public class AudioFlamingo2Options : ModelOptions
         OnnxOptions = new OnnxModelOptions(other.OnnxOptions);
         LearningRate = other.LearningRate;
         DropoutRate = other.DropoutRate;
+        Seed = other.Seed;
     }
 
     #region Audio

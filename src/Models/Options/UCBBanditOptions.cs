@@ -27,6 +27,19 @@ public class UCBBanditOptions<T> : ReinforcementLearningOptions<T>
 
         NumArms = other.NumArms;
         ExplorationParameter = other.ExplorationParameter;
+        LearningRate = other.LearningRate;
+        DiscountFactor = other.DiscountFactor;
+        LossFunction = other.LossFunction;
+        BatchSize = other.BatchSize;
+        ReplayBufferSize = other.ReplayBufferSize;
+        TargetUpdateFrequency = other.TargetUpdateFrequency;
+        UsePrioritizedReplay = other.UsePrioritizedReplay;
+        EpsilonStart = other.EpsilonStart;
+        EpsilonEnd = other.EpsilonEnd;
+        EpsilonDecay = other.EpsilonDecay;
+        WarmupSteps = other.WarmupSteps;
+        MaxGradientNorm = other.MaxGradientNorm;
+        Seed = other.Seed;
     }
 
     /// <summary>Number of bandit arms.</summary>

@@ -38,6 +38,16 @@ public class InfographicVQAOptions : DocumentNeuralNetworkOptions
         TextDim = other.TextDim;
         FusionDim = other.FusionDim;
         FusionLayers = other.FusionLayers;
+        ImageWidth = other.ImageWidth;
+        ImageHeight = other.ImageHeight;
+        PatchSize = other.PatchSize;
+        HiddenDim = other.HiddenDim;
+        NumLayers = other.NumLayers;
+        NumEncoderLayers = other.NumEncoderLayers;
+        NumDecoderLayers = other.NumDecoderLayers;
+        BackboneChannels = other.BackboneChannels;
+        NumClasses = other.NumClasses;
+        MaxGradNorm = other.MaxGradNorm;
     }
 
     /// <summary>

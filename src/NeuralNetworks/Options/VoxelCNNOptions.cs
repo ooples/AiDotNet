@@ -37,6 +37,8 @@ public class VoxelCNNOptions : VoxelModelOptions
         NumConvBlocks = other.NumConvBlocks;
         BaseFilters = other.BaseFilters;
         MaxGradNorm = other.MaxGradNorm;
+        LearningRate = other.LearningRate;
+        EncoderLayerCount = other.EncoderLayerCount;
     }
 
     /// <summary>

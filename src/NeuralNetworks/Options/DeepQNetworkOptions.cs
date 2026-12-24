@@ -29,6 +29,9 @@ public class DeepQNetworkOptions : ModelHyperparameterOptions
         GradientMomentum = other.GradientMomentum;
         SquaredGradientMomentum = other.SquaredGradientMomentum;
         MinSquaredGradient = other.MinSquaredGradient;
+        Epsilon = other.Epsilon;
+        MaxGradNorm = other.MaxGradNorm;
+        EncoderLayerCount = other.EncoderLayerCount;
     }
 
     /// <summary>Gets or sets the RMSProp learning rate.</summary>

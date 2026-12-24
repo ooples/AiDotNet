@@ -38,6 +38,15 @@ public class FastDVDNetOptions : VideoHyperparameterOptions
         EncoderLayerCount = other.EncoderLayerCount;
         LearningRate = other.LearningRate;
         NumInputFrames = other.NumInputFrames;
+        NumFeatures = other.NumFeatures;
+        NumLayers = other.NumLayers;
+        NumFrames = other.NumFrames;
+        EmbedDim = other.EmbedDim;
+        NumHeads = other.NumHeads;
+        NumClasses = other.NumClasses;
+        ScaleFactor = other.ScaleFactor;
+        NumIterations = other.NumIterations;
+        MaxGradNorm = other.MaxGradNorm;
     }
 
     /// <summary>

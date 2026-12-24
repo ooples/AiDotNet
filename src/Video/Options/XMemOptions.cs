@@ -33,6 +33,15 @@ public class XMemOptions : VideoHyperparameterOptions
         WorkingMemorySize = other.WorkingMemorySize;
         LongTermMemorySize = other.LongTermMemorySize;
         MemoryTopK = other.MemoryTopK;
+        NumFeatures = other.NumFeatures;
+        NumLayers = other.NumLayers;
+        NumFrames = other.NumFrames;
+        EmbedDim = other.EmbedDim;
+        NumHeads = other.NumHeads;
+        NumClasses = other.NumClasses;
+        ScaleFactor = other.ScaleFactor;
+        NumIterations = other.NumIterations;
+        MaxGradNorm = other.MaxGradNorm;
     }
 
     /// <summary>

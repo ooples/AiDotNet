@@ -83,6 +83,11 @@ public class TabPFNOptions<T> : RiskModelOptions<T>
         CategoricalCardinalities = other.CategoricalCardinalities is null ? null : (int[])other.CategoricalCardinalities.Clone();
         HiddenActivation = other.HiddenActivation;
         HiddenVectorActivation = other.HiddenVectorActivation;
+        NumFeatures = other.NumFeatures;
+        ConfidenceLevel = other.ConfidenceLevel;
+        TimeHorizon = other.TimeHorizon;
+        LossFunction = other.LossFunction;
+        EncoderLayerCount = other.EncoderLayerCount;
     }
 
     /// <summary>

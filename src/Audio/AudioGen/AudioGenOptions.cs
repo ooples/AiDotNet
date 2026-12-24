@@ -79,6 +79,9 @@ public class AudioGenOptions : AudioNeuralNetworkOptions
         EncodecDimension = other.EncodecDimension;
         EncodecFilters = other.EncodecFilters;
         EncodecLstmLayers = other.EncodecLstmLayers;
+        ReturnTimestamps = other.ReturnTimestamps;
+        MaxGradNorm = other.MaxGradNorm;
+        EncoderLayerCount = other.EncoderLayerCount;
     }
 
     /// <summary>
