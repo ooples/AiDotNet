@@ -834,8 +834,20 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <para><b>For Beginners:</b> Gradients whose overall size exceeds this value are scaled down to it before each
     /// update, which keeps a single bad batch from throwing the weights far off.</para>
     /// </remarks>
-    public virtual double MaxGradNormValue =>
-        ScopedMaxGradNormOverrideValue ?? NumOps.ToDouble(MaxGradNorm);
+    public virtual double MaxGradNormValue => ResolveClippingNorm(NumOps.ToDouble(MaxGradNorm));
+
+    // Options-backed networks and field-backed networks must apply the same clipping policy.
+    internal double ResolveClippingNorm(double own)
+        => ScopedMaxGradNormOverrideValue ?? (LeavesDefaultClippingToOptimizer && own == DefaultMaxGradNorm ? 0.0 : own);
+
+    /// <summary>The norm a network clips at when its model sets none.</summary>
+    internal const double DefaultMaxGradNorm = 1.0;
+
+    /// <summary>
+    /// Whether the model's paper states its own clipping, which the optimizer applies. The network's default clip is then
+    /// off; a norm the model sets itself still applies.
+    /// </summary>
+    internal bool LeavesDefaultClippingToOptimizer { get; set; }
 
     /// <summary>
     /// Gets whether this model clips each gradient component independently
@@ -1261,6 +1273,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </remarks>
     private Tensor<T> ClipTensorGradient(Tensor<T> gradient, T maxNorm)
     {
+        // Zero delegates clipping to the optimizer and must leave the gradient intact.
+        if (!NumOps.GreaterThan(maxNorm, NumOps.Zero)) return gradient;
+
         // Compute L2 norm using vectorized operations: sqrt(sum(gradient^2))
         var gradSquared = Engine.TensorMultiply(gradient, gradient);
         T totalNormSquared = Engine.TensorSum(gradSquared);
@@ -10338,7 +10353,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             Tensor<T> Regularize(Tensor<T> source, Tensor<T> grad)
                 => regularization is null
                     ? grad
-                    : RegularizeGradient(regularization, source, grad, decayExcluded ??= DecayExcludedParameters());
+                    : RegularizeGradient(regularization, source, grad, decayExcluded ??= DecayExcludedParameters(resolvedOptimizer));
 
             var sourceSet = new HashSet<Tensor<T>>(sources, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
             var clipSet = new HashSet<Tensor<T>>(
@@ -10402,14 +10417,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                             regularization,
                             masterParam,
                             grad,
-                            decayExcluded ??= DecayExcludedParameters());
+                            decayExcluded ??= DecayExcludedParameters(resolvedOptimizer));
                         if (!ReferenceEquals(normGrad, grad) && !inClipSet)
                         {
                             // Keep DecayExcludedParameters reference check keyed on live `source`:
-                            if ((decayExcluded ??= DecayExcludedParameters()).Contains(source))
+                            if ((decayExcluded ??= DecayExcludedParameters(resolvedOptimizer)).Contains(source))
                                 normGrad = grad;
                         }
-                        else if ((decayExcluded ??= DecayExcludedParameters()).Contains(source))
+                        else if ((decayExcluded ??= DecayExcludedParameters(resolvedOptimizer)).Contains(source))
                         {
                             normGrad = grad;
                         }
@@ -17331,6 +17346,20 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             useStreamingDefaults,
             StreamingTrainingLearningRate);
 
+        // The adapter steps the configured optimizer itself, which applies its own groups.
+        var grouped = _streamingOptimizerState as Training.IStreamingParameterGroups<T>;
+        if (resolvedOptimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> source
+            && (grouped is not null || !needsOwnerMatch))
+        {
+            var rates = source.LayerwiseRateFactors(this);
+            IncludeLayerLearningRateScales(ref rates);
+            grouped?.SetParameterGroups(rates, source.ExcludesBiasAndNormFromWeightDecay ? DecayExcludedParameters(source) : null);
+        }
+        else
+        {
+            grouped?.SetParameterGroups(null, null);
+        }
+
         // Whole-model solvers and the optimizer adapter index their state by this order, so the layout they keep does
         // not depend on the order backward callbacks deliver gradients in.
         if (_streamingOptimizerState is Training.IStagedClippingStreamingOptimizer<T> ordered)
@@ -17533,7 +17562,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             bool regularizeAfterClip = clippingOptimizer?.RegularizesAfterClip == true;
             HashSet<Tensor<T>>? decayExcluded = null;
             Tensor<T> Regularize(Tensor<T> source, Tensor<T> grad)
-                => regularization is null ? grad : RegularizeGradient(regularization, source, grad, decayExcluded ??= DecayExcludedParameters());
+                => regularization is null ? grad : RegularizeGradient(regularization, source, grad, decayExcluded ??= DecayExcludedParameters(resolvedOptimizer));
 
             bool fullPrecisionStreaming =
                 (StreamingTraining == StreamingTrainingMode.ForceOn
@@ -18494,7 +18523,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             ModelGradientClip = effectiveModelClip,
             // Null: the clip covers every gradient of the step, as the plan's one global norm does.
             ModelGradientClipScope = null,
-            ExcludesParametersFromWeightDecay = () => DecayExcludedParameters().Count > 0,
+            ExcludesParametersFromWeightDecay = () => DecayExcludedParameters(resolvedOptimizer).Count > 0,
             // The eager fallback regularizes as TrainWithTape does, sparing the parameters excluded from weight decay.
             RegularizeGradients = OptimizerRegularizer(resolvedOptimizer),
             OnGradients = ScatterFusedGradients,
@@ -20474,6 +20503,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     [AiDotNet.Attributes.Scratch] private Tensor<T>? _lastFusedForwardInput;
     private Func<IReadOnlyList<ITrainableLayer<T>>>? _layersAfterLazyInitDelegate;
     private Func<bool>? _excludesWeightDecayDelegate;
+    // The optimizer of the step the cached delegate above answers for.
+    [AiDotNet.Attributes.Scratch] private object? _excludesWeightDecayFor;
     private Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>>? _scatterFusedGradientsDelegate;
     private Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>>? _publishEagerFallbackGradientsDelegate;
     private object? _cachedFusedLossRef;
@@ -20483,7 +20514,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private Func<Tensor<T>, Tensor<T>>? _cachedWrappedFusedForward;
     private Func<Tensor<T>, Tensor<T>, Tensor<T>>? _cachedWrappedFusedLoss;
 
-    private bool HasDecayExcludedParameters() => DecayExcludedParameters().Count > 0;
+    private bool HasDecayExcludedParameters() => DecayExcludedParameters(_excludesWeightDecayFor).Count > 0;
 
     private ITrainableLayer<T>[] GetCachedTrainableLayers()
     {
@@ -20595,8 +20626,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.GetMethod is { } getter
         && getter.DeclaringType != getter.GetBaseDefinition().DeclaringType);
 
-    /// <summary>Whether any layer, at any depth, declares its own learning rate.</summary>
-    private bool HasLayerLearningRatePolicy()
+    /// <summary>
+    /// Whether any layer, at any depth, declares a learning rate a compiled plan cannot take per parameter: a cap, whose
+    /// factor changes with the schedule, or a rate for part of a tensor. A plain <c>LearningRateScale</c> is one factor
+    /// per parameter, which the plan applies.
+    /// </summary>
+    internal bool HasNonUniformLayerLearningRates()
     {
         int sv = _layerStructureVersion;
         int pe = LayerBase<T>.ParameterSurfaceEpoch;
@@ -20611,7 +20646,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             var layer = pending.Pop();
             if (!seen.Add(layer) || layer is not LayerBase<T> owner) continue;
-            if (owner.DeclaresLearningRatePolicy) { found = true; break; }
+            if (owner.DeclaresNonUniformLearningRatePolicy) { found = true; break; }
             var subLayers = owner.GetSubLayers();
             if (subLayers is not null)
                 foreach (var child in subLayers) pending.Push(child);
@@ -20794,8 +20829,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // fused-compiled training path was fixed; the EnableCompilation
         // gate is now the single supported way to bypass fused training.
         if (!SupportsFusedCompiledTraining || _parentOwnedTrainingGraph)
+        {
+            if (FusedSession.IsCommitted)
+                throw new InvalidOperationException(
+                    $"{GetType().Name} opted out of fused training after the plan had committed. The compiled plan's " +
+                    "optimizer moments cannot move to the eager optimizer. Configure training before the first Train call.");
             return EmitFusedMissAndFallback(
                 "model opts out of fused compiled training (dynamic/stateful forward)");
+        }
         if (TrainingForwardSkipsLayersPerStep)
             return EmitFusedMissAndFallback(PerStepLayerSkipReason);
         // The primary loss and every declared composite term (ComposeDeclaredObjective runs each term's tape loss).
@@ -20853,19 +20894,19 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // until the compiler exposes a native multi-input persistence/cache-key contract.
         if (AuxiliaryInput is not null)
             return EmitFusedMissAndFallback("auxiliary-input training requires the eager tape");
-        // A fused kernel updates every parameter at one rate, so a layer that declares its own learning rate
-        // (LayerBase.LearningRateScale / MaxLearningRate - PyTorch's param_groups) must take the eager step,
-        // where GradientBasedOptimizerBase.Step applies each group's rate.
-        if (HasLayerLearningRatePolicy())
+        // The plan takes one rate per parameter (LayerBase.LearningRateScale, the layer-wise decay). A rate cap or a rate
+        // for part of a tensor (MaxLearningRate, LoRA+) must take the eager step, where GradientBasedOptimizerBase.Step
+        // applies it.
+        if (HasNonUniformLayerLearningRates())
         {
             // A committed plan owns the optimizer moments, which cannot move to the eager optimizer: declaring a layer
-            // rate now (LearningRateScale, MaxLearningRate, LoRA+'s LearningRateRatio) would continue on fresh moments
+            // rate now (MaxLearningRate, LoRA+'s LearningRateRatio) would continue on fresh moments
             // and silently change the trajectory, as the checkpointing and configuration switches above would.
             if (FusedSession.IsCommitted)
                 throw new InvalidOperationException(
                     $"A layer of {GetType().Name} declared its own learning rate after fused training had committed. The " +
                     "compiled plan's optimizer moments cannot move to the eager optimizer, so the switch would change the " +
-                    "training trajectory. Set layer learning rates (LearningRateScale, MaxLearningRate, LoRA+ " +
+                    "training trajectory. Set layer learning rates (MaxLearningRate, LoRA+ " +
                     "LearningRateRatio) before the first Train call.");
             return EmitFusedMissAndFallback("a layer declares its own learning rate");
         }
@@ -21007,6 +21048,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
 
         _lastFusedForwardInput = input;
+        _excludesWeightDecayFor = resolvedOptimizer;
         Func<Tensor<T>, Tensor<T>> stepForward;
         Func<Tensor<T>, Tensor<T>, Tensor<T>> stepLossFn;
         if (_cachedWrappedFusedForward is not null
@@ -23039,11 +23081,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         if (OptimizerRegularizationOf(optimizer) is not { } regularization) return;
         SparseEmbeddingOptimizerHelpers.MaterializeSparseGradients(parameters, gradients, Engine);
-        var decayExcluded = DecayExcludedParameters();
+        var decayExcluded = DecayExcludedParameters(optimizer);
+        var stepping = optimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
         foreach (var parameter in parameters)
         {
             if (!gradients.TryGetValue(parameter, out var gradient) || gradient is null) continue;
-            gradients[parameter] = RegularizeGradient(regularization, parameter, gradient, decayExcluded);
+            // A sharded step regularizes segments: whether one is exempt depends on the parameter it belongs to.
+            bool exempt = decayExcluded.Contains(stepping?.WholeParameterOf(parameter) ?? parameter);
+            gradients[parameter] = RegularizeGradient(regularization, parameter, gradient, exempt);
         }
     }
 
@@ -23060,14 +23105,138 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// cached: lazily sized layers replace their parameter tensors on the first forward without a structure change, so a
     /// set kept from before it would name the discarded placeholders and exclude nothing.
     /// </summary>
-    private protected HashSet<Tensor<T>> DecayExcludedParameters()
+    /// <param name="optimizer">The optimizer of the step. When its options leave biases and normalization parameters out of
+    /// weight decay, every parameter with at most one dimension is excluded too (the rule of BEiT and MAE).</param>
+    internal HashSet<Tensor<T>> DecayExcludedParameters(object? optimizer)
     {
         var excluded = new List<Tensor<T>>();
         var seen = new HashSet<Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
         foreach (var layer in Layers)
             if (layer is not null && ExcludesFromWeightDecay(layer))
                 Training.TapeTrainingStep<T>.CollectLayerParameters(layer, excluded, seen, materializedOnly: false);
+        if (optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> { ExcludesBiasAndNormFromWeightDecay: true })
+        {
+            foreach (var parameter in CollectModelTrainableTensors())
+                if (parameter.Rank <= 1) seen.Add(parameter);
+        }
+
         return seen;
+    }
+
+    /// <summary>
+    /// The trainable parameters by depth, from the input to the output, for the optimizer's layer-wise learning-rate decay:
+    /// the embeddings first (patch, class token, position), then one group per block. Empty by default, which means the
+    /// model has no such order and the decay cannot be applied to it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// With <c>n</c> groups, group <c>k</c> trains at <c>decay^(n - k)</c> times the learning rate. Parameters in no group
+    /// (a final normalization, a neck, the head) train at the full rate, so leave them out. A parameter must not be in two
+    /// groups. The groups are read on every eager step, so return the live tensors and keep the method cheap.
+    /// </para>
+    /// <para><b>For Beginners:</b> Override this when your model is a stack of blocks and people fine-tune it. It lets the
+    /// early blocks learn more slowly than the late ones.</para>
+    /// </remarks>
+    protected virtual IReadOnlyList<IReadOnlyList<Tensor<T>>> GetLearningRateDepthGroups()
+        => Array.Empty<IReadOnlyList<Tensor<T>>>();
+
+    /// <summary>
+    /// Every parameter tensor of <paramref name="layers"/>, sublayers included, as one group for
+    /// <see cref="GetLearningRateDepthGroups"/>.
+    /// </summary>
+    private protected static IReadOnlyList<Tensor<T>> LearningRateDepthGroup(IEnumerable<ILayer<T>> layers)
+    {
+        var parameters = new List<Tensor<T>>();
+        var seen = new HashSet<Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+        foreach (var layer in layers)
+            Training.TapeTrainingStep<T>.CollectLayerParameters(layer, parameters, seen, materializedOnly: false);
+        return parameters;
+    }
+
+    /// <summary>
+    /// <see cref="GetLearningRateDepthGroups"/> for a model whose <see cref="Layers"/> are the embeddings, then a stack of
+    /// <typeparamref name="TBlock"/>, then the rest: everything before the first block, then each block. Empty without blocks.
+    /// </summary>
+    private protected IReadOnlyList<IReadOnlyList<Tensor<T>>> LearningRateDepthGroupsByBlock<TBlock>()
+        where TBlock : ILayer<T>
+    {
+        var blocks = Layers.Where(layer => layer is TBlock).ToList();
+        if (blocks.Count == 0) return Array.Empty<IReadOnlyList<Tensor<T>>>();
+        var groups = new List<IReadOnlyList<Tensor<T>>>(blocks.Count + 1)
+        {
+            LearningRateDepthGroup(Layers.TakeWhile(layer => layer is not TBlock)),
+        };
+        foreach (var block in blocks) groups.Add(LearningRateDepthGroup(new[] { block }));
+        return groups;
+    }
+
+    /// <summary>
+    /// <see cref="GetLearningRateDepthGroups"/> for a model whose <see cref="Layers"/> are an embedding and then blocks of
+    /// <paramref name="layersPerBlock"/> layers each: the embedding, then each block.
+    /// </summary>
+    private protected IReadOnlyList<IReadOnlyList<Tensor<T>>> LearningRateDepthGroupsBySize(int layersPerBlock)
+    {
+        if (Layers.Count <= layersPerBlock) return Array.Empty<IReadOnlyList<Tensor<T>>>();
+        var groups = new List<IReadOnlyList<Tensor<T>>> { LearningRateDepthGroup(Layers.Take(1)) };
+        for (int start = 1; start < Layers.Count; start += layersPerBlock)
+            groups.Add(LearningRateDepthGroup(Layers.Skip(start).Take(layersPerBlock)));
+        return groups;
+    }
+
+    /// <summary>Why a layer-wise decay the model's paper states was not applied, or null.</summary>
+    internal string? LayerwiseDecayNotice { get; set; }
+
+    /// <summary>The rate factor of every parameter in a depth group, or null when the model declares no groups.</summary>
+    internal Dictionary<Tensor<T>, double>? LearningRateDepthFactors(double decay)
+    {
+        var groups = GetLearningRateDepthGroups();
+        if (groups.Count == 0) return null;
+        var factors = new Dictionary<Tensor<T>, double>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+        for (int k = 0; k < groups.Count; k++)
+        {
+            double factor = Math.Pow(decay, groups.Count - k);
+            foreach (var parameter in groups[k])
+            {
+                if (factors.ContainsKey(parameter))
+                    throw new InvalidOperationException(
+                        $"{GetType().Name}.{nameof(GetLearningRateDepthGroups)} lists a parameter more than once (again in group {k}), "
+                        + "so its learning rate is ambiguous.");
+                factors.Add(parameter, factor);
+            }
+        }
+
+        return factors;
+    }
+
+    /// <summary>
+    /// Multiplies <paramref name="factors"/> by the rate the layers themselves declare
+    /// (<see cref="LayerBase{T}.LearningRateScale"/>; the nearest declaration wins), for a step that takes one rate per
+    /// parameter.
+    /// </summary>
+    internal void IncludeLayerLearningRateScales(ref Dictionary<Tensor<T>, double>? factors)
+    {
+        if (LayerBase<T>.LearningRatePolicyEpoch == 0) return;
+        var scales = new Dictionary<Tensor<T>, double>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+        var pending = new Stack<(ILayer<T> Layer, double Inherited)>();
+        for (int i = Layers.Count - 1; i >= 0; i--) pending.Push((Layers[i], 1.0));
+        var visited = new HashSet<ILayer<T>>(ReferenceEqualityComparer<ILayer<T>>.Instance);
+        while (pending.Count > 0)
+        {
+            var (layer, inherited) = pending.Pop();
+            if (!visited.Add(layer) || layer is not LayerBase<T> owner) continue;
+            double scale = owner.LearningRateScale != 1.0 ? owner.LearningRateScale : inherited;
+            // Parents come before their children, so a child's own rate replaces the one its parent gave the tensor.
+            if (scale != 1.0)
+                foreach (var parameter in owner.GetTrainableParameters()) scales[parameter] = scale;
+            var children = owner.GetSubLayers();
+            if (children is not null)
+                for (int i = children.Count - 1; i >= 0; i--) pending.Push((children[i], scale));
+        }
+
+        if (scales.Count == 0) return;
+        factors ??= new Dictionary<Tensor<T>, double>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+        foreach (var entry in scales)
+            factors[entry.Key] = factors.TryGetValue(entry.Key, out double factor) ? factor * entry.Value : entry.Value;
     }
 
     /// <summary>One parameter's gradient with the regularization term added (L2 as device tensor ops).</summary>
@@ -23080,11 +23249,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </remarks>
     private Tensor<T> RegularizeGradient(
         IRegularization<T, Tensor<T>, Tensor<T>> regularization, Tensor<T> parameter, Tensor<T> gradient, HashSet<Tensor<T>>? decayExcluded)
+        => RegularizeGradient(regularization, parameter, gradient, decayExcluded is not null && decayExcluded.Contains(parameter));
+
+    private Tensor<T> RegularizeGradient(
+        IRegularization<T, Tensor<T>, Tensor<T>> regularization, Tensor<T> parameter, Tensor<T> gradient, bool exemptFromDecay)
     {
         using var noGrad = new NoGradScope<T>();
         var theta = parameter._shape.SequenceEqual(gradient._shape) ? parameter : Engine.Reshape(parameter, gradient._shape);
         if (regularization is AiDotNet.Regularization.L2Regularization<T, Tensor<T>, Tensor<T>> l2)
-            return decayExcluded is not null && decayExcluded.Contains(parameter)
+            return exemptFromDecay
                 ? gradient
                 : Engine.TensorAdd(gradient, Engine.TensorMultiplyScalar(theta, NumOps.FromDouble(l2.GetOptions().Strength)));
         return regularization.Regularize(gradient, theta);

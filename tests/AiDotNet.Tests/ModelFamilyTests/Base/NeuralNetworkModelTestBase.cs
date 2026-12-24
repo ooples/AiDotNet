@@ -8389,7 +8389,6 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     {
         var network = CreateNetwork();
         OptionSensitivityFixtureSetup.PrepareConstruction(network, option);
-        OptionSensitivityFixtureSetup.UseConfiguredOptimizer(network, option);
         if (constructorDefaults) OptionSensitivityFixtureSetup.UseConstructorDefaults(network);
         return network;
     }

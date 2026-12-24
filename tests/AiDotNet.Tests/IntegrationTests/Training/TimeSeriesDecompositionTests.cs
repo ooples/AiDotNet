@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet;
 using AiDotNet.Data.Loaders;
 using AiDotNet.DecompositionMethods.TimeSeriesDecomposition;
 using AiDotNet.Enums;
+using AiDotNet.Enums.AlgorithmTypes;
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -126,6 +129,100 @@ public class TimeSeriesDecompositionTests
         Assert.True(report?.ForecastEvaluated == true);
         Assert.True((report?.NaiveForecastRmse ?? 0) > 0);
         Assert.True((report?.ForecastSkill ?? -1) > 0, $"forecast skill {report?.ForecastSkill}");
+    }
+
+    private static async Task<TimeSeriesDecompositionReport<double>> Report(ITimeSeriesDecomposition<double> decomposition, Vector<double> y)
+    {
+        var x = new Matrix<double>(y.Length, 1);
+        for (int i = 0; i < y.Length; i++) x[i, 0] = i;
+        var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new MultipleRegression<double>())
+            .ConfigureTimeSeriesDecomposition(decomposition)
+            .ConfigureDataLoader(new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(x, y))
+            .BuildAsync();
+        return Assert.IsType<TimeSeriesDecompositionReport<double>>(result.TimeSeriesDecomposition);
+    }
+
+    // A trend times a pattern of five days, with a little noise.
+    private static Vector<double> FiveDayWeeks(int rows)
+    {
+        double[] shape = { 1.0, 1.4, 0.8, 1.2, 0.6 };
+        var y = new Vector<double>(rows);
+        for (int i = 0; i < rows; i++) y[i] = (50 + 0.4 * i) * shape[i % 5] * (1 + 0.02 * Math.Sin(i * i));
+        return y;
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task STLAudit_GradesCalendarAdjustedComponentsOnTheObservedScale()
+    {
+        var start = new DateTime(2020, 1, 1);
+        var factors = new Vector<double>(new[] { 0.5, 2.0, 1.0, 1.5, 0.75, 1.0, 1.25 });
+        var y = new Vector<double>(70);
+        for (int i = 0; i < y.Length; i++) y[i] = (10 + 0.5 * i) * factors[(int)start.AddDays(i).DayOfWeek];
+        var fit = new STLTimeSeriesDecomposition<double>(y, new STLDecompositionOptions<double>
+            { SeasonalPeriod = 0, StartDate = start, AdjustForDayOfWeek = true, DayOfWeekFactors = factors });
+        var report = await Report(fit, y);
+        Assert.True(report.ReconstructionAvailable);
+        Assert.True(report.ReconstructionError < 1e-9);
+        Assert.True(report.ForecastEvaluated);
+        Assert.True(report.DecompositionForecastRmse < 1e-6);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task MultivariateEMD_DoesNotFallBackToStandardEMDForAShorterPrefix()
+    {
+        var y = FiveDayWeeks(60);
+        var fit = new EMDDecomposition<double>(y, new EMDDecompositionOptions<double>
+        {
+            Algorithm = EMDAlgorithmType.Multivariate,
+            MultivariateSeries = Matrix<double>.FromColumns(y.ToArray())
+        });
+        var report = await Report(fit, y);
+        Assert.Equal(DecompositionAnalysisSource.TargetSeries, report.AnalyzedSeries);
+        Assert.True(report.ReconstructionAvailable);
+        Assert.False(report.ForecastEvaluated);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ConfiguredSettings_AreUsedOnTheTargetSeries()
+    {
+        Vector<double> y = FiveDayWeeks(120);
+
+        var five = await Report(new AdditiveDecomposition<double>(y, new AdditiveDecompositionOptions<double> { SeasonalPeriod = 5 }), y);
+        var twelve = await Report(new AdditiveDecomposition<double>(y), y);
+        var loess = await Report(new AdditiveDecomposition<double>(y, new AdditiveDecompositionOptions<double>
+        {
+            SeasonalPeriod = 5, Algorithm = AdditiveDecompositionAlgorithmType.STL,
+        }), y);
+
+        Assert.All(new[] { five, twelve, loess }, report => Assert.Equal(DecompositionAnalysisSource.TargetSeries, report.AnalyzedSeries));
+        Assert.True(five.SeasonalStrength > 0.8, $"The period 5 gives a seasonal strength of {five.SeasonalStrength}.");
+        Assert.True(twelve.SeasonalStrength < 0.5, $"The period 12 gives a seasonal strength of {twelve.SeasonalStrength}.");
+        Assert.True(Math.Abs(five.SeasonalStrength - loess.SeasonalStrength) > 1e-4, "The algorithm changes nothing.");
+        Assert.True(five.ReconstructionError < 1e-10 && loess.ReconstructionError < 1e-10);
+        Assert.True(five.ForecastEvaluated && five.ForecastSkill > 0.5, $"Forecast skill {five.ForecastSkill}");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AMultiplicativeDecomposition_IsGradedAsAProduct()
+    {
+        Vector<double> y = FiveDayWeeks(120);
+
+        var report = await Report(new MultiplicativeDecomposition<double>(y, new MultiplicativeDecompositionOptions<double> { SeasonalPeriod = 5 }), y);
+
+        Assert.True(report.ReconstructionError < 1e-10, $"reconstruction error {report.ReconstructionError}");
+        Assert.True(report.SeasonalStrength > 0.95 && report.TrendStrength > 0.95);
+        Assert.True(report.ForecastSkill > 0.8, $"Forecast skill {report.ForecastSkill}");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task SettingsThatDoNotFitTheTarget_GradeTheConfiguredInstance()
+    {
+        var report = await Report(
+            new AdditiveDecomposition<double>(FiveDayWeeks(400), new AdditiveDecompositionOptions<double> { SeasonalPeriod = 100 }), FiveDayWeeks(60));
+
+        Assert.Equal(DecompositionAnalysisSource.ConfiguredInstance, report.AnalyzedSeries);
+        Assert.Equal(400, report.SeriesLength);
     }
 
     [Fact(Timeout = 120000)]

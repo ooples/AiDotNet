@@ -1775,6 +1775,9 @@ shard:
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.NestedFusedStepArenaTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.DefaultNetworkTrainingTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.ReturnedEpochTests.|
+      FullyQualifiedName~AiDotNetTests.UnitTests.Finance.ForecastPathSamplerTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.Finance.ForecasterTimeSeriesViewTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.Finance.DeepARTimeSeriesViewTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.BuilderFailedStepTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.DisabledGroupedClippingFusedTests.|
       FullyQualifiedName~AiDotNetTests.UnitTests.NeuralNetworks.Layers.GraphLayerTests.|
@@ -1855,6 +1858,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.MedicalSam2OptionControlTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.NaturalSpeechOptionControlTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.Pix2StructOptionControlTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.OptimizerOptionControlTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.SavedTrainingExamplesTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.LossCompatibleTargetProjectionTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.ArenaResidencyTests.|

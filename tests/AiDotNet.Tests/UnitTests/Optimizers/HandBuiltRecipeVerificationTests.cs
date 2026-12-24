@@ -40,6 +40,8 @@ public class HandBuiltRecipeVerificationTests
         Assert.Contains("Kong", report.Source);
         Assert.Contains("AdamOptimizer", report.AppliedOptimizer);
         Assert.Equal(RecipeFidelity.Exact, report.Fidelity);
+        // It switches clipping off, so there is nothing to note.
+        Assert.Empty(report.Cautions);
     }
 
     [Fact]
@@ -64,5 +66,7 @@ public class HandBuiltRecipeVerificationTests
         // The message names both numbers, so a reader does not have to go and find the paper to
         // learn what the difference actually is.
         Assert.Contains(report.Unhonoured, u => u.Contains("0.001") && u.Contains("0.1"));
+        // These options clip at norm 1 by default, which the paper doesn't state.
+        Assert.Contains(report.Cautions, c => c.Contains("clipped at norm 1,"));
     }
 }
