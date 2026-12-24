@@ -83,7 +83,7 @@ public class CaptionTrainingTests
             var images = StableDiffusionReference.Tensor("images", captions.Length, 3, 16, 16);
             // The later steps' captions differ from the first ones, so a compiled step that kept those would show.
             for (int step = 0; step < 3; step++)
-                model.Train(tokenize(step == 0 ? captions : captions.Reverse().ToArray()), images);
+                model.Train(tokenize(step == 0 ? captions : Enumerable.Reverse(captions).ToArray()), images);
             Assert.Equal(3, model.FusedTrainingStepCount + model.EagerTrainingStepCount);
             if (!compile) Assert.Equal(0, model.FusedTrainingStepCount);
             return ((NoisePredictorBase<double>)model.NoisePredictor).GetParameters().ToArray();
