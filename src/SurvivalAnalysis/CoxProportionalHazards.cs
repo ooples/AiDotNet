@@ -236,6 +236,33 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
     }
 
 
+    /// <inheritdoc/>
+    private protected override Vector<T>? TimeFromFormula(Matrix<T> features, double share)
+    {
+        // The base handles a curve with no events, including the input layout check.
+        if (TrainedEventTimes is not { Length: > 0 } times) return null;
+
+        // S(t|x) <= share iff log H0(t) >= log(-log(share)) - x beta. Search the sorted baseline
+        // once per subject instead of expanding the entire subjects-by-event-times matrix.
+        var engine = AiDotNetEngine.Current;
+        var eta = WideLinearPredictor(features);
+        var thresholds = engine.TensorAddScalar(engine.TensorNegate(eta), Math.Log(-Math.Log(share)));
+        var logHazards = _logBaselineCumulativeHazard is { } stored
+            ? new Vector<double>(stored).AsTensor()
+            : engine.TensorLog(engine.TensorNegate(engine.TensorLog(GetBaselineSurvival(times).AsTensor().Cast<double>())));
+        var indices = engine.TensorSearchSorted(logHazards, thresholds, right: false);
+        var beyond = engine.TensorGreaterThan(indices.Cast<double>(), times.Length - 1.0);
+        var steps = times.AsTensor();
+        if (engine.TensorSum(beyond) > 0)
+        {
+            steps = engine.TensorConcatenate(new[]
+            {
+                steps, Tensor<T>.CreateDefault(new[] { 1 }, NeverReached(share))
+            }, 0);
+        }
+        return engine.TensorGather(steps, indices, 0).ToVector();
+    }
+
     /// <summary>
     /// Predicts survival probabilities at specified time points.
     /// </summary>

@@ -175,7 +175,11 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
             engine.TensorGreaterThan(atRisk, 0.0),
             engine.TensorDivide(engine.TensorSubtract(atRisk, deaths), atRisk),
             Tensor<double>.CreateDefault(new[] { numTimes }, 1.0));
-        _survivalProbabilities = engine.TensorCumProd(survivalFraction, 0).Cast<T>().ToVector();
+        // Without censoring the fractions telescope. Compute the exact remaining proportion directly
+        // so a median tie stays at one half even when multiplying the individual steps would round up.
+        _survivalProbabilities = (events.ToArray().All(indicator => indicator == 1)
+            ? engine.TensorDivideScalar(engine.TensorSubtract(atRisk, deaths), (double)times.Length)
+            : engine.TensorCumProd(survivalFraction, 0)).Cast<T>().ToVector();
 
         BaselineSurvivalFunction = _survivalProbabilities;
     }

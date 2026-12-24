@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using AiDotNet.CrossValidators;
 using AiDotNet.Enums;
 using AiDotNet.FitnessCalculators;
 using AiDotNet.Models;
@@ -124,6 +125,102 @@ public class SurvivalScoreReportTests
         var scores = SurvivalStats.TryScore<double, Matrix<double>, Vector<double>>(model, joined, weeks, model.Predict(x));
         Assert.NotNull(scores);
         return scores;
+    }
+
+    [Fact]
+    public void SuppliedEvents_BelongOnlyToTheOriginalRowsAndFit()
+    {
+        var model = new KaplanMeierEstimator<double>();
+        var rows = new Matrix<double>(new double[,] { { 1 }, { 3 }, { 2 } });
+        var times = new Vector<double>(new double[] { 1, 2, 3 });
+        var events = new Vector<int>(new[] { 1, 0, 0 });
+        model.SupplyEvents(events);
+        model.Train(rows, times);
+        var saved = model.Serialize();
+        var original = new Matrix<double>(new double[,] { { 1 }, { 3 }, { 2 } });
+        Assert.Equal(0.5, model.Score(original, times).ConcordanceIndex);
+        rows[0, 0] = 9;
+        events[0] = 0;
+        Assert.Null(model.Score(rows, times).ConcordanceIndex);
+        Assert.Equal(0.5, model.Score(original, times).ConcordanceIndex);
+
+        model.FitSurvival(original, times, events);
+        Assert.Null(model.Score(original, times).ConcordanceIndex);
+        model.SupplyEvents(new Vector<int>(new[] { 1, 1, 1 }));
+        model.Train(original, times);
+        model.Deserialize(saved);
+        Assert.Null(model.Score(original, times).ConcordanceIndex);
+    }
+
+    [Fact]
+    public void DeferredScores_RunOnceAndPreserveTheCandidate()
+    {
+        int calls = 0;
+        var lazy = new SurvivalStats(() => { calls++; return 0.75; }, defer: true);
+        Assert.Equal(0, calls);
+        Assert.Equal(0.75, lazy.ConcordanceIndex);
+        Assert.Equal(0.25, lazy.Loss);
+        Assert.Equal(1, calls);
+
+        var (x, weeks, events) = Rossi();
+        var joined = WithEvents(x, events);
+        var model = new CoxProportionalHazards<double>();
+        model.Train(joined, weeks);
+        var expected = model.Score(joined, weeks).ConcordanceIndex;
+        Assert.NotNull(expected);
+        var scores = SurvivalStats.TryScore<double, Matrix<double>, Vector<double>>(
+            model, joined, weeks, model.Predict(joined), deferConcordance: true);
+        Assert.NotNull(scores?.SurvivalStats);
+        for (int i = 0; i < weeks.Length; i++)
+        {
+            weeks[i] = 1.0;
+            joined[i, 0] = 0.0;
+        }
+        model.Train(joined, weeks);
+        Assert.Equal(expected, scores!.SurvivalStats!.ConcordanceIndex);
+    }
+
+    [Fact]
+    public void SurvivalStats_DescribePredictedValuesWithoutReportingRegressionErrors()
+    {
+        var x = new Matrix<double>(3, 1);
+        var times = new Vector<double>(new double[] { 2, 4, 6 });
+        var model = new KaplanMeierEstimator<double>();
+        model.FitSurvival(x, times, new Vector<int>(new[] { 1, 1, 1 }));
+        var scores = SurvivalStats.TryScore<double, Matrix<double>, Vector<double>>(
+            model, x, times, new Vector<double>(new double[] { 1, 2, 3 }));
+        Assert.NotNull(scores);
+        Assert.Equal(4.0, scores.ActualBasicStats.Mean);
+        Assert.Equal(2.0, scores.PredictedBasicStats.Mean);
+        AssertOrdinaryScoresDoNotApply(scores.ErrorStats, scores.PredictionStats);
+    }
+
+    [Fact]
+    public void FoldConcordance_UsesTheSameTransformedCovariateAsPrediction()
+    {
+        var x = new Matrix<double>(12, 1);
+        for (int i = 0; i < x.Rows; i++) x[i, 0] = i + 1;
+        var times = new Vector<double>(Enumerable.Range(1, x.Rows).Select(i => (double)i).ToArray());
+        var model = new DirectFoldCox();
+        var optimizer = new AiDotNet.Optimizers.NormalOptimizer<double, Matrix<double>, Vector<double>>(model);
+        var validator = new KFoldCrossValidator<double, Matrix<double>, Vector<double>>(new() { NumberOfFolds = 3 });
+        var result = CrossValidatorBase<double, Matrix<double>, Vector<double>>.Validate(
+            validator, model, x, times, optimizer,
+            (rows, target) => new PreparedFold<double, Matrix<double>, Vector<double>>(
+                rows.Multiply(-1.0), target, heldOut => heldOut.Multiply(-1.0)), null);
+        Assert.Equal(3, result.FoldResults.Count);
+        Assert.All(result.FoldResults, fold => Assert.Equal(1.0, fold.SurvivalStats?.ConcordanceIndex));
+    }
+
+    // Exercise only the outer folds. No inner optimizer split is needed to fit the Cox coefficients.
+    private sealed class DirectFoldCox : CoxProportionalHazards<double>, AiDotNet.Interfaces.IDirectFitModel
+    {
+        public DirectFoldCox() : base(new() { EventColumn = null, L2Penalty = 0.1 }) { }
+
+        public bool FitsInTrain => true;
+
+        public override AiDotNet.Interfaces.IFullModel<double, Matrix<double>, Vector<double>> DeepCopy()
+            => new DirectFoldCox();
     }
 
     [Fact]

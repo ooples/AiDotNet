@@ -16,6 +16,8 @@ namespace AiDotNet.Models.Options;
 /// <b>For Beginners:</b> Survival data says how long each subject was followed and whether the event was seen in that
 /// time. This tells the model where to find the second part.
 /// </para>
+/// <para>These shared settings describe the input and output of a fitted model. Its size depends on the estimator, from one curve to a forest of trees.</para>
+/// <para><b>Reference:</b> Klein and Moeschberger (2003), <i>Survival Analysis: Techniques for Censored and Truncated Data</i>.</para>
 /// </remarks>
 public class SurvivalModelOptions : ModelOptions
 {
@@ -67,9 +69,11 @@ public class SurvivalModelOptions : ModelOptions
     /// <summary>
     /// Whether <see cref="EventColumn"/> was set, so that its default doesn't contradict <see cref="EventColumnName"/>.
     /// </summary>
+    /// <value>False until the caller assigns an event column.</value>
     /// <remarks>
     /// Json.NET leaves <see cref="EventColumn"/> out while this is false and sets it when it reads the column: it looks
     /// for a member with this exact name, so renaming it would break that.
+    /// <para><b>For Beginners:</b> This records an explicit choice, even when the choice is zero or null. An untouched default lets the column name decide.</para>
     /// </remarks>
     [JsonIgnore]
     internal bool EventColumnSpecified { get; set; }
@@ -81,6 +85,7 @@ public class SurvivalModelOptions : ModelOptions
     /// <remarks>
     /// The name is looked up in the model's <c>FeatureNames</c>, which must then name every column of <c>x</c>, the
     /// event column included. If <see cref="EventColumn"/> is set too, both must mean the same column.
+    /// <para><b>For Beginners:</b> Use the column name when its position can change. A name must identify the event indicator in the training data.</para>
     /// </remarks>
     public string? EventColumnName { get; set; }
 
@@ -105,6 +110,9 @@ public class SurvivalModelOptions : ModelOptions
     /// <value>
     /// Null by default. Needed with <see cref="SurvivalPredictionType.SurvivalProbability"/>, and refused without it.
     /// </value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Use the training time unit. For example, supply 12 for a one-year probability when times are in months.</para>
+    /// </remarks>
     public double? PredictionTime { get; set; }
 
     /// <summary>
@@ -119,6 +127,7 @@ public class SurvivalModelOptions : ModelOptions
     /// infinite. It is used with <see cref="SurvivalPredictionType.SurvivalTime"/> only, and any other value than 0.5 is
     /// refused without it. <c>PredictMedianSurvivalTime</c> always uses 0.5.
     /// </para>
+    /// <para><b>For Beginners:</b> Choose the fraction expected to remain event-free. A larger fraction generally corresponds to an earlier time.</para>
     /// </remarks>
     public double PredictionSurvivalShare { get; set; } = 0.5;
 

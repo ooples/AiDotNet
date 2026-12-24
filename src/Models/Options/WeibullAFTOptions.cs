@@ -7,11 +7,15 @@ namespace AiDotNet.Models.Options;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>For Beginners:</b> The defaults suit most data; the fit reports an error if the data give no usable result.
+/// <b>For Beginners:</b> The defaults suit most data. The fit reports an error if the data give no usable result.
 /// </para>
+/// <para>The model fits a log-time intercept, one coefficient per feature and a common scale. Its Weibull shape is the reciprocal of that scale.</para>
+/// <para><b>Reference:</b> Klein and Moeschberger (2003), <i>Survival Analysis: Techniques for Censored and Truncated Data</i>.</para>
+/// <para>The numerical defaults preserve the
+/// <see href="https://github.com/ooples/AiDotNet/blob/b86bb26aeef85cbf4ef7cb5db5642a2bb17a821c/src/SurvivalAnalysis/WeibullAFT.cs">original AiDotNet constructor settings</see>.</para>
 /// </remarks>
 [NoPaperDefaults(
-    "Klein and Moeschberger 2003: the full text was not accessible, so it was not checked whether the book states an iteration count or a tolerance.")]
+    "The 100-step limit and 1e-6 stopping tolerance come from the AiDotNet WeibullAFT constructor at b86bb26. They are solver settings with no verified attribution to Klein and Moeschberger (2003).")]
 public class WeibullAFTOptions : SurvivalModelOptions
 {
     /// <summary>Creates the default settings.</summary>
@@ -32,16 +36,20 @@ public class WeibullAFTOptions : SurvivalModelOptions
     /// <summary>
     /// Gets or sets the most Newton steps the fit may take.
     /// </summary>
-    /// <value>100 by default. A fit usually converges in about ten.</value>
+    /// <value>AiDotNet allows 100 iterations by default.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Each step updates the fit. Increase the limit if the solver needs more steps to converge.</para>
+    /// </remarks>
     public int MaxIterations { get; set; } = 100;
 
     /// <summary>
     /// Gets or sets the size of a step below which the fit has converged.
     /// </summary>
-    /// <value>1e-6 by default.</value>
+    /// <value>AiDotNet uses 1e-6 by default.</value>
     /// <remarks>
     /// Measured in units of each coefficient's curvature, so it doesn't depend on the units of the features. 0 runs until no
     /// step improves the fit any more.
+    /// <para><b>For Beginners:</b> A smaller threshold asks the solver to keep refining the estimate as long as steps improve the fit.</para>
     /// </remarks>
     public double Tolerance { get; set; } = 1e-6;
 

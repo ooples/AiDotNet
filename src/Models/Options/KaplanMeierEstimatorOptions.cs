@@ -7,11 +7,15 @@ namespace AiDotNet.Models.Options;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>For Beginners:</b> This estimate is computed directly from the data, so only the shared settings that say where the events are apply.
+/// <b>For Beginners:</b> Identify the event column and choose the output with <see cref="SurvivalModelOptions.PredictionType"/>.
+/// Use <see cref="SurvivalModelOptions.PredictionTime"/> for a probability at a given time or
+/// <see cref="SurvivalModelOptions.PredictionSurvivalShare"/> for the time at which a given fraction remains event-free.
 /// </para>
+/// <para>The product-limit estimate has one survival step per distinct event time and no fitted feature coefficients.</para>
+/// <para><b>Reference:</b> Kaplan and Meier (1958), <i>Nonparametric Estimation from Incomplete Observations</i>.</para>
 /// </remarks>
 [NoPaperDefaults(
-    "Kaplan and Meier 1958, full text searched: the paper has no counterpart to the settings that say where the events are, the only ones here.")]
+    "Kaplan and Meier (1958) was checked in full. Event column and prediction settings belong to the AiDotNet interface.")]
 public class KaplanMeierEstimatorOptions : SurvivalModelOptions
 {
     /// <summary>Creates the default settings.</summary>
