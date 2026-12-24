@@ -631,9 +631,8 @@ namespace AiDotNet.Tokenization.HuggingFace
             {
                 var allAddedTokens = ExtractAddedTokensList(root, decoderAddedTokens);
                 var bpeSpecialTokens = CreateBpeSpecialTokens(siblingConfig, allAddedTokens);
-                ExtractBpeOptionsFromJson(root, configAddBos, bpeSpecialTokens, out var pattern, out var byteLevel, out _);
-                var pipeline = BuildBpePipeline(root, model, configAddBos, bpeSpecialTokens);
-                return LoadBpeFromTokenizerJson(model, bpeSpecialTokens, allAddedTokens, pattern, byteLevel, pipeline);
+                var pipeline = BuildBpePipeline(root, model, configAddBos, bpeSpecialTokens, out var byteLevel);
+                return LoadBpeFromTokenizerJson(model, bpeSpecialTokens, allAddedTokens, byteLevel, pipeline);
             }
 
             if (modelType == "unigram")
@@ -688,7 +687,7 @@ namespace AiDotNet.Tokenization.HuggingFace
         /// <c>fuse_unk</c>, the decoders, and the post-processor's specials and <c>trim_offsets</c>.
         /// </summary>
         private static BpePipelineOptions BuildBpePipeline(
-            JObject root, JObject model, bool? configAddBos, SpecialTokens specialTokens)
+            JObject root, JObject model, bool? configAddBos, SpecialTokens specialTokens, out bool byteLevel)
         {
             var normalizers = new List<TextNormalizerStep>();
             var normalizerNodes = new List<JObject>();
@@ -702,7 +701,10 @@ namespace AiDotNet.Tokenization.HuggingFace
             CollectStageNodes(root["pre_tokenizer"], "pretokenizers", preNodes);
             var preTokenization = preNodes.Count == 0 ? BpePreTokenization.WholeText : BpePreTokenization.Regex;
             string metaspaceReplacement = "\u2581";
-            bool hasSplit = preNodes.Any(node => IsType(node, "Split"));
+            bool individualDigits = preNodes.Any(node => IsType(node, "Digits") && ReadBool(node, "individual_digits", false));
+            var splitStages = preNodes.Where(node => IsType(node, "Split"))
+                .Select(node => CreateSplitStage(node, individualDigits)).ToArray();
+            bool hasSplit = splitStages.Length > 0;
             foreach (var node in preNodes)
             {
                 if (IsType(node, "Metaspace"))
@@ -734,13 +736,8 @@ namespace AiDotNet.Tokenization.HuggingFace
                 }
             }
 
-            List<TokenDecoderStep>? decoders = null;
-            var decoderNodes = new List<JObject>();
-            CollectStageNodes(root["decoder"], "decoders", decoderNodes);
-            foreach (var node in decoderNodes)
-            {
-                (decoders ??= new List<TokenDecoderStep>()).Add(CreateDecoder(node));
-            }
+            var decoders = ReadDecoders(root);
+            byteLevel = preNodes.Any(node => IsType(node, "ByteLevel")) || decoders.Any(d => d is ByteLevelDecoder);
 
             ExtractPostProcessorSpecials(root["post_processor"], out var prefix, out var suffix);
             // An explicit add_bos_token in tokenizer_config.json overrides the BOS of the post-processor template.
@@ -766,6 +763,8 @@ namespace AiDotNet.Tokenization.HuggingFace
             {
                 Normalizers = normalizers,
                 PreTokenization = preTokenization,
+                SplitStages = splitStages,
+                EndOfWordSuffix = model["end_of_word_suffix"]?.Value<string>(),
                 MetaspaceReplacement = metaspaceReplacement,
                 ByteFallback = model["byte_fallback"]?.Type == JTokenType.Boolean && (model["byte_fallback"]?.Value<bool>() ?? false),
                 EndOfWordSuffix = model["end_of_word_suffix"]?.Type == JTokenType.String ? model["end_of_word_suffix"]?.Value<string>() ?? string.Empty : string.Empty,
@@ -775,6 +774,13 @@ namespace AiDotNet.Tokenization.HuggingFace
                 PostProcessorSuffix = suffix,
                 TrimOffsets = trimOffsets
             };
+        }
+
+        private static IReadOnlyList<TokenDecoderStep> ReadDecoders(JObject root)
+        {
+            var nodes = new List<JObject>();
+            CollectStageNodes(root["decoder"], "decoders", nodes);
+            return nodes.Select(CreateDecoder).ToArray();
         }
 
         private static bool IsType(JObject node, string type)
@@ -920,7 +926,7 @@ namespace AiDotNet.Tokenization.HuggingFace
             }
 
             throw new NotSupportedException(
-                $"The tokenizer.json decoder '{node["type"]?.Value<string>() ?? "(no type)"}' is not supported on the BPE path.");
+                $"The tokenizer.json decoder '{node["type"]?.Value<string>() ?? "(no type)"}' is not supported on the BPE or Unigram path.");
         }
 
         private static TokenizerConfig ParseTokenizerConfig(
@@ -1090,84 +1096,29 @@ namespace AiDotNet.Tokenization.HuggingFace
             return specialTokens;
         }
 
-        private static void ExtractBpeOptionsFromJson(
-            JObject root,
-            bool? configAddBos,
-            SpecialTokens specialTokens,
-            out string? pattern,
-            out bool byteLevel,
-            out bool addBosToken)
+        private static BpeSplitStage CreateSplitStage(JObject node, bool individualDigits)
         {
-            pattern = null;
-            byteLevel = false;
-            bool individualDigits = false;
-
-            var preNodes = new List<JObject>();
-            CollectStageNodes(root["pre_tokenizer"], "pretokenizers", preNodes);
-            foreach (var node in preNodes)
+            Regex pattern;
+            if (node["pattern"]?["String"]?.Value<string>() is { Length: > 0 } literal)
+                pattern = new Regex(Regex.Escape(literal), RegexOptions.CultureInvariant, PipelineRegexTimeout);
+            else if (node["pattern"]?["Regex"]?.Value<string>() is { Length: > 0 } expression)
             {
-                var type = node["type"]?.Value<string>();
-                if (string.Equals(type, "ByteLevel", StringComparison.OrdinalIgnoreCase))
-                {
-                    byteLevel = true;
-                }
-                else if (string.Equals(type, "Split", StringComparison.OrdinalIgnoreCase))
-                {
-                    var regexStr = node["pattern"]?["Regex"]?.Value<string>();
-                    if (!string.IsNullOrEmpty(regexStr) && pattern == null)
-                        pattern = regexStr;
-                    var literal = node["pattern"]?["String"]?.Value<string>();
-                    if (!string.IsNullOrEmpty(literal) && pattern == null)
-                        pattern = LiteralSplitPattern(node, literal ?? string.Empty);
-                }
-                else if (string.Equals(type, "Digits", StringComparison.OrdinalIgnoreCase) &&
-                         (node["individual_digits"]?.Value<bool>() ?? false))
-                {
-                    individualDigits = true;
-                }
-            }
-
-            var decNodes = new List<JObject>();
-            CollectStageNodes(root["decoder"], "decoders", decNodes);
-            byteLevel |= decNodes.Any(node => string.Equals(node["type"]?.Value<string>(), "ByteLevel", StringComparison.OrdinalIgnoreCase));
-
-            if (individualDigits && !string.IsNullOrEmpty(pattern))
-            {
-                pattern = pattern!.Replace(@"\p{N}+", @"\p{N}");
-            }
-
-            if (!string.IsNullOrEmpty(pattern))
-            {
+                if (individualDigits)
+                    expression = expression.Replace(@"\p{N}+", @"\p{N}");
                 try
                 {
-                    _ = new Regex(pattern!, RegexOptions.None, TimeSpan.FromSeconds(1));
+                    pattern = new Regex(expression, RegexOptions.CultureInvariant, PipelineRegexTimeout);
                 }
                 catch (ArgumentException)
                 {
-                    pattern = FallbackCausalBpeRegex;
+                    // Preserve the causal tokenizer fallback for unsupported regex dialects.
+                    pattern = new Regex(FallbackCausalBpeRegex, RegexOptions.CultureInvariant, PipelineRegexTimeout);
                 }
             }
+            else
+                throw new InvalidOperationException("Invalid tokenizer.json: the Split stage has no usable pattern.");
 
-            addBosToken = configAddBos ?? DetectAddBosFromPostProcessor(root["post_processor"], specialTokens.BosToken);
-        }
-
-        // A Split stage on a literal, as the expression that matches the words it leaves (Gemma splits at spaces).
-        private static string LiteralSplitPattern(JObject node, string literal)
-        {
-            if (ReadBool(node, "invert", false))
-                throw new NotSupportedException("An inverted Split on a string is not supported in tokenizer.json.");
-            string cut = string.Concat(literal.Select(c => $"\\u{(int)c:X4}"));
-            string other = literal.Length == 1 ? $"[^{cut}]" : $"(?:(?!{cut})[\\s\\S])";
-            string? behavior = node["behavior"]?.Type == JTokenType.String ? node["behavior"]?.Value<string>() : null;
-            return behavior switch
-            {
-                "MergedWithPrevious" => $"{other}*{cut}|{other}+",
-                "MergedWithNext" => $"{cut}{other}*|{other}+",
-                "Isolated" => $"{cut}|{other}+",
-                "Contiguous" => $"(?:{cut})+|{other}+",
-                "Removed" => $"{other}+",
-                _ => throw new NotSupportedException($"The tokenizer.json Split behavior '{behavior}' is not supported."),
-            };
+            return new BpeSplitStage(pattern, node["behavior"]?.Value<string>() ?? "Isolated", ReadBool(node, "invert", false));
         }
 
         private static void CollectStageNodes(JToken? token, string sequenceKey, List<JObject> output)
@@ -1185,26 +1136,6 @@ namespace AiDotNet.Tokenization.HuggingFace
             {
                 output.Add(obj);
             }
-        }
-
-        private static bool DetectAddBosFromPostProcessor(JToken? postProcessor, string? bosToken)
-        {
-            if (postProcessor is not JObject obj || string.IsNullOrEmpty(bosToken))
-                return false;
-
-            if (string.Equals(obj["type"]?.Value<string>(), "TemplateProcessing", StringComparison.OrdinalIgnoreCase) &&
-                obj["single"] is JArray single &&
-                single.Count >= 2 &&
-                single[0] is JObject first &&
-                first["SpecialToken"] is JObject stObj)
-            {
-                var id = stObj["id"]?.Value<string>();
-                bool hasTrailingSpecial = single[single.Count - 1] is JObject last && last["SpecialToken"] != null;
-                if (!hasTrailingSpecial && string.Equals(id, bosToken, StringComparison.Ordinal))
-                    return true;
-            }
-
-            return false;
         }
 
         private static SpecialTokens ExtractSpecialTokensFromJson(JObject root)
@@ -1241,7 +1172,6 @@ namespace AiDotNet.Tokenization.HuggingFace
             JObject model,
             SpecialTokens specialTokens,
             List<(int Id, string Content, bool Special)> addedTokens,
-            string? pattern,
             bool byteLevel,
             BpePipelineOptions pipeline)
         {
@@ -1307,7 +1237,7 @@ namespace AiDotNet.Tokenization.HuggingFace
                 }
             }
 
-            return new BpeTokenizer(vocabulary, merges, specialTokens, pattern, byteLevel, specialTokenStrings, pipeline);
+            return new BpeTokenizer(vocabulary, merges, specialTokens, null, byteLevel, specialTokenStrings, pipeline);
         }
 
         /// <summary>
@@ -1409,7 +1339,7 @@ namespace AiDotNet.Tokenization.HuggingFace
             CollectStageNodes(root["normalizer"], "normalizers", normalizerNodes);
 
             // An added token may lie outside the model's pieces and then has the id the file gives it.
-            var addedTokens = new List<(string Content, bool StripLeft, bool StripRight)>();
+            var addedTokens = new List<(string Content, bool StripLeft, bool StripRight, bool Normalized, bool SingleWord)>();
             foreach (var added in (root["added_tokens"] as JArray)?.OfType<JObject>() ?? Enumerable.Empty<JObject>())
             {
                 if (added["content"]?.Type != JTokenType.String || added["content"]?.Value<string>() is not { Length: > 0 } content)
@@ -1417,14 +1347,15 @@ namespace AiDotNet.Tokenization.HuggingFace
                 if (!vocabDict.ContainsKey(content) && added["id"]?.Type == JTokenType.Integer)
                     vocabDict[content] = added["id"]?.Value<int>() ?? 0;
                 if (vocabDict.ContainsKey(content))
-                    addedTokens.Add((content, ReadBool(added, "lstrip", false), ReadBool(added, "rstrip", false)));
+                    addedTokens.Add((content, ReadBool(added, "lstrip", false), ReadBool(added, "rstrip", false),
+                        ReadBool(added, "normalized", !ReadBool(added, "special", false)), ReadBool(added, "single_word", false)));
             }
 
             var vocabulary = new Vocabulary.Vocabulary(vocabDict, specialTokens.UnkToken);
             return new UnigramTokenizer(
                 vocabulary, tokenScores, specialTokens, maxPieceLength, replacement, prependPrefix, split, prefix, suffix,
                 normalizerNodes.Select(CreateNormalizer).ToArray(), ReadBool(model, "byte_fallback", false),
-                addedTokens, firstOnly);
+                addedTokens, firstOnly, ReadDecoders(root));
         }
 
         /// <summary>

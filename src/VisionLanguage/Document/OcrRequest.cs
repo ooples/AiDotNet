@@ -33,6 +33,10 @@ public sealed class OcrRequest
     /// <summary>The words the authors' code sends for this request.</summary>
     internal string Query(bool formatByDefault, int height, int width, bool pages)
     {
+        if (pages && (Region is not null || CutIntoSquares))
+            throw new ArgumentException("A region, or cutting into squares, works on one image, not on several pages.", nameof(Region));
+        if (MinSquares < 1 || MaxSquares < MinSquares)
+            throw new ArgumentException($"MinSquares ({MinSquares}) must be at least 1 and at most MaxSquares ({MaxSquares}).", nameof(MinSquares));
         if (Prompt is not null)
         {
             if (string.IsNullOrWhiteSpace(Prompt)) throw new ArgumentException("The prompt must not be empty.", nameof(Prompt));
@@ -40,10 +44,6 @@ public sealed class OcrRequest
                 throw new ArgumentException("A prompt of your own replaces FormatOutput, Region and Color; set one or the other.", nameof(Prompt));
             return Prompt;
         }
-        if (pages && (Region is not null || CutIntoSquares))
-            throw new ArgumentException("A region, or cutting into squares, works on one image, not on several pages.", nameof(Region));
-        if (MinSquares < 1 || MaxSquares < MinSquares)
-            throw new ArgumentException($"MinSquares ({MinSquares}) must be at least 1 and at most MaxSquares ({MaxSquares}).", nameof(MinSquares));
         string query = string.Empty;
         if (Color is not null)
         {

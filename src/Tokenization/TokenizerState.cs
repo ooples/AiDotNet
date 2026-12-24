@@ -112,6 +112,14 @@ internal sealed class TokenizerState
     {
         if (tokenizer is null) throw new ArgumentNullException(nameof(tokenizer));
         var state = new TokenizerState();
+        TokenizerState Unsupported(Type type)
+        {
+            state.Kind = CustomKind;
+            state.Set("type", type.FullName ?? type.Name);
+            return state;
+        }
+        if (tokenizer.Vocabulary.GetType() != typeof(Vocabulary.Vocabulary))
+            return Unsupported(tokenizer.Vocabulary.GetType());
         switch (tokenizer)
         {
             case Core.TokenizerBase { Files: { } files }:
@@ -139,6 +147,7 @@ internal sealed class TokenizerState
             case SentencePieceModelTokenizer model when Exactly<SentencePieceModelTokenizer>():
                 state.Kind = SentencePieceModelKind;
                 state.Set("model", model.Model.Data);
+                state.Set("initialSpecials", model.InitialSpecialTokens);
                 state.Set("extraIds", model.ExtraIds);
                 state.Set("prependBos", model.PrependBos);
                 state.Set("appendEos", model.AppendEos);
@@ -175,19 +184,22 @@ internal sealed class TokenizerState
                 state.Set("numVelocityBins", midi.NumVelocityBins);
                 break;
             case PhonemeTokenizer phoneme when Exactly<PhonemeTokenizer>():
+                var comparer = phoneme.RuleComparer;
+                if (!comparer.Equals(EqualityComparer<string>.Default) && !comparer.Equals(StringComparer.Ordinal)
+                    && !comparer.Equals(StringComparer.OrdinalIgnoreCase)) return Unsupported(comparer.GetType());
                 state.Kind = PhonemeKind;
+                state.Set("ignoreCase", comparer.Equals(StringComparer.OrdinalIgnoreCase));
                 state.Set("rules", phoneme.Rules);
                 state.Set("phonemes", phoneme.Phonemes.ToString());
                 break;
             default:
-                state.Kind = CustomKind;
-                state.Set("type", tokenizer.GetType().FullName ?? tokenizer.GetType().Name);
-                return state;
+                return Unsupported(tokenizer.GetType());
         }
 
-        // The base tokenizer of a code tokenizer and the model of a SentencePiece one hold the vocabulary.
-        int first = state.Kind == FilesKind ? state.Get<int>("firstFreeId") : 0;
-        if (state.Kind is not (CodeKind or SentencePieceModelKind))
+        // File and SentencePiece records replay only vocabulary additions made after construction.
+        int first = state.Kind == FilesKind ? state.Get<int>("firstFreeId")
+            : tokenizer is SentencePieceModelTokenizer sp ? sp.FirstFreeId : 0;
+        if (state.Kind != CodeKind)
             state.TokenToId = tokenizer.Vocabulary.TokenToId.Where(pair => pair.Value >= first)
                 .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
         var specials = tokenizer.SpecialTokens;
@@ -247,6 +259,15 @@ internal sealed class TokenizerState
     /// <exception cref="InvalidOperationException">The record names no supported tokenizer type.</exception>
     public ITokenizer ToTokenizer()
     {
+        try { return Rebuild(); }
+        catch (Exception ex) when (ex is JsonException or FormatException or ArgumentException)
+        {
+            throw new InvalidDataException($"The saved {Kind} tokenizer is damaged.", ex);
+        }
+    }
+
+    private ITokenizer Rebuild()
+    {
         var specials = new SpecialTokens
         {
             UnkToken = UnkToken,
@@ -273,15 +294,25 @@ internal sealed class TokenizerState
             case SentencePieceModelKind:
                 int[] ids = Get<int[]>("addedIds");
                 bool[] special = Get<bool[]>("addedSpecial");
-                return new SentencePieceModelTokenizer(new SentencePieceModel(Get<byte[]>("model")), specials, Get<int>("extraIds"),
+                string[] contents = Get<string[]>("addedContents");
+                if (contents.Length != ids.Length || ids.Length != special.Length || contents.Any(content => content is null))
+                    throw new InvalidDataException("The saved SentencePiece added-token arrays are inconsistent.");
+                var initial = Settings.ContainsKey("initialSpecials") ? Get<SpecialTokens>("initialSpecials") : specials;
+                var model = new SentencePieceModelTokenizer(new SentencePieceModel(Get<byte[]>("model")), initial, Get<int>("extraIds"),
                     Get<bool>("prependBos"), Get<bool>("appendEos"),
-                    Get<string[]>("addedContents").Select((content, i) => new SentencePieceAddedToken(content, ids[i], special[i])).ToList());
+                    contents.Select((content, i) => new SentencePieceAddedToken(content, ids[i], special[i])).ToList());
+                return RestoreChanges(model, specials);
             case BpeKind:
                 string[] right = Get<string[]>("right");
                 int[] ranks = Get<int[]>("ranks");
-                var merges = Get<string[]>("left").Select((left, i) => (Pair: (left, right[i]), Rank: ranks[i])).ToDictionary(m => m.Pair, m => m.Rank);
+                string[] left = Get<string[]>("left");
+                if (left.Length != right.Length || left.Length != ranks.Length || left.Any(x => x is null) || right.Any(x => x is null))
+                    throw new InvalidDataException("The saved BPE merge arrays are inconsistent.");
+                if (!Settings.TryGetValue("bosToken", out var bosToken) || string.IsNullOrWhiteSpace(bosToken))
+                    throw new InvalidDataException("The saved BPE tokenizer has no 'bosToken'.");
+                var merges = left.Select((piece, i) => (Pair: (piece, right[i]), Rank: ranks[i])).ToDictionary(m => m.Pair, m => m.Rank);
                 return new BpeTokenizer(Words(), merges, specials, Get<string>("pattern"), Get<bool>("byteLevel"), Get<string[]>("wholeTokens"),
-                    Get<bool>("addBosToken"), JsonConvert.DeserializeObject<string>(Settings["bosToken"]));
+                    Get<bool>("addBosToken"), JsonConvert.DeserializeObject<string>(bosToken));
             case UnigramKind:
                 return new UnigramTokenizer(Words(), Scores(), specials, Get<int>("maxTokenLength"));
             case CodeKind:
@@ -290,7 +321,10 @@ internal sealed class TokenizerState
                 return new MidiTokenizer(Words(), specials, Named<MidiTokenizer.TokenizationStrategy>("strategy"), Get<int>("ticksPerBeat"),
                     Get<int>("numVelocityBins"));
             case PhonemeKind:
-                return new PhonemeTokenizer(Words(), Get<Dictionary<string, string>>("rules"), specials, Named<PhonemeTokenizer.PhonemeSet>("phonemes"));
+                var rules = Get<Dictionary<string, string>>("rules");
+                if (Settings.ContainsKey("ignoreCase") && Get<bool>("ignoreCase"))
+                    rules = new Dictionary<string, string>(rules, StringComparer.OrdinalIgnoreCase);
+                return new PhonemeTokenizer(Words(), rules, specials, Named<PhonemeTokenizer.PhonemeSet>("phonemes"));
             default:
                 throw new InvalidOperationException($"The saved tokenizer has an unknown kind '{Kind}'.");
         }
@@ -300,7 +334,11 @@ internal sealed class TokenizerState
     {
         var tokenizer = HuggingFaceTokenizerLoader.Load(new TokenizerFiles(
             Files.ToDictionary(pair => pair.Key, pair => Convert.FromBase64String(pair.Value), StringComparer.Ordinal)));
-        // What was changed after the files were read.
+        return RestoreChanges(tokenizer, specials);
+    }
+
+    private ITokenizer RestoreChanges(ITokenizer tokenizer, SpecialTokens specials)
+    {
         var current = tokenizer.SpecialTokens;
         current.UnkToken = specials.UnkToken;
         current.PadToken = specials.PadToken;

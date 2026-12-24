@@ -70,6 +70,13 @@ public class SentencePieceModelTokenizer : TokenizerBase
         Guard.NotNull(model);
         _model = model;
         ExtraIds = extraIds;
+        FirstFreeId = Vocabulary.TokenToId.Values.Max() + 1;
+        InitialSpecialTokens = new SpecialTokens
+        {
+            UnkToken = specialTokens.UnkToken, PadToken = specialTokens.PadToken, ClsToken = specialTokens.ClsToken,
+            SepToken = specialTokens.SepToken, MaskToken = specialTokens.MaskToken, BosToken = specialTokens.BosToken,
+            EosToken = specialTokens.EosToken, AdditionalSpecialTokens = new List<string>(specialTokens.AdditionalSpecialTokens),
+        };
         AddedTokens = addedTokens?.ToArray() ?? Array.Empty<SentencePieceAddedToken>();
         _prependBos = prependBos;
         _appendEos = appendEos;
@@ -88,6 +95,8 @@ public class SentencePieceModelTokenizer : TokenizerBase
 
     // What a saved model records besides the SentencePiece model.
     internal int ExtraIds { get; }
+    internal int FirstFreeId { get; }
+    internal SpecialTokens InitialSpecialTokens { get; }
     internal IReadOnlyList<SentencePieceAddedToken> AddedTokens { get; }
     internal bool PrependBos => _prependBos;
     internal bool AppendEos => _appendEos;

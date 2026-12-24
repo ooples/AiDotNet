@@ -128,18 +128,97 @@ public sealed class TokenizerStateTests : IDisposable
     }
 
     [Fact]
+    public void Unigram_AddedTokensMatchInTwoPassesAndRetainTheirOriginalSpans()
+    {
+        const string json = """
+            {
+              "normalizer":{"type":"Lowercase"},
+              "added_tokens":[
+                {"id":8,"content":"A","normalized":false},
+                {"id":9,"content":"A!","normalized":true},
+                {"id":10,"content":"<mask>","normalized":true,"lstrip":true,"rstrip":true},
+                {"id":11,"content":"ab","normalized":true,"single_word":true}
+              ],
+              "decoder":{"type":"ByteFallback"},
+              "model":{"type":"Unigram","unk_id":0,"byte_fallback":true,
+                "vocab":[["<unk>",0],["a",-1],["b",-1],["!",-1],["<0xC3>",-1],["<0xA9>",-1]]}
+            }
+            """;
+        var tokenizer = HuggingFaceTokenizerLoader.LoadFromDirectory(Folder(("tokenizer.json", json)));
+        var options = new EncodingOptions { ReturnOffsets = true, AddSpecialTokens = false };
+        Assert.Equal(new[] { 8, 3 }, tokenizer.Encode("A!", options).TokenIds);
+        Assert.Equal(new[] { 9 }, tokenizer.Encode("a!", options).TokenIds);
+        Assert.Equal(new[] { 11 }, tokenizer.Encode("ab", options).TokenIds);
+        Assert.Equal(new[] { 2, 1, 2 }, tokenizer.Encode("bab", options).TokenIds);
+        var masked = tokenizer.Encode("a <MaSK> b", options);
+        Assert.Equal(new[] { 1, 10, 2 }, masked.TokenIds);
+        Assert.Equal(new[] { (0, 1), (1, 9), (9, 10) }, masked.Offsets);
+        Assert.Equal("\u00e9", tokenizer.Decode(tokenizer.Encode("\u00e9", options).TokenIds));
+    }
+
+    [Theory]
+    [InlineData("""{"type":"Metaspace","replacement":"\u2581","prepend_scheme":"always"}""", "a b")]
+    [InlineData("""{"type":"Metaspace","replacement":"\u2581","prepend_scheme":"never"}""", " a b")]
+    [InlineData("""{"type":"Sequence","decoders":[{"type":"Replace","pattern":{"String":"\u2581"},"content":"_"},{"type":"Fuse"},{"type":"Strip","content":"_","start":1,"stop":0}]}""", "a_b")]
+    public void Unigram_DecodesWithTheStagesOfItsFile(string decoder, string expected)
+    {
+        string json = """{"decoder":DECODER,"model":{"type":"Unigram","unk_id":0,"vocab":[["<unk>",0],["\u2581a",-1],["\u2581b",-1]]}}"""
+            .Replace("DECODER", decoder);
+        var tokenizer = HuggingFaceTokenizerLoader.LoadFromDirectory(Folder(("tokenizer.json", json)));
+        Assert.Equal(expected, tokenizer.Decode(new List<int> { 1, 2 }));
+        Assert.Equal(expected, Stored(tokenizer).Decode(new List<int> { 1, 2 }));
+    }
+
+    [Fact]
+    public void CaseInsensitivePhonemeRulesSurviveAndCustomVocabulariesAreRejected()
+    {
+        var rules = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Cat"] = "k t" };
+        var tokenizer = new PhonemeTokenizer(Words("<unk>", "k", "t"), rules, Specials());
+        Assert.Equal(new[] { "k", "t" }, Stored(tokenizer).Tokenize("cat"));
+        Assert.Throws<NotSupportedException>(() => TokenizerState.From(new WordPieceTokenizer(new OwnVocabulary(), Specials())));
+    }
+
+    private sealed class OwnVocabulary : Vocabulary { }
+
+    [Theory]
+    [InlineData("left", "[]")]
+    [InlineData("right", "[]")]
+    [InlineData("ranks", "[]")]
+    [InlineData("ranks", "{")]
+    [InlineData("bosToken", null)]
+    public void IncompleteBpeSettingsAreRejected(string key, string? value)
+    {
+        var merges = new Dictionary<(string, string), int> { [("a", "t")] = 1 };
+        var saved = TokenizerState.From(new BpeTokenizer(Characters("<unk>"), merges, Specials()));
+        if (value is null) saved.Settings.Remove(key);
+        else saved.Settings[key] = value;
+        Assert.Throws<InvalidDataException>(() => saved.ToTokenizer());
+    }
+
+    [Fact]
     public void SentencePieceModels_ComeBackWithTheirAddedTokens()
     {
         const string t5 = "AiDotNet.Tokenization.t5_spiece.model.gz";
         using var stream = AiDotNet.Helpers.EmbeddedData.Open(t5) ?? throw new InvalidDataException(t5);
         var model = SentencePieceModel.FromGzip(stream);
-        ComesBack(new SentencePieceModelTokenizer(model, new SpecialTokens
+        var bytes = (byte[])model.Data.Clone();
+        var original = new SentencePieceModel(bytes);
+        bytes[0] ^= 1;
+        Assert.Equal(model.Data, original.Data);
+        var tokenizer = new SentencePieceModelTokenizer(original, new SpecialTokens
         {
             UnkToken = "<unk>", PadToken = "<pad>", EosToken = "</s>", BosToken = "", ClsToken = "", SepToken = "", MaskToken = "",
         }, extraIds: 100, prependBos: false, appendEos: true, addedTokens: new[]
         {
             new SentencePieceAddedToken("<mark>", 32100, special: true), new SentencePieceAddedToken("</mark>", 32101, special: false),
-        }));
+        });
+        tokenizer.Vocabulary.AddToken("<added>");
+        tokenizer.SpecialTokens.PadToken = "<new-pad>";
+        tokenizer.Vocabulary.AddToken(tokenizer.SpecialTokens.PadToken);
+        ComesBack(tokenizer);
+        var saved = TokenizerState.From(tokenizer);
+        saved.Settings["addedIds"] = "[]";
+        Assert.Throws<InvalidDataException>(() => saved.ToTokenizer());
     }
 
     private sealed class OwnTokenizer : TokenizerBase

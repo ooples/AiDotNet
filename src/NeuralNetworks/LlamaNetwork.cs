@@ -32,6 +32,9 @@ internal enum LlamaLoraTargets
 /// <summary>The shape of a LLaMA decoder; the defaults are LLaMA 2 7B (Vicuna-7B v1.5).</summary>
 internal sealed record LlamaConfiguration
 {
+    /// <summary>The padding token, whose embedding starts at zero (null: none).</summary>
+    public int? PaddingToken { get; init; }
+
     /// <summary>Token vocabulary; 0 builds no token table and no <c>lm_head</c>, a bare <c>LlamaModel</c> whose input
     /// embeddings come from elsewhere.</summary>
     public int VocabSize { get; init; } = 32000;
@@ -908,10 +911,10 @@ internal sealed partial class LlamaNetwork<T>
     /// <summary>The reference initialization (Hugging Face <c>LlamaPreTrainedModel._init_weights</c>): linear weights and
     /// embeddings N(0, 0.02²), RMSNorm weights 1; and peft's for LoRA: A uniform in ±1/√Hidden (Kaiming with a = √5), B
     /// zero, so a new adapter leaves the model unchanged.</summary>
-    public void InitializeLikeReference(Random random) => LoadTorchWeights(InitialWeights(random));
+    public void InitializeLikeReference(Random random) => LoadTorchWeights(InitialWeights(random, Configuration.PaddingToken));
 
-    /// <summary>The weights <see cref="InitializeLikeReference"/> loads.</summary>
-    internal static AiDotNet.ModelLoading.TorchTensorSource InitialWeights(Random random)
+    /// <summary>The weights <see cref="InitializeLikeReference"/> loads; the padding token's embedding is zero.</summary>
+    internal static AiDotNet.ModelLoading.TorchTensorSource InitialWeights(Random random, int? paddingToken = null)
     {
         double Normal() => Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
         // Generated run by run straight into the layers, in the order the reference draws them.
@@ -932,6 +935,9 @@ internal sealed partial class LlamaNetwork<T>
             }
             bool norm = name.EndsWith("layernorm.weight", StringComparison.Ordinal) || name.EndsWith("norm.weight", StringComparison.Ordinal);
             for (int i = 0; i < values.Length; i++) values[i] = norm ? 1.0 : 0.02 * Normal();
+            if (paddingToken is not { } padding || !name.EndsWith("embed_tokens.weight", StringComparison.Ordinal)) return;
+            for (int i = 0; i < values.Length; i++)
+                if ((offset + i) / shape[1] == padding) values[i] = 0;
         });
     }
 }
