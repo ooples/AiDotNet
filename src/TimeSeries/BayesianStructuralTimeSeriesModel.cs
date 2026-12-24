@@ -365,8 +365,16 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
     // The weight of each variance's prior, in observations (Scott and Varian's default).
     private const double PriorWeight = 0.01;
 
-    private bool? _fittedTrend;
-    private bool HasSlope => _fittedTrend ?? _bayesianOptions.IncludeTrend;
+    // One with a slope, zero without, minus one until a fit or a file sets it: nullable fields are not saved.
+    private int _fittedTrend = -1;
+    private bool HasSlope => _fittedTrend < 0 ? _bayesianOptions.IncludeTrend : _fittedTrend == 1;
+
+    /// <inheritdoc/>
+    private protected override void ClearStateBeforeRestore()
+    {
+        base.ClearStateBeforeRestore();
+        _fittedTrend = -1;
+    }
 
     // Where the states of seasonal `index` start; with the number of periods, where the regression starts.
     private int SeasonalStart(int index)
@@ -909,7 +917,7 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
     /// </remarks>
     public override void Reset()
     {
-        _fittedTrend = null;
+        _fittedTrend = -1;
         _periods = Array.Empty<int>();
         _variances = Array.Empty<double>();
         _regressorScales = Array.Empty<double>();
@@ -970,7 +978,7 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
             throw new ArgumentException("Input matrix rows must match output vector length.");
         }
 
-        _fittedTrend = _bayesianOptions.IncludeTrend;
+        _fittedTrend = _bayesianOptions.IncludeTrend ? 1 : 0;
         _trainingSeries = y.Clone();
         double[] series = ArimaEstimation.ToDoubles(y);
         double[][] regressors = RegressorColumns(x, HasTimeAxis);
