@@ -159,7 +159,7 @@ public partial class AdamWOptimizer<T, TInput, TOutput>
     {
         var slot = GetOrCreateCompressedSlot(param);
         float lr = (float)NumOps.ToDouble(CurrentLearningRate);
-        float b1 = (float)_options.Beta1, b2 = (float)_options.Beta2, eps = (float)_options.Epsilon, wd = (float)_options.WeightDecay;
+        float b1 = (float)_options.Beta1, b2 = (float)_options.Beta2, eps = (float)_options.Epsilon, wd = (float)WeightDecayOf(param, _options.WeightDecay);
         var p = (Tensor<float>)(object)param;
         var g = (Tensor<float>)(object)grad;
 
