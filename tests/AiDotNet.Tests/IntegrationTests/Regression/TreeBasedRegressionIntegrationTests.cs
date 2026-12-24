@@ -209,11 +209,16 @@ public class TreeBasedRegressionIntegrationTests
         var fromMatrix = new DecisionTreeRegression<double>(options);
         fromMatrix.Train(x.GetRows(bootstrap), y.GetElements(bootstrap));
         var fromColumns = new DecisionTreeRegression<double>(options);
-        fromColumns.TrainOnColumns(
-            DecisionTreeRegression<double>.ToColumns(x), DecisionTreeRegression<double>.ToDoubles(y), bootstrap);
+        var columns = DecisionTreeRegression<double>.ToColumns(x);
+        var target = DecisionTreeRegression<double>.ToDoubles(y);
+        fromColumns.TrainOnColumns(columns, target, bootstrap);
+        Assert.Equal(options.Seed, fromColumns.UsedSeed);
 
         var expected = fromMatrix.Predict(x);
         var actual = fromColumns.Predict(x);
+        // Fitting the same instance again must restart its seeded feature draws.
+        fromColumns.TrainOnColumns(columns, target, bootstrap);
+        Assert.Equal(actual.ToArray(), fromColumns.Predict(x).ToArray());
         for (int i = 0; i < rows; i++)
         {
             Assert.Equal(expected[i], actual[i]);
