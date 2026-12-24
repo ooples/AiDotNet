@@ -329,6 +329,7 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
         Seed = other.Seed;
 
         // Time-series settings.
+        NumFeatures = other.NumFeatures;
         LagOrder = other.LagOrder;
         IncludeTrend = other.IncludeTrend;
         Trend = other.Trend;

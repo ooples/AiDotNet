@@ -527,4 +527,82 @@ public class ProphetReferenceTests
             new ProphetOptions<double, Matrix<double>, Vector<double>> { CountryHolidays = "US" });
         Assert.Contains("1970", Assert.Throws<ArgumentException>(() => years.Train(Days(n, 0.0), WeeklySeries(n, 5))).Message);
     }
+
+    [Fact]
+    public void A_first_value_that_is_missing_does_not_move_the_forecast()
+    {
+        const int n = 40;
+        Vector<double> y = WeeklySeries(n, 6);
+        y[0] = double.NaN;
+        var model = new ProphetModel<double, Matrix<double>, Vector<double>>();
+        model.Train(Days(n), y);
+
+        Assert.Equal(model.Predict(Days(3, 43831.0 + n)).ToArray(), model.Forecast(y, 3).ToArray());
+        var restored = new ProphetModel<double, Matrix<double>, Vector<double>>();
+        restored.Deserialize(model.Serialize());
+        Assert.Equal(model.Forecast(y, 3).ToArray(), restored.Forecast(y, 3).ToArray());
+    }
+
+    [Fact]
+    public void A_row_without_a_value_may_lack_its_regressor_and_other_rows_are_named_as_given()
+    {
+        const int n = 60;
+        Vector<double> y = WeeklySeries(n, 7);
+        var x = new Matrix<double>(n, 2);
+        for (int i = 0; i < n; i++) (x[i, 0], x[i, 1]) = (43831.0 + i, Math.Cos(i));
+        (y[0], x[0, 1]) = (double.NaN, double.NaN);
+        var options = new ProphetOptions<double, Matrix<double>, Vector<double>>
+        {
+            Regressors = new List<ProphetRegressor> { new() }, EnableAnomalyDetection = true,
+        };
+        var model = new ProphetModel<double, Matrix<double>, Vector<double>>(options);
+        model.Train(x, y);
+        Assert.False(double.IsNaN(model.GetAnomalyThreshold()));
+
+        x[3, 1] = double.NaN;
+        var error = Assert.Throws<ArgumentException>(
+            () => new ProphetModel<double, Matrix<double>, Vector<double>>(options).Train(x, y));
+        Assert.Contains("in row 3;", error.Message);
+    }
+
+    [Fact]
+    public void A_yearly_order_somebody_set_is_used_as_given()
+    {
+        const int months = 60;
+        ProphetModel<double, Matrix<double>, Vector<double>> Fitted(ProphetOptions<double, Matrix<double>, Vector<double>> options, double step)
+        {
+            var model = new ProphetModel<double, Matrix<double>, Vector<double>>(options);
+            model.Train(Days(months, step: step), WeeklySeries(months, 8));
+            return model;
+        }
+
+        int Coefficients(ProphetOptions<double, Matrix<double>, Vector<double>> options) => Fitted(options, 30.0).GetParameters().Length;
+
+        int automatic = Coefficients(new ProphetOptions<double, Matrix<double>, Vector<double>>());
+        var chosen = new ProphetOptions<double, Matrix<double>, Vector<double>> { YearlyFourierOrder = 10, NumFeatures = 3 };
+        Assert.Equal(automatic + 8, Coefficients(chosen));
+        var copy = new ProphetOptions<double, Matrix<double>, Vector<double>>(chosen);
+        Assert.Equal(automatic + 8, Coefficients(copy));
+        Assert.Equal(3, copy.NumFeatures);
+        Assert.Equal(automatic, Coefficients(new ProphetOptions<double, Matrix<double>, Vector<double>>(new())));
+
+        Assert.Throws<ArgumentException>(
+            () => Fitted(new ProphetOptions<double, Matrix<double>, Vector<double>> { YearlySeasonality = true }, 200.0));
+    }
+
+    [Fact]
+    public void A_short_warm_up_keeps_the_step_it_found()
+    {
+        // A normal density of standard deviation 0.001: with a step of 1 every trajectory diverges and every draw is the start.
+        double Density(double[] point, double[] gradient)
+        {
+            gradient[0] = -point[0] * 1e6;
+            return -0.5 * point[0] * point[0] * 1e6;
+        }
+
+        double[][]? draws = new NoUTurnSampler(Density, 1, new Random(3)).Run(new[] { 0.0005 }, 9, 40, default);
+
+        Assert.NotNull(draws);
+        Assert.True((draws ?? Array.Empty<double[]>()).Select(draw => draw[0]).Distinct().Count() > 20);
+    }
 }
