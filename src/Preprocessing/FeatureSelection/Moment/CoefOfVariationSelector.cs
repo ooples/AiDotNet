@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -62,6 +68,12 @@ public class CoefOfVariationSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
         if (n == 0)
             throw new InvalidOperationException("At least one sample is required to compute the coefficient of variation.");
 
+        if (TryFitDirectCpu(data, n, p))
+        {
+            IsFitted = true;
+            return;
+        }
+
         var engine = Engine;
         var x = Tensor<T>.FromMatrix(data);
         var mean = FilterStatisticTensorOps.ColumnMeans(x);
@@ -93,6 +105,142 @@ public class CoefOfVariationSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
         IsFitted = true;
     }
 
+    private bool TryFitDirectCpu(Matrix<T> data, int n, int p)
+    {
+        if (Engine.GetType() != typeof(CpuEngine) || GraphMode.IsActive || GradientTape<T>.Current is not null)
+        {
+            return false;
+        }
+
+        bool isDouble = typeof(T) == typeof(double);
+        if (!isDouble && typeof(T) != typeof(float))
+        {
+            return false;
+        }
+
+        var scoresVec = new Vector<T>(p);
+        if (p == 0)
+        {
+            _cvValues = scoresVec;
+            _selectedIndices = Array.Empty<int>();
+            return true;
+        }
+
+        var scoresArr = scoresVec.AsWritableSpan();
+        var dataSpan = data.AsSpan();
+        double[] cvVals = ArrayPool<double>.Shared.Rent(p);
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+        double invN = 1.0 / n;
+
+        try
+        {
+            if (isDouble)
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoresArr));
+
+                for (int j = 0; j < p; j++)
+                {
+                    double sum = 0.0;
+                    for (int i = 0; i < n; i++) sum += Unsafe.Add(ref dRef, i * p + j);
+                    double mean = sum * invN;
+                    double absMean = Math.Abs(mean);
+                    double cv = 0.0;
+                    if (absMean > 1e-10)
+                    {
+                        double ss = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double dx = Unsafe.Add(ref dRef, i * p + j) - mean;
+                            ss += dx * dx;
+                        }
+
+                        cv = Math.Sqrt(ss * invN) / absMean;
+                    }
+
+                    Unsafe.Add(ref sRef, j) = cv;
+                    cvVals[j] = cv;
+                    order[j] = j;
+                }
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoresArr));
+
+                for (int j = 0; j < p; j++)
+                {
+                    double sum = 0.0;
+                    for (int i = 0; i < n; i++) sum += Unsafe.Add(ref dRef, i * p + j);
+                    double mean = sum * invN;
+                    double absMean = Math.Abs(mean);
+                    float cv = 0f;
+                    if (absMean > 1e-10)
+                    {
+                        double ss = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double dx = Unsafe.Add(ref dRef, i * p + j) - mean;
+                            ss += dx * dx;
+                        }
+
+                        cv = (float)(Math.Sqrt(ss * invN) / absMean);
+                    }
+
+                    Unsafe.Add(ref sRef, j) = cv;
+                    cvVals[j] = cv;
+                    order[j] = j;
+                }
+            }
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            if (_preferHighCV)
+            {
+                Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
+                {
+                    int cmp = cvVals[b].CompareTo(cvVals[a]);
+                    return cmp != 0 ? cmp : a.CompareTo(b);
+                }));
+
+                var selected = new int[numToSelect];
+                Array.Copy(order, 0, selected, 0, numToSelect);
+                Array.Sort(selected);
+                _selectedIndices = selected;
+            }
+            else
+            {
+                int candCount = 0;
+                for (int j = 0; j < p; j++)
+                {
+                    if (cvVals[j] > 1e-10)
+                    {
+                        order[candCount++] = j;
+                    }
+                }
+
+                Array.Sort(order, 0, candCount, Comparer<int>.Create((a, b) =>
+                {
+                    int cmp = cvVals[a].CompareTo(cvVals[b]);
+                    return cmp != 0 ? cmp : a.CompareTo(b);
+                }));
+
+                int take = Math.Min(numToSelect, candCount);
+                var selected = new int[take];
+                Array.Copy(order, 0, selected, 0, take);
+                Array.Sort(selected);
+                _selectedIndices = selected;
+            }
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(cvVals);
+            ArrayPool<int>.Shared.Return(order);
+        }
+
+        _cvValues = scoresVec;
+        return true;
+    }
+
     public new Matrix<T> FitTransform(Matrix<T> data)
     {
         Fit(data);
@@ -104,6 +252,48 @@ public class CoefOfVariationSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("CoefOfVariationSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rows = data.Rows;
+            int srcCols = data.Columns;
+            int dstCols = _selectedIndices.Length;
+            var result = new Matrix<T>(rows, dstCols);
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < rows; i++)
+                {
+                    int srcRow = i * srcCols;
+                    int dstRow = i * dstCols;
+                    for (int k = 0; k < dstCols; k++)
+                    {
+                        Unsafe.Add(ref dstRef, dstRow + k) = Unsafe.Add(ref srcRef, srcRow + _selectedIndices[k]);
+                    }
+                }
+            }
+            else
+            {
+                ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < rows; i++)
+                {
+                    int srcRow = i * srcCols;
+                    int dstRow = i * dstCols;
+                    for (int k = 0; k < dstCols; k++)
+                    {
+                        Unsafe.Add(ref dstRef, dstRow + k) = Unsafe.Add(ref srcRef, srcRow + _selectedIndices[k]);
+                    }
+                }
+            }
+
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

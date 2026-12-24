@@ -1,5 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -88,6 +93,12 @@ public class TextFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         int n = data.Rows;
         int p = data.Columns;
 
+        if (TryFitDirectCpu(data, target, n, p))
+        {
+            IsFitted = true;
+            return;
+        }
+
         var engine = Engine;
         var X = Tensor<T>.FromMatrix(data);
         var y = Tensor<T>.FromVector(target);
@@ -132,6 +143,349 @@ public class TextFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         }
 
         IsFitted = true;
+    }
+
+    private bool TryFitDirectCpu(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        if (Engine.GetType() != typeof(CpuEngine) || GraphMode.IsActive || GradientTape<T>.Current is not null)
+        {
+            return false;
+        }
+
+        bool isDouble = typeof(T) == typeof(double);
+        if (!isDouble && typeof(T) != typeof(float))
+        {
+            return false;
+        }
+
+        var dfVec = new Vector<T>(p);
+        var scoreVec = new Vector<T>(p);
+        var dfSpan = dfVec.AsWritableSpan();
+        var scoreSpan = scoreVec.AsWritableSpan();
+        var dataSpan = data.AsSpan();
+        var targetSpan = target.AsSpan();
+
+        byte[] candMask = ArrayPool<byte>.Shared.Rent(p);
+        double[] scoreVals = ArrayPool<double>.Shared.Rent(p);
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+        double invN = 1.0 / n;
+
+        int[]? classIdx = null;
+        int[]? classTotals = null;
+        int[]? obsPresent = null;
+        double[]? yc = null;
+        int classCount = 0;
+        double syy = 0.0;
+
+        try
+        {
+            if (_useChiSquare)
+            {
+                classIdx = ArrayPool<int>.Shared.Rent(n);
+                var classMap = new Dictionary<double, int>();
+                if (isDouble)
+                {
+                    ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double tv = Unsafe.Add(ref tRef, i);
+                        if (!classMap.TryGetValue(tv, out int c))
+                        {
+                            c = classCount++;
+                            classMap.Add(tv, c);
+                        }
+
+                        classIdx[i] = c;
+                    }
+                }
+                else
+                {
+                    ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double tv = Unsafe.Add(ref tRef, i);
+                        if (!classMap.TryGetValue(tv, out int c))
+                        {
+                            c = classCount++;
+                            classMap.Add(tv, c);
+                        }
+
+                        classIdx[i] = c;
+                    }
+                }
+
+                classTotals = ArrayPool<int>.Shared.Rent(Math.Max(1, classCount));
+                obsPresent = ArrayPool<int>.Shared.Rent(Math.Max(1, classCount));
+                Array.Clear(classTotals, 0, classCount);
+                for (int i = 0; i < n; i++)
+                {
+                    classTotals[classIdx[i]]++;
+                }
+            }
+            else
+            {
+                yc = ArrayPool<double>.Shared.Rent(n);
+                double ySum = 0.0;
+                if (isDouble)
+                {
+                    ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                    for (int i = 0; i < n; i++) ySum += Unsafe.Add(ref tRef, i);
+                    double yMean = ySum * invN;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dy = Unsafe.Add(ref tRef, i) - yMean;
+                        yc[i] = dy;
+                        syy += dy * dy;
+                    }
+                }
+                else
+                {
+                    ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                    for (int i = 0; i < n; i++) ySum += Unsafe.Add(ref tRef, i);
+                    double yMean = ySum * invN;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dy = Unsafe.Add(ref tRef, i) - yMean;
+                        yc[i] = dy;
+                        syy += dy * dy;
+                    }
+                }
+            }
+
+            double sqrtSyy = syy > 1e-10 ? Math.Sqrt(syy) : 0.0;
+            double minDf = isDouble ? _minDocumentFrequency : (float)_minDocumentFrequency;
+            double maxDf = isDouble ? _maxDocumentFrequency : (float)_maxDocumentFrequency;
+
+            if (isDouble)
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double dfRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dfSpan));
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoreSpan));
+
+                for (int j = 0; j < p; j++)
+                {
+                    order[j] = j;
+                    int docCount = 0;
+                    if (_useChiSquare && classIdx is not null && classTotals is not null && obsPresent is not null)
+                    {
+                        Array.Clear(obsPresent, 0, classCount);
+                        for (int i = 0; i < n; i++)
+                        {
+                            if (Unsafe.Add(ref dRef, i * p + j) > 0.0)
+                            {
+                                docCount++;
+                                obsPresent[classIdx[i]]++;
+                            }
+                        }
+
+                        double df = docCount * invN;
+                        Unsafe.Add(ref dfRef, j) = df;
+                        bool inBand = df >= minDf && df <= maxDf;
+                        candMask[j] = inBand ? (byte)1 : (byte)0;
+
+                        double chi2 = 0.0;
+                        if (inBand)
+                        {
+                            int absentCount = n - docCount;
+                            for (int c = 0; c < classCount; c++)
+                            {
+                                double ct = classTotals[c];
+                                double expPres = docCount * ct * invN;
+                                if (expPres > 0.0)
+                                {
+                                    double diff = obsPresent[c] - expPres;
+                                    chi2 += (diff * diff) / expPres;
+                                }
+
+                                double expAbs = absentCount * ct * invN;
+                                if (expAbs > 0.0)
+                                {
+                                    double diff = (classTotals[c] - obsPresent[c]) - expAbs;
+                                    chi2 += (diff * diff) / expAbs;
+                                }
+                            }
+                        }
+
+                        Unsafe.Add(ref sRef, j) = chi2;
+                        scoreVals[j] = chi2;
+                    }
+                    else
+                    {
+                        double xSum = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double v = Unsafe.Add(ref dRef, i * p + j);
+                            if (v > 0.0) docCount++;
+                            xSum += v;
+                        }
+
+                        double df = docCount * invN;
+                        Unsafe.Add(ref dfRef, j) = df;
+                        bool inBand = df >= minDf && df <= maxDf;
+                        candMask[j] = inBand ? (byte)1 : (byte)0;
+
+                        double rel = 0.0;
+                        if (inBand && syy > 1e-10 && yc is not null)
+                        {
+                            double xMean = xSum * invN;
+                            double sxx = 0.0;
+                            double sxy = 0.0;
+                            for (int i = 0; i < n; i++)
+                            {
+                                double dx = Unsafe.Add(ref dRef, i * p + j) - xMean;
+                                sxx += dx * dx;
+                                sxy += dx * yc[i];
+                            }
+
+                            if (sxx > 1e-10)
+                            {
+                                rel = Math.Abs(sxy / (Math.Sqrt(sxx) * sqrtSyy));
+                            }
+                        }
+
+                        Unsafe.Add(ref sRef, j) = rel;
+                        scoreVals[j] = rel;
+                    }
+                }
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float dfRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dfSpan));
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoreSpan));
+
+                for (int j = 0; j < p; j++)
+                {
+                    order[j] = j;
+                    int docCount = 0;
+                    if (_useChiSquare && classIdx is not null && classTotals is not null && obsPresent is not null)
+                    {
+                        Array.Clear(obsPresent, 0, classCount);
+                        for (int i = 0; i < n; i++)
+                        {
+                            if (Unsafe.Add(ref dRef, i * p + j) > 0f)
+                            {
+                                docCount++;
+                                obsPresent[classIdx[i]]++;
+                            }
+                        }
+
+                        float df = (float)(docCount * invN);
+                        Unsafe.Add(ref dfRef, j) = df;
+                        bool inBand = df >= (float)minDf && df <= (float)maxDf;
+                        candMask[j] = inBand ? (byte)1 : (byte)0;
+
+                        double chi2 = 0.0;
+                        if (inBand)
+                        {
+                            int absentCount = n - docCount;
+                            for (int c = 0; c < classCount; c++)
+                            {
+                                double ct = classTotals[c];
+                                double expPres = docCount * ct * invN;
+                                if (expPres > 0.0)
+                                {
+                                    double diff = obsPresent[c] - expPres;
+                                    chi2 += (diff * diff) / expPres;
+                                }
+
+                                double expAbs = absentCount * ct * invN;
+                                if (expAbs > 0.0)
+                                {
+                                    double diff = (classTotals[c] - obsPresent[c]) - expAbs;
+                                    chi2 += (diff * diff) / expAbs;
+                                }
+                            }
+                        }
+
+                        float chi2F = (float)chi2;
+                        Unsafe.Add(ref sRef, j) = chi2F;
+                        scoreVals[j] = chi2F;
+                    }
+                    else
+                    {
+                        double xSum = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            float v = Unsafe.Add(ref dRef, i * p + j);
+                            if (v > 0f) docCount++;
+                            xSum += v;
+                        }
+
+                        float df = (float)(docCount * invN);
+                        Unsafe.Add(ref dfRef, j) = df;
+                        bool inBand = df >= (float)minDf && df <= (float)maxDf;
+                        candMask[j] = inBand ? (byte)1 : (byte)0;
+
+                        double rel = 0.0;
+                        if (inBand && syy > 1e-10 && yc is not null)
+                        {
+                            double xMean = xSum * invN;
+                            double sxx = 0.0;
+                            double sxy = 0.0;
+                            for (int i = 0; i < n; i++)
+                            {
+                                double dx = Unsafe.Add(ref dRef, i * p + j) - xMean;
+                                sxx += dx * dx;
+                                sxy += dx * yc[i];
+                            }
+
+                            if (sxx > 1e-10)
+                            {
+                                rel = Math.Abs(sxy / (Math.Sqrt(sxx) * sqrtSyy));
+                            }
+                        }
+
+                        float relF = (float)rel;
+                        Unsafe.Add(ref sRef, j) = relF;
+                        scoreVals[j] = relF;
+                    }
+                }
+            }
+
+            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = scoreVals[b].CompareTo(scoreVals[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+
+            int targetSel = Math.Min(_nFeaturesToSelect, p);
+            var selected = new int[targetSel];
+            int pos = 0;
+            for (int k = 0; k < p && pos < targetSel; k++)
+            {
+                int j = order[k];
+                if (candMask[j] != 0)
+                {
+                    selected[pos++] = j;
+                }
+            }
+
+            for (int k = 0; k < p && pos < targetSel; k++)
+            {
+                int j = order[k];
+                if (candMask[j] == 0)
+                {
+                    selected[pos++] = j;
+                }
+            }
+
+            Array.Sort(selected);
+            _documentFrequencies = dfVec;
+            _featureScores = scoreVec;
+            _selectedIndices = selected;
+            return true;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(candMask);
+            ArrayPool<double>.Shared.Return(scoreVals);
+            ArrayPool<int>.Shared.Return(order);
+            if (classIdx is not null) ArrayPool<int>.Shared.Return(classIdx);
+            if (classTotals is not null) ArrayPool<int>.Shared.Return(classTotals);
+            if (obsPresent is not null) ArrayPool<int>.Shared.Return(obsPresent);
+            if (yc is not null) ArrayPool<double>.Shared.Return(yc);
+        }
     }
 
     /// <summary>
@@ -184,6 +538,48 @@ public class TextFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("TextFeatureSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rows = data.Rows;
+            int srcCols = data.Columns;
+            int dstCols = _selectedIndices.Length;
+            var result = new Matrix<T>(rows, dstCols);
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < rows; i++)
+                {
+                    int srcRow = i * srcCols;
+                    int dstRow = i * dstCols;
+                    for (int k = 0; k < dstCols; k++)
+                    {
+                        Unsafe.Add(ref dstRef, dstRow + k) = Unsafe.Add(ref srcRef, srcRow + _selectedIndices[k]);
+                    }
+                }
+            }
+            else
+            {
+                ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < rows; i++)
+                {
+                    int srcRow = i * srcCols;
+                    int dstRow = i * dstCols;
+                    for (int k = 0; k < dstCols; k++)
+                    {
+                        Unsafe.Add(ref dstRef, dstRow + k) = Unsafe.Add(ref srcRef, srcRow + _selectedIndices[k]);
+                    }
+                }
+            }
+
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -85,6 +91,19 @@ public class ReliefMLC<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixedCoun
 
         var engine = Engine;
 
+        if ((typeof(T) == typeof(double) || typeof(T) == typeof(float)) &&
+            engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            n > 0 &&
+            p > 0 &&
+            nLabels > 0)
+        {
+            FitCpuDirect(data, targets, n, p, nLabels, m, random);
+            IsFitted = true;
+            return;
+        }
+
         // Normalize features by their range; a feature whose range is below 1e-10 is ignored
         var X = Tensor<T>.FromMatrix(data);
         var range = engine.Reshape(engine.TensorSubtract(PreprocessingTensorOps.ColumnMax(X), PreprocessingTensorOps.ColumnMin(X)), new[] { 1, p });
@@ -157,7 +176,335 @@ public class ReliefMLC<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixedCoun
         if (_selectedIndices is null)
             throw new InvalidOperationException("ReliefMLC has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+            return SelectColumnsDirect(data, _selectedIndices);
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuDirect(Matrix<T> data, Matrix<T> targets, int n, int p, int nLabels, int m, Random random)
+    {
+        int np = n * p;
+        int k = Math.Min(_nNeighbors, Math.Max(n - 1, 0));
+
+        var scaled = ArrayPool<double>.Shared.Rent(np);
+        var minVals = ArrayPool<double>.Shared.Rent(p);
+        var maxVals = ArrayPool<double>.Shared.Rent(p);
+        var binLabels = ArrayPool<byte>.Shared.Rent(n * nLabels);
+        var labelCounts = ArrayPool<int>.Shared.Rent(n);
+        var weights = ArrayPool<double>.Shared.Rent(p);
+        double[]? heapD = k > 0 ? ArrayPool<double>.Shared.Rent(k) : null;
+        int[]? heapI = k > 0 ? ArrayPool<int>.Shared.Rent(k) : null;
+
+        try
+        {
+            for (int j = 0; j < p; j++)
+            {
+                minVals[j] = double.PositiveInfinity;
+                maxVals[j] = double.NegativeInfinity;
+                weights[j] = 0.0;
+            }
+
+            var dataSpan = data.AsSpan();
+            var targetSpan = targets.AsSpan();
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double v = Unsafe.Add(ref xRef, rowBase + j);
+                        scaled[rowBase + j] = v;
+                        if (v < minVals[j]) minVals[j] = v;
+                        if (v > maxVals[j]) maxVals[j] = v;
+                    }
+                }
+
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int rowBase = i * nLabels;
+                    int cnt = 0;
+                    for (int l = 0; l < nLabels; l++)
+                    {
+                        byte b = Unsafe.Add(ref tRef, rowBase + l) > 0.5 ? (byte)1 : (byte)0;
+                        binLabels[rowBase + l] = b;
+                        cnt += b;
+                    }
+                    labelCounts[i] = cnt;
+                }
+            }
+            else
+            {
+                ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double v = Unsafe.Add(ref xRef, rowBase + j);
+                        scaled[rowBase + j] = v;
+                        if (v < minVals[j]) minVals[j] = v;
+                        if (v > maxVals[j]) maxVals[j] = v;
+                    }
+                }
+
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int rowBase = i * nLabels;
+                    int cnt = 0;
+                    for (int l = 0; l < nLabels; l++)
+                    {
+                        byte b = Unsafe.Add(ref tRef, rowBase + l) > 0.5f ? (byte)1 : (byte)0;
+                        binLabels[rowBase + l] = b;
+                        cnt += b;
+                    }
+                    labelCounts[i] = cnt;
+                }
+            }
+
+            // Reuse minVals as scale factor (1/range or 0 if range < 1e-10)
+            for (int j = 0; j < p; j++)
+            {
+                double r = maxVals[j] - minVals[j];
+                minVals[j] = r >= 1e-10 ? 1.0 / r : 0.0;
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                int rowBase = i * p;
+                for (int j = 0; j < p; j++)
+                    scaled[rowBase + j] *= minVals[j];
+            }
+
+            var sampleIndices = Enumerable.Range(0, n).OrderBy(_ => random.Next()).Take(m).ToArray();
+
+            if (k > 0 && heapD is not null && heapI is not null)
+            {
+                for (int sIdx = 0; sIdx < sampleIndices.Length; sIdx++)
+                {
+                    int ri = sampleIndices[sIdx];
+                    int riBase = ri * p;
+                    int count = 0;
+
+                    for (int j = 0; j < n; j++)
+                    {
+                        if (j == ri)
+                            continue;
+
+                        int jBase = j * p;
+                        double d2 = 0.0;
+                        for (int col = 0; col < p; col++)
+                        {
+                            double diff = scaled[jBase + col] - scaled[riBase + col];
+                            d2 += diff * diff;
+                        }
+
+                        if (count < k)
+                        {
+                            int pos = count++;
+                            while (pos > 0)
+                            {
+                                int parent = (pos - 1) >> 1;
+                                double pd = heapD[parent];
+                                int pi = heapI[parent];
+                                if (pd > d2 || (pd == d2 && pi > j))
+                                    break;
+                                heapD[pos] = pd;
+                                heapI[pos] = pi;
+                                pos = parent;
+                            }
+                            heapD[pos] = d2;
+                            heapI[pos] = j;
+                        }
+                        else if (d2 < heapD[0] || (d2 == heapD[0] && j < heapI[0]))
+                        {
+                            int pos = 0;
+                            while (true)
+                            {
+                                int left = (pos << 1) + 1;
+                                if (left >= k)
+                                    break;
+                                int worst = left;
+                                int right = left + 1;
+                                if (right < k && (heapD[right] > heapD[left] || (heapD[right] == heapD[left] && heapI[right] > heapI[left])))
+                                    worst = right;
+                                double wd = heapD[worst];
+                                int wi = heapI[worst];
+                                if (d2 > wd || (d2 == wd && j > wi))
+                                    break;
+                                heapD[pos] = wd;
+                                heapI[pos] = wi;
+                                pos = worst;
+                            }
+                            heapD[pos] = d2;
+                            heapI[pos] = j;
+                        }
+                    }
+
+                    int riLabelBase = ri * nLabels;
+                    int riCount = labelCounts[ri];
+                    for (int h = 0; h < count; h++)
+                    {
+                        int nb = heapI[h];
+                        int nbLabelBase = nb * nLabels;
+                        int inter = 0;
+                        for (int l = 0; l < nLabels; l++)
+                            inter += binLabels[riLabelBase + l] & binLabels[nbLabelBase + l];
+                        int union = riCount + labelCounts[nb] - inter;
+                        double sim = union > 0 ? (double)inter / union : 1.0;
+                        double factor = 1.0 - 2.0 * sim;
+
+                        int nbBase = nb * p;
+                        for (int col = 0; col < p; col++)
+                            weights[col] += factor * Math.Abs(scaled[nbBase + col] - scaled[riBase + col]);
+                    }
+                }
+            }
+
+            double denom = (double)m * _nNeighbors;
+            var wVec = new Vector<T>(p);
+            var wSpan = wVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(wSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double v = weights[j] / denom;
+                    weights[j] = v;
+                    Unsafe.Add(ref outRef, j) = v;
+                }
+            }
+            else
+            {
+                ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(wSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    float v = (float)(weights[j] / denom);
+                    weights[j] = v;
+                    Unsafe.Add(ref outRef, j) = v;
+                }
+            }
+
+            _featureWeights = wVec;
+            int nToSelect = Math.Min(_nFeaturesToSelect, p);
+            _selectedIndices = TopKIndicesSortedDirect(weights, p, nToSelect);
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(scaled);
+            ArrayPool<double>.Shared.Return(minVals);
+            ArrayPool<double>.Shared.Return(maxVals);
+            ArrayPool<byte>.Shared.Return(binLabels);
+            ArrayPool<int>.Shared.Return(labelCounts);
+            ArrayPool<double>.Shared.Return(weights);
+            if (heapD is not null)
+                ArrayPool<double>.Shared.Return(heapD);
+            if (heapI is not null)
+                ArrayPool<int>.Shared.Return(heapI);
+        }
+    }
+
+    private static int[] TopKIndicesSortedDirect(double[] scores, int p, int k)
+    {
+        if (k <= 0 || p <= 0)
+            return Array.Empty<int>();
+        if (k >= p)
+        {
+            var all = new int[p];
+            for (int i = 0; i < p; i++)
+                all[i] = i;
+            return all;
+        }
+
+        var heapVal = ArrayPool<double>.Shared.Rent(k);
+        var heapIdx = ArrayPool<int>.Shared.Rent(k);
+        try
+        {
+            for (int i = 0; i < k; i++)
+            {
+                double v = scores[i];
+                int pos = i;
+                while (pos > 0)
+                {
+                    int parent = (pos - 1) >> 1;
+                    double pv = heapVal[parent];
+                    int pi = heapIdx[parent];
+                    if (pv < v || (pv == v && pi > i))
+                        break;
+                    heapVal[pos] = pv;
+                    heapIdx[pos] = pi;
+                    pos = parent;
+                }
+                heapVal[pos] = v;
+                heapIdx[pos] = i;
+            }
+
+            for (int i = k; i < p; i++)
+            {
+                double v = scores[i];
+                double rootV = heapVal[0];
+                int rootI = heapIdx[0];
+                if (v > rootV || (v == rootV && i < rootI))
+                {
+                    int pos = 0;
+                    while (true)
+                    {
+                        int left = (pos << 1) + 1;
+                        if (left >= k)
+                            break;
+                        int smallest = left;
+                        int right = left + 1;
+                        if (right < k && (heapVal[right] < heapVal[left] || (heapVal[right] == heapVal[left] && heapIdx[right] > heapIdx[left])))
+                            smallest = right;
+                        double sv = heapVal[smallest];
+                        int si = heapIdx[smallest];
+                        if (v < sv || (v == sv && i > si))
+                            break;
+                        heapVal[pos] = sv;
+                        heapIdx[pos] = si;
+                        pos = smallest;
+                    }
+                    heapVal[pos] = v;
+                    heapIdx[pos] = i;
+                }
+            }
+
+            var result = new int[k];
+            Array.Copy(heapIdx, 0, result, 0, k);
+            Array.Sort(result);
+            return result;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(heapVal);
+            ArrayPool<int>.Shared.Return(heapIdx);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsDirect(Matrix<T> data, int[] columns)
+    {
+        int rows = data.Rows;
+        int srcCols = data.Columns;
+        int dstCols = columns.Length;
+        var result = new Matrix<T>(rows, dstCols);
+        if (rows == 0 || dstCols == 0)
+            return result;
+
+        var srcSpan = data.AsSpan();
+        var dstSpan = result.AsWritableSpan();
+        for (int i = 0; i < rows; i++)
+        {
+            int srcRow = i * srcCols;
+            int dstRow = i * dstCols;
+            for (int j = 0; j < dstCols; j++)
+                dstSpan[dstRow + j] = srcSpan[srcRow + columns[j]];
+        }
+        return result;
     }
 
     /// <inheritdoc />

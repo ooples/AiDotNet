@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -68,6 +74,13 @@ public class OutlierRobustSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int n = data.Rows;
         int p = data.Columns;
 
+        if ((typeof(T) == typeof(double) || typeof(T) == typeof(float)) &&
+            Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null && n > 0 && p > 0)
+        {
+            FitCpuDirect(data, target, n, p);
+            return;
+        }
+
         var engine = Engine;
         var x = Tensor<T>.FromMatrix(data);
         var y = engine.Reshape(Tensor<T>.FromVector(target), new[] { n, 1 });
@@ -93,6 +106,337 @@ public class OutlierRobustSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         IsFitted = true;
     }
 
+    private void FitCpuDirect(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        var dataSpan = data.AsSpan();
+        var targetSpan = target.AsSpan();
+
+        double[] colBuf = ArrayPool<double>.Shared.Rent(n);
+        double[] devBuf = ArrayPool<double>.Shared.Rent(n);
+        double[] yVals = ArrayPool<double>.Shared.Rent(n);
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+
+        try
+        {
+            double medPos = 0.5 * (n - 1);
+            int medLo = (int)medPos;
+            int medHi = medLo + 1 < n ? medLo + 1 : medLo;
+            double medFrac = medPos - medLo;
+            double invN = 1.0 / n;
+
+            double yAllMean = 0.0;
+            if (typeof(T) == typeof(double))
+            {
+                ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    double yi = Unsafe.Add(ref yRef, i);
+                    yVals[i] = yi;
+                    yAllMean += yi;
+                }
+            }
+            else
+            {
+                ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    double yi = Unsafe.Add(ref yRef, i);
+                    yVals[i] = yi;
+                    yAllMean += yi;
+                }
+            }
+            yAllMean *= invN;
+
+            double syyAll = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double dy = yVals[i] - yAllMean;
+                syyAll += dy * dy;
+            }
+
+            var scoreVec = new Vector<T>(p);
+            var scoreSpan = scoreVec.AsWritableSpan();
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoreSpan));
+
+                for (int j = 0; j < p; j++)
+                {
+                    double xSumAll = 0.0;
+                    int idx = j;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref xRef, idx);
+                        colBuf[i] = v;
+                        xSumAll += v;
+                        idx += p;
+                    }
+                    double xMeanAll = xSumAll * invN;
+
+                    Array.Sort(colBuf, 0, n);
+                    double med = colBuf[medLo] + medFrac * (colBuf[medHi] - colBuf[medLo]);
+
+                    idx = j;
+                    for (int i = 0; i < n; i++)
+                    {
+                        devBuf[i] = Math.Abs(Unsafe.Add(ref xRef, idx) - med);
+                        idx += p;
+                    }
+                    Array.Sort(devBuf, 0, n);
+                    double scaledMad = 1.4826 * (devBuf[medLo] + medFrac * (devBuf[medHi] - devBuf[medLo]));
+                    bool checkOutliers = scaledMad > 1e-10;
+                    double cutoff = _outlierThreshold * scaledMad;
+
+                    double sxxAll = 0.0;
+                    double sxyAll = 0.0;
+                    int filtCount = 0;
+                    double xSumFilt = 0.0;
+                    double ySumFilt = 0.0;
+
+                    idx = j;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double xij = Unsafe.Add(ref xRef, idx);
+                        double yi = yVals[i];
+                        double dx = xij - xMeanAll;
+                        sxxAll += dx * dx;
+                        sxyAll += dx * (yi - yAllMean);
+
+                        if (!checkOutliers || Math.Abs(xij - med) <= cutoff)
+                        {
+                            filtCount++;
+                            xSumFilt += xij;
+                            ySumFilt += yi;
+                        }
+                        idx += p;
+                    }
+
+                    double denomAll = Math.Sqrt(sxxAll * syyAll);
+                    double corrAll = (n >= 2 && denomAll > 1e-10) ? (sxyAll / denomAll) : 0.0;
+
+                    double corrFilt = 0.0;
+                    if (filtCount >= 3)
+                    {
+                        if (filtCount == n)
+                        {
+                            corrFilt = corrAll;
+                        }
+                        else
+                        {
+                            double invF = 1.0 / filtCount;
+                            double xMeanF = xSumFilt * invF;
+                            double yMeanF = ySumFilt * invF;
+                            double sxxF = 0.0;
+                            double syyF = 0.0;
+                            double sxyF = 0.0;
+                            idx = j;
+                            for (int i = 0; i < n; i++)
+                            {
+                                double xij = Unsafe.Add(ref xRef, idx);
+                                if (!checkOutliers || Math.Abs(xij - med) <= cutoff)
+                                {
+                                    double dx = xij - xMeanF;
+                                    double dy = yVals[i] - yMeanF;
+                                    sxxF += dx * dx;
+                                    syyF += dy * dy;
+                                    sxyF += dx * dy;
+                                }
+                                idx += p;
+                            }
+                            double denomF = Math.Sqrt(sxxF * syyF);
+                            if (denomF > 1e-10)
+                                corrFilt = sxyF / denomF;
+                        }
+                    }
+
+                    double stability = 1.0 - Math.Abs(corrAll - corrFilt);
+                    double sc = Math.Abs(corrAll) * stability;
+                    scores[j] = sc;
+                    Unsafe.Add(ref dstRef, j) = sc;
+                }
+            }
+            else
+            {
+                ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoreSpan));
+
+                for (int j = 0; j < p; j++)
+                {
+                    double xSumAll = 0.0;
+                    int idx = j;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref xRef, idx);
+                        colBuf[i] = v;
+                        xSumAll += v;
+                        idx += p;
+                    }
+                    double xMeanAll = xSumAll * invN;
+
+                    Array.Sort(colBuf, 0, n);
+                    double med = colBuf[medLo] + medFrac * (colBuf[medHi] - colBuf[medLo]);
+
+                    idx = j;
+                    for (int i = 0; i < n; i++)
+                    {
+                        devBuf[i] = Math.Abs(Unsafe.Add(ref xRef, idx) - med);
+                        idx += p;
+                    }
+                    Array.Sort(devBuf, 0, n);
+                    double scaledMad = 1.4826 * (devBuf[medLo] + medFrac * (devBuf[medHi] - devBuf[medLo]));
+                    bool checkOutliers = scaledMad > 1e-10;
+                    double cutoff = _outlierThreshold * scaledMad;
+
+                    double sxxAll = 0.0;
+                    double sxyAll = 0.0;
+                    int filtCount = 0;
+                    double xSumFilt = 0.0;
+                    double ySumFilt = 0.0;
+
+                    idx = j;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double xij = Unsafe.Add(ref xRef, idx);
+                        double yi = yVals[i];
+                        double dx = xij - xMeanAll;
+                        sxxAll += dx * dx;
+                        sxyAll += dx * (yi - yAllMean);
+
+                        if (!checkOutliers || Math.Abs(xij - med) <= cutoff)
+                        {
+                            filtCount++;
+                            xSumFilt += xij;
+                            ySumFilt += yi;
+                        }
+                        idx += p;
+                    }
+
+                    double denomAll = Math.Sqrt(sxxAll * syyAll);
+                    double corrAll = (n >= 2 && denomAll > 1e-10) ? (sxyAll / denomAll) : 0.0;
+
+                    double corrFilt = 0.0;
+                    if (filtCount >= 3)
+                    {
+                        if (filtCount == n)
+                        {
+                            corrFilt = corrAll;
+                        }
+                        else
+                        {
+                            double invF = 1.0 / filtCount;
+                            double xMeanF = xSumFilt * invF;
+                            double yMeanF = ySumFilt * invF;
+                            double sxxF = 0.0;
+                            double syyF = 0.0;
+                            double sxyF = 0.0;
+                            idx = j;
+                            for (int i = 0; i < n; i++)
+                            {
+                                double xij = Unsafe.Add(ref xRef, idx);
+                                if (!checkOutliers || Math.Abs(xij - med) <= cutoff)
+                                {
+                                    double dx = xij - xMeanF;
+                                    double dy = yVals[i] - yMeanF;
+                                    sxxF += dx * dx;
+                                    syyF += dy * dy;
+                                    sxyF += dx * dy;
+                                }
+                                idx += p;
+                            }
+                            double denomF = Math.Sqrt(sxxF * syyF);
+                            if (denomF > 1e-10)
+                                corrFilt = sxyF / denomF;
+                        }
+                    }
+
+                    double stability = 1.0 - Math.Abs(corrAll - corrFilt);
+                    double sc = Math.Abs(corrAll) * stability;
+                    scores[j] = sc;
+                    Unsafe.Add(ref dstRef, j) = (float)sc;
+                }
+            }
+
+            _robustnessScores = scoreVec;
+            _selectedIndices = SelectTopKIndicesSorted(scores, p, Math.Min(_nFeaturesToSelect, p));
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(colBuf);
+            ArrayPool<double>.Shared.Return(devBuf);
+            ArrayPool<double>.Shared.Return(yVals);
+            ArrayPool<double>.Shared.Return(scores);
+        }
+    }
+
+    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k)
+    {
+        if (k <= 0)
+            return [];
+
+        if (k >= p)
+        {
+            var all = new int[p];
+            for (int i = 0; i < p; i++)
+                all[i] = i;
+            return all;
+        }
+
+        var heap = new int[k];
+        for (int i = 0; i < k; i++)
+            heap[i] = i;
+
+        for (int i = (k >> 1) - 1; i >= 0; i--)
+            SiftDownWorst(heap, scores, k, i);
+
+        for (int j = k; j < p; j++)
+        {
+            if (IsBetter(scores[j], j, scores[heap[0]], heap[0]))
+            {
+                heap[0] = j;
+                SiftDownWorst(heap, scores, k, 0);
+            }
+        }
+
+        Array.Sort(heap);
+        return heap;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsBetter(double scoreA, int idxA, double scoreB, int idxB)
+    {
+        if (double.IsNaN(scoreA))
+            return double.IsNaN(scoreB) && idxA < idxB;
+        if (double.IsNaN(scoreB))
+            return true;
+        return scoreA > scoreB || (scoreA == scoreB && idxA < idxB);
+    }
+
+    private static void SiftDownWorst(int[] heap, double[] scores, int size, int pos)
+    {
+        int item = heap[pos];
+        double itemScore = scores[item];
+        int half = size >> 1;
+
+        while (pos < half)
+        {
+            int child = (pos << 1) + 1;
+            int right = child + 1;
+            if (right < size && IsBetter(scores[heap[child]], heap[child], scores[heap[right]], heap[right]))
+                child = right;
+
+            if (IsBetter(scores[heap[child]], heap[child], itemScore, item))
+                break;
+
+            heap[pos] = heap[child];
+            pos = child;
+        }
+
+        heap[pos] = item;
+    }
+
     /// <inheritdoc />
     public Matrix<T> FitTransform(Matrix<T> data, Vector<T> target)
     {
@@ -105,6 +449,30 @@ public class OutlierRobustSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("OutlierRobustSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            int rows = data.Rows;
+            int srcCols = data.Columns;
+            int dstCols = _selectedIndices.Length;
+            var result = new Matrix<T>(rows, dstCols);
+            if (rows == 0 || dstCols == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            int[] cols = _selectedIndices;
+
+            for (int i = 0; i < rows; i++)
+            {
+                int srcRow = i * srcCols;
+                int dstRow = i * dstCols;
+                for (int j = 0; j < dstCols; j++)
+                    dstSpan[dstRow + j] = srcSpan[srcRow + cols[j]];
+            }
+
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

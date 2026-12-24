@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -56,6 +62,18 @@ public class CorrelationRemovalSelector<T> : TransformerBase<T, Matrix<T>, Matri
 
         var engine = Engine;
 
+        if ((typeof(T) == typeof(double) || typeof(T) == typeof(float)) &&
+            engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            n >= 2 &&
+            p > 0)
+        {
+            FitCpuDirect(data, n, p);
+            IsFitted = true;
+            return;
+        }
+
         // Correlation matrix (sample covariance over sample std + 1e-10, unit diagonal)
         var correlation = SelectorTensorOps.SampleCorrelationMatrix(Tensor<T>.FromMatrix(data), 1e-10);
         _correlationMatrix = correlation.ToMatrix();
@@ -73,7 +91,176 @@ public class CorrelationRemovalSelector<T> : TransformerBase<T, Matrix<T>, Matri
         if (_selectedIndices is null)
             throw new InvalidOperationException("CorrelationRemovalSelector has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+            return SelectColumnsDirect(data, _selectedIndices);
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuDirect(Matrix<T> data, int n, int p)
+    {
+        var colMajor = ArrayPool<double>.Shared.Rent(p * n);
+        var means = ArrayPool<double>.Shared.Rent(p);
+        var stds = ArrayPool<double>.Shared.Rent(p);
+        var removed = ArrayPool<byte>.Shared.Rent(p);
+
+        try
+        {
+            Array.Clear(means, 0, p);
+            Array.Clear(removed, 0, p);
+
+            var dataSpan = data.AsSpan();
+            double invN = 1.0 / n;
+            double invNm1 = 1.0 / (n - 1);
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                        means[j] += Unsafe.Add(ref xRef, rowBase + j);
+                }
+
+                for (int j = 0; j < p; j++)
+                    means[j] *= invN;
+
+                for (int j = 0; j < p; j++)
+                {
+                    double m = means[j];
+                    double ss = 0.0;
+                    int colBase = j * n;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double c = Unsafe.Add(ref xRef, i * p + j) - m;
+                        colMajor[colBase + i] = c;
+                        ss += c * c;
+                    }
+                    stds[j] = Math.Sqrt(ss * invNm1) + 1e-10;
+                }
+            }
+            else
+            {
+                ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                        means[j] += Unsafe.Add(ref xRef, rowBase + j);
+                }
+
+                for (int j = 0; j < p; j++)
+                    means[j] *= invN;
+
+                for (int j = 0; j < p; j++)
+                {
+                    double m = means[j];
+                    double ss = 0.0;
+                    int colBase = j * n;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double c = Unsafe.Add(ref xRef, i * p + j) - m;
+                        colMajor[colBase + i] = c;
+                        ss += c * c;
+                    }
+                    stds[j] = Math.Sqrt(ss * invNm1) + 1e-10;
+                }
+            }
+
+            var corrMat = new Matrix<T>(p, p);
+            var corrSpan = corrMat.AsWritableSpan();
+            double thresh = typeof(T) == typeof(float) ? (double)(float)_threshold : _threshold;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double cRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(corrSpan));
+                for (int j1 = 0; j1 < p; j1++)
+                {
+                    Unsafe.Add(ref cRef, j1 * p + j1) = 1.0;
+                    int base1 = j1 * n;
+                    double s1 = stds[j1];
+                    bool keep1 = removed[j1] == 0;
+                    for (int j2 = j1 + 1; j2 < p; j2++)
+                    {
+                        int base2 = j2 * n;
+                        double dot = 0.0;
+                        for (int i = 0; i < n; i++)
+                            dot += colMajor[base1 + i] * colMajor[base2 + i];
+                        double r = (dot * invNm1) / (s1 * stds[j2]);
+                        Unsafe.Add(ref cRef, j1 * p + j2) = r;
+                        Unsafe.Add(ref cRef, j2 * p + j1) = r;
+                        if (keep1 && Math.Abs(r) > thresh)
+                            removed[j2] = 1;
+                    }
+                }
+            }
+            else
+            {
+                ref float cRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(corrSpan));
+                for (int j1 = 0; j1 < p; j1++)
+                {
+                    Unsafe.Add(ref cRef, j1 * p + j1) = 1.0f;
+                    int base1 = j1 * n;
+                    double s1 = stds[j1];
+                    bool keep1 = removed[j1] == 0;
+                    for (int j2 = j1 + 1; j2 < p; j2++)
+                    {
+                        int base2 = j2 * n;
+                        double dot = 0.0;
+                        for (int i = 0; i < n; i++)
+                            dot += colMajor[base1 + i] * colMajor[base2 + i];
+                        float rf = (float)((dot * invNm1) / (s1 * stds[j2]));
+                        Unsafe.Add(ref cRef, j1 * p + j2) = rf;
+                        Unsafe.Add(ref cRef, j2 * p + j1) = rf;
+                        if (keep1 && Math.Abs(rf) > thresh)
+                            removed[j2] = 1;
+                    }
+                }
+            }
+
+            _correlationMatrix = corrMat;
+
+            int keptCount = 0;
+            for (int j = 0; j < p; j++)
+                if (removed[j] == 0)
+                    keptCount++;
+
+            var selected = new int[keptCount];
+            int idx = 0;
+            for (int j = 0; j < p; j++)
+                if (removed[j] == 0)
+                    selected[idx++] = j;
+            _selectedIndices = selected;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(colMajor);
+            ArrayPool<double>.Shared.Return(means);
+            ArrayPool<double>.Shared.Return(stds);
+            ArrayPool<byte>.Shared.Return(removed);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsDirect(Matrix<T> data, int[] columns)
+    {
+        int rows = data.Rows;
+        int srcCols = data.Columns;
+        int dstCols = columns.Length;
+        var result = new Matrix<T>(rows, dstCols);
+        if (rows == 0 || dstCols == 0)
+            return result;
+
+        var srcSpan = data.AsSpan();
+        var dstSpan = result.AsWritableSpan();
+        for (int i = 0; i < rows; i++)
+        {
+            int srcRow = i * srcCols;
+            int dstRow = i * dstCols;
+            for (int j = 0; j < dstCols; j++)
+                dstSpan[dstRow + j] = srcSpan[srcRow + columns[j]];
+        }
+        return result;
     }
 
     /// <inheritdoc />

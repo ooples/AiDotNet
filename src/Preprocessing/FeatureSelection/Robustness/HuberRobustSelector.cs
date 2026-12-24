@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -74,6 +80,13 @@ public class HuberRobustSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         int n = data.Rows;
         int p = data.Columns;
 
+        if ((typeof(T) == typeof(double) || typeof(T) == typeof(float)) &&
+            Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null && n > 0 && p > 0)
+        {
+            FitCpuDirect(data, target, n, p);
+            return;
+        }
+
         var engine = Engine;
 
         // Standardize features and target (population std; near-constant ones keep scale 1)
@@ -104,6 +117,261 @@ public class HuberRobustSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         IsFitted = true;
     }
 
+    private void FitCpuDirect(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        var dataSpan = data.AsSpan();
+        var targetSpan = target.AsSpan();
+
+        double[] xStd = ArrayPool<double>.Shared.Rent(n * p);
+        double[] yStd = ArrayPool<double>.Shared.Rent(n);
+        double[] xMeans = ArrayPool<double>.Shared.Rent(p);
+        double[] xInvStds = ArrayPool<double>.Shared.Rent(p);
+        double[] weights = ArrayPool<double>.Shared.Rent(p);
+        double[] gradW = ArrayPool<double>.Shared.Rent(p);
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+
+        try
+        {
+            Array.Clear(xMeans, 0, p);
+            Array.Clear(xInvStds, 0, p);
+            Array.Clear(weights, 0, p);
+
+            double invN = 1.0 / n;
+            double yMean = 0.0;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+
+                for (int i = 0; i < n; i++)
+                {
+                    yMean += Unsafe.Add(ref yRef, i);
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                        xMeans[j] += Unsafe.Add(ref xRef, rowBase + j);
+                }
+                yMean *= invN;
+                for (int j = 0; j < p; j++)
+                    xMeans[j] *= invN;
+
+                double ySumSq = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = Unsafe.Add(ref yRef, i) - yMean;
+                    yStd[i] = dy;
+                    ySumSq += dy * dy;
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double dx = Unsafe.Add(ref xRef, rowBase + j) - xMeans[j];
+                        xStd[rowBase + j] = dx;
+                        xInvStds[j] += dx * dx;
+                    }
+                }
+
+                double ySigma = Math.Sqrt(ySumSq * invN);
+                double invYSigma = ySigma < 1e-10 ? 1.0 : (1.0 / ySigma);
+                for (int i = 0; i < n; i++)
+                    yStd[i] *= invYSigma;
+
+                for (int j = 0; j < p; j++)
+                {
+                    double xSigma = Math.Sqrt(xInvStds[j] * invN);
+                    xInvStds[j] = xSigma < 1e-10 ? 1.0 : (1.0 / xSigma);
+                }
+
+                for (int i = 0; i < n; i++)
+                {
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                        xStd[rowBase + j] *= xInvStds[j];
+                }
+            }
+            else
+            {
+                ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+
+                for (int i = 0; i < n; i++)
+                {
+                    yMean += Unsafe.Add(ref yRef, i);
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                        xMeans[j] += Unsafe.Add(ref xRef, rowBase + j);
+                }
+                yMean *= invN;
+                for (int j = 0; j < p; j++)
+                    xMeans[j] *= invN;
+
+                double ySumSq = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = Unsafe.Add(ref yRef, i) - yMean;
+                    yStd[i] = dy;
+                    ySumSq += dy * dy;
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double dx = Unsafe.Add(ref xRef, rowBase + j) - xMeans[j];
+                        xStd[rowBase + j] = dx;
+                        xInvStds[j] += dx * dx;
+                    }
+                }
+
+                double ySigma = Math.Sqrt(ySumSq * invN);
+                double invYSigma = ySigma < 1e-10 ? 1.0 : (1.0 / ySigma);
+                for (int i = 0; i < n; i++)
+                    yStd[i] *= invYSigma;
+
+                for (int j = 0; j < p; j++)
+                {
+                    double xSigma = Math.Sqrt(xInvStds[j] * invN);
+                    xInvStds[j] = xSigma < 1e-10 ? 1.0 : (1.0 / xSigma);
+                }
+
+                for (int i = 0; i < n; i++)
+                {
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                        xStd[rowBase + j] *= xInvStds[j];
+                }
+            }
+
+            double bias = 0.0;
+            double delta = _delta;
+            double negDelta = -delta;
+            double step = _learningRate / n;
+
+            for (int iter = 0; iter < _maxIterations; iter++)
+            {
+                Array.Clear(gradW, 0, p);
+                double gradB = 0.0;
+
+                for (int i = 0; i < n; i++)
+                {
+                    int rowBase = i * p;
+                    double pred = bias;
+                    for (int j = 0; j < p; j++)
+                        pred += xStd[rowBase + j] * weights[j];
+
+                    double res = pred - yStd[i];
+                    double factor = res > delta ? delta : (res < negDelta ? negDelta : res);
+                    gradB += factor;
+                    for (int j = 0; j < p; j++)
+                        gradW[j] += xStd[rowBase + j] * factor;
+                }
+
+                for (int j = 0; j < p; j++)
+                    weights[j] -= step * gradW[j];
+                bias -= step * gradB;
+            }
+
+            var coeffVec = new Vector<T>(p);
+            var coeffSpan = coeffVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(coeffSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double c = Math.Abs(weights[j]);
+                    scores[j] = c;
+                    Unsafe.Add(ref dstRef, j) = c;
+                }
+            }
+            else
+            {
+                ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(coeffSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double c = Math.Abs(weights[j]);
+                    scores[j] = c;
+                    Unsafe.Add(ref dstRef, j) = (float)c;
+                }
+            }
+
+            _huberCoefficients = coeffVec;
+            _selectedIndices = SelectTopKIndicesSorted(scores, p, Math.Min(_nFeaturesToSelect, p));
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(xStd);
+            ArrayPool<double>.Shared.Return(yStd);
+            ArrayPool<double>.Shared.Return(xMeans);
+            ArrayPool<double>.Shared.Return(xInvStds);
+            ArrayPool<double>.Shared.Return(weights);
+            ArrayPool<double>.Shared.Return(gradW);
+            ArrayPool<double>.Shared.Return(scores);
+        }
+    }
+
+    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k)
+    {
+        if (k <= 0)
+            return [];
+
+        if (k >= p)
+        {
+            var all = new int[p];
+            for (int i = 0; i < p; i++)
+                all[i] = i;
+            return all;
+        }
+
+        var heap = new int[k];
+        for (int i = 0; i < k; i++)
+            heap[i] = i;
+
+        for (int i = (k >> 1) - 1; i >= 0; i--)
+            SiftDownWorst(heap, scores, k, i);
+
+        for (int j = k; j < p; j++)
+        {
+            if (IsBetter(scores[j], j, scores[heap[0]], heap[0]))
+            {
+                heap[0] = j;
+                SiftDownWorst(heap, scores, k, 0);
+            }
+        }
+
+        Array.Sort(heap);
+        return heap;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsBetter(double scoreA, int idxA, double scoreB, int idxB)
+    {
+        if (double.IsNaN(scoreA))
+            return double.IsNaN(scoreB) && idxA < idxB;
+        if (double.IsNaN(scoreB))
+            return true;
+        return scoreA > scoreB || (scoreA == scoreB && idxA < idxB);
+    }
+
+    private static void SiftDownWorst(int[] heap, double[] scores, int size, int pos)
+    {
+        int item = heap[pos];
+        double itemScore = scores[item];
+        int half = size >> 1;
+
+        while (pos < half)
+        {
+            int child = (pos << 1) + 1;
+            int right = child + 1;
+            if (right < size && IsBetter(scores[heap[child]], heap[child], scores[heap[right]], heap[right]))
+                child = right;
+
+            if (IsBetter(scores[heap[child]], heap[child], itemScore, item))
+                break;
+
+            heap[pos] = heap[child];
+            pos = child;
+        }
+
+        heap[pos] = item;
+    }
+
     /// <inheritdoc />
     public Matrix<T> FitTransform(Matrix<T> data, Vector<T> target)
     {
@@ -116,6 +384,30 @@ public class HuberRobustSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("HuberRobustSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            int rows = data.Rows;
+            int srcCols = data.Columns;
+            int dstCols = _selectedIndices.Length;
+            var result = new Matrix<T>(rows, dstCols);
+            if (rows == 0 || dstCols == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            int[] cols = _selectedIndices;
+
+            for (int i = 0; i < rows; i++)
+            {
+                int srcRow = i * srcCols;
+                int dstRow = i * dstCols;
+                for (int j = 0; j < dstCols; j++)
+                    dstSpan[dstRow + j] = srcSpan[srcRow + cols[j]];
+            }
+
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

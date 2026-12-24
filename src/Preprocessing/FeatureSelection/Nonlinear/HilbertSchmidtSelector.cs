@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -72,6 +78,12 @@ public class HilbertSchmidtSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>
         int n = data.Rows;
         int p = data.Columns;
 
+        if (TryFitDirectCpu(data, target, n, p))
+        {
+            IsFitted = true;
+            return;
+        }
+
         var engine = Engine;
 
         // Pairs i < j, for the median heuristic
@@ -97,6 +109,242 @@ public class HilbertSchmidtSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>
         _selectedIndices = PreprocessingTensorOps.TopKIndicesSorted(hsic, numToSelect);
 
         IsFitted = true;
+    }
+
+    private bool TryFitDirectCpu(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        if (Engine.GetType() != typeof(CpuEngine) || GraphMode.IsActive || GradientTape<T>.Current is not null)
+        {
+            return false;
+        }
+
+        bool isDouble = typeof(T) == typeof(double);
+        if (!isDouble && typeof(T) != typeof(float))
+        {
+            return false;
+        }
+
+        if (n <= 0 || p <= 0)
+        {
+            return false;
+        }
+
+        var scoresVec = new Vector<T>(p);
+        var scoresArr = scoresVec.AsWritableSpan();
+        if (n == 1)
+        {
+            scoresArr.Clear();
+            _hsicValues = scoresVec;
+            _selectedIndices = SelectTopKDirect(scoresVec, Math.Min(_nFeaturesToSelect, p));
+            return true;
+        }
+
+        var dataSpan = data.AsSpan();
+        var targetSpan = target.AsSpan();
+        int nPairs = n * (n - 1) / 2;
+        double[] yVals = ArrayPool<double>.Shared.Rent(n);
+        double[] colBuf = ArrayPool<double>.Shared.Rent(n);
+        double[] distBuf = ArrayPool<double>.Shared.Rent(nPairs);
+        double[] rowMeans = ArrayPool<double>.Shared.Rent(n);
+        double[] kyC = ArrayPool<double>.Shared.Rent(n * n);
+
+        try
+        {
+            if (isDouble)
+            {
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++) yVals[i] = Unsafe.Add(ref tRef, i);
+            }
+            else
+            {
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++) yVals[i] = Unsafe.Add(ref tRef, i);
+            }
+
+            double yMedian = ComputeMedianPairwiseDistance(yVals, n, distBuf);
+            double yWidth = yMedian * _kernelWidth;
+            double negGammaY = -0.5 / (yWidth * yWidth);
+
+            Array.Clear(rowMeans, 0, n);
+            for (int i = 0; i < n; i++)
+            {
+                double yi = yVals[i];
+                kyC[i * n + i] = 1.0;
+                rowMeans[i] += 1.0;
+                for (int k = i + 1; k < n; k++)
+                {
+                    double diff = yi - yVals[k];
+                    double kv = Math.Exp(negGammaY * diff * diff);
+                    kyC[i * n + k] = kv;
+                    kyC[k * n + i] = kv;
+                    rowMeans[i] += kv;
+                    rowMeans[k] += kv;
+                }
+            }
+
+            double invN = 1.0 / n;
+            double invNSq = 1.0 / ((double)n * n);
+            double grandSum = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                grandSum += rowMeans[i];
+                rowMeans[i] *= invN;
+            }
+
+            double grandMean = grandSum * invNSq;
+            double diagSum = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                int rowBase = i * n;
+                double rmi = rowMeans[i];
+                for (int k = 0; k < n; k++)
+                {
+                    kyC[rowBase + k] = kyC[rowBase + k] - rmi - rowMeans[k] + grandMean;
+                }
+
+                diagSum += kyC[rowBase + i];
+            }
+
+            if (isDouble)
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoresArr));
+
+                for (int j = 0; j < p; j++)
+                {
+                    for (int i = 0; i < n; i++) colBuf[i] = Unsafe.Add(ref dRef, i * p + j);
+                    double xMedian = ComputeMedianPairwiseDistance(colBuf, n, distBuf);
+                    double xWidth = xMedian * _kernelWidth;
+                    double negGammaX = -0.5 / (xWidth * xWidth);
+
+                    double offDiag = 0.0;
+                    for (int i = 0; i < n - 1; i++)
+                    {
+                        double xi = colBuf[i];
+                        int rowBase = i * n;
+                        for (int k = i + 1; k < n; k++)
+                        {
+                            double diff = xi - colBuf[k];
+                            offDiag += Math.Exp(negGammaX * diff * diff) * kyC[rowBase + k];
+                        }
+                    }
+
+                    double hsic = (diagSum + 2.0 * offDiag) * invNSq;
+                    Unsafe.Add(ref sRef, j) = hsic > 0.0 ? hsic : 0.0;
+                }
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoresArr));
+
+                for (int j = 0; j < p; j++)
+                {
+                    for (int i = 0; i < n; i++) colBuf[i] = Unsafe.Add(ref dRef, i * p + j);
+                    double xMedian = ComputeMedianPairwiseDistance(colBuf, n, distBuf);
+                    double xWidth = xMedian * _kernelWidth;
+                    double negGammaX = -0.5 / (xWidth * xWidth);
+
+                    double offDiag = 0.0;
+                    for (int i = 0; i < n - 1; i++)
+                    {
+                        double xi = colBuf[i];
+                        int rowBase = i * n;
+                        for (int k = i + 1; k < n; k++)
+                        {
+                            double diff = xi - colBuf[k];
+                            offDiag += Math.Exp(negGammaX * diff * diff) * kyC[rowBase + k];
+                        }
+                    }
+
+                    double hsic = (diagSum + 2.0 * offDiag) * invNSq;
+                    Unsafe.Add(ref sRef, j) = hsic > 0.0 ? (float)hsic : 0f;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(yVals);
+            ArrayPool<double>.Shared.Return(colBuf);
+            ArrayPool<double>.Shared.Return(distBuf);
+            ArrayPool<double>.Shared.Return(rowMeans);
+            ArrayPool<double>.Shared.Return(kyC);
+        }
+
+        _hsicValues = scoresVec;
+        _selectedIndices = SelectTopKDirect(scoresVec, Math.Min(_nFeaturesToSelect, p));
+        return true;
+    }
+
+    private static double ComputeMedianPairwiseDistance(double[] vals, int n, double[] distBuf)
+    {
+        int idx = 0;
+        for (int i = 0; i < n - 1; i++)
+        {
+            double vi = vals[i];
+            for (int k = i + 1; k < n; k++)
+            {
+                distBuf[idx++] = Math.Abs(vi - vals[k]);
+            }
+        }
+
+        if (idx == 0) return 1.0;
+        Array.Sort(distBuf, 0, idx);
+        double pos = 0.5 * (idx - 1);
+        int lo = (int)pos;
+        int hi = lo + 1 < idx ? lo + 1 : lo;
+        double med = distBuf[lo] + (pos - lo) * (distBuf[hi] - distBuf[lo]);
+        return med > 1e-10 ? med : 1e-10;
+    }
+
+    private static int[] SelectTopKDirect(Vector<T> scores, int k)
+    {
+        int p = scores.Length;
+        if (k <= 0 || p == 0)
+        {
+            return Array.Empty<int>();
+        }
+
+        var idx = ArrayPool<int>.Shared.Rent(p);
+        var vals = ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            var span = scores.AsSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+                for (int i = 0; i < p; i++)
+                {
+                    idx[i] = i;
+                    vals[i] = Unsafe.Add(ref sRef, i);
+                }
+            }
+            else
+            {
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+                for (int i = 0; i < p; i++)
+                {
+                    idx[i] = i;
+                    vals[i] = Unsafe.Add(ref sRef, i);
+                }
+            }
+
+            Array.Sort(idx, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = vals[b].CompareTo(vals[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+
+            var result = new int[k];
+            Array.Copy(idx, 0, result, 0, k);
+            Array.Sort(result);
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(idx);
+            ArrayPool<double>.Shared.Return(vals);
+        }
     }
 
     /// <summary>
@@ -144,6 +392,48 @@ public class HilbertSchmidtSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("HilbertSchmidtSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rows = data.Rows;
+            int srcCols = data.Columns;
+            int dstCols = _selectedIndices.Length;
+            var result = new Matrix<T>(rows, dstCols);
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < rows; i++)
+                {
+                    int srcRow = i * srcCols;
+                    int dstRow = i * dstCols;
+                    for (int k = 0; k < dstCols; k++)
+                    {
+                        Unsafe.Add(ref dstRef, dstRow + k) = Unsafe.Add(ref srcRef, srcRow + _selectedIndices[k]);
+                    }
+                }
+            }
+            else
+            {
+                ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < rows; i++)
+                {
+                    int srcRow = i * srcCols;
+                    int dstRow = i * dstCols;
+                    for (int k = 0; k < dstCols; k++)
+                    {
+                        Unsafe.Add(ref dstRef, dstRow + k) = Unsafe.Add(ref srcRef, srcRow + _selectedIndices[k]);
+                    }
+                }
+            }
+
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

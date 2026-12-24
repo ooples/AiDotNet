@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -64,6 +70,13 @@ public class PearsonCorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matri
         int n = data.Rows;
         int p = data.Columns;
 
+        if ((typeof(T) == typeof(double) || typeof(T) == typeof(float)) &&
+            Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null && n > 0 && p > 0)
+        {
+            FitCpuDirect(data, target, n, p);
+            return;
+        }
+
         // |Pearson r| from population moments; 0 where either standard deviation is below 1e-10
         var xc = FilterStatisticTensorOps.CenterColumns(Tensor<T>.FromMatrix(data));
         var yc = SelectorTensorOps.CenteredColumn(target);
@@ -85,6 +98,205 @@ public class PearsonCorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matri
         IsFitted = true;
     }
 
+    private void FitCpuDirect(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        var dataSpan = data.AsSpan();
+        var targetSpan = target.AsSpan();
+
+        double[] xMeans = ArrayPool<double>.Shared.Rent(p);
+        double[] sxx = ArrayPool<double>.Shared.Rent(p);
+        double[] sxy = ArrayPool<double>.Shared.Rent(p);
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+
+        try
+        {
+            Array.Clear(xMeans, 0, p);
+            Array.Clear(sxx, 0, p);
+            Array.Clear(sxy, 0, p);
+
+            double invN = 1.0 / n;
+            double yMean = 0.0;
+            double syy = 0.0;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+
+                for (int i = 0; i < n; i++)
+                {
+                    yMean += Unsafe.Add(ref yRef, i);
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                        xMeans[j] += Unsafe.Add(ref xRef, rowBase + j);
+                }
+
+                yMean *= invN;
+                for (int j = 0; j < p; j++)
+                    xMeans[j] *= invN;
+
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = Unsafe.Add(ref yRef, i) - yMean;
+                    syy += dy * dy;
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double dx = Unsafe.Add(ref xRef, rowBase + j) - xMeans[j];
+                        sxx[j] += dx * dx;
+                        sxy[j] += dx * dy;
+                    }
+                }
+            }
+            else
+            {
+                ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+
+                for (int i = 0; i < n; i++)
+                {
+                    yMean += Unsafe.Add(ref yRef, i);
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                        xMeans[j] += Unsafe.Add(ref xRef, rowBase + j);
+                }
+
+                yMean *= invN;
+                for (int j = 0; j < p; j++)
+                    xMeans[j] *= invN;
+
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = Unsafe.Add(ref yRef, i) - yMean;
+                    syy += dy * dy;
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double dx = Unsafe.Add(ref xRef, rowBase + j) - xMeans[j];
+                        sxx[j] += dx * dx;
+                        sxy[j] += dx * dy;
+                    }
+                }
+            }
+
+            double yStd = Math.Sqrt(syy * invN);
+            bool yValid = yStd >= 1e-10;
+
+            var scoreVec = new Vector<T>(p);
+            var scoreSpan = scoreVec.AsWritableSpan();
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double s = 0.0;
+                    if (yValid)
+                    {
+                        double xStd = Math.Sqrt(sxx[j] * invN);
+                        if (xStd >= 1e-10)
+                            s = Math.Abs(sxy[j] / Math.Sqrt(sxx[j] * syy));
+                    }
+                    scores[j] = s;
+                    Unsafe.Add(ref dstRef, j) = s;
+                }
+            }
+            else
+            {
+                ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double s = 0.0;
+                    if (yValid)
+                    {
+                        double xStd = Math.Sqrt(sxx[j] * invN);
+                        if (xStd >= 1e-10)
+                            s = Math.Abs(sxy[j] / Math.Sqrt(sxx[j] * syy));
+                    }
+                    scores[j] = s;
+                    Unsafe.Add(ref dstRef, j) = (float)s;
+                }
+            }
+
+            _correlations = scoreVec;
+            _selectedIndices = SelectTopKIndicesSorted(scores, p, Math.Min(_nFeaturesToSelect, p));
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(xMeans);
+            ArrayPool<double>.Shared.Return(sxx);
+            ArrayPool<double>.Shared.Return(sxy);
+            ArrayPool<double>.Shared.Return(scores);
+        }
+    }
+
+    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k)
+    {
+        if (k <= 0)
+            return [];
+
+        if (k >= p)
+        {
+            var all = new int[p];
+            for (int i = 0; i < p; i++)
+                all[i] = i;
+            return all;
+        }
+
+        var heap = new int[k];
+        for (int i = 0; i < k; i++)
+            heap[i] = i;
+
+        for (int i = (k >> 1) - 1; i >= 0; i--)
+            SiftDownWorst(heap, scores, k, i);
+
+        for (int j = k; j < p; j++)
+        {
+            if (IsBetter(scores[j], j, scores[heap[0]], heap[0]))
+            {
+                heap[0] = j;
+                SiftDownWorst(heap, scores, k, 0);
+            }
+        }
+
+        Array.Sort(heap);
+        return heap;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsBetter(double scoreA, int idxA, double scoreB, int idxB)
+    {
+        if (double.IsNaN(scoreA))
+            return double.IsNaN(scoreB) && idxA < idxB;
+        if (double.IsNaN(scoreB))
+            return true;
+        return scoreA > scoreB || (scoreA == scoreB && idxA < idxB);
+    }
+
+    private static void SiftDownWorst(int[] heap, double[] scores, int size, int pos)
+    {
+        int item = heap[pos];
+        double itemScore = scores[item];
+        int half = size >> 1;
+
+        while (pos < half)
+        {
+            int child = (pos << 1) + 1;
+            int right = child + 1;
+            if (right < size && IsBetter(scores[heap[child]], heap[child], scores[heap[right]], heap[right]))
+                child = right;
+
+            if (IsBetter(scores[heap[child]], heap[child], itemScore, item))
+                break;
+
+            heap[pos] = heap[child];
+            pos = child;
+        }
+
+        heap[pos] = item;
+    }
+
     /// <inheritdoc />
     public Matrix<T> FitTransform(Matrix<T> data, Vector<T> target)
     {
@@ -97,6 +309,30 @@ public class PearsonCorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matri
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("PearsonCorrelationSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            int rows = data.Rows;
+            int srcCols = data.Columns;
+            int dstCols = _selectedIndices.Length;
+            var result = new Matrix<T>(rows, dstCols);
+            if (rows == 0 || dstCols == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            int[] cols = _selectedIndices;
+
+            for (int i = 0; i < rows; i++)
+            {
+                int srcRow = i * srcCols;
+                int dstRow = i * dstCols;
+                for (int j = 0; j < dstCols; j++)
+                    dstSpan[dstRow + j] = srcSpan[srcRow + cols[j]];
+            }
+
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

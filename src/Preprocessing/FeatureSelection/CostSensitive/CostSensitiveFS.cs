@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -78,6 +84,12 @@ public class CostSensitiveFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
         _nInputFeatures = data.Columns;
         int p = data.Columns;
 
+        if (TryFitDirectCpu(data, target, p))
+        {
+            IsFitted = true;
+            return;
+        }
+
         var engine = Engine;
 
         // Compute relevance scores (|correlation| with target)
@@ -138,10 +150,245 @@ public class CostSensitiveFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
         return engine.TensorDivideScalar(engine.TensorSubtractScalar(costs, min), range);
     }
 
+    private bool TryFitDirectCpu(Matrix<T> data, Vector<T> target, int p)
+    {
+        if (Engine.GetType() != typeof(CpuEngine) || GraphMode.IsActive || GradientTape<T>.Current is not null)
+        {
+            return false;
+        }
+
+        bool isDouble = typeof(T) == typeof(double);
+        if (!isDouble && typeof(T) != typeof(float))
+        {
+            return false;
+        }
+
+        int n = data.Rows;
+        if (n <= 0)
+        {
+            return false;
+        }
+
+        var costs = _featureCosts;
+        if (costs is null)
+        {
+            costs = new Vector<T>(p);
+            costs.AsWritableSpan().Fill(NumOps.One);
+        }
+
+        if (costs.Length != p)
+        {
+            throw new ArgumentException("Feature costs length must match number of features.");
+        }
+
+        _featureCosts = costs;
+
+        var relVec = new Vector<T>(p);
+        var cbVec = new Vector<T>(p);
+        if (p == 0)
+        {
+            _relevanceScores = relVec;
+            _costBenefitScores = cbVec;
+            _selectedIndices = Array.Empty<int>();
+            return true;
+        }
+
+        var relSpan = relVec.AsWritableSpan();
+        var cbSpan = cbVec.AsWritableSpan();
+        var dataSpan = data.AsSpan();
+        var targetSpan = target.AsSpan();
+        var costSpan = costs.AsSpan();
+
+        double[] yc = ArrayPool<double>.Shared.Rent(n);
+        double[] cbVals = ArrayPool<double>.Shared.Rent(p);
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+
+        try
+        {
+            double invN = 1.0 / n;
+            double syy = 0.0;
+            double wRel = 1.0 - _costWeight;
+            double wCost = _costWeight;
+
+            if (isDouble)
+            {
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                double ySum = 0.0;
+                for (int i = 0; i < n; i++) ySum += Unsafe.Add(ref tRef, i);
+                double yMean = ySum * invN;
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = Unsafe.Add(ref tRef, i) - yMean;
+                    yc[i] = dy;
+                    syy += dy * dy;
+                }
+
+                ref double cRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(costSpan));
+                double minCost = Unsafe.Add(ref cRef, 0);
+                double maxCost = minCost;
+                for (int j = 1; j < p; j++)
+                {
+                    double cv = Unsafe.Add(ref cRef, j);
+                    if (cv < minCost) minCost = cv;
+                    if (cv > maxCost) maxCost = cv;
+                }
+
+                double costRange = maxCost - minCost;
+                bool varyingCost = costRange > 1e-10;
+                double sqrtSyy = syy > 1e-10 ? Math.Sqrt(syy) : 0.0;
+
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double rRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(relSpan));
+                ref double cbRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(cbSpan));
+
+                for (int j = 0; j < p; j++)
+                {
+                    double rel = 0.0;
+                    if (syy > 1e-10)
+                    {
+                        double xSum = 0.0;
+                        for (int i = 0; i < n; i++) xSum += Unsafe.Add(ref dRef, i * p + j);
+                        double xMean = xSum * invN;
+                        double sxx = 0.0;
+                        double sxy = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double dx = Unsafe.Add(ref dRef, i * p + j) - xMean;
+                            sxx += dx * dx;
+                            sxy += dx * yc[i];
+                        }
+
+                        if (sxx > 1e-10)
+                        {
+                            rel = Math.Abs(sxy / (Math.Sqrt(sxx) * sqrtSyy));
+                        }
+                    }
+
+                    double normCost = varyingCost ? (Unsafe.Add(ref cRef, j) - minCost) / costRange : 0.5;
+                    double cb = wRel * rel - wCost * normCost;
+                    Unsafe.Add(ref rRef, j) = rel;
+                    Unsafe.Add(ref cbRef, j) = cb;
+                    cbVals[j] = cb;
+                    order[j] = j;
+                }
+            }
+            else
+            {
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                double ySum = 0.0;
+                for (int i = 0; i < n; i++) ySum += Unsafe.Add(ref tRef, i);
+                double yMean = ySum * invN;
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = Unsafe.Add(ref tRef, i) - yMean;
+                    yc[i] = dy;
+                    syy += dy * dy;
+                }
+
+                ref float cRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(costSpan));
+                float minCost = Unsafe.Add(ref cRef, 0);
+                float maxCost = minCost;
+                for (int j = 1; j < p; j++)
+                {
+                    float cv = Unsafe.Add(ref cRef, j);
+                    if (cv < minCost) minCost = cv;
+                    if (cv > maxCost) maxCost = cv;
+                }
+
+                float costRange = maxCost - minCost;
+                bool varyingCost = costRange > 1e-10f;
+                double sqrtSyy = syy > 1e-10 ? Math.Sqrt(syy) : 0.0;
+
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float rRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(relSpan));
+                ref float cbRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(cbSpan));
+
+                for (int j = 0; j < p; j++)
+                {
+                    double rel = 0.0;
+                    if (syy > 1e-10)
+                    {
+                        double xSum = 0.0;
+                        for (int i = 0; i < n; i++) xSum += Unsafe.Add(ref dRef, i * p + j);
+                        double xMean = xSum * invN;
+                        double sxx = 0.0;
+                        double sxy = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double dx = Unsafe.Add(ref dRef, i * p + j) - xMean;
+                            sxx += dx * dx;
+                            sxy += dx * yc[i];
+                        }
+
+                        if (sxx > 1e-10)
+                        {
+                            rel = Math.Abs(sxy / (Math.Sqrt(sxx) * sqrtSyy));
+                        }
+                    }
+
+                    float normCost = varyingCost ? (Unsafe.Add(ref cRef, j) - minCost) / costRange : 0.5f;
+                    float relF = (float)rel;
+                    float cb = (float)(wRel * relF - wCost * normCost);
+                    Unsafe.Add(ref rRef, j) = relF;
+                    Unsafe.Add(ref cbRef, j) = cb;
+                    cbVals[j] = cb;
+                    order[j] = j;
+                }
+            }
+
+            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = cbVals[b].CompareTo(cbVals[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            var selected = new int[numToSelect];
+            Array.Copy(order, 0, selected, 0, numToSelect);
+            Array.Sort(selected);
+
+            _relevanceScores = relVec;
+            _costBenefitScores = cbVec;
+            _selectedIndices = selected;
+            return true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(yc);
+            ArrayPool<double>.Shared.Return(cbVals);
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
     public T GetTotalCost()
     {
         if (_selectedIndices is null || _featureCosts is null)
             return NumOps.Zero;
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var span = _featureCosts.AsSpan();
+            double sum = 0.0;
+            if (typeof(T) == typeof(double))
+            {
+                ref double cRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+                for (int k = 0; k < _selectedIndices.Length; k++)
+                {
+                    sum += Unsafe.Add(ref cRef, _selectedIndices[k]);
+                }
+            }
+            else
+            {
+                ref float cRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+                for (int k = 0; k < _selectedIndices.Length; k++)
+                {
+                    sum += Unsafe.Add(ref cRef, _selectedIndices[k]);
+                }
+            }
+
+            return NumOps.FromDouble(sum);
+        }
 
         return Engine.TensorSum(Tensor<T>.FromVector(PreprocessingTensorOps.SelectElements(_featureCosts, _selectedIndices)));
     }
@@ -157,6 +404,48 @@ public class CostSensitiveFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("CostSensitiveFS has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rows = data.Rows;
+            int srcCols = data.Columns;
+            int dstCols = _selectedIndices.Length;
+            var result = new Matrix<T>(rows, dstCols);
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < rows; i++)
+                {
+                    int srcRow = i * srcCols;
+                    int dstRow = i * dstCols;
+                    for (int k = 0; k < dstCols; k++)
+                    {
+                        Unsafe.Add(ref dstRef, dstRow + k) = Unsafe.Add(ref srcRef, srcRow + _selectedIndices[k]);
+                    }
+                }
+            }
+            else
+            {
+                ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < rows; i++)
+                {
+                    int srcRow = i * srcCols;
+                    int dstRow = i * dstCols;
+                    for (int k = 0; k < dstCols; k++)
+                    {
+                        Unsafe.Add(ref dstRef, dstRow + k) = Unsafe.Add(ref srcRef, srcRow + _selectedIndices[k]);
+                    }
+                }
+            }
+
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

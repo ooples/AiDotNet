@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -84,6 +90,13 @@ public class ClassWeightedFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
         if (n == 0)
             throw new InvalidOperationException("Sequence contains no elements");
 
+        if ((typeof(T) == typeof(double) || typeof(T) == typeof(float)) &&
+            Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null && p > 0)
+        {
+            FitCpuDirect(data, target, n, p);
+            return;
+        }
+
         var engine = Engine;
 
         // Classes are the rounded target values, in ascending order
@@ -104,6 +117,311 @@ public class ClassWeightedFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
         _selectedIndices = PreprocessingTensorOps.TopKIndicesSorted(scores, numToSelect);
 
         IsFitted = true;
+    }
+
+    private void FitCpuDirect(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        var dataSpan = data.AsSpan();
+        var targetSpan = target.AsSpan();
+
+        double[] roundedY = ArrayPool<double>.Shared.Rent(n);
+        double[] uniqueVals = ArrayPool<double>.Shared.Rent(n);
+        int[] classIds = ArrayPool<int>.Shared.Rent(n);
+        int[] classCounts = ArrayPool<int>.Shared.Rent(n);
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+
+        double[]? classWeightsArr = null;
+        double[]? classMass = null;
+        double[]? classMeans = null;
+        double[]? classVars = null;
+
+        try
+        {
+            if (typeof(T) == typeof(double))
+            {
+                ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    double rv = Math.Round(Unsafe.Add(ref yRef, i));
+                    roundedY[i] = rv;
+                    uniqueVals[i] = rv;
+                }
+            }
+            else
+            {
+                ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    double rv = Math.Round(Unsafe.Add(ref yRef, i));
+                    roundedY[i] = rv;
+                    uniqueVals[i] = rv;
+                }
+            }
+
+            Array.Sort(uniqueVals, 0, n);
+            int nClasses = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (nClasses == 0 || uniqueVals[i] != uniqueVals[nClasses - 1])
+                    uniqueVals[nClasses++] = uniqueVals[i];
+            }
+
+            Array.Clear(classCounts, 0, nClasses);
+            for (int i = 0; i < n; i++)
+            {
+                int cid = Array.BinarySearch(uniqueVals, 0, nClasses, roundedY[i]);
+                classIds[i] = cid;
+                classCounts[cid]++;
+            }
+
+            classWeightsArr = ArrayPool<double>.Shared.Rent(nClasses);
+            classMass = ArrayPool<double>.Shared.Rent(nClasses);
+            int cp = nClasses * p;
+            classMeans = ArrayPool<double>.Shared.Rent(cp);
+            classVars = ArrayPool<double>.Shared.Rent(cp);
+            Array.Clear(classMeans, 0, cp);
+            Array.Clear(classVars, 0, cp);
+
+            double totalWeight = 0.0;
+            double nd = n;
+            double cd = nClasses;
+            var weightVec = new Vector<T>(nClasses);
+            var weightSpan = weightVec.AsWritableSpan();
+
+            for (int c = 0; c < nClasses; c++)
+            {
+                double ratio = nd / (cd * classCounts[c]);
+                double w = _weightingStrategy switch
+                {
+                    ClassWeightingStrategy.Sqrt => Math.Sqrt(ratio),
+                    ClassWeightingStrategy.Log => Math.Log(ratio + 1.0),
+                    _ => ratio
+                };
+                classWeightsArr[c] = w;
+                double m = w * classCounts[c];
+                classMass[c] = m;
+                totalWeight += m;
+            }
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double wDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(weightSpan));
+                for (int c = 0; c < nClasses; c++)
+                    Unsafe.Add(ref wDst, c) = classWeightsArr[c];
+
+                ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int cBase = classIds[i] * p;
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                        classMeans[cBase + j] += Unsafe.Add(ref xRef, rowBase + j);
+                }
+
+                for (int c = 0; c < nClasses; c++)
+                {
+                    double invC = 1.0 / classCounts[c];
+                    int cBase = c * p;
+                    for (int j = 0; j < p; j++)
+                        classMeans[cBase + j] *= invC;
+                }
+
+                for (int i = 0; i < n; i++)
+                {
+                    int cBase = classIds[i] * p;
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double d = Unsafe.Add(ref xRef, rowBase + j) - classMeans[cBase + j];
+                        classVars[cBase + j] += d * d;
+                    }
+                }
+            }
+            else
+            {
+                ref float wDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(weightSpan));
+                for (int c = 0; c < nClasses; c++)
+                    Unsafe.Add(ref wDst, c) = (float)classWeightsArr[c];
+
+                ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int cBase = classIds[i] * p;
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                        classMeans[cBase + j] += Unsafe.Add(ref xRef, rowBase + j);
+                }
+
+                for (int c = 0; c < nClasses; c++)
+                {
+                    double invC = 1.0 / classCounts[c];
+                    int cBase = c * p;
+                    for (int j = 0; j < p; j++)
+                        classMeans[cBase + j] *= invC;
+                }
+
+                for (int i = 0; i < n; i++)
+                {
+                    int cBase = classIds[i] * p;
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double d = Unsafe.Add(ref xRef, rowBase + j) - classMeans[cBase + j];
+                        classVars[cBase + j] += d * d;
+                    }
+                }
+            }
+
+            for (int c = 0; c < nClasses; c++)
+            {
+                double invC = 1.0 / classCounts[c];
+                int cBase = c * p;
+                for (int j = 0; j < p; j++)
+                    classVars[cBase + j] *= invC;
+            }
+
+            double invTotalWeight = 1.0 / totalWeight;
+            var scoreVec = new Vector<T>(p);
+            var scoreSpan = scoreVec.AsWritableSpan();
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double overallMean = 0.0;
+                    double withinVar = 0.0;
+                    for (int c = 0; c < nClasses; c++)
+                    {
+                        double m = classMass[c];
+                        overallMean += m * classMeans[c * p + j];
+                        withinVar += m * classVars[c * p + j];
+                    }
+                    overallMean *= invTotalWeight;
+
+                    double betweenVar = 0.0;
+                    for (int c = 0; c < nClasses; c++)
+                    {
+                        double diff = classMeans[c * p + j] - overallMean;
+                        betweenVar += classMass[c] * diff * diff;
+                    }
+
+                    double sc = withinVar > 1e-10 ? (betweenVar / withinVar) : 0.0;
+                    scores[j] = sc;
+                    Unsafe.Add(ref dstRef, j) = sc;
+                }
+            }
+            else
+            {
+                ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double overallMean = 0.0;
+                    double withinVar = 0.0;
+                    for (int c = 0; c < nClasses; c++)
+                    {
+                        double m = classMass[c];
+                        overallMean += m * classMeans[c * p + j];
+                        withinVar += m * classVars[c * p + j];
+                    }
+                    overallMean *= invTotalWeight;
+
+                    double betweenVar = 0.0;
+                    for (int c = 0; c < nClasses; c++)
+                    {
+                        double diff = classMeans[c * p + j] - overallMean;
+                        betweenVar += classMass[c] * diff * diff;
+                    }
+
+                    double sc = withinVar > 1e-10 ? (betweenVar / withinVar) : 0.0;
+                    scores[j] = sc;
+                    Unsafe.Add(ref dstRef, j) = (float)sc;
+                }
+            }
+
+            _classWeights = weightVec;
+            _featureScores = scoreVec;
+            _selectedIndices = SelectTopKIndicesSorted(scores, p, Math.Min(_nFeaturesToSelect, p));
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(roundedY);
+            ArrayPool<double>.Shared.Return(uniqueVals);
+            ArrayPool<int>.Shared.Return(classIds);
+            ArrayPool<int>.Shared.Return(classCounts);
+            ArrayPool<double>.Shared.Return(scores);
+            if (classWeightsArr is not null) ArrayPool<double>.Shared.Return(classWeightsArr);
+            if (classMass is not null) ArrayPool<double>.Shared.Return(classMass);
+            if (classMeans is not null) ArrayPool<double>.Shared.Return(classMeans);
+            if (classVars is not null) ArrayPool<double>.Shared.Return(classVars);
+        }
+    }
+
+    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k)
+    {
+        if (k <= 0)
+            return [];
+
+        if (k >= p)
+        {
+            var all = new int[p];
+            for (int i = 0; i < p; i++)
+                all[i] = i;
+            return all;
+        }
+
+        var heap = new int[k];
+        for (int i = 0; i < k; i++)
+            heap[i] = i;
+
+        for (int i = (k >> 1) - 1; i >= 0; i--)
+            SiftDownWorst(heap, scores, k, i);
+
+        for (int j = k; j < p; j++)
+        {
+            if (IsBetter(scores[j], j, scores[heap[0]], heap[0]))
+            {
+                heap[0] = j;
+                SiftDownWorst(heap, scores, k, 0);
+            }
+        }
+
+        Array.Sort(heap);
+        return heap;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsBetter(double scoreA, int idxA, double scoreB, int idxB)
+    {
+        if (double.IsNaN(scoreA))
+            return double.IsNaN(scoreB) && idxA < idxB;
+        if (double.IsNaN(scoreB))
+            return true;
+        return scoreA > scoreB || (scoreA == scoreB && idxA < idxB);
+    }
+
+    private static void SiftDownWorst(int[] heap, double[] scores, int size, int pos)
+    {
+        int item = heap[pos];
+        double itemScore = scores[item];
+        int half = size >> 1;
+
+        while (pos < half)
+        {
+            int child = (pos << 1) + 1;
+            int right = child + 1;
+            if (right < size && IsBetter(scores[heap[child]], heap[child], scores[heap[right]], heap[right]))
+                child = right;
+
+            if (IsBetter(scores[heap[child]], heap[child], itemScore, item))
+                break;
+
+            heap[pos] = heap[child];
+            pos = child;
+        }
+
+        heap[pos] = item;
     }
 
     /// <summary>Class weights from the balanced ratio n / (classes * count) of every class ([C]).</summary>
@@ -164,6 +482,30 @@ public class ClassWeightedFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("ClassWeightedFS has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            int rows = data.Rows;
+            int srcCols = data.Columns;
+            int dstCols = _selectedIndices.Length;
+            var result = new Matrix<T>(rows, dstCols);
+            if (rows == 0 || dstCols == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            int[] cols = _selectedIndices;
+
+            for (int i = 0; i < rows; i++)
+            {
+                int srcRow = i * srcCols;
+                int dstRow = i * dstCols;
+                for (int j = 0; j < dstCols; j++)
+                    dstSpan[dstRow + j] = srcSpan[srcRow + cols[j]];
+            }
+
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }
