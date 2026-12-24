@@ -31734,108 +31734,6 @@ AiDotNet.Models.Options.PATEGANOptions<T>.DomainLowerBounds.get -> AiDotNet.Tens
 AiDotNet.Models.Options.PATEGANOptions<T>.DomainLowerBounds.set -> void
 AiDotNet.Models.Options.PATEGANOptions<T>.DomainUpperBounds.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
 AiDotNet.Models.Options.PATEGANOptions<T>.DomainUpperBounds.set -> void
-override AiDotNet.TextToSpeech.CodecBased.CSM<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
-AiDotNet.Models.Options.Wav2Vec2ModelOptions.LearningRate.get -> double
-AiDotNet.Models.Options.Wav2Vec2ModelOptions.LearningRate.set -> void
-AiDotNet.Models.Options.Wav2Vec2ModelOptions.MaskFeatureProbability.get -> double
-AiDotNet.Models.Options.Wav2Vec2ModelOptions.MaskFeatureProbability.set -> void
-override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.MaxGradNormValue.get -> double
-*REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
-*REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
-*REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
-*REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2<T>
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2<T>.EmbeddingDimension.get -> int
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2<T>.ExtractEmbeddings(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2<T>.ExtractEmbeddingsAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2<T>.ExtractLayerFeatures(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, int layerIndex = -1) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2<T>.ExtractWeightedFeatures(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, T[]? layerWeights = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2<T>.NumLayers.get -> int
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2<T>.PaperOptimizerVariant.get -> string!
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2<T>.Wav2Vec2(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Foundations.Wav2Vec2Options? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2<T>.Wav2Vec2(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Foundations.Wav2Vec2Options? options = null) -> void
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.ContrastiveTemperature.get -> double
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.ContrastiveTemperature.set -> void
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.DropoutRate.get -> double
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.DropoutRate.set -> void
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.FeatureEncoderDim.get -> int
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.FeatureEncoderDim.set -> void
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.FeedForwardDim.get -> int
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.FeedForwardDim.set -> void
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.HiddenDim.get -> int
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.HiddenDim.set -> void
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.LearningRate.get -> double
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.LearningRate.set -> void
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.ModelPath.get -> string?
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.ModelPath.set -> void
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.NumAttentionHeads.get -> int
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.NumAttentionHeads.set -> void
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.NumLayers.get -> int
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.NumLayers.set -> void
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.NumQuantizationGroups.get -> int
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.NumQuantizationGroups.set -> void
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.OnnxOptions.get -> AiDotNet.Onnx.OnnxModelOptions!
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.OnnxOptions.set -> void
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.QuantizationCodebookSize.get -> int
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.QuantizationCodebookSize.set -> void
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.SampleRate.get -> int
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.SampleRate.set -> void
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.Variant.get -> string!
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.Variant.set -> void
-*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.Wav2Vec2Options() -> void
-*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.Dispose(bool disposing) -> void
-*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
-*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.InitializeLayers() -> void
-*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.OutputFeatureWidth.get -> int
-*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.PostprocessOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! o) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.PreprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rawAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
-*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.SupportsParameterMutation.get -> bool
-*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.ThrowIfCannotTrain() -> void
-*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
-*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.TrainingUnavailableReason.get -> string?
-AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.EmbeddingDimension.get -> int
-AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.NumLayers.get -> int
-AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.ExtractEmbeddings(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.ExtractEmbeddingsAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
-AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.ExtractLayerFeatures(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, int layerIndex = -1) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.ExtractWeightedFeatures(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, T[]? layerWeights = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-AiDotNet.Models.Options.Wav2Vec2ModelOptions.FeatureEncoderDim.get -> int
-AiDotNet.Models.Options.Wav2Vec2ModelOptions.FeatureEncoderDim.set -> void
-AiDotNet.Models.Options.Wav2Vec2ModelOptions.Pretraining.get -> AiDotNet.Models.Options.Wav2Vec2PretrainingOptions?
-AiDotNet.Models.Options.Wav2Vec2ModelOptions.Pretraining.set -> void
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.Wav2Vec2PretrainingOptions() -> void
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.NumQuantizationGroups.get -> int
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.NumQuantizationGroups.set -> void
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.QuantizationCodebookSize.get -> int
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.QuantizationCodebookSize.set -> void
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.CodevectorDim.get -> int
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.CodevectorDim.set -> void
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.ProjectedCodevectorDim.get -> int
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.ProjectedCodevectorDim.set -> void
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.NumNegatives.get -> int
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.NumNegatives.set -> void
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.ContrastiveTemperature.get -> double
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.ContrastiveTemperature.set -> void
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.DiversityWeight.get -> double
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.DiversityWeight.set -> void
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.FeaturePenaltyWeight.get -> double
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.FeaturePenaltyWeight.set -> void
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.FeatureGradientScale.get -> double
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.FeatureGradientScale.set -> void
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.MaskProbability.get -> double
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.MaskProbability.set -> void
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.MaskLength.get -> int
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.MaskLength.set -> void
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.LearningRate.get -> double
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.LearningRate.set -> void
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.Dropout.get -> double
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.Dropout.set -> void
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.LayerDrop.get -> double
-AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.LayerDrop.set -> void
 *REMOVED*AiDotNet.Interfaces.ILatentDiffusionModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.Interfaces.ILatentDiffusionModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.8, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.Interfaces.ILatentDiffusionModel<T>.Inpaint(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, string! prompt, string? negativePrompt = null, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
@@ -32122,3 +32020,107 @@ override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.PublishedInference
 override AiDotNet.Diffusion.TextToImage.StableDiffusion35Model<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.TextToImage.StableDiffusion3Model<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.Video.LuminaT2XModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.TextToSpeech.CodecBased.CSM<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Models.Options.Wav2Vec2ModelOptions.LearningRate.get -> double
+AiDotNet.Models.Options.Wav2Vec2ModelOptions.LearningRate.set -> void
+AiDotNet.Models.Options.Wav2Vec2ModelOptions.MaskFeatureProbability.get -> double
+AiDotNet.Models.Options.Wav2Vec2ModelOptions.MaskFeatureProbability.set -> void
+override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.MaxGradNormValue.get -> double
+*REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2<T>
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2<T>.ExtractEmbeddings(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2<T>.ExtractEmbeddingsAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2<T>.ExtractLayerFeatures(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, int layerIndex = -1) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2<T>.ExtractWeightedFeatures(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, T[]? layerWeights = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2<T>.NumLayers.get -> int
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2<T>.PaperOptimizerVariant.get -> string!
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2<T>.Wav2Vec2(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Foundations.Wav2Vec2Options? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2<T>.Wav2Vec2(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Foundations.Wav2Vec2Options? options = null) -> void
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.ContrastiveTemperature.get -> double
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.ContrastiveTemperature.set -> void
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.FeatureEncoderDim.get -> int
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.FeatureEncoderDim.set -> void
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.FeedForwardDim.get -> int
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.FeedForwardDim.set -> void
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.HiddenDim.get -> int
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.HiddenDim.set -> void
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.LearningRate.get -> double
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.LearningRate.set -> void
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.ModelPath.get -> string?
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.ModelPath.set -> void
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.NumAttentionHeads.get -> int
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.NumAttentionHeads.set -> void
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.NumLayers.get -> int
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.NumLayers.set -> void
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.NumQuantizationGroups.get -> int
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.NumQuantizationGroups.set -> void
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.OnnxOptions.get -> AiDotNet.Onnx.OnnxModelOptions!
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.OnnxOptions.set -> void
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.QuantizationCodebookSize.get -> int
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.QuantizationCodebookSize.set -> void
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.SampleRate.get -> int
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.SampleRate.set -> void
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.Variant.get -> string!
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.Variant.set -> void
+*REMOVED*AiDotNet.Audio.Foundations.Wav2Vec2Options.Wav2Vec2Options() -> void
+*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.OutputFeatureWidth.get -> int
+*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.PostprocessOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! o) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.PreprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rawAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.SupportsParameterMutation.get -> bool
+*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+*REMOVED*override AiDotNet.Audio.Foundations.Wav2Vec2<T>.TrainingUnavailableReason.get -> string?
+AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.EmbeddingDimension.get -> int
+AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.NumLayers.get -> int
+AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.ExtractEmbeddings(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.ExtractEmbeddingsAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.ExtractLayerFeatures(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, int layerIndex = -1) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.ExtractWeightedFeatures(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, T[]? layerWeights = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Models.Options.Wav2Vec2ModelOptions.FeatureEncoderDim.get -> int
+AiDotNet.Models.Options.Wav2Vec2ModelOptions.FeatureEncoderDim.set -> void
+AiDotNet.Models.Options.Wav2Vec2ModelOptions.Pretraining.get -> AiDotNet.Models.Options.Wav2Vec2PretrainingOptions?
+AiDotNet.Models.Options.Wav2Vec2ModelOptions.Pretraining.set -> void
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.Wav2Vec2PretrainingOptions() -> void
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.NumQuantizationGroups.get -> int
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.NumQuantizationGroups.set -> void
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.QuantizationCodebookSize.get -> int
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.QuantizationCodebookSize.set -> void
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.CodevectorDim.get -> int
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.CodevectorDim.set -> void
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.ProjectedCodevectorDim.get -> int
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.ProjectedCodevectorDim.set -> void
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.NumNegatives.get -> int
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.NumNegatives.set -> void
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.ContrastiveTemperature.get -> double
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.ContrastiveTemperature.set -> void
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.DiversityWeight.get -> double
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.DiversityWeight.set -> void
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.FeaturePenaltyWeight.get -> double
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.FeaturePenaltyWeight.set -> void
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.FeatureGradientScale.get -> double
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.FeatureGradientScale.set -> void
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.MaskProbability.get -> double
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.MaskProbability.set -> void
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.MaskLength.get -> int
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.MaskLength.set -> void
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.LearningRate.get -> double
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.LearningRate.set -> void
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.Dropout.get -> double
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.Dropout.set -> void
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.LayerDrop.get -> double
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.LayerDrop.set -> void
+AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.LoadEncoderWeights(System.Func<string!, int[]!, double[]!>! read) -> void
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.Wav2Vec2PretrainingOptions(AiDotNet.Models.Options.Wav2Vec2PretrainingOptions! other) -> void
