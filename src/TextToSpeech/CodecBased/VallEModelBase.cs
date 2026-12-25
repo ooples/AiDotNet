@@ -435,6 +435,10 @@ public abstract partial class VallEModelBase<T> : TtsModelBase<T>, ICodecTts<T>
     /// <summary>The learning rate's linear warm-up, in updates.</summary>
     protected virtual int WarmupSteps => _options.WarmupSteps;
 
+    /// <inheritdoc />
+    /// <remarks>The current stage's optimizer.</remarks>
+    private protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageTrainingOptimizer => HasPaperLayers ? StageOptimizer() : null;
+
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageOptimizer()
     {
         if (_suppliedOptimizer is not null)
