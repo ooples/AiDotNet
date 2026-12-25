@@ -43,9 +43,8 @@ public partial class IQRDetector<T> : AnomalyDetectorBase<T>
     private bool _skipsConstantFeatures;
 
     /// <inheritdoc/>
-    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    private protected override void RegisterEarlierState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
-        base.RegisterState(state);
         state.ResetWhenAbsent("IQRDetector._skipsConstantFeatures", () => _skipsConstantFeatures = true);
     }
 

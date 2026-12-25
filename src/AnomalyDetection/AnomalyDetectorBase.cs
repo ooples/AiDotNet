@@ -69,6 +69,12 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
             // checked in Deserialize before anything is restored, so restoring it installs nothing.
             state.DeclareInt32(ScoringVersionStateName, () => ScoringVersion, _ => { });
         }
+        RegisterEarlierState(state);
+    }
+
+    /// <summary>Declares what a file of an earlier version lacks, so that loading one can restore how that version worked.</summary>
+    private protected virtual void RegisterEarlierState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
     }
 
     private void RestoreFittedShapes()
