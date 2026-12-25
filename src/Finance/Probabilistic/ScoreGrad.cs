@@ -556,11 +556,13 @@ public partial class ScoreGrad<T> : ForecastingModelBase<T>, ITrainingObjectiveP
         var draws = new T[target.Length];
         SeededNoiseTensors.WriteStandardNormal<T>(draws, random, 1.0, BoxMullerGuard.Floored);
         var noise = new Tensor<T>(shape, new Vector<T>(draws));
-        var sigma = new Tensor<T>(new[] { rows, 1 }, new Vector<T>(levels.Select(level => NumOps.FromDouble(_sigmas[level])).ToArray()));
+        var sigmas = new T[rows];
+        ConversionsHelper.FromDoubles<T>(levels.Select(level => _sigmas[level]).ToArray(), sigmas);
+        var sigma = new Tensor<T>(new[] { rows, 1 }, new Vector<T>(sigmas));
         return new[]
         {
             Engine.Reshape(input.Contiguous(), new[] { rows, input.Length / rows }),
-            Engine.TensorAdd(Engine.Reshape(target.Contiguous(), shape), Engine.TensorBroadcastMultiply(noise, sigma)),
+            Engine.TensorAdd(Engine.Reshape(target.Contiguous(), shape), Engine.TensorMultiply(noise, sigma)),
             Engine.TensorNegate(noise),
             sigma,
             SigmaEmbeddings(levels),
@@ -572,7 +574,7 @@ public partial class ScoreGrad<T> : ForecastingModelBase<T>, ITrainingObjectiveP
     /// lowest levels, whose scores are the largest, would dominate.
     /// </summary>
     private Tensor<T> ScoreMatchingLoss(IReadOnlyList<Tensor<T>> data)
-        => LossFunction.ComputeTapeLoss(Engine.TensorBroadcastMultiply(Score(data[0], data[1], data[4]), data[3]), data[2]);
+        => LossFunction.ComputeTapeLoss(Engine.TensorMultiply(Score(data[0], data[1], data[4]), data[3]), data[2]);
 
     #region ITrainingObjectiveProvider
 
@@ -596,14 +598,14 @@ public partial class ScoreGrad<T> : ForecastingModelBase<T>, ITrainingObjectiveP
         return InInferenceMode(() =>
         {
             using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            double total = 0;
+            var losses = new Tensor<T>[_sigmas.Length];
             for (int level = 0; level < _sigmas.Length; level++)
             {
                 var data = ScoreMatchingData(input, target, Enumerable.Repeat(level, rows).ToArray(), random);
-                total += NumOps.ToDouble(ScoreMatchingLoss(data).ToArray()[0]);
+                losses[level] = Engine.Reshape(ScoreMatchingLoss(data), new[] { 1 });
             }
 
-            return NumOps.FromDouble(total / _sigmas.Length);
+            return NumOps.Divide(Engine.TensorSum(Engine.TensorConcatenate(losses, 0)), NumOps.FromDouble(_sigmas.Length));
         });
     }
 

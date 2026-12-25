@@ -14,6 +14,7 @@ using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors;
 using AiDotNet.Tensors.Helpers;
+using AiDotNet.Training;
 using Microsoft.ML.OnnxRuntime;
 using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
 
@@ -966,7 +967,7 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
 
         var decoderInput = Tensor<T>.CreateDefault([_numNodes, 1], NumOps.Zero);
         var predictions = new List<Tensor<T>>(_forecastHorizon);
-        var teacher = _teacherForcingTarget is null ? null : DrawTeacherForcing(_teacherForcingTarget);
+        (Tensor<T> Taught, Tensor<T> UsePrediction)? teacher = _teacherForcingTarget is null ? null : DrawTeacherForcing(_teacherForcingTarget);
 
         for (int step = 0; step < _forecastHorizon; step++)
         {
@@ -984,7 +985,7 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
             decoderInput = teacher is { } forcing
                 ? Engine.TensorAdd(
                     Engine.TensorNarrow(forcing.Taught, 1, step, 1),
-                    Engine.TensorBroadcastMultiply(prediction, Engine.TensorNarrow(forcing.UsePrediction, 1, step, 1)))
+                    Engine.TensorMultiply(prediction, Engine.TensorNarrow(forcing.UsePrediction, 1, step, 1)))
                 : prediction;
         }
 
@@ -1025,7 +1026,7 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
             using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
             using var suspension = AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording();
             var useTarget = Engine.ScalarMinusTensor(NumOps.One, usePrediction);
-            Engine.TensorBroadcastMultiply(Engine.TensorNarrow(current, 1, 0, _forecastHorizon), useTarget)
+            Engine.TensorMultiply(Engine.TensorNarrow(current, 1, 0, _forecastHorizon), useTarget)
                 .Contiguous().AsSpan().CopyTo(destination.AsWritableSpan());
         }
     }
