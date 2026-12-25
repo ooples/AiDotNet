@@ -1003,7 +1003,6 @@ internal static class DefectBaselines
             "global::AiDotNet.NeuralNetworks.Tabular.TabNetNetwork<T>",
             "global::AiDotNet.NeuralNetworks.Tabular.TabPFNNetwork<T>",
             "global::AiDotNet.NeuralNetworks.Tabular.TabRNetwork<T>",
-            "global::AiDotNet.NeuralNetworks.Tabular.TabTransformerNetwork<T>",
             "global::AiDotNet.NeuralNetworks.Tasks.Graph.GraphClassificationModel<T>",
             "global::AiDotNet.NeuralNetworks.Tasks.Graph.LinkPredictionModel<T>",
             "global::AiDotNet.NeuralNetworks.Tasks.Graph.NodeClassificationModel<T>",
