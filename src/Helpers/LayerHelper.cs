@@ -17571,29 +17571,20 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default layers for a TabM (Parameter-Efficient Ensemble) model.
+    /// Creates the layers of a TabM network: the ensemble and the activation of the task.
     /// </summary>
-    /// <param name="architecture">The neural network architecture configuration.</param>
-    /// <param name="numFeatures">Number of input features.</param>
-    /// <param name="hiddenDimensions">Array of hidden layer dimensions.</param>
-    /// <param name="numClasses">Number of output classes.</param>
-    /// <param name="dropoutRate">Dropout rate for regularization.</param>
+    /// <param name="architecture">The architecture, which gives the number of features and outputs.</param>
+    /// <param name="options">The settings of the ensemble; null uses the defaults.</param>
     /// <returns>A collection of layers forming the TabM network.</returns>
     public static IEnumerable<ILayer<T>> CreateDefaultTabMLayers(
         NeuralNetworkArchitecture<T> architecture,
-        int numFeatures = 50,
-        int[]? hiddenDimensions = null,
-        int numClasses = 2,
-        double dropoutRate = 0.1)
+        TabMOptions<T>? options = null)
     {
-        hiddenDimensions ??= [256, 256];
-
-        // TabM (Gorishniy et al. 2024) is a BatchEnsemble MLP: k members share each linear
-        // layer's weight matrix via per-member rank-1 adapters, run in parallel on a tiled
-        // batch, and their predictions are averaged — parameter-efficient deep ensembling.
-        // Encapsulated in TabMEnsembleLayer (the previous plain Dense+LayerNorm MLP was not
-        // TabM, and its single-member MLP had no ensembling).
-        yield return new TabMEnsembleLayer<T>(numFeatures, hiddenDimensions, numClasses);
+        options ??= new TabMOptions<T>();
+        yield return new TabMEnsembleLayer<T>(
+            architecture.CalculatedInputSize, options.HiddenDimensions, architecture.OutputSize, options.NumEnsembleMembers,
+            options.DropoutRate, options.UseBias, options.RankInitScale,
+            options.UseFeatureEmbeddings ? options.FeatureEmbeddingDimension : 0);
 
         // The ensemble emits raw averaged logits; apply the task-dependent output activation.
         // A linear (Identity) head needs no layer — skip it so regression stays a pure pass-through.

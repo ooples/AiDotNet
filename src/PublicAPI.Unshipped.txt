@@ -35326,3 +35326,13 @@ AiDotNet.TextToSpeech.TextCleaner.Transliteration = 2 -> AiDotNet.TextToSpeech.T
 *REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
 *REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
 *REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+*REMOVED*AiDotNet.Models.Options.TabMOptions<T>.AverageEnsemble.get -> bool
+*REMOVED*AiDotNet.Models.Options.TabMOptions<T>.AverageEnsemble.set -> void
+*REMOVED*AiDotNet.Models.Options.TabMOptions<T>.UseLayerNorm.get -> bool
+*REMOVED*AiDotNet.Models.Options.TabMOptions<T>.UseLayerNorm.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.TabMEnsembleLayer(int numFeatures, int[]! hiddenDimensions, int outputDim, int numMembers = 8) -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTabMLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures = 50, int[]? hiddenDimensions = null, int numClasses = 2, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.TabMEnsembleLayer(int numFeatures, int[]! hiddenDimensions, int outputDim, int numMembers = 32, double dropoutRate = 0, bool useBias = true, double rankInitScale = 0, int featureEmbeddingDimension = 0) -> void
+override AiDotNet.NeuralNetworks.Tabular.TabMNetwork<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.NeuralNetworks.Tabular.TabMNetwork<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTabMLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.TabMOptions<T>? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!

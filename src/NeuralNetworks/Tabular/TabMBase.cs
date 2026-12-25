@@ -73,6 +73,7 @@ public abstract partial class TabMBase<T>
 
     // BatchEnsemble hidden layers
     private readonly List<BatchEnsembleLayer<T>> _hiddenLayers;
+    private readonly DropoutLayer<T>? _dropout;
 
     // Cache for backward pass
     [Scratch]
@@ -164,13 +165,33 @@ public abstract partial class TabMBase<T>
                 hiddenDim,
                 Options.NumEnsembleMembers,
                 Options.UseBias,
-                Options.RankInitScale);
+                Options.RankInitScale,
+                signColumns: _hiddenLayers.Count > 0 ? 0 : Options.UseFeatureEmbeddings ? Options.FeatureEmbeddingDimension : 1,
+                ownWeights: false);
 
             _hiddenLayers.Add(layer);
             prevDim = hiddenDim;
         }
 
+        if (Options.DropoutRate > 0)
+        {
+            _dropout = new DropoutLayer<T>(Options.DropoutRate);
+            _dropout.SetTrainingMode(false);
+        }
+
         _hiddenOutputsCache = new List<Tensor<T>>();
+    }
+
+    /// <summary>The output layer: separate weights for each member, as in the paper.</summary>
+    private protected BatchEnsembleLayer<T> CreateMemberHead(int outputDimension)
+        => new(GetLastHiddenDim(), outputDimension, Options.NumEnsembleMembers, Options.UseBias, scaleNoise: 0, signColumns: 0, ownWeights: true);
+
+    /// <summary>Repeats each row of a target for every member: <c>[batch * members, columns]</c>.</summary>
+    private protected Tensor<T> RepeatForMembers(Tensor<T> target, int columns)
+    {
+        int batch = target.Length / columns, members = Options.NumEnsembleMembers;
+        var tiled = Engine.TensorTile(Engine.Reshape(target, [batch, 1, columns]), [1, members, 1]);
+        return Engine.Reshape(tiled, [batch * members, columns]);
     }
 
     /// <summary>
@@ -236,7 +257,7 @@ public abstract partial class TabMBase<T>
             var zeros = Engine.TensorZerosLike(output);
             output = Engine.TensorWhere(Engine.TensorGreaterEqual(output, zeros), output, zeros);
 
-            x = output;
+            x = _dropout is null ? output : _dropout.Forward(output);
         }
 
         if (!expanded)
@@ -399,10 +420,12 @@ public abstract partial class TabMBase<T>
     {
         try
         {
+            _dropout?.SetTrainingMode(true);
             return TabularTraining.SgdStep(GetTrainableTensors, objective, learningRate);
         }
         finally
         {
+            _dropout?.SetTrainingMode(false);
             ResetState();
         }
     }
