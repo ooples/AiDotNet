@@ -472,7 +472,7 @@ public class DqnFamilyMinibatchUpdateTests
         using var agent = new DQNAgent<double>(new DQNOptions<double>
         {
             StateSize = StateSize, ActionSize = ActionSize, HiddenLayers = new List<int> { 4 }, Seed = 1,
-            WarmupSteps = warmup, EpsilonStart = epsilon, EpsilonEnd = epsilon,
+            WarmupSteps = warmup, RandomWarmupActions = warmup > 0, EpsilonStart = epsilon, EpsilonEnd = epsilon,
         });
         Assert.Equal(ActionSize, agent.SelectAction(State(0.3, 0), training).Length);
         Assert.Contains("built for 3", Assert.Throws<ArgumentException>(() => agent.SelectAction(new Vector<double>(StateSize + 1), training)).Message);

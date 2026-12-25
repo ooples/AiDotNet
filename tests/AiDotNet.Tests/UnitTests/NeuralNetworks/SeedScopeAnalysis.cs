@@ -149,9 +149,10 @@ internal sealed class SeedScopeAnalysis
         if (!visited.Add((Key(method), receiver))) return null;
         if (depth > MaxDepth) return $"reached through {Name(method)} from {IncompleteMessage}";
         var (callers, keys) = CallersOf(method, receiver);
-        // Only code outside the library calls a public constructor nothing here calls; its type has to arm the scope
-        // itself or be listed with the models that own it
-        if (callers.Count == 0 && method is ConstructorInfo { IsPublic: true } && method.DeclaringType!.IsVisible) return null;
+        // Only code outside the library calls a public constructor nothing here calls; a builder has to arm the scope
+        // itself or be listed with the models that own it. Any other type, such as a network, is not checked for that.
+        if (callers.Count == 0 && method is ConstructorInfo { IsPublic: true } && method.DeclaringType!.IsVisible
+            && Builders.Contains(Definition(method.DeclaringType))) return null;
         if (callers.Count == 0) return $"reached from {Name(method)}, which no armed construction calls";
         foreach (var (caller, callerReceiver) in callers)
         {

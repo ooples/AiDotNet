@@ -145,6 +145,16 @@ public class LayerSeedScopeRootModelTests
     }
 
     [Fact]
+    public void TheAnalysisReportsAComponentBuiltForANetworksBaseConstructor()
+    {
+        // The network base resets the scope: a component built for its arguments comes before that, one built in the
+        // body after it. That nothing here calls either public constructor must not hide the first.
+        var problems = FixtureAnalysis().UnarmedConstructionSites(typeof(NetworkComponent));
+        Assert.Single(problems);
+        Assert.Contains(nameof(BuildsForItsBaseNetwork), problems[0]);
+    }
+
+    [Fact]
     public void TheAnalysisReportsAPathThatSkipsTheReset()
     {
         var analysis = FixtureAnalysis();
@@ -353,6 +363,27 @@ public class LayerSeedScopeRootModelTests
     private sealed class HandsBuilderToUnarmedBase : InvokesBeforeReset
     {
         public HandsBuilderToUnarmedBase(int width) : base(() => new DenseLayer<double>(width)) { }
+    }
+
+    private sealed class NetworkComponent
+    {
+        public NetworkComponent() => _ = new DenseLayer<double>(2);
+    }
+
+    public sealed class BuildsForItsBaseNetwork : NeuralNetwork<double>
+    {
+        public BuildsForItsBaseNetwork(NeuralNetworkArchitecture<double> architecture) : base(After(new NetworkComponent(), architecture)) { }
+
+        private static NeuralNetworkArchitecture<double> After(object component, NeuralNetworkArchitecture<double> architecture)
+        {
+            _ = component;
+            return architecture;
+        }
+    }
+
+    public sealed class BuildsAfterItsBaseNetwork : NeuralNetwork<double>
+    {
+        public BuildsAfterItsBaseNetwork(NeuralNetworkArchitecture<double> architecture) : base(architecture) => _ = new NetworkComponent();
     }
 
     private sealed class BuildsThroughHelper
