@@ -36,13 +36,14 @@ internal sealed record VocosEncodecConfiguration(
 internal sealed class VocosEncodecDecoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly VocosGenerator<T> _generator;
     private readonly List<LayerBase<T>> _layers = new();
 
     public VocosEncodecDecoder(IEngine engine, Random initialization, VocosEncodecConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         Codebooks = new TiedEmbeddingLayer<T>(c.MaxCodebooks * c.CodebookSize, c.LatentDim);

@@ -13,7 +13,8 @@ namespace AiDotNet.TextToSpeech.VoiceCloning;
 /// </summary>
 internal sealed class OpenVoiceReferenceEncoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _frequencies, _speakerChannels, _gruInputs;
     private readonly LayerNormalizationLayer<T>? _normalization;
     private readonly List<NormedConv2DLayer<T>> _convolutions = new();
@@ -29,7 +30,7 @@ internal sealed class OpenVoiceReferenceEncoder<T>
     {
         if (frequencies <= 0) throw new ArgumentOutOfRangeException(nameof(frequencies));
         if (speakerChannels <= 0) throw new ArgumentOutOfRangeException(nameof(speakerChannels));
-        _engine = engine;
+        _constructionEngine = engine;
         _frequencies = frequencies;
         _speakerChannels = speakerChannels;
         if (layerNormalization)

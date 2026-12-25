@@ -22,7 +22,8 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 internal sealed class ParallelWaveGanGenerator<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly int _auxContext;
     private readonly int _gate;
@@ -37,7 +38,7 @@ internal sealed class ParallelWaveGanGenerator<T>
         int layers, int stacks, int residualChannels, int gateChannels, int skipChannels, int kernelSize)
     {
         if (layers % stacks != 0) throw new ArgumentException($"The layers ({layers}) must split evenly into {stacks} stacks.");
-        _engine = engine;
+        _constructionEngine = engine;
         _auxContext = auxContextWindow;
         _gate = gateChannels;
         _convIn = Kaiming(new NormedConv1DLayer<T>(melChannels, melChannels, 2 * auxContextWindow + 1, 1, 1, 1, 0, false, ConvolutionNormalization.Weight, useBias: false), random);
@@ -147,13 +148,14 @@ internal sealed class ParallelWaveGanGenerator<T>
 /// </summary>
 internal sealed class ParallelWaveGanDiscriminator<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly List<NormedConv1DLayer<T>> _convs = new();
 
     public ParallelWaveGanDiscriminator(IEngine engine, Random random, int layers, int channels, int kernelSize)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         for (int i = 0; i < layers - 1; i++)
         {
             int d = i == 0 ? 1 : i, input = i == 0 ? 1 : channels;

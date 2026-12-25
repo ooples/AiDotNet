@@ -14,12 +14,13 @@ namespace AiDotNet.TextToSpeech.StyleEmotion;
 internal sealed class StyleTts2DiffusionBlock<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public StyleTts2DiffusionBlock(IEngine engine, List<LayerBase<T>> layers, int features, int heads, int headFeatures, int multiplier,
         int? styleFeatures)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Features = features;
         Heads = heads;
         HeadFeatures = headFeatures;
@@ -108,13 +109,14 @@ internal sealed class StyleTts2DiffusionBlock<T>
 internal sealed class StyleTts2StyleDenoiser<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public StyleTts2StyleDenoiser(IEngine engine, List<LayerBase<T>> layers, int channels, int embeddingFeatures, int layerCount,
         int heads, int headFeatures, int multiplier, int? styleFeatures, int maxLength, Random random)
     {
         if (channels % 2 != 0) throw new ArgumentException("The style width must be even.", nameof(channels));
-        _engine = engine;
+        _constructionEngine = engine;
         Channels = channels;
         EmbeddingFeatures = embeddingFeatures;
         StyleFeatures = styleFeatures;
@@ -219,11 +221,12 @@ internal sealed class StyleTts2StyleDenoiser<T>
 internal sealed class StyleTts2StyleDiffusion<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public StyleTts2StyleDiffusion(IEngine engine, StyleTts2StyleDenoiser<T> denoiser, double sigmaData, double logSigmaMean, double logSigmaStd)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Denoiser = denoiser;
         SigmaData = sigmaData;
         LogSigmaMean = logSigmaMean;

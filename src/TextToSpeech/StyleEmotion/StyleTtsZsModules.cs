@@ -53,11 +53,12 @@ internal static class StyleTtsZsOps
 internal sealed class StyleTtsZsCrossAttention<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public StyleTtsZsCrossAttention(IEngine engine, List<LayerBase<T>> layers, int dim, int heads)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Dim = dim;
         Heads = heads;
         Query = StyleTtsOps.Own(layers, StyleTtsOps.Linear<T>(dim));
@@ -113,12 +114,13 @@ internal sealed class StyleTtsZsCrossAttention<T>
 internal sealed class StyleTtsZsPromptTextEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public StyleTtsZsPromptTextEncoder(IEngine engine, List<LayerBase<T>> layers, int symbols, int mels, int dim, int heads, int feedForward,
         int[] kernels, double dropout, bool separators, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Dim = dim;
         Mels = mels;
         Embedding = StyleTtsOps.Own(layers, new TiedEmbeddingLayer<T>(symbols, dim));
@@ -160,12 +162,13 @@ internal sealed class StyleTtsZsPromptTextEncoder<T>
 internal sealed class StyleTtsZsProsodyEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public StyleTtsZsProsodyEncoder(IEngine engine, List<LayerBase<T>> layers, int maxPhonemes, int dim, int heads, int feedForward, int[] kernels,
         int styleLength, double dropout, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Dim = dim;
         StyleLength = styleLength;
         Positions = StyleTtsOps.Own(layers, new TiedEmbeddingLayer<T>(maxPhonemes + 1, dim));
@@ -222,12 +225,13 @@ internal sealed class StyleTtsZsProsodyEncoder<T>
 /// </summary>
 internal sealed class StyleTtsZsProsodyDecoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public StyleTtsZsProsodyDecoder(IEngine engine, List<LayerBase<T>> layers, int dim, int heads, int feedForward, int[] kernels, int outputs,
         double dropout, bool separators, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Outputs = outputs;
         if (separators) Separator = StyleTtsZsOps.Row(layers, dim, random);
         Conformer = new StyleTtsZsConformer<T>(engine, layers, dim, heads, feedForward, kernels, dropout, random);
@@ -257,12 +261,13 @@ internal sealed class StyleTtsZsProsodyDecoder<T>
 internal sealed class StyleTtsZsDenoiser<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public StyleTtsZsDenoiser(IEngine engine, List<LayerBase<T>> layers, int mels, int dim, int heads, int feedForward, int[] kernels,
         double dropout, bool separators, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Dim = dim;
         Prompt = StyleTtsOps.Own(layers, StyleTtsOps.Linear<T>(dim));
         if (separators) Separator = StyleTtsZsOps.Row(layers, dim, random);
@@ -325,12 +330,13 @@ internal sealed class StyleTtsZsDenoiser<T>
 /// </summary>
 internal sealed class StyleTtsZsMultimodalDiscriminator<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public StyleTtsZsMultimodalDiscriminator(IEngine engine, List<LayerBase<T>> layers, int dim, int heads, int feedForward, int[] kernels,
         double dropout, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Output = StyleTtsOps.Own(layers, StyleTtsOps.Linear<T>(dim));
         Condition = StyleTtsOps.Own(layers, StyleTtsOps.Linear<T>(dim));
         Conformer = new StyleTtsZsConformer<T>(engine, layers, dim, heads, feedForward, kernels, dropout, random);

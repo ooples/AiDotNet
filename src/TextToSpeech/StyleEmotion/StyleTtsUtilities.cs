@@ -14,14 +14,15 @@ namespace AiDotNet.TextToSpeech.StyleEmotion;
 /// </summary>
 internal sealed class StyleTtsTextAligner<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Tensor<T> _dct;
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
     public StyleTtsTextAligner(IEngine engine, List<LayerBase<T>> layers, int mels, int hidden, int tokens, int tokenEmbedding,
         int convLayers = 6)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Mels = mels;
         Hidden = hidden;
         Tokens = tokens;
@@ -213,7 +214,8 @@ internal sealed class StyleTtsTextAligner<T>
 /// </summary>
 internal sealed class StyleTtsPitchExtractor<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private const double Slope = 0.01;
 
     /// <param name="engine">The engine.</param>
@@ -223,7 +225,7 @@ internal sealed class StyleTtsPitchExtractor<T>
     /// <param name="mels">Mel bins of the input (80); they pool to a quarter of an eighth.</param>
     public StyleTtsPitchExtractor(IEngine engine, List<LayerBase<T>> layers, int[] channels, int lstmHidden, int mels)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         if (channels.Length != 4) throw new ArgumentException("The JDC network has a conv block and three residual blocks.", nameof(channels));
         Channels = channels;
         _pooledWidth = channels[3] * (mels / 8 / 4);
