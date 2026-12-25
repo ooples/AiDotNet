@@ -47,9 +47,7 @@ public abstract class SpeakerRecognitionOptions : ModelHyperparameterOptions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// This is the number of layers the model constructs for itself. It is not
-    /// <see cref="NeuralNetworkOptions.EncoderLayerCount"/>, which says where the encoder ends in
-    /// a layer list the caller supplied.
+    /// This is the number of layers the model constructs for itself.
     /// </para>
     /// </remarks>
     [AiDotNet.Attributes.OptionBehaviourExempt("The x-vector network's frame-level stack is the five TDNN layers of Snyder et al. 2018 Table 1, each with its own fixed temporal context, so its depth is not a free setting.", ModelType = typeof(AiDotNet.Audio.Speaker.SpeakerEmbeddingExtractor<>))]

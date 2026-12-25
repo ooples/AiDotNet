@@ -31,7 +31,6 @@ public class CATSegOptions : TextQueriedSegmentationOptions
         CopyTextQuerySettings(other);
 
         Seed = other.Seed;
-        EncoderLayerCount = other.EncoderLayerCount;
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
