@@ -163,6 +163,7 @@ public partial class TabNetEncoderLayer<T> : LayerBase<T>, IShapeContract
         // / GetParameters and making the optimizer step dead layers.
         if (_built)
         {
+            if (_inputBatchNorm is not null) UnregisterSubLayer(_inputBatchNorm);
             if (_initialFeatureTransformer is not null) UnregisterSubLayer(_initialFeatureTransformer);
             if (_attentiveTransformers is not null)
                 foreach (var l in _attentiveTransformers) UnregisterSubLayer(l);
