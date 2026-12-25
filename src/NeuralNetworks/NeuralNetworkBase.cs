@@ -20178,16 +20178,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     }
 
     /// <summary>
-    /// Whether <paramref name="optimizer"/> alone decides how a step's gradients are clipped: it was supplied (by the
-    /// model's recipe or the caller, for example through the network's constructor) and does not clip, or clips more
-    /// loosely than the network's default norm, which would otherwise override it. Every step asks this, on the
-    /// network's own loss or a custom objective: compiled, eager, streaming, accumulated and distributed.
+    /// Whether <paramref name="optimizer"/> alone decides how a step's gradients are clipped: it does not clip, or clips
+    /// more loosely than the network's default norm, which would otherwise override it. That holds for one the caller
+    /// supplied and for one the model built with its paper's settings. Every step asks this, on the network's own loss or
+    /// a custom objective: compiled, eager, streaming, accumulated and distributed.
     /// </summary>
     /// <remarks>
     /// Clipping the model states itself always applies: a <c>MaxGradNorm</c> other than the default or assigned in its options,
-    /// <see cref="GradientClippingGroups"/>, or clipping by element. So does the default norm when the network steps with
-    /// the optimizer it created for itself. An optimizer that clips at the default norm or tighter gives the same update
-    /// with or without the network's clip.
+    /// <see cref="GradientClippingGroups"/>, or clipping by element. An optimizer that clips at the default norm or tighter
+    /// gives the same update with or without the network's clip; most optimizers' options start at that norm.
     /// </remarks>
     private bool OptimizerDecidesClip(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
     {
@@ -20195,10 +20194,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             || UsesElementWiseGradientClipping || HasCustomGradientClippingGroups()
             || OptionsAssignMaxGradNorm)
             return false;
-        if (ReferenceEquals(optimizer, _baseTrainOptimizer) && !BaseTrainOptimizerTakesPrecedence
-            && !IsSameInstance(optimizer, _attachedOptimizer)) return false;
-        return optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> supplied
-            && !(supplied.TapeStepGradientClipNorm is > 0.0 and <= DefaultMaxGradNorm);
+        return optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> own
+            && !(own.TapeStepGradientClipNorm is > 0.0 and <= DefaultMaxGradNorm);
     }
 
     /// <summary>
@@ -23063,14 +23060,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </para>
     /// </remarks>
     /// <param name="optimizer">The optimizer to train with.</param>
-    /// <param name="builtForNetwork">Whether the optimizer is adopted while it is constructed for this network, as a
-    /// model's own default is, rather than constructed on its own and attached afterwards.</param>
-    internal void AdoptConfiguredOptimizer(
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer, bool builtForNetwork = false)
+    internal void AdoptConfiguredOptimizer(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
     {
-        if (_baseTrainOptimizer is not null) return;
-        _baseTrainOptimizer = optimizer;
-        if (!builtForNetwork) _attachedOptimizer = optimizer;
+        _baseTrainOptimizer ??= optimizer;
     }
 
     /// <summary>
@@ -24104,12 +24096,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// or a learning-rate change) is a different instance and does not.
     /// </summary>
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _ownerInstalledOptimizer;
-
-    /// <summary>
-    /// The adopted optimizer when it was constructed on its own and then attached to this network: a caller supplied it,
-    /// so its clipping settings hold (<see cref="OptimizerDecidesClip"/>), unlike those of a default the model built.
-    /// </summary>
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _attachedOptimizer;
 
     /// <summary>
     /// Whether the base train optimizer wins over the step's own optimizer: configured explicitly, or installed by the

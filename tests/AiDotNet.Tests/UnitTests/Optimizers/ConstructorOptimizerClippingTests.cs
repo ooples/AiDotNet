@@ -6,12 +6,16 @@ using AiDotNet.DistributedTraining;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Forecasting.Foundation;
 using AiDotNet.Models.Options;
+using AiDotNet.NER.Options;
+using AiDotNet.NER.SequenceLabeling;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Optimization;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Video.Enhancement;
+using AiDotNet.Video.FrameInterpolation;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Optimizers;
@@ -110,6 +114,76 @@ public sealed class ConstructorOptimizerClippingTests : IDisposable
     {
         AssertClose(5.0, AppliedNorm("feed-forward", o => o.MaxGradientNorm = 5.0, compile,
             StreamingTrainingMode.ForceOff, attach: true));
+    }
+
+    /// <summary>
+    /// An optimizer the model builds for itself counts as much as one the caller hands over: a BiLSTM-CRF's own descent
+    /// steps clip at 5, as in its paper, on its CRF objective and on the plain loss.
+    /// </summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void Train_ClipsAtTheNormOfTheOptimizerTheModelBuilt(bool useCrf, bool compile)
+    {
+        var originalOptions = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
+            using var network = new BiLSTMCRF<double>(
+                new NeuralNetworkArchitecture<double>(InputType.TwoDimensional, NeuralNetworkTaskType.SequenceClassification,
+                    inputHeight: 8, inputWidth: 6, outputSize: 5),
+                new BiLSTMCRFOptions
+                {
+                    EmbeddingDimension = 6, HiddenDimension = 8, NumLSTMLayers = 1, NumLabels = 5, MaxSequenceLength = 8,
+                    LabelNames = new[] { "O", "A", "B", "C", "D" }, DropoutRate = 0.0, UseCRF = useCrf, LearningRate = LearningRate,
+                });
+            var tokens = new Tensor<double>(new[] { 8, 6 });
+            var labels = new Tensor<double>(new[] { 8 });
+            for (int i = 0; i < tokens.Length; i++) tokens.SetFlat(i, 200.0 * Math.Sin(1.7 * i));
+            for (int i = 0; i < labels.Length; i++) labels.SetFlat(i, i % 5);
+
+            network.Predict(tokens);
+            var before = network.GetParameters().ToArray();
+            network.Train(tokens, labels);
+            var after = network.GetParameters().ToArray();
+            AssertClose(5.0, Math.Sqrt(before.Zip(after, (x, y) => (y - x) * (y - x)).Sum()) / LearningRate);
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(originalOptions);
+        }
+    }
+
+    /// <summary>
+    /// The clip norm the paper's training code uses, 0 for none: 5 in Lample et al. 2016 and Ma and Hovy 2016, none in the
+    /// released BasicVSR and IFRNet training code. These models used to train at the network's default of 1.
+    /// </summary>
+    [Fact]
+    public void ModelsTrainAtTheNormOfTheirPaper()
+    {
+        var tokens = new NeuralNetworkArchitecture<double>(
+            InputType.TwoDimensional, NeuralNetworkTaskType.SequenceClassification, inputHeight: 8, inputWidth: 100, outputSize: 9);
+        var frames = new NeuralNetworkArchitecture<double>(
+            InputType.ThreeDimensional, NeuralNetworkTaskType.Regression, inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 3);
+        Assert.Equal(5.0, StepNorm(new BiLSTMCRF<double>(tokens)));
+        Assert.Equal(5.0, StepNorm(new CNNBiLSTMCRF<double>(tokens)));
+        Assert.Equal(5.0, StepNorm(new LSTMCRF<double>(tokens)));
+        Assert.Equal(0.0, StepNorm(new BasicVSR<double>(frames)));
+        Assert.Equal(0.0, StepNorm(new IFRNet<double>(frames)));
+    }
+
+    // The network's clip and the optimizer's both act, so the tighter one holds.
+    private static double StepNorm(NeuralNetworkBase<double> network)
+    {
+        using (network)
+        {
+            var optimizer = Assert.IsAssignableFrom<GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>>(
+                network.ResolveTrainingOptimizer());
+            double[] norms = { network.StepMaxGradNorm(optimizer), optimizer.TapeStepGradientClipNorm };
+            return norms.Where(norm => norm > 0.0).DefaultIfEmpty(0.0).Min();
+        }
     }
 
     private static double ShardedNorm(int rank, int processes, string group)
