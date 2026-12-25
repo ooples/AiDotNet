@@ -520,15 +520,8 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
     }
 
     private NotSupportedException NoTextToEmotion() => UnavailableTextStep.Error(
-        $"IndexTTS2's text-to-emotion model (EmotionModelPath '{_options.EmotionModelPath}', EmotionMaxTokens {_options.EmotionMaxTokens})",
+        $"IndexTTS2's text-to-emotion model (EmotionModelPath '{_options.EmotionModelPath}')",
         "Set EmotionWeights or EmotionReference instead of EmotionText.");
-
-    internal static LlamaConfiguration EmotionConfiguration(IndexTTS2Options o) => new()
-    {
-        VocabSize = o.EmotionVocabulary, Hidden = o.EmotionHidden, Layers = o.EmotionLayers, Heads = o.EmotionHeads,
-        KeyValueHeads = o.EmotionKeyValueHeads, HeadDim = o.EmotionHeadDim, Intermediate = o.EmotionIntermediate, RmsEpsilon = 1e-6,
-        RopeTheta = 1e6, QueryKeyNorm = true, TieWordEmbeddings = true, LoraRank = o.EmotionLoraRank, LoraAlpha = 2.0 * o.EmotionLoraRank, LoraDropout = 0,
-    };
 
     // ---------------------------------------------------------------- synthesis
 
