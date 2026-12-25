@@ -51,9 +51,10 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 [ResearchPaper("Estimating the Support of a High-Dimensional Distribution", "https://doi.org/10.1162/089976601750264965", Year = 2001, Authors = "Bernhard Scholkopf, John C. Platt, John Shawe-Taylor, Alex J. Smola, Robert C. Williamson")]
 public partial class OCSVMDetector<T> : AnomalyDetectorBase<T>
 {
-    private readonly double _nu;
-    private readonly double _gamma;
-    private readonly int _maxIterations;
+    // Not readonly: a saved detector keeps its settings
+    private double _nu;
+    private double _gamma;
+    private int _maxIterations;
 
     // LIBSVM's and scikit-learn's default stopping tolerance on the maximal KKT violation.
     private const double SolverTolerance = 1e-3;
