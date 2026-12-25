@@ -62,6 +62,8 @@ public class CATSegTests : SegmentationTestBase<float>
     protected override int[] InputShape => TextQueriedScaffold.InputShape;
     protected override int[] OutputShape => _outputShape ??= TextQueriedScaffold.ProbeOutputShape(CreateNetwork);
 
+    protected override string PartAFileCannotHold => "CATSeg's textEncoder";
+
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new CATSeg<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
             options: OpenVocabularyTinyOptions.CatSeg(TextQueriedScaffold.NumClasses));
@@ -74,6 +76,8 @@ public class SANTests : SegmentationTestBase<float>
     private int[]? _outputShape;
     protected override int[] InputShape => TextQueriedScaffold.InputShape;
     protected override int[] OutputShape => _outputShape ??= TextQueriedScaffold.ProbeOutputShape(CreateNetwork);
+
+    protected override string PartAFileCannotHold => "SAN's textEncoder";
 
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new SAN<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
@@ -88,6 +92,8 @@ public class SEDTests : SegmentationTestBase<float>
     protected override int[] InputShape => TextQueriedScaffold.InputShape;
     protected override int[] OutputShape => _outputShape ??= TextQueriedScaffold.ProbeOutputShape(CreateNetwork);
 
+    protected override string PartAFileCannotHold => "SED's textEncoder";
+
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new SED<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
             options: OpenVocabularyTinyOptions.Sed(TextQueriedScaffold.NumClasses));
@@ -100,6 +106,8 @@ public class MaskAdapterTests : SegmentationTestBase<float>
     private int[]? _outputShape;
     protected override int[] InputShape => TextQueriedScaffold.InputShape;
     protected override int[] OutputShape => _outputShape ??= TextQueriedScaffold.ProbeOutputShape(CreateNetwork);
+
+    protected override string PartAFileCannotHold => "MaskAdapter's textEncoder";
 
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new MaskAdapter<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
@@ -116,6 +124,8 @@ public class OpenVocabSAMTests : SegmentationTestBase<float>
     private int[]? _outputShape;
     protected override int[] InputShape => TextQueriedScaffold.InputShape;
     protected override int[] OutputShape => _outputShape ??= TextQueriedScaffold.ProbeOutputShape(CreateNetwork);
+
+    protected override string PartAFileCannotHold => "OpenVocabSAM's textEncoder";
 
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new OpenVocabSAM<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
@@ -142,6 +152,8 @@ public class LISATests : SegmentationTestBase<float>
     protected override int[] InputShape => TextQueriedScaffold.InputShape;
     protected override int[] OutputShape => _outputShape ??= TextQueriedScaffold.ProbeOutputShape(CreateNetwork);
 
+    protected override string PartAFileCannotHold => "LISA's textEncoder";
+
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new LISA<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
             options: AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyLisa(TextQueriedScaffold.NumClasses));
@@ -154,6 +166,8 @@ public class OMGLLaVATests : SegmentationTestBase<float>
     private int[]? _outputShape;
     protected override int[] InputShape => TextQueriedScaffold.InputShape;
     protected override int[] OutputShape => _outputShape ??= TextQueriedScaffold.ProbeOutputShape(CreateNetwork);
+
+    protected override string PartAFileCannotHold => "OMGLLaVA's textEncoder";
 
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new OMGLLaVA<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
@@ -169,6 +183,8 @@ public class PixelLMTests : SegmentationTestBase<float>
     private int[]? _outputShape;
     protected override int[] InputShape => TextQueriedScaffold.InputShape;
     protected override int[] OutputShape => _outputShape ??= TextQueriedScaffold.ProbeOutputShape(CreateNetwork);
+
+    protected override string PartAFileCannotHold => "PixelLM's textEncoder";
 
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new PixelLM<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
@@ -207,6 +223,8 @@ public class VideoLISATests : SegmentationTestBase<float>
     private int[]? _outputShape;
     protected override int[] InputShape => TextQueriedScaffold.InputShape;
     protected override int[] OutputShape => _outputShape ??= TextQueriedScaffold.ProbeOutputShape(CreateNetwork);
+
+    protected override string PartAFileCannotHold => "VideoLISA's textEncoder";
 
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new VideoLISA<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
