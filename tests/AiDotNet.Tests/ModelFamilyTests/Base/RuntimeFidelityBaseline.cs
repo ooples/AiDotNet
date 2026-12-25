@@ -1823,6 +1823,7 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.PhysicsInformed.PINNs.MultiFidelityPINN`1::CorrelationWeight", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.PhysicsInformed.PINNs.MultiFidelityPINN`1::FreezeLowFidelityAfterPretraining", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.PhysicsInformed.PINNs.MultiFidelityPINN`1::LowFidelityWeight", OptionSensitivityOutcome.Insensitive },
+            { "AiDotNet.PhysicsInformed.PINNs.MultiScalePINN`1::CouplingWeight", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.PhysicsInformed.PINNs.MultiScalePINN`1::ScalePretrainingEpochs", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.PhysicsInformed.PINNs.MultiScalePINN`1::Seed", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.PhysicsInformed.PINNs.MultiScalePINN`1::UseAdaptiveScaleWeighting", OptionSensitivityOutcome.Insensitive },
