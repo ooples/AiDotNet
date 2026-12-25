@@ -1443,7 +1443,7 @@ public sealed class ForecasterHalfPrecisionTests
         }
     }
 
-    private static TimeSeriesModelBase<T> Create<T>(string model)
+    private static TimeSeriesModelBase<T> Create<T>(string model, int deepAREpochs = 1)
     {
         TimeSeriesRegressionOptions<T> options = model switch
         {
@@ -1464,7 +1464,7 @@ public sealed class ForecasterHalfPrecisionTests
             },
             "DeepAR" => new DeepAROptions<T>
             {
-                LookbackWindow = Lookback, ForecastHorizon = Horizon, HiddenSize = 8, NumLayers = 1, DropoutRate = 0, NumSamples = 20, Epochs = 1,
+                LookbackWindow = Lookback, ForecastHorizon = Horizon, HiddenSize = 8, NumLayers = 1, DropoutRate = 0, NumSamples = 20, Epochs = deepAREpochs, LearningRate = 0.01,
             },
             "NBEATS" => new NBEATSModelOptions<T>
             {
@@ -1552,18 +1552,22 @@ public sealed class ForecasterHalfPrecisionTests
     {
         // About 71,700 is left of the first value once the slope of about 693 is taken out.
         Half[] series = Enumerable.Range(0, 90).Select(t => (Half)(t == 0 ? 10000 : 500 + 700 * t)).ToArray();
-        var half = Create<Half>(name);
+        // The other models add the fitted level and trend to what their network says. DeepAR's network has to learn the
+        // level itself, as a multiple of the window's scale, and one epoch is not enough for that.
+        const int epochs = 150;
+        var half = Create<Half>(name, epochs);
         half.Train(Times(90, i => (Half)i), new Vector<Half>(series));
         Assert.All(half.GetParameters().ToArray(), value => Assert.True(Half.IsFinite(value)));
-        var exact = Create<double>(name);
+        // The series ends at 62,800.
+        Assert.All(half.Forecast(new Vector<Half>(series), 2).ToArray(), value => Assert.InRange((double)value, 55000, 65504));
+
+        var exact = Create<double>(name, epochs);
         exact.Train(Times<double>(90, i => i), new Vector<double>(Array.ConvertAll(series, value => (double)value)));
         ShareWeights(half, exact);
 
         double[] expected = exact.Forecast(new Vector<double>(Array.ConvertAll(series, value => (double)value)), 2).ToArray();
         Half[] actual = half.Forecast(new Vector<Half>(series), 2).ToArray();
         AssertClose(name, expected, actual);
-        // The series ends at 62,800. One epoch does not teach DeepAR, which has no level to add, to follow it.
-        if (name != "DeepAR") Assert.All(actual, value => Assert.InRange((double)value, 55000, 65504));
     }
 
     [Theory]
