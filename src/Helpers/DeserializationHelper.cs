@@ -3405,22 +3405,7 @@ public static class DeserializationHelper
             }
             instance = ctorH.Invoke(argsH);
 
-            // Zamba2's shared transformer block is added after construction; restore it before the parameters load.
-            int? sharedHeads = TryGetInt(additionalParams, "SharedAttentionHeads");
-            if (sharedHeads.HasValue)
-            {
-                var enable = type.GetMethod("EnableSharedAttention",
-                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-                    ?? throw new InvalidOperationException("HybridBlockScheduler.EnableSharedAttention not found.");
-                enable.Invoke(instance, new object[]
-                {
-                    sharedHeads.Value,
-                    TryGetInt(additionalParams, "SharedAttentionAdapterRank")
-                        ?? throw new InvalidOperationException("Missing 'SharedAttentionAdapterRank' metadata."),
-                    TryGetInt(additionalParams, "SharedAttentionFfnDimension")
-                        ?? throw new InvalidOperationException("Missing 'SharedAttentionFfnDimension' metadata."),
-                });
-            }
+            RestoreSharedAttention((NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>)instance, additionalParams);
         }
         else if (genericDef.Name == "HeterogeneousGraphLayer`1")
         {
@@ -4950,6 +4935,23 @@ public static class DeserializationHelper
     }
 
     /// <summary>
+    /// Adds the shared transformer block of a Zamba2 schedule, which is enabled after construction, so its tensors
+    /// exist before the saved parameters load.
+    /// </summary>
+    private static void RestoreSharedAttention<T>(
+        NeuralNetworks.Layers.SSM.HybridBlockScheduler<T> scheduler,
+        Dictionary<string, object>? additionalParams)
+    {
+        if (TryGetInt(additionalParams, "SharedAttentionHeads") is not int heads) return;
+        scheduler.EnableSharedAttention(
+            heads,
+            TryGetInt(additionalParams, "SharedAttentionAdapterRank")
+                ?? throw new InvalidOperationException("Missing 'SharedAttentionAdapterRank' metadata."),
+            TryGetInt(additionalParams, "SharedAttentionFfnDimension")
+                ?? throw new InvalidOperationException("Missing 'SharedAttentionFfnDimension' metadata."));
+    }
+
+    /// <summary>
     /// Restores behavior selected after construction for every generated layer factory.
     /// </summary>
     /// <remarks>
@@ -4963,6 +4965,9 @@ public static class DeserializationHelper
     {
         ShareTabNetStepNormalization(layer, additionalParams);
         RestoreAttentionSinkFreeGate(layer, additionalParams);
+
+        if (layer is NeuralNetworks.Layers.SSM.HybridBlockScheduler<T> scheduler)
+            RestoreSharedAttention(scheduler, additionalParams);
 
         if (layer is NeuralNetworks.Layers.GroupedQueryAttentionLayer<T> groupedQuery)
             RestoreQueryPreAttentionScalar(groupedQuery, additionalParams);
@@ -4984,6 +4989,14 @@ public static class DeserializationHelper
         if (layer is MultiHeadAttentionLayer<T> attention)
         {
             RestoreMultiHeadAttentionConfiguration(attention, additionalParams);
+            return;
+        }
+
+        // Older checkpoints omit the layout and keep finding it from the shape.
+        if (layer is PrimaryCapsuleLayer<T> primaryCapsules)
+        {
+            primaryCapsules.InputIsChannelsFirst =
+                TryGetBool(additionalParams, nameof(PrimaryCapsuleLayer<T>.InputIsChannelsFirst)) ?? false;
             return;
         }
 

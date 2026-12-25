@@ -51,6 +51,52 @@ public static class ModelStateEnvelope
     private const int Magic = unchecked((int)0xA1D057A7);
     private const int TrailerLength = sizeof(int) * 2;
 
+    /// <summary>The entry that says how the saved model was constructed.</summary>
+    internal const string ConstructionEntry = "$construction";
+
+    /// <summary>
+    /// Reads one entry of a payload's state block without a model to restore it into, or null when there is none.
+    /// </summary>
+    internal static byte[]? FindEntry(Stream payload, string name)
+    {
+        long length = payload.Length;
+        if (length < TrailerLength) return null;
+        long resumeAt = payload.Position;
+        try
+        {
+            var trailer = new byte[TrailerLength];
+            payload.Position = length - TrailerLength;
+            ReadExactly(payload, trailer);
+            int blockLength = BitConverter.ToInt32(trailer, 0);
+            long start = length - TrailerLength - blockLength;
+            if (BitConverter.ToInt32(trailer, sizeof(int)) != Magic || blockLength < 0 || start < 0) return null;
+
+            using var block = new AiDotNet.Helpers.PayloadWindowStream(payload, start, blockLength);
+            using var reader = new BinaryReader(block, System.Text.Encoding.UTF8, leaveOpen: true);
+            int count = reader.ReadInt32();
+            for (int i = 0; i < count; i++)
+            {
+                string entry = reader.ReadString();
+                int size = reader.ReadInt32();
+                if (size < 0 || size > block.Length - block.Position)
+                    throw new InvalidDataException($"State '{entry}' declares an invalid length {size}.");
+                if (string.Equals(entry, name, StringComparison.Ordinal))
+                {
+                    var bytes = reader.ReadBytes(size);
+                    if (bytes.Length != size) throw new InvalidDataException($"State '{entry}' is truncated.");
+                    return bytes;
+                }
+                block.Seek(size, SeekOrigin.Current);
+            }
+
+            return null;
+        }
+        finally
+        {
+            payload.Position = resumeAt;
+        }
+    }
+
     /// <summary>Whether a payload ends with a declared-state block.</summary>
     /// <param name="payload">The whole payload.</param>
     internal static bool HasState(byte[] payload)
@@ -444,6 +490,9 @@ public sealed class ModelStateRegistry<T>
         // them. ReadAll stages every entry before committing any, so a bad entry late in the payload cannot leave
         // the earlier ones applied.
         public Func<BinaryReader, Action> Stage = _ => NoOp;
+
+        /// <summary>Written for whoever builds the instance; restoring into one that exists neither needs nor reads it.</summary>
+        public bool Informational;
         public bool RestoreAfterParameters;
         // Read from older payloads, never written: the value now travels elsewhere in the payload.
         public bool ReadOnly;
@@ -684,6 +733,13 @@ public sealed class ModelStateRegistry<T>
         private readonly Action _run;
         public FallibleCommit(Action run) => _run = run;
         public void Run() => _run();
+    }
+
+    /// <summary>Writes how <paramref name="model"/> was constructed, so a loader can build one from the file alone.</summary>
+    internal void DeclareConstruction(object model)
+    {
+        Add(ModelStateEnvelope.ConstructionEntry, writer => CloneEngine.WriteConstruction(writer, model), _ => NoOp)
+            .Informational = true;
     }
 
     private Entry Add(
@@ -3784,7 +3840,7 @@ public sealed class ModelStateRegistry<T>
         }
 
         hasFallibleCommit = commits.Exists(commit => commit.Target is FallibleCommit);
-        isComplete = _entries.TrueForAll(entry => entry.ReadOnly || entry.HoldsTrainingRows || present.Contains(entry.Name));
+        isComplete = _entries.TrueForAll(entry => entry.ReadOnly || entry.Informational || entry.HoldsTrainingRows || present.Contains(entry.Name));
         return () =>
         {
             foreach (var commit in commits) commit();
