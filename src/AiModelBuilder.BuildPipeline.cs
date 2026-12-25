@@ -3066,7 +3066,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         int horizon = 1;
-        if (ReadMostDerivedProperty(_model, "Options") is { } options)
+        if (_model is Finance.Base.ForecastingModelBase<T> forecaster)
+        {
+            horizon = forecaster.PredictionHorizon;
+        }
+        else if (ReadMostDerivedProperty(_model, "Options") is { } options)
         {
             foreach (var name in new[] { "ForecastHorizon", "Horizon", "OutputHorizon" })
             {
@@ -6657,7 +6661,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // Disable shuffling for time-series tasks to preserve chronological ordering.
             // Disable shuffling for time-series models to preserve chronological ordering.
             // Random shuffling destroys the sequential dependencies that TS models rely on.
-            bool isTimeSeriesModel = _model is TimeSeries.TimeSeriesModelBase<T>
+            // A forecasting network's rows are windows that overlap their neighbours, so shuffled held-out rows would repeat
+            // most of what it was trained on.
+            bool isTimeSeriesModel = _model is TimeSeries.TimeSeriesModelBase<T> or Finance.Base.ForecastingModelBase<T>
                 || _autoMLOptions?.TaskFamilyOverride == AutoMLTaskFamily.TimeSeriesForecasting
                 || _autoMLOptions?.TaskFamilyOverride == AutoMLTaskFamily.TimeSeriesAnomalyDetection;
             bool shuffleBeforeSplit = !isTimeSeriesModel;
