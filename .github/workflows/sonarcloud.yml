@@ -1970,8 +1970,8 @@ jobs:
           retention-days: 30
           overwrite: true
 
-      # Last, so the decision is fresh when build and build-compat queue: each takes a free aidotnet-cpu runner while
-      # one is left, from the live runner list and queue, counting other runs deciding at the same moment; else hosted.
+      # Last, so the decision is fresh when build and build-compat queue: build takes a free aidotnet-build runner (one
+      # with the memory for all analyzers) and build-compat a free aidotnet-cpu runner, while one is left, from the live runner list and queue, counting other runs deciding at the same moment; else hosted.
       # Never fails the job. Fork and bot pull requests always build hosted.
       - name: Route builds
         id: build-route

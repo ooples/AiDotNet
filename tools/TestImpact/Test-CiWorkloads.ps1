@@ -369,26 +369,34 @@ foreach ($route in @((Get-ControlRunsOn -Runners @($cpuBusy))) + @(Get-BuildRuns
         "Route reason omitted the measured capacity or reported an unobserved queue: $($route.Reason)"
 }
 
-# Get-BuildRunsOn: each build takes one free slot of the cpu label, in order; never the control runner.
-$cpuIdle2 = New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'aidotnet-cpu')
-$tiers = @(Get-BuildRunsOn -Runners @($ctl, $cpuIdle, $cpuIdle2) -Pending @{} | ForEach-Object Tier)
-Assert-True (($tiers -join ',') -ceq 'cpu,cpu') "Two idle cpu runners did not take both builds ($($tiers -join ','))."
-$routes = @(Get-BuildRunsOn -Runners @($ctl, $cpuIdle, $cpuBusy) -Pending @{ 'aidotnet-cpu' = 1 })
-Assert-True ((($routes | ForEach-Object Tier) -join ',') -ceq 'cpu,hosted' -and $routes[0].Value -ceq $cpuArray -and $routes[1].Value -ceq '"ubuntu-latest"') `
-    "One free cpu slot did not take exactly one build ($(($routes | ForEach-Object Tier) -join ','))."
+# Get-BuildRunsOn: the build with all analyzers takes a free runner of the build label, the compat build a free one of
+# the cpu label; never the control runner.
+$buildArray = '["self-hosted","linux","x64","aidotnet-cpu","aidotnet-build"]'
+$cpuIdle2 = New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'aidotnet-cpu', 'aidotnet-build')
+$largeBusy = New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'aidotnet-cpu', 'aidotnet-build') $true
+$routes = @(Get-BuildRunsOn -Runners @($ctl, $cpuIdle, $cpuIdle2) -Pending @{})
+Assert-True ((($routes | ForEach-Object Tier) -join ',') -ceq 'build,cpu' -and $routes[0].Value -ceq $buildArray -and $routes[1].Value -ceq $cpuArray) `
+    "Two idle runners did not take both builds ($(($routes | ForEach-Object Tier) -join ','))."
+$tiers = @(Get-BuildRunsOn -Runners @($ctl, $cpuIdle, $cpuBusy) -Pending @{ 'aidotnet-cpu' = 1 } | ForEach-Object Tier)
+Assert-True (($tiers -join ',') -ceq 'hosted,cpu') "Without the build label a runner took the build, or did not take the compat build ($($tiers -join ','))."
+$tiers = @(Get-BuildRunsOn -Runners @($cpuIdle, $largeBusy) -Pending @{} | ForEach-Object Tier)
+Assert-True (($tiers -join ',') -ceq 'hosted,cpu') "The build waited for a busy build runner or went to a small one ($($tiers -join ','))."
+$routes = @(Get-BuildRunsOn -Runners @($ctl, $cpuIdle2, $cpuBusy) -Pending @{ 'aidotnet-cpu' = 1 })
+Assert-True ((($routes | ForEach-Object Tier) -join ',') -ceq 'build,hosted' -and $routes[0].Value -ceq $buildArray -and $routes[1].Value -ceq '"ubuntu-latest"') `
+    "One free slot did not take exactly one build ($(($routes | ForEach-Object Tier) -join ','))."
 $tiers = @(Get-BuildRunsOn -Runners @($ctl, $cpuBusy, $gpuIdle) -Pending @{ 'aidotnet-cpu' = 1 } | ForEach-Object Tier)
 Assert-True (($tiers -join ',') -ceq 'hosted,hosted') 'A build went to the control runner, a GPU runner or a busy cpu runner.'
 # Idle cpu runners that queued shards already target, or that other runs are deciding for, take no build.
 $tiers = @(Get-BuildRunsOn -Runners @($cpuIdle, $cpuIdle2) -Pending @{ 'aidotnet-cpu' = 2 } | ForEach-Object Tier)
 Assert-True (($tiers -join ',') -ceq 'hosted,hosted') 'A build took a cpu runner that queued shards already target.'
 $tiers = @(Get-BuildRunsOn -Runners @($cpuIdle, $cpuIdle2) -Pending @{} -Claimants 1 | ForEach-Object Tier)
-Assert-True (($tiers -join ',') -ceq 'cpu,hosted') 'A build took a cpu runner another run is deciding for.'
+Assert-True (($tiers -join ',') -ceq 'hosted,cpu') 'A build took a cpu runner another run is deciding for.'
 foreach ($bad in @(@{ Runners = $null; Pending = @{} }, @{ Runners = @($cpuIdle); Pending = $null }, @{ Runners = @($cpuOff); Pending = @{} })) {
     $tiers = @(Get-BuildRunsOn -Runners $bad.Runners -Pending $bad.Pending | ForEach-Object Tier)
     Assert-True (($tiers -join ',') -ceq 'hosted,hosted') 'An unreadable or offline fleet did not build hosted.'
 }
-$route = @(Get-BuildRunsOn -Config '{"label":"cpu-a"}' -Runners @((New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'cpu-a'))) -Count 1)
-Assert-True ($route.Count -eq 1 -and $route[0].Value -ceq '["self-hosted","linux","x64","cpu-a"]') 'The builds ignored the configured shard label.'
+$route = @(Get-BuildRunsOn -Config '{"label":"cpu-a"}' -Runners @((New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'cpu-a', 'aidotnet-build'))) -Count 1)
+Assert-True ($route.Count -eq 1 -and $route[0].Value -ceq '["self-hosted","linux","x64","cpu-a","aidotnet-build"]') 'The builds ignored the configured shard label.'
 
 # The routing steps' names in sonarcloud.yml.
 $routing = 'Route select-shards', 'Route builds', 'Route reconcile-shard-attempts'
@@ -425,7 +433,7 @@ try {
         $recorded.Runners = @((& $named 'control-1' 'aidotnet-control' $false), (& $named 'cpu-1' 'aidotnet-cpu' $false), (& $named 'cpu-2' 'aidotnet-cpu' $true))
         foreach ($case in @(
                 @{ Kind = 'Control'; Outputs = @('control_runs_on'); Refuse = $false; Expected = "control_runs_on=$controlArray" }
-                @{ Kind = 'Build'; Outputs = @('build_runs_on', 'build_compat_runs_on'); Refuse = $false; Expected = "build_runs_on=$cpuArray|build_compat_runs_on=`"ubuntu-latest`"" }
+                @{ Kind = 'Build'; Outputs = @('build_runs_on', 'build_compat_runs_on'); Refuse = $false; Expected = "build_runs_on=`"ubuntu-latest`"|build_compat_runs_on=$cpuArray" }
                 @{ Kind = 'Control'; Outputs = @('control_runs_on'); Refuse = $true; Expected = 'control_runs_on="ubuntu-latest"' }
                 @{ Kind = 'Build'; Outputs = @('build_runs_on', 'build_compat_runs_on'); Refuse = $true; Expected = 'build_runs_on="ubuntu-latest"|build_compat_runs_on="ubuntu-latest"' })) {
             $requests.Clear()
