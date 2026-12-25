@@ -1274,12 +1274,8 @@ public static class DeserializationHelper
                 ?? TryGetInt(additionalParams, "FeedForwardDimension")
                 ?? embeddingSize * 4;
 
-            var ctor = type.GetConstructor(new Type[] { typeof(int), typeof(int) });
-            if (ctor is null)
-            {
-                throw new MissingLayerCtorException("Cannot find TransformerEncoderLayer constructor with (int, int).");
-            }
-            instance = ctor.Invoke(new object[] { numHeads, feedForwardDim });
+            instance = new TransformerEncoderLayer<T>(
+                numHeads, feedForwardDim, embeddingSize: -1, exactGelu: TryGetBool(additionalParams, "exactGelu") ?? false);
 
             // Pre-resolve and allocate sublayer weights from the saved inputShape so
             // SetParameters can populate them. We need full ResolveFromShape (not just
