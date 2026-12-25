@@ -54,7 +54,7 @@ namespace AiDotNet.Diffusion.Video;
 [ModelTask(ModelTask.ImageToVideo)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Luma Ray 3", "https://lumalabs.ai/ray")]
+[ResearchPaper("Luma Ray 3", "https://lumalabs.ai/ray")]
 public partial class LumaRay3Model<T> : VideoDiffusionModelBase<T>
 {
     /// <inheritdoc />

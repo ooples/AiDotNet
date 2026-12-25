@@ -3333,7 +3333,7 @@ public static partial class CompiledTapeTrainingStep<T>
             distCoord.BeginBackwardStep(parameters, rankWeight);
 
             // Before the exchange, which can scale and reduce the plan's gradients in place.
-            bool reaches = LossReachesAWeight(distCoord, plan, parameters, input, target, forward, computeLoss);
+            bool reaches = LossReachesAWeight(distCoord, plan, layers, parameters, input, target, forward, computeLoss);
             var gradMap = PopulateDistributedPlanGradients(distCoord, parameters, plan.Gradients);
             distNet.MarkDistributedMutationStarted();
             bool stepped = distCoord.SynchronizeUnscaleClipAndStep(
@@ -3566,7 +3566,7 @@ public static partial class CompiledTapeTrainingStep<T>
                         fusedConfig, mixedPrecision, maxGradNorm, tokens, verifyDistributedReplay, distributedEagerReplayLoss,
                         distributedReplayTolerance, onGradients);
                     distCoord.RecordWhetherAWeightWasReached(
-                        LossReachesAWeight(distCoord, plan, parameters, input, target, forward, computeLoss));
+                        LossReachesAWeight(distCoord, plan, layers, parameters, input, target, forward, computeLoss));
                     _configuredPlan = plan;
                     CurrentState.planOptimizerStep = -2;
                     _fusedStepCount++;
@@ -3601,7 +3601,7 @@ public static partial class CompiledTapeTrainingStep<T>
             distCoord.BeginBackwardStep(parameters, rankWeight);
 
             // Before the exchange, which can scale and reduce the plan's gradients in place.
-            bool reaches = LossReachesAWeight(distCoord, plan, parameters, input, target, forward, computeLoss);
+            bool reaches = LossReachesAWeight(distCoord, plan, layers, parameters, input, target, forward, computeLoss);
             var gradMap = PopulateDistributedPlanGradients(distCoord, parameters, plan.Gradients);
             distNet.MarkDistributedMutationStarted();
             bool stepped = distCoord.SynchronizeUnscaleClipAndStep(
@@ -3867,6 +3867,7 @@ public static partial class CompiledTapeTrainingStep<T>
     private static bool LossReachesAWeight(
         DistributedTraining.DistributedTapeCoordinator<T> distCoord,
         ICompiledTrainingPlan<T> plan,
+        IReadOnlyList<ITrainableLayer<T>> layers,
         Tensor<T>[] parameters,
         Tensor<T> input,
         Tensor<T> target,
@@ -3876,11 +3877,14 @@ public static partial class CompiledTapeTrainingStep<T>
         if (distCoord.AGradientReachedAWeight) return true;
         if (plan.Gradients is { } planned && FusedTrainingSession<T>.AnyGradientNonZero(planned)) return true;
 
-        using var noDraws = CompiledStepRandom<T>.SuppressDraws();
-        using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>();
-        var loss = computeLoss(forward(input), target);
-        var gradients = tape.ComputeGradients(loss, parameters);
-        return parameters.Any(gradients.ContainsKey);
+        return FusedTrainingSession<T>.WithoutAdvancingStepState(layers, parameters, () =>
+        {
+            using var noDraws = CompiledStepRandom<T>.SuppressDraws();
+            using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>();
+            var loss = computeLoss(forward(input), target);
+            var gradients = tape.ComputeGradients(loss, parameters);
+            return parameters.Any(gradients.ContainsKey);
+        });
     }
 
     private static Dictionary<Tensor<T>, Tensor<T>> PopulateDistributedPlanGradients(
@@ -3961,6 +3965,9 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
 
     /// <summary>Steps that ran compiled.</summary>
     internal long CompiledStepCount { get; private set; }
+
+    /// <summary>Whether the loss of the current plans reaches a weight; null until a step has shown it. Forgotten with the plans.</summary>
+    internal bool? LossReachesAWeight { get; set; }
 
     /// <summary>
     /// Runs the compiled forward and backward for <paramref name="request"/>'s batch.
@@ -4138,6 +4145,7 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
         _parameters = null;
         _layers = null;
         _optimizer = null;
+        LossReachesAWeight = null;
     }
 
     /// <summary>Drops every compiled plan; called when a plan's capture settings change (a restored checkpoint).</summary>

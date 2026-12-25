@@ -444,7 +444,7 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
     /// Builds what the first layer reads for the configured task, with the statistics that put its output back on the
     /// input's scale. Classification reads the values as given, as the published classifier does.
     /// </summary>
-    private Tensor<T> PrepareLayerInput(Tensor<T> input, Tensor<T>? observed, out Vector<T> mean, out Vector<T> std)
+    private Tensor<T> PrepareLayerInput(Tensor<T> input, Tensor<T>? observed, out Tensor<T> mean, out Tensor<T> std)
     {
         if (_task == TimeSeriesFoundationModelTask.Forecasting && _numFeatures == 1)
         {
@@ -456,8 +456,9 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
         int batch = series.Shape[0];
         if (_task == TimeSeriesFoundationModelTask.Classification)
         {
-            mean = new Vector<T>(0);
-            std = new Vector<T>(0);
+            // Nothing was normalized: a mean of zero and a scale of one.
+            mean = new Tensor<T>(new[] { batch, 1 });
+            std = Engine.TensorFullLike(mean, NumOps.One);
             return Engine.Reshape(series, new[] { batch, _contextLength * _numFeatures });
         }
 
