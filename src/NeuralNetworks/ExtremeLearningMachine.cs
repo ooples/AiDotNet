@@ -336,6 +336,9 @@ public partial class ExtremeLearningMachine<T> : VectorModelLayoutBase<T>
                 "The regularization factor must be a finite number of at least 0.");
         }
 
+        RidgeReadout.RequireFinite(input, nameof(input));
+        RidgeReadout.RequireFinite(expectedOutput, nameof(expectedOutput));
+
         // The fixed random projection and its activation; the last two layers are the readout and its activation.
         int encoderEnd = Layers.Count - 2;
         var hidden = input;
@@ -346,28 +349,34 @@ public partial class ExtremeLearningMachine<T> : VectorModelLayoutBase<T>
 
         int units = hidden.Shape[hidden.Rank - 1];
         int rows = hidden.Length / units;
-        if (expectedOutput.Length != rows * Architecture.OutputSize)
+        RidgeReadout.RequireFinite(hidden, nameof(input));
+
+        // The dense readout stores its weights and then its biases; the method has no output bias, so those stay zero.
+        var readout = Layers[Layers.Count - 1].ParameterCount > 0 ? Layers[Layers.Count - 1] : Layers[Layers.Count - 2];
+        // Custom layers may leave the architecture's output size unset.
+        int outputs = Architecture.OutputSize > 0 ? Architecture.OutputSize : readout.GetOutputShape()[^1];
+        if (outputs < 1)
+            throw new InvalidOperationException("The readout layer does not state its width. Set the architecture's output size.");
+        if (expectedOutput.Length != rows * outputs)
         {
             throw new ArgumentException(
-                $"Expected {Architecture.OutputSize} target value(s) for each of the {rows} sample(s), got [{string.Join(", ", expectedOutput.Shape.ToArray())}].",
+                $"Expected {outputs} target value(s) for each of the {rows} sample(s), got [{string.Join(", ", expectedOutput.Shape.ToArray())}].",
                 nameof(expectedOutput));
         }
 
         // Double, because forming H'H squares the condition number.
         var design = Engine.Reshape(hidden, new[] { rows, units }).Cast<double>();
-        var targets = Engine.Reshape(expectedOutput, new[] { rows, Architecture.OutputSize }).Cast<double>();
+        var targets = Engine.Reshape(expectedOutput, new[] { rows, outputs }).Cast<double>();
         var transposed = Engine.TensorTranspose(design);
         var previousHidden = _hiddenProducts is null ? null : new Tensor<double>(_hiddenProducts, [units, units]);
-        var previousTarget = _targetProducts is null ? null : new Tensor<double>(_targetProducts, [units, Architecture.OutputSize]);
+        var previousTarget = _targetProducts is null ? null : new Tensor<double>(_targetProducts, [units, outputs]);
         var hiddenProducts = RidgeReadout.Add(Engine, previousHidden, Engine.TensorMatMul(transposed, design));
         var targetProducts = RidgeReadout.Add(Engine, previousTarget, Engine.TensorMatMul(transposed, targets));
         var weights = (regularizationFactor > 0
             ? RidgeReadout.Solve(Engine, hiddenProducts, targetProducts, regularizationFactor, nameof(ExtremeLearningMachineOptions.Regularization))
             : RidgeReadout.SolveWithPseudoInverse(Engine, hiddenProducts, targetProducts, MatrixExtensions.MachineEpsilon<T>())).Cast<T>();
 
-        // The dense readout stores its weights and then its biases; the method has no output bias, so those stay zero.
-        var readout = Layers[Layers.Count - 1].ParameterCount > 0 ? Layers[Layers.Count - 1] : Layers[Layers.Count - 2];
-        readout.SetParameters(Vector<T>.Concatenate(weights.ToVector(), new Vector<T>(Architecture.OutputSize)));
+        readout.SetParameters(Vector<T>.Concatenate(weights.ToVector(), new Vector<T>(outputs)));
         _hiddenProducts = hiddenProducts.ToArray();
         _targetProducts = targetProducts.ToArray();
 

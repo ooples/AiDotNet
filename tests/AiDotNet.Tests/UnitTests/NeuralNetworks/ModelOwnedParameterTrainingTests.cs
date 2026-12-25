@@ -196,6 +196,7 @@ public class ModelGradientClipScopeTests
     [InlineData("outside, custom, NaN, distributed")]
     public async Task ACustomObjectiveWithANaNGradient_IsReported(string path)
     {
+        await Task.Yield();
         int inspected = 0;
         void AssertReported(SharedParameterNetwork network)
         {

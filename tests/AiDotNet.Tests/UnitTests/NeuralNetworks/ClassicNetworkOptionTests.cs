@@ -8,6 +8,7 @@ using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
+using System.Collections.Generic;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
@@ -330,5 +331,73 @@ public class ClassicNetworkOptionTests
         // Training it again uses the ridge strength those releases always used.
         var retrained = Assert.IsType<ExtremeLearningMachineOptions>(machine.GetOptions());
         Assert.Equal(0.01, retrained.Regularization);
+    }
+
+    // The default optimizer keeps the model's rate when memory pressure or the caller turns streaming on.
+    [Fact(Timeout = 120000)]
+    public async Task LearningRate_SetsTheStreamingStep()
+    {
+        await Task.Yield();
+        const double rate = 0.02;
+        NeuralNetworkBase<double>[] Networks() =>
+        [
+            new RecurrentNeuralNetwork<double>(Architecture(), options: new RecurrentNeuralNetworkOptions { HiddenSize = 4, LearningRate = rate }),
+            new LSTMNeuralNetwork<double>(Architecture(), outputActivation: null, options: new LSTMOptions { HiddenSize = 4, LearningRate = rate }),
+        ];
+        foreach (var network in Networks())
+        {
+            network.StreamingTraining = StreamingTrainingMode.ForceOn;
+            Assert.Equal(rate, FirstStep(network), rate * 0.02);
+        }
+        foreach (var network in Networks())
+        {
+            network.StreamingTraining = StreamingTrainingMode.ForceOn;
+            network.StreamingTrainingLearningRate = 0.003;
+            Assert.Equal(0.003, FirstStep(network), 0.003 * 0.02);
+        }
+
+        using var other = new FeedForwardNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional,
+            taskType: NeuralNetworkTaskType.Regression, inputSize: 3, outputSize: 2));
+        Assert.Equal(1e-4, other.StreamingTrainingLearningRate);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task ExtremeLearningMachine_TakesItsWidthFromCustomLayers()
+    {
+        await Task.Yield();
+        ExtremeLearningMachine<double> Create(int outputSize) => new(new NeuralNetworkArchitecture<double>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: outputSize,
+            layers: new List<ILayer<double>>
+            {
+                new DenseLayer<double>(4) { RandomSeed = 3 }, new ActivationLayer<double>(new SigmoidActivation<double>() as IActivationFunction<double>),
+                new DenseLayer<double>(1), new ActivationLayer<double>(new IdentityActivation<double>() as IActivationFunction<double>),
+            }), 4);
+        var x = Table(0, 4, 2, (row, column) => Math.Sin(2.3 * row + column));
+        var y = Table(0, 4, 1, (row, _) => row - 1.0);
+        using var implied = Create(0);
+        using var stated = Create(1);
+        implied.Train(x, y);
+        stated.Train(x, y);
+        Assert.Equal(stated.Predict(x).ToArray(), implied.Predict(x).ToArray());
+        Assert.Throws<ArgumentException>(() => implied.Train(x, Table(0, 4, 2, (_, _) => 1.0)));
+    }
+
+    [Theory(Timeout = 60000)]
+    [InlineData(double.NaN, 0.0)]
+    [InlineData(double.PositiveInfinity, 0.01)]
+    public async Task ExtremeLearningMachine_RefusesValuesThatAreNotFinite(double bad, double regularization)
+    {
+        await Task.Yield();
+        var x = Table(0, 20, 2, (row, column) => Math.Sin(1.7 * row + column));
+        var y = Table(0, 20, 1, (row, _) => Math.Cos(row));
+        using var clean = Machine(6, regularization);
+        using var tried = Machine(6, regularization);
+        clean.Train(x, y);
+        Assert.Equal("expectedOutput", Assert.Throws<ArgumentException>(
+            () => tried.Train(x, Table(0, 20, 1, (row, _) => row == 7 ? bad : 1.0))).ParamName);
+        Assert.Equal("input", Assert.Throws<ArgumentException>(
+            () => tried.Train(Table(0, 20, 2, (row, _) => row == 7 ? bad : 1.0), y)).ParamName);
+        tried.Train(x, y);
+        Assert.Equal(clean.Predict(x).ToArray(), tried.Predict(x).ToArray());
     }
 }

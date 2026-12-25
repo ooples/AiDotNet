@@ -75,6 +75,10 @@ internal static class GraphModelGraph<T>
         Func<Tensor<T>, Tensor<T>> forward,
         AiDotNet.LossFunctions.LossFunctionBase<T> loss)
     {
+        // Every row in order needs no selection, whose matrix would be [nodes, nodes].
+        if (labelledRows is not null && labelledRows.Length == target.Shape[0] && labelledRows.Select((row, i) => row == i).All(same => same))
+            labelledRows = null;
+
         var data = new List<Tensor<T>> { features, graph };
         if (labelledRows is null)
         {

@@ -3,15 +3,18 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using AiDotNet.Diffusion.Conditioning;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.UnitTests.Diffusion.Conditioning;
 using Newtonsoft.Json.Linq;
 using Xunit;
 
@@ -109,5 +112,72 @@ public class SavedNetworkPartsTests
         }
 
         public override Tensor<double> ComputeTapeLoss(Tensor<double> predicted, Tensor<double> target) => predicted;
+    }
+
+    private static byte[] Record(Action<BinaryWriter> value)
+    {
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer);
+        writer.Write((byte)1);
+        writer.Write(1);
+        writer.Write("loss");
+        writer.Write("_loss");
+        value(writer);
+        return buffer.ToArray();
+    }
+
+    private static object? Read(byte[] record)
+    {
+        using var reader = new BinaryReader(new MemoryStream(record, writable: false));
+        return CloneEngine.ReadConstruction(reader, typeof(PartOwner));
+    }
+
+    [Fact]
+    public void ARecordThatNestsTooDeeply_IsRefused()
+    {
+        const byte sequence = 6, nothing = 0;
+        Assert.Throws<InvalidDataException>(() => Read(Record(writer =>
+        {
+            for (int i = 0; i < 100000; i++)
+            {
+                writer.Write(sequence);
+                writer.Write(1);
+            }
+            writer.Write(nothing);
+        })));
+    }
+
+    [Fact]
+    public void APartThatCannotBeRestored_LeavesNoInstanceUndisposed()
+    {
+        const byte component = 9;
+        PartOwner.Open = 0;
+        var error = Assert.Throws<InvalidOperationException>(() => Read(Record(writer =>
+        {
+            writer.Write(component);
+            writer.Write(typeof(WeightedLoss).AssemblyQualifiedName ?? string.Empty);
+            writer.Write(0);
+        })));
+        Assert.Contains("which a file cannot hold", error.Message, StringComparison.Ordinal);
+        Assert.Equal(0, PartOwner.Open);
+        Assert.True(PartOwner.Created > 0);
+    }
+
+    private sealed class PartOwner : IDisposable
+    {
+        [ThreadStatic] public static int Open;
+        [ThreadStatic] public static int Created;
+        private readonly ILossFunction<double> _loss;
+
+        public PartOwner(ILossFunction<double>? loss = null)
+        {
+            _loss = loss ?? new MeanSquaredErrorLoss<double>();
+            Open++;
+            Created++;
+        }
+
+        public ILossFunction<double> Loss => _loss;
+
+        public void Dispose() => Open--;
     }
 }

@@ -2,6 +2,8 @@
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.NeuralNetworks.Layers;
 
@@ -454,7 +456,7 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         switch (_aggregatorType)
         {
             case SAGEAggregatorType.MaxPool:
-                return ComputeMaxAggregation(messages, batchSize, numNodes, adjacency);
+                return ComputeMaxAggregation(messages, adjacency);
             case SAGEAggregatorType.Mean:
             case SAGEAggregatorType.MeanPool:
                 // Only an isolated node divides by 1. Clamping the sum at 1 would also catch fractional edge weights
@@ -573,43 +575,96 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
     }
 
     /// <summary>
-    /// Computes max aggregation over neighbors using masked reduce.
-    /// Stores max indices for proper backward pass gradient routing.
+    /// The largest message of each node's neighbours, per feature; zero for a node without neighbours.
     /// </summary>
-    private Tensor<T> ComputeMaxAggregation(Tensor<T> input, int batchSize, int numNodes, Tensor<T> adjForBatch)
+    /// <remarks>
+    /// Comparing every node with every other at once needs [batch, nodes, nodes, features] tensors, which the tape or a
+    /// training plan would also keep. This is one recorded operation that works on a few nodes at a time instead.
+    /// </remarks>
+    private Tensor<T> ComputeMaxAggregation(Tensor<T> messages, Tensor<T> adjacency)
     {
-        int features = input.Shape[2];
+        if (GraphMode.Current is { } scope)
+        {
+            scope.BindEngineIfUnset(Engine);
+            return RecordNeighborMaximum(scope, messages, adjacency);
+        }
 
-        // Expand input for broadcasting: [batch, 1, nodes, features]
-        var expanded = Engine.Reshape(input, new[] { batchSize, 1, numNodes, features });
+        Tensor<T> result;
+        using (new NoGradScope<T>()) result = NeighborMaximum(Engine, messages, adjacency);
+        DifferentiableOps.RecordBinary("GraphSAGENeighborMaximum", result, messages, adjacency, NeighborMaximumBackward);
+        return result;
+    }
 
-        // Tile to [batch, nodes, nodes, features]
-        var tiled = Engine.TensorTile(expanded, [1, numNodes, 1, 1]);
+    // A method of its own: a plan compares everything the delegate captures, so it must not capture the engine or scope.
+    private static Tensor<T> RecordNeighborMaximum(LazyTensorScope scope, Tensor<T> messages, Tensor<T> adjacency)
+        => scope.RecordVariadic(LazyNodeType.Custom, "GraphSAGENeighborMaximum", new[] { messages, adjacency },
+            messages.Shape.ToArray(),
+            (replay, result) =>
+            {
+                using var noGrad = new NoGradScope<T>();
+                DirectGpuTensorEngine.CopyResultInto(replay, NeighborMaximum(replay, messages, adjacency), result);
+            },
+            NeighborMaximumBackward, Array.Empty<object>());
 
-        // Create mask from adjacency: [batch, nodes, nodes, 1]
-        var adjExpanded = Engine.Reshape(adjForBatch, new[] { batchSize, numNodes, numNodes, 1 });
+    // The most values one of the node-pair tensors holds, unless a single node needs more.
+    private const int MaxPairValues = 1 << 22;
 
-        // Mask non-neighbors with -inf
-        var negInf = new Tensor<T>(tiled._shape);
-        negInf.Fill(NumOps.MinValue);
+    private static int NodesPerChunk(Tensor<T> messages)
+        => (int)Math.Max(1, Math.Min(messages.Shape[1], MaxPairValues / Math.Max(1L, messages.Length)));
 
-        var zeroTensor = new Tensor<T>(adjExpanded._shape);
-        zeroTensor.Fill(NumOps.Zero);
-        var mask = Engine.TensorGreaterThan(adjExpanded, zeroTensor);
+    private static Tensor<T> NeighborMaximum(IEngine engine, Tensor<T> messages, Tensor<T> adjacency)
+    {
+        int nodes = messages.Shape[1], chunk = NodesPerChunk(messages);
+        var parts = new List<Tensor<T>>();
+        for (int start = 0; start < nodes; start += chunk)
+        {
+            var (maximum, hasNeighbor, _) = ChunkMaximum(engine, messages, adjacency, start, Math.Min(chunk, nodes - start));
+            // MinValue is finite, so an empty neighbourhood gives MinValue * 0 = 0 (PyG and DGL do the same).
+            parts.Add(engine.TensorMultiply(maximum, hasNeighbor));
+        }
 
-        // Broadcast mask to feature dimension
-        var maskBroadcast = Engine.TensorTile(mask, [1, 1, 1, features]);
-        var masked = Engine.TensorWhere(maskBroadcast, tiled, negInf);
+        return parts.Count == 1 ? parts[0] : engine.TensorConcatenate(parts.ToArray(), 1);
+    }
 
-        var result = Engine.ReduceMax(masked, [2], keepDims: false, out _);
+    // The maximum over the neighbours of nodes [start, start + count), whether each has any, and which one won.
+    private static (Tensor<T> Maximum, Tensor<T> HasNeighbor, int[] Winners) ChunkMaximum(
+        IEngine engine, Tensor<T> messages, Tensor<T> adjacency, int start, int count)
+    {
+        int batch = messages.Shape[0], nodes = messages.Shape[1], features = messages.Shape[2];
+        var numOps = MathHelper.GetNumericOperations<T>();
+        T zero = numOps.Zero;
+        var edges = engine.TensorSlice(adjacency, [0, start, 0], [batch, count, nodes]);
+        var isEdge = engine.TensorTile(
+            engine.TensorGreaterThan(engine.Reshape(edges, [batch, count, nodes, 1]), zero), [1, 1, 1, features]);
+        var candidates = engine.TensorTile(engine.Reshape(messages, [batch, 1, nodes, features]), [1, count, 1, 1]);
+        var masked = engine.TensorWhere(isEdge, candidates, Tensor<T>.CreateDefault(candidates._shape, numOps.MinValue));
+        var maximum = engine.ReduceMax(masked, [2], keepDims: false, out var winners);
+        var hasNeighbor = engine.TensorTile(
+            engine.TensorGreaterThan(engine.ReduceMax(edges, [2], keepDims: true), zero), [1, 1, features]);
+        return (maximum, hasNeighbor, winners);
+    }
 
-        // A node with no neighbour has every candidate masked, so its max is the MinValue fill (~-1.8e308 for
-        // double), which the neighbour weights would then scale to ~1e308. An empty neighbourhood aggregates to
-        // zero (PyG / DGL), so gate each row by whether it has any edge: [batch, nodes, 1], 1 or 0.
-        var rowHasNeighbor = Engine.TensorTile(
-            Engine.TensorGreaterThan(Engine.ReduceMax(adjForBatch, [2], keepDims: true), NumOps.Zero), [1, 1, features]);
-        // MinValue is finite, so MinValue * 0 is 0 (no inf * 0 NaN).
-        return Engine.TensorMultiply(result, rowHasNeighbor);
+    // The winners are found again from the step's own inputs, so nothing of [nodes, nodes, features] is kept for this.
+    private static void NeighborMaximumBackward(Tensor<T> gradOutput, Tensor<T>[] inputs, Tensor<T> output,
+        object[] savedState, IEngine engine, Dictionary<Tensor<T>, Tensor<T>> gradients)
+    {
+        var messages = inputs[0];
+        int batch = messages.Shape[0], nodes = messages.Shape[1], features = messages.Shape[2], chunk = NodesPerChunk(messages);
+        Tensor<T>? total = null;
+        for (int start = 0; start < nodes; start += chunk)
+        {
+            int count = Math.Min(chunk, nodes - start);
+            Tensor<T> hasNeighbor;
+            int[] winners;
+            using (new NoGradScope<T>()) (_, hasNeighbor, winners) = ChunkMaximum(engine, messages, inputs[1], start, count);
+            var upstream = engine.TensorMultiply(
+                engine.TensorSlice(gradOutput, [0, start, 0], [batch, count, features]), hasNeighbor);
+            var routed = engine.ReduceSum(
+                engine.ReduceMaxBackward(upstream, winners, [batch, count, nodes, features]), [1], keepDims: false);
+            total = total is null ? routed : engine.TensorAdd(total, routed);
+        }
+
+        if (total is not null) DifferentiableOps.AccumulateGrad(gradients, messages, total, engine);
     }
 
     /// <summary>

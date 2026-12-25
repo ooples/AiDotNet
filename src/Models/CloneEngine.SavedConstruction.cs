@@ -33,6 +33,12 @@ public static partial class CloneEngine
     [ThreadStatic]
     private static int t_nestedModels;
 
+    // How deep the values of a record may nest. Settings nest a few levels; a damaged file could exhaust the stack.
+    private const int MaxSavedValueDepth = 64;
+
+    [ThreadStatic]
+    private static int t_restoredModels;
+
     // A setting lists a few curves or subdomains. A longer list of objects is data, which a model file must not carry.
     private const int MaxSettingsObjects = 256;
 
@@ -261,6 +267,13 @@ public static partial class CloneEngine
                 return;
         }
 
+        if (value is Newtonsoft.Json.Linq.JObject json)
+        {
+            writer.Write((byte)SavedValueKind.Text);
+            writer.Write(json.ToString(Newtonsoft.Json.Formatting.None));
+            return;
+        }
+
         if (value is byte[] bytes)
         {
             writer.Write((byte)SavedValueKind.Bytes);
@@ -466,9 +479,19 @@ public static partial class CloneEngine
     private static object RestoreModel(SavedReference saved, Type target, string path)
     {
         var type = ResolveSavedType(saved, target, path);
-        using var buffer = new MemoryStream(saved.Descriptor);
-        using var reader = new BinaryReader(buffer);
-        return ReadConstruction(reader, type) ?? throw NotHeld(path, type.FullName ?? type.Name);
+        if (t_restoredModels >= MaxNestedModels)
+            throw new InvalidDataException($"{path} nests more than {MaxNestedModels} networks.");
+        t_restoredModels++;
+        try
+        {
+            using var buffer = new MemoryStream(saved.Descriptor);
+            using var reader = new BinaryReader(buffer);
+            return ReadConstruction(reader, type) ?? throw NotHeld(path, type.FullName ?? type.Name);
+        }
+        finally
+        {
+            t_restoredModels--;
+        }
     }
 
     /// <summary>
@@ -492,7 +515,7 @@ public static partial class CloneEngine
     private static IEnumerable<PropertyInfo> HiddenSettings(Type type)
         => type.GetProperties(BindingFlags.Instance | BindingFlags.NonPublic)
             .Where(property => property.CanRead && property.CanWrite && property.GetIndexParameters().Length == 0
-                && !property.PropertyType.IsValueType);
+                && (!property.PropertyType.IsValueType || IsSavedElement(property.PropertyType)));
 
     private static IEnumerable<FieldInfo> InstanceFields(Type type)
     {
@@ -615,13 +638,21 @@ public static partial class CloneEngine
         }
 
         bool rebuild = false;
-        for (int i = 0; i < count; i++)
+        try
         {
-            if (!ReferenceEquals(arguments[i], Type.Missing) || saved[i] is not SavedReference component) continue;
-            TryReadMember(type, members[i], built, out object? current);
-            if (Matches(component, current)) continue;
-            arguments[i] = Restore(component, parameters[i].ParameterType, $"{type.Name.Split('`')[0]}'s {names[i]}");
-            rebuild = true;
+            for (int i = 0; i < count; i++)
+            {
+                if (!ReferenceEquals(arguments[i], Type.Missing) || saved[i] is not SavedReference component) continue;
+                TryReadMember(type, members[i], built, out object? current);
+                if (Matches(component, current)) continue;
+                arguments[i] = Restore(component, parameters[i].ParameterType, $"{type.Name.Split('`')[0]}'s {names[i]}");
+                rebuild = true;
+            }
+        }
+        catch
+        {
+            (built as IDisposable)?.Dispose();
+            throw;
         }
 
         if (!rebuild) return built;
@@ -639,6 +670,9 @@ public static partial class CloneEngine
 
     private static object Invoke(ConstructorInfo constructor, object?[] arguments)
     {
+        // The saved state supplies the weights, so the constructor must not read published ones.
+        bool rebuilding = s_isRebuildingModel;
+        s_isRebuildingModel = true;
         try
         {
             // Invoke writes the default values over Type.Missing, and the caller still has to know which were left out.
@@ -649,10 +683,16 @@ public static partial class CloneEngine
             throw new InvalidOperationException(
                 $"{constructor.DeclaringType?.Name} could not be built again from its saved configuration: {inner.Message}", inner);
         }
+        finally
+        {
+            s_isRebuildingModel = rebuilding;
+        }
     }
 
-    private static object? ReadSavedValue(BinaryReader reader)
+    private static object? ReadSavedValue(BinaryReader reader, int depth = 0)
     {
+        if (depth >= MaxSavedValueDepth)
+            throw new InvalidDataException($"A construction record nests values more than {MaxSavedValueDepth} levels deep.");
         var kind = (SavedValueKind)reader.ReadByte();
         switch (kind)
         {
@@ -672,7 +712,7 @@ public static partial class CloneEngine
             {
                 int count = ReadCount(reader);
                 var items = new List<object?>();
-                for (int i = 0; i < count; i++) items.Add(ReadSavedValue(reader));
+                for (int i = 0; i < count; i++) items.Add(ReadSavedValue(reader, depth + 1));
                 return items;
             }
             case SavedValueKind.Map:
@@ -682,7 +722,7 @@ public static partial class CloneEngine
                 for (int i = 0; i < count; i++)
                 {
                     string key = reader.ReadString();
-                    pairs.Add(new KeyValuePair<string, object?>(key, ReadSavedValue(reader)));
+                    pairs.Add(new KeyValuePair<string, object?>(key, ReadSavedValue(reader, depth + 1)));
                 }
 
                 return pairs;
@@ -723,14 +763,14 @@ public static partial class CloneEngine
                 for (int i = 0; i < count; i++)
                 {
                     string name = reader.ReadString();
-                    options.Properties.Add(new KeyValuePair<string, object?>(name, ReadSavedValue(reader)));
+                    options.Properties.Add(new KeyValuePair<string, object?>(name, ReadSavedValue(reader, depth + 1)));
                 }
 
                 int hidden = ReadCount(reader);
                 for (int i = 0; i < hidden; i++)
                 {
                     string name = reader.ReadString();
-                    options.Hidden.Add(new KeyValuePair<string, object?>(name, ReadSavedValue(reader)));
+                    options.Hidden.Add(new KeyValuePair<string, object?>(name, ReadSavedValue(reader, depth + 1)));
                 }
 
                 return options;
@@ -742,7 +782,7 @@ public static partial class CloneEngine
                 for (int i = 0; i < count; i++)
                 {
                     string name = reader.ReadString();
-                    component.Properties.Add(new KeyValuePair<string, object?>(name, ReadSavedValue(reader)));
+                    component.Properties.Add(new KeyValuePair<string, object?>(name, ReadSavedValue(reader, depth + 1)));
                 }
 
                 return component;
@@ -750,7 +790,7 @@ public static partial class CloneEngine
             case SavedValueKind.Optimizer:
             {
                 var optimizer = new SavedReference(kind, reader.ReadString());
-                optimizer.Properties.Add(new KeyValuePair<string, object?>("options", ReadSavedValue(reader)));
+                optimizer.Properties.Add(new KeyValuePair<string, object?>("options", ReadSavedValue(reader, depth + 1)));
                 return optimizer;
             }
             case SavedValueKind.Digest:
@@ -804,6 +844,7 @@ public static partial class CloneEngine
                 return CreateComponent(component, bare, path);
             default:
                 if (bare.IsInstanceOfType(saved)) return saved;
+                if (saved is string json && bare == typeof(Newtonsoft.Json.Linq.JObject)) return Newtonsoft.Json.Linq.JObject.Parse(json);
                 return bare.IsEnum
                     ? Enum.ToObject(bare, Convert.ToInt64(saved, CultureInfo.InvariantCulture))
                     : Convert.ChangeType(saved, bare, CultureInfo.InvariantCulture);
@@ -973,6 +1014,8 @@ public static partial class CloneEngine
             case List<KeyValuePair<string, object?>> pairs:
                 return current is IDictionary map && map.Count == pairs.Count
                     && pairs.All(pair => map.Contains(pair.Key) && Matches(pair.Value, map[pair.Key]));
+            case string json when current is Newtonsoft.Json.Linq.JObject settings:
+                return Newtonsoft.Json.Linq.JToken.DeepEquals(settings, Newtonsoft.Json.Linq.JObject.Parse(json));
             default:
                 return Equals(current, Restore(saved, type, type.Name));
         }

@@ -845,13 +845,17 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
                 nameof(input));
         }
 
+        RidgeReadout.RequireFinite(input, nameof(input));
+
         // Fit a fresh sequence readout without changing a loaded settled-state model if validation or solving fails.
         var allStates = RunReservoir(sequences, batch, steps, new Tensor<T>(new[] { batch, _reservoirSize }));
         var states = DropWarmup(allStates, batch, steps, _reservoirSize);
         var targets = DropWarmup(expectedOutput, batch, steps, _outputSize);
+        RidgeReadout.RequireFinite(targets, nameof(expectedOutput));
 
         // Each row is the state followed by a constant 1 for the bias.
         var wideStates = ReservoirOutput(states).Cast<double>();
+        RidgeReadout.RequireFinite(wideStates, nameof(input));
         var ones = new Tensor<double>(new[] { batch * kept, 1 });
         ones.Fill(1.0);
         var design = Engine.TensorConcatenate(new[] { wideStates, ones }, axis: 1);

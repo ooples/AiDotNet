@@ -1702,7 +1702,10 @@ public static partial class LayerHelper<T>
             kernelSize: options.PrimaryCapsuleKernelSize,
             stride: options.PrimaryCapsuleStride,
             scalarActivation: new SquashActivation<T>()
-        );
+        )
+        {
+            InputIsChannelsFirst = true,
+        };
 
         // Route the primary vectors to one capsule per class.
         int numClasses = architecture.OutputSize;

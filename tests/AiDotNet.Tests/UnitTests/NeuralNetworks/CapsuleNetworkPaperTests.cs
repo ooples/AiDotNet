@@ -310,4 +310,84 @@ public class CapsuleNetworkPaperTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new CapsuleNetwork<double>(
             Architecture<double>(9, 3), options: new CapsuleNetworkOptions { RoutingIterations = 0 }));
     }
+
+    // With four filters the convolution's output is four wide as well, so its shape does not tell the layout.
+    [Theory(Timeout = 120000)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public async Task PrimaryCapsules_ReadTheConvolutionChannelsFirst(int filters)
+    {
+        await Task.Yield();
+        var architecture = new NeuralNetworkArchitecture<double>(inputType: InputType.ThreeDimensional,
+            taskType: NeuralNetworkTaskType.MultiClassClassification, inputHeight: 8, inputWidth: 6, inputDepth: 1, outputSize: 3);
+        var options = SmallOptions();
+        options.ConvolutionFilters = filters;
+        options.PrimaryCapsuleStride = 1;
+        using var network = new CapsuleNetwork<double>(architecture, options: options);
+        var image = new Tensor<double>(new[] { 1, 1, 8, 6 },
+            new Vector<double>(Enumerable.Range(0, 48).Select(i => Math.Sin(i * i + 1.0)).ToArray()));
+        var scores = network.Predict(image).ToArray();
+        var features = network.Layers[0].Forward(image);
+        Assert.Equal(new[] { 1, filters, 6, 4 }, features.Shape.ToArray());
+
+        var engine = AiDotNetEngine.Current;
+        var parameters = network.Layers[1].GetParameters().ToArray();
+        int weights = 8 * filters * 9;
+        var kernel = new Tensor<double>(new[] { 8, filters, 3, 3 }, new Vector<double>(parameters.Take(weights).ToArray()));
+        var bias = new Tensor<double>(new[] { 1, 8, 1, 1 }, new Vector<double>(parameters.Skip(weights).ToArray()));
+        var rows = engine.TensorPermute(engine.TensorAdd(
+            engine.Conv2D(features, kernel, new[] { 1, 1 }, new[] { 0, 0 }, new[] { 1, 1 }), bias), new[] { 0, 2, 3, 1 }).ToArray();
+        var expected = new double[rows.Length];
+        for (int row = 0; row < rows.Length; row += 4)
+        {
+            double square = rows.Skip(row).Take(4).Sum(v => v * v);
+            for (int i = row; i < row + 4; i++) expected[i] = rows[i] * Math.Sqrt(square) / (1 + square);
+        }
+
+        using var clone = Assert.IsType<CapsuleNetwork<double>>(network.Clone());
+        using var restored = new CapsuleNetwork<double>(architecture, options: options);
+        restored.Deserialize(network.Serialize());
+        foreach (var copy in new[] { network, clone, restored })
+        {
+            var capsules = copy.Layers[1].Forward(features);
+            Assert.Equal(new[] { 1, 4, 2, 2, 4 }, capsules.Shape.ToArray());
+            Close(expected, capsules.ToArray(), 1e-6, "capsule");
+            Close(scores, copy.Predict(image).ToArray(), 1e-12, "score");
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task OneClass_IsDrawnByItsIndexOrItsRow()
+    {
+        await Task.Yield();
+        var architecture = new NeuralNetworkArchitecture<double>(inputType: InputType.ThreeDimensional,
+            taskType: NeuralNetworkTaskType.BinaryClassification, inputHeight: 9, inputWidth: 9, inputDepth: 1, outputSize: 1);
+        using var network = new CapsuleNetwork<double>(architecture, options: SmallOptions());
+        var image = new Tensor<double>(new[] { 1, 1, 9, 9 },
+            new Vector<double>(Enumerable.Range(0, 81).Select(i => Math.Cos(i)).ToArray()));
+        double[] Drawn(double label, params int[] shape)
+            => network.Reconstruct(image, new Tensor<double>(shape, new Vector<double>(new[] { label }))).ToArray();
+
+        Assert.Equal(Drawn(1, 1, 1), Drawn(0, 1));
+        Assert.NotEqual(Drawn(1, 1, 1), Drawn(0, 1, 1));
+        // A target of 0 still trains the class as absent.
+        network.Train(image, new Tensor<double>(new[] { 1, 1 }));
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(0.5)]
+    [InlineData(2.5)]
+    [InlineData(-1.0)]
+    [InlineData(double.NaN)]
+    public async Task ClassIndices_MustBeWholeNumbersInRange(double index)
+    {
+        await Task.Yield();
+        var (network, images, _) = ReferenceNetwork();
+        using (network)
+        {
+            var labels = new Tensor<double>(new[] { 2 }, new Vector<double>(new[] { index, 1.0 }));
+            Assert.Throws<ArgumentException>(() => network.Reconstruct(images, labels));
+            Assert.Throws<ArgumentException>(() => network.Train(images, labels));
+        }
+    }
 }

@@ -564,4 +564,99 @@ public class GraphSAGEReferenceTests
         var all = Enumerable.Range(0, samples).SelectMany(sample => values.Select(v => v * (1.0 + sample * scalePerSample)));
         return new([samples, .. matrix.Shape.ToArray()], new Vector<double>(all.ToArray()));
     }
+
+    [Fact]
+    public void WeightDecay_IsAddedBeforeTheGradientIsClipped()
+    {
+        // The penalty is far below the loss gradient and far above the clip. Clipped together, the loss decides the
+        // direction of nearly every step; added afterwards, the penalty would.
+        double[] Step(double decay)
+        {
+            var options = SmallOptions();
+            options.WeightDecay = decay;
+            options.GradientClipValue = 1e-6;
+            var network = Create(options);
+            network.SetAdjacencyMatrix(Graph());
+            network.Predict(Features());
+            network.SetParameters(new Vector<double>(Values(Fixture.Value.GetProperty("networks")[0].GetProperty("weights"))));
+            var before = network.GetParameters().ToArray();
+            network.TrainOnGraph(Features(), Graph(), Labels(), epochs: 1);
+            return [.. network.GetParameters().ToArray().Zip(before, (after, start) => after - start)];
+        }
+
+        var plain = Step(0);
+        var decayed = Step(1e-4);
+        int same = plain.Zip(decayed, (a, b) => Math.Sign(a) == Math.Sign(b)).Count(equal => equal);
+        Assert.True(same > 0.95 * plain.Length, $"{same} of {plain.Length} steps kept their direction");
+    }
+
+    [Fact]
+    public void AMaskOfEveryNode_TrainsLikeNoMask()
+    {
+        int nodes = Int("nodes");
+        var masked = Create();
+        var plain = Create();
+        foreach (var network in new[] { masked, plain })
+        {
+            network.SetAdjacencyMatrix(Graph());
+            network.Predict(Features());
+        }
+        plain.SetParameters(masked.GetParameters());
+
+        bool[] some = [.. Enumerable.Range(0, nodes).Select(i => i < 3)];
+        foreach (bool everyNode in new[] { true, false, true })
+        {
+            masked.TrainOnGraph(Features(), Graph(), Labels(), everyNode ? [.. Enumerable.Repeat(true, nodes)] : some, epochs: 2);
+            if (everyNode) plain.TrainOnGraph(Features(), Graph(), Labels(), epochs: 2);
+            else plain.TrainOnGraph(Features(), Graph(), Labels(), some, epochs: 2);
+            AssertClose(plain.GetParameters().ToArray(), masked.GetParameters().ToArray(), 1e-12, "weights");
+        }
+    }
+
+    [Fact]
+    public void MaxPooling_OfAGraphInSeveralParts_IsTheMaximumOverTheNeighbours()
+    {
+        // 2 x 128 nodes with 512 features are compared 32 nodes at a time. Node 5 has no neighbour.
+        const int graphs = 2, nodes = 128, features = 512;
+        var random = new Random(4);
+        double[] Draw(int count) => [.. Enumerable.Range(0, count).Select(_ => random.NextDouble() - 0.5)];
+        var layer = new GraphSAGELayer<double>(features, 1, SAGEAggregatorType.MaxPool, normalize: false,
+            concatenate: false, useBias: false, poolingHiddenSize: 0, lstmHiddenSize: 0,
+            activationFunction: null, initializationStrategy: null);
+        var weights = Draw(features);
+        layer.SetParameters(new Vector<double>([.. new double[features], .. weights]));
+        var graph = new Tensor<double>([nodes, nodes]);
+        for (int i = 0; i < nodes; i++)
+            for (int j = 0; j < nodes; j++)
+                if (i != 5 && random.NextDouble() < 0.1) graph[i, j] = 0.5;
+        layer.SetAdjacencyMatrix(graph);
+        var values = Draw(graphs * nodes * features);
+
+        var expected = new double[graphs * nodes];
+        var expectedGradient = new double[values.Length];
+        for (int g = 0; g < graphs; g++)
+            for (int i = 0; i < nodes; i++)
+                for (int f = 0; f < features; f++)
+                {
+                    int winner = -1;
+                    for (int j = 0; j < nodes; j++)
+                    {
+                        int at = (((g * nodes) + j) * features) + f;
+                        if (graph[i, j] > 0 && (winner < 0 || values[at] > values[winner])) winner = at;
+                    }
+                    if (winner < 0) continue;
+                    expected[(g * nodes) + i] += values[winner] * weights[f];
+                    expectedGradient[winner] += weights[f] * ((g * nodes) + i + 1);
+                }
+
+        var engine = AiDotNetEngine.Current;
+        var input = new Tensor<double>(values, [graphs, nodes, features]);
+        using var tape = new GradientTape<double>();
+        var output = layer.Forward(input);
+        var upstream = new Tensor<double>([.. Enumerable.Range(1, graphs * nodes).Select(i => (double)i)], [graphs, nodes, 1]);
+        var gradient = tape.ComputeGradients(
+            engine.ReduceSum(engine.TensorMultiply(output, upstream), [0, 1, 2], keepDims: false), [input])[input];
+        AssertClose(expected, output.ToArray(), 1e-10, "maximum");
+        AssertClose(expectedGradient, gradient.ToArray(), 1e-10, "gradient");
+    }
 }

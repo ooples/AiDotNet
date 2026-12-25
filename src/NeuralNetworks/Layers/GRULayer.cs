@@ -805,7 +805,10 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         var values = new double[_hiddenSize];
         for (int draw = 0; draw < draws; draw++)
             for (int i = 0; i < values.Length; i++) values[i] += bound * ((2.0 * rng.NextDouble()) - 1.0);
-        return new Tensor<double>(values, [_hiddenSize]).Cast<T>();
+        // Allocated like the other weights, so a tensor scope around the first forward does not free it.
+        var bias = AllocateLazyWeight([_hiddenSize]);
+        new Tensor<double>(values, [_hiddenSize]).Cast<T>().AsSpan().CopyTo(bias.AsWritableSpan());
+        return bias;
     }
 
     /// <summary>What the gates' weights and biases are drawn from; null keeps this layer's default. A model sets it before

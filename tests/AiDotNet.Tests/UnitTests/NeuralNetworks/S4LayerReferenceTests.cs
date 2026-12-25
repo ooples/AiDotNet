@@ -310,6 +310,24 @@ public class S4LayerReferenceTests
         AssertClose(expected.Kernel, actual.Kernel, 1e-11);
         for (int i = 0; i < sources.Count; i++) AssertClose(expected.Gradients[i], actual.Gradients[i], 1e-10);
         Assert.All(expected.Gradients, gradient => Assert.Contains(gradient, value => value != 0.0));
+
+        // Under a tape both take the engine's operations. The CPU kernel runs only without one.
+        OnTheCpu(() => AssertClose(expected.Kernel, layer.ComputeKernel(length).ToArray(), 1e-11));
+    }
+
+    private static void OnTheCpu(Action check)
+    {
+        var engine = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            Assert.Null(GradientTape<double>.Current);
+            check();
+        }
+        finally
+        {
+            AiDotNetEngine.Current = engine;
+        }
     }
 
     [Theory]
@@ -353,6 +371,9 @@ public class S4LayerReferenceTests
             AssertClose(signalGradient, gradients[signal].ToArray(), 1e-11);
             AssertClose(kernelGradient, gradients[kernel].ToArray(), 1e-11);
         }
+
+        OnTheCpu(() => AssertClose(expected, layer.CausalConvolution(
+            new Tensor<double>(u, new[] { batch, width, length }), new Tensor<double>(k, new[] { width, length })).ToArray(), 1e-11));
     }
 
     [Fact]

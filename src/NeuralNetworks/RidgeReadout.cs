@@ -48,6 +48,18 @@ internal static class RidgeReadout
         return engine.TensorMatMul(vectors, engine.TensorMultiply(projected, scale));
     }
 
+    /// <summary>
+    /// Refuses a value that is not finite: it would stay in the running sums, and no later batch could repair the readout.
+    /// </summary>
+    internal static void RequireFinite<T>(Tensor<T> values, string parameterName)
+    {
+        foreach (double value in ConversionsHelper.ToDoubles<T>((values.IsContiguous ? values : values.Contiguous()).AsSpan()))
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value))
+                throw new ArgumentException("Every value must be finite.", parameterName);
+        }
+    }
+
     /// <summary>The running sum: a copy of <paramref name="addition"/>, plus <paramref name="total"/> if there is one.</summary>
     internal static Tensor<double> Add(IEngine engine, Tensor<double>? total, Tensor<double> addition)
     {

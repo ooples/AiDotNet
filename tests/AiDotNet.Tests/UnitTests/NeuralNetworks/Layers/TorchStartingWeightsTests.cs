@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -77,5 +79,32 @@ public class TorchStartingWeightsTests
         await Task.Yield();
         Assert.Equal(Weights(new GRULayer<double>(8), 4), Weights(new GRULayer<double>(8), 4));
         Assert.Equal(Weights(new MultiHeadAttentionLayer<double>(2, 4), 8), Weights(new MultiHeadAttentionLayer<double>(2, 4), 8));
+    }
+
+    // The first forward allocates the weights. A step arena or tensor scope around it must not own them.
+    [Fact(Timeout = 60000)]
+    public async Task Gru_KeepsItsWeightsAfterTheScopeOfTheFirstForward()
+    {
+        await Task.Yield();
+        var layer = new GRULayer<double>(Width) { RandomSeed = 11 };
+        var input = new Tensor<double>(new[] { 1, 3, Width });
+        double[][] first;
+        using (TensorArena.Create())
+        using (TensorScope.Begin())
+        {
+            layer.Forward(input);
+            first = layer.GetTrainableParameters().Select(parameter => parameter.ToArray()).ToArray();
+            Assert.All(layer.GetTrainableParameters(), parameter => Assert.False(parameter.IsView));
+        }
+
+        using (var arena = TensorArena.Create())
+        {
+            for (int pass = 0; pass < 3; pass++)
+            {
+                for (int i = 0; i < 16; i++) TensorAllocator.RentUninitialized<double>(new[] { Width }).Fill(1e9);
+                arena.Reset();
+            }
+        }
+        Assert.Equal(first, layer.GetTrainableParameters().Select(parameter => parameter.ToArray()).ToArray());
     }
 }

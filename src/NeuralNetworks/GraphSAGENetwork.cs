@@ -241,6 +241,8 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
             SchedulerStepMode = SchedulerStepMode.StepPerBatch,
             EnableGradientClipping = _options.GradientClipValue > 0.0,
             GradientClippingMethod = GradientClippingMethod.ByValue,
+            // The authors differentiate the loss with its L2 term and clip that gradient.
+            RegularizationOrder = RegularizationOrder.RegularizeThenClip,
         };
         if (_options.GradientClipValue > 0.0)
             adamOpts.MaxGradientValue = _options.GradientClipValue;

@@ -229,4 +229,70 @@ public class EchoStateNetworkPaperTests
             inputSize: 2, outputSize: 1, layers: new List<ILayer<double>> { new DenseLayer<double>(1) });
         Assert.Throws<NotSupportedException>(() => new EchoStateNetwork<double>(custom, 12, reservoirInputScalarActivation: null));
     }
+
+    private sealed class DividedByItsNorm : ActivationFunctionBase<double>
+    {
+        protected override bool SupportsScalarOperations() => false;
+
+        public override Vector<double> Activate(Vector<double> input)
+        {
+            double size = 1 + input.ToArray().Sum(Math.Abs);
+            return new Vector<double>(input.ToArray().Select(v => v / size).ToArray());
+        }
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task AVectorActivation_IsAppliedToEachRow()
+    {
+        await Task.Yield();
+        var activation = new DividedByItsNorm();
+        var rows = activation.Activate(new Tensor<double>(new[] { 2, 2 }, new Vector<double>(new[] { 1.0, 2.0, 30.0, -9.0 })));
+        Assert.Equal(new[] { 1.0 / 4, 2.0 / 4, 30.0 / 40, -9.0 / 40 }, rows.ToArray());
+
+        var reference = Fixture("echo_state_network_reference.json");
+        EchoStateNetwork<double> Create(IVectorActivationFunction<double>? output) => new(Architecture(Inputs, Outputs), Reservoir,
+            reservoirInputVectorActivation: activation, reservoirVectorActivation: activation, outputVectorActivation: output, options: Options());
+        using var plain = Create(null);
+        using var network = Create(activation);
+        plain.Train(Sequences(reference, "inputs"), Sequences(reference, "targets"));
+        foreach (string name in new[] { "_outputWeights", "_outputBias" })
+        {
+            var field = typeof(EchoStateNetwork<double>).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic) ?? throw new MissingFieldException(name);
+            field.SetValue(network, field.GetValue(plain));
+        }
+        Set(network, "_readoutUsesSettledState", false);
+
+        // The output activation sees one step of one sequence at a time.
+        var linear = plain.Predict(Sequences(reference, "inputs")).ToArray();
+        var expected = Enumerable.Range(0, linear.Length / Outputs).SelectMany(row =>
+            activation.Activate(new Vector<double>(linear.Skip(row * Outputs).Take(Outputs).ToArray())).ToArray()).ToArray();
+        Close(expected, network.Predict(Sequences(reference, "inputs")).ToArray(), 1e-12, "batched prediction");
+
+        double[] first = Values(reference, "inputs").Take(Steps * Inputs).ToArray();
+        var steps = Enumerable.Range(0, Steps)
+            .Select(t => new Tensor<double>(new[] { 1, Inputs }, new Vector<double>(first.Skip(t * Inputs).Take(Inputs).ToArray()))).ToList();
+        var split = network.PredictSequence(steps.Take(7).ToList());
+        split.AddRange(network.PredictSequence(steps.Skip(7).ToList(), resetState: false));
+        Close(expected.Take(Steps * Outputs).ToArray(), split.SelectMany(o => o.ToArray()).ToArray(), 1e-12, "split prediction");
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task ValuesThatAreNotFinite_DoNotReachTheRunningSums()
+    {
+        await Task.Yield();
+        var reference = Fixture("echo_state_network_reference.json");
+        using var network = Network(reference);
+        var spoiled = Values(reference, "targets");
+        spoiled[^1] = double.NaN;
+        var shape = new[] { Batch, Steps, Inputs };
+        Assert.Equal("expectedOutput", Assert.Throws<ArgumentException>(() => network.Train(
+            Sequences(reference, "inputs"), new Tensor<double>(shape, new Vector<double>(spoiled)))).ParamName);
+        spoiled = Values(reference, "inputs");
+        spoiled[3] = double.PositiveInfinity;
+        Assert.Equal("input", Assert.Throws<ArgumentException>(() => network.Train(
+            new Tensor<double>(shape, new Vector<double>(spoiled)), Sequences(reference, "targets"))).ParamName);
+
+        network.Train(Sequences(reference, "inputs"), Sequences(reference, "targets"));
+        Close(Values(reference, "predictions"), network.Predict(Sequences(reference, "inputs")).ToArray(), 1e-9, "prediction");
+    }
 }

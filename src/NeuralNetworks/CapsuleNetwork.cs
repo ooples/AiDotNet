@@ -300,7 +300,7 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IDia
             var capsules = ClassCapsules(images);
             var selected = labels is null
                 ? Engine.TensorOneHot<T>(Engine.TensorArgMax(ClassScores(capsules), 1), Architecture.OutputSize)
-                : ToOneHot(labels, batch);
+                : ClassToDraw(labels, batch);
             return Engine.Reshape(Decode(capsules, selected), input._shape);
         }
         finally
@@ -426,6 +426,14 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IDia
         return rank == 4 ? input : Engine.Reshape(input, new[] { batch, channels, height, width });
     }
 
+    // A list of labels for one class is as long as its one-hot rows, but a 0 in it names the only class, whose capsule is
+    // drawn. A [batch, 1] row of 0 still says that the class is absent, as in training.
+    private Tensor<T> ClassToDraw(Tensor<T> labels, int batch)
+    {
+        var selected = ToOneHot(labels, batch);
+        return Architecture.OutputSize == 1 && labels.Rank < 2 ? Engine.TensorOnesLike(selected) : selected;
+    }
+
     private Tensor<T> ToOneHot(Tensor<T> labels, int batch)
     {
         int classes = Architecture.OutputSize;
@@ -455,10 +463,13 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IDia
             throw new ArgumentException(
                 $"Expected {batch} class indices or {batch} rows of {classes} class values, got [{string.Join(", ", labels._shape)}].", nameof(labels));
 
-        double lowest = NumOps.ToDouble(Engine.TensorMinValue(labels));
-        double highest = NumOps.ToDouble(Engine.TensorMaxValue(labels));
-        if (!(lowest >= 0) || !(highest < classes))
-            throw new ArgumentException($"Class indices must lie between 0 and {classes - 1}.", nameof(labels));
+        // The cast below would truncate a fraction to the class before it.
+        foreach (double index in ConversionsHelper.ToDoubles<T>(labels.AsSpan()))
+        {
+            if (!(index >= 0 && index < classes) || index != Math.Floor(index))
+                throw new ArgumentException($"Class indices must be whole numbers between 0 and {classes - 1}.", nameof(labels));
+        }
+
         return Engine.TensorOneHot<T>(Engine.Reshape(labels, new[] { batch }).Cast<int>(), classes);
     }
 }

@@ -17421,12 +17421,20 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private double _fastClipEmaNormAll = -1.0;
     private const double FastClipEmaBeta = 0.9;
 
-    /// <summary>Learning rate used by the default streaming 8-bit Adam epilogue. Defaults
+    /// <summary>Learning rate used by the default streaming 8-bit Adam epilogue. Defaults to the learning rate in the
+    /// model's options when its default optimizer uses one, as the recurrent networks' does, and otherwise
     /// to 1e-4 — the conservative rate large-transformer/foundation-model
     /// training uses, which stays stable under 8-bit moment quantization. When
     /// callers configure a gradient optimizer explicitly, the streaming resolver
     /// uses that optimizer's current learning rate instead.</summary>
-    public double StreamingTrainingLearningRate { get; set; } = 1e-4;
+    public double StreamingTrainingLearningRate
+    {
+        get => _streamingTrainingLearningRate ?? DefaultBaseOptimizerLearningRate ?? 1e-4;
+        set => _streamingTrainingLearningRate = value;
+    }
+
+    // Null until a caller sets the rate.
+    private double? _streamingTrainingLearningRate;
 
     /// <summary>Decoupled weight decay used by the default streaming Adam epilogue. 0 = plain Adam.</summary>
     public double StreamingTrainingWeightDecay { get; set; } = 0.0;
@@ -25702,12 +25710,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
     }
 
-    /// <summary>
-    /// True for a group of extra layers that earlier releases saved and this model no longer has. Its layers are read
-    /// past and dropped; any other unknown group is still an error.
-    /// </summary>
-    private protected virtual bool IsRetiredLayerGroup(string stableId) => false;
-
     private void RestoreGeneratedAdditionalLayerState(BinaryReader reader)
     {
         var groups = CaptureAdditionalLayerGroups();
@@ -25792,7 +25794,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 });
             }
 
-            if (IsRetiredLayerGroup(stableId)) continue;
             if (!byId.TryGetValue(stableId, out var targetGroup) && IsUnusedSavedLayerGroup(stableId)) continue;
             if (targetGroup is null)
                 throw new InvalidDataException($"Serialized auxiliary-layer group '{stableId}' is not declared by {GetType().Name}.");
@@ -27696,7 +27697,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         destination.StreamingGradientClipMode = StreamingGradientClipMode;
         destination.RetainLastStepGradients = RetainLastStepGradients;
         destination.DropGpuActivationCacheEachStep = DropGpuActivationCacheEachStep;
-        destination.StreamingTrainingLearningRate = StreamingTrainingLearningRate;
+        destination._streamingTrainingLearningRate = _streamingTrainingLearningRate;
         destination.StreamingTrainingWeightDecay = StreamingTrainingWeightDecay;
     }
 

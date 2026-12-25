@@ -170,7 +170,7 @@ public partial class ResidualNeuralNetwork<T> : VectorModelLayoutBase<T>
     }
 
     // Releases up to 0.237.1 saved the layers of auxiliary classifiers, which never trained and never affected a prediction.
-    private protected override bool IsRetiredLayerGroup(string stableId) =>
+    private protected override bool IsUnusedSavedLayerGroup(string stableId) =>
         stableId.IndexOf("_auxiliaryClassifier", StringComparison.Ordinal) >= 0;
 
     /// <summary>

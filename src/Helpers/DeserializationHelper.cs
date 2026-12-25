@@ -4993,6 +4993,14 @@ public static class DeserializationHelper
             return;
         }
 
+        // Older checkpoints omit the layout and keep finding it from the shape.
+        if (layer is PrimaryCapsuleLayer<T> primaryCapsules)
+        {
+            primaryCapsules.InputIsChannelsFirst =
+                TryGetBool(additionalParams, nameof(PrimaryCapsuleLayer<T>.InputIsChannelsFirst)) ?? false;
+            return;
+        }
+
         // Older checkpoints omit the rank-3 layout and retain Infer.
         if (layer is BatchNormalizationLayer<T> batchNorm)
         {
