@@ -918,7 +918,7 @@ public static partial class CloneEngine
     private static object RestoreOptions(SavedReference saved, Type target, string path)
     {
         var type = ResolveSavedType(saved, target, path);
-        object options = CreateWithDefaults(type)
+        object options = CreateWithDefaults(type) ?? CreateWithSavedValues(type, saved, path)
             ?? throw new InvalidOperationException($"{path} is a {type.Name}, which cannot be created without arguments.");
         foreach (var hidden in saved.Hidden)
         {
@@ -1099,6 +1099,22 @@ public static partial class CloneEngine
             .FirstOrDefault();
         return constructor?.Invoke(BindingFlags.OptionalParamBinding, null,
             constructor.GetParameters().Select(_ => (object)Type.Missing).ToArray(), null);
+    }
+
+    /// <summary>Calls the constructor whose required parameters are all named after plain settings the file holds, or returns null.</summary>
+    private static object? CreateWithSavedValues(Type type, SavedReference saved, string path)
+    {
+        if (type.IsAbstract) return null;
+        var values = saved.Properties.Where(property => property.Value is not SavedReference)
+            .ToDictionary(property => property.Key, property => property.Value, StringComparer.OrdinalIgnoreCase);
+        var constructor = type.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+            .Where(c => c.GetParameters().All(parameter => parameter.HasDefaultValue || (parameter.Name is { } name && values.ContainsKey(name))))
+            .OrderBy(c => c.GetParameters().Length)
+            .FirstOrDefault();
+        return constructor?.Invoke(BindingFlags.OptionalParamBinding, null,
+            constructor.GetParameters().Select(parameter => parameter.Name is { } name && values.TryGetValue(name, out object? value)
+                ? Restore(value, parameter.ParameterType, $"{path}.{name}")
+                : Type.Missing).ToArray(), null);
     }
 
     /// <summary>Resolves a type a file names: only an allowed type that fits where it goes is ever constructed.</summary>

@@ -8,6 +8,7 @@ using System.Runtime.ExceptionServices;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.ReinforcementLearning.Agents;
 using AiDotNet.Statistics;
 using AiDotNet.CausalDiscovery;
 using AiDotNet.Preprocessing;
@@ -188,7 +189,7 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
 
 
     /// <summary>
-    /// Writes a network as its type only. Its state is saved as its own bytes, and most networks have no constructor the
+    /// Writes a network or agent as its type only. Its state is saved as its own bytes, and most networks have no constructor the
     /// JSON library could call.
     /// </summary>
     private sealed class BestSolutionProvider : IValueProvider
@@ -200,7 +201,8 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
         public object? GetValue(object target)
         {
             object? value = _inner.GetValue(target);
-            return value is not null && IsOrDerivesFromRawGeneric(value.GetType(), typeof(NeuralNetworkBase<>))
+            return value is not null && (IsOrDerivesFromRawGeneric(value.GetType(), typeof(NeuralNetworkBase<>))
+                    || IsOrDerivesFromRawGeneric(value.GetType(), typeof(ReinforcementLearningAgentBase<>)))
                 ? SavedNetworkReference.To(value.GetType())
                 : value;
         }
