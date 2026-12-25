@@ -141,7 +141,11 @@ internal static class SyntheticGanOptionFixture
                 break;
             case OCTGANGenerator<T> oct: oct.Fit(data, columns); break;
             case DPCTGANGenerator<T> dp: FitOrRefuse<T, NotSupportedException>(dp, data, columns, dp.Options.AllowNonPrivateTraining); break;
-            case ISyntheticTabularGenerator<T> generator: generator.Fit(data, columns); break;
+            case ISyntheticTabularGenerator<T> generator:
+                // TabTransformer-Gen builds a head per column from the declared categories.
+                columns[1].Categories = new[] { "0", "1" };
+                generator.Fit(data, columns);
+                break;
         }
     }
 
