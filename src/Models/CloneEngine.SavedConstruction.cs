@@ -67,6 +67,7 @@ public static partial class CloneEngine
         ModelWithoutWeights = 19,
         SameModel = 20,
         PartWithWeights = 21,
+        Tokenizer = 22,
     }
 
     /// <summary>A value decoded from a record that has no plain .NET counterpart.</summary>
@@ -209,7 +210,7 @@ public static partial class CloneEngine
     /// <summary>
     /// Finds the constructor a recorded candidate stands for, or null when <paramref name="arguments"/> do not fit it.
     /// </summary>
-    private static ConstructorInfo? MatchConstructor(Type type, IReadOnlyList<string> candidate, object?[] arguments)
+    internal static ConstructorInfo? MatchConstructor(Type type, IReadOnlyList<string> candidate, object?[] arguments)
     {
         // ARITY FIRST, NAMES ONLY TO BREAK A TIE. The plan records members in constructor-parameter
         // ORDER, so position already carries the mapping. Re-deriving it from names here could not
@@ -303,6 +304,18 @@ public static partial class CloneEngine
             writer.Write((byte)SavedValueKind.Bytes);
             writer.Write(bytes.Length);
             writer.Write(bytes);
+            return;
+        }
+
+        // Token ids mean nothing without the vocabulary they came from. A tokenizer of the user's own stays a component.
+        if (value is AiDotNet.Tokenization.Interfaces.ITokenizer tokenizer
+            && AiDotNet.Tokenization.TokenizerState.Record(tokenizer) is { IsCustom: false } vocabulary)
+        {
+            byte[] state = vocabulary.ToBytes();
+            writer.Write((byte)SavedValueKind.Tokenizer);
+            writer.Write(SavedTypeName(tokenizer.GetType()));
+            writer.Write(state.Length);
+            writer.Write(state);
             return;
         }
 
@@ -797,6 +810,7 @@ public static partial class CloneEngine
             case SavedValueKind.ModelWithoutWeights: return new SavedReference(kind, reader.ReadString());
             case SavedValueKind.SameModel: return ReadSameModel(reader);
             case SavedValueKind.PartWithWeights: return ReadPartWithWeights(reader);
+            case SavedValueKind.Tokenizer: return new SavedReference(kind, reader.ReadString()) { Descriptor = ReadBlock(reader) };
             case SavedValueKind.Options:
             {
                 var options = new SavedReference(kind, reader.ReadString());
@@ -885,6 +899,8 @@ public static partial class CloneEngine
                 return RestoreModelWithWeights(network, bare, path);
             case SavedReference { Kind: SavedValueKind.PartWithWeights } part:
                 return RestorePart(part, bare, path);
+            case SavedReference { Kind: SavedValueKind.Tokenizer } tokenizer:
+                return AiDotNet.Tokenization.TokenizerState.FromBytes(tokenizer.Descriptor).ToTokenizer();
             case SavedReference { Kind: SavedValueKind.ModelWithoutWeights } missing:
                 throw WeightsNotHeld(path, missing.TypeName.Split(',')[0]);
             case SavedReference component:
@@ -1018,6 +1034,9 @@ public static partial class CloneEngine
                 if (!string.Equals(SavedTypeName(type), reference.TypeName, StringComparison.Ordinal)) return false;
                 if (reference.Kind == SavedValueKind.Tensor)
                     return TensorValues(current) is { } tensor && tensor.Dimensions.SequenceEqual(reference.Dimensions) && tensor.Values.SequenceEqual(reference.Values);
+                if (reference.Kind == SavedValueKind.Tokenizer)
+                    return AiDotNet.Tokenization.TokenizerState.Record((AiDotNet.Tokenization.Interfaces.ITokenizer)current).ToBytes()
+                        .SequenceEqual(reference.Descriptor);
                 if (reference.Kind == SavedValueKind.Digest)
                     return Digest(current) is { } digest && digest.SequenceEqual(reference.Descriptor);
                 if (reference.Kind == SavedValueKind.Model)

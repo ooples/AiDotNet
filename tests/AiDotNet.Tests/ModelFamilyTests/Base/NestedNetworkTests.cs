@@ -1,0 +1,297 @@
+using System.Reflection;
+using System.Runtime.ExceptionServices;
+using AiDotNet.Diffusion.Conditioning;
+using AiDotNet.Enums;
+using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
+using AiDotNet.Models;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.ModelFamilyTests.Generated;
+using AiDotNet.Tokenization;
+using AiDotNet.VisionLanguage.Encoders;
+using AiDotNet.VisionLanguage.Interfaces;
+using Xunit;
+
+namespace AiDotNet.Tests.ModelFamilyTests.Base;
+
+/// <summary>A model family fixture that can say what its model answers.</summary>
+internal interface INestedNetworkFixture : IAsyncLifetime
+{
+    Type NumericType { get; }
+
+    object CreateFixtureModel();
+
+    double[] Answer(object model);
+}
+
+public abstract partial class NeuralNetworkModelTestBase<T> : INestedNetworkFixture
+{
+    Type INestedNetworkFixture.NumericType => typeof(T);
+
+    object INestedNetworkFixture.CreateFixtureModel() => CreateNetwork();
+
+    double[] INestedNetworkFixture.Answer(object model)
+    {
+        var network = (INeuralNetworkModel<T>)model;
+        network.SetTrainingMode(false);
+        return network.Predict(CreateRandomTensor(EffectiveInputShape, ModelTestHelpers.CreateSeededRandom())).ToArray()
+            .Select(value => ConvertToDouble(value)).ToArray();
+    }
+}
+
+public abstract partial class DiffusionModelTestBase<TNum> : INestedNetworkFixture
+{
+    Type INestedNetworkFixture.NumericType => typeof(TNum);
+
+    object INestedNetworkFixture.CreateFixtureModel() => CreateModel();
+
+    double[] INestedNetworkFixture.Answer(object model)
+        => PredictModel((IDiffusionModel<TNum>)model, CreateRandomTensor(InputShape, ModelTestHelpers.CreateSeededRandom())).ToArray()
+            .Select(value => Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+}
+
+public abstract partial class SelfSupervisedLearningMethodTestBase : INestedNetworkFixture
+{
+    Type INestedNetworkFixture.NumericType => typeof(double);
+
+    object INestedNetworkFixture.CreateFixtureModel() => CreateMethod();
+
+    double[] INestedNetworkFixture.Answer(object model)
+    {
+        var method = (ISelfSupervisedLearningMethod<double>)model;
+        return method.Encode(Batch(method, seed: 3)).ToArray();
+    }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => Task.CompletedTask;
+}
+
+/// <summary>
+/// A model that was given a trained network (a text encoder, a codec, a teacher) must answer the same after it was saved and
+/// loaded in a new instance, or refuse the file with an error that names that network.
+/// </summary>
+public class NestedNetworkTests
+{
+    private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+    public static IEnumerable<object[]> Models() => GeneratedNestedNetworkModels.Rows;
+
+    [Fact]
+    public void Models_IncludeTheKnownOnes()
+    {
+        var names = new HashSet<string>(Models().Select(row => ((string)row[0]).Split('.').Last().Split('`')[0]), StringComparer.Ordinal);
+        foreach (string known in new[] { "CATSeg", "LISA", "StableDiffusion15Model", "SDXLModel", "Qwen2Audio", "BYOL" })
+            Assert.Contains(known, names);
+    }
+
+    /// <summary>What a new program does: it has the file and no network.</summary>
+    [ScaledSkippableTheory(BaseTimeoutMilliseconds = 300000)]
+    [MemberData(nameof(Models))]
+    public Task LoadedFromTheFile_AnswersTheSameOrNamesTheNetwork(string model, string parameter)
+        => CheckAsync(model, parameter, (fixture, trained, file) =>
+        {
+            using var payload = new MemoryStream(file, writable: false);
+            object loaded = Generic(nameof(CreateFromFile), fixture.NumericType, trained.GetType(), payload)!;
+            using (SerializedArchitectureAdoption.Begin()) ((IModelSerializer)loaded).Deserialize(file);
+            return loaded;
+        });
+
+    /// <summary>What a program does that builds the model in code: its network has other weights until the file is loaded.</summary>
+    [ScaledSkippableTheory(BaseTimeoutMilliseconds = 300000)]
+    [MemberData(nameof(Models))]
+    public Task LoadedIntoAModelWithAnotherNetwork_AnswersTheSameOrNamesTheNetwork(string model, string parameter)
+        => CheckAsync(model, parameter, (fixture, trained, file) =>
+        {
+            object other = BuildWith(fixture.CreateFixtureModel(), parameter, type => Network(type, fixture.NumericType, variant: 2)).Model;
+            // Fills whatever the model computes once from its network.
+            fixture.Answer(other);
+            ((IModelSerializer)other).Deserialize(file);
+            return other;
+        });
+
+    private static async Task CheckAsync(string model, string parameter, Func<INestedNetworkFixture, object, byte[], object> load)
+    {
+        await Task.Yield();
+        var type = typeof(NeuralNetworkBase<>).Assembly.GetType(model, throwOnError: true)!;
+        var fixture = Fixture(type);
+        await fixture.InitializeAsync();
+        object? trained = null, loaded = null;
+        try
+        {
+            (trained, object network) = BuildWith(fixture.CreateFixtureModel(), parameter, wanted => Network(wanted, fixture.NumericType, variant: 1));
+            double[] answers = fixture.Answer(trained);
+            double[] nested = Probe(network, fixture.NumericType);
+            byte[] file = ((IModelSerializer)trained).Serialize();
+            try
+            {
+                loaded = load(fixture, trained, file);
+            }
+            catch (Exception refusal) when (Names(refusal, parameter, network))
+            {
+                return;
+            }
+
+            Assert.Null(SavedAnswersTests.Difference(answers, fixture.Answer(loaded)));
+            // A prompt or a codec is not part of every prediction, so the network itself is asked as well.
+            if (FieldHolding(trained, network) is not { } field) return;
+            object? restored = field.GetValue(loaded);
+            Assert.True(restored is not null, $"{type.Name} was loaded without its {parameter} and gave no error.");
+            string? difference = SavedAnswersTests.Difference(nested, Probe(restored!, fixture.NumericType));
+            Assert.True(difference is null, $"The {parameter} of the loaded {type.Name} answers differently: {difference}");
+        }
+        finally
+        {
+            (loaded as IDisposable)?.Dispose();
+            (trained as IDisposable)?.Dispose();
+            await fixture.DisposeAsync();
+        }
+    }
+
+    // The message must tell the reader which network is missing. A crash inside the load does not.
+    private static bool Names(Exception refusal, string parameter, object network)
+        => refusal is InvalidOperationException or NotSupportedException or ArgumentException
+            && (refusal.Message.IndexOf(parameter, StringComparison.OrdinalIgnoreCase) >= 0
+                || refusal.Message.IndexOf(network.GetType().Name.Split('`')[0], StringComparison.Ordinal) >= 0);
+
+    private static INestedNetworkFixture Fixture(Type model)
+    {
+        string name = model.Name.Split('`')[0] + "Tests";
+        foreach (var type in typeof(NestedNetworkTests).Assembly.GetTypes()
+            .Where(type => !type.IsAbstract && type.Name == name && typeof(INestedNetworkFixture).IsAssignableFrom(type)))
+        {
+            var fixture = (INestedNetworkFixture)Activator.CreateInstance(type)!;
+            object created = fixture.CreateFixtureModel();
+            bool fits = created.GetType().IsGenericType && created.GetType().GetGenericTypeDefinition() == model;
+            (created as IDisposable)?.Dispose();
+            if (fits) return fixture;
+        }
+
+        throw new InvalidOperationException($"{model.FullName} takes a network and has no model family fixture, so nothing checks what it saves of it.");
+    }
+
+    /// <summary>Builds the fixture's model once more, with a network of the test in place of <paramref name="parameter"/>.</summary>
+    private static (object Model, object Network) BuildWith(object source, string parameter, Func<Type, object> create)
+    {
+        var type = source.GetType();
+        foreach (var candidate in CloneRegistry.GetPlan(type).ConstructorCandidates)
+        {
+            var arguments = new object?[candidate.Count];
+            bool readable = true;
+            for (int i = 0; i < arguments.Length && readable; i++)
+            {
+                if (candidate[i] == CloneEngine.UseDefault) arguments[i] = Type.Missing;
+                else readable = CloneEngine.TryReadMember(type, candidate[i], source, out arguments[i]);
+            }
+
+            if (!readable || CloneEngine.MatchConstructor(type, candidate, arguments) is not { } constructor) continue;
+            int index = Array.FindIndex(constructor.GetParameters(), p => p.Name == parameter);
+            if (index < 0) continue;
+            object network = create(constructor.GetParameters()[index].ParameterType);
+            arguments[index] = network;
+            return (Unwrap(() => constructor.Invoke(BindingFlags.OptionalParamBinding, null, arguments, null)), network);
+        }
+
+        throw new InvalidOperationException($"No recorded constructor of {type.Name} takes {parameter} with what its fixture holds.");
+    }
+
+    private static FieldInfo? FieldHolding(object model, object network)
+    {
+        for (var type = model.GetType(); type is not null; type = type.BaseType)
+            foreach (var field in type.GetFields(Instance | BindingFlags.DeclaredOnly))
+                if (!field.FieldType.IsValueType && ReferenceEquals(field.GetValue(model), network)) return field;
+        return null;
+    }
+
+    private static object Network(Type wanted, Type numeric, int variant) => Generic(nameof(CreateNetwork), numeric, wanted, variant)!;
+
+    private static double[] Probe(object network, Type numeric) => (double[])Generic(nameof(Ask), numeric, network)!;
+
+    private static object? Generic(string method, Type numeric, params object[] arguments)
+        => Unwrap(() => typeof(NestedNetworkTests).GetMethod(method, BindingFlags.Static | BindingFlags.NonPublic)!
+            .MakeGenericMethod(numeric).Invoke(null, arguments)!);
+
+    private static object Unwrap(Func<object> call)
+    {
+        try
+        {
+            return call();
+        }
+        catch (TargetInvocationException error) when (error.InnerException is { } inner)
+        {
+            ExceptionDispatchInfo.Capture(inner).Throw();
+            throw;
+        }
+    }
+
+    private static object CreateFromFile<T>(Type model, Stream payload) => ModelTypeRegistry.CreateInstance<T>(model, payload);
+
+    private static object CreateNetwork<T>(Type wanted, int variant)
+    {
+        object network = new Func<object>[]
+            {
+                () => new CLIPTextConditioner<T>(ClipTokenizerFactory.CreateSimple(), options: new CLIPTextConditionerOptions
+                    { HiddenSize = 16, NumLayers = 1, NumHeads = 2, IntermediateSize = 32, ProjectionSize = 16 }),
+                () => new OpenCLIP<T>(
+                    new NeuralNetworkArchitecture<T>(InputType.ThreeDimensional, NeuralNetworkTaskType.ImageClassification,
+                        inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 16),
+                    new OpenCLIPOptions
+                    {
+                        ImageSize = 32, VisionEmbeddingDim = 16, TextEmbeddingDim = 16, ProjectionDim = 16,
+                        NumVisionLayers = 1, NumTextLayers = 1, NumVisionHeads = 2, NumTextHeads = 2,
+                    }),
+                () => SslFixtureParts.Encoder(),
+            }
+            .Zip(new[] { typeof(CLIPTextConditioner<T>), typeof(OpenCLIP<T>), typeof(NeuralNetwork<double>) },
+                (create, type) => (Create: create, Type: type))
+            .Where(choice => wanted.IsAssignableFrom(choice.Type)).Select(choice => choice.Create()).FirstOrDefault()
+            ?? FromFixture<T>(wanted);
+
+        // Layers get their weights on the first use; then every weight is moved, so that no new network has the same ones.
+        Ask<T>(network);
+        if (network is not IParameterSource<T> weights) return network;
+        var values = weights.GetParameters();
+        var numbers = MathHelper.GetNumericOperations<T>();
+        for (int i = 0; i < values.Length; i++)
+            values[i] = numbers.FromDouble((0.7 * numbers.ToDouble(values[i])) + (0.05 * Math.Sin((0.37 * i) + variant)));
+        weights.SetParameters(values);
+        return network;
+    }
+
+    // An own network for a role only few networks have, such as an OCR model or a codec: the small one of its family fixture.
+    private static object FromFixture<T>(Type wanted)
+    {
+        foreach (var type in typeof(NeuralNetworkBase<>).Assembly.GetTypes()
+            .Where(type => type is { IsAbstract: false, IsPublic: true, IsGenericTypeDefinition: true } && type.GetGenericArguments().Length == 1
+                && type.GetGenericArguments()[0].GetGenericParameterConstraints().Length == 0
+                && wanted.IsAssignableFrom(type.MakeGenericType(typeof(T))))
+            .OrderBy(type => type.FullName, StringComparer.Ordinal))
+        {
+            var fixture = typeof(NestedNetworkTests).Assembly.GetTypes()
+                .FirstOrDefault(candidate => !candidate.IsAbstract && candidate.Name == type.Name.Split('`')[0] + "Tests"
+                    && typeof(INestedNetworkFixture).IsAssignableFrom(candidate));
+            if (fixture is null) continue;
+            object network = ((INestedNetworkFixture)Activator.CreateInstance(fixture)!).CreateFixtureModel();
+            if (wanted.IsInstanceOfType(network)) return network;
+            (network as IDisposable)?.Dispose();
+        }
+
+        throw new InvalidOperationException($"No model family fixture makes a {wanted}. Add a small one to {nameof(CreateNetwork)}.");
+    }
+
+    /// <summary>What a network answers in its own role; of one without a known role, its weights.</summary>
+    private static double[] Ask<T>(object network)
+    {
+        const string text = "a small red car";
+        var numbers = MathHelper.GetNumericOperations<T>();
+        var answers = network switch
+        {
+            IConditioningModule<T> conditioner => conditioner.EncodeText(conditioner.Tokenize(text)).ToArray(),
+            ITextEncoder<T> encoder => encoder.EncodeText(text).ToArray(),
+            IParameterSource<T> weights => weights.GetParameters().ToArray(),
+            _ => Array.Empty<T>(),
+        };
+        return answers.Select(value => numbers.ToDouble(value)).ToArray();
+    }
+}

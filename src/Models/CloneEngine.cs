@@ -1343,7 +1343,7 @@ public static partial class CloneEngine
         return $"[{names}] -- every member read, so the constructor could not be matched by name";
     }
 
-    private static bool TryReadMember(Type type, string member, object source, out object? value)
+    internal static bool TryReadMember(Type type, string member, object source, out object? value)
     {
         const BindingFlags Flags =
             BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
