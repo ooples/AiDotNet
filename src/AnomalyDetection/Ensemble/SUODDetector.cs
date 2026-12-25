@@ -50,6 +50,18 @@ namespace AiDotNet.AnomalyDetection.Ensemble;
 [ResearchPaper("SUOD: Accelerating Large-Scale Unsupervised Heterogeneous Outlier Detection", "https://doi.org/10.48550/arXiv.2003.05731", Year = 2021, Authors = "Yue Zhao, Xiyang Hu, Cheng Cheng, Cong Wang, Changlin Wan, Wen Wang, Jianing Yang, Haoping Bai, Zheng Li, Cao Xiao, Yunlong Wang, Zhi Qiao, Jiashu Sun, Leman Akoglu")]
 public partial class SUODDetector<T> : AnomalyDetectorBase<T>
 {
+    /// <inheritdoc/>
+    /// <remarks>Version 1: the base detectors have fewer values in the parameter vector. The scores are the same.</remarks>
+    private protected override int ScoringVersion => 1;
+
+    private protected override bool ReadsOldFilesByName => true;
+
+    /// <inheritdoc/>
+    private protected override bool CanLoad(int savedVersion) => true;
+
+    /// <inheritdoc/>
+    private protected override void AdoptOldFile(int savedVersion) => AllowForRounding();
+
     private readonly bool _useRandomProjection;
     private readonly int _nProjectedFeatures;
     private List<IAnomalyDetector<T>>? _baseDetectors;

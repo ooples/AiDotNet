@@ -54,8 +54,19 @@ namespace AiDotNet.AnomalyDetection.Ensemble;
 public partial class XGBODDetector<T> : AnomalyDetectorBase<T>
 {
     /// <inheritdoc/>
-    /// <remarks>Version 1: AdaBoost stump weights 0.5 ln((1 - error) / error).</remarks>
-    private protected override int ScoringVersion => 1;
+    /// <remarks>
+    /// Version 1: AdaBoost stump weights 0.5 ln((1 - error) / error). Version 2: score limits, and base detectors with fewer
+    /// values in the parameter vector.
+    /// </remarks>
+    private protected override int ScoringVersion => 2;
+
+    private protected override bool ReadsOldFilesByName => true;
+
+    /// <inheritdoc/>
+    private protected override bool CanLoad(int savedVersion) => savedVersion == 1;
+
+    /// <inheritdoc/>
+    private protected override void AdoptOldFile(int savedVersion) => AllowForRounding();
 
     /// <inheritdoc/>
     private protected override string? RetrainReason(int savedVersion) =>
@@ -71,8 +82,8 @@ public partial class XGBODDetector<T> : AnomalyDetectorBase<T>
     [Buffer]
     private Vector<T>? _featureStd;
     // Per base detector, what replaces a score too large to combine; 0 or no entry if no training score was
-    [Buffer]
-    private Vector<T>? _scoreLimits;
+    // An array is saved by its name only and is no parameter, so the parameter vector stays as it was
+    private double[]? _scoreLimits;
     private int _nOriginalFeatures;
 
     /// <summary>
@@ -189,8 +200,9 @@ public partial class XGBODDetector<T> : AnomalyDetectorBase<T>
         int nEnhancedFeatures = _nOriginalFeatures + _nEstimators;
         var engine = Engine;
         var rawScores = StackScores(tosScores);
-        _scoreLimits = DetectorScores.Limits(rawScores);
-        var enhanced = BuildEnhancedFeatures(X, DetectorScores.Bound(rawScores, _scoreLimits, out _));
+        var limits = DetectorScores.Limits(rawScores);
+        _scoreLimits = AnomalyTensorOps.ToDoubles(limits.AsTensor());
+        var enhanced = BuildEnhancedFeatures(X, DetectorScores.Bound(rawScores, limits, out _));
 
         // Normalize enhanced features: population mean and std per feature (a std below eps becomes 1)
         T eps = NumOps.FromDouble(1e-10);
@@ -328,7 +340,9 @@ public partial class XGBODDetector<T> : AnomalyDetectorBase<T>
         }
 
         // Normalized enhanced features, scored by the weighted sum with the boosting weights
-        var limits = _scoreLimits is { Length: > 0 } known ? known : new Vector<T>(_nEstimators);
+        var limits = _scoreLimits is { Length: > 0 } known
+            ? RowDistances.ToVector<T>(known)
+            : new Vector<T>(_nEstimators);
         var tos = DetectorScores.Bound(StackScores(tosScores), limits, out var beyond);
         var enhanced = AnomalyTensorOps.DivideRow(
             AnomalyTensorOps.SubtractRow(BuildEnhancedFeatures(X, tos), featureMean.AsTensor()), featureStd.AsTensor());

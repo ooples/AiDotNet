@@ -74,6 +74,8 @@ public class CombinedDetectorScoresTests
         var opened = new XGBODDetector<double>();
         opened.Deserialize(detector.Serialize());
         Assert.Equal(scores, opened.ScoreAnomalies(rows).ToArray());
+        var copy = Assert.IsType<XGBODDetector<double>>(detector.DeepCopy());
+        Assert.Equal(scores, copy.ScoreAnomalies(rows).ToArray());
 
         // The detector itself still reports the largest finite number
         var fences = new IQRDetector<double>();
@@ -81,27 +83,88 @@ public class CombinedDetectorScoresTests
         Assert.Equal(new[] { Largest, Largest, Largest }, fences.ScoreAnomalies(rows).ToArray().Skip(1).ToArray());
     }
 
-    [Fact]
-    public void XGBOD_FileWithoutLimits_KeepsItsAnswers()
+    /// <summary>
+    /// The base detectors of earlier versions had more values in the parameter vector, and XGBOD had no limits. Such a file is
+    /// read by the names of its entries.
+    /// </summary>
+    [Theory]
+    [InlineData("LSCP")]
+    [InlineData("Averaging")]
+    [InlineData("Maximum")]
+    [InlineData("SUOD")]
+    [InlineData("FeatureBagging")]
+    [InlineData("XGBOD")]
+    public void FileOfAnEarlierVersion_KeepsItsAnswers(string name)
     {
-        var fitted = new XGBODDetector<double>();
+        var fitted = Create<double>(name);
         fitted.Fit(Table(mostlyConstant: false));
         var rows = new Matrix<double>(new double[,] { { 0.1, 0.2, 5 }, { 0.9, -3, 5 } });
+        byte[] earlier = AsEarlierVersion(fitted.Serialize(), limits: name == "XGBOD");
 
-        // The reader skips an entry whose name it does not know. The new name has the same length, so the file stays valid.
-        const string entry = "XGBODDetector._scoreLimits";
-        var bytes = System.Text.Encoding.GetEncoding("iso-8859-1");
-        string file = bytes.GetString(fitted.Serialize());
-        Assert.Contains(entry, file);
-        byte[] earlier = bytes.GetBytes(file.Replace(entry, "XGBODDetector._otherEntry_"));
-
-        // Opened by a detector whose own fit had limits
-        var opened = new XGBODDetector<double>();
-        opened.Fit(Table(mostlyConstant: true));
+        var fresh = Create<double>(name);
+        fresh.Deserialize(earlier);
+        // Nothing of an earlier fit may remain, such as its limits
+        var opened = Create<double>(name);
+        opened.Fit(Table(mostlyConstant: name == "XGBOD", count: 30));
         opened.Deserialize(earlier);
-        Assert.Equal(fitted.ScoreAnomalies(rows).ToArray(), opened.ScoreAnomalies(rows).ToArray());
-        Assert.Equal(-1, opened.Predict(new Matrix<double>(new double[,] { { 0.1, 0.2, 6 } }))[0]);
+        var again = Create<double>(name);
+        again.Deserialize(opened.Serialize());
+
+        foreach (var loaded in new[] { fresh, opened, again })
+        {
+            Assert.Equal(fitted.ScoreAnomalies(rows).ToArray(), loaded.ScoreAnomalies(rows).ToArray());
+            Assert.Equal(fitted.Predict(rows).ToArray(), loaded.Predict(rows).ToArray());
+        }
     }
+
+    // The file as an earlier version wrote it: a longer parameter vector, no limits, and XGBOD's scoring version 1 or none
+    private static byte[] AsEarlierVersion(byte[] file, bool limits)
+    {
+        using var reader = new BinaryReader(new MemoryStream(file));
+        using var output = new MemoryStream();
+        using var writer = new BinaryWriter(output);
+        writer.Write(reader.ReadInt32());
+        writer.Write(reader.ReadString());
+        int parameters = reader.ReadInt32();
+        writer.Write(parameters + 5);
+        writer.Write(reader.ReadBytes(sizeof(double) * parameters));
+        writer.Write(new byte[sizeof(double) * 5]);
+
+        int entries = reader.ReadInt32();
+        writer.Write(entries - 1);
+        int dropped = 0;
+        for (int i = 0; i < entries; i++)
+        {
+            string entry = reader.ReadString();
+            byte[] content = reader.ReadBytes(reader.ReadInt32());
+            bool version = entry.EndsWith("$scoringVersion", StringComparison.Ordinal);
+            if (limits ? entry == "XGBODDetector._scoreLimits" : version)
+            {
+                dropped++;
+                continue;
+            }
+
+            if (version) content = BitConverter.GetBytes(1);
+            writer.Write(entry);
+            writer.Write(content.Length);
+            writer.Write(content);
+        }
+
+        Assert.Equal(1, dropped);
+        writer.Write(reader.ReadBytes((int)(reader.BaseStream.Length - reader.BaseStream.Position)));
+        writer.Flush();
+        return output.ToArray();
+    }
+
+    private static AnomalyDetectorBase<T> Create<T>(string name) => name switch
+    {
+        "LSCP" => new LSCPDetector<T>(),
+        "Averaging" => new AveragingDetector<T>(),
+        "Maximum" => new MaximumDetector<T>(),
+        "SUOD" => new SUODDetector<T>(),
+        "FeatureBagging" => new FeatureBaggingDetector<T>(),
+        _ => new XGBODDetector<T>(),
+    };
 
     /// <summary>
     /// Fifteen equal rows give the local outlier factor of the others a size whose squares no longer fit in single precision:
@@ -116,15 +179,7 @@ public class CombinedDetectorScoresTests
     [InlineData("XGBOD")]
     public void HugeScores_GiveFiniteCombinedScores(string name)
     {
-        AnomalyDetectorBase<float> detector = name switch
-        {
-            "LSCP" => new LSCPDetector<float>(),
-            "Averaging" => new AveragingDetector<float>(),
-            "Maximum" => new MaximumDetector<float>(),
-            "SUOD" => new SUODDetector<float>(),
-            "FeatureBagging" => new FeatureBaggingDetector<float>(),
-            _ => new XGBODDetector<float>(),
-        };
+        var detector = Create<float>(name);
         var x = new Matrix<float>(30, 2);
         for (int i = 15; i < 30; i++)
         {
@@ -139,9 +194,9 @@ public class CombinedDetectorScoresTests
         Assert.Equal(new float[] { 1, -1 }, detector.Predict(rows).ToArray());
     }
 
-    private static Matrix<double> Table(bool mostlyConstant)
+    private static Matrix<double> Table(bool mostlyConstant, int count = 40)
     {
-        var x = new Matrix<double>(40, 3);
+        var x = new Matrix<double>(count, 3);
         for (int i = 0; i < x.Rows; i++)
         {
             x[i, 0] = Math.Sin(0.7 * i);

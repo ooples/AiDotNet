@@ -53,6 +53,18 @@ namespace AiDotNet.AnomalyDetection.Ensemble;
 [ResearchPaper("LSCP: Locally Selective Combination in Parallel Outlier Ensembles", "https://doi.org/10.1137/1.9781611975673.17", Year = 2019, Authors = "Yue Zhao, Zain Nasrullah, Maciej K. Hryniewicki, Zheng Li")]
 public partial class LSCPDetector<T> : AnomalyDetectorBase<T>
 {
+    /// <inheritdoc/>
+    /// <remarks>Version 1: the base detectors have fewer values in the parameter vector. The scores are the same.</remarks>
+    private protected override int ScoringVersion => 1;
+
+    private protected override bool ReadsOldFilesByName => true;
+
+    /// <inheritdoc/>
+    private protected override bool CanLoad(int savedVersion) => true;
+
+    /// <inheritdoc/>
+    private protected override void AdoptOldFile(int savedVersion) => AllowForRounding();
+
     private readonly int _nEstimators;
     private readonly int _localRegionSize;
     private List<IAnomalyDetector<T>>? _baseDetectors;
