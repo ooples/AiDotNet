@@ -326,16 +326,22 @@ namespace AiDotNet.AutoML
             CancellationToken cancellationToken = default)
         {
             Status = AutoMLStatus.Running;
-            var stopwatch = Stopwatch.StartNew();
+            var deadline = SearchLimit.DeadlineAfter(timeLimit);
+            var outer = BuildCancellation.Token;
+            using var limit = SearchLimit.LimitTo(deadline, cancellationToken, outer);
+            // Training takes no token, so the training loops look at this one.
+            using var training = BuildCancellation.Enter(limit.Token);
+            int stoppedByLimit = 0;
+            bool finished = false;
 
             try
             {
                 int trialCount = 0;
-                TimeSpan totalTimeLimit = timeLimit;
 
-                while (stopwatch.Elapsed < totalTimeLimit && trialCount < TrialLimit)
+                while (!limit.IsCancellationRequested && DateTime.UtcNow < deadline && trialCount < TrialLimit)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    outer.ThrowIfCancellationRequested();
 
                     // Check early stopping
                     if (ShouldStop())
@@ -356,10 +362,11 @@ namespace AiDotNet.AutoML
                         // Train model if training data provided
                         if (inputs.Shape[0] > 0)
                         {
-                            await TrainModelAsync(model, inputs, targets, cancellationToken).ConfigureAwait(false);
+                            await TrainModelAsync(model, inputs, targets, limit.Token).ConfigureAwait(false);
                         }
 
                         // Evaluate model
+                        limit.Token.ThrowIfCancellationRequested();
                         var score = await EvaluateModelAsync(model, validationInputs, validationTargets).ConfigureAwait(false);
 
                         trialStopwatch.Stop();
@@ -370,13 +377,27 @@ namespace AiDotNet.AutoML
                         await ReportTrialResultAsync(parameters, score, trialStopwatch.Elapsed).ConfigureAwait(false);
 
                         // Update best model
-                        bool isBetter = BestModel is null || (_maximize ? score > previousBest : score < previousBest);
+                        bool isBetter = !finished || BestModel is null || (_maximize ? score > previousBest : score < previousBest);
                         if (isBetter)
                         {
                             BestScore = score;
                             BestModel = model;
                             BestConfig = DiffusionTrialConfig<T>.FromDictionary(parameters);
                         }
+
+                        finished = true;
+                    }
+                    catch (Exception ex) when (SearchLimit.IsCancellation(ex))
+                    {
+                        if (!limit.IsCancellationRequested || cancellationToken.IsCancellationRequested || outer.IsCancellationRequested)
+                        {
+                            if (ex is OperationCanceledException) throw;
+                            throw new OperationCanceledException("The AutoML search was cancelled.", ex, cancellationToken);
+                        }
+
+                        // The model saw only part of its training, so it gets no score.
+                        stoppedByLimit++;
+                        await ReportTrialFailureAsync(parameters, SearchLimit.Stopped(ex), trialStopwatch.Elapsed).ConfigureAwait(false);
                     }
                     catch (Exception ex)
                     {
@@ -387,18 +408,17 @@ namespace AiDotNet.AutoML
                     trialCount++;
                 }
 
-                Status = AutoMLStatus.Completed;
-
-                if (BestModel is null)
+                cancellationToken.ThrowIfCancellationRequested();
+                outer.ThrowIfCancellationRequested();
+                if (!finished || BestModel is not { } best)
                 {
-                    // Create a default model if no successful trials
-                    var defaultParams = GetDefaultParameters();
-                    AddDataShape(defaultParams, inputs, targets);
-                    BestModel = await CreateModelWithHookAsync(typeof(NeuralNetworkBase<T>), defaultParams).ConfigureAwait(false);
-                    BestConfig = DiffusionTrialConfig<T>.FromDictionary(defaultParams);
+                    // An untrained default model would look like a result.
+                    var trials = GetTrialHistory().Select(t => (t.Success, (string?)t.ErrorMessage)).ToList();
+                    throw SearchLimit.NoFinishedTrial(trials, stoppedByLimit, timeLimit, "lower the training iterations or the sizes in the search space");
                 }
 
-                return BestModel;
+                Status = AutoMLStatus.Completed;
+                return best;
             }
             catch (OperationCanceledException)
             {
@@ -527,22 +547,6 @@ namespace AiDotNet.AutoML
                     MaxValue = 16,
                     Step = 4
                 }
-            };
-        }
-
-        private Dictionary<string, object> GetDefaultParameters()
-        {
-            return new Dictionary<string, object>
-            {
-                ["NoisePredictorType"] = NoisePredictorType.UNet.ToString(),
-                ["SchedulerType"] = DiffusionSchedulerType.DDIM.ToString(),
-                ["InferenceSteps"] = 50,
-                ["GuidanceScale"] = 7.5,
-                ["LearningRate"] = 1e-4,
-                ["BaseChannels"] = 128,
-                ["NumResBlocks"] = 2,
-                ["LatentDim"] = 4,
-                ["Seed"] = _seed ?? 42
             };
         }
 

@@ -146,6 +146,52 @@ public class DiffusionAutoMLTrainingTests
     [Fact(Timeout = 300000)]
     public async Task Search_TrainsAndScoresATrialOnTheData()
     {
+        var automl = SmallSearch();
+        var conditions = Random(new[] { 2, 3 }, 13);
+        var images = Random(new[] { 2, 3, 16, 16 }, 14);
+        var best = await automl.SearchAsync(conditions, images, conditions, images, TimeSpan.FromMinutes(4));
+
+        var trial = Assert.Single(automl.GetTrialHistory());
+        Assert.True(trial.Success, $"The trial failed: {trial.ErrorMessage}");
+        Assert.False(double.IsNaN(trial.Score) || double.IsInfinity(trial.Score), $"The trial scored {trial.Score}.");
+
+        // The sizes a trial cannot search come from the data: a 3-wide condition, 3-channel 16 x 16 images.
+        var model = Assert.IsType<DiffusionAutoMLModel<double>>(best);
+        Assert.Equal(3, model.Config.ConditioningDim);
+        Assert.Equal(3, model.Config.ImageChannels);
+        Assert.Equal(2, model.Config.LatentHeight);
+        Assert.Equal(2, model.Config.LatentWidth);
+    }
+
+    /// <summary>The limit was looked at between trials only, and a search without a trained model returned an untrained one.</summary>
+    [Theory(Timeout = 300000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Search_StopsATrialInTraining_AndReturnsNoUntrainedModel(bool cancelled)
+    {
+        var automl = SmallSearch();
+        automl.DiffusionTrainingIterations = int.MaxValue;
+        using var source = new System.Threading.CancellationTokenSource();
+        if (cancelled) automl.OnCandidateCreated += _ => source.Cancel();
+        var conditions = Random(new[] { 2, 3 }, 13);
+        var images = Random(new[] { 2, 3, 16, 16 }, 14);
+        Task Search() => automl.SearchAsync(
+            conditions, images, conditions, images, cancelled ? TimeSpan.FromHours(1) : TimeSpan.FromSeconds(5), source.Token);
+
+        if (cancelled)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(Search);
+            Assert.Equal(AutoMLStatus.Cancelled, automl.Status);
+            return;
+        }
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(Search);
+        Assert.Contains("1 stopped at the time limit", error.Message);
+        Assert.False(Assert.Single(automl.GetTrialHistory()).Success);
+    }
+
+    private static DiffusionAutoML<double> SmallSearch()
+    {
         var automl = new DiffusionAutoML<double>(seed: 1)
         {
             AutoencoderTrainingIterations = 1,
@@ -163,20 +209,6 @@ public class DiffusionAutoMLTrainingTests
             ["NumResBlocks"] = new ParameterRange { Type = ParameterType.Integer, MinValue = 1, MaxValue = 1, Step = 1 },
             ["LatentDim"] = new ParameterRange { Type = ParameterType.Integer, MinValue = 4, MaxValue = 4, Step = 4 },
         });
-
-        var conditions = Random(new[] { 2, 3 }, 13);
-        var images = Random(new[] { 2, 3, 16, 16 }, 14);
-        var best = await automl.SearchAsync(conditions, images, conditions, images, TimeSpan.FromMinutes(4));
-
-        var trial = Assert.Single(automl.GetTrialHistory());
-        Assert.True(trial.Success, $"The trial failed: {trial.ErrorMessage}");
-        Assert.False(double.IsNaN(trial.Score) || double.IsInfinity(trial.Score), $"The trial scored {trial.Score}.");
-
-        // The sizes a trial cannot search come from the data: a 3-wide condition, 3-channel 16 x 16 images.
-        var model = Assert.IsType<DiffusionAutoMLModel<double>>(best);
-        Assert.Equal(3, model.Config.ConditioningDim);
-        Assert.Equal(3, model.Config.ImageChannels);
-        Assert.Equal(2, model.Config.LatentHeight);
-        Assert.Equal(2, model.Config.LatentWidth);
+        return automl;
     }
 }

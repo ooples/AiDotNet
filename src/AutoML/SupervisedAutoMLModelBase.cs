@@ -144,7 +144,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
     {
         var trialStart = DateTime.UtcNow;
         var outer = BuildCancellation.Token;
-        using var limit = LimitTo(_searchDeadline, cancellationToken, outer);
+        using var limit = SearchLimit.LimitTo(_searchDeadline, cancellationToken, outer);
         // Training takes no token, so the training loops look at this one.
         using var training = BuildCancellation.Enter(limit.Token);
 
@@ -194,7 +194,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
 
             return (score, model);
         }
-        catch (Exception ex) when (IsCancellation(ex))
+        catch (Exception ex) when (SearchLimit.IsCancellation(ex))
         {
             if (!limit.IsCancellationRequested || cancellationToken.IsCancellationRequested || outer.IsCancellationRequested)
             {
@@ -205,7 +205,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
 
             // The model saw only part of its training, so it gets no score.
             Interlocked.Increment(ref _trialsStoppedByLimit);
-            return await FailAsync(new TimeoutException("The trial was stopped at the time limit of the search.", ex)).ConfigureAwait(false);
+            return await FailAsync(SearchLimit.Stopped(ex)).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsTrialFailure(ex))
         {
@@ -225,8 +225,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
     /// </summary>
     private protected DateTime BeginSearch(TimeSpan timeLimit)
     {
-        var now = DateTime.UtcNow;
-        var deadline = timeLimit < DateTime.MaxValue - now ? now.Add(timeLimit) : DateTime.MaxValue;
+        var deadline = SearchLimit.DeadlineAfter(timeLimit);
         _searchDeadline = deadline;
         _trialsStoppedByLimit = 0;
         return deadline;
@@ -235,44 +234,10 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
     /// <summary>The error of a search that ends without a single finished trial, with the reasons.</summary>
     private protected InvalidOperationException NoFinishedTrial()
     {
-        var history = GetTrialHistory();
-        int failed = history.Count(t => !t.Success);
-        int stopped = Volatile.Read(ref _trialsStoppedByLimit);
-        var reasons = history
-            .Where(t => !t.Success && !string.IsNullOrWhiteSpace(t.ErrorMessage))
-            .Select(t => t.ErrorMessage)
-            .Distinct(StringComparer.Ordinal)
-            .Take(3)
-            .ToArray();
-
-        string message = "AutoML failed to find a valid model configuration within the given budget. " +
-            $"Trials: {history.Count} (success: {history.Count - failed}, failed: {failed}, of which {stopped} stopped at the time limit of {TimeLimit}).";
-        if (stopped > 0) message += " Raise the time limit, or choose candidate models that train faster on this many rows.";
-        if (reasons.Length > 0) message += $" Sample errors: {string.Join(" | ", reasons)}";
-        return new InvalidOperationException(message);
+        var trials = GetTrialHistory().Select(t => (t.Success, (string?)t.ErrorMessage)).ToList();
+        return SearchLimit.NoFinishedTrial(
+            trials, Volatile.Read(ref _trialsStoppedByLimit), TimeLimit, "choose candidate models that train faster on this many rows");
     }
-
-    /// <summary>A source that is cancelled with either token, and at the deadline when there is one.</summary>
-    private static CancellationTokenSource LimitTo(DateTime? deadlineUtc, CancellationToken caller, CancellationToken outer)
-    {
-        var limit = CancellationTokenSource.CreateLinkedTokenSource(caller, outer);
-        if (deadlineUtc is DateTime deadline)
-        {
-            var remaining = deadline - DateTime.UtcNow;
-            if (remaining <= TimeSpan.Zero)
-                limit.Cancel();
-            else if (remaining.TotalMilliseconds < int.MaxValue) // The longest a timer can wait: 24 days.
-                limit.CancelAfter(remaining);
-        }
-
-        return limit;
-    }
-
-    /// <summary>Whether the error reports a cancellation and nothing else, also out of a parallel loop.</summary>
-    private static bool IsCancellation(Exception error)
-        => error is OperationCanceledException
-            || error is AggregateException several && several.Flatten().InnerExceptions is { Count: > 0 } all
-                && all.All(inner => inner is OperationCanceledException);
 
     /// <summary>Whether the error means that this candidate does not work, so that the search goes on with the next one.</summary>
     private static bool IsTrialFailure(Exception error)
@@ -474,7 +439,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
         CancellationToken cancellationToken)
     {
         var outer = BuildCancellation.Token;
-        using var limit = LimitTo(deadlineUtc, cancellationToken, outer);
+        using var limit = SearchLimit.LimitTo(deadlineUtc, cancellationToken, outer);
         using var training = BuildCancellation.Enter(limit.Token);
 
         try
@@ -614,7 +579,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                 }
             }
         }
-        catch (Exception ex) when (IsCancellation(ex))
+        catch (Exception ex) when (SearchLimit.IsCancellation(ex))
         {
             if (!limit.IsCancellationRequested || cancellationToken.IsCancellationRequested || outer.IsCancellationRequested)
             {

@@ -91,6 +91,34 @@ public class AutoMLTimeLimitTests
         Assert.Equal(new[] { false, true }, search.GetTrialHistory().Select(t => t.Success));
     }
 
+    /// <summary>An agent's episodes went on past the limit, however many the trial had left.</summary>
+    [Theory(Timeout = 120_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAgentInTraining_IsStopped(bool cancelled)
+    {
+        await Task.Yield();
+        var search = new AiDotNet.AutoML.RL.RandomSearchRLAutoML<double>(
+            new AiDotNet.ReinforcementLearning.Environments.CartPoleEnvironment<double>(maxSteps: 50, seed: 1),
+            new RLAutoMLOptions<double>
+            {
+                TrainingEpisodesPerTrial = int.MaxValue,
+                CandidateAgents = new List<RLAutoMLAgentType> { RLAutoMLAgentType.DQN },
+            },
+            cancelled ? TimeSpan.FromHours(1) : TimeSpan.FromSeconds(3), trialLimit: 2, maxStepsPerEpisode: 50, seed: 1);
+
+        if (cancelled)
+        {
+            using var source = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            using var build = BuildCancellation.Enter(source.Token);
+            Assert.ThrowsAny<OperationCanceledException>(() => { search.Search(); });
+            return;
+        }
+
+        var error = Assert.Throws<InvalidOperationException>(() => { search.Search(); });
+        Assert.Contains("1 stopped at the time limit", error.Message);
+    }
+
     private static void TrainUntilStopped()
     {
         BuildCancellation.Token.WaitHandle.WaitOne(TimeSpan.FromMinutes(1));
