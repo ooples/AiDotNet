@@ -1,7 +1,5 @@
 using System;
-using System.Collections.Generic;
 using System.Reflection;
-using AiDotNet.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Training;
 using Xunit;
@@ -20,9 +18,7 @@ public class FusedTrainingSessionProbeTests
         var method = typeof(FusedTrainingSession<float>).GetMethod(
             "AnyGradientNonZero", BindingFlags.NonPublic | BindingFlags.Static);
         Assert.NotNull(method);
-        var map = new Dictionary<Tensor<float>, Tensor<float>>(TensorReferenceComparer<Tensor<float>>.Instance);
-        foreach (var gradient in gradients) map[new Tensor<float>(new[] { 1 })] = gradient;
-        var result = method?.Invoke(null, new object[] { map });
+        var result = method?.Invoke(null, new object[] { gradients });
         return result is bool reached && reached;
     }
 

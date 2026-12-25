@@ -1518,7 +1518,9 @@ public class PhysicsInformedPaperReferenceTests
         var (compiledExcluded, excludedCommitted) = RunL2Solve(compiled: true, excludeCoarseScale: true, init);
         var (compiledAllDecayed, allDecayedCommitted) = RunL2Solve(compiled: true, excludeCoarseScale: false, init);
 
-        Assert.False(excludedCommitted, "L2 with ExcludesFromWeightDecay layers has no uniform fused form and must run on the eager tape.");
+        // The fused plan trains excluded layers as a parameter group of their own without decay; the parity check below
+        // is what shows that it leaves them alone.
+        Assert.True(excludedCommitted, "L2 with ExcludesFromWeightDecay layers must commit a fused plan with parameter groups.");
         Assert.True(allDecayedCommitted, "Uniform L2 without excluded layers must commit a fused plan.");
 
         double eagerParity = eagerExcluded.ToArray().Zip(compiledExcluded.ToArray(), (a, b) => Math.Abs((double)a - b)).Max();

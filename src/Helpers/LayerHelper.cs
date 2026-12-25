@@ -5,6 +5,7 @@ using AiDotNet.Attributes;
 using AiDotNet.Initialization;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Layers.SSM;
+using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.PhysicsInformed.NeuralOperators;
 
 namespace AiDotNet.Helpers;
@@ -748,6 +749,46 @@ public static partial class LayerHelper<T>
         int denseLayerCount = 1,
         int denseLayerSize = 64,
         int outputSize = 1)
+        => CreateDefaultCNNLayers(
+            architecture, convLayerCount, filterCount, kernelSize, padding: 1, denseLayerCount, denseLayerSize, dropoutRate: 0.0, outputSize);
+
+    /// <summary>Creates a convolutional network using the configured image and dense layers.</summary>
+    /// <param name="architecture">The input image dimensions, task and output size.</param>
+    /// <param name="options">Filter, kernel, dense layer and dropout settings.</param>
+    /// <returns>The image feature extractor and prediction layers in execution order.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A convolution applies the same filter across the image, so it can recognize a feature at different positions.</para>
+    /// </remarks>
+    internal static IEnumerable<ILayer<T>> CreateDefaultCNNLayers(
+        NeuralNetworkArchitecture<T> architecture, ConvolutionalNeuralNetworkOptions options)
+        => CreateDefaultCNNLayers(
+            architecture, options.ConvolutionLayerCount, options.FilterCount, options.KernelSize, options.KernelSize / 2,
+            options.DenseLayerCount, options.DenseLayerSize, options.DropoutRate, architecture.OutputSize);
+
+    /// <summary>Builds a convolutional network from explicit dimensions.</summary>
+    /// <param name="architecture">The input image dimensions, task and output size.</param>
+    /// <param name="convLayerCount">Number of convolution and pooling pairs.</param>
+    /// <param name="filterCount">Number of feature maps per convolution.</param>
+    /// <param name="kernelSize">Width and height of each square filter.</param>
+    /// <param name="padding">Pixels of padding on each side of a convolution.</param>
+    /// <param name="denseLayerCount">Number of hidden dense layers.</param>
+    /// <param name="denseLayerSize">Output width of each hidden dense layer.</param>
+    /// <param name="dropoutRate">Probability of dropping a hidden dense output during training.</param>
+    /// <param name="outputSize">Number of output values per example.</param>
+    /// <returns>The convolution and pooling pairs, flattening layer, dense stack and prediction head.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Filters find small patterns in an image. Pooling shrinks the maps, then dense layers combine the patterns into predictions.</para>
+    /// </remarks>
+    private static IEnumerable<ILayer<T>> CreateDefaultCNNLayers(
+        NeuralNetworkArchitecture<T> architecture,
+        int convLayerCount,
+        int filterCount,
+        int kernelSize,
+        int padding,
+        int denseLayerCount,
+        int denseLayerSize,
+        double dropoutRate,
+        int outputSize)
     {
         ValidateLayerParameters(convLayerCount, filterCount, kernelSize);
         ValidateLayerParameters(denseLayerCount, denseLayerSize, outputSize);
@@ -769,7 +810,7 @@ public static partial class LayerHelper<T>
                 outputDepth: filterCount,
                 kernelSize: kernelSize,
                 stride: 1,
-                padding: 1,
+                padding: padding,
                 activationFunction: new ReLUActivation<T>()
             );
             yield return new MaxPoolingLayer<T>(
@@ -794,6 +835,7 @@ public static partial class LayerHelper<T>
                 outputSize: denseLayerSize,
                 activationFunction: new ReLUActivation<T>()
             );
+            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
         }
 
         // Output layer. Softmax is a CLASSIFICATION head — it normalizes the outputs to sum to one —
@@ -1614,57 +1656,84 @@ public static partial class LayerHelper<T>
     /// </para>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultCapsuleNetworkLayers(NeuralNetworkArchitecture<T> architecture)
+        => CreateDefaultCapsuleNetworkLayers(architecture, new CapsuleNetworkOptions());
+
+    /// <summary>Creates the capsule classifier and its optional reconstruction decoder.</summary>
+    /// <param name="architecture">The input image dimensions, task and output size.</param>
+    /// <param name="options">Convolution sizes, capsule dimensions, routing iterations and decoder settings.</param>
+    /// <returns>The image encoder, primary and class capsules, then the decoder when enabled.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A capsule represents a pattern with a vector. Routing combines local patterns into class predictions, and the decoder can reconstruct the input image.</para>
+    /// </remarks>
+    internal static IEnumerable<ILayer<T>> CreateDefaultCapsuleNetworkLayers(NeuralNetworkArchitecture<T> architecture, CapsuleNetworkOptions options)
     {
         if (architecture.CalculatedInputSize == 0)
         {
             throw new InvalidOperationException("The Capsule Network must have a valid input size.");
         }
 
-        int inputDepth = architecture.InputDepth;
+        int inputDepth = Math.Max(1, architecture.InputDepth);
         int inputHeight = architecture.InputHeight;
         int inputWidth = architecture.InputWidth;
+        int gridHeight = PrimaryCapsuleGrid(inputHeight, options);
+        int gridWidth = PrimaryCapsuleGrid(inputWidth, options);
+        if (gridHeight < 1 || gridWidth < 1)
+        {
+            throw new ArgumentException(
+                $"A {inputHeight}x{inputWidth} image is too small for a kernel of {options.ConvolutionKernelSize} followed by one of {options.PrimaryCapsuleKernelSize}. Use larger images or smaller kernels.",
+                nameof(architecture));
+        }
 
-        // Add initial convolutional layer — lazy weight init defers the kernel
-        // tensor (9×9×inputDepth×256 = ~150 KB per input channel) to first Forward().
-        // CapsuleNetwork tests repeatedly instantiate this at production defaults.
+        // Extract local image features for the primary capsules.
         yield return new ConvolutionalLayer<T>(
-            outputDepth: 256,
-            kernelSize: 9,
+            outputDepth: options.ConvolutionFilters,
+            kernelSize: options.ConvolutionKernelSize,
             stride: 1,
             padding: 0,
             activationFunction: new ReLUActivation<T>(),
-            initializationStrategy: InitializationStrategies<T>.Lazy
+            initializationStrategy: new Initialization.TruncatedNormalInitializationStrategy<T>(0.05, bias: 0.1)
         );
 
-        // Add PrimaryCapsules layer
+        // Group local features into vectors on the spatial grid.
         yield return new PrimaryCapsuleLayer<T>(
-            inputChannels: 256,
-            capsuleChannels: 32,
-            capsuleDimension: 8,
-            kernelSize: 9,
-            stride: 2,
+            inputChannels: options.ConvolutionFilters,
+            capsuleChannels: options.PrimaryCapsuleChannels,
+            capsuleDimension: options.PrimaryCapsuleDimension,
+            kernelSize: options.PrimaryCapsuleKernelSize,
+            stride: options.PrimaryCapsuleStride,
             scalarActivation: new SquashActivation<T>()
-        );
+        )
+        {
+            InputIsChannelsFirst = true,
+        };
 
-        // Add DigitCapsules layer (final capsule layer)
+        // Route the primary vectors to one capsule per class.
         int numClasses = architecture.OutputSize;
         yield return new DigitCapsuleLayer<T>(
-            inputCapsules: 32 * 6 * 6,
-            inputCapsuleDimension: 8,
+            inputCapsules: options.PrimaryCapsuleChannels * gridHeight * gridWidth,
+            inputCapsuleDimension: options.PrimaryCapsuleDimension,
             numClasses: numClasses,
-            outputCapsuleDimension: 16,
-            routingIterations: 3
+            outputCapsuleDimension: options.ClassCapsuleDimension,
+            routingIterations: options.RoutingIterations
         );
 
-        // Add Reconstruction layer (optional, for regularization)
+        // Optionally decode the selected class capsule back to image pixels.
+        if (!options.UseReconstruction) yield break;
+
         yield return new ReconstructionLayer<T>(
-            inputDimension: numClasses * 16,  // numClasses * capsuleDimension
-            hidden1Dimension: 512,
-            hidden2Dimension: 1024,
+            inputDimension: numClasses * options.ClassCapsuleDimension,
+            hidden1Dimension: options.DecoderFirstHiddenSize,
+            hidden2Dimension: options.DecoderSecondHiddenSize,
             outputDimension: inputHeight * inputWidth * inputDepth,
             hiddenActivation: new ReLUActivation<T>(),
             outputActivation: new SigmoidActivation<T>()
         );
+    }
+
+    private static int PrimaryCapsuleGrid(int size, CapsuleNetworkOptions options)
+    {
+        int left = size - options.ConvolutionKernelSize + 1 - options.PrimaryCapsuleKernelSize;
+        return left < 0 ? 0 : left / options.PrimaryCapsuleStride + 1;
     }
 
     /// <summary>
@@ -2494,61 +2563,67 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default layers for a GraphSAGE (Graph Sample and Aggregate) Network.
+    /// Creates the default layers of a GraphSAGE network: the aggregator layers and a dense class head.
     /// </summary>
     /// <param name="architecture">The neural network architecture specification.</param>
-    /// <param name="aggregatorType">The type of aggregation function (default: Mean).</param>
+    /// <param name="aggregatorType">How a node's neighbours are combined (default: Mean).</param>
     /// <param name="numLayers">Number of GraphSAGE layers (default: 2).</param>
-    /// <param name="normalize">Whether to apply L2 normalization (default: true).</param>
-    /// <returns>A collection of layers configured for GraphSAGE processing.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> GraphSAGE learns to aggregate neighbor information for inductive learning.
-    /// It can generalize to new, unseen nodes by learning aggregation functions.
-    /// </para>
-    /// </remarks>
+    /// <param name="normalize">Whether the final node embedding is L2-normalised before the class head (default: true).</param>
+    /// <returns>The layers, with <see cref="AiDotNet.NeuralNetworks.Options.GraphSAGEOptions"/> defaults for everything else.</returns>
     public static IEnumerable<ILayer<T>> CreateDefaultGraphSAGELayers(
         NeuralNetworkArchitecture<T> architecture,
         SAGEAggregatorType aggregatorType = SAGEAggregatorType.Mean,
         int numLayers = 2,
         bool normalize = true)
+        => CreateDefaultGraphSAGELayers(architecture, new AiDotNet.NeuralNetworks.Options.GraphSAGEOptions
+        {
+            AggregatorType = aggregatorType,
+            NumLayers = numLayers,
+            Normalize = normalize,
+        });
+
+    /// <summary>Creates supervised GraphSAGE layers following Hamilton et al. (2017).</summary>
+    /// <param name="architecture">The node feature width and number of predicted classes.</param>
+    /// <param name="options">The aggregator, widths, depth, normalization and combination settings.</param>
+    /// <returns>The neighborhood aggregation layers followed by a dense layer producing class logits.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Each layer updates a node using its neighbors. Stacking layers brings in information from more distant nodes.</para>
+    /// </remarks>
+    internal static IEnumerable<ILayer<T>> CreateDefaultGraphSAGELayers(
+        NeuralNetworkArchitecture<T> architecture,
+        AiDotNet.NeuralNetworks.Options.GraphSAGEOptions options)
     {
         if (architecture.CalculatedInputSize <= 0 || architecture.OutputSize <= 0)
         {
             throw new InvalidOperationException("The network must have valid input and output dimensions.");
         }
 
-        int inputSize = architecture.CalculatedInputSize;
-        int outputSize = architecture.OutputSize;
-        int hiddenSize = 64;
-
-        int currentInputDim = inputSize;
-
-        // Add GraphSAGE layers
-        for (int i = 0; i < numLayers; i++)
+        bool concatenate = options.ConcatenateNeighbors && options.AggregatorType != SAGEAggregatorType.Gcn;
+        int width = concatenate ? checked(2 * options.HiddenSize) : options.HiddenSize;
+        int inputWidth = architecture.CalculatedInputSize;
+        for (int i = 0; i < options.NumLayers; i++)
         {
-            bool isLastLayer = (i == numLayers - 1);
-            int outputDim = isLastLayer ? outputSize : hiddenSize;
-
+            bool isLast = i == options.NumLayers - 1;
+            // aggregators.py drops the input of every aggregator, supervised_models.py that of the class head.
+            if (options.DropoutRate > 0.0)
+                yield return new DropoutLayer<T>(options.DropoutRate);
             yield return new GraphSAGELayer<T>(
-                inputFeatures: currentInputDim,
-                outputFeatures: outputDim,
-                aggregatorType: aggregatorType,
-                normalize: normalize && !isLastLayer,
-                activationFunction: isLastLayer ? null : new ReLUActivation<T>());
-
-            currentInputDim = outputDim;
+                inputWidth,
+                width,
+                options.AggregatorType,
+                normalize: isLast ? options.Normalize : options.NormalizeLayers,
+                concatenate: concatenate,
+                useBias: options.UseBias,
+                poolingHiddenSize: options.PoolingHiddenSize,
+                lstmHiddenSize: options.LstmHiddenSize,
+                activationFunction: isLast ? new IdentityActivation<T>() : new ReLUActivation<T>(),
+                initializationStrategy: null);
+            inputWidth = width;
         }
 
-        // Add final activation based on task type
-        if (architecture.TaskType == NeuralNetworkTaskType.BinaryClassification)
-        {
-            yield return new ActivationLayer<T>(new SigmoidActivation<T>() as IVectorActivationFunction<T>);
-        }
-        else if (architecture.TaskType == NeuralNetworkTaskType.MultiClassClassification)
-        {
-            yield return new ActivationLayer<T>(new SoftmaxActivation<T>() as IVectorActivationFunction<T>);
-        }
+        if (options.DropoutRate > 0.0)
+            yield return new DropoutLayer<T>(options.DropoutRate);
+        yield return new DenseLayer<T>(architecture.OutputSize, new IdentityActivation<T>() as IActivationFunction<T>);
     }
 
     /// <summary>
@@ -2699,6 +2774,16 @@ public static partial class LayerHelper<T>
     /// </remarks>
     /// <exception cref="InvalidOperationException">Thrown when the architecture has invalid input or output dimensions.</exception>
     public static IEnumerable<ILayer<T>> CreateDefaultGRULayers(NeuralNetworkArchitecture<T> architecture)
+        => CreateDefaultGRULayers(architecture, new GRUOptions());
+
+    /// <summary>Creates a GRU network for the requested sequence task.</summary>
+    /// <param name="architecture">The input feature dimensions, sequence task and output size.</param>
+    /// <param name="options">Recurrent width, depth, direction and dropout settings.</param>
+    /// <returns>The recurrent stack and readout in execution order.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A GRU uses gates to decide what to remember. A sequence task can use every hidden state or just the final one.</para>
+    /// </remarks>
+    internal static IEnumerable<ILayer<T>> CreateDefaultGRULayers(NeuralNetworkArchitecture<T> architecture, GRUOptions options)
     {
         // Check if we have the minimum required network dimensions
         if (architecture.CalculatedInputSize <= 0 || architecture.OutputSize <= 0)
@@ -2721,99 +2806,52 @@ public static partial class LayerHelper<T>
 
         // Define default GRU architecture
         // For sequence modeling, a common approach is to use 1-2 GRU layers followed by a dense output layer
-        int hiddenSize = Math.Max(64, inputSize); // Reasonable hidden size for most sequence tasks
+        int hiddenSize = options.HiddenSize ?? Math.Max(64, inputSize);
 
-        // Determine if we need bidirectional GRU based on task type
-        bool useBidirectional = architecture.TaskType == NeuralNetworkTaskType.SequenceClassification ||
-                               architecture.TaskType == NeuralNetworkTaskType.SequenceToSequence;
+        bool sequenceToSequence = architecture.TaskType == NeuralNetworkTaskType.SequenceToSequence;
+        bool bidirectional = options.Bidirectional
+            ?? (architecture.Complexity != NetworkComplexity.Simple
+                && (sequenceToSequence || architecture.TaskType == NeuralNetworkTaskType.SequenceClassification));
+        int layerCount = options.NumLayers ?? (architecture.Complexity == NetworkComplexity.Deep ? 2 : 1);
 
-        // Determine if we should return sequences based on task type
-        bool returnSequences = architecture.TaskType == NeuralNetworkTaskType.SequenceToSequence ||
-                              (architecture.Complexity == NetworkComplexity.Deep &&
-                               architecture.TaskType == NeuralNetworkTaskType.SequenceClassification);
-
-        // Create the GRU layer with recommended activations
-        if (useBidirectional && architecture.Complexity != NetworkComplexity.Simple)
+        for (int i = 0; i < layerCount; i++)
         {
-            // Bidirectional GRU for better sequence understanding
-            yield return new BidirectionalLayer<T>(
-                new GRULayer<T>(
-                    hiddenSize / 2, // Half size for each direction
-                    returnSequences: returnSequences,
-                    new TanhActivation<T>() as IActivationFunction<T>,  // Scalar activation for candidate hidden state
-                    new SigmoidActivation<T>()  // Scalar activation for gates
-                ), activationFunction: new IdentityActivation<T>()
-            );
-        }
-        else
-        {
-            // Standard GRU
-            yield return new GRULayer<T>(
-                hiddenSize,
-                returnSequences: returnSequences,
-                new TanhActivation<T>() as IActivationFunction<T>,  // Scalar activation for candidate hidden state
-                new SigmoidActivation<T>()  // Scalar activation for gates
-            );
-        }
+            // Every layer but the last hands the whole sequence on; the last does so only for sequence output.
+            bool returnSequences = sequenceToSequence || i < layerCount - 1;
+            // Without a configured width, the layers after the first are half as wide.
+            int width = i > 0 && options.HiddenSize is null ? hiddenSize / 2 : hiddenSize;
 
-        // Add dropout for regularization (common in RNNs to prevent overfitting)
-        yield return new DropoutLayer<T>(0.2);
-
-        // For deeper networks, add another GRU layer if needed
-        if (architecture.Complexity == NetworkComplexity.Deep)
-        {
-            int secondHiddenSize = hiddenSize / 2; // Typically decreasing size
-            bool finalReturnSequences = architecture.TaskType == NeuralNetworkTaskType.SequenceToSequence;
-
-            yield return new GRULayer<T>(
-                secondHiddenSize,
-                returnSequences: finalReturnSequences,
-                new TanhActivation<T>(),
-                new SigmoidActivation<T>() as IActivationFunction<T>
-            );
-
-            yield return new DropoutLayer<T>(0.2);
-
-            // Update hidden size for the output layer
-            hiddenSize = secondHiddenSize;
-        }
-
-        // For sequence-to-sequence tasks, we might need a time-distributed dense layer
-        if (architecture.TaskType == NeuralNetworkTaskType.SequenceToSequence)
-        {
-            // Choose appropriate activation based on task subtype
-            IActivationFunction<T> timeDistributedActivation;
-
-            // Determine the appropriate activation function based on the specific task
-            if (architecture.TaskType == NeuralNetworkTaskType.BinaryClassification)
+            if (i == 0 && bidirectional)
             {
-                timeDistributedActivation = new SigmoidActivation<T>();
-            }
-            else if (architecture.TaskType == NeuralNetworkTaskType.MultiClassClassification)
-            {
-                timeDistributedActivation = new SoftmaxActivation<T>();
+                yield return new BidirectionalLayer<T>(
+                    new GRULayer<T>(
+                        width, // The two directions are added elementwise.
+                        returnSequences: returnSequences,
+                        new TanhActivation<T>() as IActivationFunction<T>,
+                        new SigmoidActivation<T>()),
+                    activationFunction: new IdentityActivation<T>());
             }
             else
             {
-                // For regression or other sequence tasks, use linear activation
-                timeDistributedActivation = new IdentityActivation<T>();
+                yield return new GRULayer<T>(
+                    width,
+                    returnSequences: returnSequences,
+                    new TanhActivation<T>() as IActivationFunction<T>,
+                    new SigmoidActivation<T>());
             }
 
-            yield return new TimeDistributedLayer<T>(
-                new DenseLayer<T>(
-                    outputSize,
-                    new IdentityActivation<T>() as IActivationFunction<T>
-                ), timeDistributedActivation
-            );
+            if (options.DropoutRate > 0) yield return new DropoutLayer<T>(options.DropoutRate);
         }
-        else
+
+        var readout = new DenseLayer<T>(outputSize, new IdentityActivation<T>() as IActivationFunction<T>);
+        if (sequenceToSequence)
         {
-            // Standard dense output layer for other tasks
-            yield return new DenseLayer<T>(
-                outputSize,
-                new IdentityActivation<T>() as IActivationFunction<T>
-            );
+            // The scores of every time step, linear: the loss applies what the task needs.
+            yield return new TimeDistributedLayer<T>(readout, new IdentityActivation<T>() as IActivationFunction<T>);
+            yield break;
         }
+
+        yield return readout;
 
         // Add final activation based on task type
         if (architecture.TaskType == NeuralNetworkTaskType.BinaryClassification)
@@ -2823,13 +2861,6 @@ public static partial class LayerHelper<T>
         else if (architecture.TaskType == NeuralNetworkTaskType.MultiClassClassification)
         {
             yield return new ActivationLayer<T>(new SoftmaxActivation<T>() as IVectorActivationFunction<T>);
-        }
-        else if (architecture.TaskType == NeuralNetworkTaskType.SequenceToSequence)
-        {
-            // For sequence-to-sequence, apply activation to each time step
-            yield return new TimeDistributedLayer<T>(
-                new ActivationLayer<T>(new SoftmaxActivation<T>() as IVectorActivationFunction<T>), new ReLUActivation<T>() as IActivationFunction<T>
-            );
         }
         else if (architecture.TaskType == NeuralNetworkTaskType.SequenceClassification)
         {
@@ -3026,6 +3057,22 @@ public static partial class LayerHelper<T>
         NeuralNetworkArchitecture<T> architecture,
         int hiddenSize = 0,
         int recurrentLayerCount = 2)
+        => CreateDefaultRNNLayers(architecture, hiddenSize, recurrentLayerCount, dropoutRate: 0.0);
+
+    /// <summary>Creates the input, recurrent and output layers for a simple RNN.</summary>
+    /// <param name="architecture">The input feature dimensions, sequence task and output size.</param>
+    /// <param name="hiddenSize">Number of hidden values in each layer. Zero selects a width from the input and output sizes.</param>
+    /// <param name="recurrentLayerCount">Number of recurrent layers to stack.</param>
+    /// <param name="dropoutRate">Probability of dropping a hidden value between layers during training.</param>
+    /// <returns>The layers in forward order, including a task-specific readout.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A recurrent layer combines the current input with its previous hidden values to remember earlier steps.</para>
+    /// </remarks>
+    internal static IEnumerable<ILayer<T>> CreateDefaultRNNLayers(
+        NeuralNetworkArchitecture<T> architecture,
+        int hiddenSize,
+        int recurrentLayerCount,
+        double dropoutRate)
     {
         if (hiddenSize < 0)
             throw new ArgumentOutOfRangeException(nameof(hiddenSize), hiddenSize, "Hidden size must be positive, or 0 to derive it.");
@@ -3053,6 +3100,7 @@ public static partial class LayerHelper<T>
 
         for (int i = 1; i < recurrentLayerCount; i++)
         {
+            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
             yield return new RecurrentLayer<T>(
                 hiddenSize: hiddenSize,
                 activationFunction: new TanhActivation<T>()
@@ -3727,6 +3775,19 @@ public static partial class LayerHelper<T>
     /// <exception cref="ArgumentNullException">Thrown when architecture is null.</exception>
     /// <exception cref="InvalidOperationException">Thrown when input shape is not specified or input/output size is not positive.</exception>
     public static IEnumerable<ILayer<T>> CreateDefaultLSTMNetworkLayers(NeuralNetworkArchitecture<T> architecture)
+        => CreateDefaultLSTMNetworkLayers(architecture, new LSTMOptions(), hiddenSize => new LSTMLayer<T>(
+            hiddenSize, new TanhActivation<T>(), new SigmoidActivation<T>() as IActivationFunction<T>));
+
+    /// <summary>Creates the LSTM stack and its output layers.</summary>
+    /// <param name="architecture">The input feature dimensions, sequence task and output size.</param>
+    /// <param name="options">Hidden width, layer count and dropout between layers.</param>
+    /// <param name="createLstm">Builds one LSTM layer for the requested hidden width.</param>
+    /// <returns>The recurrent layers, optional dropout, dense readout and task activation in execution order.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Each LSTM carries a memory along the sequence. The final dense layer converts that memory into predictions.</para>
+    /// </remarks>
+    internal static IEnumerable<ILayer<T>> CreateDefaultLSTMNetworkLayers(
+        NeuralNetworkArchitecture<T> architecture, LSTMOptions options, Func<int, LSTMLayer<T>> createLstm)
     {
         // Validate input
         if (architecture == null)
@@ -3781,30 +3842,21 @@ public static partial class LayerHelper<T>
                 break;
         }
 
+        _numLayers = options.NumLayers ?? _numLayers;
+
         // Input layer - receives the raw input data
         yield return new InputLayer<T>(inputSize);
 
         // LSTM layers - process sequential information with memory capabilities
-        int _currentInputSize = inputSize;
 
         for (int i = 0; i < _numLayers; i++)
         {
-            // For deeper networks, gradually decrease the hidden size
-            int _layerHiddenSize = i == _numLayers - 1 ?
-                Math.Max(outputSize, _hiddenSize / 2) :
-                _hiddenSize;
+            // Without a configured width, the last layer is half as wide.
+            int _layerHiddenSize = options.HiddenSize
+                ?? (i == _numLayers - 1 ? Math.Max(outputSize, _hiddenSize / 2) : _hiddenSize);
 
-            // Add LSTM Layer
-            yield return new LSTMLayer<T>(
-                hiddenSize: _layerHiddenSize,
-                activation: new TanhActivation<T>(),
-                recurrentActivation: new SigmoidActivation<T>() as IActivationFunction<T>
-            );
-
-            // LSTMLayer already applies tanh internally — no extra ActivationLayer
-            // (double tanh compresses output range, causing vanishing gradients)
-
-            _currentInputSize = _layerHiddenSize;
+            yield return createLstm(_layerHiddenSize);
+            if (options.DropoutRate > 0 && i < _numLayers - 1) yield return new DropoutLayer<T>(options.DropoutRate);
         }
 
         // Add the final Dense Layer - transforms LSTM output to desired output size
@@ -17255,7 +17307,7 @@ public static partial class LayerHelper<T>
         // stacks trainable — the same encoder block ViT / BERT are built from.
         for (int i = 0; i < numLayers; i++)
         {
-            yield return new TransformerEncoderLayer<T>(numHeads, feedForwardDimension ?? (hiddenDimension * 4));
+            yield return new TransformerEncoderLayer<T>(numHeads, feedForwardDimension ?? (hiddenDimension * 4), embeddingSize: -1, exactGelu: true);
         }
 
         // One vector per row for the MLP. For classes the column vectors stay side by side, as in the paper (Huang et
@@ -17271,7 +17323,7 @@ public static partial class LayerHelper<T>
         // output layer into a dead/bias-only state during training; the smooth GELU keeps the head's units
         // alive. The final activation is task-dependent (GetTabularOutputActivation) — a hardcoded Softmax
         // collapses a single-output regression head to a constant 1.0.
-        yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new GELUActivation<T>());
+        yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new ExactGELUActivation<T>());
         yield return new DenseLayer<T>(numClasses, GetTabularOutputActivation(architecture));
     }
 

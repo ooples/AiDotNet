@@ -75,6 +75,7 @@ public class SavedModelLibraryTests : IDisposable
         ["Regression.KernelRidgeRegression"] = Kernel,
         ["Regression.SupportVectorRegression"] = Kernel,
         ["Clustering.Hierarchical.CURE"] = Exemplars,
+        ["Clustering.Neural.SelfOrganizingMap"] = Exemplars,
         ["Clustering.Partitioning.AffinityPropagation"] = Exemplars,
         ["Clustering.Partitioning.CLARANS"] = Exemplars,
         ["Clustering.Partitioning.KMedoids"] = Exemplars,
@@ -84,6 +85,8 @@ public class SavedModelLibraryTests : IDisposable
         ["AnomalyDetection.Ensemble.MaximumDetector"] = Members,
         ["AnomalyDetection.Ensemble.SUODDetector"] = Members,
         ["AnomalyDetection.Ensemble.XGBODDetector"] = Members,
+        ["Classification.Meta.StackingClassifier"] = Members,
+        ["Regression.SuperLearner"] = Members,
         ["AnomalyDetection.Probabilistic.COPODDetector"] = SortedValues,
         ["AnomalyDetection.Probabilistic.ECODDetector"] = SortedValues,
         ["Regression.TimeSeriesRegression"] = History,
@@ -102,6 +105,7 @@ public class SavedModelLibraryTests : IDisposable
         ["TimeSeries.BayesianStructuralTimeSeriesModel"] = History,
         ["TimeSeries.DeepARModel"] = History,
         ["TimeSeries.DynamicRegressionWithARIMAErrors"] = History,
+        ["TimeSeries.ExponentialSmoothingModel"] = History,
         ["TimeSeries.GARCHModel"] = History,
         ["TimeSeries.InformerModel"] = History,
         ["TimeSeries.InterventionAnalysisModel"] = History,
@@ -122,7 +126,6 @@ public class SavedModelLibraryTests : IDisposable
         ["SurvivalAnalysis.WeibullAFT"] = EventTimes,
         ["Regression.AdaBoostR2Regression"] = Thresholds,
         ["Regression.DecisionTreeRegression"] = Thresholds,
-        ["Regression.ExplainableBoostingMachineRegression"] = Thresholds,
         ["Regression.ExtremelyRandomizedTreesRegression"] = Thresholds,
         ["Regression.IsotonicRegression"] = Thresholds,
         ["Regression.QuantileRegressionForests"] = Thresholds,
@@ -133,6 +136,7 @@ public class SavedModelLibraryTests : IDisposable
     private static readonly Dictionary<string, string> NotCheckedHere = new()
     {
         ["AutoML.AutoMLEnsembleModel"] = "is made from models that were trained before; those are checked",
+        ["Finance.Base.ForecasterTimeSeriesView"] = "is made from a forecasting network; its file has the training series",
         ["Models.VectorModel"] = "is made from given coefficients",
         ["TransferLearning.Algorithms.MappedRandomForestModel"] = "is made from a trained forest, which is on the list",
     };
@@ -264,6 +268,10 @@ public class SavedModelLibraryTests : IDisposable
         ["MaxTrainingTimeSeconds"] = 60
     };
 
+    // A fit draws random numbers, and what the file holds can depend on them: a self-organizing map saves a training row
+    // only when one of its clusters holds a single row, as with this seed. With a seed the answer is the same in every run.
+    private const int Seed = 3;
+
     private static IFullModel<double, Matrix<double>, Vector<double>> Create(Type type)
     {
         foreach (var constructor in type.GetConstructors().OrderBy(candidate => candidate.GetParameters().Length))
@@ -286,6 +294,8 @@ public class SavedModelLibraryTests : IDisposable
 
     private static void SetSmallOptions(object? options)
     {
+        var seed = options?.GetType().GetProperty(nameof(ModelOptions.Seed));
+        if (seed is { CanWrite: true } && seed.PropertyType == typeof(int?)) seed.SetValue(options, Seed);
         foreach (var option in SmallOptions)
         {
             var property = options?.GetType().GetProperty(option.Key);
@@ -310,6 +320,12 @@ public class SavedModelLibraryTests : IDisposable
         {
             // Fits of this one stop with an error before they converge.
             argument = parameter.Member.DeclaringType?.Name.StartsWith("StudentT", StringComparison.Ordinal) == true ? 200 : 5;
+            return true;
+        }
+
+        if (parameter.Name is "seed" or "randomSeed" && (type == typeof(int) || type == typeof(int?)))
+        {
+            argument = Seed;
             return true;
         }
 
