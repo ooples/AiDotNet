@@ -121,7 +121,8 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
             NeuralNetworkArchitecture<T> architecture,
             IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
             GraphNeuralOperatorOptions? options = null)
-            : base(architecture, NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), 1.0)
+            : base(architecture, NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType),
+                (options ??= new GraphNeuralOperatorOptions()).MaxGradNorm)
         {
             _options = options ??= new GraphNeuralOperatorOptions();
             Options = _options;

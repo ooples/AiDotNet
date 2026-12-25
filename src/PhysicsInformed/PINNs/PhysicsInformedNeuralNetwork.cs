@@ -160,7 +160,8 @@ namespace AiDotNet.PhysicsInformed.PINNs
             IInitialCondition<T>? initialCondition = null,
             IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
             PhysicsInformedNeuralNetworkOptions? options = null)
-            : base(architecture, NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), 1.0)
+            : base(architecture, NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType),
+                (options ??= new PhysicsInformedNeuralNetworkOptions()).MaxGradNorm)
         {
             _options = options ?? new PhysicsInformedNeuralNetworkOptions();
             _options.Validate();
