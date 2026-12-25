@@ -69,7 +69,8 @@ internal sealed class SmartEditNetwork<T>
     private const double InteractionScale = 0.5;
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly ClipVisionNetwork<T> _clip;
     private readonly LlamaNetwork<T> _llm;
     private readonly DenseLayer<T> _projector, _interactionInput, _imageOutput, _textOutput;
@@ -82,7 +83,7 @@ internal sealed class SmartEditNetwork<T>
     {
         var c = configuration ?? throw new ArgumentNullException(nameof(configuration));
         if (c.Clip.Hidden % 2 != 0) throw new ArgumentException("The vision width must be even.", nameof(configuration));
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = c;
         int vision = c.Clip.Hidden, hidden = c.Llm.Hidden, added = MarkerTokens + c.ImageTokens;
 

@@ -58,4 +58,14 @@ public interface ITextGenerationService
     /// or when <paramref name="cancellationToken"/> is signaled.
     /// </summary>
     System.Collections.Generic.IEnumerable<int> GenerateStream(string modelName, NumericType numericType, SpeculativeDecodingRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Asynchronously streams generated token IDs one at a time without blocking the calling
+    /// thread between decode steps. Honors <see cref="SpeculativeDecodingRequest.Temperature"/>,
+    /// <see cref="SpeculativeDecodingRequest.TopP"/>, <see cref="SpeculativeDecodingRequest.TopK"/>,
+    /// <see cref="SpeculativeDecodingRequest.MinP"/>, penalties, logit bias, and structured-output
+    /// constraints. Stops at EOS, any stop token ID, <see cref="SpeculativeDecodingRequest.MaxNewTokens"/>,
+    /// or when <paramref name="cancellationToken"/> is signaled.
+    /// </summary>
+    System.Collections.Generic.IAsyncEnumerable<int> GenerateStreamAsync(string modelName, NumericType numericType, SpeculativeDecodingRequest request, CancellationToken cancellationToken = default);
 }

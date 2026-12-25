@@ -35,19 +35,23 @@ internal sealed class UtteranceHead<T>
     }
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _states, _width, _projection, _outputs;
     private readonly int[] _delayWidths;
+    // AMSoftmaxLoss (Wang et al. 2018) with the values transformers fixes.
+    private const double Scale = 30, Margin = 0.4;
 
     /// <param name="states">Hidden states of the encoder: one more than it has layers.</param>
     /// <param name="width">Width of a hidden state.</param>
     /// <param name="projection">Width of the projection. An x-vector network's is its first time-delay layer's.</param>
     /// <param name="outputs">Classes, or the embedding's width.</param>
     /// <param name="delayWidths">Widths of the five time-delay layers; null for a classifier.</param>
-    public UtteranceHead(IEngine engine, List<LayerBase<T>> layers, int states, int width, int projection, int outputs, int[]? delayWidths = null)
+    /// <param name="speakers">Speakers to tell apart in training; 0 for none.</param>
+    public UtteranceHead(IEngine engine, List<LayerBase<T>> layers, int states, int width, int projection, int outputs, int[]? delayWidths = null, int speakers = 0)
     {
         if (delayWidths is not null) ValidateDelayWidths(delayWidths);
-        (_engine, _states, _width, _projection, _outputs, _delayWidths) = (engine, states, width, projection, outputs, delayWidths?.ToArray() ?? Array.Empty<int>());
+        (_constructionEngine, _states, _width, _projection, _outputs, _delayWidths) = (engine, states, width, projection, outputs, delayWidths?.ToArray() ?? Array.Empty<int>());
         static DenseLayer<T> Linear(int size) => new(size, (IActivationFunction<T>)new IdentityActivation<T>());
         LayerWeights = new BiasFreeLinearLayer<T>(1, states);
         Projector = Linear(projection);
@@ -57,6 +61,11 @@ internal sealed class UtteranceHead<T>
         layers.Add(Projector);
         layers.AddRange(DelayLayers);
         layers.Add(Output);
+        if (speakers == 0) return;
+        SpeakerMap = Linear(outputs);
+        Speakers = new BiasFreeLinearLayer<T>(outputs, speakers);
+        layers.Add(SpeakerMap);
+        layers.Add(Speakers);
     }
 
     /// <summary>The hidden states' weights before the softmax (a [1 → states] map of a constant one).</summary>
@@ -67,6 +76,36 @@ internal sealed class UtteranceHead<T>
 
     /// <summary>The classifier, or the projection to the embedding.</summary>
     public DenseLayer<T> Output { get; }
+
+    /// <summary>The linear map an embedding goes through before it is compared with the speakers. Only the training loss reads it.</summary>
+    public DenseLayer<T>? SpeakerMap { get; }
+
+    /// <summary>One direction per training speaker, <c>[embedding, speakers]</c>. Only the training loss reads it.</summary>
+    public BiasFreeLinearLayer<T>? Speakers { get; }
+
+    /// <summary>
+    /// transformers' <c>AMSoftmaxLoss</c>: the cross-entropy of each mapped embedding's scaled cosine with every speaker,
+    /// the true speaker's lowered by a margin.
+    /// </summary>
+    /// <param name="embeddings"><c>[B, embedding]</c>.</param>
+    /// <param name="speakers"><c>[B, speakers]</c>, one at each recording's speaker.</param>
+    public Tensor<T> SpeakerLoss(Tensor<T> embeddings, Tensor<T> speakers)
+    {
+        if (Speakers is null || SpeakerMap is null) throw new InvalidOperationException("The network has no training speakers.");
+        var cosine = _engine.TensorMatMul(Unit(SpeakerMap.Forward(embeddings), 1), Unit(Speakers.Weights, 0));
+        var logits = _engine.TensorMultiplyScalar(
+            _engine.TensorSubtract(cosine, _engine.TensorMultiplyScalar(speakers, NumOps.FromDouble(Margin))), NumOps.FromDouble(Scale));
+        var chosen = _engine.TensorMultiply(_engine.TensorLogSoftmax(logits, axis: -1), speakers);
+        return _engine.TensorMultiplyScalar(_engine.ReduceSum(chosen, new[] { 0, 1 }, keepDims: false), NumOps.FromDouble(-1.0 / speakers.Shape[0]));
+    }
+
+    // x over its length along an axis; the small term keeps a zero vector's gradient finite.
+    private Tensor<T> Unit(Tensor<T> x, int axis)
+    {
+        var squares = _engine.ReduceSum(_engine.TensorMultiply(x, x), new[] { axis }, keepDims: true);
+        var length = _engine.TensorSqrt(_engine.TensorAddScalar(squares, NumOps.FromDouble(1e-20)));
+        return _engine.TensorDivide(x, _engine.TensorBroadcastTo(length, x._shape));
+    }
 
     /// <summary>The scores or embeddings <c>[B, outputs]</c> of hidden states <c>[B, L, H]</c>.</summary>
     public Tensor<T> Forward(IReadOnlyList<Tensor<T>> states) => Output.Forward(Pool(states));
@@ -116,14 +155,19 @@ internal sealed class UtteranceHead<T>
         for (int i = 0; i < DelayLayers.Length; i++)
             yield return (DelayLayers[i], $"tdnn.{i}.kernel", DelayKernels[i] * (i == 0 ? _projection : _delayWidths[i - 1]), _delayWidths[i]);
         yield return DelayLayers.Length == 0 ? (Output, "classifier", _projection, _outputs) : (Output, "feature_extractor", 2 * _delayWidths[^1], _outputs);
+        if (SpeakerMap is not null) yield return (SpeakerMap, "classifier", _outputs, _outputs);
     }
 
-    /// <summary>Starts the head as transformers does: equal weights, linear maps from N(0, 0.02²) without a bias.</summary>
+    /// <summary>
+    /// Starts the head as transformers does: equal weights, linear maps from N(0, 0.02²) without a bias, speaker directions
+    /// from N(0, 1).
+    /// </summary>
     public void InitializeLikeReference(Random random)
     {
         TorchParameters.Linear(LayerWeights, 1, _states, () => 1.0 / _states);
         foreach (var (layer, _, inputs, outputs) in Linears())
             TorchParameters.Linear(_engine, layer, inputs, outputs, () => 0.02 * random.NextGaussian(), () => 0);
+        Speakers?.Reinitialize(random.NextGaussian);
     }
 
     /// <summary>Loads the head's weights from a transformers state dict.</summary>
@@ -132,5 +176,10 @@ internal sealed class UtteranceHead<T>
         TorchParameters.Linear(LayerWeights, 1, _states, read("layer_weights", new[] { _states }));
         foreach (var (layer, name, inputs, outputs) in Linears())
             TorchParameters.Linear(_engine, layer, inputs, outputs, read($"{name}.weight", new[] { outputs, inputs }), read($"{name}.bias", new[] { outputs }));
+        if (Speakers is null) return;
+        // Stored [embedding, speakers] there and here.
+        int next = 0;
+        var directions = read("objective.weight", new[] { _outputs, Speakers.OutputSize });
+        Speakers.Reinitialize(() => directions[next++]);
     }
 }

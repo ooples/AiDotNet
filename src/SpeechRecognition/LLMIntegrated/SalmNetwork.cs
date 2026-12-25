@@ -23,13 +23,14 @@ internal sealed class SalmNetwork<T> : ILayerAliasOwner<T>
     // Megatron GPT-2B-001's SentencePiece BPE model (256,000 pieces).
     private static readonly Lazy<SentencePieceModel> MegatronText = new(LoadTokenizer);
     private const string TokenizerResource = "AiDotNet.Tokenization.megatron-gpt-256k.model.gz";
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _llmWidth, _vocabulary;
 
     public SalmNetwork(IEngine engine, ConformerAsrConfiguration encoder, ConformerAsrConfiguration adapter, LlamaConfiguration llm,
         List<LayerBase<T>> layers, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _llmWidth = llm.Hidden;
         _vocabulary = llm.VocabSize;
         Encoder = new ConformerAsrNetwork<T>(engine, EncoderLayers, encoder with { Decoder = ConformerAsrDecoder.None });

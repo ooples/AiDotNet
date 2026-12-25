@@ -10,7 +10,8 @@ namespace AiDotNet.Audio.Codecs;
 /// <summary>Section 3.3: multi-scale mel L1, MPD/multi-band STFT LSGAN and feature matching.</summary>
 internal sealed class CodecWaveformGan<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly double _melWeight, _featureWeight;
     private readonly HiFiGanDiscriminators<T> _periods;
     private readonly List<DacBandDiscriminator<T>> _bands = new();
@@ -22,7 +23,7 @@ internal sealed class CodecWaveformGan<T>
         int[] discriminatorWindows, double[] discriminatorBands, int discriminatorChannels,
         int discriminatorWidthDivisor, double melWeight = 15, double featureWeight = 2)
     {
-        _engine = engine; _melWeight = melWeight; _featureWeight = featureWeight;
+        _constructionEngine = engine; _melWeight = melWeight; _featureWeight = featureWeight;
         _periods = new HiFiGanDiscriminators<T>(engine, new[] { 2, 3, 5, 7, 11 }, 0,
             useScaleDiscriminator: false, widthDivisor: discriminatorWidthDivisor,
             spectralFirstScale: false, slope: 0.1, padFullPeriod: true);

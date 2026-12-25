@@ -57,6 +57,54 @@ public class TextGenerationServiceTests
             new SingleModelRepository(name, model),
             NullLogger<TextGenerationService>.Instance);
 
+    [Fact(Timeout = 30000)]
+    public async Task FallbackStreamReportsPerSequenceGenerationFailure()
+    {
+        using var model = new ServableModelWrapper<float>("lm", inputDimension: 1, outputDimension: Vocab,
+            predictFunc: v => v, generationForward: _ => throw new InvalidOperationException("broken prefill"));
+        var stream = BuildService("lm", model).GenerateStreamAsync("lm", NumericType.Float,
+            new SpeculativeDecodingRequest { InputTokens = new[] { 1 }, MaxNewTokens = 4 });
+        await using var iterator = stream.GetAsyncEnumerator();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => iterator.MoveNextAsync().AsTask());
+        Assert.Contains("broken prefill", error.Message);
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task DisposingFallbackStreamWaitsForTheInFlightStepAndCancelsRemainingSteps()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        int calls = 0;
+        var forward = PeakedForward(7);
+        using var model = new ServableModelWrapper<float>("lm", inputDimension: 1, outputDimension: Vocab,
+            predictFunc: v => v, generationForward: input =>
+            {
+                if (Interlocked.Increment(ref calls) == 2)
+                {
+                    entered.TrySetResult();
+                    if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+                }
+                return forward(input);
+            });
+        var stream = BuildService("lm", model).GenerateStreamAsync("lm", NumericType.Float,
+            new SpeculativeDecodingRequest { InputTokens = new[] { 1 }, MaxNewTokens = 200, EosTokenId = 2 });
+        var iterator = stream.GetAsyncEnumerator();
+        try
+        {
+            Assert.True(await iterator.MoveNextAsync());
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var disposal = iterator.DisposeAsync().AsTask();
+            Assert.False(disposal.IsCompleted);
+            release.Set();
+            await disposal.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(2, Volatile.Read(ref calls));
+        }
+        finally
+        {
+            release.Set();
+        }
+    }
+
     [Fact(Timeout = 120000)]
     public async Task Generate_ProducesAutoregressiveTokens_UpToMaxNewTokens()
     {

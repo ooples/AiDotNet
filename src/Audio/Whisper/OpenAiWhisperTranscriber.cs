@@ -53,13 +53,14 @@ internal sealed class OpenAiWhisperTranscriber<T>
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IWhisperNetwork<T> _model;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly TiktokenEncoding _encoding;
     private readonly int _languages;
 
     public OpenAiWhisperTranscriber(IEngine engine, IWhisperNetwork<T> model)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _model = model;
         if (!model.Dimensions.IsMultilingual) throw new NotSupportedException("Only multilingual Whisper models are supported.");
         _languages = model.Dimensions.NumLanguages;

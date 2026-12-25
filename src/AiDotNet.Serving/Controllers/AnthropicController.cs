@@ -39,6 +39,7 @@ public sealed class AnthropicController : ControllerBase
     private readonly ITextGenerationService _textGeneration;
     private readonly ILogger<AnthropicController> _logger;
     private readonly Configuration.ServingLimitsOptions _limits;
+    private readonly IChatTemplateRegistry _chatTemplates;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AnthropicController"/> class.
@@ -48,12 +49,14 @@ public sealed class AnthropicController : ControllerBase
     /// <param name="textGeneration">The text generation service.</param>
     /// <param name="logger">The controller logger.</param>
     /// <param name="limits">Optional per-request generation limits.</param>
+    /// <param name="chatTemplates">Per-model templates shared with the OpenAI-compatible API.</param>
     public AnthropicController(
         IModelRepository modelRepository,
         ITokenizerRegistry tokenizers,
         ITextGenerationService textGeneration,
         ILogger<AnthropicController> logger,
-        Configuration.ServingLimitsOptions? limits = null)
+        Configuration.ServingLimitsOptions? limits = null,
+        IChatTemplateRegistry? chatTemplates = null)
     {
         Guard.NotNull(modelRepository);
         _modelRepository = modelRepository;
@@ -66,6 +69,7 @@ public sealed class AnthropicController : ControllerBase
         // Same contract as OpenAiController: when no ServingLimitsOptions is registered, the defaults apply,
         // so this route can never bypass the deployment's generation caps.
         _limits = limits ?? new Configuration.ServingLimitsOptions();
+        _chatTemplates = chatTemplates ?? new ChatTemplateRegistry();
     }
 
     /// <summary>
@@ -96,15 +100,16 @@ public sealed class AnthropicController : ControllerBase
             return AnthropicError(StatusCodes.Status400BadRequest, "'messages' is required and cannot be empty.");
         }
 
-        string prompt = RenderAnthropicPrompt(request);
         if (TryPrepare(request.Model, out var ctx, out _))
         {
+            string prompt = RenderAnthropicPrompt(request, _chatTemplates.GetForModel(ctx.ModelName));
             int tokenCount = Math.Max(1, ctx.Tokenizer.Encode(prompt).TokenIds.Count);
             return Ok(new AnthropicCountTokensResponse { InputTokens = tokenCount });
         }
 
         // Fallback heuristic if called for token estimation before a model is specified
-        int approxTokens = Math.Max(1, (prompt.Length + 3) / 4);
+        string fallback = RenderAnthropicPrompt(request, LegacyChatTemplate.Instance);
+        int approxTokens = Math.Max(1, (fallback.Length + 3) / 4);
         return Ok(new AnthropicCountTokensResponse { InputTokens = approxTokens });
     }
 
@@ -123,7 +128,8 @@ public sealed class AnthropicController : ControllerBase
             return error ?? AnthropicError(StatusCodes.Status500InternalServerError, "The model could not be prepared.", "api_error");
         }
 
-        string prompt = RenderAnthropicPrompt(request);
+        var template = _chatTemplates.GetForModel(ctx.ModelName);
+        string prompt = RenderAnthropicPrompt(request, template);
         ctx.PromptTokenIds = ctx.Tokenizer.Encode(prompt).TokenIds.ToArray();
         int maxTokens = request.ResolveMaxTokens(DefaultMaxTokens);
         var limitError = CheckLimits(ctx.PromptTokenCount, maxTokens);
@@ -143,7 +149,7 @@ public sealed class AnthropicController : ControllerBase
             StopTokenIds = ctx.StopTokenIds
         };
 
-        var stops = request.ResolveStop();
+        var stops = request.ResolveStop().Concat(template.DefaultStopStrings).Distinct(StringComparer.Ordinal).ToList();
         string id = "msg_" + Guid.NewGuid().ToString("N").Substring(0, 24);
         string reportedModel = string.IsNullOrWhiteSpace(request.Model) ? ctx.ModelName : request.Model;
         var sw = Stopwatch.StartNew();
@@ -215,50 +221,35 @@ public sealed class AnthropicController : ControllerBase
 
         await WriteAnthropicEventAsync("ping", new { type = "ping" }, ct).ConfigureAwait(false);
 
-        var ids = new List<int>();
-        string prev = string.Empty;
-        string lastFull = string.Empty;
+        var decoder = new IncrementalTokenDecoder(ctx.Tokenizer, skipSpecialTokens: true);
         bool streamStopped = false;
         string? streamMatchedStop = null;
         double? ttftSeconds = null;
 
         try
         {
-            foreach (int tok in _textGeneration.GenerateStream(ctx.ModelName, ctx.NumericType, sdr, ct))
+            await foreach (int tok in _textGeneration.GenerateStreamAsync(ctx.ModelName, ctx.NumericType, sdr, ct))
             {
                 ttftSeconds ??= sw.Elapsed.TotalSeconds;
-                ids.Add(tok);
-                string full = ctx.Tokenizer.Decode(ids, skipSpecialTokens: true);
-                lastFull = full;
-
-                int stopAt = StopSequenceMatcher.FindStop(full, stops, out streamMatchedStop);
-                if (stopAt >= 0)
+                string delta = decoder.AppendAndGetDelta(tok, stops, out streamStopped, out streamMatchedStop);
+                if (delta.Length > 0)
                 {
-                    string delta = stopAt > prev.Length ? full.Substring(prev.Length, stopAt - prev.Length) : string.Empty;
-                    if (delta.Length > 0)
-                    {
-                        await WriteTextDeltaAsync(delta, ct).ConfigureAwait(false);
-                    }
-                    prev = full.Substring(0, stopAt);
-                    streamStopped = true;
-                    break;
-                }
-
-                // Hold back any suffix that could still grow into a stop string: streamed text cannot be
-                // retracted, so "EN" of stop "END" must not reach the client before "D" settles the match.
-                int safeLen = full.Length - StopSequenceMatcher.PendingPrefixLength(full, stops);
-                if (safeLen > prev.Length)
-                {
-                    string delta = full.Substring(prev.Length, safeLen - prev.Length);
-                    prev = full.Substring(0, safeLen);
                     await WriteTextDeltaAsync(delta, ct).ConfigureAwait(false);
+                }
+                if (streamStopped)
+                {
+                    break;
                 }
             }
 
             // No stop matched: the held-back tail turned out to be ordinary text, so flush it.
-            if (!streamStopped && lastFull.Length > prev.Length)
+            if (!streamStopped)
             {
-                await WriteTextDeltaAsync(lastFull.Substring(prev.Length), ct).ConfigureAwait(false);
+                string tail = decoder.FlushRemaining();
+                if (tail.Length > 0)
+                {
+                    await WriteTextDeltaAsync(tail, ct).ConfigureAwait(false);
+                }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -266,7 +257,7 @@ public sealed class AnthropicController : ControllerBase
             // message_start is already on the wire, so an HTTP error status is no longer possible. Report the
             // failure in-band as Anthropic's `error` SSE event and end the stream without a normal completion.
             _logger.LogError(ex, "Anthropic streaming generation failed for model {ModelName}", ctx.ModelName);
-            ServingMetrics.RecordRequest(false, ctx.PromptTokenCount, ids.Count, sw.Elapsed.TotalSeconds);
+            ServingMetrics.RecordRequest(false, ctx.PromptTokenCount, decoder.TokenCount, sw.Elapsed.TotalSeconds);
             if (!HttpContext.RequestAborted.IsCancellationRequested)
             {
                 await WriteAnthropicEventAsync("error", new
@@ -278,7 +269,7 @@ public sealed class AnthropicController : ControllerBase
             return new EmptyResult();
         }
 
-        string finalStopReason = streamStopped ? "stop_sequence" : (ids.Count >= sdr.MaxNewTokens ? "max_tokens" : "end_turn");
+        string finalStopReason = streamStopped ? "stop_sequence" : (decoder.TokenCount >= sdr.MaxNewTokens ? "max_tokens" : "end_turn");
 
         await WriteAnthropicEventAsync("content_block_stop", new
         {
@@ -296,7 +287,7 @@ public sealed class AnthropicController : ControllerBase
             },
             usage = new
             {
-                output_tokens = ids.Count
+                output_tokens = decoder.TokenCount
             }
         }, ct).ConfigureAwait(false);
 
@@ -306,26 +297,26 @@ public sealed class AnthropicController : ControllerBase
         }, ct).ConfigureAwait(false);
 
         double totalSec = sw.Elapsed.TotalSeconds;
-        double? tpot = (ttftSeconds is { } t && ids.Count > 1) ? (totalSec - t) / (ids.Count - 1) : null;
-        ServingMetrics.RecordRequest(true, ctx.PromptTokenCount, ids.Count, totalSec, ttftSeconds, tpot);
+        double? tpot = (ttftSeconds is { } t && decoder.TokenCount > 1) ? (totalSec - t) / (decoder.TokenCount - 1) : null;
+        ServingMetrics.RecordRequest(true, ctx.PromptTokenCount, decoder.TokenCount, totalSec, ttftSeconds, tpot);
         return new EmptyResult();
     }
 
-    private static string RenderAnthropicPrompt(AnthropicMessageRequest request)
+    private static string RenderAnthropicPrompt(AnthropicMessageRequest request, IServingChatTemplate template)
     {
-        var turns = new List<(string Role, string Content)>();
+        var turns = new List<Models.OpenAi.ChatMessage>();
         string sys = request.SystemText();
         if (!string.IsNullOrWhiteSpace(sys))
         {
-            turns.Add(("system", sys));
+            turns.Add(new Models.OpenAi.ChatMessage { Role = "system", Content = sys });
         }
 
         foreach (var msg in request.Messages)
         {
-            turns.Add((msg.Role, msg.TextContent()));
+            turns.Add(new Models.OpenAi.ChatMessage { Role = msg.Role, Content = msg.TextContent() });
         }
 
-        return ChatTemplate.Render(turns);
+        return template.Render(turns);
     }
 
     private sealed class GenContext

@@ -34,12 +34,13 @@ internal sealed class CondInstMaskHead<T>
     /// <summary>The output stride (<c>MASK_STRIDE</c>).</summary>
     internal const int OutputStride = 4;
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public CondInstMaskHead(IEngine engine, List<LayerBase<T>> layers, int dim)
     {
         if (dim % 32 != 0) throw new ArgumentException("CondInst's mask branch narrows the width to dim / 32.", nameof(dim));
-        _engine = engine;
+        _constructionEngine = engine;
         Dim = dim;
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
         {

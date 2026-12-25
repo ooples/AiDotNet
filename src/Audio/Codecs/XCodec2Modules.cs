@@ -157,13 +157,14 @@ internal sealed class XCodec2Activation<T>
 /// </summary>
 internal sealed class XCodec2ResidualUnit<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly XCodec2Activation<T> _act1, _act2;
     private readonly NormedConv1DLayer<T> _conv1, _conv2;
 
     public XCodec2ResidualUnit(IEngine engine, int dim, int dilation, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _act1 = new XCodec2Activation<T>(engine, owner, dim);
         _conv1 = XCodec2.WeightNormConv(owner, dim, dim, 7, 1, dilation, 3 * dilation);
         _act2 = new XCodec2Activation<T>(engine, owner, dim);
@@ -245,12 +246,13 @@ internal sealed class XCodec2AcousticEncoder<T>
 /// </summary>
 internal sealed class XCodec2SemanticEncoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly NormedConv1DLayer<T> _initial, _conv1, _conv2, _final;
 
     public XCodec2SemanticEncoder(IEngine engine, int input, int width, int output, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _initial = XCodec2.Conv(owner, input, width, 3, 1, false);
         _conv1 = XCodec2.Conv(owner, width, width, 3, 1, true);
         _conv2 = XCodec2.Conv(owner, width, width, 3, 1, true);
@@ -279,13 +281,14 @@ internal sealed class XCodec2SemanticEncoder<T>
 /// </summary>
 internal sealed class XCodec2ResnetBlock<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly GroupNormalizationLayer<T> _norm1, _norm2;
     private readonly NormedConv1DLayer<T> _conv1, _conv2;
 
     public XCodec2ResnetBlock(IEngine engine, int channels, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         owner.Add(_norm1 = new GroupNormalizationLayer<T>(32, channels, 1e-6));
         _conv1 = XCodec2.Conv(owner, channels, channels, 3, 1, true);
         owner.Add(_norm2 = new GroupNormalizationLayer<T>(32, channels, 1e-6));
@@ -322,7 +325,8 @@ internal sealed class XCodec2ResnetBlock<T>
 /// of attention with no position encoding, so none is applied here.</remarks>
 internal sealed class XCodec2TransformerBlock<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dim, _heads;
     private readonly RMSNormalizationLayer<T> _attentionNorm, _feedForwardNorm;
     private readonly BiasFreeLinearLayer<T> _qkv, _output, _fc1, _fc2;
@@ -330,7 +334,7 @@ internal sealed class XCodec2TransformerBlock<T>
     public XCodec2TransformerBlock(IEngine engine, int dim, int heads, List<LayerBase<T>> owner)
     {
         if (dim % heads != 0) throw new ArgumentException($"The width {dim} must divide into {heads} heads.");
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = dim;
         _heads = heads;
         owner.Add(_attentionNorm = new RMSNormalizationLayer<T>(dim, 1e-6));
@@ -385,7 +389,8 @@ internal sealed class XCodec2TransformerBlock<T>
 internal sealed class XCodec2Decoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _fft;
     private readonly NormedConv1DLayer<T> _embed;
     private readonly XCodec2ResnetBlock<T>[] _prior, _post;
@@ -396,7 +401,7 @@ internal sealed class XCodec2Decoder<T>
 
     public XCodec2Decoder(IEngine engine, XCodec2Configuration c, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         int dim = c.DecoderDim;
         _fft = 4 * c.HopLength;
         _embed = XCodec2.Conv(owner, dim, dim, 7, 3, true);
@@ -476,7 +481,8 @@ internal sealed class XCodec2Decoder<T>
 internal sealed class XCodec2<T>
 {
     private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers;
     private readonly Wav2Vec2BertFeatures<T> _features;
     private readonly XCodec2SemanticEncoder<T> _semanticEncoder;
@@ -487,7 +493,7 @@ internal sealed class XCodec2<T>
 
     public XCodec2(IEngine engine, XCodec2Configuration configuration, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         if (configuration.FsqLevels.Any(l => l != 4))
             throw new ArgumentException("X-codec2's quantizer has four levels per dimension.", nameof(configuration));

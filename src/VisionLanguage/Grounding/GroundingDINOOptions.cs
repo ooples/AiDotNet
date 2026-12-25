@@ -1,3 +1,5 @@
+using AiDotNet.NeuralNetworks;
+
 namespace AiDotNet.VisionLanguage.Grounding;
 
 /// <summary>
@@ -18,7 +20,7 @@ namespace AiDotNet.VisionLanguage.Grounding;
 /// </remarks>
 [AiDotNet.Attributes.NotScaled(nameof(VocabSize), "the text encoder embeds BERT-base-uncased token ids (30522)")]
 [AiDotNet.Attributes.DimensionDivisibility(nameof(TextHiddenSize), nameof(TextHeads))]
-public class GroundingDINOOptions : GroundingVLMOptions
+public class GroundingDINOOptions : GroundingVLMOptions, IGroundingDetectorOptions
 {
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
@@ -127,4 +129,23 @@ public class GroundingDINOOptions : GroundingVLMOptions
 
     /// <summary>Gets or sets the stochastic depth rate of the vision-text fusion layers (0.1).</summary>
     public double FusionDropPathRate { get; set; } = 0.1;
+
+    /// <summary>The network these options describe.</summary>
+    GroundingDinoConfiguration IGroundingDetectorOptions.NetworkConfiguration => new()
+    {
+        Backbone = new SwinConfiguration
+        {
+            EmbedDim = VisionDim, Depths = (int[])SwinDepths.Clone(), Heads = (int[])SwinHeads.Clone(),
+            WindowSize = SwinWindowSize, DropPathRate = SwinDropPathRate,
+        },
+        Text = new BertConfiguration
+        {
+            VocabSize = VocabSize, Hidden = TextHiddenSize, Layers = TextLayers, Heads = TextHeads,
+            Intermediate = TextIntermediateSize,
+        },
+        Dim = DecoderDim, EncoderLayers = NumVisionLayers, DecoderLayers = NumDecoderLayers, EncoderHeads = NumHeads,
+        DecoderHeads = NumHeads, EncoderFfn = FeedForwardDim, DecoderFfn = FeedForwardDim, Levels = NumFeatureLevels,
+        EncoderPoints = NumSamplingPoints, DecoderPoints = NumSamplingPoints, Queries = NumQueryPositions,
+        MaxTextLength = MaxSequenceLength, Dropout = DropoutRate, FusionDropPath = FusionDropPathRate,
+    };
 }

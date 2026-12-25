@@ -47,7 +47,8 @@ internal sealed record EmformerRnntConfiguration
 internal sealed class EmformerRnntNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly EmformerRnntConfiguration _o;
     private readonly MelSpectrogram<T> _mel;
     private readonly int _width;
@@ -86,7 +87,7 @@ internal sealed class EmformerRnntNetwork<T>
 
     public EmformerRnntNetwork(IEngine engine, List<LayerBase<T>> layers, EmformerRnntConfiguration options)
     {
-        _engine = engine ?? throw new ArgumentNullException(nameof(engine));
+        _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         _o = options ?? throw new ArgumentNullException(nameof(options));
         if (_o.SegmentLength % _o.TimeReductionStride != 0 || _o.RightContextLength % _o.TimeReductionStride != 0)
             throw new ArgumentException("The segment and right-context lengths must be multiples of the time-reduction stride.", nameof(options));

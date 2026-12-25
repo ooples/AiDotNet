@@ -58,7 +58,8 @@ internal sealed record SpiralConfiguration
 internal sealed class SpiralNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SpiralConfiguration _c;
     private readonly MelSpectrogram<T> _mel;
 
@@ -70,7 +71,7 @@ internal sealed class SpiralNetwork<T>
 
     public SpiralNetwork(IEngine engine, List<LayerBase<T>> layers, SpiralConfiguration configuration)
     {
-        _engine = engine ?? throw new ArgumentNullException(nameof(engine));
+        _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         _c = configuration ?? throw new ArgumentNullException(nameof(configuration));
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
         {
@@ -91,7 +92,7 @@ internal sealed class SpiralNetwork<T>
                 convs.Add(new Convolution(Linear(channels), Own(new LayerNormalizationLayer<T>(channels)), kernel, stride,
                     Relu: i < convolutions.Length - 1));
             }
-            var transformer = new PreNormTransformerEncoder<T>(_engine, layers, convolutions[^1].Channels, count, heads, feedForward,
+            var transformer = new PreNormTransformerEncoder<T>(_constructionEngine, layers, convolutions[^1].Channels, count, heads, feedForward,
                 _c.PositionalConvKernel, _c.PositionalConvGroups);
             return new Block(convs, transformer, layerDrop);
         }
