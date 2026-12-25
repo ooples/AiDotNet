@@ -25,7 +25,7 @@ internal sealed partial class GroundingDinoNetwork<T>
     /// (the span ending at the next special token, except the leading [CLS] and trailing [SEP] spans), and each phrase's
     /// positions restart at 0.
     /// </summary>
-    internal static (bool[,,] SelfMask, int[,] Positions) PhraseMasks(int[,] ids)
+    internal static (bool[,,] SelfMask, int[,] Positions) PhraseMasks(int[,] ids, bool includeDelimiterPosition = false)
     {
         int b = ids.GetLength(0), l = ids.GetLength(1);
         var mask = new bool[b, l, l];
@@ -37,8 +37,11 @@ internal sealed partial class GroundingDinoNetwork<T>
             int last = -1;
             for (int j = 0; j < l; j++)
             {
-                if (Array.IndexOf(SpecialTokens, ids[i, j]) >= 0) last = j;
+                // The Edge reference counts closing punctuation as the last token of the phrase.
+                // The original reference resets the position on the delimiter itself.
                 previous[j] = last;
+                if (Array.IndexOf(SpecialTokens, ids[i, j]) >= 0) last = j;
+                if (!includeDelimiterPosition) previous[j] = last;
             }
             int following = l;
             for (int j = l - 1; j >= 0; j--)

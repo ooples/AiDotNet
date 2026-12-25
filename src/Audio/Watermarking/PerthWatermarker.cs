@@ -33,7 +33,8 @@ internal sealed class PerthWatermarker<T>
     private static readonly double[] TimeScales = { 1.25, 1.0, 0.75 };
     private static readonly string[] DecoderNames = { "decoder.slow_layers", "decoder.normal_layers", "decoder.fast_layers" };
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _hidden;
     private readonly KaimingConv1DLayer<T>[] _encoder;
     private readonly KaimingConv1DLayer<T>[][] _decoder;
@@ -45,7 +46,7 @@ internal sealed class PerthWatermarker<T>
     public PerthWatermarker(IEngine engine, int hidden = 256)
     {
         if (hidden < 1) throw new ArgumentOutOfRangeException(nameof(hidden));
-        _engine = engine ?? throw new ArgumentNullException(nameof(engine));
+        _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         _hidden = hidden;
         Subband = (int)Math.Round((FftSize / 2 + 1) * 2000.0 / (SampleRate / 2.0), MidpointRounding.ToEven);
         KaimingConv1DLayer<T>[] Stack(int last)

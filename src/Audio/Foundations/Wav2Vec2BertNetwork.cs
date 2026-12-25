@@ -56,13 +56,14 @@ internal sealed class Wav2Vec2BertFeatures<T>
     }
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly KaldiFbank<T> _fbank;
     private readonly int _stride;
 
     public Wav2Vec2BertFeatures(IEngine engine, Wav2Vec2BertConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _stride = configuration.Stride;
         _fbank = new KaldiFbank<T>(engine, 16000, configuration.MelBins, WindowType.Povey);
     }
@@ -143,12 +144,13 @@ internal sealed class Wav2Vec2BertFeatures<T>
 internal sealed class Wav2Vec2BertNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     /// <param name="layerCount">The Conformer layers to build (all of them when null).</param>
     public Wav2Vec2BertNetwork(IEngine engine, List<LayerBase<T>> layers, Wav2Vec2BertConfiguration configuration, int? layerCount = null)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.HiddenSize % c.Heads != 0) throw new ArgumentException($"The width {c.HiddenSize} must divide into {c.Heads} heads.");

@@ -264,8 +264,9 @@ public enum DARTDropoutMode
 public enum DARTNormalization
 {
     /// <summary>
-    /// With k trees dropped, the new tree gets weight learningRate / (k + 1) and every dropped tree is scaled by
-    /// k / (k + 1) (the DART paper and LightGBM).
+    /// With k trees dropped, the new tree gets weight learningRate / (k + learningRate) and every dropped tree is
+    /// scaled by k / (k + learningRate) (XGBoost's normalize_type = "tree" and LightGBM's xgboost_dart_mode). At
+    /// learning rate 1 this is the rule of the DART paper, which has no learning rate.
     /// </summary>
     Tree,
 

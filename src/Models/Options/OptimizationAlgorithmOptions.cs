@@ -116,6 +116,9 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
     /// <para><b>For Beginners:</b> Early stopping is like knowing when to stop studying - if your performance
     /// isn't improving anymore, it's time to stop. This prevents the model from memorizing the training data
     /// (overfitting) instead of learning general patterns.</para>
+    /// <para>When this is false, a gradient-based optimizer takes all <see cref="MaxIterations"/> passes over the data:
+    /// neither the patience nor <see cref="Tolerance"/> ends the run. Only a loss that is no longer a finite number, or a
+    /// progress callback that asks for it, still does.</para>
     /// </remarks>
     public bool UseEarlyStopping { get; set; } = true;
 
@@ -391,6 +394,9 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
     /// Tolerance defines how close the algorithm needs to get to the optimal solution before considering
     /// the optimization process complete. When the change in the objective function between iterations
     /// becomes smaller than this value, the algorithm will stop, assuming it has converged to a solution.
+    /// When the score is the validation loss, the default for neural networks, the change is measured relative to the
+    /// loss, so the scale of the targets does not matter.
+    /// Gradient-based optimizers ignore it when <see cref="UseEarlyStopping"/> is false.
     /// </para>
     /// <para><b>For Beginners:</b> Think of tolerance as the precision level of your answer. A smaller value
     /// (like 0.000001) means the algorithm will try to find a more precise answer, but might take longer.
@@ -576,13 +582,21 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
     /// <summary>
     /// Gets or sets the fitness calculator to evaluate model quality during optimization.
     /// </summary>
-    /// <value>The fitness calculator implementation.</value>
+    /// <value>
+    /// The fitness calculator implementation. By default a neural network is scored by the validation loss of the loss
+    /// function it trains on, and any other model by R-squared.
+    /// </value>
     /// <remarks>
+    /// <para>
+    /// The score decides which epoch is returned, early stopping and the choice between hyperparameter trials. The
+    /// default calculator counts higher scores as better, so a loss it stands for appears negated in the scores of an
+    /// optimization result. A calculator set here is used as it is, with its own direction.
+    /// </para>
     /// <para><b>For Beginners:</b> The fitness calculator assigns a score to your model based on how well it performs.
     /// This score is used by the optimization algorithm to determine which model parameters are better than others,
     /// guiding the learning process toward better solutions.</para>
     /// </remarks>
-    public IFitnessCalculator<T, TInput, TOutput> FitnessCalculator { get; set; } = new RSquaredFitnessCalculator<T, TInput, TOutput> { IsDefault = true };
+    public IFitnessCalculator<T, TInput, TOutput> FitnessCalculator { get; set; } = new DefaultFitnessCalculator<T, TInput, TOutput> { IsDefault = true };
 
     /// <summary>
     /// Gets or sets the model cache to store and retrieve previously evaluated models.
@@ -637,7 +651,7 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
             ModelStatsOptions = new ModelStatsOptions(),
             // Set up common components that exist in our codebase
             FitDetector = new CalibratedProbabilityFitDetector<T, TInput, TOutput>(),
-            FitnessCalculator = new RSquaredFitnessCalculator<T, TInput, TOutput> { IsDefault = true }
+            FitnessCalculator = new DefaultFitnessCalculator<T, TInput, TOutput> { IsDefault = true }
         };
 
         // Apply optimizer-specific settings

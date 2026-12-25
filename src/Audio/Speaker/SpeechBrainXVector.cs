@@ -28,13 +28,14 @@ internal sealed record SpeechBrainXVectorConfiguration
 internal sealed class SpeechBrainXVector<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SpeechBrainXVectorConfiguration _c;
     private readonly double[,] _filters;
 
     public SpeechBrainXVector(IEngine engine, List<LayerBase<T>> layers, SpeechBrainXVectorConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = configuration;
         int inputs = _c.Mels;
         for (int i = 0; i < _c.Channels.Length; i++)

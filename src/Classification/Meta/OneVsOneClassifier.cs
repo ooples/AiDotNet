@@ -79,11 +79,12 @@ namespace AiDotNet.Classification.Meta;
 public partial class OneVsOneClassifier<T> : MetaClassifierBase<T>
 {
     /// <summary>
-    /// Initializes a new instance with default settings using Gaussian Naive Bayes as the base estimator.
+    /// Initializes a new instance with default settings using a random forest per pair of classes.
     /// </summary>
     public OneVsOneClassifier()
-        : this(() => new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>())
+        : this(() => DefaultMembers.Forest<T>(null))
     {
+        EstimatorFactory = () => DefaultMembers.Forest<T>(Options.Seed);
     }
 
     /// <summary>

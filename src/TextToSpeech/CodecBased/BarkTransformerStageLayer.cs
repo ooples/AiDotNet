@@ -489,7 +489,8 @@ internal partial class BarkTransformerStageLayer<T> : LayerBase<T>, IShapeContra
                 _options.BlockSize,
                 _options.HiddenSize,
                 _options.NumberOfHeads,
-                useFlashAttention: true,
+                // The fused kernel computes in single precision, also for double.
+                useFlashAttention: typeof(T) != typeof(double),
                 layerIndex: layer,
                 useCausalMask: true,
                 activationFunction: new IdentityActivation<T>());

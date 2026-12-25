@@ -94,7 +94,8 @@ internal sealed class SegGPTNetwork<T> : ILayerAliasOwner<T>
         => LayerAliasGraph.RebindFixedGraph(this, previousLayers, replacementLayers, "SegGPT");
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     /// <summary>A ViT layer (<c>SegGptLayer</c>).</summary>
     internal sealed record Block(LayerNormalizationLayer<T> NormBefore, DenseLayer<T> Qkv, DenseLayer<T> Projection,
@@ -113,7 +114,7 @@ internal sealed class SegGPTNetwork<T> : ILayerAliasOwner<T>
         if (c.MergeIndex < 0 || c.MergeIndex >= c.Depth) throw new ArgumentException("The merge index must name a layer.", nameof(configuration));
         if (c.IntermediateIndices.Length == 0 || c.IntermediateIndices.Any(i => i <= c.MergeIndex || i >= c.Depth))
             throw new ArgumentException("The intermediate layers must come after the merge index.", nameof(configuration));
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = c;
 
         TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T>

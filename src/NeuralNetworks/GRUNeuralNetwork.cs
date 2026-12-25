@@ -106,15 +106,8 @@ public partial class GRUNeuralNetwork<T> : SequenceModelLayoutBase<T>
         ILossFunction<T>? lossFunction = null,
         GRUOptions? options = null) :
         base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType),
-             // Tighter grad-norm clip than the base default of 1.0 because GRU
-             // gates compound gradients across the unrolled sequence. 0.5
-             // mirrors Cho et al. 2014 §3. AMSGrad on the default optimiser
-             // (below) handles the post-convergence drift; this clip is just
-             // recurrent-gradient-explosion insurance during the early
-             // high-loss phase.
-             maxGradNorm: 0.5)
+             (options ??= new GRUOptions()).MaxGradNorm)
     {
-        options ??= new GRUOptions();
         // Default to AMSGrad-mode Adam (Reddi, Kale, Kumar 2018). GRU's
         // recurrent through-gate Jacobian doesn't decay as quickly as
         // feed-forward Adam expects, so the bias-corrected m̂ / √v̂ ratio
@@ -137,7 +130,8 @@ public partial class GRUNeuralNetwork<T> : SequenceModelLayoutBase<T>
                 new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
                     UseAMSGrad = true,
-                    InitialLearningRate = options.LearningRate
+                    InitialLearningRate = options.LearningRate,
+                    EnableGradientClipping = false
                 }));
         _options = options;
         Options = _options;

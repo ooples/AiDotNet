@@ -16,12 +16,13 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
 /// </summary>
 internal sealed class LLaVANeXTNetwork<T> : ILayerAliasOwner<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly LLaVANeXTOptions _options;
 
     public LLaVANeXTNetwork(IEngine engine, List<LayerBase<T>> layers, LLaVANeXTOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         Clip = new ClipVisionNetwork<T>(engine, layers, new ClipVisionConfiguration
         {

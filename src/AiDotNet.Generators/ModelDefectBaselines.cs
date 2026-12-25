@@ -11,8 +11,6 @@ internal static class ModelDefectBaselines
     internal static readonly System.Collections.Generic.HashSet<string> DuplicatePapers =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
         {
-            "AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>",
-            "AiDotNet.Audio.Foundations.Wav2Vec2<T>",
         };
 
     /// <summary>ADNDEF002: LayerHelper factories yielding a bare MultiHeadAttentionLayer, 102 entries; an overloaded factory is keyed by its signature.</summary>
@@ -163,7 +161,6 @@ internal static class ModelDefectBaselines
             "AiDotNet.VisionLanguage.Grounding.Ferret<T>",
             "AiDotNet.VisionLanguage.Grounding.FerretV2<T>",
             "AiDotNet.VisionLanguage.Grounding.Groma<T>",
-            "AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>",
             "AiDotNet.VisionLanguage.Grounding.OWLv2<T>",
             "AiDotNet.VisionLanguage.Grounding.OWLViT<T>",
             "AiDotNet.VisionLanguage.Grounding.Shikra<T>",
@@ -231,7 +228,6 @@ internal static class ModelDefectBaselines
             "AiDotNet.VisionLanguage.Robotics.ThreeDVLA<T>",
             "AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>",
             "AiDotNet.VisionLanguage.ThreeD.LEOVL<T>",
-            "AiDotNet.VisionLanguage.ThreeD.PointLLM<T>",
             "AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>",
             "AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>",
             "AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>",

@@ -40,11 +40,6 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     private int _iteration;
 
     /// <summary>
-    /// The regularization method used in the optimization.
-    /// </summary>
-    private IRegularization<T, TInput, TOutput> _regularization;
-
-    /// <summary>
     /// The auxiliary variable in ADMM algorithm.
     /// </summary>
     [AiDotNet.Attributes.Buffer]
@@ -55,6 +50,10 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// </summary>
     [AiDotNet.Attributes.Buffer]
     private Vector<T> _u;
+
+    // Of the last iteration: how far x is from z, and how far z moved, times rho.
+    private double _primalResidual;
+    private double _dualResidual;
 
     /// <summary>
     /// Initializes a new instance of the ADMMOptimizer class.
@@ -71,10 +70,9 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         IFullModel<T, TInput, TOutput>? model,
         ADMMOptimizerOptions<T, TInput, TOutput>? options = null,
         IEngine? engine = null)
-        : base(model, options ?? new())
+        : base(model, options ?? new ADMMOptimizerOptions<T, TInput, TOutput>())
     {
-        _options = options ?? new ADMMOptimizerOptions<T, TInput, TOutput>();
-        _regularization = _options.Regularization;
+        _options = (ADMMOptimizerOptions<T, TInput, TOutput>)GradientOptions;
         _z = Vector<T>.Empty();
         _u = Vector<T>.Empty();
 
@@ -105,10 +103,9 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// Backs <see cref="CreateForFunction"/>: the same setup with no model.
     /// </summary>
     private ADMMOptimizer(ADMMOptimizerOptions<T, TInput, TOutput>? options)
-        : base(null, options ?? new())
+        : base(null, options ?? new ADMMOptimizerOptions<T, TInput, TOutput>())
     {
-        _options = options ?? new ADMMOptimizerOptions<T, TInput, TOutput>();
-        _regularization = _options.Regularization;
+        _options = (ADMMOptimizerOptions<T, TInput, TOutput>)GradientOptions;
         _z = Vector<T>.Empty();
         _u = Vector<T>.Empty();
 
@@ -153,6 +150,10 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         _z = new Vector<T>(parameters.Length);
         _u = new Vector<T>(parameters.Length);
 
+        var features = ConversionsHelper.ConvertToMatrix<T, TInput>(inputData.XTrain);
+        int penalized = features.Columns;
+        var design = DesignMatrix(features, parameters.Length);
+
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
         var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
 
@@ -164,13 +165,23 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             _iteration++;
 
             // ADMM steps - operates on full dataset for linear system solving
-            currentSolution = UpdateX(currentSolution, inputData.XTrain, inputData.YTrain);
-            parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-            UpdateZ(parameters);
+            var previousZ = _z;
+            parameters = UpdateX(design, inputData.YTrain, penalized);
+            UpdateZ(parameters, penalized);
             UpdateU(parameters);
+            MeasureResiduals(parameters, previousZ, penalized);
+            bool converged = CheckConvergence(penalized);
 
+            // z is the solution that carries the penalty (x only approaches its zeros), so z is scored and returned.
+            currentSolution = InterfaceGuard.Parameterizable(currentSolution).WithParameters(_z.Clone());
             var currentStepData = EvaluateSolution(currentSolution, inputData);
             UpdateBestSolution(currentStepData, ref bestStepData);
+            if (converged)
+            {
+                // The solution of the penalized problem. An unfinished iterate can score better only by missing the penalty.
+                bestStepData = currentStepData;
+                ReturnCurrentEpoch();
+            }
 
             UpdateAdaptiveParameters(currentStepData, previousStepData);
 
@@ -179,7 +190,7 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                 return CreateOptimizationResult(bestStepData, inputData);
             }
 
-            if (CheckConvergence(parameters))
+            if (converged)
             {
                 return CreateOptimizationResult(bestStepData, inputData);
             }
@@ -191,45 +202,73 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     }
 
     /// <summary>
+    /// The matrix whose columns belong to the parameters: the features, and for a model with an intercept a last column of
+    /// ones. Linear models keep their intercept behind the coefficients.
+    /// </summary>
+    /// <exception cref="ArgumentException">The model is not linear in the features with at most an intercept.</exception>
+    private Matrix<T> DesignMatrix(Matrix<T> features, int parameterCount)
+    {
+        int columns = features.Columns;
+        if (parameterCount == columns) return features;
+        if (parameterCount != columns + 1)
+        {
+            throw new ArgumentException(
+                $"ADMM solves a linear model with one coefficient per feature and at most one intercept. The training data has {columns} " +
+                $"features, so the model needs {columns} or {columns + 1} parameters, but it has {parameterCount}. " +
+                "Use a gradient-based optimizer such as Adam for other models.");
+        }
+
+        var design = new Matrix<T>(features.Rows, columns + 1);
+        var source = features.AsSpan();
+        var target = design.AsWritableSpan();
+        target.Fill(NumOps.One);
+        for (int row = 0; row < features.Rows; row++)
+        {
+            source.Slice(row * columns, columns).CopyTo(target.Slice(row * (columns + 1), columns));
+        }
+
+        return design;
+    }
+
+    /// <summary>
     /// Updates the primal variable x in the ADMM algorithm.
     /// </summary>
-    /// <param name="currentSolution">The current solution being optimized.</param>
-    /// <param name="X">The input matrix.</param>
+    /// <param name="design">The matrix from <see cref="DesignMatrix"/>.</param>
     /// <param name="y">The target vector.</param>
-    /// <returns>A new solution with updated coefficients.</returns>
+    /// <param name="penalized">The number of coefficients; an intercept after them has no split variable, so no rho term.</param>
+    /// <returns>The updated coefficients, with the intercept last if there is one.</returns>
     /// <remarks>
     /// <para><b>For Beginners:</b> This step solves a linear system to update the main variable (x) in the optimization problem.
     /// It's like finding the best compromise between fitting the data and satisfying the constraints.
     /// </para>
     /// </remarks>
-    private IFullModel<T, TInput, TOutput> UpdateX(IFullModel<T, TInput, TOutput> currentSolution, TInput X, TOutput y)
+    private Vector<T> UpdateX(Matrix<T> design, TOutput y, int penalized)
     {
         // === Partially Vectorized X Update using IEngine (Phase B: US-GPU-015) ===
         // Solve (X^T X + rho I)x = X^T y + rho(z - u)
 
-        var matrix = ConversionsHelper.ConvertToMatrix<T, TInput>(X);
-        var XTranspose = matrix.Transpose();
-        var XTX = XTranspose.Multiply(matrix);
-        var rhoI = Matrix<T>.CreateIdentity(XTX.Rows).Multiply(NumOps.FromDouble(_options.Rho));
-        var leftSide = XTX.Add(rhoI);
+        var XTranspose = design.Transpose();
+        var XTX = XTranspose.Multiply(design);
+        // rho for every coefficient, and zero for an intercept.
+        var rho = new Vector<T>(XTX.Rows);
+        rho.AsWritableSpan().Slice(0, penalized).Fill(NumOps.FromDouble(_options.Rho));
+        var leftSide = XTX.Add(Matrix<T>.CreateDiagonal(rho));
 
         var XTy = XTranspose.Multiply(ConversionsHelper.ConvertToVector<T, TOutput>(y));
 
         // Vectorized right-hand side computation
         var zMinusU = (Vector<T>)Engine.Subtract(_z, _u);
-        var rho = NumOps.FromDouble(_options.Rho);
         var rhoZMinusU = (Vector<T>)Engine.Multiply(zMinusU, rho);
         var rightSide = XTy.Add(rhoZMinusU);
 
-        var newCoefficients = MatrixSolutionHelper.SolveLinearSystem(leftSide, rightSide, _options.DecompositionType);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newCoefficients);
+        return MatrixSolutionHelper.SolveLinearSystem(leftSide, rightSide, _options.DecompositionType);
     }
 
     /// <summary>
     /// Updates the auxiliary variable z in the ADMM algorithm.
     /// </summary>
     /// <param name="x">The current primal variable.</param>
+    /// <param name="penalized">The number of coefficients; an intercept after them is not shrunk.</param>
     /// <remarks>
     /// <para>
     /// Boyd et al. (2011): <c>z = argmin_z ( g(z) + (rho/2)·‖x - z + u‖² ) = prox_{g/rho}(x + u)</c>.
@@ -253,10 +292,24 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// It's like smoothing out the solution to prevent overfitting.
     /// </para>
     /// </remarks>
-    private void UpdateZ(Vector<T> x)
+    private void UpdateZ(Vector<T> x, int penalized)
     {
-        var xPlusU = (Vector<T>)Engine.Add(x, _u);
+        if (x.Length > penalized)
+        {
+            // An unpenalized intercept: z equals x there, so its dual stays zero. The regularizer sees only the coefficients.
+            var shrunk = Shrink(((Vector<T>)Engine.Add(x, _u)).GetSubVector(0, penalized));
+            var z = x.Clone();
+            shrunk.AsSpan().CopyTo(z.AsWritableSpan());
+            _z = z;
+            return;
+        }
 
+        _z = Shrink((Vector<T>)Engine.Add(x, _u));
+    }
+
+    /// <summary>The proximal operator of the penalty divided by rho, applied to <paramref name="xPlusU"/>.</summary>
+    private Vector<T> Shrink(Vector<T> xPlusU)
+    {
         // L2 needs its proximal operator computed here rather than borrowed from the regularizer.
         //
         // The penalty is fixed by this library's own L2 gradient, which is grad + Strength*w
@@ -277,16 +330,15 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         // not an option: "changing Regularize would change every model that regularizes." L1's
         // Regularize IS its own prox (soft-thresholding), so that path already agrees and is untouched;
         // ElasticNet and custom regularizers keep their existing behaviour.
-        if (_regularization is L2Regularization<T, TInput, TOutput>)
+        if (Regularization is L2Regularization<T, TInput, TOutput>)
         {
             double rho = _options.Rho;
-            double strength = _regularization.GetOptions().Strength;
+            double strength = Regularization.GetOptions().Strength;
             double scaled = (rho > 0.0 && !double.IsInfinity(rho)) ? strength / rho : strength;
-            _z = (Vector<T>)Engine.Multiply(xPlusU, NumOps.FromDouble(1.0 / (1.0 + scaled)));
-            return;
+            return (Vector<T>)Engine.Multiply(xPlusU, NumOps.FromDouble(1.0 / (1.0 + scaled)));
         }
 
-        _z = ProximalOperator.Regularize(xPlusU);
+        return ProximalOperator.Regularize(xPlusU);
     }
 
     /// <summary>
@@ -305,19 +357,19 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             double rho = _options.Rho;
             if (!(rho > 0.0) || double.IsInfinity(rho))
             {
-                return _regularization;
+                return Regularization;
             }
 
             // Copy the configured options and override only Strength, so Type and L1Ratio survive — a
             // fresh RegularizationOptions would reset them and make GetOptions() describe a different
             // regularizer than the one being applied.
             var rescaled = ProximalGradientDescentOptimizer<T, TInput, TOutput>.CloneWithStrength(
-                _regularization.GetOptions(), _regularization.GetOptions().Strength / rho);
-            return _regularization switch
+                Regularization.GetOptions(), Regularization.GetOptions().Strength / rho);
+            return Regularization switch
             {
                 L1Regularization<T, TInput, TOutput> => new L1Regularization<T, TInput, TOutput>(rescaled),
                 L2Regularization<T, TInput, TOutput> => new L2Regularization<T, TInput, TOutput>(rescaled),
-                _ => _regularization,
+                _ => Regularization,
             };
         }
     }
@@ -341,25 +393,32 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     }
 
     /// <summary>
-    /// Checks if the optimization has converged based on primal and dual residuals.
+    /// The norms of the primal residual x - z and the dual residual rho * (z - previous z), Boyd et al. (2011), 3.3.
+    /// An intercept has no split variable and counts in neither.
     /// </summary>
-    /// <param name="x">The current primal variable.</param>
+    private void MeasureResiduals(Vector<T> x, Vector<T> previousZ, int penalized)
+    {
+        var gap = ((Vector<T>)Engine.Subtract(x, _z)).GetSubVector(0, penalized);
+        var moved = ((Vector<T>)Engine.Subtract(_z, previousZ)).GetSubVector(0, penalized);
+        _primalResidual = NumOps.ToDouble(gap.Norm());
+        _dualResidual = _options.Rho * NumOps.ToDouble(moved.Norm());
+    }
+
+    /// <summary>
+    /// Checks if the optimization has converged: both residuals are at most sqrt(n) times the absolute tolerance, the
+    /// criterion of Boyd et al. (2011), 3.3.1, without its relative part.
+    /// </summary>
+    /// <param name="penalized">The number of coefficients, n.</param>
     /// <returns>True if the optimization has converged, false otherwise.</returns>
     /// <remarks>
     /// <para><b>For Beginners:</b> This checks if the solution is good enough to stop the optimization.
     /// It's like checking if you're close enough to the finish line in a race.
     /// </para>
     /// </remarks>
-    private bool CheckConvergence(Vector<T> x)
+    private bool CheckConvergence(int penalized)
     {
-        var primalResidual = x.Subtract(_z);
-        var dualResidual = _z.Subtract(_z.Subtract(_u));
-
-        var primalNorm = primalResidual.Norm();
-        var dualNorm = dualResidual.Norm();
-
-        return NumOps.LessThan(primalNorm, NumOps.FromDouble(_options.AbsoluteTolerance)) &&
-               NumOps.LessThan(dualNorm, NumOps.FromDouble(_options.AbsoluteTolerance));
+        double tolerance = Math.Sqrt(penalized) * _options.AbsoluteTolerance;
+        return _primalResidual <= tolerance && _dualResidual <= tolerance;
     }
 
     /// <summary>
@@ -378,20 +437,19 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
         if (_options.UseAdaptiveRho)
         {
-            var primalResidual = InterfaceGuard.Parameterizable(currentStepData.Solution).GetParameters().Subtract(_z);
-            var dualResidual = _z.Subtract(_z.Subtract(_u));
-
-            var primalNorm = primalResidual.Norm();
-            var dualNorm = dualResidual.Norm();
-
-            if (NumOps.GreaterThan(primalNorm, NumOps.Multiply(NumOps.FromDouble(_options.AdaptiveRhoFactor), dualNorm)))
+            // Boyd et al. (2011), 3.4.1: keep the two residuals within a factor of each other.
+            double rho = _options.Rho;
+            if (_primalResidual > _options.AdaptiveRhoFactor * _dualResidual)
             {
-                _options.Rho *= _options.AdaptiveRhoIncrease;
+                _options.Rho = rho * _options.AdaptiveRhoIncrease;
             }
-            else if (NumOps.GreaterThan(dualNorm, NumOps.Multiply(NumOps.FromDouble(_options.AdaptiveRhoFactor), primalNorm)))
+            else if (_dualResidual > _options.AdaptiveRhoFactor * _primalResidual)
             {
-                _options.Rho /= _options.AdaptiveRhoDecrease;
+                _options.Rho = rho / _options.AdaptiveRhoDecrease;
             }
+
+            // u is the dual variable divided by rho, so it has to follow a new rho.
+            if (_options.Rho != rho) _u = (Vector<T>)Engine.Multiply(_u, NumOps.FromDouble(rho / _options.Rho));
         }
     }
 
@@ -410,33 +468,12 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         if (options is ADMMOptimizerOptions<T, TInput, TOutput> admmOptions)
         {
             _options = admmOptions;
-            _regularization = GetRegularizationFromOptions(admmOptions);
+            Regularization = admmOptions.Regularization;
         }
         else
         {
             throw new ArgumentException("Invalid options type. Expected ADMMOptimizerOptions.");
         }
-    }
-
-    /// <summary>
-    /// Creates a regularization object based on the provided options.
-    /// </summary>
-    /// <param name="options">The ADMM optimizer options containing regularization settings.</param>
-    /// <returns>An instance of IRegularization&lt;T> based on the specified regularization type.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This method chooses the right kind of regularization based on your settings.
-    /// Regularization helps prevent overfitting, which is when a model performs well on training data but poorly on new data.
-    /// </para>
-    /// </remarks>
-    private IRegularization<T, TInput, TOutput> GetRegularizationFromOptions(ADMMOptimizerOptions<T, TInput, TOutput> options)
-    {
-        return options.RegularizationType switch
-        {
-            RegularizationType.L1 => new L1Regularization<T, TInput, TOutput>(new RegularizationOptions { Strength = options.RegularizationStrength }),
-            RegularizationType.L2 => new L2Regularization<T, TInput, TOutput>(new RegularizationOptions { Strength = options.RegularizationStrength }),
-            RegularizationType.ElasticNet => new ElasticNetRegularization<T, TInput, TOutput>(new RegularizationOptions { Strength = options.RegularizationStrength, L1Ratio = options.ElasticNetMixing }),
-            _ => new NoRegularization<T, TInput, TOutput>()
-        };
     }
 
     /// <summary>
@@ -468,7 +505,7 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     protected override string GenerateGradientCacheKey(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y)
     {
         var baseKey = base.GenerateGradientCacheKey(model, X, y);
-        return $"{baseKey}_ADMM_{_options.Rho}_{_regularization?.GetType().Name}_{_options.AbsoluteTolerance}_{_iteration}";
+        return $"{baseKey}_ADMM_{_options.Rho}_{Regularization.GetType().Name}_{_options.AbsoluteTolerance}_{_iteration}";
     }
 
     /// <inheritdoc />
@@ -556,7 +593,7 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         var x = (Vector<T>)Engine.Subtract(parameters, Engine.Multiply(totalGradient, CurrentLearningRate));
 
         // Reuse Optimize()'s own z and u blocks so the two paths cannot disagree about them.
-        UpdateZ(x);
+        UpdateZ(x, x.Length);
         UpdateU(x);
 
         _iteration++;
