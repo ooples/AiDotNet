@@ -780,13 +780,7 @@ public static class DeserializationHelper
                 tnNumFeatures, tnDecisionDim, tnAttentionDim, tnNumSteps, tnNumShared,
                 tnNumStep, tnRelax, tnVbs, tnMomentum, tnEpsilon
             });
-            if (instance is TabNetEncoderLayer<T> tabNetEncoder &&
-                (additionalParams is null ||
-                 !additionalParams.TryGetValue(TabNetEncoderLayer<T>.StepNormalizationKey, out var stepNormalization) ||
-                 stepNormalization?.ToString() != "Separate"))
-            {
-                tabNetEncoder.ShareStepNormalization();
-            }
+            ShareTabNetStepNormalization(instance as ILayer<T>, additionalParams);
         }
         else if (genericDef == typeof(NeuralNetworks.Layers.DuelingCombinationLayer<>))
         {
@@ -1274,12 +1268,8 @@ public static class DeserializationHelper
                 ?? TryGetInt(additionalParams, "FeedForwardDimension")
                 ?? embeddingSize * 4;
 
-            var ctor = type.GetConstructor(new Type[] { typeof(int), typeof(int) });
-            if (ctor is null)
-            {
-                throw new MissingLayerCtorException("Cannot find TransformerEncoderLayer constructor with (int, int).");
-            }
-            instance = ctor.Invoke(new object[] { numHeads, feedForwardDim });
+            instance = new TransformerEncoderLayer<T>(
+                numHeads, feedForwardDim, embeddingSize: -1, exactGelu: TryGetBool(additionalParams, "exactGelu") ?? false);
 
             // Pre-resolve and allocate sublayer weights from the saved inputShape so
             // SetParameters can populate them. We need full ResolveFromShape (not just
@@ -4937,6 +4927,28 @@ public static class DeserializationHelper
             layer.ConfigureQueryPreAttentionScalar(scalar);
     }
 
+    /// <summary>Gives a TabNet encoder from a file without a normalization per step the layout that file was saved with.</summary>
+    private static void ShareTabNetStepNormalization<T>(ILayer<T>? layer, Dictionary<string, object>? additionalParams)
+    {
+        if (layer is not TabNetEncoderLayer<T> encoder) return;
+
+        const string key = TabNetEncoderLayer<T>.StepNormalizationKey;
+        object? normalization = null;
+        additionalParams?.TryGetValue(key, out normalization);
+        switch (normalization?.ToString())
+        {
+            case "Separate":
+                break;
+            case null: // A file from before the key: all its steps shared one normalization.
+            case "Shared":
+                encoder.ShareStepNormalization();
+                break;
+            default:
+                throw new InvalidOperationException(
+                    $"TabNetEncoderLayer metadata has an unknown {key} '{normalization}'; expected 'Separate' or 'Shared'.");
+        }
+    }
+
     /// <summary>
     /// Restores behavior selected after construction for every generated layer factory.
     /// </summary>
@@ -4949,6 +4961,7 @@ public static class DeserializationHelper
         ILayer<T> layer,
         Dictionary<string, object>? additionalParams)
     {
+        ShareTabNetStepNormalization(layer, additionalParams);
         RestoreAttentionSinkFreeGate(layer, additionalParams);
 
         if (layer is NeuralNetworks.Layers.GroupedQueryAttentionLayer<T> groupedQuery)

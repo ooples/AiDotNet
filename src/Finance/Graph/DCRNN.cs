@@ -14,6 +14,7 @@ using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors;
 using AiDotNet.Tensors.Helpers;
+using AiDotNet.Training;
 using Microsoft.ML.OnnxRuntime;
 using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
 
@@ -966,12 +967,7 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
 
         var decoderInput = Tensor<T>.CreateDefault([_numNodes, 1], NumOps.Zero);
         var predictions = new List<Tensor<T>>(_forecastHorizon);
-        double teacherForcingRatio = GetTeacherForcingRatio();
-        bool hasTeacherTarget = _teacherForcingTarget is not null;
-        if (hasTeacherTarget)
-        {
-            ValidateTeacherForcingTarget((_teacherForcingTarget ?? throw new InvalidOperationException("_teacherForcingTarget is null where it is required.")));
-        }
+        (Tensor<T> Taught, Tensor<T> UsePrediction)? teacher = _teacherForcingTarget is null ? null : DrawTeacherForcing(_teacherForcingTarget);
 
         for (int step = 0; step < _forecastHorizon; step++)
         {
@@ -986,13 +982,53 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
             var prediction = _outputLayer.Forward(layerInput);
             predictions.Add(prediction);
 
-            bool useTeacher = hasTeacherTarget && _random.NextDouble() < teacherForcingRatio;
-            decoderInput = useTeacher
-                ? Engine.TensorNarrow((_teacherForcingTarget ?? throw new InvalidOperationException("_teacherForcingTarget is null where it is required.")), 1, step, 1)
+            decoderInput = teacher is { } forcing
+                ? Engine.TensorAdd(
+                    Engine.TensorNarrow(forcing.Taught, 1, step, 1),
+                    Engine.TensorMultiply(prediction, Engine.TensorNarrow(forcing.UsePrediction, 1, step, 1)))
                 : prediction;
         }
 
         return Engine.TensorConcatenate(predictions.ToArray(), axis: 1);
+    }
+
+    /// <summary>
+    /// This step's scheduled sampling: for every horizon step either the target or the decoder's own prediction is the next
+    /// decoder input. <c>UsePrediction</c> [1, horizon] is 1 where the prediction is used, and <c>Taught</c>
+    /// [nodes, horizon] holds the target where it is not and 0 elsewhere.
+    /// </summary>
+    /// <remarks>
+    /// Both are data of the step, not constants of the graph: a compiled step refills them from the current target and
+    /// the current sampling ratio before every replay. A branch in the forward kept the first batch's choice and target.
+    /// </remarks>
+    private (Tensor<T> Taught, Tensor<T> UsePrediction) DrawTeacherForcing(Tensor<T> target)
+    {
+        ValidateTeacherForcingTarget(target);
+        var usePrediction = CompiledStepRandom<T>.Draw([1, _forecastHorizon], FillUsePrediction);
+        var taught = new Tensor<T>([_numNodes, _forecastHorizon]);
+        FillTaught(taught);
+        CompiledStepRandom<T>.RecordDerived<T>(taught, FillTaught);
+        return (taught, usePrediction);
+
+        void FillUsePrediction(Tensor<T> gate)
+        {
+            double ratio = GetTeacherForcingRatio();
+            var values = new T[_forecastHorizon];
+            for (int step = 0; step < values.Length; step++)
+                values[step] = _random.NextDouble() < ratio ? NumOps.Zero : NumOps.One;
+            values.AsSpan().CopyTo(gate.AsWritableSpan());
+        }
+
+        void FillTaught(Tensor<T> destination)
+        {
+            var current = _teacherForcingTarget
+                ?? throw new InvalidOperationException("DCRNN scheduled sampling needs the step's target.");
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            using var suspension = AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording();
+            var useTarget = Engine.ScalarMinusTensor(NumOps.One, usePrediction);
+            Engine.TensorMultiply(Engine.TensorNarrow(current, 1, 0, _forecastHorizon), useTarget)
+                .Contiguous().AsSpan().CopyTo(destination.AsWritableSpan());
+        }
     }
 
     private void ValidateTeacherForcingTarget(Tensor<T> target)

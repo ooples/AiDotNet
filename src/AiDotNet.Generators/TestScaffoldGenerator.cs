@@ -17608,6 +17608,19 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     sb.AppendLine("    protected override int[] InputShape => new[] { 8, 80 };");
                     sb.AppendLine("    protected override int[] OutputShape => new[] { 8, 1 };");
                 }
+                if (model.ClassName == "AlignTTS")
+                {
+                    // AlignTTS aligns every one of the eight characters to at least one mel frame. The probes size their targets
+                    // from the warm-up synthesis, whose untrained duration predictor may give fewer frames than characters (7
+                    // for 8), a recording this text cannot have. Targets get at least one frame per character.
+                    string scalarType = useFloat ? "float" : "double";
+                    sb.AppendLine($"    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<{scalarType}> CreateRandomTargetTensor(int[] shape, System.Random rng)");
+                    sb.AppendLine("    {");
+                    sb.AppendLine("        var spoken = (int[])shape.Clone();");
+                    sb.AppendLine("        if (spoken.Length >= 2) spoken[spoken.Length - 2] = System.Math.Max(spoken[spoken.Length - 2], 8);");
+                    sb.AppendLine("        return base.CreateRandomTargetTensor(spoken, rng);");
+                    sb.AppendLine("    }");
+                }
                 // Deep end-to-end TTS (VITS / NaturalSpeech / flow-matching): the encoder+
                 // flow+decoder stack's loss oscillates over the default 50->200-iter window,
                 // so compare MoreData in the early stable regime (the long<=short assertion
@@ -18561,9 +18574,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 16 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 4 };");
             }
-            else if (model.ClassName == "TabPFNNetwork")
+            else if (model.ClassName is "TabPFNNetwork" or "AutoIntNetwork" or "FTTransformerNetwork" or "GANDALFNetwork")
             {
-                // Transformer attention consumes [batch, features], not a bare feature vector.
+                // They read [rows, columns], not a bare feature vector, and refuse any column count but their own ten.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 10 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 10 };");
             }
