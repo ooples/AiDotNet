@@ -91,7 +91,12 @@ public class CombinedDetectorScoresTests
         // The reader skips an entry whose name it does not know. The new name has the same length, so the file stays valid.
         const string entry = "XGBODDetector._scoreLimits";
         var bytes = System.Text.Encoding.GetEncoding("iso-8859-1");
-        string file = bytes.GetString(fitted.Serialize());
+        // The limits are among the saved parameters as well, where that file has no values for them.
+        var saved = new XGBODDetector<double>();
+        saved.Deserialize(fitted.Serialize());
+        typeof(XGBODDetector<double>).GetField("_scoreLimits", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(saved, new Vector<double>(0));
+        string file = bytes.GetString(saved.Serialize());
         Assert.Contains(entry, file);
         byte[] earlier = bytes.GetBytes(file.Replace(entry, "XGBODDetector._otherEntry_"));
 
