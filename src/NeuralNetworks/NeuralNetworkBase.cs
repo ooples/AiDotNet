@@ -633,11 +633,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             _pendingLossTensor = null;
             _lastLoss = value;
             _lastLossRecorded = true;
+            RecordedLosses++;
         }
     }
 
     private T? _lastLoss;
     private bool _lastLossRecorded;
+
+    /// <summary>How many losses this network has recorded, which tells whether the step that just ran recorded one.</summary>
+    [AiDotNet.Attributes.Scratch]
+    internal long RecordedLosses { get; private set; }
 
     // A compiled step's loss tensor, read into _lastLoss only when something asks for the loss. Reading it waits for
     // the device to finish that step; a training loop that never looks at the loss lets the host prepare the next
@@ -649,6 +654,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         _pendingLossTensor = lossTensor;
         _lastLossRecorded = true;
+        RecordedLosses++;
     }
 
     /// <summary>

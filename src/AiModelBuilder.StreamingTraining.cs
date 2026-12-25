@@ -1569,7 +1569,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// Adds a step's loss, still on the device, to a running device sum without reading either: one small kernel. Takes
     /// ownership of <paramref name="loss"/> and of the previous sum.
     /// </summary>
-    private static Tensor<T> AddDeferredLoss(Tensor<T>? sum, Tensor<T> loss)
+    internal static Tensor<T> AddDeferredLoss(Tensor<T>? sum, Tensor<T> loss)
     {
         if (sum is null) return loss;
         using var noScope = AiDotNet.Tensors.Engines.TensorScope.Suspend();
@@ -1596,7 +1596,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// releases the sum. <paramref name="total"/> unchanged when nothing is deferred.
     /// </summary>
     [AiDotNet.Attributes.ScalarKernel("one read of a one-element device loss sum, once per epoch")]
-    private static T SettleDeferredLoss(T total, ref Tensor<T>? deferredSum)
+    internal static T SettleDeferredLoss(T total, ref Tensor<T>? deferredSum)
     {
         if (deferredSum is null) return total;
         var sum = deferredSum;
