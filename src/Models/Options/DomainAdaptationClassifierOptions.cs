@@ -139,16 +139,31 @@ public class DomainAdversarialNeuralNetworkOptions<T> : DomainAdaptationClassifi
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
-/// Defaults follow Sun and Saenko (2016), "Deep CORAL: Correlation Alignment for Deep Domain Adaptation": SGD with
-/// momentum 0.9, weight decay 5e-4, and the CORAL loss applied to the last (logit) layer.
+/// Defaults follow Sun and Saenko (2016), "Deep CORAL: Correlation Alignment for Deep Domain Adaptation", and the authors'
+/// Office-31 release: SGD with momentum 0.9 and weight decay 5e-4 on batches of 128 for 91 epochs, 4096 hidden units, the
+/// CORAL loss on the last (logit) layer with weight 0.8. The paper chooses that weight so both losses end up about equal,
+/// so tune it for your data. The learning rate is 0.01, the paper's rate for a layer trained from scratch.
 /// </remarks>
-[PaperDefault(nameof(Momentum), 0.9, Source = "Sun and Saenko 2016, Sec. 4.1: momentum 0.9")]
-[PaperDefault(nameof(WeightDecay), 5e-4, Source = "Sun and Saenko 2016, Sec. 4.1: weight decay 5 x 10^-4")]
+[PaperDefault(nameof(Momentum), 0.9, Source = "Sun and Saenko 2016, Sec. 4: momentum 0.9")]
+[PaperDefault(nameof(WeightDecay), 5e-4, Source = "Sun and Saenko 2016, Sec. 4: weight decay 5 x 10^-4")]
+[PaperDefault(nameof(LearningRate), 0.01, Source = "Sun and Saenko 2016, Sec. 4: base rate 10^-3, and 10 times that for the layer trained from scratch. Here every layer is.")]
+[PaperDefault(nameof(BatchSize), 128, Source = "Sun and Saenko 2016, Sec. 4: batch size 128")]
+[PaperDefault(nameof(AdaptationWeight), 0.8, Source = "D-CORAL_Office31 (authors' code), a_w_trainval_coral_fc8_loss_0.8_full_source.prototxt: CORAL loss_weight 0.8")]
+[PaperDefault(nameof(HiddenUnits), 4096, Source = "D-CORAL_Office31 (authors' code), a_w_trainval_coral_fc8_loss_0.8_full_source.prototxt: fc7 num_output 4096, the layer below the classifier")]
+[PaperDefault(nameof(Epochs), 91, Source = "D-CORAL_Office31 (authors' code), a_w_solver_coral_fc8_loss_0.8_full_source.prototxt: max_iter 2000 at batch size 128 over Amazon's 2817 images, 90.9 epochs")]
+[PaperDefault(nameof(TaskType), ClassificationTaskType.MultiClass, Source = "Sun and Saenko 2016, Sec. 4: a softmax over the 31 Office categories")]
+[PaperDefault(nameof(DecisionThreshold), 0.5, Source = "D-CORAL_Office31 (authors' code), a_w_trainval prototxt: the Accuracy layer takes the most probable class, which for two classes is a threshold of 0.5")]
+[PaperDefault(nameof(ClassWeightMode), ClassWeightMode.None, Source = "D-CORAL_Office31 (authors' code), a_w_trainval prototxt: SoftmaxWithLoss without class weights")]
 public class DeepCoralClassifierOptions<T> : DomainAdaptationClassifierOptions<T>
 {
     /// <summary>Creates options with the paper's default settings.</summary>
     public DeepCoralClassifierOptions()
     {
+        TaskType = ClassificationTaskType.MultiClass;
+        HiddenUnits = 4096;
+        Epochs = 91;
+        BatchSize = 128;
+        AdaptationWeight = 0.8;
     }
 
     /// <summary>Creates options that copy every setting of <paramref name="other"/>, inherited ones included.</summary>

@@ -458,6 +458,10 @@ public partial class ChatTTS<T> : TtsModelBase<T>, ICodecTts<T>
         }
     }
 
+    /// <inheritdoc />
+    /// <remarks>The recipe's optimizer, before the first step too.</remarks>
+    private protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageTrainingOptimizer => HasPaperLayers ? Optimizer() : null;
+
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? Optimizer()
     {
         if (_suppliedOptimizer is not null) return _suppliedOptimizer;

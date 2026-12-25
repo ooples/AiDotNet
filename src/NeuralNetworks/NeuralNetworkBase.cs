@@ -9344,7 +9344,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             }
         }
 
-        return TrainingOptimizer ?? _baseTrainOptimizer ?? GetOrCreateBaseOptimizer();
+        return DeclaredTrainingOptimizer ?? _baseTrainOptimizer ?? GetOrCreateBaseOptimizer();
     }
 
     private List<(Tensor<T> Input, Tensor<T> Target)> PrepareAccumulatedMicroBatches(
@@ -9908,7 +9908,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var configuredOptimizer = TakeExternalStepOptimizer()
             ?? (BaseTrainOptimizerTakesPrecedence
                 ? _baseTrainOptimizer
-                : optimizerOverride ?? TrainingOptimizer ?? _baseTrainOptimizer);
+                : optimizerOverride ?? DeclaredTrainingOptimizer ?? _baseTrainOptimizer);
         var resolvedOptimizer = NoteSteppingNetwork(configuredOptimizer ?? GetOrCreateBaseOptimizer());
         bool useStreamingDefaults = configuredOptimizer is null
             && resolvedOptimizer is not Optimizers.Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>
@@ -16162,6 +16162,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     protected internal virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => null;
 
     /// <summary>
+    /// The optimizer of the training stage the model is in, created on first use, for a model that trains its networks one
+    /// after the other or builds its optimizer lazily and passes it to its own objective. Without it a caller that asks
+    /// which optimizer steps (<see cref="ResolveTrainingOptimizer"/>) gets the network default, which the model never uses.
+    /// </summary>
+    private protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageTrainingOptimizer => null;
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? DeclaredTrainingOptimizer => TrainingOptimizer ?? StageTrainingOptimizer;
+
+    /// <summary>
     /// Why this instance cannot train, or null when it can: for example, it wraps an ONNX inference session instead of
     /// native layers. Training then throws <see cref="NotSupportedException"/> with this reason.
     /// </summary>
@@ -18516,7 +18525,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         => NoteSteppingNetwork(TakeExternalStepOptimizer()
             ?? (BaseTrainOptimizerTakesPrecedence
                 ? _baseTrainOptimizer
-                : optimizer ?? TrainingOptimizer ?? _baseTrainOptimizer)
+                : optimizer ?? DeclaredTrainingOptimizer ?? _baseTrainOptimizer)
             ?? GetOrCreateBaseOptimizer());
 
     /// <summary>
@@ -18921,7 +18930,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var configuredOptimizer = TakeExternalStepOptimizer()
             ?? (BaseTrainOptimizerTakesPrecedence
                 ? _baseTrainOptimizer
-                : optimizer ?? TrainingOptimizer ?? _baseTrainOptimizer);
+                : optimizer ?? DeclaredTrainingOptimizer ?? _baseTrainOptimizer);
         var resolvedOptimizer = NoteSteppingNetwork(configuredOptimizer ?? GetOrCreateBaseOptimizer());
         bool useStreamingDefaults = configuredOptimizer is null
             && resolvedOptimizer is not Optimizers.Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>
@@ -23089,7 +23098,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         _externalStepOptimizer
         ?? (BaseTrainOptimizerTakesPrecedence
             ? _baseTrainOptimizer
-            : TrainingOptimizer ?? _baseTrainOptimizer);
+            : DeclaredTrainingOptimizer ?? _baseTrainOptimizer);
 
     /// <summary>
     /// The optimizer <see cref="Train(Tensor{T}, Tensor{T})"/> steps with, created now if the network creates it lazily:
@@ -23101,7 +23110,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? FirstOfSeveralOwnOptimizers()
     {
-        if (BaseTrainOptimizerTakesPrecedence || TrainingOptimizer is not null) return null;
+        if (BaseTrainOptimizerTakesPrecedence || DeclaredTrainingOptimizer is not null) return null;
         var own = GetOwnedOptimizerPlan(GetType()).Optimizers
             .Where(field => field.DeclaringType != typeof(NeuralNetworkBase<T>))
             .Select(field => field.GetValue(this))
@@ -23151,7 +23160,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     // An optimizer configured for the base training step (in the model's constructor, or by an owner such as a GAN)
     // is the model's choice as much as one its Train override passes.
     bool IOwnTrainingSetup<T>.DeclaresTrainingOptimizer
-        => TrainingOptimizer is not null || FirstOfSeveralOwnOptimizers() is not null || BaseTrainOptimizerTakesPrecedence;
+        => DeclaredTrainingOptimizer is not null || FirstOfSeveralOwnOptimizers() is not null || BaseTrainOptimizerTakesPrecedence;
 
     // A GAN's loss against the discriminator, or its samples against a target, does not rank its epochs.
     bool IOwnTrainingSetup<T>.HasValidationScore
@@ -23167,7 +23176,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
     {
         if (BaseTrainOptimizerTakesPrecedence && _baseTrainOptimizer is { } preferred) return preferred;
-        if (TrainingOptimizer is { } own) return own;
+        if (DeclaredTrainingOptimizer is { } own) return own;
         if (_baseTrainOptimizer is not null) return _baseTrainOptimizer;
 
         // G2 (#1624) — optimizer-state memory ladder. Standard fp32 Adam keeps two moment buffers (m, v),
