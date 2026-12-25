@@ -58,7 +58,7 @@ foreach ($file in (Get-ChildItem -LiteralPath $results -File -Recurse -Filter '*
     foreach ($line in [IO.File]::ReadLines($file.FullName)) {
         if (-not $line.Trim()) { continue }
         $row = $line | ConvertFrom-Json
-        if ($row.check -ceq 'ModelDoneInventory') { [void] $models.Add($row.model) }
+        if ($row.check -cin 'ModelDoneInventory', 'ModelDone') { [void] $models.Add($row.model) }
     }
 }
 if ($models.Count -eq 0) { throw 'The ModelDone tests did not produce a model inventory.' }

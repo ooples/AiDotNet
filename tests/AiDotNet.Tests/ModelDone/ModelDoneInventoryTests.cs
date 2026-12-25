@@ -1,41 +1,59 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using AiDotNet.Attributes;
-using AiDotNet.ComputerVision.Segmentation.Medical;
+using AiDotNet.Interfaces;
 using AiDotNet.Tests.ModelFamilyTests.Base;
-using AiDotNet.TextToSpeech.CodecBased;
-using AiDotNet.TextToSpeech.FlowDiffusion;
-using AiDotNet.TextToSpeech.StyleEmotion;
-using AiDotNet.TransferLearning.DomainAdaptation;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Xunit;
 
 namespace AiDotNet.Tests.ModelDone;
 
-/// <summary>Lists the checks required for each model, including models whose first record is being created.</summary>
+/// <summary>Lists the checks required for every model class. The scaffold generator supplies the classes.</summary>
 [Trait("Category", "ModelDone")]
 public class ModelDoneInventoryTests
 {
-    /// <summary>Models whose records the job must rebuild from the current run.</summary>
-    public static TheoryData<Type> Models => new()
-    {
-        typeof(EmotiVoice<>),
-        typeof(Pheme<>),
-        typeof(Vevo<>),
-        typeof(MaskGCT<>),
-        typeof(MedicalSAM2<>),
-        typeof(DeepCoralClassifier<>),
-    };
+    /// <summary>Models with a committed record. The job must rebuild that record from the current run.</summary>
+    internal const string RecordedCheck = "ModelDoneInventory";
 
-    [Theory]
-    [MemberData(nameof(Models))]
-    public void Inventory_IsRecorded(Type model)
+    /// <summary>All other models. They appear on the scoreboard and need no record.</summary>
+    internal const string EnrolledCheck = "ModelInventory";
+
+    private static readonly Assembly s_library = typeof(IFullModel<,,>).Assembly;
+
+    [Fact]
+    public void Inventory_HoldsEveryModelClass()
     {
-        var inventory = new ModelDoneInventory(model, typeof(ModelDoneInventoryTests).Assembly.GetTypes());
-        PaperFidelityResultLog.Write(inventory.ToJson($"{GetType().FullName}.{nameof(Inventory_IsRecorded)}").ToString(Formatting.None));
+        var classes = s_library.GetTypes().Where(IsModelClass).Select(OptionSensitivityHarness.ModelKey)
+            .OrderBy(name => name, StringComparer.Ordinal);
+        Assert.Equal(classes, GeneratedModelInventory.Models);
+    }
+
+    [Fact]
+    public void Inventory_IsRecorded()
+    {
+        var tests = ModelDoneInventory.FindTests(typeof(ModelDoneInventoryTests).Assembly.GetTypes());
+        string test = $"{GetType().FullName}.{nameof(Inventory_IsRecorded)}";
+        foreach (string name in GeneratedModelInventory.Models)
+        {
+            var model = s_library.GetType(name) ?? throw new InvalidOperationException($"{name} is not a type of {s_library.GetName().Name}.");
+            string check = HasRecord(name) ? RecordedCheck : EnrolledCheck;
+            PaperFidelityResultLog.Write(new ModelDoneInventory(model, tests).ToJson(test, check).ToString(Formatting.None));
+        }
+    }
+
+    private static bool IsModelClass(Type type) => type.IsClass && !type.IsAbstract
+        && type.GetInterfaces().Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IFullModel<,,>));
+
+    private static bool HasRecord(string model)
+    {
+        string record = Path.Combine("verification", model.Replace('`', '-') + ".json");
+        for (var folder = new DirectoryInfo(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
+            if (File.Exists(Path.Combine(folder.FullName, record))) return true;
+        return false;
     }
 }
 
@@ -50,17 +68,29 @@ internal sealed class ModelDoneInventory
 
     /// <param name="model">The model's open type.</param>
     /// <param name="testTypes">The types to search for <see cref="CoversAttribute"/>.</param>
-    public ModelDoneInventory(Type model, IEnumerable<Type> testTypes)
+    public ModelDoneInventory(Type model, IEnumerable<Type> testTypes) : this(model, FindTests(testTypes))
+    {
+    }
+
+    /// <param name="model">The model's open type.</param>
+    /// <param name="tests">The result of <see cref="FindTests"/>.</param>
+    public ModelDoneInventory(Type model, IReadOnlyList<MethodInfo> tests)
     {
         _model = model ?? throw new ArgumentNullException(nameof(model));
+        _tests = tests ?? throw new ArgumentNullException(nameof(tests));
+    }
+
+    /// <summary>The tests that carry <see cref="CoversAttribute"/>, found once for all models.</summary>
+    internal static IReadOnlyList<MethodInfo> FindTests(IEnumerable<Type> testTypes)
+    {
         if (testTypes is null) throw new ArgumentNullException(nameof(testTypes));
-        _tests = testTypes.Where(t => t.IsClass && !t.IsAbstract)
+        return testTypes.Where(t => t.IsClass && !t.IsAbstract)
             .SelectMany(t => t.GetMethods(BindingFlags.Public | BindingFlags.Instance))
             .Where(m => m.IsDefined(typeof(CoversAttribute), false)).ToList();
     }
 
     /// <summary>The evidence line for the record tool.</summary>
-    public JObject ToJson(string test)
+    public JObject ToJson(string test, string check = ModelDoneInventoryTests.RecordedCheck)
     {
         var options = OptionSensitivityHarness.FindDeclaredOptionsType(_model);
         var members = Members().ToList();
@@ -69,7 +99,7 @@ internal sealed class ModelDoneInventory
         Assert.True(unknown.Count == 0, $"[Covers] names members that {_model.Name} does not publicly introduce: {string.Join(", ", unknown)}.");
         return new JObject
         {
-            ["check"] = "ModelDoneInventory",
+            ["check"] = check,
             ["model"] = OptionSensitivityHarness.ModelKey(_model),
             ["test"] = test,
             ["optionsType"] = options is null ? null : OptionSensitivityHarness.ModelKey(options),
