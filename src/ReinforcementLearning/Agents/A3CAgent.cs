@@ -161,7 +161,7 @@ public partial class A3CAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
         // The policy trains through TrainWithCustomLoss; its declared loss only labels what GetLastLoss and
         // ComputeGradients report, so it is MSE rather than the value network's configurable loss.
         return new NeuralNetwork<T>(architecture,
-            optimizer: _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(_options.PolicyLearningRate),
+            optimizer: _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(_options.PolicyLearningRate, GradientClip(_options.MaxGradientNorm)),
             lossFunction: new MeanSquaredErrorLoss<T>(),
             options: new NeuralNetworkDefaultOptions { Seed = _options.Seed });
     }
@@ -188,7 +188,7 @@ public partial class A3CAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
             layers: layers);
 
         return new NeuralNetwork<T>(architecture,
-            optimizer: _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(_options.ValueLearningRate),
+            optimizer: _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(_options.ValueLearningRate, GradientClip(_options.MaxGradientNorm)),
             lossFunction: _options.ValueLossFunction,
             options: new NeuralNetworkDefaultOptions { Seed = _options.Seed is int seed ? unchecked(seed + 1) : null });
     }

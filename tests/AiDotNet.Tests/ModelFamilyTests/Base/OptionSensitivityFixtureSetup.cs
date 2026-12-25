@@ -112,6 +112,8 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.TextToSpeech.VoiceCloning.Chatterbox<T> && option == "Watermark" ? "chatterbox-published-perth"
             : network is AiDotNet.TextToSpeech.TtsModelBase<T> && option is "TextCleaner" or "UsePronunciationDictionary" ? "tts-text-ids"
             : network is AiDotNet.TextToSpeech.Classic.FastSpeech<T> && option == "DurationScale" ? "fastspeech-duration-scale"
+            : network is AiDotNet.TextToSpeech.MultiModal.LlamaOmni<T> && option == "LearningRate" ? "llama-omni-text-stage"
+            : network is AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T> && option == "LearningRate" ? "concerto-pretraining"
             : network is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech<T> && option == "AddBlank" ? "natural-phoneme-frontend"
             : network is AiDotNet.TextToSpeech.Vocoders.WaveGlow<T> && option == "SegmentSamples" ? "waveglow-recording-crop"
             : network is AiDotNet.TextToSpeech.Vocoders.UnivNet<T> && option == "SegmentSize" ? "univnet-recording-crop"
@@ -1790,9 +1792,50 @@ internal static class OptionSensitivityFixtureSetup
         return handled;
     }
 
+    /// <summary>A 4x4 grid of points one metre in front of one camera, each on the pixel it projects to.</summary>
+    private static AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoPretrainingSample<T> ConcertoSample<T>(
+        AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T> model, Tensor<T> input)
+    {
+        const int side = 4;
+        var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        var options = (AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions)model.GetOptions();
+        int width = input.Shape[input.Rank - 1];
+        Tensor<T> Fill(int[] shape, Func<int, double> value)
+        {
+            var tensor = new Tensor<T>(shape);
+            for (int i = 0; i < tensor.Length; i++) tensor[i] = ops.FromDouble(value(i));
+            return tensor;
+        }
+
+        double Coordinate(int point, int axis) => axis == 0 ? point % side : axis == 1 ? point / side : 1.0;
+        int features = options.EncoderChannels.Skip(options.EncoderChannels.Length - 1 - options.CrossModalUpcastLevel).Sum();
+        return new AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoPretrainingSample<T>
+        {
+            Input = Fill(new[] { side * side, width }, i => i % width < 3 ? Coordinate(i / width, i % width) : Math.Sin(0.7 * i)),
+            PointCoordinates = Fill(new[] { side * side, 3 }, i => Coordinate(i / 3, i % 3)),
+            Views = new[]
+            {
+                new AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoPairedView<T>
+                {
+                    ImagePatchFeatures = Fill(new[] { side * side, features }, i => Math.Cos(0.9 * i)),
+                    Intrinsics = Fill(new[] { 3, 3 }, i => i % 4 == 0 ? 1.0 : 0.0),
+                    Extrinsics = Fill(new[] { 4, 4 }, i => i % 5 == 0 ? 1.0 : 0.0),
+                    DepthMap = Fill(new[] { side, side }, _ => 1.0),
+                    PatchGridSize = side,
+                },
+            },
+        };
+    }
+
     private static bool TryTrainOptionCore<T>(INeuralNetworkModel<T> network, Tensor<T> input, string option)
     {
         if (ForecasterOptionFixture.TryTrain(network, input, option)) return true;
+        if (network is AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T> concerto && option == "LearningRate")
+        {
+            // The rate belongs to self-supervised pretraining, not to the supervised step on the fixture's labels.
+            concerto.Pretrain(new[] { ConcertoSample(concerto, input) });
+            return true;
+        }
         if (network is AiDotNet.NeuralNetworks.Tabular.TabularNeuralNetworkBase<T> table
             && table.GetOptions() is AiDotNet.Models.Options.TabularNetworkOptions
             && TabularOptionFixture.TryTrain(table, input.Shape[input.Rank - 1], option))
@@ -2632,11 +2675,20 @@ internal static class OptionSensitivityFixtureSetup
             // Fish Speech 1.5 trains without dropout, so its training seed would draw nothing.
             if (option == "TrainingSeed") fishOptions.DropoutRate = 0.1;
         }
+        if (options is AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions concertoOptions && option == "LearningRate")
+        {
+            concertoOptions.PretrainingEpochs = 1;
+            concertoOptions.ImagesPerPointCloud = 1;
+            concertoOptions.IntraModalUpcastLevel = Math.Min(concertoOptions.IntraModalUpcastLevel, concertoOptions.EncoderChannels.Length - 1);
+            concertoOptions.CrossModalUpcastLevel = Math.Min(concertoOptions.CrossModalUpcastLevel, concertoOptions.EncoderChannels.Length - 1);
+        }
         if (options is AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions omniOptions)
         {
             // The CTC weight scales the speech loss only in the release's joint stage; top-p applies only when sampling.
             if (option == "CtcLossWeight") omniOptions.Stage = AiDotNet.TextToSpeech.MultiModal.LlamaOmniTrainingStage.Joint;
             if (option == "TopP") omniOptions.Temperature = 1.0;
+            // LearningRate is the text stage's rate; the speech decoder's stage has its own.
+            if (option == "LearningRate") omniOptions.Stage = AiDotNet.TextToSpeech.MultiModal.LlamaOmniTrainingStage.TextResponse;
         }
         // The prefix MLP's width exists only when P-tuning v2 reparameterizes the prefixes (prefix_projection).
         if (options is AiDotNet.TextToSpeech.DescriptionBased.PromptTTSOptions promptTts && option == "PrefixHiddenSize")
