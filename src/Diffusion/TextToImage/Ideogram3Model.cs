@@ -89,7 +89,7 @@ namespace AiDotNet.Diffusion.TextToImage;
 [ModelTask(ModelTask.TextToImage)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Ideogram 3", "https://about.ideogram.ai/3.0")]
+[ResearchPaper("Ideogram 3", "https://about.ideogram.ai/3.0")]
 public partial class Ideogram3Model<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />
