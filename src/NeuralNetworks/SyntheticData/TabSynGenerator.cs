@@ -424,6 +424,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         {
             for (int epoch = 0; epoch < vaeEpochs; epoch++)
             {
+                if (!BeginFitEpoch(epoch, vaeEpochs + _options.DiffusionEpochs)) break;
                 for (int batch = 0; batch < vaeNumBatches; batch++)
                 {
                     int startRow = batch * vaeBatchSize;
@@ -450,6 +451,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         {
             for (int epoch = 0; epoch < _options.DiffusionEpochs; epoch++)
             {
+                if (!BeginFitEpoch(vaeEpochs + epoch, vaeEpochs + _options.DiffusionEpochs)) break;
                 for (int batch = 0; batch < diffNumBatches; batch++)
                 {
                     int startRow = batch * diffBatchSize;
@@ -497,6 +499,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
             {
                 for (int epoch = 0; epoch < vaeEpochs; epoch++)
                 {
+                    if (!BeginFitEpoch(epoch, vaeEpochs + _options.DiffusionEpochs)) break;
                     ct.ThrowIfCancellationRequested();
                     for (int batch = 0; batch < vaeNumBatches; batch++)
                     {
@@ -522,6 +525,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
             {
                 for (int epoch = 0; epoch < _options.DiffusionEpochs; epoch++)
                 {
+                    if (!BeginFitEpoch(vaeEpochs + epoch, vaeEpochs + _options.DiffusionEpochs)) break;
                     ct.ThrowIfCancellationRequested();
                     for (int batch = 0; batch < diffNumBatches; batch++)
                     {

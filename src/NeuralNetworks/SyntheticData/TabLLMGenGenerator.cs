@@ -336,6 +336,7 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
         {
             for (int epoch = 0; epoch < epochCount; epoch++)
             {
+                if (!BeginFitEpoch(epoch, epochCount)) break;
                 for (int i = rows - 1; i > 0; i--)
                 {
                     int j = _random.Next(i + 1);
@@ -364,7 +365,11 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
         CancellationToken cancellationToken = default)
     {
         int epochCount = epochs ?? _options.Epochs;
-        return Task.Run(() => Fit(data, columns, epochCount), cancellationToken);
+        return Task.Run(() =>
+        {
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(cancellationToken);
+            Fit(data, columns, epochCount);
+        }, cancellationToken);
     }
 
     /// <inheritdoc />

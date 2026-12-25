@@ -416,6 +416,7 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
         for (int epoch = 0; epoch < epochCount; epoch++)
         {
+            if (!BeginFitEpoch(epoch, epochCount)) break;
             for (int batch = 0; batch < numBatches; batch++)
             {
                 // Paper-faithful CausalGAN training schedule (Kocaoglu et al.
@@ -468,6 +469,7 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
             for (int epoch = 0; epoch < epochCount; epoch++)
             {
+                if (!BeginFitEpoch(epoch, epochCount)) break;
                 ct.ThrowIfCancellationRequested();
                 for (int batch = 0; batch < numBatches; batch++)
                 {

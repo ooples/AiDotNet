@@ -309,6 +309,7 @@ public partial class TabFlowGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
         for (int epoch = 0; epoch < epochCount; epoch++)
         {
+            if (!BeginFitEpoch(epoch, epochCount)) break;
             for (int batch = 0; batch < numBatches; batch++)
             {
                 int startRow = batch * batchSize;
@@ -345,6 +346,7 @@ public partial class TabFlowGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
             for (int epoch = 0; epoch < epochCount; epoch++)
             {
+                if (!BeginFitEpoch(epoch, epochCount)) break;
                 ct.ThrowIfCancellationRequested();
                 for (int batch = 0; batch < numBatches; batch++)
                 {

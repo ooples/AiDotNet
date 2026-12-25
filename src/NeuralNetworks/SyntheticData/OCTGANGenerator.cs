@@ -338,6 +338,7 @@ public partial class OCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         {
             for (int epoch = 0; epoch < epochCount; epoch++)
             {
+                if (!BeginFitEpoch(epoch, epochCount)) break;
                 for (int step = 0; step < stepsPerEpoch; step++)
                 {
                     // Algorithm 1, lines 5-7.
@@ -366,6 +367,7 @@ public partial class OCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         await Task.Run(() =>
         {
             cancellationToken.ThrowIfCancellationRequested();
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(cancellationToken);
             Fit(data, columns, epochs);
         }, cancellationToken).ConfigureAwait(false);
     }

@@ -406,6 +406,7 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         // Phase 1: embedder + recovery learn the latent space via reconstruction.
         for (int epoch = 0; epoch < phase1Epochs; epoch++)
         {
+            if (!BeginFitEpoch(epoch, epochCount)) break;
             for (int b = 0; b < sequences.Count; b += batchSize)
             {
                 int end = Math.Min(b + batchSize, sequences.Count);
@@ -416,6 +417,7 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         // Phase 2: supervisor learns next-step prediction in latent space.
         for (int epoch = 0; epoch < phase2Epochs; epoch++)
         {
+            if (!BeginFitEpoch(phase1Epochs + epoch, epochCount)) break;
             for (int b = 0; b < sequences.Count; b += batchSize)
             {
                 int end = Math.Min(b + batchSize, sequences.Count);
@@ -427,6 +429,7 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         // generator/supervisor step + critic step + embedder fine-tune per batch.
         for (int epoch = 0; epoch < phase3Epochs; epoch++)
         {
+            if (!BeginFitEpoch(phase1Epochs + phase2Epochs + epoch, epochCount)) break;
             for (int b = 0; b < sequences.Count; b += batchSize)
             {
                 int end = Math.Min(b + batchSize, sequences.Count);
@@ -446,6 +449,7 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         return Task.Run(() =>
         {
             ct.ThrowIfCancellationRequested();
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(ct);
             Fit(data, columns, epochCount);
         }, ct);
     }

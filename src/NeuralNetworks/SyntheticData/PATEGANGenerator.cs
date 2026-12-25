@@ -348,6 +348,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             bool budgetLeft = true;
             while (IterationsTrained < maxIterations && budgetLeft)
             {
+                if (!BeginFitEpoch(IterationsTrained, maxIterations)) break;
                 for (int step = 0; step < _options.TeacherSteps; step++)
                 {
                     var fake = GenerateDetached(n);
@@ -385,6 +386,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         await Task.Run(() =>
         {
             cancellationToken.ThrowIfCancellationRequested();
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(cancellationToken);
             Fit(data, columns, epochs);
         }, cancellationToken).ConfigureAwait(false);
     }

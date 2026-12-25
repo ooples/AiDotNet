@@ -418,6 +418,7 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
         {
             for (int epoch = 0; epoch < epochCount; epoch++)
             {
+                if (!BeginFitEpoch(epoch, epochCount)) break;
                 TrainEpoch(rows);
             }
         }
@@ -496,6 +497,7 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
             {
                 for (int epoch = 0; epoch < epochCount; epoch++)
                 {
+                    if (!BeginFitEpoch(epoch, epochCount)) break;
                     ct.ThrowIfCancellationRequested();
                     TrainEpoch(rows);
                 }

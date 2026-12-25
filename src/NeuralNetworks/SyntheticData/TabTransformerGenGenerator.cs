@@ -341,6 +341,7 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
 
         for (int epoch = 0; epoch < epochCount; epoch++)
         {
+            if (!BeginFitEpoch(epoch, epochCount)) break;
             ShuffleInPlace(rowOrder);
             for (int batch = 0; batch < numBatches; batch++)
             {
@@ -406,6 +407,7 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
         return Task.Run(() =>
         {
             ct.ThrowIfCancellationRequested();
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(ct);
             Fit(data, columns, epochCount);
         }, ct);
     }

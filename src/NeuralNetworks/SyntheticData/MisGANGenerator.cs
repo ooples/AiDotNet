@@ -397,6 +397,7 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
         for (int epoch = 0; epoch < epochCount; epoch++)
         {
+            if (!BeginFitEpoch(epoch, epochCount)) break;
             for (int batch = 0; batch < numBatches; batch++)
             {
                 int batchStart = batch * batchSize;
@@ -437,6 +438,7 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         await Task.Run(() =>
         {
             cancellationToken.ThrowIfCancellationRequested();
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(cancellationToken);
             Fit(data, columns, epochCount);
         }, cancellationToken).ConfigureAwait(false);
     }

@@ -135,6 +135,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return ops.MaxValue;
         }
 
+        /// <summary>Drives one completed epoch of a model that has no loss to report for it.</summary>
+        public bool OnEpochWithoutLoss(int epoch, int totalEpochs, string reason)
+        {
+            NoLossReason = reason;
+            return OnEpoch(epoch, totalEpochs, NoLoss(), null, reason);
+        }
+
         private bool OnEpoch(
             int epoch, int totalEpochs, T epochLoss, IReadOnlyDictionary<string, T>? extraMetrics, string? noLossReason)
         {
@@ -5967,6 +5974,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return null;
         }
 
+        if (_model is ISyntheticTabularGenerator<T>) return null;
+
         if (model is ITrainingInputContract { TrainsOnPredictInputs: false })
         {
             ReportMissing("The error statistics of the trained model", "its training samples are not inputs it predicts from");
@@ -7407,7 +7416,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     || (_model is SurvivalAnalysis.SurvivalModelBase<T> survivalTarget
                         && survivalTarget.HasSuppliedEvents)
                     || (_model is CausalInference.CausalModelBase<T> causalTarget
-                        && causalTarget.HasSuppliedTreatment);
+                        && causalTarget.HasSuppliedTreatment)
+                    || _model is ISyntheticTabularGenerator<T>;
                 // Clustering models need ALL data points for correct density estimation.
                 // Use preparedX/preparedY (the full dataset before train/test split) when
                 // the preprocessing pipeline is not configured. When it IS configured,
@@ -7478,7 +7488,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 try
                 {
-                    TrainingRows.Train(model, directX, directY, useFullData ? fullRowData : trainRowData);
+                    if (_model is ISyntheticTabularGenerator<T> rowGenerator)
+                    {
+                        // The rows as they were given: a generator scales the columns itself, and its rows have to come
+                        // back in the caller's units.
+                        await FitRowGenerator(rowGenerator, preparedX, epochBridge, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        TrainingRows.Train(model, directX, directY, useFullData ? fullRowData : trainRowData);
+                    }
                 }
                 finally
                 {
@@ -7493,7 +7512,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 // Compute evaluation metrics
                 int inputSize = InputHelper<T, TInput>.GetInputSize(directX);
-                TOutput trainPredOutput = model.Predict(directX);
+                // A generator predicts nothing about the rows it is given.
+                TOutput trainPredOutput = _model is ISyntheticTabularGenerator<T> ? directY : model.Predict(directX);
                 var survivalTraining = SurvivalStats.TryScore(model, directX, directY, trainPredOutput);
                 var directTrainingResult = new OptimizationResult<T, TInput, TOutput>.DatasetResult
                 {

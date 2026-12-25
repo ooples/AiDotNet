@@ -72,6 +72,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return null;
         }
 
+        // A generator of rows fits itself, for the epochs of its own options.
+        if (_model is ISyntheticTabularGenerator<T>) return null;
+
         if (options is null || lengthSetElsewhere || options.ConfiguredMaxIterations is not null
             || _model is not IOwnTrainingSetup<T>)
         {

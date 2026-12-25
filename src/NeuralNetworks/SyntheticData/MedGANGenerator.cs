@@ -476,6 +476,7 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
         for (int epoch = 0; epoch < pretrainEpochs; epoch++)
         {
+            if (!BeginFitEpoch(epoch, epochCount)) break;
             for (int b = 0; b < data.Rows; b += batchSize)
             {
                 PretrainAutoencoderStep(transformedData, b, Math.Min(b + batchSize, data.Rows));
@@ -485,6 +486,7 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         // --- Stage 2: the GAN, with the decoder still training as part of theta_(g,dec) ---
         for (int epoch = pretrainEpochs; epoch < epochCount; epoch++)
         {
+            if (!BeginFitEpoch(epoch, epochCount)) break;
             for (int b = 0; b < data.Rows; b += batchSize)
             {
                 int end = Math.Min(b + batchSize, data.Rows);
@@ -504,7 +506,11 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         CancellationToken cancellationToken = default)
     {
         int epochCount = epochs ?? _options.Epochs;
-        return Task.Run(() => Fit(data, columns, epochCount), cancellationToken);
+        return Task.Run(() =>
+        {
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(cancellationToken);
+            Fit(data, columns, epochCount);
+        }, cancellationToken);
     }
 
     /// <inheritdoc />

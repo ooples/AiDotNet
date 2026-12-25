@@ -332,6 +332,7 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
         // updating parameters." See WGANGP.TrainStep for the canonical pattern.
         for (int epoch = 0; epoch < epochCount; epoch++)
         {
+            if (!BeginFitEpoch(epoch, epochCount)) break;
             for (int batch = 0; batch < numBatches; batch++)
             {
                 // Paper's training schedule: DiscriminatorSteps critic updates per generator update.
@@ -359,6 +360,7 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
         await Task.Run(() =>
         {
             cancellationToken.ThrowIfCancellationRequested();
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(cancellationToken);
             Fit(data, columns, epochCount);
         }, cancellationToken).ConfigureAwait(false);
     }

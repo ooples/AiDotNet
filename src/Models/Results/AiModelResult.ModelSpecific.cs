@@ -135,13 +135,13 @@ public partial class AiModelResult<T, TInput, TOutput>
         Vector<T>? conditionValue = null)
     {
         using var modelEngineScope = EnterModelEngine();
-        if (EnsureModel is MedGANGenerator<T> generator)
+        if (EnsureModel is ISyntheticTabularGenerator<T> generator)
         {
             return generator.Generate(numSamples, conditionColumn, conditionValue);
         }
 
         throw new NotSupportedException(
-            $"GenerateSamples requires a synthetic-data generator (MedGANGenerator<T>); the built model " +
+            $"GenerateSamples requires a synthetic-data generator (ISyntheticTabularGenerator<T>); the built model " +
             $"is {EnsureModel.GetType().Name}.");
     }
 
