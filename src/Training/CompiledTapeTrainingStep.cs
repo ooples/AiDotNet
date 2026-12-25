@@ -834,7 +834,7 @@ public static partial class CompiledTapeTrainingStep<T>
             replacementCache = new CompiledModelCache<T>();
             using var draws = CompiledStepRandom<T>.BeginRecording();
             var replacement = replacementCache.GetOrCompileTraining(key,
-                () => computeLoss(forward(persistentInput), persistentTarget), contract.Parameters);
+                () => TraceStepObjective(() => computeLoss(forward(persistentInput), persistentTarget)), contract.Parameters);
             if (replacement is not CompiledTrainingPlan<T> next)
                 throw new NotSupportedException("The replacement plan cannot restore a layer-slot optimizer checkpoint.");
             var expectedOwners = contract.LayerOwners!;
@@ -1359,8 +1359,7 @@ public static partial class CompiledTapeTrainingStep<T>
                         // Func<Tensor<T>> — the trace lambda must return the
                         // scalar output (loss) so the compile-graph has a single
                         // terminal node to differentiate from.
-                        var predicted = forward(input);
-                        return computeLoss(predicted, target);
+                        return TraceStepObjective(() => computeLoss(forward(input), target));
                     },
                     parameters);
                 if (compiledNow)
@@ -2591,8 +2590,7 @@ public static partial class CompiledTapeTrainingStep<T>
                         compiledThisCall = true;
                         // Trace through the persistent tensors so plan.Step()
                         // reads from the same refs we update each call.
-                        var predicted = forward(_persistentInput);
-                        return computeLoss(predicted, _persistentTarget);
+                        return TraceStepObjective(() => computeLoss(forward(_persistentInput), _persistentTarget));
                     },
                     parameters);
                 if (compiledThisCall)
@@ -4046,7 +4044,8 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
                     {
                         compiledThisCall = true;
                         beforeCompile?.Invoke(trainedParameters);
-                        return request.ComputeLoss(request.Forward(persistent.Input), persistent.Target);
+                        return CompiledTapeTrainingStep<T>.TraceStepObjective(
+                            () => request.ComputeLoss(request.Forward(persistent.Input), persistent.Target));
                     },
                     trainedParameters);
                 if (compiledThisCall)

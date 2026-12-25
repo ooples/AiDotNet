@@ -44,7 +44,8 @@ internal enum ClosureGraphBreakPolicy
 /// <summary>One training step as the fused session sees it: what to train, on what, and how.</summary>
 internal sealed class FusedTrainingStepRequest<T>
 {
-    // A rejected closure's draws belong only to this request's immediate eager retry.
+    // The draws of a refused first step (an unsignable closure, a trace that read a traced value on the host) belong
+    // only to this request's immediate eager retry.
     internal CompiledStepRandom<T>.CaptureScope? RetryDraws { get; set; }
 
     internal IDisposable? BeginEagerRetry()
@@ -719,11 +720,13 @@ internal sealed class FusedTrainingSession<T>
         deferredLoss.Value = null;
         // A step that may be undone keeps its per-step draws and seed counters, so the eager step that then runs the
         // same batch reuses them instead of consuming the generators a second time.
-        // A closure objective's first step may prove unsignable after its trace has drawn, so it keeps them too.
+        // A plan's first step may be refused after its trace has drawn (a closure objective that proves unsignable, a
+        // forward that read a traced value on the host), so it keeps them too.
         bool firstClosureStep = request.ClosureObjective is not null && !IsCommitted;
-        // The trace may update running buffers before the signature check rejects it.
-        var closureState = firstClosureStep ? Capture(LiveStepState(request, LiveTrainedTensors(request))) : null;
-        var stepDraws = !isDistributed && (trace is not null || snapshot is not null || firstClosureStep)
+        bool firstStep = !IsCommitted && !isDistributed;
+        // The trace may update running buffers before the step is refused; the eager step then counts the batch once.
+        var closureState = firstStep || firstClosureStep ? Capture(LiveStepState(request, LiveTrainedTensors(request))) : null;
+        var stepDraws = !isDistributed && (trace is not null || snapshot is not null || firstStep)
             ? CompiledStepRandom<T>.CaptureDraws() : null;
         var stepArena = TensorArena.Create(poolWhenNested: true);
         try
@@ -764,7 +767,7 @@ internal sealed class FusedTrainingSession<T>
                 mixedPrecision: _mixedPrecision,
                 layersAfterLazyInitialization: request.LayersAfterLazyInitialization,
                 groupPolicy: groupPolicy);
-            if (!ran && firstClosureStep && stepDraws is not null)
+            if (!ran && firstStep && stepDraws is not null)
             {
                 // Copy before releasing the trace arena. The caller can have an outer arena too.
                 using var suspend = TensorArena.Suspend();
