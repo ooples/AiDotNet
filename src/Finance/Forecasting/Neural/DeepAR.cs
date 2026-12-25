@@ -240,7 +240,7 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
         base.OnMutableConstructorConfigurationRestored();
         _likelihood = Validate(_options);
         if (UseNativeMode)
-            _network = DeepARNetwork<T>.FromLayers(Engine, NetworkConfiguration(), Layers);
+            BuildFromConstructionSequence(() => _network = DeepARNetwork<T>.FromLayers(Engine, NetworkConfiguration(), Layers));
     }
 
     /// <inheritdoc/>

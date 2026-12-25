@@ -440,6 +440,9 @@ public partial class EmotiVoice<T> : TtsModelBase<T>, IEndToEndTts<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is the phoneme ids. Without the text, the content embedding is that of an empty
     /// text; <see cref="Synthesize"/> reads the text's own.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

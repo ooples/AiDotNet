@@ -362,6 +362,9 @@ public partial class TortoiseTTS<T> : TtsModelBase<T>, ICodecTts<T>, ISampleBatc
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperPipeline;
+
+    /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         ThrowIfDisposed();
