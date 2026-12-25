@@ -37,6 +37,7 @@ public class EfficientTAMOptions : SegmentationModelOptions, ISam2Settings
             throw new ArgumentNullException(nameof(other));
         foreach (var property in typeof(EfficientTAMOptions).GetProperties())
             if (property.CanRead && property.CanWrite) property.SetValue(this, property.GetValue(other));
+        CopyMaxGradNormOriginFrom(other);
     }
 
     /// <summary>The image encoder: ViT-Tiny or ViT-Small (default: Small).</summary>

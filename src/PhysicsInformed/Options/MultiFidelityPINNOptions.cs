@@ -45,6 +45,7 @@ public class MultiFidelityPINNOptions : PhysicsInformedOptions
         BoundaryWeight = other.BoundaryWeight;
         FreezeLowFidelityAfterPretraining = other.FreezeLowFidelityAfterPretraining;
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
     }
 
     /// <summary>

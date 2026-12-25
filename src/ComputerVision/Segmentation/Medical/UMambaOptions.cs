@@ -28,6 +28,7 @@ public class UMambaOptions : SegmentationModelOptions
 
         Seed = other.Seed;
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
