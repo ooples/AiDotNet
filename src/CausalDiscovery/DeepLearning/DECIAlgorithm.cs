@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
@@ -10,26 +9,31 @@ namespace AiDotNet.CausalDiscovery.DeepLearning;
 /// </summary>
 /// <remarks>
 /// <para>
-/// DECI is a flow-based variational inference method that jointly learns the causal graph
-/// and the functional relationships between variables. It uses normalizing flows to model
-/// flexible conditional distributions and a variational distribution over DAGs.
+/// DECI fits the additive noise model x_i = f_i(parents of i) + z_i with neural networks f and learns, at the same time, a
+/// distribution q(G) over the causal graph by variational inference. This is the variant with Gaussian noise z
+/// (DECI-G), whose variances are learned.
 /// </para>
 /// <para>
 /// <b>Algorithm:</b>
 /// <list type="number">
-/// <item>Initialize edge logits Z[i,j] and per-variable MLPs (location networks)</item>
-/// <item>Sample soft adjacency: A[i,j] = sigmoid(Z[i,j] / tau) with temperature annealing</item>
-/// <item>For each target j: predict location f_j = MLP_j(masked input by A[:,j])</item>
-/// <item>Compute log-likelihood using Gaussian noise model: log p(x_j | pa(j))</item>
-/// <item>Add KL divergence for edge distribution and NOTEARS acyclicity penalty</item>
-/// <item>Optimize ELBO via gradient descent on Z and MLP weights</item>
-/// <item>Threshold final edge probabilities to get DAG</item>
+/// <item>Fit the networks to graphs drawn uniformly, then repeat the following steps.</item>
+/// <item>Draw a graph G from q with the Gumbel-softmax trick (hard sample, relaxed gradient).</item>
+/// <item>Predict every variable from its parents in G (Eq. 8) and compute the likelihood of the data.</item>
+/// <item>Maximize the evidence lower bound (Eq. 10): the log-likelihood of all samples, plus the entropy of q, plus the log
+/// prior -5 edges(G) - rho h(G)^2 - alpha h(G) (Eq. 6), where h is zero only for acyclic graphs (Eq. 5), with Adam
+/// until the loss stops improving.</item>
+/// <item>Raise alpha or rho (Appendix B.1) and repeat, until the graph is acyclic.</item>
 /// </list>
+/// </para>
+/// <para>
+/// The result is the most probable graph under q, always a DAG. The weights are the linear effects of each variable's
+/// parents. Where the relations are close to linear with Gaussian noise, the direction of an edge is not identifiable
+/// and can come out either way.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> DECI simultaneously learns "which variables cause which" and
 /// "how they cause each other." It's particularly good at handling complex, non-standard
-/// relationships and can also estimate intervention effects.
+/// relationships.
 /// </para>
 /// <para>
 /// Reference: Geffner et al. (2022), "Deep End-to-end Causal Inference", arXiv.
@@ -47,14 +51,49 @@ namespace AiDotNet.CausalDiscovery.DeepLearning;
 [ResearchPaper("Deep End-to-end Causal Inference", "https://arxiv.org/abs/2202.02195", Year = 2022, Authors = "Tomas Geffner, Javier Antoran, Adam Foster, Wenbo Gong, Chao Ma, Emre Kiciman, Amit Sharma, Angus Lamb, Martin Kukla, Nick Pawlowski, Miltiadis Allamanis, Cheng Zhang")]
 public class DECIAlgorithm<T> : DeepCausalBase<T>
 {
-    /// <summary>Parent variance at or below which no OLS weight is formed for the edge.</summary>
-    private const double MinVarianceForOls = 1e-10;
+    /// <summary>The weight of an edge in the graph prior (lambda_s, Appendix B.2).</summary>
+    private const double EdgePenalty = 5;
 
-    /// <summary>Posterior edge probability at or above which an edge is selected.</summary>
-    private const double PosteriorProbabilityGate = 0.5;
+    /// <summary>Steps of an inner optimization without a better loss after which the step size drops (Appendix B.1).</summary>
+    private const int Patience = 500;
 
-    /// <summary>OLS weight magnitude a selected edge must exceed.</summary>
-    private const double MinOlsWeight = 0.1;
+    /// <summary>The number of times the step size drops by a factor of 10 before an inner optimization has converged.</summary>
+    private const int LearningRateDrops = 2;
+
+    /// <summary>
+    /// Steps that fit only the networks, to graphs drawn from the initial, uniform posterior. Until the functions fit, the
+    /// likelihood says nothing about the graph, but Adam moves the posterior as fast as later, and an edge's orientation
+    /// that is confident by then hardly gets a gradient any more. The paper leaves the initialization open.
+    /// </summary>
+    private const int WarmUpSteps = 1000;
+
+    /// <summary>
+    /// Steps whose mean loss is compared: the loss of one step depends on the graph drawn for it.
+    /// </summary>
+    private const int LossWindow = 50;
+
+    /// <summary>Graphs drawn to measure the expected cyclicity.</summary>
+    private const int CyclicitySamples = 100;
+
+    /// <summary>
+    /// The expected cyclicity at which the schedule ends if the most probable graph, the result, is acyclic. A cycle of
+    /// three edges has h = 0.5, so that fewer than 1 in 25 graphs still have one. The paper names no tolerance; going on
+    /// for these last graphs only fits the networks to the noise.
+    /// </summary>
+    private const double CyclicityTolerance = 0.02;
+
+    /// <summary>
+    /// Graphs drawn for one step, each for an equal share of the samples: the average over them makes the gradient of the
+    /// posterior less noisy at almost no cost.
+    /// </summary>
+    private const int GraphsPerStep = 10;
+
+    /// <summary>The most samples of one step; more are divided into random batches.</summary>
+    private const int BatchSize = 512;
+
+    private readonly int _innerSteps = 1000;
+    private readonly double _maxPenalty = 1e13;
+    private readonly int _seed;
 
     /// <inheritdoc/>
     public override string Name => "DECI";
@@ -62,176 +101,162 @@ public class DECIAlgorithm<T> : DeepCausalBase<T>
     /// <inheritdoc/>
     public override bool SupportsNonlinear => true;
 
-    public DECIAlgorithm(CausalDiscoveryOptions? options = null) { ApplyDeepOptions(options); }
+    /// <summary>
+    /// Initializes DECI with optional configuration. The defaults are the paper's (Appendix B), except for the steps.
+    /// </summary>
+    /// <param name="options">
+    /// <see cref="CausalDiscoveryOptions.MaxEpochs"/> or <see cref="CausalDiscoveryOptions.MaxIterations"/>, the most rounds
+    /// of the penalty schedule (default 100), <see cref="CausalDiscoveryOptions.InnerIterations"/>, the most steps of a round
+    /// (default 1000; the paper allows 6000 for its thousands of samples, with which the networks fit the noise of a few
+    /// hundred), <see cref="CausalDiscoveryOptions.LearningRate"/> (default 0.01),
+    /// <see cref="CausalDiscoveryOptions.HiddenUnits"/> (default 128), <see cref="CausalDiscoveryOptions.MaxPenalty"/>
+    /// (default 1e13) and <see cref="CausalDiscoveryOptions.Seed"/> (default 42) are used.
+    /// </param>
+    public DECIAlgorithm(CausalDiscoveryOptions? options = null)
+    {
+        HiddenUnits = 128;
+        LearningRate = 0.01;
+        ApplyDeepOptions(options);
+        _seed = options?.Seed ?? 42;
+        if (options?.MaxPenalty.HasValue == true) _maxPenalty = MaxPenaltyValue;
+        if (options?.InnerIterations is not { } steps) return;
+        if (steps <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), steps, "InnerIterations must be greater than 0.");
+        _innerSteps = steps;
+    }
 
     /// <inheritdoc/>
+    /// <exception cref="InvalidOperationException">
+    /// The graph still has a cycle at the largest penalty, which means that the steps of a round were too few.
+    /// </exception>
     protected override Matrix<T> DiscoverStructureCore(Matrix<T> data)
     {
-        int n = data.Rows;
         int d = data.Columns;
-        int h = HiddenUnits;
-        if (n < 3 || d < 2) return new Matrix<T>(d, d);
+        if (data.Rows < 3) return new Matrix<T>(d, d);
 
-        var rng = Tensors.Helpers.RandomHelper.CreateSeededRandom(42);
-        var cov = ComputeCovarianceMatrix(data);
-        var x = Tensor<T>.FromMatrix(data);
-        var offDiagonal = OffDiagonalMask(d);
-
-        // Edge logits Z[i,j] for variational distribution over graph
-        var Z = new Tensor<T>(new[] { d, d });
-
-        // Per-variable location networks, stacked: W1 [j, i, k] (d x h per j), W2 [j, k] (h per j)
-        var (W1, W2, selfInput) = InitializeLocationNetworks(rng, d, h);
-
-        // Per-variable log-variance for Gaussian noise model
-        var logVar = new Tensor<T>(new[] { d });
-
-        var duals = (Alpha: NumOps.Zero, Rho: NumOps.One);
-
-        for (int epoch = 0; epoch < MaxEpochs; epoch++)
+        var random = Tensors.Helpers.RandomHelper.CreateSeededRandom(_seed);
+        var samples = CausalTensorHelpers.ToDoubles(Engine.TensorTranspose(Tensor<T>.FromMatrix(StandardizeColumns(data))));
+        var network = new DeciNetwork(d, HiddenUnits, random);
+        var posterior = new DeciGraphPosterior(d, random);
+        double alpha = 0, rho = 1;
+        Optimize(samples, d, network, posterior, alpha, rho, random, WarmUpSteps, movePosterior: false);
+        double before = ExpectedCyclicity(posterior, d);
+        for (int round = 1; ; round++)
         {
-            double tau = Math.Max(0.1, 1.0 * Math.Pow(0.95, epoch));
-            T hVal;
-            (Z, W1, W2, logVar, hVal) = DeciStep(x, Z, W1, W2, logVar, selfInput, offDiagonal, duals, tau, n, d, h);
+            Optimize(samples, d, network, posterior, alpha, rho, random, _innerSteps, movePosterior: true);
+            double after = ExpectedCyclicity(posterior, d);
+            bool acyclic = DeciGraphPosterior.Cyclicity(posterior.Mode(), d) == 0;
 
-            // Update augmented Lagrangian with NOTEARS h(P) = tr(exp(P∘P)) - d
-            duals = UpdateDeciDuals(duals, hVal);
+            // The rounds only limit how long the posterior is refined: a cyclic graph is not a result.
+            if (acyclic && (after < CyclicityTolerance || round >= MaxEpochs)) break;
+            if (alpha >= _maxPenalty || rho >= _maxPenalty)
+            {
+                if (acyclic) break;
+                throw new InvalidOperationException(
+                    $"DECI's graph still has a cycle at the largest penalty after {round} rounds. Increase InnerIterations.");
+            }
+
+            if (after < 0.65 * before) alpha += rho * after;
+            else rho *= 10;
+            before = after;
         }
 
-        // Final output: threshold edge probabilities and compute OLS weights
-        var c = Tensor<T>.FromMatrix(cov);
-        var variance = Engine.TensorBroadcastTo(Engine.TensorDiagonal(c).Reshape(new[] { d, 1 }), new[] { d, d });
-        var usable = Engine.TensorMultiply(offDiagonal, Engine.TensorGreaterThan(variance, NumOps.FromDouble(MinVarianceForOls)));
-        var weight = Engine.TensorDivide(c, Engine.TensorWhere(usable, variance, Engine.TensorOnesLike(variance)));
-        var magnitude = Engine.TensorAbs(weight);
+        var mode = posterior.Mode();
+        var marks = new EdgeEndpoint[d, d];
+        for (int i = 0; i < d; i++)
+        {
+            for (int j = 0; j < d; j++)
+            {
+                if (mode[(i * d) + j] == 0) continue;
+                marks[i, j] = EdgeEndpoint.Arrow;
+                marks[j, i] = EdgeEndpoint.Tail;
+            }
+        }
 
-        // Include the neutral 0.5 posterior boundary.  DECI initializes edge logits
-        // at zero (P=0.5); using a strict comparison discarded every candidate when
-        // optimization left a logit exactly at that neutral value, even though the
-        // covariance/OLS weight below could still establish a valid edge.
-        var prob = ClampedSigmoid(Z, 0.1);
-        var posterior = Engine.TensorMultiply(Engine.TensorMultiply(usable,
-            Engine.TensorGreaterEqual(prob, Engine.TensorFullLike(prob, NumOps.FromDouble(PosteriorProbabilityGate)))),
-            Engine.TensorGreaterThan(magnitude, NumOps.FromDouble(MinOlsWeight)));
-        return Engine.TensorWhere(posterior, weight, Engine.TensorZerosLike(weight)).ToMatrix();
+        DiscoveredEdgeMarks = marks;
+        return StructuralWeights(StatisticsOf(data), marks);
     }
 
     /// <summary>
-    /// Seeded initialization in the reference draw order: for each network j, W1[j][i, k] for i != j
-    /// (k inner), then W2[j][k]; every value is sqrt(2/d) * (u - 0.5). Also returns the [j, i, k]
-    /// mask that is one on each network's own input row.
+    /// Step (i) of Appendix B.1: maximizes the evidence lower bound for fixed penalties. The loss is the negative bound
+    /// divided by the number of samples.
     /// </summary>
-    private (Tensor<T> W1, Tensor<T> W2, Tensor<T> SelfInput) InitializeLocationNetworks(Random rng, int d, int h)
+    private void Optimize(double[] samples, int d, DeciNetwork network, DeciGraphPosterior posterior, double alpha,
+        double rho, Random random, int steps, bool movePosterior)
     {
-        int D = d * h;
-        var draws = Engine.TensorMultiplyScalar(
-            Engine.TensorAddScalar(Tensor<T>.CreateRandom(rng, d, D), NumOps.FromDouble(-0.5)),
-            NumOps.FromDouble(Math.Sqrt(2.0 / d)));
+        int n = samples.Length / d;
+        int groups = Math.Min(GraphsPerStep, n), groupSize = Math.Min(n, BatchSize) / groups;
+        network.ResetOptimizer();
+        posterior.ResetOptimizer();
+        double rate = LearningRate, best = double.PositiveInfinity, window = 0;
+        int lastBetter = 0, drops = 0;
+        var order = Enumerable.Range(0, n).ToArray();
+        var cyclicityGradient = new double[d * d];
+        for (int step = 1; step <= steps; step++)
+        {
+            var graphs = Enumerable.Range(0, groups).Select(_ => posterior.Sample()).ToArray();
+            double loss = network.Step(RandomBatch(samples, d, order, groups, groupSize, random),
+                graphs.SelectMany(graph => graph.Edges).ToArray(), groups, rate, out double[] toGraphs);
 
-        // W1[j, i, k] = draw[j, slot(i)*h + k], slot skipping i == j.
-        var source = new int[d * D];
-        for (int j = 0; j < d; j++)
-            for (int i = 0; i < d; i++)
-                for (int k = 0; k < h; k++)
-                    source[(j * d + i) * h + k] = j * D + (i == j ? 0 : ((i < j ? i : i - 1) * h + k));
+            for (int g = 0; g < groups; g++)
+            {
+                var edges = graphs[g].Edges;
+                double cyclicity = DeciGraphPosterior.Cyclicity(edges, d, cyclicityGradient);
+                loss += ((EdgePenalty * edges.Sum()) + (cyclicity * ((rho * cyclicity) + alpha))) / n / groups;
+                double cyclicityWeight = (2 * rho * cyclicity) + alpha;
+                var gradient = new double[d * d];
+                for (int e = 0; e < gradient.Length; e++)
+                {
+                    gradient[e] = toGraphs[(g * d * d) + e]
+                        + (((2 * EdgePenalty * edges[e]) + (cyclicityWeight * cyclicityGradient[e])) / n / groups);
+                }
 
-        var selfInput = Engine.TensorBroadcastTo(Engine.TensorEye<T>(d).Reshape(new[] { d, d, 1 }), new[] { d, d, h });
-        var w1 = Engine.TensorIndexSelect(draws.Reshape(new[] { d * D }), new Tensor<int>(source, new[] { d * D }), 0)
-            .Reshape(new[] { d, d, h });
-        w1 = Engine.TensorWhere(selfInput, Engine.TensorZerosLike(w1), w1);
-        var w2 = Engine.TensorSlice(draws, new[] { 0, (d - 1) * h }, new[] { d, h });
-        return (w1, w2, selfInput);
+                if (movePosterior) posterior.Accumulate(graphs[g], gradient);
+            }
+
+            loss -= posterior.Entropy() / n;
+            if (movePosterior) posterior.Step(1.0 / n, rate);
+
+            window += loss / LossWindow;
+            if (step % LossWindow != 0) continue;
+            if (window < best)
+            {
+                best = window;
+                lastBetter = step;
+            }
+            else if (step - lastBetter >= Patience)
+            {
+                if (drops++ == LearningRateDrops) return;
+                rate /= 10;
+                lastBetter = step;
+            }
+
+            window = 0;
+        }
     }
 
     /// <summary>
-    /// One full-batch DECI step: Gaussian likelihood gradients of the masked location networks
-    /// (input i into network j scaled by P[i,j] = sigmoid(Z[i,j]/tau)), plus the KL and augmented-
-    /// Lagrangian acyclicity gradients on the edge logits. Returns the updated parameters and h(P).
+    /// Different random samples for every group, [groups x variables x samples of a group].
     /// </summary>
-    private (Tensor<T> Z, Tensor<T> W1, Tensor<T> W2, Tensor<T> LogVar, T H) DeciStep(Tensor<T> x, Tensor<T> Z,
-        Tensor<T> W1, Tensor<T> W2, Tensor<T> logVar, Tensor<T> selfInput, Tensor<T> offDiagonal,
-        (T Alpha, T Rho) duals, double tau, int n, int d, int h)
+    private static double[] RandomBatch(double[] samples, int d, int[] order, int groups, int groupSize, Random random)
     {
-        var unitShape = new[] { n, d, h };
-        var weightShape = new[] { d, d, h };
-        T tauT = NumOps.FromDouble(tau);
-        T eps = NumOps.FromDouble(1e-10);
-        T invN = NumOps.FromDouble(1.0 / n);
+        for (int i = 0; i < groups * groupSize; i++)
+        {
+            int other = i + random.Next(order.Length - i);
+            (order[i], order[other]) = (order[other], order[i]);
+        }
 
-        // Compute edge probabilities
-        var P = Engine.TensorMultiply(offDiagonal, ClampedSigmoid(Z, tau));
-        var pPerUnit = Engine.TensorBroadcastTo(Engine.TensorTranspose(P).Reshape(new[] { d, d, 1 }), weightShape); // [j,i,k] = P[i,j]
+        var batch = new double[groups * d * groupSize];
+        for (int p = 0; p < batch.Length; p++)
+        {
+            int variable = p / groupSize % d;
+            int sample = (p / (d * groupSize) * groupSize) + (p % groupSize);
+            batch[p] = samples[(variable * order.Length) + order[sample]];
+        }
 
-        // Masked input x_masked[i] = x[i] * P[i,j] into network j: pre[s,j,k] = sum_i x[s,i] P[i,j] W1[j,i,k]
-        var effective = Engine.TensorMultiply(pPerUnit, W1);
-        var effectiveByInput = Engine.Reshape(Engine.TensorPermute(effective, new[] { 1, 0, 2 }), new[] { d, d * h });
-        var hidden = ClampedSigmoid(Engine.TensorMatMul(x, effectiveByInput), 1.0).Reshape(unitShape);
-        var w2PerSample = Engine.TensorBroadcastTo(W2.Reshape(new[] { 1, d, h }), unitShape);
-        var pred = Engine.ReduceSum(Engine.TensorMultiply(hidden, w2PerSample), new[] { 2 }, false); // [n,d]
-
-        // Gaussian log-likelihood gradient: d/d_mu [ -0.5 * (x-mu)^2 / var ]
-        var invVar = Engine.TensorReciprocal(Engine.TensorAddScalar(Engine.TensorExp(logVar), eps)); // [d]
-        var invVarPerSample = Engine.TensorBroadcastTo(invVar.Reshape(new[] { 1, d }), new[] { n, d });
-        var residual = Engine.TensorSubtract(pred, x);
-        var scaledResidual = Engine.TensorMultiplyScalar(Engine.TensorMultiply(residual, invVarPerSample), invN);
-
-        // Log-variance gradient of NLL: d/d_logvar [ 0.5*logvar + 0.5*(x-mu)^2*exp(-logvar) ]
-        // = 0.5 - 0.5*(x-mu)^2/var
-        var perSample = Engine.ScalarMinusTensor(NumOps.FromDouble(0.5), Engine.TensorMultiplyScalar(
-            Engine.TensorMultiply(Engine.TensorSquare(residual), invVarPerSample), NumOps.FromDouble(0.5)));
-        var gLogVar = Engine.ReduceSum(Engine.TensorMultiplyScalar(perSample, invN), new[] { 0 }, false);
-
-        // Backprop through MLP
-        var scaledPerUnit = Engine.TensorBroadcastTo(scaledResidual.Reshape(new[] { n, d, 1 }), unitShape);
-        var gW2 = Engine.ReduceSum(Engine.TensorMultiply(scaledPerUnit, hidden), new[] { 0 }, false);
-        var sigD = Engine.TensorMultiply(hidden, Engine.ScalarMinusTensor(NumOps.One, hidden));
-        var dH = Engine.TensorMultiply(Engine.TensorMultiply(scaledPerUnit, w2PerSample), sigD);
-
-        // xdH[j,i,k] = sum_s x[s,i] dH[s,j,k]
-        var xdH = Engine.Reshape(Engine.TensorPermute(
-            Engine.TensorMatMul(Engine.TensorTranspose(x), dH.Reshape(new[] { n, d * h })).Reshape(weightShape),
-            new[] { 1, 0, 2 }), weightShape);
-        var gW1 = Engine.TensorMultiply(xdH, pPerUnit);
-
-        // Gradient w.r.t. edge probability: sum_k xdH[j,i,k] W1[j,i,k] * P(1-P) / tau, as [i,j]
-        var pSigD = Engine.TensorMultiply(P, Engine.ScalarMinusTensor(NumOps.One, P));
-        var dMask = Engine.TensorTranspose(Engine.ReduceSum(Engine.TensorMultiply(xdH, W1), new[] { 2 }, false));
-        var gZ = Engine.TensorDivideScalar(Engine.TensorMultiply(dMask, pSigD), tauT);
-
-        // NOTEARS acyclicity: h(P) = tr(exp(P∘P)) - d
-        var expPSq = Tensor<T>.FromMatrix(MatrixExponentialTaylor(Engine.TensorMultiply(P, P).ToMatrix(), d));
-        T hVal = NumOps.Subtract(Engine.TensorTrace(expPSq), NumOps.FromDouble(d));
-
-        // KL divergence + acyclicity gradients on edge logits:
-        // KL(Bernoulli(p) || Bernoulli(prior)) where prior is small -> lambda1 * p (sparsity prior 0.1);
-        // acyclicity (alpha + rho*h) * [exp(P∘P)^T ∘ 2P][i,j]
-        var klGrad = Engine.TensorMultiplyScalar(P, NumOps.FromDouble(0.1));
-        var acycGrad = Engine.TensorMultiplyScalar(
-            Engine.TensorMultiply(Engine.TensorTranspose(expPSq), Engine.TensorMultiplyScalar(P, NumOps.FromDouble(2))),
-            NumOps.Add(duals.Alpha, NumOps.Multiply(duals.Rho, hVal)));
-        var priorSigD = Engine.TensorDivideScalar(pSigD, NumOps.Add(tauT, eps));
-        gZ = Engine.TensorAdd(gZ, Engine.TensorMultiply(offDiagonal,
-            Engine.TensorMultiply(Engine.TensorAdd(klGrad, acycGrad), priorSigD)));
-
-        // Apply gradients; the diagonal logits and each network's own input row stay fixed at zero.
-        T lr = NumOps.FromDouble(LearningRate);
-        var newZ = Engine.TensorWhere(offDiagonal, Engine.TensorSubtract(Z, Engine.TensorMultiplyScalar(gZ, lr)), Z);
-        var newW1 = Engine.TensorSubtract(W1, Engine.TensorMultiplyScalar(gW1, lr));
-        newW1 = Engine.TensorWhere(selfInput, Engine.TensorZerosLike(newW1), newW1);
-        var newW2 = Engine.TensorSubtract(W2, Engine.TensorMultiplyScalar(gW2, lr));
-        var newLogVar = Engine.TensorSubtract(logVar, Engine.TensorMultiplyScalar(gLogVar, NumOps.FromDouble(LearningRate * 0.1)));
-        return (newZ, newW1, newW2, newLogVar, hVal);
+        return batch;
     }
 
-    /// <summary>alpha += rho*h; rho *= 10 while h &gt; 0.25 and rho has not passed 1e16.</summary>
-    private (T Alpha, T Rho) UpdateDeciDuals((T Alpha, T Rho) duals, T hVal)
-    {
-        T alpha = NumOps.Add(duals.Alpha, NumOps.Multiply(duals.Rho, hVal));
-        T rho = duals.Rho;
-        T rhoMax = NumOps.FromDouble(1e+16);
-        if (NumOps.GreaterThan(hVal, NumOps.FromDouble(0.25)) && !NumOps.GreaterThan(rho, rhoMax))
-            rho = NumOps.Multiply(rho, NumOps.FromDouble(10));
-        return (alpha, rho);
-    }
-
+    private static double ExpectedCyclicity(DeciGraphPosterior posterior, int d)
+        => Enumerable.Range(0, CyclicitySamples).Average(_ => DeciGraphPosterior.Cyclicity(posterior.Sample().Edges, d));
 }

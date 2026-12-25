@@ -1,3 +1,4 @@
+using AiDotNet.Models.Options;
 using AiDotNet.CausalDiscovery.DeepLearning;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Tensors.Helpers;
@@ -465,4 +466,98 @@ public class DeepLearningCausalDiscoveryTests
         CausalDiscoveryTestHelper.AssertMeaningfulGraph(graph);
         CausalDiscoveryTestHelper.AssertGraphAPIConsistency(graph);
     }
+
+    /// <summary>
+    /// A nonlinear additive noise model, DECI's model class (Geffner et al. 2022, Eq. 7), in which every direction is
+    /// identifiable: 0 -> 1 -> 2 and 0 -> 3. All three edges have to be found in their direction, without a cycle.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task DECI_FindsDirectedEdgesOfNonlinearModel(int seed)
+    {
+        await Task.Yield();
+        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed);
+        var data = new Matrix<double>(500, 4);
+        for (int i = 0; i < data.Rows; i++)
+        {
+            double x0 = Gaussian(rng);
+            double x1 = System.Math.Sin(2 * x0) + 0.3 * x0 + 0.3 * Gaussian(rng);
+            data[i, 0] = x0;
+            data[i, 1] = x1;
+            data[i, 2] = x1 * x1 + 0.3 * Gaussian(rng);
+            data[i, 3] = 1.5 * System.Math.Tanh(2 * x0) + 0.3 * Gaussian(rng);
+        }
+
+        var graph = new DECIAlgorithm<double>(new CausalDiscoveryOptions { HiddenUnits = 16, InnerIterations = 1000 })
+            .DiscoverStructure(data);
+
+        Assert.True(graph.IsDAG());
+        Assert.NotEqual(0, graph.AdjacencyMatrix[0, 1]);
+        Assert.NotEqual(0, graph.AdjacencyMatrix[1, 2]);
+        Assert.NotEqual(0, graph.AdjacencyMatrix[0, 3]);
+    }
+
+    /// <summary>
+    /// The derived gradients of the negative log-likelihood against central differences, for every parameter and edge.
+    /// </summary>
+    [Fact]
+    public void DECI_NetworkGradients_MatchFiniteDifferences()
+    {
+        const double step = 1e-6;
+        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(3);
+        var network = new DeciNetwork(3, 5, rng);
+        var batch = new double[2 * 3 * 4];
+        for (int i = 0; i < batch.Length; i++) batch[i] = Gaussian(rng);
+        var graphs = new double[] { 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 0 };
+        double Loss() => network.Gradients(batch, graphs, 2, out _);
+
+        network.Gradients(batch, graphs, 2, out var toGraphs);
+        var expected = new System.Collections.Generic.List<(double[] Values, double[] Gradient)>();
+        foreach (var (value, gradient) in network.Parameters) expected.Add((value, (double[])gradient.Clone()));
+        expected.Add((graphs, toGraphs));
+
+        foreach (var (values, gradient) in expected)
+        {
+            for (int i = 0; i < values.Length; i++)
+            {
+                // A variable is no parent of itself: these entries are always 0 and have no gradient.
+                if (ReferenceEquals(values, graphs) && i % 9 % 4 == 0) continue;
+                double original = values[i];
+                values[i] = original + step;
+                double above = Loss();
+                values[i] = original - step;
+                double below = Loss();
+                values[i] = original;
+                Assert.Equal((above - below) / (2 * step), gradient[i], 6);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The sampled graphs never hold both directions of a pair, and the cyclicity and its gradient (Eq. 5) match known
+    /// values: tr(exp(A)) - 2 = 2 cosh(1) - 2 for the two-cycle.
+    /// </summary>
+    [Fact]
+    public void DECI_GraphPosterior_MeasuresCycles()
+    {
+        var posterior = new DeciGraphPosterior(3, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(1));
+        for (int s = 0; s < 100; s++)
+        {
+            var edges = posterior.Sample().Edges;
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 3; j++)
+                    Assert.Equal(0.0, edges[(i * 3) + j] * edges[(j * 3) + i]);
+        }
+
+        var gradient = new double[4];
+        Assert.Equal(0.0, DeciGraphPosterior.Cyclicity(new[] { 0.0, 1, 0, 0 }, 2), 12);
+        Assert.Equal((2 * System.Math.Cosh(1)) - 2, DeciGraphPosterior.Cyclicity(new[] { 0.0, 1, 1, 0 }, 2, gradient), 12);
+        Assert.Equal(2 * System.Math.Sinh(1), gradient[1], 12);
+        Assert.Equal(2 * System.Math.Sinh(1), gradient[2], 12);
+    }
+
+    private static double Gaussian(System.Random rng)
+        => System.Math.Sqrt(-2 * System.Math.Log(1 - rng.NextDouble())) * System.Math.Cos(2 * System.Math.PI * rng.NextDouble());
 }
