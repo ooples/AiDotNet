@@ -24805,8 +24805,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             }
 
             // Write constructor-level metadata needed to reconstruct layers during cloning/serialization.
+            // The values follow below, so layers inside this one are described without theirs.
             var metadata = layer is AiDotNet.NeuralNetworks.Layers.LayerBase<T> layerBase
-                ? layerBase.GetMetadata()
+                ? AiDotNet.Serialization.NestedLayerValues.Describe(layerBase)
                 : new Dictionary<string, string>(StringComparer.Ordinal);
 
             writer.Write(metadata.Count);
@@ -25808,7 +25809,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 WriteInt32Array(writer, layer.GetOutputShape());
 
                 var metadata = layer is LayerBase<T> layerBase
-                    ? layerBase.GetMetadata()
+                    ? AiDotNet.Serialization.NestedLayerValues.Describe(layerBase)
                     : new Dictionary<string, string>(StringComparer.Ordinal);
                 writer.Write(metadata.Count);
                 foreach (var pair in metadata)
@@ -26047,12 +26048,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
     }
 
-    // The metadata a rebuild would construct the layer from (WriteGeneratedAdditionalLayerState saves GetMetadata).
+    // The metadata a rebuild would construct the layer from. Older files have the values of inner layers in it.
     private static bool ConstructionMetadataMatches(ILayer<T> layer, Dictionary<string, object>? saved)
+        => layer is LayerBase<T> layerBase
+            ? MetadataMatches(AiDotNet.Serialization.NestedLayerValues.Describe(layerBase), saved) || MetadataMatches(layerBase.GetMetadata(), saved)
+            : MetadataMatches(new Dictionary<string, string>(StringComparer.Ordinal), saved);
+
+    private static bool MetadataMatches(Dictionary<string, string> constructed, Dictionary<string, object>? saved)
     {
-        var constructed = layer is LayerBase<T> layerBase
-            ? layerBase.GetMetadata()
-            : new Dictionary<string, string>(StringComparer.Ordinal);
         int savedCount = saved?.Count ?? 0;
         if (constructed.Count != savedCount) return false;
         foreach (var pair in constructed)
