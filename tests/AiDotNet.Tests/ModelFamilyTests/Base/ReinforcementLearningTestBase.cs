@@ -513,6 +513,18 @@ public abstract class ReinforcementLearningTestBase<T>
         // 2017, Algorithm 1). PPO's paper default of 2048 exceeds the whole step budget, so its parameters never moved;
         // a 16-step rollout gives dozens of full updates, as the option-sensitivity probe already uses.
         bool loweredRollout = TryLowerInt(options, "StepsPerUpdate", 16);
+        // CQL only imitates its data for the first 40,000 updates (Kumar et al. 2020), whatever the rewards say.
+        TryLowerInt(options, "BehaviorCloningSteps", 2);
+
+        // Off-policy agents read their options once, when they are built; afterwards they change through this call.
+        if (model is AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T> offPolicy
+            && options is AiDotNet.Models.Options.OffPolicyAgentOptions<T> lowered)
+            offPolicy.ApplyTrainingOptions(new AiDotNet.Configuration.RLTrainingOptions<T>
+            {
+                WarmupSteps = lowered.WarmupSteps,
+                BatchSize = lowered.BatchSize,
+            });
+
         return loweredWarmup || loweredBatch || loweredRollout;
     }
 
@@ -1365,7 +1377,10 @@ public abstract class ReinforcementLearningTestBase<T>
         int steps = OptionSensitivityTrainingSteps;
         var probe = new OptionSensitivityProbe<IFullModel<T, Vector<T>, Vector<T>>>(
             CreateModel,
-            model => ObserveAgent(model, battery),
+            // Whether the replay buffer is saved shows in the saved agent, not in what it predicts.
+            model => option == "SaveReplayBuffer"
+                ? OptionSensitivityHarness.Combine(ObserveAgent(model, battery), model.Serialize().Length)
+                : ObserveAgent(model, battery),
             model =>
             {
                 if (TrainMultiAgent(model, stateA, stateB, steps)) return;
@@ -1390,7 +1405,14 @@ public abstract class ReinforcementLearningTestBase<T>
             },
             options =>
             {
-                TryLowerInt(options, "WarmupSteps", 2);
+                // Random warm-up actions act only during the warm-up, so their probe keeps sixteen steps of it.
+                // IQL learns from stored data and has none by default, so theirs is set and not only lowered.
+                if (option == "RandomWarmupActions"
+                    && options.GetType().GetProperty("WarmupSteps") is { CanWrite: true } warmup
+                    && warmup.PropertyType == typeof(int))
+                    warmup.SetValue(options, 16);
+                else
+                    TryLowerInt(options, "WarmupSteps", 2);
                 // A batch of eight masks every warmup candidate around two: neither agent can update yet.
                 TryLowerInt(options, "BatchSize", option == "WarmupSteps" ? 1 : 8);
                 if (options is AiDotNet.Models.Options.QMIXOptions<T> qmixOptions)
@@ -1421,6 +1443,31 @@ public abstract class ReinforcementLearningTestBase<T>
                     && decay.PropertyType == typeof(double))
                     decay.SetValue(options, 0.01);
 
+                // Deep Q agents anneal epsilon over a million steps and copy the target network every 10,000 (Mnih et al.
+                // 2015): the schedule and the copy both have to happen inside this run for their options to act.
+                if (option is "EpsilonEnd" or "EpsilonDecay" or "EpsilonDecayType")
+                    TryLowerInt(options, "EpsilonDecaySteps", 32);
+                if (option == "TargetUpdateTau") TryLowerInt(options, "TargetUpdateFrequency", 4);
+
+                // An update every fourth step hides a warm-up that ends anywhere between two of them.
+                if (option == "WarmupSteps") TryLowerInt(options, "TrainFrequency", 1);
+
+                // The action gap is what CQL's learned multiplier aims at (Kumar et al. 2020, Eq. 30), which is off by default.
+                if (option == "CQLTargetActionGap") options.GetType().GetProperty("CQLLagrange")?.SetValue(options, true);
+
+                // The priority settings belong to prioritized replay (Schaul et al. 2016), which is off by default.
+                if (option.StartsWith("Priority", StringComparison.Ordinal)
+                    && options.GetType().GetProperty("UsePrioritizedReplay") is { CanWrite: true } prioritized
+                    && prioritized.PropertyType == typeof(bool))
+                    prioritized.SetValue(options, true);
+
+                // Uniform sampling is only used without prioritized replay, which Rainbow has on by default.
+                if (option == "SampleWithReplacement") options.GetType().GetProperty("UsePrioritizedReplay")?.SetValue(options, false);
+
+                // Noisy networks replace epsilon-greedy exploration (Fortunato et al. 2018), and Rainbow has them on by default.
+                if (option.StartsWith("Epsilon", StringComparison.Ordinal))
+                    options.GetType().GetProperty("UseNoisyNetworks")?.SetValue(options, false);
+
                 // TRPO's backtracking shrinks the step only after the full natural-gradient step is rejected, and on
                 // this two-state bandit the full step clears the default 0.1 accept ratio at once. Requiring 90% of
                 // the linear prediction rejects the full step, so line search runs and the shrink factor sets the
@@ -1439,6 +1486,14 @@ public abstract class ReinforcementLearningTestBase<T>
                 : option == "HypernetEmbed" ? "qmix-two-layer-hypernet"
                 // The EpsilonEnd probe also speeds up the decay, so its control must too and no other probe may reuse it.
                 : option == "EpsilonEnd" ? "rl-epsilon-floor"
+                : option is "EpsilonDecay" or "EpsilonDecayType" ? "rl-epsilon-schedule"
+                : option.StartsWith("Epsilon", StringComparison.Ordinal) ? "rl-epsilon-greedy"
+                : option == "SampleWithReplacement" ? "rl-uniform-replay"
+                : option == "TargetUpdateTau" ? "rl-target-update"
+                : option == "RandomWarmupActions" ? "rl-random-warmup"
+                : option == "SaveReplayBuffer" ? "rl-saved-buffer"
+                : option == "CQLTargetActionGap" ? "rl-lagrange"
+                : option.StartsWith("Priority", StringComparison.Ordinal) ? "rl-prioritized"
                 : "rl-default");
         OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe);
     }
