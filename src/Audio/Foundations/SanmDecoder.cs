@@ -17,7 +17,8 @@ namespace AiDotNet.Audio.Foundations;
 internal sealed class SanmDecoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _width;
     private readonly int _heads;
     private readonly int _kernel;
@@ -38,7 +39,7 @@ internal sealed class SanmDecoder<T>
     {
         if (width % heads != 0) throw new ArgumentException("The width must divide by the heads.", nameof(heads));
         if (blocks < 1) throw new ArgumentException("The decoder needs at least one block.", nameof(blocks));
-        _engine = engine;
+        _constructionEngine = engine;
         _width = width;
         _heads = heads;
         _kernel = kernel;

@@ -60,7 +60,8 @@ internal sealed record CifAsrConfiguration
 internal sealed class CifAsrNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly CifAsrConfiguration _o;
     private readonly KaldiFbank<T> _fbank;
 
@@ -69,7 +70,7 @@ internal sealed class CifAsrNetwork<T>
 
     public CifAsrNetwork(IEngine engine, List<LayerBase<T>> layers, CifAsrConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _o = configuration;
         int d = _o.Width, c = _o.Filters, frame = c * _o.Mels;
         if (d % _o.Heads != 0) throw new ArgumentException("The width must divide by the heads.", nameof(configuration));

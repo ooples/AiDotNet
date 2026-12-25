@@ -101,6 +101,8 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
         : base(architecture)
     {
         _options = options ?? new WavLMSpeakerOptions();
+        if (_options.NumTrainingSpeakers < 0)
+            throw new ArgumentOutOfRangeException(nameof(options), _options.NumTrainingSpeakers, "NumTrainingSpeakers cannot be negative.");
         Options = _options;
         _useNativeMode = true;
         // The rate this model publishes on its own options. Built bare, the optimizer
@@ -108,7 +110,9 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            { InitialLearningRate = _options.LearningRate, WeightDecay = _options.WeightDecay });
+            { InitialLearningRate = _options.LearningRate, WeightDecay = _options.WeightDecay, EnableGradientClipping = false });
+        // Neither the paper nor released training code gives a clipping norm, so the gradients are not clipped.
+        MaxGradNorm = NumOps.Zero;
         base.SampleRate = _options.SampleRate;
         EmbeddingDimension = _options.EmbeddingDim;
         DefaultThreshold = NumOps.FromDouble(_options.DefaultThreshold);
@@ -283,7 +287,8 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
         });
 
         // Combine encoder states and pool time-delay features into the speaker embedding.
-        var head = new UtteranceHead<T>(engine, layers, options.NumLayers + 1, options.HiddenDim, options.DelayWidths[0], options.EmbeddingDim, options.DelayWidths);
+        var head = new UtteranceHead<T>(engine, layers, options.NumLayers + 1, options.HiddenDim, options.DelayWidths[0], options.EmbeddingDim, options.DelayWidths,
+            options.NumTrainingSpeakers);
         var seed = Tensors.Helpers.RandomHelper.CreateSeededRandom(ResolveWaveformSeed(architecture, options.Seed));
         network.InitializeLikeReference(seed);
         head.InitializeLikeReference(seed);
@@ -358,6 +363,51 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// With <see cref="WavLMSpeakerOptions.NumTrainingSpeakers"/>, a one-hot speaker row per recording
+    /// takes transformers' margin loss. Any other target is an embedding, trained with the model's loss function.
+    /// </remarks>
+    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> target)
+    {
+        if (!LearningRuleTakesStep(input, target)) return false;
+        TrainWithCustomLoss(input, SpeakerObjective(input, target), _optimizer);
+        return true;
+    }
+
+    /// <inheritdoc />
+    private protected override T HeldOutObjective(Tensor<T> input, Tensor<T> target, ILossFunction<T> loss)
+        => LearningRuleTakesStep(input, target)
+            ? EvaluateOnTrainingForward(input, SpeakerObjective(input, target))
+            : base.HeldOutObjective(input, target, loss);
+
+    // The margin loss is defined on speaker scores, even when the embedding has the same width.
+    private Func<Tensor<T>, Tensor<T>> SpeakerObjective(Tensor<T> input, Tensor<T> target)
+    {
+        int rows = input.Rank == 1 ? 1 : input.Shape[0];
+        var speakers = Engine.Reshape(target, new[] { rows, _options.NumTrainingSpeakers });
+        return embeddings => Head.SpeakerLoss(
+            Engine.Reshape(embeddings, new[] { rows, _options.EmbeddingDim }), speakers);
+    }
+
+    /// <inheritdoc />
+    // The condition under which the rule above takes the step.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> target)
+    {
+        int speakers = _options.NumTrainingSpeakers;
+        if (!_useNativeMode || speakers <= 0 || input.Rank == 0 || target.Rank == 0) return false;
+        int rows = input.Rank == 1 ? 1 : input.Shape[0];
+        if (rows == 0 || target.Length != (long)rows * speakers || target.Shape[^1] != speakers) return false;
+
+        // An embedding can have the same width. Check binary values and one selection per row on
+        // the engine so dispatch only needs scalar results, even for a large speaker vocabulary.
+        var labels = Engine.Reshape(target, new[] { rows, speakers });
+        var binary = Engine.TensorFloor(Engine.TensorClamp(labels, NumOps.Zero, NumOps.One));
+        if (!Engine.TensorEqual(labels, binary)) return false;
+        var counts = Engine.ReduceSum(labels, new[] { 1 });
+        return Engine.TensorCountNonzero(Engine.TensorSubtractScalar(counts, NumOps.One)) == 0;
+    }
+
+    /// <inheritdoc />
     /// <remarks>True when LayerDrop is positive: a skipped layer is not stepped that step.</remarks>
     private protected override bool TrainingForwardSkipsLayersPerStep => _options.LayerDropRate > 0;
 
@@ -365,7 +415,7 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
         ThrowIfDisposed();
-        return IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(input) : Described(input, training: true);
+        return IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(input) : Described(input, training: IsTrainingMode);
     }
 
     /// <inheritdoc />

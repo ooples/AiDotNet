@@ -50,9 +50,15 @@ public abstract class TransformerBase<T, TInput, TOutput> : IRecordsUsedSeed, ID
     /// <remarks>
     /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run.
     /// </remarks>
-    // Files saved before the seed was recorded have none, which reads as "not recorded".
-    [field: JsonProperty(Required = Required.Default)]
-    public int? UsedSeed { get; private protected set; }
+    public int? UsedSeed
+    {
+        get => _usedSeed;
+        private protected set => _usedSeed = value;
+    }
+
+    // Files saved before seeds were recorded do not have it, and they still load.
+    [JsonProperty(nameof(UsedSeed), Required = Required.Default)]
+    private int? _usedSeed;
 
     /// <summary>
     /// Gets the numeric operations helper for type T.

@@ -95,7 +95,10 @@ internal partial class WavLMSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<
             {
                 InitialLearningRate = _options.LearningRate,
                 WeightDecay = _options.WeightDecay,
+                EnableGradientClipping = false,
             });
+        // Neither the paper nor released training code gives a clipping norm, so the gradients are not clipped.
+        MaxGradNorm = NumOps.Zero;
         base.SampleRate = _options.SampleRate;
         InitializeLayers();
     }
@@ -394,7 +397,7 @@ internal partial class WavLMSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
         ThrowIfDisposed();
-        return IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(input) : Described(input, training: true);
+        return IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(input) : Described(input, training: IsTrainingMode);
     }
 
     /// <inheritdoc />
