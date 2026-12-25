@@ -17255,7 +17255,7 @@ public static partial class LayerHelper<T>
         // stacks trainable — the same encoder block ViT / BERT are built from.
         for (int i = 0; i < numLayers; i++)
         {
-            yield return new TransformerEncoderLayer<T>(numHeads, feedForwardDimension ?? (hiddenDimension * 4));
+            yield return new TransformerEncoderLayer<T>(numHeads, feedForwardDimension ?? (hiddenDimension * 4), embeddingSize: -1, exactGelu: true);
         }
 
         // One vector per row for the MLP. For classes the column vectors stay side by side, as in the paper (Huang et
@@ -17271,7 +17271,7 @@ public static partial class LayerHelper<T>
         // output layer into a dead/bias-only state during training; the smooth GELU keeps the head's units
         // alive. The final activation is task-dependent (GetTabularOutputActivation) — a hardcoded Softmax
         // collapses a single-output regression head to a constant 1.0.
-        yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new GELUActivation<T>());
+        yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new ExactGELUActivation<T>());
         yield return new DenseLayer<T>(numClasses, GetTabularOutputActivation(architecture));
     }
 
