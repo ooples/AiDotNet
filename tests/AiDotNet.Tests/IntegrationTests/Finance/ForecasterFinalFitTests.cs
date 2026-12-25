@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using AiDotNet;
 using AiDotNet.Data.Loaders;
@@ -134,17 +135,18 @@ public class ForecasterFinalFitTests
     {
         public int Windows { get; private set; }
 
+        public Action? AfterBatch { get; set; }
+
         public override void Train(Tensor<double> input, Tensor<double> expectedOutput)
         {
             Windows += input.Shape[0];
             base.Train(input, expectedOutput);
+            AfterBatch?.Invoke();
         }
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task ANetworkOnWindows_IsTrainedAgainOnAllOfThem()
+    private static (Tensor<double> X, Tensor<double> Y) Windows(int count)
     {
-        const int count = 60;
         var (_, series) = Data(count + Lookback + Horizon);
         var x = new Tensor<double>(new[] { count, Lookback, 1 });
         var y = new Tensor<double>(new[] { count, Horizon, 1 });
@@ -154,6 +156,14 @@ public class ForecasterFinalFitTests
             for (int t = 0; t < Horizon; t++) y[i, t, 0] = (series[i + Lookback + t] - 70) / 20;
         }
 
+        return (x, y);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ANetworkOnWindows_IsScoredOnLaterOnes_AndTrainedAgainOnAll()
+    {
+        const int count = 60;
+        var (x, y) = Windows(count);
         var network = new CountingNetwork(4);
         int epochs = 0;
         var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
@@ -166,6 +176,39 @@ public class ForecasterFinalFitTests
         int rows = result.OptimizationResult.TrainingResult.X.Shape[0];
         Assert.True(rows < count);
         Assert.Equal(4 * rows + passes * count, network.Windows);
+
+        // Windows overlap, so the first fit takes the earliest ones.
+        Assert.Equal(x.ToArray().Take(rows * Lookback), result.OptimizationResult.TrainingResult.X.ToArray());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AConfiguredOptimizer_TakesBothFits_AndTheTestRowsAreScored()
+    {
+        var (x, y) = Windows(60);
+        int epochs = 0;
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureTrainingCallback(_ => { epochs++; return true; })
+            .ConfigureOptimizer(Optimizer(4))
+            .ConfigureModel(Network(1)).ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+
+        Assert.Equal(4 + result.ReturnedEpoch, epochs);
+        var test = result.OptimizationResult.TestResult;
+        Assert.Equal(test.Y.Length, test.Predictions.Length);
+        Assert.True(test.Y.Length > 0);
+        Assert.True(test.ErrorStats.MSE > 0);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ACancelledBuild_StopsAfterTheRunningBatch()
+    {
+        var (x, y) = Windows(100);
+        using var stop = new CancellationTokenSource();
+        var network = new CountingNetwork(50) { AfterBatch = stop.Cancel };
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(network).ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync(stop.Token);
+
+        Assert.Equal(16, network.Windows);
+        Assert.True(result.EarlyStopTriggered);
     }
 
     private static TimeSeriesRegressionOptions<double> Learning(ForecastTarget target)
