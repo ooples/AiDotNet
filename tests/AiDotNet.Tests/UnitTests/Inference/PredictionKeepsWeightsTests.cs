@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using AiDotNet.Attributes;
 using AiDotNet.Configuration;
 using AiDotNet.Enums;
 using AiDotNet.Exceptions;
@@ -245,8 +247,16 @@ public class PredictionKeepsWeightsTests
     }
 
     // A layer as someone could write it outside the library: it builds itself again for every new width.
-    private sealed class RedrawsForEveryWidth : LayerBase<float>
+    [TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
+    [TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
+    private sealed class RedrawsForEveryWidth : LayerBase<float>, IShapeContract
     {
+        public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank) => inputRank != 2 ? null :
+        [
+            new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)),
+            new OutputAxisContract(TensorAxis.Features, AxisRelation.Fixed(1)),
+        ];
+
         private readonly Random _random = new(7);
         private Tensor<float> _weights = new(new[] { 0, 1 });
 

@@ -2234,7 +2234,7 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         var result = new AiDotNet.Models.Results.AiModelResult<T, Tensor<T>, Tensor<T>>(
             new AiDotNet.Models.Options.AiModelResultOptions<T, Tensor<T>, Tensor<T>>
             {
-                OptimizationResult = new AiDotNet.Models.OptimizationResult<T, Tensor<T>, Tensor<T>> { BestSolution = model },
+                OptimizationResult = new AiDotNet.Models.Results.OptimizationResult<T, Tensor<T>, Tensor<T>> { BestSolution = model },
                 JitCompilationConfig = AiDotNet.Configuration.JitCompilationConfig.Default,
             });
         for (int call = 1; call <= 2; call++) Check($"prediction {call} of the model result", result.Predict(input));
