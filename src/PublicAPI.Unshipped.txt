@@ -35343,3 +35343,5 @@ override AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.ReturnPooledParamet
 override AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
 override AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.ZeroGrad() -> void
 virtual AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+override AiDotNet.Classification.Meta.StackingClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Classification.SemiSupervised.SelfTrainingClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
