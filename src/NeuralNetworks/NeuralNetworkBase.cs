@@ -25040,6 +25040,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         ValidateCheckpointBeforeRestore(source);
         using var rollback = new CheckpointRollback();
         var rebuild = BeginCheckpointGraphRebuild();
+        var maskedOptimizers = OptimizersWithNamedMasks();
+        var trainedBefore = maskedOptimizers.Count > 0 ? TrainedTensorLists() : null;
         try
         {
             DeserializeInternalUnchecked(source, rollback, rebuild?.Prepare);
@@ -25057,7 +25059,38 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
 
         rebuild?.Finish(true);
+        if (trainedBefore is not null)
+        {
+            var loaded = PairTensors(trainedBefore, TrainedTensorLists());
+            foreach (var options in maskedOptimizers)
+            {
+                if (options.MaskParameters is { } named && Renamed(named, loaded) is { } renamed) options.MaskParameters = renamed;
+            }
+        }
+
         OnDeserialized();
+        // An optimizer with an entry per weight can be created only now that the network has its final tensors.
+        AiDotNet.Models.CloneEngine.RestoreMaskedOptimizers(this, ResolveTrainingOptimizer);
+    }
+
+    /// <summary>The options of this network's own optimizers whose masks name the tensors they describe.</summary>
+    private List<AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>> OptimizersWithNamedMasks()
+    {
+        const System.Reflection.BindingFlags Flags = System.Reflection.BindingFlags.Instance
+            | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
+        var found = new List<AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>>();
+        for (var type = GetType(); type is not null && type != typeof(object); type = type.BaseType)
+        {
+            foreach (var field in type.GetFields(Flags))
+            {
+                if (!field.FieldType.IsValueType && field.GetValue(this) is AdamWOptimizer<T, Tensor<T>, Tensor<T>> optimizer
+                    && optimizer.GetOptions() is AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> { MaskParameters: not null } options
+                    && !found.Contains(options))
+                    found.Add(options);
+            }
+        }
+
+        return found;
     }
 
     /// <summary>
@@ -26597,23 +26630,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     continue;
 
                 counterparts ??= CounterpartsIn(copy);
-                var renamed = new Tensor<T>[named.Count];
-                bool complete = true;
-                for (int i = 0; i < renamed.Length && complete; i++)
-                {
-                    // A placeholder without values has no mask entries, so it needs no counterpart: it keeps its place.
-                    if (named[i].Length == 0)
-                    {
-                        renamed[i] = named[i];
-                        continue;
-                    }
-
-                    complete = counterparts.TryGetValue(named[i], out var counterpart) && counterpart.Length == named[i].Length;
-                    if (complete && counterpart is not null) renamed[i] = counterpart;
-                }
-
                 // Masks over tensors this network does not train (a caller's own) stay as they are.
-                if (!complete) continue;
+                if (Renamed(named, counterparts) is not { } renamed) continue;
 
                 if (!replacements.TryGetValue(copied, out var optimizer))
                 {
@@ -26632,19 +26650,38 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     /// <summary>Each trained tensor of this network with the tensor at its place in <paramref name="copy"/>.</summary>
     private Dictionary<Tensor<T>, Tensor<T>> CounterpartsIn(NeuralNetworkBase<T> copy)
+        => PairTensors(TrainedTensorLists(), copy.TrainedTensorLists());
+
+    // A model may train a selection of its layers' parameters while its masks name all of them.
+    private IReadOnlyList<Tensor<T>>[] TrainedTensorLists() =>
+        [CollectModelTrainableTensors().ToArray(), Training.TapeTrainingStep<T>.CollectParameters(Layers, -1).ToArray()];
+
+    private static Dictionary<Tensor<T>, Tensor<T>> PairTensors(IReadOnlyList<Tensor<T>>[] own, IReadOnlyList<Tensor<T>>[] others)
     {
         var pairs = new Dictionary<Tensor<T>, Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
-        Pair(CollectModelTrainableTensors(), copy.CollectModelTrainableTensors());
-        // A model may train a selection of its layers' parameters while its masks name all of them.
-        Pair(Training.TapeTrainingStep<T>.CollectParameters(Layers, -1), Training.TapeTrainingStep<T>.CollectParameters(copy.Layers, -1));
-        return pairs;
-
-        void Pair(IReadOnlyList<Tensor<T>> own, IReadOnlyList<Tensor<T>> copied)
+        for (int list = 0; list < own.Length; list++)
         {
-            if (own.Count != copied.Count) return;
-            for (int i = 0; i < own.Count; i++)
-                pairs[own[i]] = copied[i];
+            if (own[list].Count != others[list].Count) continue;
+            for (int i = 0; i < own[list].Count; i++)
+                pairs[own[list][i]] = others[list][i];
         }
+
+        return pairs;
+    }
+
+    /// <summary>The counterpart of every named tensor, or null when one has none of its size.</summary>
+    private static Tensor<T>[]? Renamed(IReadOnlyList<Tensor<T>> named, Dictionary<Tensor<T>, Tensor<T>> counterparts)
+    {
+        var renamed = new Tensor<T>[named.Count];
+        for (int i = 0; i < renamed.Length; i++)
+        {
+            // A placeholder without values has no mask entries, so it needs no counterpart: it keeps its place.
+            if (named[i].Length == 0) renamed[i] = named[i];
+            else if (counterparts.TryGetValue(named[i], out var counterpart) && counterpart.Length == named[i].Length) renamed[i] = counterpart;
+            else return null;
+        }
+
+        return renamed;
     }
 
     private IFullModel<T, Tensor<T>, Tensor<T>> DeepCopyRestoredInInferenceMode()
