@@ -235,7 +235,10 @@ function Get-FeaturePoint($Inventory) {
         if ($covering.Count -eq 0) { $missing.Add((Get-Unmeasured "$($member.name): no test")); continue }
         foreach ($test in $covering) {
             $tests.Add($test)
-            if (-not (Test-Passed $test)) { $missing.Add("$($member.name): $test did not pass") }
+            if (Test-Passed $test) { continue }
+            $reason = "$($member.name): $test did not pass"
+            if (-not $testResults.ContainsKey($test)) { $reason = Get-Unmeasured $reason }
+            $missing.Add($reason)
         }
     }
     return New-Point $missing.ToArray() $tests.ToArray()
@@ -378,7 +381,8 @@ function Write-Scoreboard([string] $Directory) {
     }
     $summary = @('## Model scoreboard', '',
         'Each cell: models with the point proven / failing. All other models have no evidence for it.',
-        'Correct = every point except speed. Done = Correct and fast. `lists` is proven when no known-problem list names the model.', '',
+        'Correct = every point except speed. Done = Correct and fast. `lists` is proven when no known-problem list names the model.',
+        '`features` is also proven when a model adds no public member of its own.', '',
         "| Area | Models | $($points -join ' | ') | Correct | Done |", "|---|---$('|---' * $points.Count)|---|---|",
         (Format-Row '**All**' $total)) + @($areas.Keys | ForEach-Object { Format-Row $_ $areas[$_] })
     New-Item -ItemType Directory -Force -Path $Directory | Out-Null

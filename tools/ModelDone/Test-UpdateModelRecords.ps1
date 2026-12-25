@@ -236,6 +236,8 @@ exit $LASTEXITCODE
     function New-Lifecycle([string] $Step, [string] $Outcome = 'Matches') { return @{ check = 'Lifecycle'; model = $other; property = "Double.$Step"; outcome = $Outcome; failure = $null; test = 'N.T.Builder' } }
     $steps = 'Train', 'Reload', 'Copy', 'TrainAfterLoad'
     Assert-Board 'a model that lacks only speed is correct' "A $model proven proven proven proven proven - proven proven Correct" { }
+    Assert-Board 'a feature test that did not run is no evidence' "A $model proven proven proven - proven - proven proven Open" { Write-Run (New-Evidence) @{ Feature = '' } }
+    Assert-Board 'a feature test that failed is failing' "A $model proven proven proven failing proven - proven proven Open" { Write-Run (New-Evidence) @{ Feature = 'Failed' } }
     Assert-Board 'a model without a reference test is enrolled with no evidence' "A $other - - - - - - proven - Open" { Add-Other }
     Assert-Board 'a dead option is failing' "A $other - - failing - - - proven - Open" { Add-Other @{ check = 'OptionSensitivity'; model = $other; property = 'Rate'; outcome = 'Insensitive'; test = 'N.T.Options(option: "Rate")' } }
     Assert-Board 'an option the harness could not measure is no evidence' "A $other - - - - - - proven - Open" { Add-Other @{ check = 'OptionSensitivity'; model = $other; property = 'Rate'; outcome = 'NonDeterministic'; test = 'N.T.Options(option: "Rate")' } }
