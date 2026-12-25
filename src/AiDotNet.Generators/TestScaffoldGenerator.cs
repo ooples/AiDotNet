@@ -18561,9 +18561,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 16 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 4 };");
             }
-            else if (model.ClassName == "TabPFNNetwork")
+            else if (model.ClassName is "TabPFNNetwork" or "AutoIntNetwork" or "FTTransformerNetwork" or "GANDALFNetwork")
             {
-                // Transformer attention consumes [batch, features], not a bare feature vector.
+                // They read [rows, columns], not a bare feature vector, and refuse any column count but their own ten.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 10 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 10 };");
             }
