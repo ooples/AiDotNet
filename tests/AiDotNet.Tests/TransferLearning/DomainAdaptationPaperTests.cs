@@ -48,6 +48,129 @@ public class DomainAdversarialNeuralNetworkPaperTests
         Assert.Equal(0.01, DomainAdversarialNeuralNetwork<double>.AnnealedLearningRate(0.01, 0.0, 10.0, 0.75), 12);
         Assert.Equal(0.01 / Math.Pow(11.0, 0.75), DomainAdversarialNeuralNetwork<double>.AnnealedLearningRate(0.01, 1.0, 10.0, 0.75), 12);
     }
+
+    // Three full-batch epochs against the paper's equations written as plain loops, from the same starting weights:
+    // Eq. 9 (one mean per domain), momentum 0.9 for every layer, the lambda schedule for the feature extractor only and
+    // lambda = 1 for the domain classifier (Sec. 5.2.2). The network sees columns standardized over both domains.
+    [Fact]
+    public void Training_FollowsThePaperStepByStep()
+    {
+        const int n = 6, d = 2, h = 3, c = 2, epochs = 3;
+        var random = new Random(5);
+        var source = new Matrix<double>(n, d);
+        var target = new Matrix<double>(n, d);
+        var labels = new Vector<double>(n);
+        for (int i = 0; i < n; i++)
+        {
+            labels[i] = i % 2;
+            for (int j = 0; j < d; j++)
+            {
+                source[i, j] = random.NextDouble() + labels[i];
+                target[i, j] = random.NextDouble() + labels[i] + 0.7;
+            }
+        }
+
+        double[] Fit(int count, double rate)
+        {
+            var model = new DomainAdversarialNeuralNetwork<double>(new DomainAdversarialNeuralNetworkOptions<double>
+            {
+                HiddenUnits = h, Epochs = count, BatchSize = n, LearningRate = rate, Seed = 3
+            });
+            model.TrainWithTargetDomain(source, labels, target);
+            return model.GetParameters().ToArray();
+        }
+
+        var scaledSource = new double[n, d];
+        var scaledTarget = new double[n, d];
+        for (int j = 0; j < d; j++)
+        {
+            var column = Enumerable.Range(0, n).SelectMany(i => new[] { source[i, j], target[i, j] }).ToArray();
+            double mean = column.Average();
+            double deviation = Math.Sqrt(column.Average(v => (v - mean) * (v - mean)));
+            for (int i = 0; i < n; i++)
+            {
+                scaledSource[i, j] = (source[i, j] - mean) / deviation;
+                scaledTarget[i, j] = (target[i, j] - mean) / deviation;
+            }
+        }
+
+        // A step too small to change a double leaves the starting weights:
+        // hidden bias, hidden weights [d, h], output bias, output weights [h, c], domain bias, domain weights [h].
+        var w = Fit(1, 1e-300);
+        const int hiddenBias = 0, hidden = h, outputBias = hidden + d * h, output = outputBias + c, domainBias = output + h * c, domain = domainBias + 1;
+        Assert.Equal(domain + h, w.Length);
+        var velocity = new double[w.Length];
+
+        for (int epoch = 0; epoch < epochs; epoch++)
+        {
+            double p = (double)epoch / epochs;
+            double rate = 0.5 / Math.Pow(1 + 10 * p, 0.75);
+            double lambda = 2 / (1 + Math.Exp(-10 * p)) - 1;
+            var g = new double[w.Length];
+            foreach (bool isTarget in new[] { false, true })
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    var x = isTarget ? scaledTarget : scaledSource;
+                    var f = new double[h];
+                    double domainLogit = w[domainBias];
+                    for (int k = 0; k < h; k++)
+                    {
+                        double sum = w[hiddenBias + k];
+                        for (int j = 0; j < d; j++) sum += x[i, j] * w[hidden + j * h + k];
+                        f[k] = 1 / (1 + Math.Exp(-sum));
+                        domainLogit += f[k] * w[domain + k];
+                    }
+
+                    double domainError = (1 / (1 + Math.Exp(-domainLogit)) - (isTarget ? 1 : 0)) / n;
+                    var toFeatures = new double[h];
+                    g[domainBias] += domainError;
+                    for (int k = 0; k < h; k++)
+                    {
+                        g[domain + k] += domainError * f[k];
+                        toFeatures[k] = -lambda * domainError * w[domain + k];
+                    }
+
+                    if (!isTarget)
+                    {
+                        var e = new double[c];
+                        for (int q = 0; q < c; q++)
+                        {
+                            double sum = w[outputBias + q];
+                            for (int k = 0; k < h; k++) sum += f[k] * w[output + k * c + q];
+                            e[q] = Math.Exp(sum);
+                        }
+                        double total = e.Sum();
+                        for (int q = 0; q < c; q++)
+                        {
+                            double error = (e[q] / total - (q == (int)labels[i] ? 1 : 0)) / n;
+                            g[outputBias + q] += error;
+                            for (int k = 0; k < h; k++)
+                            {
+                                g[output + k * c + q] += error * f[k];
+                                toFeatures[k] += error * w[output + k * c + q];
+                            }
+                        }
+                    }
+
+                    for (int k = 0; k < h; k++)
+                    {
+                        double error = toFeatures[k] * f[k] * (1 - f[k]);
+                        g[hiddenBias + k] += error;
+                        for (int j = 0; j < d; j++) g[hidden + j * h + k] += error * x[i, j];
+                    }
+                }
+            }
+            for (int i = 0; i < w.Length; i++)
+            {
+                velocity[i] = 0.9 * velocity[i] - rate * g[i];
+                w[i] += velocity[i];
+            }
+        }
+
+        var trained = Fit(epochs, 0.5);
+        for (int i = 0; i < w.Length; i++) Assert.Equal(w[i], trained[i], 10);
+    }
 }
 
 /// <summary>Equation-level checks of the CORAL loss and its gradients (Sun and Saenko 2016, Eqs. 1, 3 and 4).</summary>
@@ -301,6 +424,108 @@ public class DomainAdaptationTrainingContractTests
 
         Assert.Equal(0.865516, beta[0], 4);
         Assert.Equal(0.134484, beta[1], 4);
+    }
+
+    private static DomainAdaptationClassifierBase<double> Default(string name) => name switch
+    {
+        "DAN" => new DeepAdaptationNetwork<double>(new DeepAdaptationNetworkOptions<double> { Seed = 1 }),
+        "CORAL" => new DeepCoralClassifier<double>(new DeepCoralClassifierOptions<double> { Seed = 1 }),
+        "DANN" => new DomainAdversarialNeuralNetwork<double>(new DomainAdversarialNeuralNetworkOptions<double> { Seed = 1 }),
+        _ => throw new ArgumentOutOfRangeException(nameof(name)),
+    };
+
+    // Columns as tables have them: one in the hundreds, one in the thousandths, one constant. Seven rows in ten belong to
+    // class 0. The classes are far apart in the first two columns, so anything above 0.95 is easy, and 0.7 is the score of
+    // a model that names the most common class for every row.
+    private static (Matrix<double> X, Vector<double> Y, Matrix<double> Target) RawColumns()
+    {
+        const int rows = 200;
+        var random = new Random(9);
+        var x = new Matrix<double>(rows, 3);
+        var y = new Vector<double>(rows);
+        var target = new Matrix<double>(rows, 3);
+        for (int i = 0; i < rows; i++)
+        {
+            y[i] = i % 10 < 7 ? 0 : 1;
+            x[i, 0] = 600 + 500 * y[i] + 200 * random.NextDouble();
+            x[i, 1] = 0.002 + 0.004 * y[i] + 0.002 * random.NextDouble();
+            x[i, 2] = 1000;
+            target[i, 0] = x[i, 0] + 60;
+            target[i, 1] = x[i, 1] + 0.0004;
+            target[i, 2] = 1000;
+        }
+
+        return (x, y, target);
+    }
+
+    [Theory]
+    [InlineData("DAN", false)]
+    [InlineData("DAN", true)]
+    [InlineData("CORAL", false)]
+    [InlineData("CORAL", true)]
+    [InlineData("DANN", false)]
+    [InlineData("DANN", true)]
+    public void DefaultSettings_LearnFromColumnsOfAnySize(string name, bool withTarget)
+    {
+        var (x, y, target) = RawColumns();
+        var model = Default(name);
+        if (withTarget) model.TrainWithTargetDomain(x, y, target);
+        else model.Train(x, y);
+
+        double Accuracy(Matrix<double> rows)
+        {
+            var predicted = model.Predict(rows);
+            return Enumerable.Range(0, y.Length).Average(i => predicted[i] == y[i] ? 1.0 : 0.0);
+        }
+
+        Assert.True(Accuracy(x) > 0.95, $"{name}: {Accuracy(x):F3} of the source rows right; the most common class alone gives 0.700.");
+        if (withTarget) Assert.True(Accuracy(target) > 0.95, $"{name}: {Accuracy(target):F3} of the target rows right.");
+    }
+
+    // Multiplying a column by a power of two and training again must give the same answers, and so must a reloaded model.
+    [Theory]
+    [InlineData("DAN")]
+    [InlineData("CORAL")]
+    [InlineData("DANN")]
+    public void Predictions_DoNotDependOnTheUnitOfAColumn_AndSurviveLoading(string name)
+    {
+        var (x, y, target) = Data();
+        Matrix<double> InOtherUnits(Matrix<double> rows)
+        {
+            var changed = new Matrix<double>(rows.Rows, 2);
+            for (int i = 0; i < rows.Rows; i++)
+            {
+                changed[i, 0] = rows[i, 0] * 1024;
+                changed[i, 1] = rows[i, 1] / 1024;
+            }
+            return changed;
+        }
+
+        var model = Default(name);
+        model.TrainWithTargetDomain(x, y, target);
+        var other = Default(name);
+        other.TrainWithTargetDomain(InOtherUnits(x), y, InOtherUnits(target));
+
+        var expected = Flatten(model.PredictProbabilities(target));
+        var actual = Flatten(other.PredictProbabilities(InOtherUnits(target)));
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 9);
+
+        var loaded = Default(name);
+        loaded.Deserialize(other.Serialize());
+        Assert.Equal(actual, Flatten(loaded.PredictProbabilities(InOtherUnits(target))));
+    }
+
+    [Fact]
+    public void Train_ThatDiverges_SaysSoAndLeavesNoModel()
+    {
+        var (x, y, target) = Data();
+        var model = new DeepCoralClassifier<double>(new DeepCoralClassifierOptions<double> { Seed = 1, LearningRate = 1e200 });
+
+        var error = Assert.Throws<InvalidOperationException>(() => model.TrainWithTargetDomain(x, y, target));
+
+        Assert.Contains("diverged", error.Message);
+        Assert.False(model.IsDomainAdapted);
+        Assert.Throws<InvalidOperationException>(() => model.Predict(x));
     }
 }
 
