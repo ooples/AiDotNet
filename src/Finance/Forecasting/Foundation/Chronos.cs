@@ -66,6 +66,11 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
     private Random TrainingRandom => _trainingRandom ?? throw new InvalidOperationException("The Chronos network is not built.");
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
 
+    // The paper's AdamW when the caller gave no optimizer, built at the first step: its weight decay mask names this
+    // instance's own weights. Kept apart from _optimizer, which a copy takes over: the copy then trained with the
+    // original's moments, and its first step failed because none of its weights was in the original's mask.
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _paperOptimizer;
+
     /// <summary>
     /// Creates a Chronos-T5, randomly initialized as the official training does.
     /// </summary>
@@ -85,8 +90,8 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         _options.Validate();
         Options = _options;
         InitializeLayers();
-        _optimizer = optimizer ?? Core.CreateOptimizer();
-        SetBaseTrainOptimizer(_optimizer);
+        _optimizer = optimizer;
+        if (optimizer is not null) SetBaseTrainOptimizer(optimizer);
     }
 
     private ChronosT5<T> Core => _core ?? throw new InvalidOperationException("The Chronos network is not built.");
@@ -294,7 +299,7 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> target)
     {
         var windows = Windows(input, target);
-        var optimizer = _optimizer ?? throw new InvalidOperationException("The Chronos optimizer is not built.");
+        var optimizer = _optimizer ?? (_paperOptimizer ??= Core.CreateOptimizer());
         var random = TrainingRandom;
         var parameters = AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Layers.OfType<LayerBase<T>>().ToList());
         LastLoss = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(parameters,

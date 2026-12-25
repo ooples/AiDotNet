@@ -80,27 +80,29 @@ public class ChronosBoltBatchForecastTests
 
 public class ChronosPredictRawSeriesTests
 {
+    private static Chronos<double> Model() => new(
+        new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+            inputSize: 1, outputSize: 4),
+        new ChronosFinanceOptions<double>
+        {
+            DropoutRate = 0.0,
+            T5 = new ChronosT5Settings
+            {
+                ContextLength = ChronosFamilySeries.Length,
+                PredictionLength = 4,
+                ModelDim = 16,
+                FeedForwardDim = 32,
+                KeyValueDim = 8,
+                NumHeads = 2,
+                NumLayers = 1,
+                NumSamples = 3,
+            },
+        });
+
     [Fact]
     public void Predict_AcceptsRawSeries_AndMatchesForecast()
     {
-        var model = new Chronos<double>(
-            new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
-                inputSize: 1, outputSize: 4),
-            new ChronosFinanceOptions<double>
-            {
-                DropoutRate = 0.0,
-                T5 = new ChronosT5Settings
-                {
-                    ContextLength = ChronosFamilySeries.Length,
-                    PredictionLength = 4,
-                    ModelDim = 16,
-                    FeedForwardDim = 32,
-                    KeyValueDim = 8,
-                    NumHeads = 2,
-                    NumLayers = 1,
-                    NumSamples = 3,
-                },
-            });
+        var model = Model();
         var input = ChronosFamilySeries.Batch(0, 1);
 
         var predicted = model.Predict(input);
@@ -108,5 +110,24 @@ public class ChronosPredictRawSeriesTests
 
         Assert.Equal(new[] { 2, 4 }, predicted.Shape.ToArray());
         Assert.Equal(forecast.ToArray(), predicted.ToArray());
+    }
+
+    [Fact]
+    public void ACopy_TrainsWithItsOwnOptimizer_AndLeavesTheOriginalAlone()
+    {
+        // The copy took over the original's optimizer, whose weight decay mask names the original's weights: its first
+        // step threw.
+        var input = ChronosFamilySeries.Batch(0, 1);
+        var target = new Tensor<double>(new[] { 2.1, 2.4, 2.6, 2.8, 51, 54, 56, 58 }, new[] { 2, 4 });
+        var original = Model();
+        original.Train(input, target);
+        var before = original.GetParameters().ToArray();
+
+        var copy = (Chronos<double>)original.Clone();
+        Assert.Equal(before, copy.GetParameters().ToArray());
+        copy.Train(input, target);
+
+        Assert.NotEqual(before, copy.GetParameters().ToArray());
+        Assert.Equal(before, original.GetParameters().ToArray());
     }
 }
