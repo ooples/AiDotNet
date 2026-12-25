@@ -13090,6 +13090,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, inputSize: 4, outputSize: 1))";
             }
+            else if (model.ClassName == "SACAgent" && model.TypeParameterCount == 1)
+            {
+                // SAC maximizes reward plus temperature times entropy, so the temperature must fit the size of the rewards
+                // (Haarnoja et al. 2018, Section 5.2: the reward scale is the one setting to tune per task). The bandit pays
+                // -1 and +1. At the default temperature of 1, which automatic tuning lowers to 0.79 in 800 updates, the best
+                // policy for that objective stays near the middle of the two arms, however well it is learned. 0.2 is the
+                // paper's reward scale of 5. The learning bound, the budget and the defaults stay unchanged.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.Models.Options.SACOptions<double> {{ InitialTemperature = 0.2 }})";
+            }
             else if (model.ClassName == "DecisionTransformerAgent" && model.TypeParameterCount == 1)
             {
                 // The paper's linear warmup runs over 10^5 updates (Chen et al. 2021, Appendix A), so across the
