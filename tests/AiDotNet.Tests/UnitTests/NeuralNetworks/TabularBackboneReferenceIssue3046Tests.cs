@@ -1,5 +1,9 @@
 using System.Reflection;
+using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Tabular;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -262,5 +266,103 @@ public class TabularBackboneReferenceIssue3046Tests
         model.SetParameters(values);
 
         Assert.Equal(values.ToArray(), model.GetParameters().ToArray());
+    }
+
+    /// <summary>TabM (Gorishniy et al. 2024): random signs only on the first input scalings, 1 elsewhere, and weights within 1/sqrt(inputs).</summary>
+    [Fact]
+    public void TabM_StartsAsInThePaper()
+    {
+        var layers = (BatchEnsembleLayer<double>[])Field(new TabMEnsembleLayer<double>(5, new[] { 16, 16 }, 1, 8), "_ensembleLayers");
+
+        var signs = layers[0].GetRVectors().ToArray();
+        Assert.All(signs, sign => Assert.Equal(1.0, Math.Abs(sign)));
+        Assert.Contains(-1.0, signs);
+        Assert.Contains(1.0, signs);
+        Assert.All(layers[1].GetRVectors().ToArray(), scale => Assert.Equal(1.0, scale));
+        Assert.All(layers[0].GetSVectors().ToArray(), scale => Assert.Equal(1.0, scale));
+        Assert.All(((Tensor<double>)Field(layers[0], "_weights")).ToArray(), w => Assert.InRange(Math.Abs(w), 0, 1 / Math.Sqrt(5)));
+        Assert.Equal(new[] { 8, 16, 1 }, ((Tensor<double>)Field(layers[2], "_weights")).Shape.ToArray());
+    }
+
+    [Fact]
+    public void TabM_EveryMemberUsesItsOwnScalingsBiasAndOutputWeights()
+    {
+        const int features = 3, hidden = 4, outputs = 2, members = 3, rows = 5;
+        var layer = new TabMEnsembleLayer<double>(features, new[] { hidden }, outputs, members, rankInitScale: 0.3);
+        var parts = (BatchEnsembleLayer<double>[])Field(layer, "_ensembleLayers");
+        var r = parts[0].GetRVectors();
+        var s = parts[0].GetSVectors();
+        Tensor<double> w0 = (Tensor<double>)Field(parts[0], "_weights"), b0 = (Tensor<double>)Field(parts[0], "_bias");
+        Tensor<double> w1 = (Tensor<double>)Field(parts[1], "_weights"), b1 = (Tensor<double>)Field(parts[1], "_bias");
+        var x = Sine(new[] { rows, features }, 1.0, 1.1);
+
+        var answers = layer.ForwardMembers(x);
+        var mean = layer.Forward(x);
+
+        Assert.Equal(new[] { rows * members, outputs }, answers.Shape.ToArray());
+        for (int row = 0; row < rows; row++)
+        {
+            for (int o = 0; o < outputs; o++)
+            {
+                double sum = 0;
+                for (int m = 0; m < members; m++)
+                {
+                    double answer = b1[m, o];
+                    for (int h = 0; h < hidden; h++)
+                    {
+                        double unit = 0;
+                        for (int f = 0; f < features; f++) unit += x[row, f] * r[m, f] * w0[f, h];
+                        answer += Math.Max(0, (unit * s[m, h]) + b0[m, h]) * w1[m, h, o];
+                    }
+
+                    Assert.Equal(answer, answers[(row * members) + m, o], 10);
+                    sum += answer;
+                }
+
+                Assert.Equal(sum / members, mean[row, o], 10);
+            }
+        }
+    }
+
+    [Fact]
+    public void TabM_TrainsOnTheMeanOfTheMembersLosses()
+    {
+        const int members = 4, rows = 6;
+        var model = new TabMNetwork<double>(
+            new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 3, outputSize: 1),
+            new TabMOptions<double> { NumEnsembleMembers = members, HiddenDimensions = new[] { 8 }, DropoutRate = 0 });
+        var x = Sine(new[] { rows, 3 }, 1.0, 1.1);
+        var y = Sine(new[] { rows, 1 }, 2.0, 0.7);
+        var answers = ((TabMEnsembleLayer<double>)model.Layers[0]).ForwardMembers(x);
+        Assert.Equal(rows * members, answers.Shape[0]);
+        double expected = 0;
+        for (int row = 0; row < rows; row++)
+            for (int m = 0; m < members; m++) expected += Math.Pow(answers[(row * members) + m, 0] - y[row, 0], 2) / (rows * members);
+
+        model.Train(x, y);
+
+        Assert.Equal(expected, model.GetLastLoss(), 9);
+    }
+
+    /// <summary>Layers saved before each member had its own output weights keep their layout, so their weights still fit.</summary>
+    [Fact]
+    public void TabM_LayersOfEarlierFilesKeepTheirSharedOutput()
+    {
+        var saved = new Dictionary<string, object> { ["OutputDim"] = "2", ["NumMembers"] = "3", ["HiddenDimensions"] = "4" };
+        var earlier = (TabMEnsembleLayer<double>)DeserializationHelper.CreateLayerFromType<double>("TabMEnsembleLayer`1", new[] { 3 }, new[] { 2 }, saved);
+        Assert.True(earlier.HasEarlierLayout);
+        // Per layer: weights, one bias, and two scalings for each of the 3 members.
+        Assert.Equal((12 + 4 + 9 + 12) + (8 + 2 + 12 + 6), earlier.ParameterCount);
+        Assert.Equal("Shared", earlier.GetMetadata()["MemberOutputs"]);
+        var x = Sine(new[] { 4, 3 }, 1.0, 1.1);
+        var copy = (TabMEnsembleLayer<double>)earlier.Clone();
+        Assert.True(copy.HasEarlierLayout);
+        Assert.Equal(earlier.Forward(x).ToArray(), copy.Forward(x).ToArray());
+
+        var current = new TabMEnsembleLayer<double>(3, new[] { 4 }, 2, 3, featureEmbeddingDimension: 2);
+        var again = (TabMEnsembleLayer<double>)DeserializationHelper.CreateLayerFromType<double>("TabMEnsembleLayer`1", new[] { 3 }, new[] { 2 },
+            current.GetMetadata().ToDictionary(pair => pair.Key, pair => (object)pair.Value));
+        Assert.False(again.HasEarlierLayout);
+        Assert.Equal(current.ParameterCount, again.ParameterCount);
     }
 }

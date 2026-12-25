@@ -117,4 +117,82 @@ public class DeepARNetworkModelTests
         var b = restored.Predict(new Matrix<double>(6, 1));
         for (int h = 0; h < 6; h++) Assert.Equal(a[h], b[h]);
     }
+
+    // A window with mean -2, whose 1 + mean(z) is -1.
+    private static readonly double[] BelowZero = { -1, -3, -2, -2, -1, -3, -2, -2, -1, -3, -2, -2 };
+
+    // A slow wave around zero: about a third of its windows have a mean below -1.
+    private static DeepARModel<double> TrainedOnASignedSeries(out Vector<double> series)
+    {
+        series = new Vector<double>(120);
+        for (int i = 0; i < series.Length; i++) series[i] = 3 * Math.Sin(i * 0.1);
+        var model = new DeepARModel<double>(Small());
+        model.Train(new Matrix<double>(series.Length, 1), series);
+        return model;
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task SignedSeries_ForecastsEveryWindow_AndReloadsToTheSameForecasts()
+    {
+        await Task.Yield();
+        var model = TrainedOnASignedSeries(out var series);
+        var restored = new DeepARModel<double>(Small());
+        restored.Deserialize(model.Serialize());
+
+        for (int start = 0; start + 12 <= series.Length; start += 6)
+        {
+            var window = new Vector<double>(series.ToArray().Skip(start).Take(12).ToArray());
+            var forecast = model.Forecast(window, 2).ToArray();
+            Assert.All(forecast, v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+            Assert.Equal(forecast, restored.Forecast(window, 2).ToArray());
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task APayloadThatDoesNotNameItsScale_KeepsThePapers()
+    {
+        await Task.Yield();
+        byte[] current = TrainedOnASignedSeries(out _).Serialize();
+        byte[] earlier = NHiTSModelExactAnswerTests.WithoutStateFormat(current, DeepARModel<double>.ScaleMarker, 1);
+        var below = new Vector<double>(BelowZero);
+        var above = new Vector<double>(BelowZero.Select(v => -v).ToArray());
+        var model = new DeepARModel<double>(Small());
+
+        model.Deserialize(current);
+        double positive = model.Forecast(above, 1)[0];
+        Assert.False(double.IsNaN(model.Forecast(below, 1)[0]));
+
+        // The same weights with 1 + mean(z): equal on non-negative values, undefined below a mean of -1.
+        model.Deserialize(earlier);
+        Assert.Equal(positive, model.Forecast(above, 1)[0]);
+        Assert.Throws<ArgumentException>(() => model.Forecast(below, 1));
+
+        // Saving it again keeps that.
+        var again = new DeepARModel<double>(Small());
+        again.Deserialize(model.Serialize());
+        Assert.Throws<ArgumentException>(() => again.Forecast(below, 1));
+    }
+
+    [Fact]
+    public void Scale_AveragesMagnitudes_AndIsThePapersForNonNegativeData()
+    {
+        var network = new DeepARNetwork<double>(AiDotNet.Tensors.Engines.AiDotNetEngine.Current,
+            new System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<double>>(),
+            new DeepARConfiguration(0, 4, 1, 0.0, DeepARLikelihood.Gaussian, DeepARScaleHandling.PaperMean));
+        var windows = new double[2, 12];
+        var tensor = new Tensor<double>(new[] { 2, 12 });
+        for (int t = 0; t < 12; t++)
+        {
+            tensor[0, t] = windows[0, t] = -BelowZero[t];
+            tensor[1, t] = windows[1, t] = BelowZero[t];
+        }
+
+        // 1 + mean(z) is 3 and -1.
+        Assert.Throws<ArgumentException>(() => network.Scale(windows));
+        Assert.Throws<ArgumentException>(() => network.Scale(tensor));
+
+        network.ScalesByMagnitude = true;
+        Assert.Equal(new[] { 3.0, 3.0 }, network.Scale(windows));
+        Assert.Equal(new[] { 3.0, 3.0 }, network.Scale(tensor).ToArray());
+    }
 }

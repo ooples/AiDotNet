@@ -113,7 +113,7 @@ public partial class TabMNetwork<T> : TabularNeuralNetworkBase<T>
         // default matches plain Adam's, so nothing else about training changes. A declared
         // paper recipe still takes precedence over this default.
         _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, weightDecayOverride: _options.WeightDecay)
             ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
                 new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
@@ -133,14 +133,48 @@ public partial class TabMNetwork<T> : TabularNeuralNetworkBase<T>
         }
         else
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultTabMLayers(
-                Architecture,
-                numFeatures: Architecture.CalculatedInputSize,
-                hiddenDimensions: _options.HiddenDimensions,
-                numClasses: Architecture.OutputSize,
-                dropoutRate: _options.DropoutRate));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultTabMLayers(Architecture, _options));
         }
     }
+
+    // The ensemble whose members answer and learn on their own. Null for custom layers, and for files saved when the
+    // members shared one output layer: those were trained on the averaged answer and keep answering that way.
+    private TabMEnsembleLayer<T>? SeparateMembers()
+        => Layers.Count > 0 && Layers[0] is TabMEnsembleLayer<T> { HasEarlierLayout: false } ensemble ? ensemble : null;
+
+    // Every member's answer after the output activation: probabilities are averaged, not scores.
+    private Tensor<T> MemberAnswers(TabMEnsembleLayer<T> ensemble, Tensor<T> input)
+    {
+        var answers = ensemble.ForwardMembers(input);
+        for (int i = 1; i < Layers.Count; i++) answers = Layers[i].Forward(answers);
+        return answers;
+    }
+
+    /// <inheritdoc/>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+        => SeparateMembers() is { } ensemble ? ensemble.AverageMembers(MemberAnswers(ensemble, input)) : base.ForwardForTraining(input);
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Each member is trained on its own loss and the losses are averaged (Gorishniy et al. 2024). The loss of the averaged
+    /// answer would let the members make up for each other's errors, which overfits more.
+    /// </remarks>
+    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    {
+        if (SeparateMembers() is not { } ensemble || DefaultLossFunction is not LossFunctionBase<T> loss) return null;
+
+        int batch = input.Rank == 1 ? 1 : input.Shape[0];
+        return
+        [
+            new Training.TrainingObjective<T>([input, ensemble.RepeatForMembers(target, batch)], data =>
+            {
+                var answers = MemberAnswers(ensemble, data[0]);
+                return loss.ComputeTapeLoss(answers, AlignTargetToOutputShape(answers, data[1]));
+            })
+        ];
+    }
+
+    private protected override bool AccumulatesDeclaredObjective => SeparateMembers() is not null;
 
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
@@ -148,6 +182,8 @@ public partial class TabMNetwork<T> : TabularNeuralNetworkBase<T>
 
         return Accelerate(input, () =>
         {
+            if (SeparateMembers() is { } ensemble) return ensemble.AverageMembers(MemberAnswers(ensemble, input));
+
             Tensor<T> currentOutput = input;
             foreach (var layer in Layers)
             {
@@ -187,8 +223,6 @@ public partial class TabMNetwork<T> : TabularNeuralNetworkBase<T>
                 { "OutputDim", Architecture.OutputSize },
                 { "NumEnsembleMembers", _options.NumEnsembleMembers },
                 { "HiddenDimensions", _options.HiddenDimensions },
-                { "UseLayerNorm", _options.UseLayerNorm },
-                { "AverageEnsemble", _options.AverageEnsemble },
                 { "UseFeatureEmbeddings", _options.UseFeatureEmbeddings },
                 { "LayerCount", Layers.Count },
                 { "LayerTypes", Layers.Select(l => l.GetType().Name).ToArray() }

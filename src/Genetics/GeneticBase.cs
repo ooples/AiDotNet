@@ -321,6 +321,44 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
 
             return offspring;
         });
+
+        AddCrossoverOperator("Blend", BlendCrossover);
+    }
+
+    // Blend crossover (BLX-0.5) for real-valued genes: each gene of a child is drawn from the interval its parents span,
+    // widened by half its length on both sides. Swapping genes can only recombine values that exist already.
+    private ICollection<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>> BlendCrossover(
+        ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>> parent1,
+        ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>> parent2,
+        double rate)
+    {
+        var child1 = parent1.Clone() as ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>> ?? parent1;
+        var child2 = parent2.Clone() as ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>> ?? parent2;
+        var offspring = new List<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>> { child1, child2 };
+        if (Random.NextDouble() > rate) return offspring;
+
+        var genes1 = parent1.GetGenes().ToList();
+        var genes2 = parent2.GetGenes().ToList();
+        int shared = Math.Min(genes1.Count, genes2.Count);
+        double[] first = HostDoubles.Of(new Vector<T>(genes1.Take(shared).Select(gene => gene.Value)));
+        double[] second = HostDoubles.Of(new Vector<T>(genes2.Take(shared).Select(gene => gene.Value)));
+        for (int i = 0; i < shared; i++)
+        {
+            double low = Math.Min(first[i], second[i]);
+            double length = Math.Max(first[i], second[i]) - low;
+            first[i] = low + length * (2.0 * Random.NextDouble() - 0.5);
+            second[i] = low + length * (2.0 * Random.NextDouble() - 0.5);
+        }
+
+        child1.SetGenes(WithValues(genes1, first));
+        child2.SetGenes(WithValues(genes2, second));
+        return offspring;
+
+        static List<ModelParameterGene<T>> WithValues(List<ModelParameterGene<T>> genes, double[] values)
+            => HostDoubles.ToVector<T>(values).ToArray()
+                .Select((value, i) => new ModelParameterGene<T>(genes[i].Index, value))
+                .Concat(genes.Skip(values.Length))
+                .ToList();
     }
 
     /// <summary>
@@ -506,11 +544,15 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
         var predictionType = input.PredictionTypeOverride
             ?? PredictionTypeInference.InferFromTargets<T, TOutput>(inputData.YTrain);
 
-        var trainingSet = CalculateDataSetStatsForGenetics(
-            model, inputData.XTrain, inputData.YTrain, predictionType);
+        // A calculator built on the base class reads one set only, so the other one is not predicted and scored.
+        var scored = (FitnessCalculator as FitnessCalculatorBase<T, TInput, TOutput>)?.PreferredDataSetType;
+        var trainingSet = scored is null or DataSetType.Training
+            ? CalculateDataSetStatsForGenetics(model, inputData.XTrain, inputData.YTrain, predictionType)
+            : new DataSetStats<T, TInput, TOutput>();
 
         DataSetStats<T, TInput, TOutput>? validationSet = null;
-        if (inputData.XValidation != null && InputHelper<T, TInput>.GetInputSize(inputData.XValidation) > 0)
+        if (scored is null or DataSetType.Validation
+            && inputData.XValidation != null && InputHelper<T, TInput>.GetInputSize(inputData.XValidation) > 0)
         {
             validationSet = CalculateDataSetStatsForGenetics(
                 model, inputData.XValidation, inputData.YValidation, predictionType);
@@ -628,13 +670,14 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
     // this run so a subsequent standalone call cannot reuse it.
     private (TInput Input, TOutput Output)? _testingData;
 
-    internal EvolutionStats<T, TInput, TOutput> Evolve(int generations, OptimizationInputData<T, TInput, TOutput> data)
+    internal EvolutionStats<T, TInput, TOutput> Evolve(int generations, OptimizationInputData<T, TInput, TOutput> data,
+        Func<EvolutionStats<T, TInput, TOutput>, bool>? stopCriteria = null)
     {
         var previous = _testingData;
         _testingData = (data.XTest, data.YTest);
         try
         {
-            return Evolve(generations, data.XTrain, data.YTrain, data.XValidation, data.YValidation);
+            return Evolve(generations, data.XTrain, data.YTrain, data.XValidation, data.YValidation, stopCriteria);
         }
         finally
         {
