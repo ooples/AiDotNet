@@ -694,6 +694,16 @@ public class LogisticRegressionReferenceTests
         var actual = loaded.PredictProbabilities(x);
         for (int i = 0; i < 60; i++)
             for (int c = 0; c < classes; c++) Assert.Equal(expected[i, c], actual[i, c], 12);
+        if (!multinomial)
+        {
+            // What Predict of those builds returned: the sigmoid of w'x + b, now the second column.
+            for (int i = 0; i < 60; i++)
+            {
+                double score = model.Coefficients[0] * x[i, 0] + model.Coefficients[1] * x[i, 1] + model.Intercept;
+                Assert.Equal(1 / (1 + Math.Exp(-score)), actual[i, 1], 12);
+            }
+        }
+
         Assert.Null(loaded.Converged);
 
         var again = new LogisticRegression<double>();
