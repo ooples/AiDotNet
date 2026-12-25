@@ -1563,6 +1563,8 @@ public sealed class ForecasterHalfPrecisionTests
 
         var exact = Create<double>(name, epochs);
         exact.Train(Times<double>(90, i => i), new Vector<double>(Array.ConvertAll(series, value => (double)value)));
+        Assert.All(exact.Forecast(new Vector<double>(Array.ConvertAll(series, value => (double)value)), 2).ToArray(),
+            value => Assert.InRange(value, 55000, 65504));
         ShareWeights(half, exact);
 
         double[] expected = exact.Forecast(new Vector<double>(Array.ConvertAll(series, value => (double)value)), 2).ToArray();

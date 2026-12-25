@@ -622,16 +622,16 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
         for (int i = 0; i < trainN; i++)
             series.Add(_trainingSeries[i]);
 
-        int firstCol = input.Columns > 0 ? 0 : -1;
+        double[]? times = input.Columns > 0 ? ArimaEstimation.ToDoubles(input.GetColumn(0)) : null;
 
         for (int i = 0; i < n; i++)
         {
             // Resolve the target time index. If the caller passed real time
             // indices in the first column, use them; otherwise fall back to i.
             int targetIdx;
-            if (firstCol >= 0)
+            if (times is not null)
             {
-                double asDouble = NumOps.ToDouble(input[i, firstCol]);
+                double asDouble = times[i];
                 targetIdx = asDouble >= 0 && asDouble < int.MaxValue
                     ? (int)asDouble
                     : i;
