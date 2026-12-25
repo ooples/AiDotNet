@@ -295,11 +295,11 @@ public class UnreadOptionsRatchetTests
     /// predecessor's and apply the existing rule. What is NOT straightforward is where to write
     /// the result. The supervised path addresses a layer's weights as
     /// <c>post * preSize + pre</c> into the flat vector from <c>GetParameters</c>, but a
-    /// <c>SpikingLayer</c> stack of (6,5), (5,5) and a 3-wide readout reports 204 parameters
-    /// where synaptic weights and biases alone account for roughly 80, and running a simulation
-    /// moves that vector by 1.5 with no weight update applied at all. So the vector carries
-    /// neuron-model and membrane state alongside the synapses, and a plain flat index would write
-    /// STDP deltas into the neuron model -- silently, and in a direction nothing would report.
+    /// <c>SpikingLayer</c> stores its weights as [inputs, outputs], follows them with the bias, and
+    /// ends the vector with the neurons' state (membrane potential, refractory countdown and spikes),
+    /// so running a simulation moves the vector with no weight update applied at all. A plain flat
+    /// index would write STDP deltas to the wrong synapses -- silently, and in a direction nothing
+    /// would report.
     /// </para>
     /// <para>
     /// The unblock is therefore not the rule but the addressing: <c>SpikingLayer</c> needs to

@@ -133,6 +133,21 @@ public class ChatterboxOptionContextTests
     }
 
     [Fact]
+    public void ACloneTrainsItsOwnLanguageModel()
+    {
+        // The AdamW masks name T3's tensors, some of which have no values yet; a clone's kept naming replaced ones.
+        using var model = Create(ChatterboxFixture.Options());
+        Assert.True(TtsPaperNumerics.IsFinite(model.Train(Sample(model))));
+        using var clone = (Chatterbox<double>)model.Clone();
+        var source = model.LanguageModelLayers.SelectMany(layer => layer.GetParameters()).ToArray();
+        Assert.Equal(source, clone.LanguageModelLayers.SelectMany(layer => layer.GetParameters()).ToArray());
+        clone.SetTrainingMode(true);
+        Assert.True(TtsPaperNumerics.IsFinite(clone.Train(Sample(clone))));
+        Assert.NotEqual(source, clone.LanguageModelLayers.SelectMany(layer => layer.GetParameters()).ToArray());
+        Assert.Equal(source, model.LanguageModelLayers.SelectMany(layer => layer.GetParameters()).ToArray());
+    }
+
+    [Fact]
     public void NativeT3WarmupAdvancesPerTrainingBatch()
     {
         var options = ChatterboxFixture.Options(); options.LearningRate = 0.001; options.WeightDecay = 0;
