@@ -1879,10 +1879,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// mode (<c>WorldSize &gt; 1</c>), shards validation batches across ranks and reduces the sample-weighted global
     /// loss via <c>AllReduce(Sum)</c>. The model's training mode is restored afterwards.
     /// </summary>
+    /// <param name="options">The streaming options with the validation loader.</param>
+    /// <param name="globalStep">The optimizer step to log the loss at.</param>
+    /// <param name="monitorSessionId">The monitor session, or null to log nothing.</param>
+    /// <param name="scored">Gets the targets and predictions of the same batches, for a fitness calculator, or null.</param>
     private async Task<T> EvaluateStreamingValidationAsync(
         StreamingTrainingOptions<T, TInput, TOutput> options,
         long globalStep,
-        string? monitorSessionId)
+        string? monitorSessionId,
+        HeldOutRows? scored = null)
     {
         var numOps = MathHelper.GetNumericOperations<T>();
         var model = _model ?? throw new InvalidOperationException("Validation requires a configured model.");
@@ -1948,6 +1953,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     && stackedX is TInput batchX && stackedY is TOutput batchY)
                 {
                     batchLoss = SampleLoss(model, lossFunction, batchX, batchY);
+                    scored?.Predict(model, batchX, batchY, oneSample: false);
                 }
                 else
                 {
@@ -1956,6 +1962,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         .Select((input, i) => SampleLoss(model, lossFunction, input, processedOutputs[i]))
                         .ToArray();
                     batchLoss = AiDotNetEngine.Current.TensorMean(Vector<T>.FromArray(sampleLosses).AsTensor());
+                    for (int i = 0; scored is not null && i < processedInputs.Length; i++)
+                        scored.Predict(model, processedInputs[i], processedOutputs[i], oneSample: true);
                 }
 
                 batchLosses.Add(batchLoss);

@@ -1179,10 +1179,41 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         }
 
         bool chosen = !UsesDefaultFitness;
+        if (!chosen && !_scoreIsNegated && PredictsClassLabels(result.BestSolution))
+        {
+            // The default score of a classifier is its accuracy; what is judged is the share of wrong labels.
+            error = NumOps.Subtract(NumOps.One, result.BestFitnessScore);
+            return true;
+        }
+
         error = _scoreIsNegated || (chosen && FitnessCalculator.IsHigherScoreBetter)
             ? NumOps.Negate(result.BestFitnessScore)
             : result.BestFitnessScore;
         return chosen || _scoreIsNegated;
+    }
+
+    /// <summary>The calculator's score of predictions made elsewhere, whichever of the data sets it reads.</summary>
+    internal T ScorePredictions(
+        IFitnessCalculator<T, TInput, TOutput> calculator, IFullModel<T, TInput, TOutput> model,
+        TInput inputs, TOutput targets, TOutput predictions)
+    {
+        targets = PredictionTargetOf(model, targets);
+        var stats = SurvivalStats.TryScore(model, inputs, targets, predictions)
+            ?? StatsOfPredictions(inputs, targets, predictions, PredictionTypeInference.InferFromTargets<T, TOutput>(targets));
+        stats.HoldsClassLabels = PredictsClassLabels(model);
+        return calculator.CalculateFitnessScore(new ModelEvaluationData<T, TInput, TOutput>
+        {
+            TrainingSet = stats,
+            ValidationSet = stats,
+            TestSet = stats,
+        });
+    }
+
+    /// <summary>Whether the predictions of the model are class labels, which are right or wrong but not near.</summary>
+    internal static bool PredictsClassLabels(IFullModel<T, TInput, TOutput>? model)
+    {
+        while (model is DistributedTraining.IShardedModel<T, TInput, TOutput> sharded) model = sharded.WrappedModel;
+        return model is IClassifier<T>;
     }
 
     /// <summary>Scores with <paramref name="calculator"/> until the returned action puts the previous one back.</summary>
@@ -1580,7 +1611,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             return survivalSet;
         }
 
-        return StatsOfPredictions(X, y, predictions, predictionType);
+        var stats = StatsOfPredictions(X, y, predictions, predictionType);
+        stats.HoldsClassLabels = PredictsClassLabels(model);
+        return stats;
     }
 
     /// <summary>
