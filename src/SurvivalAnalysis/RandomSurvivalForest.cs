@@ -151,37 +151,36 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
 
         // Build trees
         _trees = new List<SurvivalTree>();
-        var leafHazards = new List<Tensor<T>>();
-        var leafSurvival = new List<Tensor<T>>();
+        double[] values = features.Cast<double>().ToArray();
+        var columns = new double[p][];
+        for (int column = 0; column < p; column++)
+        {
+            columns[column] = new double[n];
+            for (int row = 0; row < n; row++)
+            {
+                // A missing value goes right at every split, so it sorts behind all others
+                double value = values[row * p + column];
+                columns[column][row] = double.IsNaN(value) ? double.PositiveInfinity : value;
+            }
+        }
 
+        var growing = new Growing(columns, timeTensor.Cast<double>().ToArray(), events.ToArray(),
+            TrainedEventTimes.Length == 0 ? Array.Empty<double>() : TrainedEventTimes.AsTensor().Cast<double>().ToArray());
         for (int t = 0; t < NumTrees; t++)
         {
-            var sampleX = features;
-            var sampleTimes = timeTensor;
-            var sampleEvents = eventTensor;
-
+            int[] rows = Enumerable.Range(0, n).ToArray();
             if (Bootstrap)
             {
-                // Bootstrap sample
-                var bootstrapIndices = new int[n];
-                for (int i = 0; i < n; i++)
-                    bootstrapIndices[i] = _random.Next(n);
-
-                var rows = new Tensor<int>(bootstrapIndices, new[] { n });
-                sampleX = engine.TensorIndexSelect(features, rows, 0);
-                sampleTimes = engine.TensorIndexSelect(timeTensor, rows, 0);
-                sampleEvents = engine.TensorIndexSelect(eventTensor, rows, 0);
+                for (int i = 0; i < n; i++) rows[i] = _random.Next(n);
             }
 
-            // Build tree
-            var tree = BuildTree(engine, sampleX, sampleTimes, sampleEvents, 0, leafHazards, leafSurvival);
-            _trees.Add(tree);
+            _trees.Add(BuildTree(growing, rows, 0));
         }
 
         if (TrainedEventTimes.Length > 0)
         {
-            _leafCumulativeHazards = engine.TensorStack(leafHazards.ToArray(), 0).ToMatrix();
-            _leafSurvival = engine.TensorStack(leafSurvival.ToArray(), 0).ToMatrix();
+            _leafCumulativeHazards = ToMatrix(growing.LeafHazards);
+            _leafSurvival = ToMatrix(growing.LeafSurvival);
 
             // Baseline survival: the ensemble survival averaged over the training subjects
             // Use internal method to avoid EnsureFitted() check during fitting
@@ -195,303 +194,116 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         }
     }
 
-    /// <summary>
-    /// Recursively builds a survival tree on the node's samples.
-    /// </summary>
-    /// <remarks>
-    /// A node is split on the feature and threshold that maximise the two-sample log-rank statistic
-    /// (Ishwaran et al. 2008, Section 3; the statistic scikit-survival's LogrankCriterion uses). A node
-    /// whose candidate splits all have zero log-rank variance (for example, all censored) is a leaf.
-    /// </remarks>
-    private SurvivalTree BuildTree(
-        IEngine engine, Tensor<T> x, Tensor<T> times, Tensor<T> events, int depth,
-        List<Tensor<T>> leafHazards, List<Tensor<T>> leafSurvival)
+    /// <summary>The training data in columns and the leaves found so far.</summary>
+    private sealed class Growing
     {
-        int n = x.Shape[0];
+        public Growing(double[][] columns, double[] times, int[] events, double[] eventTimes)
+        {
+            Columns = columns;
+            Times = times;
+            Events = events;
+            EventTimes = eventTimes;
+        }
 
-        // Check stopping conditions
-        if (depth >= MaxDepth || n < 2 * MinSamplesLeaf)
-            return CreateLeafNode(engine, times, events, leafHazards, leafSurvival);
+        public double[][] Columns { get; }
 
-        // A node without events cannot be split by the log-rank statistic
-        if (!NumOps.GreaterThan(engine.TensorSum(events), NumOps.Zero))
-            return CreateLeafNode(engine, times, events, leafHazards, leafSurvival);
+        public double[] Times { get; }
 
-        // Select random features
-        var featureIndices = Enumerable.Range(0, x.Shape[1]).OrderBy(_ => _random.Next()).Take(MaxFeatures).ToArray();
+        public int[] Events { get; }
 
-        // Find best split using log-rank statistic
-        var split = FindBestSplit(engine, x, times, events, featureIndices);
+        /// <summary>The distinct event times of the whole training data, at which every leaf's curves are stored.</summary>
+        public double[] EventTimes { get; }
 
-        // If no valid split found, create leaf
-        if (split is null)
-            return CreateLeafNode(engine, times, events, leafHazards, leafSurvival);
+        public List<double[]> LeafHazards { get; } = new();
 
-        var (feature, threshold) = split.Value;
-        var column = engine.TensorSelect(x, 1, feature);
-        var goesLeft = engine.TensorLessEqual(column, Tensor<T>.CreateDefault(new[] { n }, threshold));
-        var leftRows = Positions(engine, goesLeft);
-        var rightRows = Positions(engine, engine.TensorSubtract(Tensor<T>.CreateDefault(new[] { n }, NumOps.One), goesLeft));
+        public List<double[]> LeafSurvival { get; } = new();
+    }
 
-        // Recursively build children
-        var leftChild = BuildTree(
-            engine,
-            engine.TensorIndexSelect(x, leftRows, 0),
-            engine.TensorIndexSelect(times, leftRows, 0),
-            engine.TensorIndexSelect(events, leftRows, 0),
-            depth + 1,
-            leafHazards,
-            leafSurvival);
-        var rightChild = BuildTree(
-            engine,
-            engine.TensorIndexSelect(x, rightRows, 0),
-            engine.TensorIndexSelect(times, rightRows, 0),
-            engine.TensorIndexSelect(events, rightRows, 0),
-            depth + 1,
-            leafHazards,
-            leafSurvival);
+    /// <summary>
+    /// Grows a tree on the given rows: each node tries a random selection of features and takes the split with the
+    /// largest log-rank statistic (<see cref="LogRankSplitRule"/>).
+    /// </summary>
+    private SurvivalTree BuildTree(Growing growing, int[] rows, int depth)
+    {
+        int n = rows.Length;
 
+        // A node without events cannot be split by the log-rank statistic.
+        if (depth >= MaxDepth || n / 2 < MinSamplesLeaf || !Array.Exists(rows, row => growing.Events[row] != 0))
+        {
+            return CreateLeaf(growing, rows);
+        }
+
+        int[] features = Enumerable.Range(0, growing.Columns.Length).OrderBy(_ => _random.Next()).Take(MaxFeatures).ToArray();
+        LogRankSplit? best = null;
+        int bestFeature = -1;
+        int[] bestOrder = rows;
+        foreach (int feature in features)
+        {
+            double[] column = growing.Columns[feature];
+            double[] values = Array.ConvertAll(rows, row => column[row]);
+            var order = (int[])rows.Clone();
+            Array.Sort(values, order);
+            var split = LogRankSplitRule.FindBest(values, Array.ConvertAll(order, row => growing.Times[row]),
+                Array.ConvertAll(order, row => growing.Events[row]), MinSamplesLeaf);
+
+            // The first of equally good features wins; the share allows for rounding.
+            if (split is LogRankSplit found && (best is not LogRankSplit current || found.Statistic > current.Statistic * (1 + 1e-10)))
+            {
+                best = split;
+                bestFeature = feature;
+                bestOrder = order;
+            }
+        }
+
+        if (best is not LogRankSplit chosen)
+        {
+            return CreateLeaf(growing, rows);
+        }
+
+        // In T the midpoint can round up to the value on the right, whose rows would then go left.
+        double right = growing.Columns[bestFeature][bestOrder[chosen.LeftCount]];
+        T threshold = NumOps.FromDouble(chosen.Threshold);
+        if (!(NumOps.ToDouble(threshold) < right))
+        {
+            threshold = NumOps.FromDouble(chosen.LeftValue);
+        }
+
+        var leftRows = new int[chosen.LeftCount];
+        var rightRows = new int[n - chosen.LeftCount];
+        Array.Copy(bestOrder, leftRows, leftRows.Length);
+        Array.Copy(bestOrder, leftRows.Length, rightRows, 0, rightRows.Length);
         return new SurvivalTree
         {
             IsLeaf = false,
-            SplitFeature = feature,
+            SplitFeature = bestFeature,
             SplitThreshold = threshold,
-            Left = leftChild,
-            Right = rightChild
+            Left = BuildTree(growing, leftRows, depth + 1),
+            Right = BuildTree(growing, rightRows, depth + 1)
         };
     }
 
-    /// <summary>
-    /// Upper bound on the elements of one [samples x event times] block in <see cref="FindBestSplit"/>; the
-    /// event-time axis is processed in blocks of at most this many elements so a split search needs memory
-    /// proportional to the node size, not to the node size times its number of event times.
-    /// </summary>
-    internal int SplitBlockElements { get; set; } = 1 << 20;
-
-    /// <summary>
-    /// Finds the split with the largest log-rank statistic over the candidate features.
-    /// </summary>
-    /// <returns>The feature and threshold, or null when no split is admissible.</returns>
-    /// <remarks>
-    /// For every feature the node is sorted once by the feature value, and the risk-set and death counts of
-    /// each candidate left child come from cumulative sums over the sorted samples, so all thresholds
-    /// (midpoints between distinct values) are scored at once. The log-rank numerator and variance are sums over
-    /// the node's event times, so the event times are taken in blocks of at most
-    /// <see cref="SplitBlockElements"/> / n and each block's [n x block] cumulative sums are added to the
-    /// per-candidate totals: memory stays O(n) per block instead of O(n k). Candidates are compared in feature
-    /// order and then threshold order, and the first maximum wins.
-    /// </remarks>
-    private (int Feature, T Threshold)? FindBestSplit(
-        IEngine engine, Tensor<T> x, Tensor<T> times, Tensor<T> events, int[] featureIndices)
+    /// <summary>One curve per row, in the model's number type.</summary>
+    private static Matrix<T> ToMatrix(List<double[]> curves)
     {
-        int n = x.Shape[0];
-        int candidates = n - 1;
+        int width = curves[0].Length;
+        var values = new double[curves.Count * width];
+        for (int i = 0; i < curves.Count; i++) curves[i].CopyTo(values, i * width);
+        return new Tensor<double>(values, new[] { curves.Count, width }).Cast<T>().ToMatrix();
+    }
 
-        // Event times of this node; other times contribute nothing to the statistic.
-        var nodeEventTimes = UniqueEventTimes(engine, times, events);
-        int k = nodeEventTimes.Length;
-        int blockWidth = Math.Max(1, Math.Min(k, SplitBlockElements / Math.Max(1, n)));
-
-        // Left-child sizes 1..n-1 that keep both children at MinSamplesLeaf or more.
-        var leftSizes = engine.TensorArange<T>(1, n, 1);
-        var sizeAllowed = engine.TensorMultiply(
-            engine.TensorGreaterThan(leftSizes, NumOps.FromDouble(MinSamplesLeaf - 0.5)),
-            engine.TensorLessThan(leftSizes, NumOps.FromDouble(n - MinSamplesLeaf + 0.5)));
-        var inadmissible = Tensor<T>.CreateDefault(new[] { candidates }, NumOps.FromDouble(-1.0));
-        T zero = NumOps.Zero;
-
-        var scores = new List<Tensor<T>>();
-        var sortedColumns = new List<Tensor<T>>();
-        foreach (int feature in featureIndices)
+    /// <summary>Makes a terminal node with the Nelson-Aalen and Kaplan-Meier curves of its rows.</summary>
+    private SurvivalTree CreateLeaf(Growing growing, int[] rows)
+    {
+        if (growing.EventTimes.Length == 0)
         {
-            var (sortedValues, order) = engine.TensorSort(engine.TensorSelect(x, 1, feature), 0, false);
-            sortedColumns.Add(sortedValues);
-            var sortedTimes = engine.Reshape(engine.TensorIndexSelect(times, order, 0), new[] { n, 1 });
-            var sortedEvents = engine.Reshape(engine.TensorIndexSelect(events, order, 0), new[] { n, 1 });
-
-            var numerator = new Tensor<T>(new[] { candidates });
-            var variance = new Tensor<T>(new[] { candidates });
-            for (int start = 0; start < k; start += blockWidth)
-            {
-                int width = Math.Min(blockWidth, k - start);
-                int[] grid = { n, width };
-                var eventGrid = engine.TensorBroadcastTo(
-                    engine.Reshape(engine.TensorNarrow(nodeEventTimes, 0, start, width), new[] { 1, width }), grid);
-                var timeGrid = engine.TensorBroadcastTo(sortedTimes, grid);
-
-                // Risk set and deaths of the first i + 1 sorted samples at this block's event times.
-                var cumulativeRisk = engine.TensorCumSum(engine.TensorGreaterEqual(timeGrid, eventGrid), 0);
-                var cumulativeDeaths = engine.TensorCumSum(
-                    engine.TensorMultiply(engine.TensorEquals(timeGrid, eventGrid), engine.TensorBroadcastTo(sortedEvents, grid)), 0);
-
-                int[] candidateGrid = { candidates, width };
-                var atRisk = engine.TensorBroadcastTo(engine.TensorNarrow(cumulativeRisk, 0, n - 1, 1), candidateGrid);
-                var deaths = engine.TensorBroadcastTo(engine.TensorNarrow(cumulativeDeaths, 0, n - 1, 1), candidateGrid);
-                var leftAtRisk = engine.TensorNarrow(cumulativeRisk, 0, 0, candidates);
-                var leftDeaths = engine.TensorNarrow(cumulativeDeaths, 0, 0, candidates);
-
-                var (blockNumerator, blockVariance) = LogRankTerms(engine, leftAtRisk, leftDeaths, atRisk, deaths);
-                numerator = engine.TensorAdd(numerator, blockNumerator);
-                variance = engine.TensorAdd(variance, blockVariance);
-            }
-
-            // |Z| where the variance is positive, the threshold separates distinct values and both
-            // children are large enough; -1 marks an inadmissible candidate.
-            var (statistic, hasVariance) = LogRankFromTerms(engine, numerator, variance);
-            var distinct = engine.TensorGreaterThan(engine.TensorDiff(sortedValues, 1, 0), zero);
-            var admissible = engine.TensorMultiply(engine.TensorMultiply(hasVariance, distinct), sizeAllowed);
-            scores.Add(engine.TensorWhere(admissible, statistic, inadmissible));
+            return new SurvivalTree { IsLeaf = true, LeafIndex = -1, SplitThreshold = NumOps.Zero };
         }
 
-        var allScores = engine.Concat(scores, 0);
-        int best = engine.TensorArgMax(allScores, 0).ToArray()[0];
-        if (NumOps.LessThan(allScores.ToArray()[best], NumOps.Zero))
-            return null;
-
-        int featurePosition = best / candidates;
-        int leftSize = best % candidates + 1;
-        T[] bestValues = sortedColumns[featurePosition].ToArray();
-        T threshold = NumOps.Divide(
-            NumOps.Add(bestValues[leftSize - 1], bestValues[leftSize]), NumOps.FromDouble(2.0));
-
-        return (featureIndices[featurePosition], threshold);
-    }
-
-    /// <summary>
-    /// Two-sample log-rank statistic |Z| of candidate left children from their risk-set counts.
-    /// </summary>
-    /// <param name="engine">The engine.</param>
-    /// <param name="leftAtRisk">Y_L, the number at risk in the left child at each event time, [c, k].</param>
-    /// <param name="leftDeaths">d_L, the deaths in the left child at each event time, [c, k].</param>
-    /// <param name="atRisk">Y, the number at risk in the node, [c, k].</param>
-    /// <param name="deaths">d, the deaths in the node, [c, k].</param>
-    /// <returns>|Z| = |sum(d_L - d Y_L / Y)| / sqrt(sum(Y_L/Y (1 - Y_L/Y) (Y - d)/(Y - 1) d)) per candidate
-    /// (0 where that variance is zero), and 1 where the variance is positive.</returns>
-    private (Tensor<T> Statistic, Tensor<T> HasVariance) LogRankStatistic(
-        IEngine engine, Tensor<T> leftAtRisk, Tensor<T> leftDeaths, Tensor<T> atRisk, Tensor<T> deaths)
-    {
-        var (numerator, variance) = LogRankTerms(engine, leftAtRisk, leftDeaths, atRisk, deaths);
-        return LogRankFromTerms(engine, numerator, variance);
-    }
-
-    /// <summary>
-    /// The log-rank numerator sum(d_L - d Y_L / Y) and variance sum(Y_L/Y (1 - Y_L/Y) (Y - d)/(Y - 1) d) per
-    /// candidate, summed over the event times (columns) given; both are additive over event times.
-    /// </summary>
-    private (Tensor<T> Numerator, Tensor<T> Variance) LogRankTerms(
-        IEngine engine, Tensor<T> leftAtRisk, Tensor<T> leftDeaths, Tensor<T> atRisk, Tensor<T> deaths)
-    {
-        T one = NumOps.One;
-        int candidates = atRisk.Shape[0];
-        int[] candidateGrid = { candidates, atRisk.Shape[1] };
-
-        var ratio = engine.TensorDivide(leftAtRisk, engine.TensorClampMin(atRisk, one));
-        var numerator = engine.ReduceSum(
-            engine.TensorSubtract(leftDeaths, engine.TensorMultiply(deaths, ratio)), new[] { 1 }, keepDims: false);
-        var tieFactor = engine.TensorMultiply(
-            engine.TensorDivide(
-                engine.TensorMultiply(engine.TensorSubtract(atRisk, deaths), deaths),
-                engine.TensorClampMin(engine.TensorSubtractScalar(atRisk, one), one)),
-            engine.TensorGreaterThan(atRisk, one));
-        var spread = engine.TensorMultiply(
-            ratio, engine.TensorSubtract(Tensor<T>.CreateDefault(candidateGrid, one), ratio));
-        var variance = engine.ReduceSum(engine.TensorMultiply(spread, tieFactor), new[] { 1 }, keepDims: false);
-        return (numerator, variance);
-    }
-
-    /// <summary>
-    /// |Z| = |numerator| / sqrt(variance) per candidate (0 where the variance is zero), and 1 where the variance
-    /// is positive.
-    /// </summary>
-    private (Tensor<T> Statistic, Tensor<T> HasVariance) LogRankFromTerms(
-        IEngine engine, Tensor<T> numerator, Tensor<T> variance)
-    {
-        T one = NumOps.One;
-        int candidates = numerator.Length;
-        var hasVariance = engine.TensorGreaterThan(variance, NumOps.Zero);
-        var safeVariance = engine.TensorAdd(
-            engine.TensorMultiply(variance, hasVariance),
-            engine.TensorSubtract(Tensor<T>.CreateDefault(new[] { candidates }, one), hasVariance));
-        var statistic = engine.TensorMultiply(
-            engine.TensorDivide(engine.TensorAbs(numerator), engine.TensorSqrt(safeVariance)), hasVariance);
-        return (statistic, hasVariance);
-    }
-
-    /// <summary>
-    /// Computes the log-rank statistic |Z| for a split of the given subjects into two groups
-    /// (0 when the split carries no information, for example when every subject is censored).
-    /// </summary>
-    private T ComputeLogRankStatistic(Vector<T> times, Vector<int> events, int[] leftIndices, int[] rightIndices)
-    {
-        var engine = AiDotNetEngine.Current;
-        int left = leftIndices.Length;
-        int total = left + rightIndices.Length;
-        var members = new Tensor<int>(leftIndices.Concat(rightIndices).ToArray(), new[] { total });
-        var nodeTimes = engine.TensorIndexSelect(times.AsTensor(), members, 0);
-        var nodeEvents = engine.TensorIndexSelect(events.AsTensor().Cast<T>(), members, 0);
-        var eventTimes = UniqueEventTimes(engine, nodeTimes, nodeEvents);
-        if (eventTimes.Length == 0)
-            return NumOps.Zero;
-
-        var inLeft = engine.Concat(
-            new[] { Tensor<T>.CreateDefault(new[] { left }, NumOps.One), new Tensor<T>(new[] { total - left }) }, 0);
-        var (atRisk, deaths) = RiskSetCounts(engine, nodeTimes, nodeEvents, eventTimes);
-        var (leftAtRisk, leftDeaths) = RiskSetCounts(
-            engine, nodeTimes, engine.TensorMultiply(nodeEvents, inLeft), eventTimes, inLeft);
-        int k = eventTimes.Length;
-        var (statistic, _) = LogRankStatistic(
-            engine,
-            engine.Reshape(leftAtRisk, new[] { 1, k }),
-            engine.Reshape(leftDeaths, new[] { 1, k }),
-            engine.Reshape(atRisk, new[] { 1, k }),
-            engine.Reshape(deaths, new[] { 1, k }));
-        return statistic.ToArray()[0];
-    }
-
-    /// <summary>
-    /// Creates a leaf node with its Nelson-Aalen cumulative hazard and Kaplan-Meier survival
-    /// at the training event times (Ishwaran et al. 2008, equation 2).
-    /// </summary>
-    private SurvivalTree CreateLeafNode(
-        IEngine engine, Tensor<T> times, Tensor<T> events,
-        List<Tensor<T>> leafHazards, List<Tensor<T>> leafSurvival)
-    {
-        var eventTimes = TrainedEventTimes;
-        if (eventTimes is null || eventTimes.Length == 0)
-            return new SurvivalTree { IsLeaf = true, LeafIndex = -1, SplitThreshold = NumOps.Zero };
-
-        var (atRisk, deaths) = RiskSetCounts(engine, times, events, eventTimes.AsTensor());
-        var hazardIncrements = engine.TensorDivide(deaths, engine.TensorClampMin(atRisk, NumOps.One));
-        leafHazards.Add(engine.TensorCumSum(hazardIncrements, 0));
-        leafSurvival.Add(engine.TensorCumProd(
-            engine.TensorSubtract(Tensor<T>.CreateDefault(new[] { eventTimes.Length }, NumOps.One), hazardIncrements), 0));
-
-        return new SurvivalTree { IsLeaf = true, LeafIndex = leafHazards.Count - 1, SplitThreshold = NumOps.Zero };
-    }
-
-    /// <summary>
-    /// Number at risk (time &gt;= t) and number of deaths (time == t with an event) at each time t,
-    /// optionally counting only the subjects whose <paramref name="members"/> entry is 1.
-    /// </summary>
-    private (Tensor<T> AtRisk, Tensor<T> Deaths) RiskSetCounts(
-        IEngine engine, Tensor<T> times, Tensor<T> events, Tensor<T> at, Tensor<T>? members = null)
-    {
-        int n = times.Length;
-        int k = at.Length;
-        int[] grid = { n, k };
-        var timeGrid = engine.TensorBroadcastTo(engine.Reshape(times, new[] { n, 1 }), grid);
-        var atGrid = engine.TensorBroadcastTo(engine.Reshape(at, new[] { 1, k }), grid);
-        var eventGrid = engine.TensorBroadcastTo(engine.Reshape(events, new[] { n, 1 }), grid);
-
-        var atRiskIndicator = engine.TensorGreaterEqual(timeGrid, atGrid);
-        if (members is not null)
-            atRiskIndicator = engine.TensorMultiply(
-                atRiskIndicator, engine.TensorBroadcastTo(engine.Reshape(members, new[] { n, 1 }), grid));
-
-        var atRisk = engine.ReduceSum(atRiskIndicator, new[] { 0 }, keepDims: false);
-        var deaths = engine.ReduceSum(
-            engine.TensorMultiply(engine.TensorEquals(timeGrid, atGrid), eventGrid), new[] { 0 }, keepDims: false);
-        return (atRisk, deaths);
+        var (hazard, survival) = SurvivalForestCurves.Leaf(Array.ConvertAll(rows, row => growing.Times[row]),
+            Array.ConvertAll(rows, row => growing.Events[row]), growing.EventTimes);
+        growing.LeafHazards.Add(hazard);
+        growing.LeafSurvival.Add(survival);
+        return new SurvivalTree { IsLeaf = true, LeafIndex = growing.LeafHazards.Count - 1, SplitThreshold = NumOps.Zero };
     }
 
     /// <summary>
@@ -551,73 +363,55 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         var covariates = features is null
             ? new Matrix<T>(1, NumFeatures > 0 ? NumFeatures : 1)
             : ExtractCovariates(features);
-        return StepLookup(EnsembleCurves(covariates).Hazard, times, NumOps.Zero);
+        return StepLookup(EnsembleCurve(covariates, _leafCumulativeHazards), covariates.Rows, times, NumOps.Zero);
     }
 
     private Matrix<T> PredictSurvivalProbabilityInternal(Matrix<T> x, Vector<T> times)
     {
         // Average of the terminal-node Kaplan-Meier curves, as a step function of time.
-        return StepLookup(EnsembleCurves(x).Survival, times, NumOps.One);
+        return StepLookup(EnsembleCurve(x, _leafSurvival), x.Rows, times, NumOps.One);
     }
 
     /// <summary>
-    /// Ensemble cumulative hazard and survival of each subject at the training event times, [n, K] each.
+    /// The mean over the trees of the curve in the leaf that each subject reaches, at the training event times, [n, K].
+    /// Null when the forest has no leaf curves because no training subject had the event.
     /// </summary>
-    private (Tensor<T> Hazard, Tensor<T> Survival) EnsembleCurves(Matrix<T> x)
+    private Tensor<T>? EnsembleCurve(Matrix<T> x, Matrix<T>? leafCurves)
     {
-        var engine = AiDotNetEngine.Current;
         var trees = _trees ?? throw new InvalidOperationException("_trees is null where it is required.");
-        int n = x.Rows;
         int k = TrainedEventTimes?.Length ?? 0;
-        var hazardSum = new Tensor<T>(new[] { n, k });
-        var survivalSum = new Tensor<T>(new[] { n, k });
+        if (k == 0 || x.Rows == 0 || leafCurves is null)
+            return null;
 
-        if (k == 0 || n == 0 || _leafCumulativeHazards is null || _leafSurvival is null)
-            return (hazardSum, Tensor<T>.CreateDefault(new[] { n, k }, NumOps.One));
-
-        var features = Tensor<T>.FromMatrix(x);
-        var leafHazards = Tensor<T>.FromMatrix(_leafCumulativeHazards);
-        var leafSurvival = Tensor<T>.FromMatrix(_leafSurvival);
-        var allRows = engine.TensorArange<T>(0, n, 1).Cast<int>();
-
-        foreach (var tree in trees)
+        var mean = new Matrix<T>(x.Rows, k);
+        var values = mean.AsWritableSpan();
+        T treeCount = NumOps.FromDouble(trees.Count);
+        for (int i = 0; i < x.Rows; i++)
         {
-            var parts = new List<(Tensor<int> Rows, int Leaf)>();
-            Route(engine, tree, features, allRows, parts);
+            var subject = x.GetRowReadOnlySpan(i);
+            var sum = values.Slice(i * k, k);
+            foreach (var tree in trees)
+            {
+                NumOps.Add(sum, leafCurves.GetRowReadOnlySpan(LeafOf(tree, subject)), sum);
+            }
 
-            var rows = engine.Concat(parts.Select(part => part.Rows).ToList(), 0);
-            var leaves = engine.Concat(
-                parts.Select(part => Tensor<int>.CreateDefault(new[] { part.Rows.Length }, part.Leaf)).ToList(), 0);
-            hazardSum = engine.TensorIndexAdd(hazardSum, 0, rows, engine.TensorIndexSelect(leafHazards, leaves, 0));
-            survivalSum = engine.TensorIndexAdd(survivalSum, 0, rows, engine.TensorIndexSelect(leafSurvival, leaves, 0));
+            NumOps.DivideScalar(sum, treeCount, sum);
         }
 
-        T treeCount = NumOps.FromDouble(trees.Count);
-        return (engine.TensorDivideScalar(hazardSum, treeCount), engine.TensorDivideScalar(survivalSum, treeCount));
+        return Tensor<T>.FromMatrix(mean);
     }
 
-    /// <summary>
-    /// Sends the given rows down a tree and records which leaf each group of rows reaches.
-    /// </summary>
-    private void Route(IEngine engine, SurvivalTree node, Tensor<T> x, Tensor<int> rows, List<(Tensor<int> Rows, int Leaf)> parts)
+    /// <summary>The leaf a subject reaches. A value at or below the threshold goes left; a missing one goes right.</summary>
+    private int LeafOf(SurvivalTree tree, ReadOnlySpan<T> subject)
     {
-        if (rows.Length == 0)
-            return;
-
-        if (node.IsLeaf)
+        var node = tree;
+        while (!node.IsLeaf)
         {
-            parts.Add((rows, node.LeafIndex));
-            return;
+            var next = NumOps.LessThanOrEquals(subject[node.SplitFeature], node.SplitThreshold) ? node.Left : node.Right;
+            node = next ?? throw new InvalidOperationException("A split of the survival tree lacks one of its branches.");
         }
 
-        var values = engine.TensorIndexSelect(engine.TensorSelect(x, 1, node.SplitFeature), rows, 0);
-        var goesLeft = engine.TensorLessEqual(values, Tensor<T>.CreateDefault(new[] { rows.Length }, node.SplitThreshold));
-        var goesRight = engine.TensorSubtract(Tensor<T>.CreateDefault(new[] { rows.Length }, NumOps.One), goesLeft);
-
-        Route(engine, node.Left ?? throw new InvalidOperationException("node.Left is null where it is required."),
-            x, engine.TensorIndexSelect(rows, Positions(engine, goesLeft), 0), parts);
-        Route(engine, node.Right ?? throw new InvalidOperationException("node.Right is null where it is required."),
-            x, engine.TensorIndexSelect(rows, Positions(engine, goesRight), 0), parts);
+        return node.LeafIndex;
     }
 
     /// <summary>
@@ -625,12 +419,11 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
     /// the value at the last event time at or before each query time, or <paramref name="before"/>
     /// before the first event time.
     /// </summary>
-    private Matrix<T> StepLookup(Tensor<T> curves, Vector<T> times, T before)
+    private Matrix<T> StepLookup(Tensor<T>? curves, int n, Vector<T> times, T before)
     {
         var engine = AiDotNetEngine.Current;
-        int n = curves.Shape[0];
         var eventTimes = TrainedEventTimes;
-        if (eventTimes is null || eventTimes.Length == 0)
+        if (curves is null || eventTimes is null || eventTimes.Length == 0)
             return Tensor<T>.CreateDefault(new[] { n, times.Length }, before).ToMatrix();
 
         var padded = engine.Concat(new[] { Tensor<T>.CreateDefault(new[] { n, 1 }, before), curves }, 1);
@@ -654,7 +447,10 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         if (TrainedEventTimes is null || TrainedEventTimes.Length == 0)
             return new Vector<T>(covariates.Rows);
 
-        var hazard = EnsembleCurves(covariates).Hazard;
+        var hazard = EnsembleCurve(covariates, _leafCumulativeHazards);
+        if (hazard is null)
+            return new Vector<T>(covariates.Rows);
+
         return AiDotNetEngine.Current.ReduceSum(hazard, new[] { 1 }, keepDims: false).ToVector();
     }
 

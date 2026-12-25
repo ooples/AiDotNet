@@ -1,6 +1,6 @@
 using AiDotNet.Models.Options;
 using System;
-using System.Reflection;
+using System.Linq;
 using AiDotNet.SurvivalAnalysis;
 using Xunit;
 
@@ -36,13 +36,13 @@ public class RandomSurvivalForestPrecisionTests
             }
         }
 
-        var method = typeof(RandomSurvivalForest<double>).GetMethod(
-            "ComputeLogRankStatistic", BindingFlags.NonPublic | BindingFlags.Instance);
-        Assert.NotNull(method);
-
-        var forest = new RandomSurvivalForest<double>(new RandomSurvivalForestOptions { NumTrees = 1, Seed = 7 });
-        object? raw = method?.Invoke(forest, new object[] { times, events, left, right });
-        double actual = Assert.IsType<double>(raw);
+        // The feature puts the left rows first, and with half the rows as the smallest leaf only that split is allowed.
+        int[] order = left.Concat(right).ToArray();
+        var split = LogRankSplitRule.FindBest(
+            Enumerable.Range(0, n).Select(i => i < n / 2 ? 0.0 : 1.0).ToArray(),
+            order.Select(row => times[row]).ToArray(), order.Select(row => events[row]).ToArray(), minLeafSize: n / 2);
+        Assert.NotNull(split);
+        double actual = split.Value.Statistic;
 
         // Independent double-precision log-rank reference. With distinct times, one event occurs at
         // each time t = 1..n; subject i (time i + 1) is at risk at t while i + 1 >= t.
@@ -113,23 +113,71 @@ public class RandomSurvivalForestPrecisionTests
             Assert.Equal(expected[i], risk[i], 12);
     }
 
-    [Fact]
-    public void EnsembleMortality_WithOneEventTimePerSplitBlock_MatchesScikitSurvival()
+    /// <summary>The log-rank statistic of one split, written out from Ishwaran et al. (2008), section 3.</summary>
+    private static double LogRank(double[] times, int[] events, int left)
     {
-        // The split search sums the log-rank terms over blocks of event times to bound memory; with one event
-        // time per block the forest must be the same as with all event times at once.
-        var (x, times, events, query, _) = ScikitSurvivalToySet();
-        var forest = new RandomSurvivalForest<double>(
-            new RandomSurvivalForestOptions { NumTrees = 3, MaxDepth = 50, MinSamplesLeaf = 3, MaxFeatures = 2, Seed = 0, Bootstrap = false })
+        double numerator = 0, variance = 0;
+        foreach (double t in times.Where((_, i) => events[i] != 0).Distinct())
         {
-            SplitBlockElements = 1,
-        };
-        forest.FitSurvival(x, times, events);
-        var risk = forest.PredictHazardRatio(query);
+            double atRisk = times.Count(value => value >= t), leftAtRisk = times.Take(left).Count(value => value >= t);
+            double deaths = times.Where((value, i) => value == t && events[i] != 0).Count();
+            double leftDeaths = times.Where((value, i) => i < left && value == t && events[i] != 0).Count();
+            double share = leftAtRisk / atRisk;
+            numerator += leftDeaths - deaths * share;
+            if (atRisk > 1) variance += share * (1 - share) * (atRisk - deaths) / (atRisk - 1) * deaths;
+        }
 
-        double[] expected = { 17.666666666666668, 8.833333333333332, 2.0, 11.0 };
-        for (int i = 0; i < expected.Length; i++)
-            Assert.Equal(expected[i], risk[i], 12);
+        return variance > 1e-12 ? Math.Abs(numerator) / Math.Sqrt(variance) : 0.0;
+    }
+
+    [Fact]
+    public void SplitRule_FindsTheLargestLogRankStatisticOfAllSplits()
+    {
+        var random = new Random(11);
+        for (int round = 0; round < 60; round++)
+        {
+            // Few distinct values and times, so that both have ties.
+            int n = 12 + random.Next(20);
+            var values = Enumerable.Range(0, n).Select(_ => (double)random.Next(8)).OrderBy(v => v).ToArray();
+            var times = Enumerable.Range(0, n).Select(_ => 1.0 + random.Next(9)).ToArray();
+            var events = Enumerable.Range(0, n).Select(_ => random.Next(3) == 0 ? 0 : 1).ToArray();
+            double largest = Enumerable.Range(3, n - 5).Where(left => values[left - 1] < values[left])
+                .Select(left => LogRank(times, events, left)).DefaultIfEmpty(0.0).Max();
+
+            var split = LogRankSplitRule.FindBest(values, times, events, minLeafSize: 3);
+            if (split is not LogRankSplit found)
+            {
+                Assert.Equal(0.0, largest, 8);
+                continue;
+            }
+
+            Assert.Equal(largest, found.Statistic, 8);
+            Assert.Equal(LogRank(times, events, found.LeftCount), found.Statistic, 8);
+            Assert.Equal(found.LeftCount, values.Count(value => value <= found.Threshold));
+        }
+    }
+
+    [Fact]
+    public void MissingValues_GoRightInTrainingAndInPrediction()
+    {
+        // The rows without a value die late; the split puts them on the right, where a prediction looks for them too.
+        const int n = 24;
+        var x = new Matrix<double>(n, 1);
+        var times = new Vector<double>(n);
+        var events = new Vector<int>(n);
+        for (int i = 0; i < n; i++)
+        {
+            bool missing = i % 2 == 0;
+            x[i, 0] = missing ? double.NaN : i;
+            times[i] = missing ? 100 + i : 1 + i;
+            events[i] = 1;
+        }
+
+        var forest = new RandomSurvivalForest<double>(
+            new RandomSurvivalForestOptions { NumTrees = 1, MaxDepth = 1, MinSamplesLeaf = 6, Seed = 0, Bootstrap = false });
+        forest.FitSurvival(x, times, events);
+        var survival = forest.PredictSurvivalProbability(x, new Vector<double>(new[] { 50.0 }));
+        for (int i = 0; i < n; i++) Assert.Equal(i % 2 == 0 ? 1.0 : 0.0, survival[i, 0], 12);
     }
 
     [Fact]
