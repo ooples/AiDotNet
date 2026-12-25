@@ -16,7 +16,9 @@ namespace AiDotNet.Finance.AutoML;
 /// <remarks>
 /// <para>
 /// FinancialAutoML searches across a curated set of finance models while preserving
-/// the facade pattern. You provide the architecture and budget; AutoML selects the model.
+/// the facade pattern. You provide the data and a budget; AutoML selects the model. Forecasting inputs are
+/// [samples, time steps, features], risk inputs [samples, features]. Without an architecture in the options the
+/// models are sized from the data.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> This class is a "model picker" for finance tasks.
@@ -25,9 +27,10 @@ namespace AiDotNet.Finance.AutoML;
 /// </remarks>
 /// <example>
 /// <code>
-/// var trainInputs = Tensor&lt;float&gt;.CreateRandom(64, 8);
+/// // 64 samples of a window of 8 time steps with 1 feature each
+/// var trainInputs = Tensor&lt;float&gt;.CreateRandom(64, 8, 1);
 /// var trainTargets = Tensor&lt;float&gt;.CreateRandom(64, 1);
-/// var valInputs = Tensor&lt;float&gt;.CreateRandom(16, 8);
+/// var valInputs = Tensor&lt;float&gt;.CreateRandom(16, 8, 1);
 /// var valTargets = Tensor&lt;float&gt;.CreateRandom(16, 1);
 ///
 /// var automl = new FinancialAutoML&lt;float&gt;();
@@ -53,6 +56,9 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
     private readonly FinancialSearchSpace _financeSearchSpace;
     private readonly FinancialModelFactory<T> _modelFactory;
 
+    // Without an architecture of the caller's, each search takes the shape from its data.
+    private readonly bool _architectureGiven;
+
     /// <summary>
     /// Initializes a new FinancialAutoML instance.
     /// </summary>
@@ -70,8 +76,8 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
         : base(random)
     {
         _options = options ?? new FinancialAutoMLOptions<T>();
-        _options.Architecture ??= CreateDefaultArchitecture();
-        _options.Validate();
+        _architectureGiven = _options.Architecture is not null;
+        var architecture = _options.Architecture ?? CreateDefaultArchitecture();
 
         if (_options.SearchStrategy != AutoMLSearchStrategy.RandomSearch)
         {
@@ -81,7 +87,7 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
         }
 
         _financeSearchSpace = new FinancialSearchSpace(_options.Domain);
-        _modelFactory = new FinancialModelFactory<T>(_options.Architecture);
+        _modelFactory = new FinancialModelFactory<T>(architecture);
 
         ApplyBudget(_options.Budget);
 
@@ -111,6 +117,38 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
         taskType: NeuralNetworkTaskType.Regression,
         inputSize: 16,
         outputSize: 1);
+
+    /// <summary>
+    /// Sizes the candidates for this data: a risk model takes a row of features, a forecaster a window of time steps by
+    /// features (a two-dimensional table is one feature per time step), and both give what a row of the targets holds.
+    /// </summary>
+    private void TakeShapeFrom(Tensor<T> inputs, Tensor<T> targets)
+    {
+        if (inputs.Rank < 2 || inputs.Shape[0] == 0 || targets.Rank < 1 || targets.Shape[0] != inputs.Shape[0])
+        {
+            throw new ArgumentException(
+                $"FinancialAutoML needs one row of inputs and one of targets per sample, got inputs of shape " +
+                $"[{string.Join(", ", inputs.Shape.ToArray())}] and targets of shape [{string.Join(", ", targets.Shape.ToArray())}].",
+                nameof(inputs));
+        }
+
+        int samples = inputs.Shape[0];
+        int outputs = Math.Max(1, targets.Length / samples);
+        if (_options.Domain == FinancialDomain.Forecasting)
+        {
+            int steps = inputs.Shape[1];
+            var window = new NeuralNetworkArchitecture<T>(
+                InputType.TwoDimensional, NeuralNetworkTaskType.Regression,
+                inputHeight: steps, inputWidth: Math.Max(1, inputs.Length / samples / Math.Max(1, steps)), outputSize: outputs);
+            _modelFactory.Use(window, isTimeByFeatures: true);
+        }
+        else
+        {
+            _modelFactory.Use(new NeuralNetworkArchitecture<T>(
+                InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+                inputSize: inputs.Length / samples, outputSize: outputs));
+        }
+    }
 
     /// <summary>
     /// Runs the AutoML search loop.
@@ -143,6 +181,7 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
         {
             EnsureDefaultOptimizationMetric();
             EnsureDefaultCandidateModels();
+            if (!_architectureGiven) TakeShapeFrom(inputs, targets);
 
             var deadline = BeginSearch(timeLimit);
             int trialCount = 0;

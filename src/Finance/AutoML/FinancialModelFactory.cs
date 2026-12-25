@@ -27,15 +27,15 @@ namespace AiDotNet.Finance.AutoML;
 /// </remarks>
 internal sealed class FinancialModelFactory<T>
 {
-    private readonly NeuralNetworkArchitecture<T> _architecture;
+    private NeuralNetworkArchitecture<T> _architecture;
 
     // What every forecasting candidate is built from: the given architecture when it states a time x features
     // grid, otherwise a grid of InputSize time steps by one feature. The candidates read a flat InputSize two ways
     // (PatchTST, iTransformer and N-BEATS as the window, DeepAR and TFT as the feature count), and one search
     // feeds them all the same tensors, so they must all see the same [batch, time steps, features] layout.
-    private readonly NeuralNetworkArchitecture<T> _sequenceArchitecture;
-    private readonly int _sequenceLength;
-    private readonly int _sequenceFeatures;
+    private NeuralNetworkArchitecture<T> _sequenceArchitecture;
+    private int _sequenceLength;
+    private int _sequenceFeatures;
 
     /// <summary>
     /// Initializes the factory with a user-provided architecture.
@@ -51,9 +51,22 @@ internal sealed class FinancialModelFactory<T>
     {
         Guard.NotNull(architecture);
         _architecture = architecture;
+        _sequenceArchitecture = architecture;
+        Use(architecture);
+    }
+
+    /// <summary>Builds the models created from now on for this architecture.</summary>
+    /// <param name="architecture">The shape of the inputs and the outputs.</param>
+    /// <param name="isTimeByFeatures">
+    /// Whether height and width are known to be time steps and features. Otherwise a square one, or one of a single row, is
+    /// read as a flat size.
+    /// </param>
+    internal void Use(NeuralNetworkArchitecture<T> architecture, bool isTimeByFeatures = false)
+    {
+        _architecture = architecture;
 
         int height = architecture.InputHeight, width = architecture.InputWidth;
-        if (height > 1 && width > 0 && height != width)
+        if (isTimeByFeatures || (height > 1 && width > 0 && height != width))
         {
             _sequenceArchitecture = architecture;
             _sequenceLength = height;

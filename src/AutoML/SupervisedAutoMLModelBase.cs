@@ -38,7 +38,9 @@ namespace AiDotNet.AutoML;
 public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : AutoMLModelBase<T, TInput, TOutput>
 {
     private readonly Random _random;
+    [AiDotNet.Attributes.Scratch]
     private DateTime? _searchDeadline;
+    [AiDotNet.Attributes.Scratch]
     private int _trialsStoppedByLimit;
 
     /// <summary>

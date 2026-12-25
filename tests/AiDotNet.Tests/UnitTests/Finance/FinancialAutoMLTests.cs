@@ -86,6 +86,35 @@ public class FinancialAutoMLTests
         Assert.All(best.Predict(Inputs(4)).ToArray(), v => Assert.False(double.IsNaN(v)));
     }
 
+    // Without an architecture the search assumed 16 inputs and 1 output, so any other table failed in every trial.
+    [Theory]
+    [InlineData(typeof(AiDotNet.Finance.Forecasting.Transformers.PatchTST<>), FinancialDomain.Forecasting, new[] { 8, 1 })]
+    [InlineData(typeof(AiDotNet.Finance.Forecasting.Transformers.ITransformer<>), FinancialDomain.Forecasting, new[] { 12, 3 })]
+    [InlineData(typeof(AiDotNet.Finance.Forecasting.Transformers.PatchTST<>), FinancialDomain.Forecasting, new[] { 6, 6 })]
+    [InlineData(typeof(AiDotNet.Finance.Risk.NeuralVaR<>), FinancialDomain.Risk, new[] { 9 })]
+    public async Task WithoutAnArchitecture_TheModelsAreSizedFromTheData(Type candidate, FinancialDomain domain, int[] sample)
+    {
+        var automl = new FinancialAutoML<double>(new FinancialAutoMLOptions<double>
+        {
+            Domain = domain,
+            CandidateModels = new() { candidate },
+            Budget = new AutoMLBudgetOptions { TrialLimitOverride = 1 },
+        }, RandomHelper.CreateSeededRandom(5));
+        var random = RandomHelper.CreateSeededRandom(9);
+        Tensor<double> Filled(params int[] shape)
+        {
+            var t = new Tensor<double>(shape);
+            for (int i = 0; i < t.Length; i++) t.SetFlat(i, random.NextDouble() - 0.5);
+            return t;
+        }
+        Tensor<double> Inputs(int rows) => Filled(sample.Length == 1 ? new[] { rows, sample[0] } : new[] { rows, sample[0], sample[1] });
+
+        var best = await automl.SearchAsync(Inputs(24), Filled(24, 1), Inputs(8), Filled(8, 1), TimeSpan.FromMinutes(2));
+
+        Assert.Equal(AutoMLStatus.Completed, automl.Status);
+        Assert.All(best.Predict(Inputs(4)).ToArray(), v => Assert.False(double.IsNaN(v)));
+    }
+
     // The applicator sets an option only when a property has the key's exact name and skips the rest silently,
     // so a key the factory does not map to a real option is a hyperparameter the search claims to tune and never
     // does. A key the factory drops on purpose (a training-loop setting the model has no option for) maps to null.
