@@ -520,11 +520,12 @@ public partial class RelationalGCN<T> : ForecastingModelBase<T>
     /// <summary>
     /// Creates default relation adjacencies when none provided.
     /// </summary>
-    /// <returns>A [numRelations, numNodes, numNodes] tensor of row-normalized random adjacencies.</returns>
+    /// <returns>A [numRelations, numNodes, numNodes] tensor of random 0/1 adjacencies.</returns>
     /// <remarks>
     /// <para><b>For Beginners:</b> If no relation adjacencies are provided, we create
-    /// sparse random adjacencies (10% density, each row scaled to sum to 1) as defaults. In practice, you should
-    /// always provide actual relation adjacencies from your knowledge graph.
+    /// sparse random adjacencies (10% density) as defaults. In practice, you should always provide actual relation
+    /// adjacencies from your knowledge graph. The edges keep weight 1: <see cref="Propagation"/> averages or adds the
+    /// neighbors as the options ask, and rows that already sum to 1 would make both the same.
     /// </para>
     /// </remarks>
     private Tensor<T> CreateDefaultRelationAdjacencies()
@@ -533,9 +534,7 @@ public partial class RelationalGCN<T> : ForecastingModelBase<T>
         var edges = new int[_numRelations * _numNodes * _numNodes];
         for (int i = 0; i < edges.Length; i++)
             edges[i] = _random.NextDouble() < 0.1 ? 1 : 0;
-        var adjacency = new Tensor<int>(new[] { _numRelations, _numNodes, _numNodes }, new Vector<int>(edges)).Cast<T>();
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        return DivideByRowSums(adjacency);
+        return new Tensor<int>(new[] { _numRelations, _numNodes, _numNodes }, new Vector<int>(edges)).Cast<T>();
     }
 
     /// <summary>
