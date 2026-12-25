@@ -433,7 +433,7 @@ internal sealed class CompiledNeuralPredictor<T>
     /// layer that sizes itself on its input can answer such a run by drawing new weights. Then the network gets its own
     /// weights back and the result is null: the next trace runs at <paramref name="example"/>'s size alone.
     /// </summary>
-    private TensorProgram? TraceKeepingWeights(Tensor<T> example, TraceOptions options)
+    private TensorProgram? TraceKeepingWeights(Tensor<T> example, AiDotNet.Tensors.Engines.Export.TraceOptions options)
     {
         if (_replacesWeightsForOtherSizes) options.InferDynamicDimensions = false;
         int[] size = example.Shape.ToArray();
@@ -535,7 +535,7 @@ internal sealed class CompiledNeuralPredictor<T>
                 var chunks = _model.GetParameterStateChunks().ToList();
                 var names = new Dictionary<object, string>(ReferenceComparer.Instance);
                 foreach (var chunk in chunks) names[chunk.Tensor] = chunk.StableId;
-                if (TraceKeepingWeights(example, new TraceOptions { Parameters = chunks.Select(c => (object)c.Tensor), Names = names }) is not { } made)
+                if (TraceKeepingWeights(example, new AiDotNet.Tensors.Engines.Export.TraceOptions { Parameters = chunks.Select(c => (object)c.Tensor), Names = names }) is not { } made)
                     continue;
                 program = made;
                 bool stable = structure == _model.LayerStructureVersion
