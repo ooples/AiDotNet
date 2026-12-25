@@ -139,6 +139,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         _restoreFitnessCalculator?.Invoke();
+        if (scoring.GetOptions().FitnessCalculator is { } own && !ReferenceEquals(own, calculator)
+            && own is not FitnessCalculators.DefaultFitnessCalculator<T, TInput, TOutput>)
+        {
+            _trainingNotices.Add(
+                $"The {own.GetType().Name.Split('`')[0]} on the optimizer's options was not used: the " +
+                $"{calculator.GetType().Name.Split('`')[0]} given to {nameof(ConfigureFitnessCalculator)} replaces it for this build.");
+        }
+
         _restoreFitnessCalculator = scoring.UseFitnessCalculator(calculator);
     }
 
