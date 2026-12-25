@@ -444,7 +444,7 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
     /// Builds what the first layer reads for the configured task, with the statistics that put its output back on the
     /// input's scale. Classification reads the values as given, as the published classifier does.
     /// </summary>
-    private Tensor<T> PrepareLayerInput(Tensor<T> input, Tensor<T>? observed, out Vector<T> mean, out Vector<T> std)
+    private Tensor<T> PrepareLayerInput(Tensor<T> input, Tensor<T>? observed, out Tensor<T> mean, out Tensor<T> std)
     {
         if (_task == TimeSeriesFoundationModelTask.Forecasting && _numFeatures == 1)
         {

@@ -350,9 +350,9 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
         if (!_useNativeMode || _alignmentWeight <= 0 || bank < 0 || Layers[bank] is not PrototypeAlignmentLayer<T> prototypes) return null;
 
         Tensor<T> window;
-        Vector<T> mean, std;
+        Tensor<T> mean;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-            window = NormalizeInstanceReversibly(input, out mean, out std).Contiguous();
+            window = NormalizeInstanceReversibly(input, out mean, out _).Contiguous();
         int batch = mean.Length;
         window = Engine.Reshape(window, new[] { batch, window.Length / batch });
         var loss = LossFunction;
