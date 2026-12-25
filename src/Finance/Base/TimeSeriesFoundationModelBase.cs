@@ -475,6 +475,18 @@ public abstract class TimeSeriesFoundationModelBase<T> : ForecastingModelBase<T>
     /// </summary>
     private protected Tensor<T> SeparateMissing(Tensor<T> series, out Tensor<T>? observed)
     {
+        if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
+        {
+            // Traced (a compiled training step or forecast): reading the values here would keep the first batch's
+            // missing entries in the plan for every later batch. The mask is built from engine ops instead, so each
+            // replay finds its own batch's: x * 0 + 1 is 1 for a finite value and NaN for a missing (or infinite) one.
+            var finite = Engine.TensorNanToNum(
+                Engine.TensorAddScalar(Engine.TensorMultiplyScalar(series, NumOps.Zero), NumOps.One), nan: 0.0);
+            observed = finite;
+            return Engine.TensorWhere(Engine.TensorGreaterThan(finite, NumOps.FromDouble(0.5)), series,
+                Engine.TensorFullLike(series, NumOps.Zero));
+        }
+
         observed = null;
         var values = ConversionsHelper.ToDoubles<T>(series.ToArray());
         if (!Array.Exists(values, double.IsNaN)) return series;

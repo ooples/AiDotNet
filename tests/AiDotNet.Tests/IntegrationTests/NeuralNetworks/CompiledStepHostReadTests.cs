@@ -20,7 +20,8 @@ namespace AiDotNetTests.IntegrationTests.NeuralNetworks;
 /// the batch mean of a layer's output, as a per-batch normalization does) used to keep the first batch's number in the
 /// compiled plan: every later step subtracted the first batch's mean. The compiled step now refuses such a trace (the
 /// graph break <c>torch.compile</c> takes at <c>.item()</c>) and trains eagerly, with the reason recorded, so the loss
-/// and the update of every batch are the uncompiled ones. A network without the read still trains compiled.
+/// and the update of every batch are the uncompiled ones. A network without the read still trains compiled, and so
+/// does one whose layer draws per-step noise through CompiledStepRandom (a VAE reparameterization).
 /// </summary>
 [Collection("FusedTrainingSerial")]
 public class CompiledStepHostReadTests
@@ -44,7 +45,7 @@ public class CompiledStepHostReadTests
     {
         internal Network(HostRead read) : base(
             new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
-                complexity: NetworkComplexity.Simple, inputSize: 6, outputSize: 2)
+                complexity: NetworkComplexity.Simple, inputSize: 6, outputSize: read == HostRead.Noise ? 4 : 2)
             {
                 RandomSeed = 42
             },
@@ -54,6 +55,8 @@ public class CompiledStepHostReadTests
             // because the trace hands the forward a traced copy of it.
             if (read == HostRead.Input) Layers.Insert(Layers.Count > 0 && Layers[0] is InputLayer<double> ? 1 : 0, new HostMeanCenteringLayer());
             if (read == HostRead.Intermediate) Layers.Add(new HostMeanCenteringLayer());
+            // z = mean + exp(logVar / 2) * epsilon with a new epsilon every step, drawn from the layer's seeded stream.
+            if (read == HostRead.Noise) Layers.Add(new RepParameterizationLayer<double> { RandomSeed = 7 });
         }
     }
 
@@ -74,7 +77,7 @@ public class CompiledStepHostReadTests
         return new Tensor<double>(new[] { 4, width }, new Vector<double>(values));
     }
 
-    public enum HostRead { None, Intermediate, Input }
+    public enum HostRead { None, Intermediate, Input, Noise }
 
     private sealed record Run(double[] Start, double[] Losses, double[][] Parameters, long FusedSteps, string Miss);
 
@@ -147,12 +150,16 @@ public class CompiledStepHostReadTests
         Assert.Contains("on the host while the compiled plan was traced", compiled.Miss);
     }
 
-    [Fact(Timeout = 120000)]
-    public async System.Threading.Tasks.Task WithoutAHostRead_TheStepStaysCompiled()
+    [Theory(Timeout = 120000)]
+    [InlineData(HostRead.None)]
+    [InlineData(HostRead.Noise)]
+    public async System.Threading.Tasks.Task WithoutAHostRead_TheStepStaysCompiled(HostRead read)
     {
         await System.Threading.Tasks.Task.Yield();
-        var eager = Train(HostRead.None, compile: false);
-        var compiled = Train(HostRead.None, compile: true);
+        // Noise drawn through CompiledStepRandom is drawn again on every replay, from the same stream in the same
+        // order as the uncompiled steps draw it, so the compiled run trains on the same samples.
+        var eager = Train(read, compile: false);
+        var compiled = Train(read, compile: true);
 
         RequireSameTraining(eager, compiled);
         Assert.True(compiled.FusedSteps == Steps, $"{compiled.FusedSteps} of {Steps} steps ran compiled; miss: {compiled.Miss}");
