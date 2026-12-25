@@ -26,6 +26,30 @@ public class IncrementalGenerationEndToEndTests
     private const int EmbDim = 8;
     private const int Heads = 2;
 
+    [Fact(Timeout = 120000)]
+    public async Task StreamGeneration_PreservesTokenCallbackAndDrainsQueuedTokens()
+    {
+        var (_, model) = BuildService();
+        using var wrapper = model;
+        Assert.True(wrapper.SupportsIncrementalGeneration, wrapper.IncrementalUnavailableReason);
+        var callbacks = new List<int>();
+        var request = new ContinuousBatching.GenerationRequest<float>
+        {
+            PromptTokenIds = new List<int> { 1, 2, 3 },
+            MaxNewTokens = 5,
+            Temperature = 0,
+            OnTokenGenerated = callbacks.Add
+        };
+        var original = request.OnTokenGenerated;
+        var streamed = new List<int>();
+        await foreach (int token in wrapper.StreamGenerationAsync(request, eosTokenId: 999))
+            streamed.Add(token);
+
+        Assert.NotEmpty(streamed);
+        Assert.Equal(streamed, callbacks);
+        Assert.Same(original, request.OnTokenGenerated);
+    }
+
     private static NeuralNetwork<float> BuildLm()
     {
         var layers = new List<AiDotNet.Interfaces.ILayer<float>>

@@ -13,6 +13,13 @@ namespace AiDotNet.VisionLanguage.Grounding;
 /// <param name="Y2">Bottom edge, as a fraction of the image height.</param>
 public sealed record GroundingBox(string Phrase, double X1, double Y1, double X2, double Y2);
 
+/// <summary>A training sample of a grounding model. Hand a list of them to <c>AiModelBuilder.Build(samples)</c>.</summary>
+/// <typeparam name="T">The numeric type used for calculations.</typeparam>
+/// <param name="Image">One RGB image <c>[3, H, W]</c> with values in 0..1.</param>
+/// <param name="Caption">Period-separated phrases, such as "cat . remote control .".</param>
+/// <param name="Boxes">The boxes, each naming one of the caption's phrases.</param>
+public sealed record GroundingSample<T>(Tensor<T> Image, string Caption, IReadOnlyList<GroundingBox> Boxes);
+
 /// <summary>A region a grounding model found for a caption.</summary>
 /// <typeparam name="T">The numeric type of the model that found it.</typeparam>
 /// <param name="X1">Left edge, as a fraction of the image width.</param>
