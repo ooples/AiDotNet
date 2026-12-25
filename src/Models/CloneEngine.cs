@@ -345,6 +345,11 @@ public static partial class CloneEngine
             ?.Invoke(optimizer, null);
         object? optionsCopy = options is null ? null : CopyConfiguration(options);
 
+        // The copied options still hold the source's schedule object, which each step of either optimizer would advance.
+        var scheduleProperty = optionsCopy?.GetType().GetProperty("LearningRateScheduler", BindingFlags.Instance | BindingFlags.Public);
+        if (scheduleProperty?.GetValue(optionsCopy) is LearningRateSchedulers.ILearningRateScheduler schedule)
+            scheduleProperty.SetValue(optionsCopy, LearningRateSchedulers.LearningRateSchedulerBase.IndependentCopy(schedule));
+
         // Constructors vary (model, options), (model, options, engine = null), (model): take the first whose
         // leading parameter accepts the model, pass the copied options wherever their type fits, and let every
         // other parameter take its declared default.

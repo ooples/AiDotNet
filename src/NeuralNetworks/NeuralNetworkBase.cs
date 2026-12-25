@@ -26580,6 +26580,13 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 bool complete = true;
                 for (int i = 0; i < renamed.Length && complete; i++)
                 {
+                    // A placeholder without values has no mask entries, so it needs no counterpart: it keeps its place.
+                    if (named[i].Length == 0)
+                    {
+                        renamed[i] = named[i];
+                        continue;
+                    }
+
                     complete = counterparts.TryGetValue(named[i], out var counterpart) && counterpart.Length == named[i].Length;
                     if (complete && counterpart is not null) renamed[i] = counterpart;
                 }
