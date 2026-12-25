@@ -137,7 +137,7 @@ public class GANDALFNetworkEarlierFileTests
     private static ParameterLayoutNode Layout(int transposedStages = Stages, bool withSparsity = true)
     {
         using var stream = new MemoryStream();
-        using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true)) WriteLayout(writer, transposedStages, withSparsity);
+        using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true)) WriteLayout(writer, transposedStages, withSparsity);
         stream.Position = 0;
         using var reader = new BinaryReader(stream);
         return ParameterLayoutNode.Read(reader);
@@ -158,13 +158,13 @@ public class GANDALFNetworkEarlierFileTests
         byte[] current = new GANDALFNetwork<double>(Architecture([new GandalfGFLULayer<double>(Features, Stages), head])).Serialize();
 
         using var source = new MemoryStream(current);
-        using var reader = new BinaryReader(source, Encoding.UTF8);
+        using var reader = new BinaryReader(source, System.Text.Encoding.UTF8);
         source.Position = SavedNetworkHeader.ReadPrefix(source);
         Assert.Equal(SerializedParameterEncoding.Float64, SavedNetworkHeader.ReadDescriptor(Architecture(), reader, adopt: false).Encoding);
         int stagesAt = checked((int)source.Position);
 
         using var file = new MemoryStream();
-        using var writer = new BinaryWriter(file, Encoding.UTF8);
+        using var writer = new BinaryWriter(file, System.Text.Encoding.UTF8);
         writer.Write(current, 0, stagesAt - 2 * sizeof(int));
         writer.Write(0); // the network made its layers itself; its architecture named none
         writer.Write(2);
@@ -260,7 +260,7 @@ public class GANDALFNetworkEarlierFileTests
     {
         var layer = new GandalfGFLULayer<double>(Features, Stages);
         using var current = new MemoryStream();
-        using (var writer = new BinaryWriter(current, Encoding.UTF8, leaveOpen: true)) layer.Serialize(writer);
+        using (var writer = new BinaryWriter(current, System.Text.Encoding.UTF8, leaveOpen: true)) layer.Serialize(writer);
         var values = SavedValues();
         current.Position = 0;
         using var reader = new BinaryReader(current);
@@ -270,7 +270,7 @@ public class GANDALFNetworkEarlierFileTests
         byte[] between = reader.ReadBytes((int)(current.Length - current.Position) - values.Length * sizeof(double));
 
         using var earlier = new MemoryStream();
-        using (var writer = new BinaryWriter(earlier, Encoding.UTF8, leaveOpen: true))
+        using (var writer = new BinaryWriter(earlier, System.Text.Encoding.UTF8, leaveOpen: true))
         {
             writer.Write(magic);
             WriteLayout(writer);
