@@ -124,6 +124,10 @@ public partial class Dia<T>
         return Engine.TensorMultiplyScalar(Engine.ReduceSum(picked, null), Ops.FromDouble(-1.0 / picks.Count));
     }
 
+    /// <inheritdoc />
+    /// <remarks>The recipe's optimizer, before the first step too.</remarks>
+    private protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageTrainingOptimizer => HasPaperLayers ? Optimizer() : null;
+
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> Optimizer()
     {
         if (_optimizer is not null) return _optimizer;
