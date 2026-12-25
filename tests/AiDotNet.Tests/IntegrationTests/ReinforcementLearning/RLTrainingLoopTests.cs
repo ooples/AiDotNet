@@ -331,7 +331,10 @@ public class RLTrainingLoopTests
         Assert.Equal(fixedLimits ? 0L : 48L, scaling.Observations.Count);
         var raw = new Vector<double>(new[] { 120.0, 0.5 });
         Assert.Equal(whole.Predict(raw).ToArray(), continued.Predict(raw).ToArray());
-        Assert.NotEqual(continued.Predict(raw).ToArray(), loaded.Predict(raw).ToArray());
+        // The agent alone sees the raw values unscaled, which changes its choice in some states.
+        var random = new Random(3);
+        Assert.Contains(Enumerable.Range(0, 200).Select(_ => new Vector<double>(new[] { 90.0 + 60.0 * random.NextDouble(), 2.0 * random.NextDouble() - 1.0 })),
+            state => !continued.Predict(state).ToArray().SequenceEqual(loaded.Predict(state).ToArray()));
     }
 
     /// <summary>An agent saved without its stored experience trains on from an empty buffer, and the result says so.</summary>
@@ -416,7 +419,19 @@ public class RLTrainingLoopTests
         });
 
         // The loaded model plays one episode on raw observations exactly like the trained one, using both actions.
-        var loaded = new AiModelBuilder<double, Vector<double>, Vector<double>>().DeserializeModel(result.Serialize());
+        // A file cannot hold the function that makes the optimizer, so the agent for the load comes from code.
+        AiModelResult<double, Vector<double>, Vector<double>> loaded;
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".model");
+        try
+        {
+            File.WriteAllBytes(path, result.Serialize());
+            loaded = AiModelResult<double, Vector<double>, Vector<double>>.LoadModel(path, _ => new DQNAgent<double>(options));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
         var actions = new HashSet<double>();
         var world = new CartPoleEnvironment<double>(500, 4_000_000);
         var seen = world.Reset();
