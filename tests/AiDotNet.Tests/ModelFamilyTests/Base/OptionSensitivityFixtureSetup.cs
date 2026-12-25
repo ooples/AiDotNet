@@ -2703,6 +2703,9 @@ internal static class OptionSensitivityFixtureSetup
                 if (option == "MaxGenerationLength") llavaNextOptions.MaxGenerationLength = 8;
             }
         }
+        // LearningRate is the reconstruction stage's rate; the fixture starts in the adversarial stage.
+        if (options is AiDotNet.Video.Options.RealViformerOptions viformer && option == "LearningRate")
+            viformer.ReconstructionIterations = 1000;
         // During the warmup the decay of a step (rate times decay) is below single precision.
         if (options is AiDotNet.VisionLanguage.Foundational.UNITEROptions uniter && option == "WeightDecay")
             uniter.WarmupSteps = 0;
