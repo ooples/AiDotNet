@@ -48,10 +48,25 @@ public class MaskedOptimizerCloneTests
     [InlineData("Mask2Former")]
     [InlineData("Chronos")]
     [InlineData("BasicVSR")]
+    [InlineData("M2M")]
     public async System.Threading.Tasks.Task ATrainedModel_IsRebuiltFromItsBytesAlone_AndTrainsOn(string model)
     {
         await System.Threading.Tasks.Task.Yield();
         Run(model, nameof(CheckSaved));
+    }
+
+    /// <summary>
+    /// Models whose constructor takes no optimizer, or that keep the one they made in a helper: their file does not mention
+    /// it. They come back with the same answers and make a new one, and a trained model also takes a file and trains on.
+    /// </summary>
+    [Theory(Timeout = 300000)]
+    [InlineData("SAM21")]
+    [InlineData("FishSpeech")]
+    [InlineData("MaskGCT")]
+    public async System.Threading.Tasks.Task AModelWithAnOptimizerOfItsOwn_TrainsOnAfterLoading(string model)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        Run(model, nameof(CheckLoaded));
     }
 
     /// <summary>Masks that are not the network's own cannot come from a file, and loading says so.</summary>
@@ -106,15 +121,7 @@ public class MaskedOptimizerCloneTests
         var expected = network.Predict(input);
 
         using var loaded = Load(network);
-        loaded.SetTrainingMode(false);
-        var actual = loaded.Predict(input);
-        Assert.Equal(expected.Shape.ToArray(), actual.Shape.ToArray());
-        double tolerance = typeof(T) == typeof(float) ? 1e-4 : 1e-10;
-        for (int i = 0; i < expected.Length; i++)
-        {
-            double a = Convert.ToDouble(expected.GetFlat(i)), b = Convert.ToDouble(actual.GetFlat(i));
-            Assert.True(Math.Abs(a - b) <= tolerance * Math.Max(1.0, Math.Abs(a)), $"Output[{i}] changed after loading: {a} -> {b}");
-        }
+        AssertAnswers(loaded, input, expected);
 
         Assert.Equal(Masked(network).Count, Masked(loaded).Count);
         Assert.NotEmpty(Masked(loaded));
@@ -125,12 +132,51 @@ public class MaskedOptimizerCloneTests
             Assert.Equal((3, 10, schedule.CurrentLearningRate), (restored.CurrentStep, restored.WarmupSteps, restored.CurrentLearningRate));
         });
 
-        var before = loaded.GetParameters();
-        loaded.SetTrainingMode(true);
-        loaded.Train(input, target);
-        Assert.NotEqual(before.ToArray(), loaded.GetParameters().ToArray());
-        var own = new HashSet<Tensor<T>>(loaded.CollectModelTrainableTensors(), AiDotNet.Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
-        Assert.All(Masked(loaded), options => Assert.All(
+        AssertTrainsOn(loaded, input, target, steps: 1);
+    }
+
+    private static void CheckLoaded<T>(object fixture, Type family)
+    {
+        using var network = Trained<T>(fixture, family, out var input, out var target);
+        network.SetTrainingMode(false);
+        var expected = network.Predict(input);
+        byte[] saved = network.Serialize();
+
+        // A new schedule can start its warmup at a rate of zero, so the first step need not move anything.
+        using var loaded = Load(network);
+        AssertAnswers(loaded, input, expected);
+        AssertTrainsOn(loaded, input, target, steps: 3);
+
+        network.SetTrainingMode(true);
+        for (int step = 0; step < 2; step++) network.Train(input, target);
+        network.Deserialize(saved);
+        AssertAnswers(network, input, expected);
+        AssertTrainsOn(network, input, target, steps: 3);
+    }
+
+    private static void AssertAnswers<T>(NeuralNetworkBase<T> network, Tensor<T> input, Tensor<T> expected)
+    {
+        network.SetTrainingMode(false);
+        var actual = network.Predict(input);
+        Assert.Equal(expected.Shape.ToArray(), actual.Shape.ToArray());
+        double tolerance = typeof(T) == typeof(float) ? 1e-4 : 1e-10;
+        for (int i = 0; i < expected.Length; i++)
+        {
+            double a = Convert.ToDouble(expected.GetFlat(i)), b = Convert.ToDouble(actual.GetFlat(i));
+            Assert.True(Math.Abs(a - b) <= tolerance * Math.Max(1.0, Math.Abs(a)), $"Output[{i}] changed after loading: {a} -> {b}");
+        }
+    }
+
+    private static void AssertTrainsOn<T>(NeuralNetworkBase<T> network, Tensor<T> input, Tensor<T> target, int steps)
+    {
+        var before = network.GetParameters().ToArray();
+        network.SetTrainingMode(true);
+        for (int step = 0; step < steps; step++) network.Train(input, target);
+        Assert.NotEqual(before, network.GetParameters().ToArray());
+        var masked = Masked(network);
+        Assert.NotEmpty(masked);
+        var own = new HashSet<Tensor<T>>(network.CollectModelTrainableTensors(), AiDotNet.Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+        Assert.All(masked, options => Assert.All(
             Assert.IsAssignableFrom<IReadOnlyList<Tensor<T>>>(options.MaskParameters).Where(p => p.Length > 0), p => Assert.Contains(p, own)));
     }
 

@@ -25074,22 +25074,19 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     }
 
     /// <summary>The options of this network's own optimizers whose masks name the tensors they describe.</summary>
+    /// <remarks>Also those in a collection: MaskGCT has one per training stage.</remarks>
     private List<AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>> OptimizersWithNamedMasks()
     {
-        const System.Reflection.BindingFlags Flags = System.Reflection.BindingFlags.Instance
-            | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
         var found = new List<AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>>();
-        for (var type = GetType(); type is not null && type != typeof(object); type = type.BaseType)
-        {
-            foreach (var field in type.GetFields(Flags))
+        VisitOwnedOptimizers(
+            optimizer =>
             {
-                if (!field.FieldType.IsValueType && field.GetValue(this) is AdamWOptimizer<T, Tensor<T>, Tensor<T>> optimizer
-                    && optimizer.GetOptions() is AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> { MaskParameters: not null } options
+                if (optimizer is AdamWOptimizer<T, Tensor<T>, Tensor<T>> adamW
+                    && adamW.GetOptions() is AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> { MaskParameters: not null } options
                     && !found.Contains(options))
                     found.Add(options);
-            }
-        }
-
+            },
+            network => { }, NewReferenceSet(), NewReferenceSet());
         return found;
     }
 
