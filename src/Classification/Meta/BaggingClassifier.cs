@@ -59,11 +59,12 @@ namespace AiDotNet.Classification.Meta;
 public partial class BaggingClassifier<T> : MetaClassifierBase<T>
 {
     /// <summary>
-    /// Initializes a new instance with default settings using Gaussian Naive Bayes as the base estimator.
+    /// Initializes a new instance with default settings using decision trees as the base estimators, as in scikit-learn.
     /// </summary>
     public BaggingClassifier()
-        : this(() => new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>())
+        : this(() => DefaultMembers.Tree<T>(null))
     {
+        EstimatorFactory = () => DefaultMembers.Tree<T>(Options.Seed);
     }
 
     /// <summary>

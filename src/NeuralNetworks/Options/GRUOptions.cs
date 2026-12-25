@@ -7,6 +7,16 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// </summary>
 public class GRUOptions : ModelHyperparameterOptions
 {
+    /// <summary>Creates the options with their defaults.</summary>
+    /// <remarks>
+    /// Gradients are not clipped by default, as in other libraries. Set <see cref="ModelHyperparameterOptions.MaxGradNorm"/> to a
+    /// positive value to clip them.
+    /// </remarks>
+    public GRUOptions()
+    {
+        MaxGradNorm = 0;
+    }
+
 
     /// <summary>
     /// Gets or sets learning rate. Default: <c>0.001</c>.

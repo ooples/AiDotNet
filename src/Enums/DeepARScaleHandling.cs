@@ -26,6 +26,8 @@ public enum DeepARScaleHandling
     /// The paper's scale factor, <c>nu = 1 + mean(z)</c> over the conditioning range
     /// (Salinas et al. 2020, section 3.3).
     /// </summary>
+    /// <remarks>The paper assumes non-negative data. <c>DeepARModel</c> averages <c>|z|</c>, which is the
+    /// same number for such data and keeps the scale at 1 or more for a signed series.</remarks>
     PaperMean,
 
     /// <summary>

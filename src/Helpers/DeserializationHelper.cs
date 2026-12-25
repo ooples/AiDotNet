@@ -821,13 +821,13 @@ public static class DeserializationHelper
             int tmNumMembers = TryGetInt(additionalParams, "NumMembers") ?? 8;
             int[] tmHidden = TryGetIntArray(additionalParams, "HiddenDimensions") ?? new[] { 256, 256 };
 
-            var tmCtor = type.GetConstructor(new[] { typeof(int), typeof(int[]), typeof(int), typeof(int) });
-            if (tmCtor is null)
-            {
-                throw new MissingLayerCtorException("Cannot find TabMEnsembleLayer(int, int[], int, int) constructor.");
-            }
-
-            instance = tmCtor.Invoke(new object[] { tmNumFeatures, tmHidden, tmOutputDim, tmNumMembers });
+            // Files without the key were saved when all members shared one output layer.
+            bool separate = additionalParams is not null
+                && additionalParams.TryGetValue("MemberOutputs", out var outputs) && outputs?.ToString() == "Separate";
+            instance = new TabMEnsembleLayer<T>(
+                tmNumFeatures, tmHidden, tmOutputDim, tmNumMembers, TryGetDouble(additionalParams, "DropoutRate") ?? 0.0,
+                TryGetBool(additionalParams, "UseBias") ?? true, TryGetDouble(additionalParams, "RankInitScale") ?? 0.0,
+                TryGetInt(additionalParams, "FeatureEmbeddingDimension") ?? 0, earlierLayout: !separate);
         }
         else if (genericDef == typeof(FeatureTokenizerLayer<>))
         {
@@ -849,20 +849,6 @@ public static class DeserializationHelper
             }
 
             instance = ctor.Invoke(new object[] { outputShape[^2], outputShape[^1] });
-        }
-        else if (genericDef == typeof(GandalfGFLULayer<>))
-        {
-            // GandalfGFLULayer(int numFeatures, int numStages). numFeatures is the trailing output
-            // dim; numStages comes from metadata. The ctor eagerly resolves its sub-layers (probe
-            // forward), so the constructed instance already has the right ParameterCount.
-            int gfFeatures = outputShape.Length > 0 ? outputShape[^1] : inputShape[^1];
-            int gfStages = TryGetInt(additionalParams, "NumStages") ?? 6;
-            var gfCtor = type.GetConstructor(new[] { typeof(int), typeof(int) });
-            if (gfCtor is null)
-            {
-                throw new MissingLayerCtorException("Cannot find GandalfGFLULayer(int, int) constructor.");
-            }
-            instance = gfCtor.Invoke(new object[] { gfFeatures, gfStages });
         }
         else if (genericDef == typeof(NodeEnsembleLayer<>))
         {

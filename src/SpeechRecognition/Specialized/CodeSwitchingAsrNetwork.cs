@@ -50,7 +50,8 @@ internal sealed record CodeSwitchingAsrConfiguration
 internal sealed class CodeSwitchingAsrNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly MelSpectrogram<T> _mel;
     private readonly CodeSwitchingAsrConfiguration _o;
 
@@ -59,7 +60,7 @@ internal sealed class CodeSwitchingAsrNetwork<T>
 
     public CodeSwitchingAsrNetwork(IEngine engine, List<LayerBase<T>> layers, CodeSwitchingAsrConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _o = configuration;
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T> { layers.Add(layer); return layer; }
         var identity = (IActivationFunction<T>)new IdentityActivation<T>();
@@ -346,13 +347,14 @@ internal sealed class CodeSwitchingAsrNetwork<T>
     /// f the previous weights convolved, and weights softmax(2 e).</summary>
     internal sealed class LocationAttention
     {
-        private readonly IEngine _engine;
+        private readonly IEngine _constructionEngine;
+        private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
         private readonly CodeSwitchingAsrConfiguration _o;
 
         public LocationAttention(IEngine engine, CodeSwitchingAsrConfiguration o, Func<LayerBase<T>, LayerBase<T>> own)
         {
             _o = o;
-            _engine = engine;
+            _constructionEngine = engine;
             var identity = (IActivationFunction<T>)new IdentityActivation<T>();
             EncoderProjection = (DenseLayer<T>)own(new DenseLayer<T>(o.AttentionDim, identity));
             DecoderProjection = (BiasFreeLinearLayer<T>)own(new BiasFreeLinearLayer<T>(o.DecoderUnits, o.AttentionDim));

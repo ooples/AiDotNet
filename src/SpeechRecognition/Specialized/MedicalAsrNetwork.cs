@@ -45,13 +45,14 @@ internal sealed record MedicalAsrConfiguration
 internal sealed class MedicalAsrNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly MelSpectrogram<T> _mel;
     private readonly MedicalAsrConfiguration _o;
 
     public MedicalAsrNetwork(IEngine engine, List<LayerBase<T>> layers, MedicalAsrConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _o = configuration;
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T> { layers.Add(layer); return layer; }
         var identity = (IActivationFunction<T>)new IdentityActivation<T>();

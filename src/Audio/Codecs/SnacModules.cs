@@ -59,13 +59,14 @@ internal sealed class SnacConfiguration
 /// </summary>
 internal sealed class SnacResidualUnit<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SnakeLayer<T> _snake1, _snake2;
     private readonly NormedConv1DLayer<T> _conv1, _conv2;
 
     public SnacResidualUnit(IEngine engine, int dim, int dilation, int groups, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _snake1 = Snac.Add(owner, new SnakeLayer<T>(dim));
         _conv1 = Snac.Conv(owner, dim, dim, 7, 1, dilation, groups, 3 * dilation);
         _snake2 = Snac.Add(owner, new SnakeLayer<T>(dim));
@@ -152,7 +153,8 @@ internal sealed class SnacEncoder<T>
 /// decode — in inference too, as the reference does.</remarks>
 internal sealed class SnacDecoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<NormedConv1DLayer<T>> _input = new();
     private readonly List<(SnakeLayer<T> Snake, NormedConv1DLayer<T> Up, NormedConv1DLayer<T>? Noise, SnacResidualUnit<T>[] Units)> _blocks = new();
     private readonly SnakeLayer<T> _snake;
@@ -160,7 +162,7 @@ internal sealed class SnacDecoder<T>
 
     public SnacDecoder(IEngine engine, SnacConfiguration c, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         int latent = c.LatentDim, channels = c.DecoderDim;
         if (c.Depthwise)
         {
@@ -238,7 +240,8 @@ internal sealed class SnacDecoder<T>
 /// </summary>
 internal sealed class Snac<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SnacEncoder<T> _encoder;
     private readonly FactorizedVectorQuantizerLayer<T>[] _quantizers;
     private readonly SnacDecoder<T> _decoder;
@@ -247,7 +250,7 @@ internal sealed class Snac<T>
 
     public Snac(IEngine engine, SnacConfiguration configuration, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         _layers = owner;
         _encoder = new SnacEncoder<T>(engine, configuration, owner);

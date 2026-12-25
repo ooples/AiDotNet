@@ -1464,7 +1464,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// UpdateBestSolution copies currentStepData into bestStepData on
     /// the first iteration) and SKIPS the check on epoch 0 (where
     /// previousStepData is the pre-training baseline and a small
-    /// delta is meaningless — review #1364 C4nK1).
+    /// delta is meaningless — review #1364 C4nK1). Always false when
+    /// <c>UseEarlyStopping</c> is off: such a run takes all its epochs.
     /// </summary>
     /// <param name="epoch">The current epoch number (0-based).</param>
     /// <param name="current">Fitness data from this epoch.</param>
@@ -1478,9 +1479,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         double tolerance)
     {
         if (epoch <= 0) return false;
-        return NumOps.LessThan(
-            NumOps.Abs(NumOps.Subtract(previous.FitnessScore, current.FitnessScore)),
-            NumOps.FromDouble(tolerance));
+        return FitnessChangeBelow(previous.FitnessScore, current.FitnessScore, tolerance);
     }
 
     /// <summary>The L2 norm of a whole tensor as a scalar, one engine reduction (zero for an empty tensor).</summary>
@@ -1662,6 +1661,30 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         SetLearningRate(_learningRateScheduler?.CurrentLearningRate
             ?? GradientOptions.InitialLearningRate);
     }
+
+    /// <inheritdoc/>
+    internal override Action UseFitnessCalculator(IFitnessCalculator<T, TInput, TOutput> calculator)
+    {
+        bool changed = !ReferenceEquals(calculator, FitnessCalculator);
+        var restore = base.UseFitnessCalculator(calculator);
+        if (!changed || !_adaptiveSchedulerStepsOnFitness
+            || _learningRateScheduler is not LearningRateSchedulers.AdaptiveFitnessScheduler scheduler) return restore;
+
+        var restoreDirection = scheduler.UseScoreDirection(calculator.IsHigherScoreBetter);
+        double previousMetric = _lastSchedulerMetric;
+        return () =>
+        {
+            restore();
+            restoreDirection();
+            if (!ReferenceEquals(_learningRateScheduler, scheduler)) return;
+            _lastSchedulerMetric = previousMetric;
+            SetLearningRate(scheduler.CurrentLearningRate);
+        };
+    }
+
+    /// <inheritdoc/>
+    private protected override ILossFunction<T> TrainingLossOf(NeuralNetworkBase<T> network)
+        => GradientOptions.LossFunctionExplicitlySet ? LossFunction : base.TrainingLossOf(network);
 
     /// <summary>
     /// When the optimizer's model is (re-)set and the caller did NOT explicitly configure
@@ -1915,15 +1938,29 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     // Several processes walk the same batches: each holds its share of a batch that is larger by the number of processes.
     private OptimizationDataBatcher<T, TInput, TOutput> NewBatcher(
         OptimizationInputData<T, TInput, TOutput> inputData, int batchSize, IDataSampler? sampler, int epoch)
-        => new(
+    {
+        bool dropLast = GradientOptions.DropLastBatch;
+        if (inputData.YTrain is Tensor<T> target && OneSampleOf(inputData.XTrain) is { } sample)
+        {
+            // One sequence is one batch: taking its steps apart would train on pieces of it in random order.
+            inputData = new OptimizationInputData<T, TInput, TOutput>
+            {
+                XTrain = WithSampleAxis<TInput>(sample),
+                YTrain = target.Rank > 0 && target.Shape[0] == 1 && sample.Shape[0] != 1 ? inputData.YTrain : WithSampleAxis<TOutput>(target),
+            };
+            sampler = null;
+            dropLast = false;
+        }
+
+        return new(
             inputData,
-            DataParallel?.GlobalBatchSize(batchSize, InputHelper<T, TInput>.GetBatchSize(inputData.XTrain),
-                GradientOptions.DropLastBatch) ?? batchSize,
+            DataParallel?.GlobalBatchSize(batchSize, InputHelper<T, TInput>.GetBatchSize(inputData.XTrain), dropLast) ?? batchSize,
             shuffle: GradientOptions.ShuffleData,
-            dropLast: GradientOptions.DropLastBatch,
+            dropLast: dropLast,
             seed: DataParallel?.ShuffleSeed ?? GradientOptions.Seed ?? UsedSeed,
             sampler: DataParallel is { } processes ? processes.ShareOrder(sampler) : sampler,
             epoch: epoch);
+    }
 
     private protected override int? ShuffleSeed => GradientOptions.Seed ?? UsedSeed;
 

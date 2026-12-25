@@ -238,6 +238,9 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
     /// </remarks>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
+        // Every fit starts its own stream from the seed in the options, so one seed always gives the same model.
+        _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
         if (x.Rows != y.Length)
         {
             throw new ArgumentException(

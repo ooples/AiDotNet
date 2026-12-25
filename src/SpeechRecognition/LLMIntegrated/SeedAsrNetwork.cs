@@ -19,13 +19,14 @@ internal sealed class SeedAsrNetwork<T> : ILayerAliasOwner<T>
         => LayerAliasGraph.Rebind(this, previousLayers, replacementLayers);
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _llmWidth, _vocabulary;
 
     public SeedAsrNetwork(IEngine engine, ConformerAsrConfiguration encoder, int spliceFrames, LlamaConfiguration llm,
         List<LayerBase<T>> layers, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         if (spliceFrames < 1) throw new ArgumentOutOfRangeException(nameof(spliceFrames), "The converter splices at least one frame.");
         SpliceFrames = spliceFrames;
         _llmWidth = llm.Hidden;

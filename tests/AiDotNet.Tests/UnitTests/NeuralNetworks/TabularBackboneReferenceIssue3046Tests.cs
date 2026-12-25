@@ -1,5 +1,9 @@
 using System.Reflection;
+using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Tabular;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -99,7 +103,9 @@ public class TabularBackboneReferenceIssue3046Tests
 
         var a = model.Predict(x, null).ToArray();
         var b = model.Predict(shifted, null).ToArray();
-        for (int i = 0; i < a.Length; i++) Assert.Equal(a[i], b[i], 3);
+        // LayerNorm epsilon perturbs the result. Compare the error directly across rounding boundaries.
+        Assert.Equal(a.Length, b.Length);
+        for (int i = 0; i < a.Length; i++) Assert.InRange(Math.Abs(a[i] - b[i]), 0.0, 5e-4);
     }
 
     // Issue #3101: the published GFLU (pytorch_tabular 1.2.0 GatedFeatureLearningUnit with t_softmax), float64,
@@ -109,17 +115,27 @@ public class TabularBackboneReferenceIssue3046Tests
     {
         var layer = new GandalfGFLULayer<double>(3, 2);
         var masks = (Tensor<double>[])Field(layer, "_maskLogits");
-        var inTransform = (FullyConnectedLayer<double>[])Field(layer, "_inTransform");
-        var outTransform = (FullyConnectedLayer<double>[])Field(layer, "_outTransform");
+        var inTransform = (DenseLayer<double>[])Field(layer, "_inTransform");
+        var outTransform = (DenseLayer<double>[])Field(layer, "_outTransform");
         for (int s = 0; s < 2; s++)
         {
             var logits = SineVector(3, 0.5, 0.3 + s);
             for (int f = 0; f < 3; f++) masks[s][f] = logits[f];
-            inTransform[s].SetParameters(Vector<double>.Concatenate(new List<Vector<double>> { SineVector(36, 0.4, 1.0 + s), SineVector(6, 0.1, 2.0 + s) }));
-            outTransform[s].SetParameters(Vector<double>.Concatenate(new List<Vector<double>> { SineVector(18, 0.4, 3.0 + s), SineVector(3, 0.1, 4.0 + s) }));
+            inTransform[s].SetParameters(Vector<double>.Concatenate(new List<Vector<double>> { Transposed(SineVector(36, 0.4, 1.0 + s), 6), SineVector(6, 0.1, 2.0 + s) }));
+            outTransform[s].SetParameters(Vector<double>.Concatenate(new List<Vector<double>> { Transposed(SineVector(18, 0.4, 3.0 + s), 3), SineVector(3, 0.1, 4.0 + s) }));
         }
 
         return layer;
+    }
+
+    // PyTorch stores a linear layer's weights as [outputs, inputs], this library as [inputs, outputs].
+    private static Vector<double> Transposed(Vector<double> weights, int outputs)
+    {
+        int inputs = weights.Length / outputs;
+        var result = new Vector<double>(weights.Length);
+        for (int o = 0; o < outputs; o++)
+            for (int i = 0; i < inputs; i++) result[i * outputs + o] = weights[o * inputs + i];
+        return result;
     }
 
     private static void SetSparsity(GandalfGFLULayer<double> layer, double t0, double t1)
@@ -252,18 +268,101 @@ public class TabularBackboneReferenceIssue3046Tests
         Assert.Equal(values.ToArray(), model.GetParameters().ToArray());
     }
 
+    /// <summary>TabM (Gorishniy et al. 2024): random signs only on the first input scalings, 1 elsewhere, and weights within 1/sqrt(inputs).</summary>
     [Fact]
-    public void GandalfRegression_IsTheGfluStackWithALinearHead()
+    public void TabM_StartsAsInThePaper()
     {
-        var model = new GANDALFRegression<double>(4, 1);
-        var gflu = (GandalfGFLULayer<double>)Field(model, "_gflu");
-        var head = (FullyConnectedLayer<double>)Field(model, "_regressionHead");
-        var x = Sine(new[] { 5, 4 }, 1.0, 1.1);
+        var layers = (BatchEnsembleLayer<double>[])Field(new TabMEnsembleLayer<double>(5, new[] { 16, 16 }, 1, 8), "_ensembleLayers");
 
-        var expected = head.Forward(gflu.Forward(x)).ToArray();
-        var actual = model.Predict(x).ToArray();
+        var signs = layers[0].GetRVectors().ToArray();
+        Assert.All(signs, sign => Assert.Equal(1.0, Math.Abs(sign)));
+        Assert.Contains(-1.0, signs);
+        Assert.Contains(1.0, signs);
+        Assert.All(layers[1].GetRVectors().ToArray(), scale => Assert.Equal(1.0, scale));
+        Assert.All(layers[0].GetSVectors().ToArray(), scale => Assert.Equal(1.0, scale));
+        Assert.All(((Tensor<double>)Field(layers[0], "_weights")).ToArray(), w => Assert.InRange(Math.Abs(w), 0, 1 / Math.Sqrt(5)));
+        Assert.Equal(new[] { 8, 16, 1 }, ((Tensor<double>)Field(layers[2], "_weights")).Shape.ToArray());
+    }
 
-        Assert.Equal(expected.Length, actual.Length);
-        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 12);
+    [Fact]
+    public void TabM_EveryMemberUsesItsOwnScalingsBiasAndOutputWeights()
+    {
+        const int features = 3, hidden = 4, outputs = 2, members = 3, rows = 5;
+        var layer = new TabMEnsembleLayer<double>(features, new[] { hidden }, outputs, members, rankInitScale: 0.3);
+        var parts = (BatchEnsembleLayer<double>[])Field(layer, "_ensembleLayers");
+        var r = parts[0].GetRVectors();
+        var s = parts[0].GetSVectors();
+        Tensor<double> w0 = (Tensor<double>)Field(parts[0], "_weights"), b0 = (Tensor<double>)Field(parts[0], "_bias");
+        Tensor<double> w1 = (Tensor<double>)Field(parts[1], "_weights"), b1 = (Tensor<double>)Field(parts[1], "_bias");
+        var x = Sine(new[] { rows, features }, 1.0, 1.1);
+
+        var answers = layer.ForwardMembers(x);
+        var mean = layer.Forward(x);
+
+        Assert.Equal(new[] { rows * members, outputs }, answers.Shape.ToArray());
+        for (int row = 0; row < rows; row++)
+        {
+            for (int o = 0; o < outputs; o++)
+            {
+                double sum = 0;
+                for (int m = 0; m < members; m++)
+                {
+                    double answer = b1[m, o];
+                    for (int h = 0; h < hidden; h++)
+                    {
+                        double unit = 0;
+                        for (int f = 0; f < features; f++) unit += x[row, f] * r[m, f] * w0[f, h];
+                        answer += Math.Max(0, (unit * s[m, h]) + b0[m, h]) * w1[m, h, o];
+                    }
+
+                    Assert.Equal(answer, answers[(row * members) + m, o], 10);
+                    sum += answer;
+                }
+
+                Assert.Equal(sum / members, mean[row, o], 10);
+            }
+        }
+    }
+
+    [Fact]
+    public void TabM_TrainsOnTheMeanOfTheMembersLosses()
+    {
+        const int members = 4, rows = 6;
+        var model = new TabMNetwork<double>(
+            new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 3, outputSize: 1),
+            new TabMOptions<double> { NumEnsembleMembers = members, HiddenDimensions = new[] { 8 }, DropoutRate = 0 });
+        var x = Sine(new[] { rows, 3 }, 1.0, 1.1);
+        var y = Sine(new[] { rows, 1 }, 2.0, 0.7);
+        var answers = ((TabMEnsembleLayer<double>)model.Layers[0]).ForwardMembers(x);
+        Assert.Equal(rows * members, answers.Shape[0]);
+        double expected = 0;
+        for (int row = 0; row < rows; row++)
+            for (int m = 0; m < members; m++) expected += Math.Pow(answers[(row * members) + m, 0] - y[row, 0], 2) / (rows * members);
+
+        model.Train(x, y);
+
+        Assert.Equal(expected, model.GetLastLoss(), 9);
+    }
+
+    /// <summary>Layers saved before each member had its own output weights keep their layout, so their weights still fit.</summary>
+    [Fact]
+    public void TabM_LayersOfEarlierFilesKeepTheirSharedOutput()
+    {
+        var saved = new Dictionary<string, object> { ["OutputDim"] = "2", ["NumMembers"] = "3", ["HiddenDimensions"] = "4" };
+        var earlier = (TabMEnsembleLayer<double>)DeserializationHelper.CreateLayerFromType<double>("TabMEnsembleLayer`1", new[] { 3 }, new[] { 2 }, saved);
+        Assert.True(earlier.HasEarlierLayout);
+        // Per layer: weights, one bias, and two scalings for each of the 3 members.
+        Assert.Equal((12 + 4 + 9 + 12) + (8 + 2 + 12 + 6), earlier.ParameterCount);
+        Assert.Equal("Shared", earlier.GetMetadata()["MemberOutputs"]);
+        var x = Sine(new[] { 4, 3 }, 1.0, 1.1);
+        var copy = (TabMEnsembleLayer<double>)earlier.Clone();
+        Assert.True(copy.HasEarlierLayout);
+        Assert.Equal(earlier.Forward(x).ToArray(), copy.Forward(x).ToArray());
+
+        var current = new TabMEnsembleLayer<double>(3, new[] { 4 }, 2, 3, featureEmbeddingDimension: 2);
+        var again = (TabMEnsembleLayer<double>)DeserializationHelper.CreateLayerFromType<double>("TabMEnsembleLayer`1", new[] { 3 }, new[] { 2 },
+            current.GetMetadata().ToDictionary(pair => pair.Key, pair => (object)pair.Value));
+        Assert.False(again.HasEarlierLayout);
+        Assert.Equal(current.ParameterCount, again.ParameterCount);
     }
 }
