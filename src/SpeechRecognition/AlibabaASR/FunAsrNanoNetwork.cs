@@ -19,12 +19,13 @@ internal sealed class FunAsrNanoNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private static readonly Lazy<QwenTokenizer> QwenText = new(() => new QwenTokenizer(Array.Empty<string>()));
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly FunASRNanoOptions _o;
 
     public FunAsrNanoNetwork(IEngine engine, FunASRNanoOptions options, List<LayerBase<T>> layers, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _o = options;
         var o = options;
         if (o.VocabSize < 2) throw new ArgumentException("The vocabulary needs a text token and the end token.", nameof(options));

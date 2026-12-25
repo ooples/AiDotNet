@@ -1,0 +1,96 @@
+"""The tabular twins must compute what the authors' code computes: the reference values of the C# tests, in double precision.
+
+Run with: python -m unittest discover -s benchmarks/AiDotNet.PyTorchParity/pytorch -p test_tabular_twins.py
+"""
+
+import json
+import unittest
+from pathlib import Path
+
+import torch
+from torch.nn import functional as F
+
+import benchmark
+import tabular
+
+DATA = Path(__file__).resolve().parents[3] / "tests/AiDotNet.Tests/NeuralNetworks/ReferenceData"
+
+
+def flat(tensors):
+    return torch.cat([t.detach().reshape(-1) for t in tensors])
+
+
+class TabularTwinTests(unittest.TestCase):
+    def check(self, fixture, wanted, build):
+        data = json.loads((DATA / fixture).read_text(encoding="utf-8"))
+        cases = [case for case in data["cases"] if wanted(case)]
+        self.assertTrue(cases)
+        for case in cases:
+            with self.subTest(case["name"]):
+                table = dict(columns=case["columns"], categorical=case["categoricalColumns"], cardinalities=case["cardinalities"])
+                self.check_case(data, case, build(case, table).double())
+
+    def check_case(self, data, case, model):
+        expected = {k: torch.tensor(case[k], dtype=torch.float64) for k in ("x", "target", "weights", "output", "after")}
+        weights = expected["weights"]
+        self.assertEqual(sum(p.numel() for p in model.parameters()), weights.numel())
+        position = 0
+        with torch.no_grad():
+            for tensor in model.library_order():  # views of the parameters
+                tensor.copy_(weights[position:position + tensor.numel()].reshape(tensor.shape))
+                position += tensor.numel()
+        self.assertEqual(position, weights.numel())
+        x = expected["x"].reshape(data["rows"], -1)
+        target = expected["target"].reshape(data["rows"], -1)
+        activation, objective = {
+            "multiclass": (lambda s: s.softmax(-1), F.cross_entropy),
+            "regression": (lambda s: s, F.mse_loss)}.get(
+                case.get("task", "multiclass"), (torch.sigmoid, F.binary_cross_entropy_with_logits))
+
+        model.eval()
+        torch.testing.assert_close(flat([activation(model.scores(x))]), expected["output"], rtol=0, atol=1e-10)
+        model.train()
+        # FT-Transformer's authors decay the linear layers' weights and the last norm's; the other two networks decay nothing.
+        decayed = [m.weight for m in model.modules() if isinstance(m, torch.nn.Linear) or m is getattr(model, "norm", None)]
+        rest = [p for p in model.parameters() if all(p is not weight for weight in decayed)]
+        groups = [dict(params=decayed, weight_decay=data.get("decay", 0.0)), dict(params=rest, weight_decay=0.0)]
+        optimizer = torch.optim.AdamW(groups, lr=data["rate"])
+        for expected_loss in case["losses"]:
+            optimizer.zero_grad()
+            loss = objective(model.scores(x), target)
+            loss.backward()
+            optimizer.step()
+            self.assertAlmostEqual(float(loss.detach()), expected_loss, delta=1e-9)
+        torch.testing.assert_close(flat(model.library_order()), expected["after"], rtol=0, atol=1e-8)
+
+    def test_ft_transformer(self):
+        self.check("ft_transformer_reference.json", lambda c: not c["ratio"] and c["activation"] == "ReGLU", lambda c, table:
+                   tabular.FTTransformer(**table, outputs=c["outputs"], width=8, blocks=c["blocks"], head_count=c["heads"],
+                                         multiplier=1.5, attention_dropout=0.0, feed_forward_dropout=0.0))
+
+    def test_autoint(self):
+        self.check("autoint_reference.json", lambda c: not c["firstOrder"] and not c["deep"], lambda c, table:
+                   tabular.AutoInt(**table, outputs=1, embedding=4, blocks=c["blocks"], head_count=c["heads"], width=c["width"],
+                                   residual=c["residual"]))
+
+    def test_gandalf(self):
+        self.check("gandalf_reference.json", lambda c: not c["virtualBatch"] and not c["regression"], lambda c, table:
+                   tabular.Gandalf(**table, outputs=c["outputs"], stages=c["stages"], widths=c["widths"], norm=c["norm"]))
+
+    def test_rows_train_and_return_probabilities(self):
+        for name in tabular.TABULAR_MODELS:
+            with self.subTest(name):
+                torch.manual_seed(0)
+                model, shape = benchmark.make_model(name)
+                self.assertEqual(shape, (14,))
+                x, y = benchmark.synthetic_batch(32, shape, torch.device("cpu"), model)
+                self.assertEqual(tuple(x.shape), (32, 14))
+                loss = F.cross_entropy(model(x), y)
+                loss.backward()
+                self.assertTrue(all(p.grad is not None for p in model.parameters()))
+                with torch.no_grad():
+                    torch.testing.assert_close(model.eval()(x).sum(1), torch.ones(32))
+
+
+if __name__ == "__main__":
+    unittest.main()

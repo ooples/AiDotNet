@@ -13,14 +13,15 @@ namespace AiDotNet.VisionLanguage.ThreeD;
 /// </summary>
 internal sealed class PointLlmNetwork<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly IReadOnlyList<int> _projectorWidths;
 
     public PointLlmNetwork(IEngine engine, List<LayerBase<T>> layers, PointBertConfiguration points, IReadOnlyList<int> projectorWidths,
         LlamaConfiguration language)
     {
         if (projectorWidths.Any(w => w <= 0)) throw new ArgumentException("The projector's widths must be positive.", nameof(projectorWidths));
-        _engine = engine;
+        _constructionEngine = engine;
         _projectorWidths = projectorWidths.ToArray();
         Encoder = new PointBertEncoder<T>(engine, layers, points);
         foreach (int width in projectorWidths.Append(language.Hidden))

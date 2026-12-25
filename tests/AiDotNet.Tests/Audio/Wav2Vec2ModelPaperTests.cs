@@ -48,6 +48,8 @@ public class Wav2Vec2ModelPaperTests
     private static JsonElement Load()
     {
         string relative = Path.Combine("Audio", "ReferenceData", "wav2vec2_ctc_reference.json");
+        string copied = Path.Combine(AppContext.BaseDirectory, relative);
+        if (File.Exists(copied)) return JsonDocument.Parse(File.ReadAllText(copied)).RootElement;
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "tests", "AiDotNet.Tests", relative))) dir = dir.Parent;
         string root = dir?.FullName ?? throw new FileNotFoundException(relative);
@@ -123,6 +125,75 @@ public class Wav2Vec2ModelPaperTests
         AssertClose(Values(expected.GetProperty("logits")), logits.ToArray(), 1e-9);
     }
 
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EncoderCheckpoint_NeedsNeitherPrefixNorHead(bool pretraining)
+    {
+        await Task.Yield();
+        void Configure(Wav2Vec2ModelOptions options)
+        {
+            options.FeatureEncoderDim = 8;
+            if (pretraining)
+                options.Pretraining = new Wav2Vec2PretrainingOptions
+                {
+                    QuantizationCodebookSize = 8, CodevectorDim = 8, ProjectedCodevectorDim = 8,
+                };
+        }
+
+        using var complete = Create(change: Configure);
+        using var encoderOnly = Create(change: Configure, load: false);
+        var head = encoderOnly.Layers.Last().GetParameters().ToArray();
+        encoderOnly.LoadEncoderWeights((name, shape) =>
+        {
+            Assert.DoesNotContain("wav2vec2.", name);
+            Assert.DoesNotContain("lm_head.", name);
+            Assert.DoesNotContain("quantizer.", name);
+            return Weight("wav2vec2." + name, shape.Aggregate(1, (a, b) => a * b));
+        });
+        var audio = Recording(1, 3200);
+        AssertClose(complete.ExtractEmbeddings(audio).ToArray(), encoderOnly.ExtractEmbeddings(audio).ToArray(), 1e-9);
+        Assert.Equal(head, encoderOnly.Layers.Last().GetParameters().ToArray());
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task HeldOutTranscripts_UseUnregularizedCtcLoss(int index)
+    {
+        await Task.Yield();
+        var reference = Reference.GetProperty("cases")[index];
+        using var model = Create(reference.GetProperty("large").GetBoolean(), options => options.FinalDropout = 0.3);
+        var input = Recording(2, 3200);
+        var labels = new Tensor<double>(new double[] { 11, 5, 15, 15, 8, 7, 20, -100, -100, -100 }, new[] { 2, 5 });
+        double expected = reference.GetProperty("losses")[0].GetDouble();
+        double actual = model.EvaluateHeldOutLoss(input, labels, model.DefaultLossFunction);
+        Assert.InRange(actual - expected, -1e-7, 1e-7);
+
+        // Per-frame targets still use the requested loss, without dropout.
+        var logits = model.Predict(input);
+        var frameLoss = new AiDotNet.LossFunctions.MeanSquaredErrorLoss<double>();
+        Assert.Equal(0.0, model.EvaluateHeldOutLoss(input, logits, frameLoss), 10);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(0.0)]
+    [InlineData(1e-5)]
+    public async Task TranscriptStep_UsesConfiguredModelClipWithDefaultOptimizer(double limit)
+    {
+        await Task.Yield();
+        using var model = Create(change: options =>
+        {
+            options.FeatureEncoderDim = 8;
+            options.MaxGradNorm = limit;
+            options.LayerDrop = 0.05; // Exercise the eager step, which reports the pre-clip norm.
+        });
+        var labels = new Tensor<double>(new double[] { 11, 5, 15, 15, 8, 7, 20, -100, -100, -100 }, new[] { 2, 5 });
+        model.Train(Recording(2, 3200), labels);
+        Assert.Equal(limit > 0 ? 1L : 0L, model.GradientClipCount);
+        if (limit > 0) Assert.True(model.TryGetLastGradientNorm(allowDeviceRead: true) > limit);
+    }
+
     [Theory(Timeout = 240000)]
     [InlineData(0)]
     [InlineData(1)]
@@ -166,6 +237,9 @@ public class Wav2Vec2ModelPaperTests
         var result = model.Transcribe(Recording(1, 56000));
         Assert.Equal(model.Decode(logits).Text, result.Text);
         Assert.Equal(3.5, result.DurationSeconds, 9);
+        Assert.Empty(result.Segments);
+        using var timed = Create(expected.GetProperty("large").GetBoolean(), o => { o.MaxAudioLengthSeconds = 1; o.ReturnTimestamps = true; });
+        Assert.Equal(model.Decode(logits).Words.Select(w => w.Text), timed.Transcribe(Recording(1, 56000)).Segments.Select(w => w.Text));
     }
 
     [Fact(Timeout = 120000)]
@@ -178,6 +252,92 @@ public class Wav2Vec2ModelPaperTests
         Assert.NotNull(kept);
         kept.MaxAudioLengthSeconds = 0;
         Assert.Throws<InvalidOperationException>(() => model.Transcribe(Recording(1, 3200)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FinalLayerAndWeightedFeatures_UseTheEncoderOutput(bool stable)
+    {
+        using var model = Create(large: stable);
+        var input = Recording(1, 3200);
+        var expected = model.ExtractEmbeddings(input).ToArray();
+        Assert.Equal(expected, model.ExtractLayerFeatures(input, -1).ToArray());
+        Assert.Equal(expected, model.ExtractLayerFeatures(input, 1).ToArray());
+        Assert.Equal(expected, model.ExtractWeightedFeatures(input, new[] { 0.0, 1.0 }).ToArray());
+        var first = model.ExtractLayerFeatures(input, 0).ToArray();
+        Assert.NotEqual(expected, first);
+        Assert.Equal(first, model.ExtractWeightedFeatures(input, new[] { 1.0, 0.0 }).ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShortInputs_ProduceOneFramePerRowAcrossPredictionAndExtraction(bool stable)
+    {
+        using var model = Create(large: stable);
+        var batch = Recording(2, 100);
+        Assert.Equal(new[] { 2, 1, 32 }, model.Predict(batch).Shape.ToArray());
+        foreach (var extract in new Func<Tensor<double>, Tensor<double>>[]
+        {
+            model.ExtractEmbeddings, x => model.ExtractLayerFeatures(x, 0), x => model.ExtractWeightedFeatures(x)
+        })
+        {
+            var grouped = extract(batch);
+            Assert.Equal(new[] { 2, 1, 16 }, grouped.Shape.ToArray());
+            for (int i = 0; i < 2; i++)
+            {
+                var row = new Tensor<double>(batch.ToArray().Skip(i * 100).Take(100).ToArray(), new[] { 100 });
+                var single = extract(row);
+                Assert.Equal(new[] { 1, 16 }, single.Shape.ToArray());
+                AssertClose(single.ToArray(), grouped.ToArray().Skip(i * 16).Take(16).ToArray(), 1e-9);
+            }
+        }
+    }
+
+    [Fact]
+    public void EncoderCheckpoint_UsesBareNamesAndPreservesSingletonBatch()
+    {
+        using var model = Create(load: false);
+        int reads = 0;
+        model.LoadEncoderWeights((name, shape) =>
+        {
+            Assert.DoesNotMatch(@"^(wav2vec2|lm_head|quantizer|project_q|project_hid)\.", name);
+            reads++;
+            return Weight("wav2vec2." + name, shape.Aggregate(1, (a, b) => a * b));
+        });
+        Assert.True(reads > 0);
+        var audio = Recording(1, 3200);
+        var batch = new Tensor<double>(audio.ToArray(), new[] { 1, 3200 });
+        foreach (var extract in new Func<Tensor<double>, Tensor<double>>[]
+        {
+            model.ExtractEmbeddings, x => model.ExtractLayerFeatures(x), x => model.ExtractWeightedFeatures(x)
+        })
+        {
+            var single = extract(audio);
+            var grouped = extract(batch);
+            Assert.Equal(2, single.Rank);
+            Assert.Equal(new[] { 1, single.Shape[0], single.Shape[1] }, grouped.Shape.ToArray());
+            Assert.Equal(single.ToArray(), grouped.ToArray());
+        }
+    }
+
+    /// <summary>The network's own last state is its output, which HuBERT's layer features read too.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LastLayerState_IsTheEncoderOutput(bool stableLayerNorm)
+    {
+        var network = new AiDotNet.Audio.Foundations.Wav2Vec2Network<double>(AiDotNetEngine.Current,
+            new System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<double>>(), new AiDotNet.Audio.Foundations.Wav2Vec2Configuration
+            {
+                ConvDims = new[] { 8, 8 }, ConvKernels = new[] { 10, 3 }, ConvStrides = new[] { 5, 2 }, HiddenSize = 16, Layers = 2,
+                Heads = 2, IntermediateSize = 32, PositionalConvKernel = 8, PositionalConvGroups = 4, StableLayerNorm = stableLayerNorm,
+            });
+        network.InitializeLikeReference(new Random(3));
+        var output = network.Forward(Recording(1, 400), training: false, new Random(5));
+        Assert.Equal(3, output.LayerStates.Count);
+        Assert.Equal(output.Hidden.ToArray(), output.LayerStates[2].ToArray());
     }
 
     /// <summary>fairseq's require_same_masks: the utterances of a batch have as many masked frames, and channels, as each other.</summary>
@@ -244,6 +404,30 @@ public class Wav2Vec2ModelPaperTests
         // The mask embedding is a parameter of wav2vec2-base-960h too.
         Assert.Equal(Reference.GetProperty("parameters").GetInt64(),
             AiDotNet.Training.TapeTrainingStep<float>.CollectParameters(model.Layers).Sum(p => (long)p.Length));
+    }
+
+    /// <summary>transformers' Wav2Vec2PreTrainedModel._init_weights and fairseq's encoder: the untrained weights' spread.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task UntrainedWeights_AreDrawnLikeTheOfficialCode()
+    {
+        await Task.Yield();
+        var layers = new System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<double>>();
+        var network = new Wav2Vec2Network<double>(AiDotNetEngine.Current, layers, new Wav2Vec2ModelOptions
+        { HiddenDim = 128, NumTransformerLayers = 1, NumHeads = 4, FfDim = 256, FeatureEncoderDim = 64 }.ToConfiguration());
+        network.InitializeLikeReference(new Random(3));
+        static double Deviation(Tensor<double> w) => Math.Sqrt(w.ToArray().Average(v => v * v));
+        Tensor<double> Weight(AiDotNet.NeuralNetworks.Layers.LayerBase<double> layer) =>
+            AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(new[] { layer }).OrderByDescending(p => p.Length).First();
+        void Near(double expected, double actual) => Assert.InRange(actual / expected, 0.93, 1.07);
+
+        // The second convolution: Kaiming normal over 64 channels times 3 taps.
+        Near(Math.Sqrt(2.0 / (64 * 3)), Deviation(Weight(network.ConvLayers[1].Conv)));
+        // The projection into the encoder: uniform within the root of 1/64.
+        Near(Math.Sqrt(1.0 / 64 / 3), Deviation(Weight(network.Projection)));
+        Near(0.02, Deviation(Weight(network.EncoderLayers[0].Query)));
+        Near(0.02, Deviation(Weight(network.EncoderLayers[0].Intermediate)));
+        // The mask embedding: uniform between 0 and 1.
+        Assert.InRange(Weight(network.MaskEmbedding).ToArray().Average(), 0.4, 0.6);
     }
 
     [Fact(Timeout = 120000)]

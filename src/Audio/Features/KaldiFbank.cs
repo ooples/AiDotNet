@@ -21,7 +21,8 @@ internal sealed class KaldiFbank<T>
     // torchaudio floors with float32's machine epsilon whatever the dtype.
     private const double Epsilon = 1.1920928955078125e-07;
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Tensor<T> _real;     // [window, bins]
     private readonly Tensor<T> _imaginary;
     private readonly Tensor<T> _melBanks; // [bins, mels]
@@ -32,7 +33,7 @@ internal sealed class KaldiFbank<T>
     {
         if (melBins <= 3) throw new ArgumentOutOfRangeException(nameof(melBins), "Kaldi needs more than 3 mel bins.");
         if (preemphasis < 0 || preemphasis > 1) throw new ArgumentOutOfRangeException(nameof(preemphasis));
-        _engine = engine;
+        _constructionEngine = engine;
         SampleRate = sampleRate;
         MelBins = melBins;
         FrameShift = (int)(sampleRate * frameShiftMilliseconds * 0.001);

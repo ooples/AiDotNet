@@ -10,7 +10,8 @@ namespace AiDotNet.NeuralNetworks.Generation;
 internal sealed class LlamaDecodingState<T> : IDecodingState
 {
     private readonly LlamaNetwork<T> _network;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _nextPosition;
     private readonly bool _keepHidden;
     private readonly LlamaCache<T> _promptCache;
@@ -34,7 +35,7 @@ internal sealed class LlamaDecodingState<T> : IDecodingState
         if (prompt.Rank != 3 || prompt.Shape[0] != 1 || prompt.Shape[1] == 0)
             throw new ArgumentException($"The prompt must be [1, length, hidden]; got [{string.Join(", ", prompt.Shape.ToArray())}].", nameof(prompt));
         _network = network;
-        _engine = engine;
+        _constructionEngine = engine;
         _nextPosition = nextPosition ?? prompt.Shape[1];
         _keepHidden = keepHidden;
         _promptCache = new LlamaCache<T>();

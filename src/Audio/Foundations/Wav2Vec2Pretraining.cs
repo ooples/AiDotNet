@@ -54,13 +54,14 @@ internal sealed record Wav2Vec2PretrainingConfiguration
 internal sealed class Wav2Vec2Pretraining<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _featureDim;
     private readonly int _hiddenSize;
 
     public Wav2Vec2Pretraining(IEngine engine, List<LayerBase<T>> layers, Wav2Vec2PretrainingConfiguration configuration, int featureDim, int hiddenSize)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         _featureDim = featureDim;
         _hiddenSize = hiddenSize;

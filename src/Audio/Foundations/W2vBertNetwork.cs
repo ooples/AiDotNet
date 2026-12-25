@@ -14,14 +14,15 @@ namespace AiDotNet.Audio.Foundations;
 internal sealed class W2vBertNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly W2vBertOptions _o;
     private readonly MelSpectrogram<T> _mel;
     private readonly int _subsampledBins;
 
     public W2vBertNetwork(IEngine engine, List<LayerBase<T>> layers, W2vBertOptions options)
     {
-        _engine = engine ?? throw new ArgumentNullException(nameof(engine));
+        _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         _o = options ?? throw new ArgumentNullException(nameof(options));
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
         {

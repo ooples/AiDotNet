@@ -1,42 +1,32 @@
-﻿using AiDotNet.Helpers;
+using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
+using AiDotNet.Enums;
+using AiDotNet.Initialization;
+using AiDotNet.Interfaces;
 
 namespace AiDotNet.NeuralNetworks.Layers;
 
 /// <summary>
-/// Interacting Layer for AutoInt architecture.
+/// The interacting layer of AutoInt: multi-head self-attention over the columns of a table, which builds combinations of them.
 /// </summary>
 /// <remarks>
 /// <para>
-/// The interacting layer is the core component of AutoInt that learns high-order feature
-/// interactions through multi-head self-attention. Each layer captures different orders
-/// of interactions between features.
+/// Song et al. 2019, "AutoInt: Automatic Feature Interaction Learning via Self-Attentive Neural Networks", section 4.4, as in
+/// the authors' code: queries, keys, values and the residual are each a linear map followed by ReLU, the mixed values plus the
+/// residual go through ReLU again and then a layer norm. Weights start Glorot uniform, biases at zero.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> The interacting layer helps discover relationships between features:
-/// - 1st layer: "age relates to income"
-/// - 2nd layer: "age + income together relate to credit score"
-/// - 3rd layer: "age + income + credit score relate to loan approval"
-///
-/// Each layer builds on the previous to capture more complex patterns.
-/// The attention mechanism learns which feature combinations are important.
+/// <b>For Beginners:</b> Each column looks at all the others and takes in those that matter to it. After one layer a column
+/// can stand for a pair such as "age and product"; each further layer combines the results of the one before.
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-// AutoInt operates on EMBEDDED TABULAR FIELDS, not a sequence: ForwardTraced reads
-// [batchSize, numFeatures, embDim] off input.Shape and attends across the numFeatures axis. That axis
-// is the set of table columns, which is why it is Other rather than Time - there is no ordering to it,
-// the same reason GraphAttentionLayer names its node axis Other. The trailing axis is the per-field
-// embedding width, the layer's Features.
-// Shape-preserving on all three axes: attention is over the field axis so it cannot change its length,
-// and ProjectOutput ends with `projected.Reshape(batchSize, numFeatures, _embeddingDim)` - the output
-// projection maps _attentionDim back DOWN to the embedding width it started at, which is also what lets
-// the residual add work when useResidual is set.
-// Rank 3 only: the forward pass indexes Shape[0..2] unconditionally, so nothing else is accepted.
-// Same rank and same roles both directions, so OutputAxesFor is generated as Same on every axis.
+[LayerCategory(LayerCategory.Attention)]
+[LayerTask(LayerTask.FeatureExtraction)]
+[LayerProperty(IsTrainable = true, ChangesShape = true, TestInputShape = "1, 3, 4", TestConstructorArgs = "4, 2, 6")]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Other, TensorAxis.Features,
     Direction = TensorLayoutDirection.Input,
-    Note = "Field embeddings: the middle axis is the tabular fields AutoInt attends across.")]
+    Note = "Embedded columns: the middle axis is the columns of the table, which have no order.")]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Other, TensorAxis.Features,
     Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
@@ -44,191 +34,98 @@ public partial class InteractingLayer<T> : LayerBase<T>, IShapeContract
 {
     private readonly int _embeddingDim;
     private readonly int _numHeads;
-    private readonly int _headDim;
     private readonly int _attentionDim;
     private readonly bool _useResidual;
+    private readonly double _dropoutRate;
 
-    // Multi-head attention parameters
-    [TrainableParameter(Role = PersistentTensorRole.Weights)]
+    [SubLayerInput("_embeddingDim")]
+    private readonly DenseLayer<T> _query;
+    [SubLayerInput("_embeddingDim")]
+    private readonly DenseLayer<T> _key;
+    [SubLayerInput("_embeddingDim")]
+    private readonly DenseLayer<T> _value;
+    [SubLayerInput("_embeddingDim")]
+    private readonly DenseLayer<T>? _residual;
+    [SubLayerInput("_attentionDim")]
+    private readonly LayerNormalizationLayer<T> _norm;
+    private readonly DropoutLayer<T>? _dropout;
 
-    private Tensor<T> _queryWeights;   // [embeddingDim, attentionDim]
-    [TrainableParameter(Role = PersistentTensorRole.Weights)]
+    /// <summary>Creates the layer.</summary>
+    /// <param name="embeddingDim">The width of an embedded column.</param>
+    /// <param name="numHeads">The number of attention heads.</param>
+    /// <param name="attentionDim">The output width, all heads together; a multiple of <paramref name="numHeads"/>.</param>
+    /// <param name="useResidual">Whether the projected input is added to the result.</param>
+    /// <param name="dropoutRate">Dropout on the attention weights.</param>
+    public InteractingLayer(
+        [LayerState] int embeddingDim,
+        [LayerState] int numHeads,
+        [LayerState] int attentionDim,
+        [LayerState] bool useResidual = true,
+        [LayerState] double dropoutRate = 0.0)
+        : base(new[] { -1, embeddingDim }, new[] { -1, attentionDim })
+    {
+        if (embeddingDim <= 0) throw new ArgumentOutOfRangeException(nameof(embeddingDim));
+        if (numHeads <= 0) throw new ArgumentOutOfRangeException(nameof(numHeads));
+        if (attentionDim <= 0 || attentionDim % numHeads != 0)
+            throw new ArgumentException(
+                $"The attention width ({attentionDim}) must be a positive multiple of the number of heads ({numHeads}).",
+                nameof(attentionDim));
+        if (!(dropoutRate >= 0 && dropoutRate < 1))
+            throw new ArgumentOutOfRangeException(nameof(dropoutRate), dropoutRate, "A dropout rate is at least 0 and below 1.");
 
-    private Tensor<T> _keyWeights;     // [embeddingDim, attentionDim]
-    [TrainableParameter(Role = PersistentTensorRole.Weights)]
-
-    private Tensor<T> _valueWeights;   // [embeddingDim, attentionDim]
-
-    // Output projection (combines heads)
-    [TrainableParameter(Role = PersistentTensorRole.Weights)]
-
-    private Tensor<T> _outputWeights;  // [attentionDim, embeddingDim]
-
-    // Gradients
-    [Scratch]
-    private Tensor<T> _queryWeightsGrad;
-    [Scratch]
-    private Tensor<T> _keyWeightsGrad;
-    [Scratch]
-    private Tensor<T> _valueWeightsGrad;
-    [Scratch]
-    private Tensor<T> _outputWeightsGrad;
-
-    // Cached values
-    [Scratch]
-    [KeepsActivation("GetAttentionScores and AutoInt.GetInteractionWeights expose the last field-interaction weights after prediction.")]
-    private Tensor<T>? _attentionScoresCache;
+        _embeddingDim = embeddingDim;
+        _numHeads = numHeads;
+        _attentionDim = attentionDim;
+        _useResidual = useResidual;
+        _dropoutRate = dropoutRate;
+        _query = Projection();
+        _key = Projection();
+        _value = Projection();
+        if (useResidual) _residual = Projection();
+        _norm = new LayerNormalizationLayer<T>(attentionDim, 1e-8);
+        if (dropoutRate > 0) _dropout = new DropoutLayer<T>(dropoutRate);
+        foreach (var child in new LayerBase<T>?[] { _query, _key, _value, _residual, _norm, _dropout })
+        {
+            if (child is not null) RegisterSubLayer(child);
+        }
+    }
 
     /// <inheritdoc/>
     public override bool SupportsTraining => true;
 
-    /// <summary>Construction state: the 'initScale' the layer was built with.</summary>
-    private readonly double _initScale;
+    /// <inheritdoc/>
+    public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
+        => inputRank != 3
+            ? null
+            : new[]
+            {
+                new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)),
+                new OutputAxisContract(TensorAxis.Other, AxisRelation.Same(TensorAxis.Other)),
+                new OutputAxisContract(TensorAxis.Features, AxisRelation.Fixed(_attentionDim)),
+            };
 
-    /// <summary>
-    /// Initializes an interacting layer.
-    /// </summary>
-    /// <param name="embeddingDim">Input/output embedding dimension.</param>
-    /// <param name="numHeads">Number of attention heads.</param>
-    /// <param name="attentionDim">Dimension for attention (default: embeddingDim).</param>
-    /// <param name="useResidual">Whether to use residual connections.</param>
-    /// <param name="initScale">Initialization scale.</param>
-    public InteractingLayer(
-        int embeddingDim,
-        int numHeads = 2,
-        int? attentionDim = null,
-        bool useResidual = true,
-        double initScale = 0.02)
-        : base([embeddingDim], [embeddingDim])
-    {
-        if (embeddingDim <= 0) throw new ArgumentOutOfRangeException(nameof(embeddingDim));
-        if (numHeads <= 0) throw new ArgumentOutOfRangeException(nameof(numHeads));
-        if ((attentionDim ?? embeddingDim) <= 0 || (attentionDim ?? embeddingDim) % numHeads != 0)
-            throw new ArgumentException("Attention dimension must be positive and divisible by numHeads.", nameof(attentionDim));
-        _initScale = initScale;
-        _embeddingDim = embeddingDim;
-        _numHeads = numHeads;
-        _attentionDim = attentionDim ?? embeddingDim;
-        _headDim = _attentionDim / numHeads;
-        _useResidual = useResidual;
+    private DenseLayer<T> Projection()
+        => new(_attentionDim, (IActivationFunction<T>)new ReLUActivation<T>(), new GlorotUniformInitializationStrategy<T>(), BiasMode.Always);
 
-        // Initialize attention weights
-        _queryWeights = new Tensor<T>([embeddingDim, _attentionDim]);
-        _keyWeights = new Tensor<T>([embeddingDim, _attentionDim]);
-        _valueWeights = new Tensor<T>([embeddingDim, _attentionDim]);
-        _outputWeights = new Tensor<T>([_attentionDim, embeddingDim]);
+    /// <inheritdoc/>
+    protected override Tensor<T> ForwardTraced(Tensor<T> input) => ForwardWithAttention(input, out _);
 
-        // Initialize gradients
-        _queryWeightsGrad = new Tensor<T>([embeddingDim, _attentionDim]);
-        _keyWeightsGrad = new Tensor<T>([embeddingDim, _attentionDim]);
-        _valueWeightsGrad = new Tensor<T>([embeddingDim, _attentionDim]);
-        _outputWeightsGrad = new Tensor<T>([_attentionDim, embeddingDim]);
-
-        InitializeWeights(initScale);
-    }
-
-    private void InitializeWeights(double scale)
-    {
-        // Xavier/Glorot initialization
-        double queryKeyScale = scale / Math.Sqrt(_embeddingDim);
-        double outputScale = scale / Math.Sqrt(_attentionDim);
-
-        for (int i = 0; i < _queryWeights.Length; i++)
-        {
-            _queryWeights[i] = NumOps.FromDouble(Random.NextGaussian() * queryKeyScale);
-        }
-
-        for (int i = 0; i < _keyWeights.Length; i++)
-        {
-            _keyWeights[i] = NumOps.FromDouble(Random.NextGaussian() * queryKeyScale);
-        }
-
-        for (int i = 0; i < _valueWeights.Length; i++)
-        {
-            _valueWeights[i] = NumOps.FromDouble(Random.NextGaussian() * queryKeyScale);
-        }
-
-        for (int i = 0; i < _outputWeights.Length; i++)
-        {
-            _outputWeights[i] = NumOps.FromDouble(Random.NextGaussian() * outputScale);
-        }
-    }
-
-    /// <summary>
-    /// Forward pass through the interacting layer.
-    /// </summary>
-    /// <param name="input">Input embeddings [batchSize, numFeatures, embeddingDim].</param>
-    /// <returns>Feature interactions [batchSize, numFeatures, embeddingDim].</returns>
-    protected override Tensor<T> ForwardTraced(Tensor<T> input)
+    /// <summary>Runs the layer and also returns its attention weights, <c>[rows * heads, columns, columns]</c>.</summary>
+    internal Tensor<T> ForwardWithAttention(Tensor<T> input, out Tensor<T> attention)
     {
         if (input.Rank != 3 || input.Shape[2] != _embeddingDim)
-            throw new ArgumentException("Expected [batch, fields, embeddingDim] input.", nameof(input));
-        int batchSize = input.Shape[0];
-        int numFeatures = input.Shape[1];
-        var queries = ProjectInput(input, _queryWeights, batchSize, numFeatures, _embeddingDim, _attentionDim);
-        var keys = ProjectInput(input, _keyWeights, batchSize, numFeatures, _embeddingDim, _attentionDim);
-        var values = ProjectInput(input, _valueWeights, batchSize, numFeatures, _embeddingDim, _attentionDim);
-
-        // Split heads explicitly; scalar copies here disconnect Q/K/V from the gradient tape.
-        var headShape = new[] { batchSize, numFeatures, _numHeads, _headDim };
-        var q = Engine.TensorPermute(Engine.Reshape(queries, headShape), new[] { 0, 2, 1, 3 });
-        var k = Engine.TensorPermute(Engine.Reshape(keys, headShape), new[] { 0, 2, 1, 3 });
-        var v = Engine.TensorPermute(Engine.Reshape(values, headShape), new[] { 0, 2, 1, 3 });
-        var context = Engine.ScaledDotProductAttention(q, k, v, mask: null,
-            scale: 1.0 / Math.Sqrt(_headDim), out var scores);
-        // Preserve the public [batch, fields, fields] interpretation by averaging the heads.
-        _attentionScoresCache = Engine.ReduceMean(scores, new[] { 1 }, keepDims: false);
-        var attended = Engine.Reshape(Engine.TensorPermute(context, new[] { 0, 2, 1, 3 }),
-            new[] { batchSize, numFeatures, _attentionDim });
-        var output = ProjectInput(attended, _outputWeights, batchSize, numFeatures, _attentionDim, _embeddingDim);
-        // The output projection already maps the attended heads back to embeddingDim, so the residual
-        // has the same shape as the output and is the identity (no projection, whatever attentionDim is).
-        if (_useResidual)
-            output = Engine.TensorAdd(output, input);
-        return Engine.ReLU(output);
+            throw new ArgumentException(
+                $"Expected embedded columns of [rows, columns, {_embeddingDim}]; got [{string.Join(", ", input.Shape.ToArray())}].",
+                nameof(input));
+        var mixed = TokenAttention.Attend(Engine, _query.Forward(input), _key.Forward(input), _value.Forward(input), _numHeads,
+            _dropout, out attention);
+        if (_residual is not null) mixed = Engine.TensorAdd(mixed, _residual.Forward(input));
+        return _norm.Forward(Engine.ReLU(mixed));
     }
 
-    private Tensor<T> ProjectInput(Tensor<T> input, Tensor<T> weights,
-        int batchSize, int numFeatures, int inputDim, int outputDim)
-    {
-        var flat = Engine.Reshape(input, new[] { batchSize * numFeatures, inputDim });
-        return Engine.Reshape(Engine.TensorMatMul(flat, weights), new[] { batchSize, numFeatures, outputDim });
-    }
-
-    /// <summary>
-    /// Gets attention scores for interpretability.
-    /// </summary>
-    public Tensor<T>? GetAttentionScores() => _attentionScoresCache;
-
-    /// <summary>
-    /// Updates parameters using gradient descent.
-    /// </summary>
-    public override void UpdateParameters(T learningRate)
-    {
-        // w = w - lr * grad  =>  Engine.TensorSubtract(w, Engine.TensorMultiplyScalar(grad, lr))
-        Engine.TensorSubtractInPlace(_queryWeights, Engine.TensorMultiplyScalar(_queryWeightsGrad, learningRate));
-        Engine.TensorSubtractInPlace(_keyWeights, Engine.TensorMultiplyScalar(_keyWeightsGrad, learningRate));
-        Engine.TensorSubtractInPlace(_valueWeights, Engine.TensorMultiplyScalar(_valueWeightsGrad, learningRate));
-        Engine.TensorSubtractInPlace(_outputWeights, Engine.TensorMultiplyScalar(_outputWeightsGrad, learningRate));
-
-        // Register trainable parameters for tape-based autodiff
-        RegisterTrainableParameter(_queryWeights, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_keyWeights, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_valueWeights, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_outputWeights, PersistentTensorRole.Weights);
-
-    }
-
-    /// <summary>
-    /// Resets internal state.
-    /// </summary>
+    /// <inheritdoc/>
     public override void ResetState()
     {
-        _attentionScoresCache = null;
-
-        Engine.TensorFill(_queryWeightsGrad, NumOps.Zero);
-        Engine.TensorFill(_keyWeightsGrad, NumOps.Zero);
-        Engine.TensorFill(_valueWeightsGrad, NumOps.Zero);
-        Engine.TensorFill(_outputWeightsGrad, NumOps.Zero);
+        foreach (var child in GetSubLayers()) child.ResetState();
     }
 }

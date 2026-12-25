@@ -35,7 +35,8 @@ internal sealed record SanmEncoderConfiguration(int Mels = 80, int LfrM = 7, int
 internal sealed class SanmEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly KaldiFbank<T> _fbank;
     private double[] _shift, _scale;
 
@@ -44,7 +45,7 @@ internal sealed class SanmEncoder<T>
 
     public SanmEncoder(IEngine engine, List<LayerBase<T>> layers, SanmEncoderConfiguration configuration, Random initialization)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Width % c.Heads != 0) throw new ArgumentException("The width must divide by the heads.", nameof(configuration));

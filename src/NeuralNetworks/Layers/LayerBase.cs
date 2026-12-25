@@ -7513,6 +7513,9 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             _lowPrecisionTensor = lowPrecisionTensor;
         }
 
+        /// <summary>The tensor that holds the values, by which slots that share one are recognized.</summary>
+        internal object? Storage => (object?)_lowPrecisionTensor ?? _tensor;
+
         internal int ScalarCount => _lowPrecisionTensor?.Length
             ?? (_tensor is null ? 0 : TrainableScalarCount(_tensor));
 
@@ -7724,6 +7727,77 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     }
 
     /// <summary>
+    /// The weights and registered buffers this layer itself holds, or its legacy flat vector when it registers nothing.
+    /// </summary>
+    internal IReadOnlyList<ParameterStateWriteTarget> GetOwnTrainedState()
+    {
+        var targets = GetOwnParameterStateWriteTargets();
+        return targets.Count == 0 && Parameters.Length > 0
+            ? new[] { new ParameterStateWriteTarget(this) }
+            : targets;
+    }
+
+    /// <summary>
+    /// A copy of the registered buffers whose size follows the input, such as a carried recurrent state. They are not
+    /// part of <see cref="GetOwnTrainedState"/>, because a later forward may replace them by ones of another size.
+    /// </summary>
+    internal IReadOnlyList<(string Name, int[] Shape, T[] Values)> CopyInputSizedBuffers()
+    {
+        var copies = new List<(string Name, int[] Shape, T[] Values)>();
+        foreach (var (name, tensor) in GetRegisteredBuffers())
+        {
+            if (tensor is null || GetRegisteredBufferStateRole(name) != ParameterSlotRole.InputSizedState) continue;
+            var slot = new TrainableParameterValueSlot(tensor, null);
+            var values = new T[slot.ScalarCount];
+            slot.CopyTo(values);
+            copies.Add((name, tensor.Shape.ToArray(), values));
+        }
+
+        return copies;
+    }
+
+    /// <summary>Puts back what <see cref="CopyInputSizedBuffers"/> returned.</summary>
+    internal void RestoreInputSizedBuffers(IReadOnlyList<(string Name, int[] Shape, T[] Values)> copies)
+    {
+        if (copies.Count == 0) return;
+        var live = GetRegisteredBuffers().ToDictionary(buffer => buffer.Name, buffer => buffer.Tensor, StringComparer.Ordinal);
+        foreach (var (name, shape, values) in copies)
+        {
+            if (live.TryGetValue(name, out var tensor) && tensor is not null && tensor.Shape.ToArray().SequenceEqual(shape))
+            {
+                var slot = new TrainableParameterValueSlot(tensor, null);
+                if (slot.ScalarCount == values.Length)
+                {
+                    slot.CopyFrom((ReadOnlySpan<T>)values);
+                    AiDotNetEngine.Current.InvalidatePersistentTensor(tensor);
+                    continue;
+                }
+            }
+
+            TryRestoreBufferField(name, new Tensor<T>((T[])values.Clone(), shape));
+        }
+    }
+
+    /// <summary>
+    /// The layers inside this one, frozen ones included: a frozen layer's running statistics can still change.
+    /// </summary>
+    internal IReadOnlyList<ILayer<T>> GetTrainedStateSubLayers()
+    {
+        var layers = new List<ILayer<T>>();
+        foreach (var component in GetOrderedParameterComponents())
+        {
+            if (component.Layer is { } layer) layers.Add(layer);
+        }
+
+        foreach (var layer in GetSubLayers())
+        {
+            if (layer is not null) layers.Add(layer);
+        }
+
+        return layers;
+    }
+
+    /// <summary>
     /// One writable destination on the state-chunk surface: either a component's value slot or a
     /// layer's legacy flat <see cref="Parameters"/> vector, which has no slot of its own.
     /// </summary>
@@ -7747,6 +7821,29 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         }
 
         internal long ScalarCount { get; }
+
+        /// <summary>The tensor that holds the values, or null for the legacy flat vector.</summary>
+        internal object? Storage => _legacyOwner is null ? _slot.Storage : null;
+
+        /// <summary>Copies the values into <paramref name="destination"/>.</summary>
+        internal void CopyTo(Span<T> destination)
+        {
+            if (_legacyOwner is { } owner) owner.Parameters.AsSpan().CopyTo(destination);
+            else _slot.CopyTo(destination);
+        }
+
+        /// <summary>Writes the values in place and drops the engine's copies of them.</summary>
+        internal void CopyFrom(ReadOnlySpan<T> source)
+        {
+            if (_legacyOwner is { } owner)
+            {
+                source.CopyTo(owner.Parameters.AsWritableSpan());
+                return;
+            }
+
+            _slot.CopyFrom(source);
+            if (_slot.Storage is Tensor<T> tensor) AiDotNetEngine.Current.InvalidatePersistentTensor(tensor);
+        }
 
         /// <summary>Reads this destination, matching the chunk reader's payload for the component.</summary>
         internal Tensor<T> Snapshot()
@@ -7939,6 +8036,11 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         writer.Write(0); writer.Write(0); writer.Write(0); writer.Write(0); writer.Write(0);
     }
 
+    /// <summary>Rejects incompatible saved shapes before any slots or child layers are rebound.</summary>
+    internal virtual void ValidateParameterLayout(ParameterLayoutNode layout)
+    {
+    }
+
     /// <summary>
     /// Materializes this layer so its parameter slots match the shapes recorded by
     /// <see cref="WriteParameterLayout"/>, then leaves the values to <see cref="SetParameters"/>.
@@ -7950,6 +8052,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// </remarks>
     internal void ApplyParameterLayout(ParameterLayoutNode layout)
     {
+        ValidateParameterLayout(layout);
         EnsureMaterializedForParameterSurface();
 
         // A restore is a VALUE boundary, so it needs storage, not merely a known shape.
@@ -11955,13 +12058,23 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// </summary>
     protected void InitializeLayerWeights(Tensor<T> tensor, int fanIn, int fanOut)
     {
+        var used = InitializeLayerWeightsCore(tensor, fanIn, fanOut);
+        // The bias that follows may depend on the weight just drawn (PyTorch's bound uses its fan-in), which only the seeded
+        // copy knows; the configured strategy would start the bias at zero.
+        _seededBiasStrategy = RandomSeed.HasValue && InitializationStrategy is { IsLazy: false } configured
+            && !ReferenceEquals(used, configured) ? used : null;
+    }
+
+    /// <summary>Returns the strategy that drew the weights so a paired bias can use its fan-in and RNG state.</summary>
+    private protected IInitializationStrategy<T> InitializeLayerWeightsCore(Tensor<T> tensor, int fanIn, int fanOut)
+    {
         // An interface-only strategy owns its initialization semantics. Without a reseeding
         // contract, substituting Xavier would silently discard custom fills and failure behavior.
         if (InitializationStrategy is { IsLazy: false } custom
             && custom is not Initialization.InitializationStrategyBase<T>)
         {
             custom.InitializeWeights(tensor, fanIn, fanOut);
-            return;
+            return custom;
         }
 
         // Closes #1383, #1539: when this layer has a RandomSeed pinned (set by
@@ -11986,7 +12099,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             && (configured.LoadFromExternal || configured is not Initialization.InitializationStrategyBase<T>))
         {
             configured.InitializeWeights(tensor, fanIn, fanOut);
-            return;
+            return configured;
         }
 
         if (RandomSeed.HasValue)
@@ -12014,10 +12127,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                     ? sb.WithSeededRandom(rng)
                     : new Initialization.EagerInitializationStrategy<T>(rng);
             seeded.InitializeWeights(tensor, fanIn, fanOut);
-            // The bias that follows may depend on the weight just drawn (PyTorch's bound uses its fan-in), which only this
-            // copy knows; the configured strategy would start the bias at zero.
-            _seededBiasStrategy = InitializationStrategy is null || InitializationStrategy.IsLazy ? null : seeded;
-            return;
+            return seeded;
         }
 
         // No pinned seed: use the configured non-lazy strategy as-is (its own
@@ -12025,10 +12135,11 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         if (InitializationStrategy is not null && !InitializationStrategy.IsLazy)
         {
             InitializationStrategy.InitializeWeights(tensor, fanIn, fanOut);
-            return;
+            return InitializationStrategy;
         }
 
         DefaultStrategy.Value.InitializeWeights(tensor, fanIn, fanOut);
+        return DefaultStrategy.Value;
     }
 
     /// <summary>
