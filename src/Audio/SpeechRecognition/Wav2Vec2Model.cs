@@ -196,7 +196,7 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
     public int EmbeddingDimension => _options.HiddenDim;
 
     /// <inheritdoc />
-    public int NumLayers => _options.TransformerLayers;
+    public int NumLayers => _options.NumTransformerLayers;
 
     #endregion
 
@@ -879,7 +879,7 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         metadata.AdditionalInfo["OutputFormat"] = "Transcription";
         metadata.AdditionalInfo["Mode"] = _useNativeMode ? "Native" : "ONNX";
         metadata.AdditionalInfo["HiddenDim"] = _options.HiddenDim.ToString();
-        metadata.AdditionalInfo["TransformerLayers"] = _options.TransformerLayers.ToString();
+        metadata.AdditionalInfo["TransformerLayers"] = _options.NumTransformerLayers.ToString();
         return metadata;
     }
 
