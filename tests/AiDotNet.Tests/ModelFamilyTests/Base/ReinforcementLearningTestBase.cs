@@ -433,7 +433,12 @@ public abstract class ReinforcementLearningTestBase<T>
         using var _arena = TensorArena.Create();
         var rng = ModelTestHelpers.CreateSeededRandom();
         using var model = CreateModel();
+        Assert.True(TrainUntilParametersChange(model, rng), "RL agent parameters unchanged after a learnable training signal.");
+    }
 
+    /// <summary>Trains on two different transitions until a parameter changes, or returns false when the budget is used up.</summary>
+    private bool TrainUntilParametersChange(IFullModel<T, Vector<T>, Vector<T>> model, Random rng)
+    {
         var paramsBefore = ((IParameterizable<T, Vector<T>, Vector<T>>)model).GetParameters();
         var snapshot = new double[paramsBefore.Length];
         for (int i = 0; i < paramsBefore.Length; i++) snapshot[i] = ToD(paramsBefore[i]);
@@ -465,10 +470,8 @@ public abstract class ReinforcementLearningTestBase<T>
                 anyChanged = ParametersChanged(
                     snapshot, ((IParameterizable<T, Vector<T>, Vector<T>>)model).GetParameters());
         }
-        anyChanged = anyChanged || ParametersChanged(
+        return anyChanged || ParametersChanged(
             snapshot, ((IParameterizable<T, Vector<T>, Vector<T>>)model).GetParameters());
-
-        Assert.True(anyChanged, "RL agent parameters unchanged after a learnable training signal.");
     }
 
     /// <summary>
@@ -1145,14 +1148,19 @@ public abstract class ReinforcementLearningTestBase<T>
         using var _arena = TensorArena.Create();
         var rng = ModelTestHelpers.CreateSeededRandom();
         using var model = CreateModel();
+        // An untrained table is empty: only a trained agent shows that what it learned is in the file.
+        if (TrainsViaSingleTransitionAdapter) Assert.True(TrainUntilParametersChange(model, rng));
         var states = Enumerable.Range(0, 5).Select(_ => CreateRandomState(rng)).ToList();
         var expected = states.Select(state => model.Predict(state).ToArray()).ToList();
+        // Read here: a table gets a row for every new state it is asked about.
+        var parameters = ((IParameterizable<T, Vector<T>, Vector<T>>)model).GetParameters().ToArray();
         byte[] saved = model.Serialize();
 
         using var payload = new System.IO.MemoryStream(saved, writable: false);
         using var rebuilt = Assert.IsAssignableFrom<IFullModel<T, Vector<T>, Vector<T>>>(
             AiDotNet.Helpers.ModelTypeRegistry.CreateInstance<T>(model.GetType(), payload));
         rebuilt.Deserialize(saved);
+        Assert.Equal(parameters, ((IParameterizable<T, Vector<T>, Vector<T>>)rebuilt).GetParameters().ToArray());
         for (int i = 0; i < states.Count; i++) Assert.Equal(expected[i], rebuilt.Predict(states[i]).ToArray());
     }
 
