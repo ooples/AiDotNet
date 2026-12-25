@@ -96,13 +96,20 @@ public class NestedLayerFileTests
         static ILayer<double> Expert() => new ExpertLayer<double>(
             new List<ILayer<double>> { new DenseLayer<double>(Width), new DenseLayer<double>(Width) }, [Width], [Width]);
         static ILayer<double> Around(ILayer<double> inner) => new ResidualLayer<double>(inner, (IActivationFunction<double>?)null);
+        // An adapter takes the size of its own weights from the layer it adapts, so that layer has to know its input.
+        static DenseLayer<double> Sized(DenseLayer<double> layer)
+        {
+            layer.ResolveFromShape([Width]);
+            return layer;
+        }
+
         ILayer<double> nested = kind switch
         {
             "two levels" => Around(Around(new DenseLayer<double>(Width))),
             "list" => new MixtureOfExpertsLayer<double>(
                 new List<ILayer<double>> { Expert(), Expert() }, new DenseLayer<double>(2), [Width], [Width]),
             "statistics" => Around(new BatchNormalizationLayer<double>(Width)),
-            "frozen" => Around(new StandardLoRAAdapter<double>(new DenseLayer<double>(Width), rank: 2)),
+            "frozen" => Around(new StandardLoRAAdapter<double>(Sized(new DenseLayer<double>(Width)), rank: 2)),
             _ => Around(new RBFLayer<double>(Width, Width)),
         };
         return new FeedForwardNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
