@@ -56,19 +56,19 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 
-    private static Adam Optimizer(int epochs = Epochs, double rate = Rate, bool halveEachEpoch = true, bool earlyStopping = false)
+    private static Adam Optimizer(int epochs = Epochs, double rate = Rate, bool halveEachEpoch = true, bool earlyStopping = false, bool adaptive = false)
         => new(null, new AdamOptions
         {
             InitialLearningRate = rate,
             MaxIterations = epochs,
             BatchSize = BatchSize,
-            UseAdaptiveLearningRate = false,
+            UseAdaptiveLearningRate = adaptive,
             UseEarlyStopping = earlyStopping,
             LearningRateScheduler = halveEachEpoch ? new StepLRScheduler(rate, stepSize: 1, gamma: 0.5) : null,
             SchedulerStepMode = SchedulerStepMode.StepPerEpoch,
         });
 
-    private static FeedForwardNeuralNetwork<float> Network(Adam own, int outputs = 1)
+    private static FeedForwardNeuralNetwork<float> Network(Adam own, int outputs = 1, ILossFunction<float>? loss = null)
     {
         var architecture = new NeuralNetworkArchitecture<float>(
             InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: Inputs, outputSize: outputs,
@@ -78,7 +78,7 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
                 new DenseLayer<float>(8, activationFunction: new ReLUActivation<float>()),
                 new DenseLayer<float>(outputs, activationFunction: new IdentityActivation<float>()),
             });
-        var network = new FeedForwardNeuralNetwork<float>(architecture, optimizer: own, lossFunction: new MeanSquaredErrorLoss<float>());
+        var network = new FeedForwardNeuralNetwork<float>(architecture, optimizer: own, lossFunction: loss ?? new MeanSquaredErrorLoss<float>());
         var weights = network.GetParameters();
         var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(7);
         for (int i = 0; i < weights.Length; i++) weights[i] = (float)(random.NextDouble() * 0.6 - 0.3);
@@ -510,20 +510,41 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task ATrainingThatReachesNoWeight_IsRefused()
     {
-        // Rows without a channel axis: the U-Net of DDPM does not run on them, so no weight gets a gradient.
-        var rows = new Tensor<float>(new[] { 10, 8 });
-        for (int i = 0; i < rows.Length; i++) rows[i] = i % 7 - 3;
-        var model = new DDPMModel<float>(
-            options: new DiffusionModelOptions<float> { OptimizerFactory = () => Optimizer(epochs: 1) },
-            unet: new UNetNoisePredictor<float>(inputChannels: 3, outputChannels: 3, baseChannels: 32,
-                channelMultipliers: new[] { 1 }, numResBlocks: 1, attentionResolutions: Array.Empty<int>(),
-                contextDim: 0, numHeads: 1, inputHeight: 8, seed: 1),
-            seed: 2);
+        // The loss never reads the prediction, so no weight gets a gradient.
+        var (x, y) = Data();
+        var model = Network(Optimizer(epochs: 1), loss: new LossOfTheTargetOnly());
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => new Builder().ConfigureModel(model)
-            .ConfigureDataLoader(DataLoaders.FromTensors(rows, rows)).BuildAsync());
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync());
 
-        Assert.Contains("DDPMModel was not trained", error.Message, StringComparison.Ordinal);
+        Assert.Contains("was not trained: none of its weights got a gradient", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(2, false)]
+    [InlineData(1, true)]
+    public async Task ATrainingThatReachesNoWeight_IsRefused_WhenItAccumulatesOrStreamsItsWeights(int accumulation, bool streamWeights)
+    {
+        var model = Network(Optimizer(epochs: 1), loss: new LossOfTheTargetOnly());
+        if (streamWeights) model.StreamingTraining = StreamingTrainingMode.ForceOn;
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => new Builder().ConfigureModel(model)
+            .ConfigureDataLoader(Stream(1), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            {
+                MaxSteps = 2,
+                GradientAccumulationSteps = accumulation,
+            }).BuildAsync());
+
+        Assert.Contains("was not trained: none of its weights got a gradient", error.Message, StringComparison.Ordinal);
+    }
+
+    private sealed class LossOfTheTargetOnly : MeanSquaredErrorLoss<float>
+    {
+        public override Tensor<float> ComputeTapeLoss(Tensor<float> predicted, Tensor<float> target)
+        {
+            var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+            return engine.ReduceSum(engine.TensorMultiply(target, target), null);
+        }
     }
 
     [Fact]
@@ -588,12 +609,14 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         }
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task HyperparameterSearch_TunesTheModelsOwnOptimizer()
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HyperparameterSearch_TunesTheModelsOwnOptimizer(bool adaptive)
     {
         var space = new HyperparameterSearchSpace();
         space.AddContinuous("learning_rate", 1e-3, 2e-2);
-        var own = Optimizer(halveEachEpoch: false);
+        var own = Optimizer(halveEachEpoch: false, adaptive: adaptive);
         var (x, y) = Data();
 
         var result = await new Builder().ConfigureModel(Network(own))
@@ -606,10 +629,12 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         Assert.Equal(2, search.TotalTrials);
         double winner = Convert.ToDouble(search.BestParameters["learning_rate"]);
         Assert.InRange(winner, 1e-3, 2e-2);
-        Assert.True(own.CurrentStep >= Epochs * StepsPerEpoch(false), $"{own.CurrentStep} steps after the search");
+        // The winning values are set on a new optimizer, which replaces the configured one in the returned network.
+        var live = Assert.IsType<Adam>(Assert.IsAssignableFrom<IOwnTrainingSetup<float>>(result.Model).ResolveTrainingOptimizer());
+        Assert.True(live.CurrentStep >= Epochs * StepsPerEpoch(false), $"{live.CurrentStep} steps after the search");
 
         // The returned network was trained as a build with the winning rate and no search trains it.
-        var direct = await new Builder().ConfigureModel(Network(Optimizer(rate: winner, halveEachEpoch: false)))
+        var direct = await new Builder().ConfigureModel(Network(Optimizer(rate: winner, halveEachEpoch: false, adaptive: adaptive)))
             .ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
         var searched = Weights(result);
         Assert.True(MaxDifference(searched, Weights(direct)) < 1e-6, "the winning rate did not train the returned network");
