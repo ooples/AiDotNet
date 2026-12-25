@@ -2234,7 +2234,7 @@ internal static class OptionSensitivityFixtureSetup
         options.CategoricalCardinalities = [3, 4];
         TabularOptionFixture.Prepare(options, option, (name, value) => SetOption(options, name, value));
         if (options is AiDotNet.Models.Options.FTTransformerOptions<double> or AiDotNet.Models.Options.FTTransformerOptions<float>
-            && option == "ShareKeyValueCompression")
+            && option is "ShareKeyValueCompression" or "KeyValueCompressionRatio")
             SetOption(options, "KeyValueCompressionRatio", 0.5);
         if (options is AiDotNet.Models.Options.GANDALFOptions<double> or AiDotNet.Models.Options.GANDALFOptions<float>)
             SetOption(options, "CategoricalEmbeddingDimensions", new[] { 2, 2 });

@@ -178,9 +178,9 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     // Lag-Llama's RMSNorm blocks are scale-invariant, so without restoring the
     // input level the predicted location (mu) ignores the input's magnitude.
     [Scratch]
-    private Vector<T> _revinMean = new Vector<T>(0);
+    private Tensor<T>? _revinMean;
     [Scratch]
-    private Vector<T> _revinStd = new Vector<T>(0);
+    private Tensor<T>? _revinStd;
     private int[] _lagIndices;
     private double _dropout;
     private string _distributionOutput;
@@ -460,6 +460,8 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
             errors.Add("IntermediateSize must be at least 1.");
         if (options.LagIndices == null || options.LagIndices.Length == 0)
             errors.Add("LagIndices must contain at least one lag.");
+        else if (options.LagIndices.Any(lag => lag < 0))
+            errors.Add("LagIndices must not contain negative lags; those would be future values.");
         if (options.DropoutRate < 0 || options.DropoutRate >= 1)
             errors.Add("DropoutRate must be between 0 and 1 (exclusive).");
 
@@ -702,7 +704,7 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
         // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
         // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
         // differentiable layer in the paper, not a preprocessing step.
-        => NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out _revinMean, out _revinStd);
+        => NormalizeInstanceReversibly(input, DefaultRevInEpsilon, out _revinMean, out _revinStd);
 
     /// <summary>
     /// RevIN reverse step (Kim et al. 2022): restores each instance's mean/std to the
@@ -711,19 +713,10 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     private Tensor<T> DenormalizeForecast(Tensor<T> forecast)
     {
         int batch = forecast.Shape.Length > 1 ? forecast.Shape[0] : 1;
-        if (_revinMean.Length != batch || forecast.Length % batch != 0)
+        if (_revinMean is null || _revinStd is null || _revinMean.Length != batch || forecast.Length % batch != 0)
             return forecast;
 
-        var meanT = new Tensor<T>(new[] { batch, 1 });
-        var stdT = new Tensor<T>(new[] { batch, 1 });
-        _revinMean.AsSpan().Slice(0, batch).CopyTo(meanT.Data.Span);
-        _revinStd.AsSpan().Slice(0, batch).CopyTo(stdT.Data.Span);
-
-        bool reshaped = forecast.Rank != 2;
-        var work = reshaped ? Engine.Reshape(forecast, new[] { batch, forecast.Length / batch }) : forecast;
-        var scaled = Engine.TensorMultiply(work, stdT);
-        var shifted = Engine.TensorAdd(scaled, meanT);
-        return reshaped ? Engine.Reshape(shifted, forecast._shape) : shifted;
+        return DenormalizeInstance(forecast, _revinMean, _revinStd);
     }
 
     /// <summary>
@@ -731,27 +724,27 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     /// each time step t the feature vector is [x_t, x_{t-lag_1}, …, x_{t-lag_L}],
     /// zero-padded where a lag reaches before the start of the series. Produces a
     /// rank-3 [1, contextLength, 1 + numLags] tensor for the per-token embedding.
-    /// The input is a constant leaf (already RevIN-normalized), so the manual fill
-    /// does not break the tape — the embedding records its own weight gradients.
+    /// Built from engine operations, so a compiled training step builds it from each batch and not only from the first.
     /// </summary>
     private Tensor<T> BuildLagFeatures(Tensor<T> series)
     {
         int ctx = series.Length;
-        int numLags = _lagIndices.Length;
-        int featDim = 1 + numLags;
-        var result = new Tensor<T>(new[] { 1, ctx, featDim });
-        var span = result.Data.Span;
-        for (int t = 0; t < ctx; t++)
+        var values = Engine.Reshape(series, new[] { ctx });
+        var columns = new Tensor<T>[1 + _lagIndices.Length];
+        columns[0] = values;
+        for (int l = 0; l < _lagIndices.Length; l++)
         {
-            int baseIdx = t * featDim;
-            span[baseIdx] = series[t];
-            for (int l = 0; l < numLags; l++)
-            {
-                int src = t - _lagIndices[l];
-                span[baseIdx + 1 + l] = src >= 0 ? series[src] : NumOps.Zero;
-            }
+            int lag = _lagIndices[l];
+            if (lag == 0)
+                columns[l + 1] = values;
+            else if (lag >= ctx)
+                columns[l + 1] = new Tensor<T>(new[] { ctx });
+            else
+                columns[l + 1] = Engine.TensorConcatenate(
+                    new[] { new Tensor<T>(new[] { lag }), Engine.TensorNarrow(values, 0, 0, ctx - lag).Contiguous() }, 0);
         }
-        return result;
+
+        return Engine.Reshape(Engine.TensorStack(columns, 1), new[] { 1, ctx, columns.Length });
     }
 
     /// <inheritdoc/>
@@ -880,16 +873,11 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
             return parameters;
 
         int batch = parameters.Shape[0];
-        if (_revinMean.Length != batch || _revinStd.Length != batch)
+        if (_revinMean is null || _revinStd is null || _revinMean.Length != batch || _revinStd.Length != batch)
             return parameters;
 
-        var meanT = new Tensor<T>(new[] { batch, 1 });
-        var stdT = new Tensor<T>(new[] { batch, 1 });
-        _revinMean.AsSpan().Slice(0, batch).CopyTo(meanT.Data.Span);
-        _revinStd.AsSpan().Slice(0, batch).CopyTo(stdT.Data.Span);
-
-        var mu = Engine.TensorAdd(Engine.TensorMultiply(Engine.TensorSliceAxis(parameters, 2, 0), stdT), meanT);
-        var sigma = Engine.TensorMultiply(Engine.TensorSliceAxis(parameters, 2, 1), stdT);
+        var mu = Engine.TensorAdd(Engine.TensorMultiply(Engine.TensorSliceAxis(parameters, 2, 0), _revinStd), _revinMean);
+        var sigma = Engine.TensorMultiply(Engine.TensorSliceAxis(parameters, 2, 1), _revinStd);
         var nu = Engine.TensorSliceAxis(parameters, 2, 2);
         return Engine.TensorStack(new[] { mu, sigma, nu }, 2);
     }

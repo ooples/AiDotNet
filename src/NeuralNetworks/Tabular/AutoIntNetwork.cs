@@ -142,8 +142,8 @@ public partial class AutoIntNetwork<T> : TabularNeuralNetworkBase<T>
         }
     }
 
-    private protected override bool HasOutdatedLayers
-        => Layers.Count > 1 && Layers[0] is FeatureTokenizerLayer<T> && Layers[1] is TransformerEncoderLayer<T>;
+    private protected override bool AreOutdatedLayers(IReadOnlyList<string> layers)
+        => layers.Count > 1 && layers[0] == typeof(FeatureTokenizerLayer<>).Name && layers[1] == typeof(TransformerEncoderLayer<>).Name;
 
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
