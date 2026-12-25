@@ -577,15 +577,19 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         // Two solid rectangles on a dark background, each in a colour of its own, so the class is visible in the
         // pixels: class 0 red at (6, 8)-(26, 30), class 1 green at (34, 30)-(58, 58). Detect reads [0, 255] pixels
         // and normalizes them; TrainDetections reads network input, the same image after the detector's own preprocessing.
-        // YOLOv9 and YOLOv10 get two objects of one size and 140 steps: ultralytics 8.4.253 itself never learned class 0 of
-        // the other detectors' image with YOLOv10n (4 seeds, 200 steps), and needed up to 180 steps with YOLOv9t. The rule was fixed
-        // before the runs: the first of four listed images that ultralytics learns with every one of 8 seeds of both models
-        // within 150 steps, and twice the slowest seed's steps (70). See tools/reference-data/yolo_learning_image.py. Neither
-        // the image nor the budget may be adapted to this library's result.
+        // The YOLO models get two objects of one size, because ultralytics 8.4.253 itself does not learn the other detectors'
+        // image reliably. Within 200 steps YOLOv10n never learned its class 0 (4 seeds), YOLOv9t needed up to 180 steps, and of
+        // 8 seeds YOLOv8n learned it with 3 and YOLO11n with 4. The rule was fixed before the YOLOv9 and YOLOv10 runs: the first of
+        // four listed images that ultralytics learns with every one of 8 seeds within 150 steps. YOLOv8n (slowest seed 55) and
+        // YOLO11n (90) also learn that image with every seed, so they keep the usual 100 steps; YOLOv9 and YOLOv10 get twice their
+        // slowest seed's steps (70). See tools/reference-data/yolo_learning_image.py. Neither the image nor the budget may be
+        // adapted to this library's result.
         bool dualHeadYolo = detector is AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YOLOv9<T>
             or AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YOLOv10<T>;
+        bool yolo = dualHeadYolo || detector is AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YOLOv8<T>
+            or AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YOLOv11<T>;
         int stepBudget = dualHeadYolo ? 140 : OverfitStepBudget;
-        var objects = dualHeadYolo
+        var objects = yolo
             ? new[] { (Class: 0, Left: 4, Top: 20, Right: 28, Bottom: 44), (Class: 1, Left: 36, Top: 20, Right: 60, Bottom: 44) }
             : new[] { (Class: 0, Left: 6, Top: 8, Right: 26, Bottom: 30), (Class: 1, Left: 34, Top: 30, Right: 58, Bottom: 58) };
         var pixels = new Tensor<T>(new[] { 1, 3, size, size });

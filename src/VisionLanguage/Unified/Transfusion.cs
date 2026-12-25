@@ -34,17 +34,20 @@ namespace AiDotNet.VisionLanguage.Unified;
 /// paper settings.</para>
 /// </remarks>
 /// <example>
+/// <para>Encode one RGB image as an embedding with a small, randomly initialized native Transfusion model.</para>
 /// <code>
-/// // Create a Transfusion model combining autoregressive and diffusion objectives
-/// // in a single transformer for unified text and image generation
+/// var options = new TransfusionOptions
+/// {
+///     ImageSize = 28, VisionDim = 16, DecoderDim = 16,
+///     NumVisionLayers = 1, NumDecoderLayers = 2, NumHeads = 2
+/// };
 /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
-///     inputType: InputType.TwoDimensional,
-///     taskType: NeuralNetworkTaskType.ImageClassification,
-///     inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: 512);
-///
-/// var model = new Transfusion&lt;double&gt;(architecture, new TransfusionOptions());
-/// var image = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB, the architecture's input size
-/// Tensor&lt;double&gt; caption = model.GenerateFromImage(image, "Describe this image.");
+///     inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.Embedding,
+///     inputHeight: options.ImageSize, inputWidth: options.ImageSize, inputDepth: 3, outputSize: options.DecoderDim);
+/// using var model = new Transfusion&lt;double&gt;(architecture, options);
+/// model.SetTrainingMode(false);
+/// var image = Tensor&lt;double&gt;.CreateRandom(1, 3, options.ImageSize, options.ImageSize);
+/// Tensor&lt;double&gt; embedding = model.EncodeImage(image);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -161,6 +164,7 @@ public partial class Transfusion<T>
     /// vectors within the sequence, processed by the shared transformer, and text
     /// tokens are generated autoregressively using causal attention.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -168,31 +172,7 @@ public partial class Transfusion<T>
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        int dim = _options.DecoderDim;
-
-        // Step 1: Encode image to continuous patch representations
-        // Transfusion treats images as CONTINUOUS patches (not discrete tokens)
-        var features = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            features = Layers[i].Forward(features);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-        Tensor<T> fusedInput;
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(features, promptTokens);
-        }
-        else
-        {
-            fusedInput = features;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
+        throw TextUnavailable();
     }
 
     /// <summary>

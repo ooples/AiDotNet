@@ -42,7 +42,8 @@ internal sealed class HaspSpeakerEncoder<T>
     private const double PreEmphasis = 0.97;
     private static readonly int[] StageBlocks = { 3, 4, 6, 3 };
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly Dictionary<string, Tensor<T>> _state = new(StringComparer.Ordinal);
     private readonly Tensor<T> _cos;
@@ -68,7 +69,7 @@ internal sealed class HaspSpeakerEncoder<T>
     {
         if (filters is null || filters.Length != 4 || filters.Any(f => f < 8 || f % 8 != 0))
             throw new ArgumentException("The H/ASP encoder has four stages whose filters are positive multiples of 8.", nameof(filters));
-        _engine = engine;
+        _constructionEngine = engine;
         _projectionDim = projectionDim;
         _filters = (int[])filters.Clone();
 

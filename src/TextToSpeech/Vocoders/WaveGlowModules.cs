@@ -14,7 +14,8 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 internal sealed class WaveGlowFlow<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly int _group;
     private readonly int _earlyEvery;
@@ -46,7 +47,7 @@ internal sealed class WaveGlowFlow<T>
     {
         if (group % 2 != 0) throw new ArgumentException("The group size must be even.", nameof(group));
         if (kernel % 2 != 1) throw new ArgumentException("The WN kernel must be odd.", nameof(kernel));
-        _engine = engine;
+        _constructionEngine = engine;
         _group = group;
         _earlyEvery = earlyEvery;
         _earlySize = earlySize;

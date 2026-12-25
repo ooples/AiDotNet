@@ -149,12 +149,13 @@ public abstract class LossFunctionBase<T> : ILossFunction<T>
         if (predicted is null) throw new ArgumentNullException(nameof(predicted));
         if (actual is null) throw new ArgumentNullException(nameof(actual));
 
-        // Each output has one target. Broadcasting [N, 1] against [N] would instead pair
+        // Each output has one target. Broadcasting [N, 1] against [N], in either direction, would instead pair
         // every output with every example. Leave class-index and structured losses alone.
+        var wider = predicted._shape.Length > actual._shape.Length ? predicted._shape : actual._shape;
         if ((this is HingeLoss<T> or HuberLoss<T> or LogCoshLoss<T> or MeanAbsoluteErrorLoss<T>
             or PoissonLoss<T> or SquaredHingeLoss<T> or MeanSquaredErrorLoss<T>)
-            && predicted._shape.Length == actual._shape.Length + 1
-            && predicted._shape[predicted._shape.Length - 1] == 1
+            && Math.Abs(predicted._shape.Length - actual._shape.Length) == 1
+            && wider[wider.Length - 1] == 1
             && predicted.Length == actual.Length)
         {
             actual = Engine.Reshape(actual, predicted._shape);

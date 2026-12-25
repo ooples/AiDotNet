@@ -54,11 +54,12 @@ public sealed record WhisperSpeechConditions(int? Language = null, double? Snr =
 internal sealed class WhisperSpeechS2A<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public WhisperSpeechS2A(IEngine engine, List<LayerBase<T>> layers, WhisperSpeechS2AConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         int width = c.Width;

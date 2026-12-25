@@ -89,7 +89,8 @@ internal sealed class VMambaNetwork<T> : ILayerAliasOwner<T>
 
     private const int Directions = 4;
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal VMambaNetwork(IEngine engine, List<LayerBase<T>> layers, VMambaConfiguration configuration)
     {
@@ -100,7 +101,7 @@ internal sealed class VMambaNetwork<T> : ILayerAliasOwner<T>
             || c.StateDim <= 0 || c.ConvKernel <= 0 || c.Channels <= 0 || c.Classes <= 0)
             throw new ArgumentException("VMamba needs four positive stage depths, an even positive width and positive SSM sizes.",
                 nameof(configuration));
-        _engine = engine;
+        _constructionEngine = engine;
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
         {
             layers.Add(layer);

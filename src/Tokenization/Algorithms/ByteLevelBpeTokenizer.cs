@@ -201,11 +201,17 @@ namespace AiDotNet.Tokenization.Algorithms
                 }
             }
             return new ByteLevelBpeTokenizer(vocabulary, merges, added, pattern, nfc, ignoreMerges, prefix.ToArray(), suffix.ToArray(), isolators,
-                leftStripped, rightStripped, dropUnmatched, byteLevel: !unicodeWhitespace, unknownToken: unknownToken);
+                leftStripped, rightStripped, dropUnmatched, byteLevel: !unicodeWhitespace, unknownToken: unknownToken) { Json = json };
         }
 
         /// <summary>The largest token id plus one.</summary>
         public int VocabularySize => _tokens.Keys.Max() + 1;
+
+        /// <summary>The <c>tokenizer.json</c> text this was read from, or null.</summary>
+        internal string? Json { get; private set; }
+
+        /// <summary>The id of a token, or false when it has none.</summary>
+        internal bool TryTokenId(string token, out int id) => _added.TryGetValue(token, out id) || _vocabulary.TryGetValue(token, out id);
 
         /// <summary>The id of a token (an added token or a vocabulary entry).</summary>
         public int TokenId(string token) =>

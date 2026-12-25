@@ -82,7 +82,8 @@ internal sealed class ParlerRotation<T>
 /// </summary>
 internal sealed class ParlerAttention<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dim, _heads, _keyValueHeads;
     private readonly double _dropout;
 
@@ -90,7 +91,7 @@ internal sealed class ParlerAttention<T>
     {
         if (dim % heads != 0) throw new ArgumentException($"Width {dim} must divide into {heads} heads.");
         if (heads % keyValueHeads != 0) throw new ArgumentException($"{heads} heads must divide into {keyValueHeads} key/value heads.");
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = dim;
         _heads = heads;
         _keyValueHeads = keyValueHeads;
@@ -151,12 +152,13 @@ internal sealed class ParlerAttention<T>
 /// </summary>
 internal sealed class ParlerDecoderLayer<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly ParlerConfiguration _c;
 
     public ParlerDecoderLayer(IEngine engine, List<LayerBase<T>> layers, ParlerConfiguration c)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = c;
         SelfAttention = new ParlerAttention<T>(engine, layers, c.ModelDim, c.Heads, c.KeyValueHeads, c.AttentionDropout);
         SelfNorm = ParlerCore<T>.Own(layers, new LayerNormalizationLayer<T>(c.ModelDim));
@@ -199,12 +201,13 @@ internal sealed class ParlerDecoderLayer<T>
 /// </summary>
 internal sealed class ParlerCore<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
     public ParlerCore(IEngine engine, List<LayerBase<T>> layers, ParlerConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         var c = Configuration = configuration;
         // The transcript embedding first: the model's input (the transcript's token ids) enters there.
         PromptEmbedding = Own(layers, new TiedEmbeddingLayer<T>(c.PromptVocabulary, c.ModelDim));

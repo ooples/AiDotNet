@@ -25,13 +25,14 @@ internal sealed record FireRedTtsMelCodecConfiguration(int MelChannels, int Dim,
 internal sealed class FireRedTtsMelCodec<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Unit(NormedConv1DLayer<T> A, NormedConv1DLayer<T> B);
 
     public FireRedTtsMelCodec(IEngine engine, List<LayerBase<T>> layers, FireRedTtsMelCodecConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Dim % c.ConvGroups != 0) throw new ArgumentException("The codec's width must divide by its convolution groups.", nameof(configuration));
@@ -184,11 +185,12 @@ internal sealed record FireRedTtsAcousticLmConfiguration(int Streams, int Stream
 internal sealed class FireRedTtsAcousticLm<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public FireRedTtsAcousticLm(IEngine engine, List<LayerBase<T>> layers, FireRedTtsAcousticLmConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         Core = new MusicGenCore<T>(engine, layers, new MusicGenConfiguration(c.Streams, c.StreamTokens, c.ModelDim, c.Heads, c.Layers,

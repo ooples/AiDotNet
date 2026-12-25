@@ -21,6 +21,7 @@ using AiDotNet.LoRA;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
@@ -507,6 +508,87 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
     }
 
     [Fact(Timeout = 120000)]
+    public async Task ATrainingThatReachesNoWeight_IsRefused()
+    {
+        // Rows without a channel axis: the U-Net of DDPM does not run on them, so no weight gets a gradient.
+        var rows = new Tensor<float>(new[] { 10, 8 });
+        for (int i = 0; i < rows.Length; i++) rows[i] = i % 7 - 3;
+        var model = new DDPMModel<float>(
+            options: new DiffusionModelOptions<float> { OptimizerFactory = () => Optimizer(epochs: 1) },
+            unet: new UNetNoisePredictor<float>(inputChannels: 3, outputChannels: 3, baseChannels: 32,
+                channelMultipliers: new[] { 1 }, numResBlocks: 1, attentionResolutions: Array.Empty<int>(),
+                contextDim: 0, numHeads: 1, inputHeight: 8, seed: 1),
+            seed: 2);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => new Builder().ConfigureModel(model)
+            .ConfigureDataLoader(DataLoaders.FromTensors(rows, rows)).BuildAsync());
+
+        Assert.Contains("DDPMModel was not trained", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Restart_StartsTheAdaptiveScheduleAtThePresentRate()
+    {
+        var options = new AdamOptions { InitialLearningRate = 0.02, UseAdaptiveLearningRate = true };
+        var adaptive = new Adam(null, options);
+        ((AdamOptions)adaptive.GetOptions()).InitialLearningRate = 0.005;
+        adaptive.RestartWithItsOptions();
+        Assert.Equal(0.005, adaptive.GetCurrentLearningRate(), 12);
+
+        // A schedule that the caller configured keeps its own rate.
+        var configured = Optimizer(rate: 0.02);
+        ((AdamOptions)configured.GetOptions()).InitialLearningRate = 0.005;
+        configured.RestartWithItsOptions();
+        Assert.Equal(0.02, configured.GetCurrentLearningRate(), 12);
+    }
+
+    [Fact]
+    public void Reset_StartsTheAdaptiveScheduleAtThePresentRate()
+    {
+        var adaptive = new Adam(null, new AdamOptions { InitialLearningRate = 0.02, UseAdaptiveLearningRate = true });
+        ((AdamOptions)adaptive.GetOptions()).InitialLearningRate = 0.005;
+        adaptive.Reset();
+        Assert.Equal(0.005, adaptive.GetCurrentLearningRate(), 12);
+
+        var configured = Optimizer(rate: 0.02);
+        ((AdamOptions)configured.GetOptions()).InitialLearningRate = 0.005;
+        configured.Reset();
+        Assert.Equal(0.02, configured.GetCurrentLearningRate(), 12);
+    }
+
+    /// <summary>What only the second rank saw survives the first rank's turn, also when its gradient is zero.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StreamedGradients_KeepWhatALaterRankReached(bool reachesOnTheSecondRank)
+    {
+        string session = "rank-order-" + Guid.NewGuid().ToString("N");
+        var backends = Enumerable.Range(0, 2).Select(r => new InMemoryCommunicationBackend<float>(r, 2, session)).ToArray();
+        try
+        {
+            var sums = await Task.WhenAll(Enumerable.Range(0, 2).Select(rank => Task.Run(() =>
+            {
+                backends[rank].Initialize();
+                var evaluated = new[] { (new Vector<float>(3), rank + 1f) };
+                return Builder.AddInRankOrder(backends[rank], evaluated, new Vector<float>(3), 0f, rank == 1 && reachesOnTheSecondRank);
+            })));
+            Assert.All(sums, sum =>
+            {
+                Assert.Equal(reachesOnTheSecondRank, sum.AnyGradient);
+                Assert.Equal(3f, sum.LossSum);
+                Assert.Equal(new float[3], sum.GradientSum.ToArray());
+            });
+        }
+        finally
+        {
+            foreach (var backend in backends)
+            {
+                if (backend.IsInitialized) backend.Shutdown();
+            }
+        }
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task HyperparameterSearch_TunesTheModelsOwnOptimizer()
     {
         var space = new HyperparameterSearchSpace();
@@ -522,7 +604,19 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         var search = result.GetHyperparameterOptimizationResult();
         Assert.NotNull(search);
         Assert.Equal(2, search.TotalTrials);
-        Assert.InRange(Convert.ToDouble(search.BestParameters["learning_rate"]), 1e-3, 2e-2);
+        double winner = Convert.ToDouble(search.BestParameters["learning_rate"]);
+        Assert.InRange(winner, 1e-3, 2e-2);
         Assert.True(own.CurrentStep >= Epochs * StepsPerEpoch(false), $"{own.CurrentStep} steps after the search");
+
+        // The returned network was trained as a build with the winning rate and no search trains it.
+        var direct = await new Builder().ConfigureModel(Network(Optimizer(rate: winner, halveEachEpoch: false)))
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+        var searched = Weights(result);
+        Assert.True(MaxDifference(searched, Weights(direct)) < 1e-6, "the winning rate did not train the returned network");
+        Assert.True(MaxDifference(searched, Network(Optimizer()).GetParameters().ToArray()) > 1e-3, "no training after the search");
+
+        static float[] Weights(AiModelResult<float, Tensor<float>, Tensor<float>> built)
+            => Assert.IsType<FeedForwardNeuralNetwork<float>>(built.Model).GetParameters().ToArray();
+        static double MaxDifference(float[] a, float[] b) => a.Zip(b, (p, q) => Math.Abs((double)p - q)).Max();
     }
 }

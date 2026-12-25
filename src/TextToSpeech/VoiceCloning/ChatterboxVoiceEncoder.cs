@@ -11,7 +11,8 @@ internal sealed class ChatterboxVoiceEncoder<T>
 {
     private const int SampleRate = 16000;
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly ChatterboxOptions _options;
     private readonly List<LSTMCellLayer<T>> _cells = new();
     private readonly DenseLayer<T> _projection;
@@ -21,7 +22,7 @@ internal sealed class ChatterboxVoiceEncoder<T>
 
     public ChatterboxVoiceEncoder(IEngine engine, List<LayerBase<T>> layers, ChatterboxOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         int input = options.VoiceEncoderMelChannels;
         for (int i = 0; i < options.VoiceEncoderLayers; i++)

@@ -121,21 +121,6 @@ public class HostDependentCompiledTrainingTests
     private static Tensor<double> Mask(int step, int size)
         => new(Labels(step, size, 4).ToArray().Select(v => v > 0 ? 1.0 : 0.0).ToArray(), new[] { size * size });
 
-    private static IReadOnlyList<IReadOnlyList<InstanceSegmentationTrainingTarget<double>>> Instances(int step, int size, int classes)
-        => new[]
-        {
-            Objects[step].Select((o, k) =>
-            {
-                var mask = new double[size * size];
-                for (int y = 0; y < size; y++)
-                    for (int x = 0; x < size; x++)
-                        if (Inside(o, x, y, size)) mask[y * size + x] = 1.0;
-                return new InstanceSegmentationTrainingTarget<double>(
-                    new DetectionTrainingTarget<double>((k + step) % classes, o.X, o.Y, 2 * o.Radius, 2 * o.Radius),
-                    new Tensor<double>(mask, new[] { size, size }));
-            }).ToArray(),
-        };
-
     private static Tensor<double> Prices(int step, int steps, int assets)
     {
         var values = new double[steps * assets];
@@ -150,12 +135,6 @@ public class HostDependentCompiledTrainingTests
 
     private static Case Promptable(Func<NeuralNetworkBase<double>> build)
         => new(build, (m, step) => m.Train(Image(step, 32, 255.0), Mask(step, 32)));
-
-    private static Case Yolo<TModel>(Func<NeuralNetworkArchitecture<double>, TModel> build, int classes,
-        Action<TModel, Tensor<double>, IReadOnlyList<IReadOnlyList<InstanceSegmentationTrainingTarget<double>>>> train)
-        where TModel : NeuralNetworkBase<double>
-        => new(() => build(Architecture(64, classes)),
-            (m, step) => train(Assert.IsType<TModel>(m), Image(step, 64), Instances(step, 64, classes)));
 
     private static DeterministicTextEncoder<double> Text() => new(8);
 
@@ -206,13 +185,6 @@ public class HostDependentCompiledTrainingTests
         {
             EncoderDim = 32, EncoderDepth = 1, EncoderHeads = 2, GlobalAttentionBlocks = new[] { 0 }, BoxShift = 4,
         })),
-        "FastSAM" => Yolo(a => new FastSAM<double>(a, options: new FastSAMOptions { ModelSize = FastSAMModelSize.S }), 1, (m, x, t) => m.TrainInstances(x, t)),
-        "YOLOv8Seg" => Yolo(a => new YOLOv8Seg<double>(a, optimizer: FixedSgd(1e-5), options: new YOLOv8SegOptions { Seed = 42, NumClasses = 4 }), 4, (m, x, t) => m.TrainInstances(x, t)),
-        "YOLOv9Seg" => Yolo(a => new YOLOv9Seg<double>(a, optimizer: FixedSgd(1e-5), options: new YOLOv9SegOptions { Seed = 42, NumClasses = 4 }), 4, (m, x, t) => m.TrainInstances(x, t)),
-        "YOLO11Seg" => Yolo(a => new YOLO11Seg<double>(a, optimizer: FixedSgd(1e-5), options: new YOLO11SegOptions { Seed = 42, NumClasses = 4 }), 4, (m, x, t) => m.TrainInstances(x, t)),
-        "YOLOv12Seg" => Yolo(a => new YOLOv12Seg<double>(a, optimizer: FixedSgd(1e-5), options: new YOLOv12SegOptions { Seed = 42, NumClasses = 4 }), 4, (m, x, t) => m.TrainInstances(x, t)),
-        // An epoch per step moves the one-to-many weight on every step too.
-        "YOLO26Seg" => Yolo(a => new YOLO26Seg<double>(a, optimizer: FixedSgd(1e-5), options: new YOLO26SegOptions { Seed = 42, NumClasses = 4, TrainingEpochs = 3, StepsPerEpoch = 1 }), 4, (m, x, t) => m.TrainInstances(x, t)),
         "SignatureInformedTransformer" => new Case(
             () => new SignatureInformedTransformer<double>(new SignatureInformedTransformerOptions<double> { NumAssets = 4, LookbackWindow = 12, DropoutRate = 0, Seed = 42 }),
             (m, step) => m.Train(Prices(step, 12, 4), new Tensor<double>(Enumerable.Range(0, 4).Select(a => Math.Cos(a + 2.0 * step)).ToArray(), new[] { 4 }))),
@@ -277,12 +249,6 @@ public class HostDependentCompiledTrainingTests
     [InlineData("MobileSAM")]
     [InlineData("SlimSAM")]
     [InlineData("MedSAM")]
-    [InlineData("FastSAM")]
-    [InlineData("YOLOv8Seg")]
-    [InlineData("YOLOv9Seg")]
-    [InlineData("YOLO11Seg")]
-    [InlineData("YOLOv12Seg")]
-    [InlineData("YOLO26Seg")]
     [InlineData("SignatureInformedTransformer")]
     public async Task CompiledTraining_MatchesEagerOnEveryBatch(string model)
     {

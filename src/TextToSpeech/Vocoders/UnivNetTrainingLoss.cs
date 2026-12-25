@@ -6,7 +6,8 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 internal sealed class UnivNetTrainingLoss<T>
 {
     private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly UnivNetOptions _options;
     private readonly MultiResolutionSpectrogramDiscriminators<T> _resolutions;
     private readonly HiFiGanDiscriminators<T> _periods;
@@ -14,7 +15,7 @@ internal sealed class UnivNetTrainingLoss<T>
 
     internal UnivNetTrainingLoss(IEngine engine, UnivNetOptions options)
     {
-        _engine = engine; _options = options;
+        _constructionEngine = engine; _options = options;
         _resolutions = new MultiResolutionSpectrogramDiscriminators<T>(engine, options.StftFftSizes,
             options.StftHopSizes, options.StftWindowSizes, options.ResolutionDiscriminatorChannels, options.LeakyReluSlope);
         _periods = new HiFiGanDiscriminators<T>(engine, options.DiscriminatorPeriods, 0, useScaleDiscriminator: false,

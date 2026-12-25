@@ -83,14 +83,15 @@ internal sealed class PixelLMNetwork<T> : ILayerAliasOwner<T>
     private static readonly double[] ClipMean = { 0.48145466, 0.4578275, 0.40821073 };
     private static readonly double[] ClipStd = { 0.26862954, 0.26130258, 0.27577711 };
     private const int MaskTokens = 4;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal PixelLMNetwork(IEngine engine, List<LayerBase<T>> layers, PixelLMConfiguration configuration)
     {
         if (layers is null) throw new ArgumentNullException(nameof(layers));
         var c = configuration ?? throw new ArgumentNullException(nameof(configuration));
         Validate(c);
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = c;
         // Layers go to their group's list first, then into the model's list in group order.
         var group = HeadLayers;

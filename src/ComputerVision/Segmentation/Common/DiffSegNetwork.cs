@@ -102,7 +102,8 @@ internal sealed record DiffSegConfiguration
 internal sealed class DiffSegNetwork<T> : ILayerAliasOwner<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<(DenseLayer<T> Layer, int Inputs, int Outputs)> _linears = new();
 
     internal sealed record DownBlock(List<DiffusionResBlock<T>> Resnets, List<UNetTransformer2DLayer<T>> Attentions, ConvolutionalLayer<T>? Downsample);
@@ -112,7 +113,7 @@ internal sealed class DiffSegNetwork<T> : ILayerAliasOwner<T>
     public DiffSegNetwork(IEngine engine, List<LayerBase<T>> layers, DiffSegConfiguration configuration)
     {
         Validate(configuration);
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T>

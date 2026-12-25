@@ -10,7 +10,8 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 /// <summary>The original DiffusionTts residual block, with GroupNorm and timestep scale/shift.</summary>
 internal sealed class TortoiseDiffusionResidual<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dim;
     private readonly GroupNormalizationLayer<T> _inputNorm, _outputNorm;
     private readonly Conv1DLayer<T> _input, _output;
@@ -18,7 +19,7 @@ internal sealed class TortoiseDiffusionResidual<T>
 
     internal TortoiseDiffusionResidual(IEngine engine, List<LayerBase<T>> owner, int dimension)
     {
-        _engine = engine; _dim = dimension;
+        _constructionEngine = engine; _dim = dimension;
         _inputNorm = TortoiseDiffusionCore<T>.Norm(owner, dimension);
         _outputNorm = TortoiseDiffusionCore<T>.Norm(owner, dimension);
         _input = TortoiseDiffusionCore<T>.Conv(owner, dimension, dimension, 1);
@@ -52,7 +53,8 @@ internal sealed class TortoiseDiffusionResidual<T>
 /// <summary>Named-weight-compatible TorToiSe DiffusionTts, including both epsilon and learned variance channels.</summary>
 internal sealed class TortoiseDiffusionCore<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly TortoiseTTSOptions _options;
     private readonly Conv1DLayer<T> _input, _latentInput, _context1, _context2, _integrating, _melHead, _output;
     private readonly DenseLayer<T> _time1, _time2;
@@ -77,7 +79,7 @@ internal sealed class TortoiseDiffusionCore<T>
 
     internal TortoiseDiffusionCore(IEngine engine, List<LayerBase<T>> owner, TortoiseTTSOptions options)
     {
-        _engine = engine; _options = options; int d = options.DiffusionDim;
+        _constructionEngine = engine; _options = options; int d = options.DiffusionDim;
         XttsConditioningAttention<T> Attention(int dimension) => new(engine, owner, dimension,
             options.DiffusionHeads, normalizeResidual: false, relativePosition: true);
         XttsConditioningAttention<T>[] Stack(int dimension, int count) => Enumerable.Range(0, count).Select(_ => Attention(dimension)).ToArray();

@@ -513,12 +513,15 @@ public partial class NGBoostClassifier<T> : EnsembleClassifierBase<T>
         double learningRate = _options.LearningRate;
         for (int t = 0; t < _trees.Count; t++)
         {
-            double step = learningRate * _scalings[t];
             var trees = _trees[t];
+            // Models saved by 0.236.1 and earlier hold a tree for every class, which was added without a line search.
+            // This version has none for the first class.
+            int first = classes - trees.Length;
+            double step = first == 0 ? -learningRate : learningRate * _scalings[t];
             for (int k = 0; k < trees.Length; k++)
             {
                 double[] output = DecisionTreeRegression<T>.ToDoubles(trees[k].Predict(input));
-                for (int i = 0; i < n; i++) logits[i * classes + k + 1] -= step * output[i];
+                for (int i = 0; i < n; i++) logits[i * classes + k + first] -= step * output[i];
             }
         }
 

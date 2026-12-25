@@ -49,7 +49,8 @@ internal static class XttsOps<T>
 /// <summary>A GPT-2 pre-norm block (biased projections, causal MHA, GELU MLP, residual dropout).</summary>
 internal sealed class XttsGptBlock<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dimension, _heads;
     private readonly LayerNormalizationLayer<T> _norm1, _norm2;
     private readonly DenseLayer<T> _query, _key, _value, _attentionOut, _mlpIn, _mlpOut;
@@ -57,7 +58,7 @@ internal sealed class XttsGptBlock<T>
 
     internal XttsGptBlock(IEngine engine, List<LayerBase<T>> owner, int dimension, int heads, double dropout)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dimension = dimension;
         _heads = heads;
         var identity = new IdentityActivation<T>() as IActivationFunction<T>;
@@ -142,7 +143,8 @@ internal sealed class XttsConditioningAttention<T>
 {
     private readonly bool _normalizeResidual;
     private readonly TiedEmbeddingLayer<T>? _relativeBias;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dimension, _heads;
     private readonly GroupNormalizationLayer<T> _norm;
     private readonly Conv1DLayer<T> _qkv, _output;
@@ -151,7 +153,7 @@ internal sealed class XttsConditioningAttention<T>
         bool normalizeResidual = true, bool relativePosition = false)
     {
         _normalizeResidual = normalizeResidual;
-        _engine = engine;
+        _constructionEngine = engine;
         _dimension = dimension;
         _heads = heads;
         if (relativePosition) _relativeBias = XttsOps<T>.Own(owner, new TiedEmbeddingLayer<T>(32, heads));
@@ -214,7 +216,8 @@ internal sealed class XttsConditioningAttention<T>
 /// <summary>Six attention blocks and the two-layer 32-latent Perceiver from the XTTS-v2 release.</summary>
 internal sealed class XttsConditioningEncoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dimension, _melChannels;
     private readonly Conv1DLayer<T> _input;
     private readonly XttsConditioningAttention<T>[] _attention;
@@ -222,7 +225,7 @@ internal sealed class XttsConditioningEncoder<T>
 
     internal XttsConditioningEncoder(IEngine engine, List<LayerBase<T>> owner, XTTSv2Options options, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dimension = options.LLMDim;
         _melChannels = options.MelChannels;
         _input = XttsOps<T>.Own(owner, new Conv1DLayer<T>(options.MelChannels, _dimension, 1, 1, 1, 0));
@@ -256,7 +259,8 @@ internal sealed class XttsConditioningEncoder<T>
 /// <summary>XTTS-v2's separate text/audio embeddings, learned positions, GPT-2 and prediction heads.</summary>
 internal sealed class XttsLanguageModel<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly XTTSv2Options _options;
     private readonly EmbeddingLayer<T> _textEmbedding, _audioEmbedding, _textPosition, _audioPosition;
     private readonly XttsGptBlock<T>[] _blocks;
@@ -266,7 +270,7 @@ internal sealed class XttsLanguageModel<T>
 
     internal XttsLanguageModel(IEngine engine, List<LayerBase<T>> owner, XTTSv2Options options, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         _conditioning = new XttsConditioningEncoder<T>(engine, owner, options, random);
         _textEmbedding = XttsOps<T>.Own(owner, new EmbeddingLayer<T>(options.TextVocabularySize, options.LLMDim));
@@ -413,12 +417,13 @@ internal sealed class XttsLanguageModel<T>
 
 internal sealed class XttsDvaeResidual<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Conv1DLayer<T> _first, _second, _projection;
 
     internal XttsDvaeResidual(IEngine engine, List<LayerBase<T>> owner, int channels)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _first = XttsOps<T>.Own(owner, new Conv1DLayer<T>(channels, channels, 3, 1, 1, 1));
         _second = XttsOps<T>.Own(owner, new Conv1DLayer<T>(channels, channels, 3, 1, 1, 1));
         _projection = XttsOps<T>.Own(owner, new Conv1DLayer<T>(channels, channels, 1, 1, 1, 0));
@@ -438,7 +443,8 @@ internal sealed class XttsDvaeResidual<T>
 /// <summary>The released 13M two-stride dVAE used only to tokenize/reconstruct mel spectrograms.</summary>
 internal sealed class XttsDiscreteVae<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly XTTSv2Options _options;
     private readonly Conv1DLayer<T> _encoder1, _encoder2, _encoderProjection;
     private readonly XttsDvaeResidual<T>[] _encoderResiduals, _decoderResiduals;
@@ -447,7 +453,7 @@ internal sealed class XttsDiscreteVae<T>
 
     internal XttsDiscreteVae(IEngine engine, List<LayerBase<T>> owner, XTTSv2Options options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         int h = options.DvaeHiddenDim, inner = 2 * h;
         _encoder1 = XttsOps<T>.Own(owner, new Conv1DLayer<T>(options.MelChannels, h, 3, 1, 2, 1));
@@ -540,13 +546,14 @@ internal sealed class XttsDiscreteVae<T>
 /// <summary>The 24 kHz XTTS decoder: GPT-latent interpolation and speaker-conditioned HiFi-GAN.</summary>
 internal sealed class XttsWaveformDecoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly XTTSv2Options _options;
     private readonly HiFiGanGenerator<T> _generator;
 
     internal XttsWaveformDecoder(IEngine engine, List<LayerBase<T>> owner, XTTSv2Options options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         _generator = new HiFiGanGenerator<T>(engine, options.LLMDim, options.DecoderInitialChannels,
             options.DecoderUpsampleRates, options.DecoderUpsampleKernels, options.DecoderResblockKernels,

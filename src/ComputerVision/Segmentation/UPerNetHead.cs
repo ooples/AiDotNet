@@ -59,17 +59,57 @@ internal static class SpatialResampling
     }
 
     /// <summary>
+    /// The <c>[output, input]</c> weights of PyTorch's antialiased bicubic resize along one axis
+    /// (<c>F.interpolate(..., mode="bicubic", align_corners=False, antialias=True)</c>): Keys' cubic kernel with a = −0.5
+    /// on a support of 2 that widens with the downscaling factor, normalized per output. For values of any range;
+    /// <see cref="ResizeBicubicAntialias"/> is for pixels, which it rounds to 8 bits.
+    /// </summary>
+    public static double[,] BicubicAntialias(int input, int output)
+    {
+        static double Cubic(double x)
+        {
+            const double a = -0.5;
+            x = Math.Abs(x);
+            if (x < 1) return ((a + 2) * x - (a + 3)) * x * x + 1;
+            if (x < 2) return ((a * x - 5 * a) * x + 8 * a) * x - 4 * a;
+            return 0;
+        }
+        var m = new double[output, input];
+        double scale = (double)input / output;
+        double factor = scale >= 1.0 ? scale : 1.0;
+        double support = 2.0 * factor;
+        for (int o = 0; o < output; o++)
+        {
+            double center = scale * (o + 0.5);
+            int start = Math.Max((int)(center - support + 0.5), 0);
+            int end = Math.Min((int)(center + support + 0.5), input);
+            double total = 0;
+            for (int j = start; j < end; j++)
+            {
+                double w = Cubic((j - center + 0.5) / factor);
+                m[o, j] = w;
+                total += w;
+            }
+            if (total != 0)
+                for (int j = start; j < end; j++) m[o, j] /= total;
+        }
+        return m;
+    }
+
+    /// <summary>
     /// The <c>[output, input]</c> weights of PyTorch's bicubic interpolation along one axis
     /// (<c>F.interpolate(..., mode="bicubic", align_corners=False)</c> without antialiasing): Keys' cubic kernel with
     /// a = −0.75 on the four taps around source (o + ½)·in/out − ½, out-of-range taps clamped to the border.
     /// </summary>
-    public static double[,] Bicubic(int input, int output)
+    public static double[,] Bicubic(int input, int output) => Bicubic(input, output, (double)input / output);
+
+    /// <summary>The same with the step between sample points given, as PyTorch computes it from a <c>scale_factor</c>.</summary>
+    public static double[,] Bicubic(int input, int output, double scale)
     {
         const double a = -0.75;
         static double Near(double x) => ((a + 2) * x - (a + 3)) * x * x + 1;
         static double Far(double x) => ((a * x - 5 * a) * x + 8 * a) * x - 4 * a;
         var m = new double[output, input];
-        double scale = (double)input / output;
         for (int o = 0; o < output; o++)
         {
             double real = (o + 0.5) * scale - 0.5;
@@ -425,11 +465,12 @@ internal sealed record ConvModule<T>(ConvolutionalLayer<T> Conv, BatchNormalizat
 internal sealed class SegmentationClassifier<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public SegmentationClassifier(IEngine engine, Func<LayerBase<T>, LayerBase<T>> own, int inputs, int classes, double dropout)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Dropout = dropout;
         Conv = (ConvolutionalLayer<T>)own(ConvolutionalLayer<T>.WithInputDepth(inputs, classes, 1, 1, padding: 0,
             initializationStrategy: new Initialization.ZeroInitializationStrategy<T>()));
@@ -472,12 +513,13 @@ internal sealed class SegmentationClassifier<T>
 /// </summary>
 internal sealed class UPerNetHead<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public UPerNetHead(IEngine engine, List<LayerBase<T>> layers, int[] inputChannels, int channels, int classes,
         int[] poolScales, double dropout = 0.1)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         PoolScales = poolScales;
         LayerBase<T> Own(LayerBase<T> layer)
         {
@@ -550,11 +592,12 @@ internal sealed class UPerNetHead<T>
 /// <summary>mmsegmentation's <c>FCNHead</c> with one 3×3 ConvModule and no input concatenation: the auxiliary head.</summary>
 internal sealed class FcnHead<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public FcnHead(IEngine engine, List<LayerBase<T>> layers, int inputChannels, int channels, int classes, double dropout = 0.1)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         LayerBase<T> Own(LayerBase<T> layer)
         {
             layers.Add(layer);

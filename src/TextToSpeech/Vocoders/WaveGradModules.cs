@@ -23,7 +23,8 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 internal sealed class WaveGradNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Random _random;
     private readonly double _slope;
     private readonly double _levelScale;
@@ -62,7 +63,7 @@ internal sealed class WaveGradNetwork<T>
         foreach (var d in dilations)
             if (d.Length != 4)
                 throw new ArgumentException("A UBlock has four dilated convolutions.");
-        _engine = engine;
+        _constructionEngine = engine;
         _random = initialization;
         _slope = slope;
         _levelScale = levelScale;

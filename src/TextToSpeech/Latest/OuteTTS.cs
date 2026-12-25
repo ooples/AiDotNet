@@ -75,6 +75,8 @@ public partial class OuteTTS<T> : TtsModelBase<T>, ICodecTts<T>
     private OpenAiWhisperNetwork<T>? _aligner;
     private OpenAiWhisperTranscriber<T>? _transcriber;
     private ByteLevelBpeTokenizer? _tokenizer;
+    // The loaded tokenizer.json, saved with the model.
+    private string? _tokenizerJson;
     private Dictionary<int, int>? _c1, _c2;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private (Tensor<T> Audio, OuteTTSSpeaker Speaker)? _voiceSpeaker;
@@ -163,9 +165,10 @@ public partial class OuteTTS<T> : TtsModelBase<T>, ICodecTts<T>
     {
         get
         {
-            if (_tokenizer is not null) return _tokenizer;
-            return SetTokenizer(_options.Backbone == OuteTTSBackbone.Qwen3_0_6B
-                ? OuteTTSTokenizers.Qwen3 : OuteTTSTokenizers.Llama);
+            if (_tokenizerJson is not null)
+                return _tokenizer is not null && ReferenceEquals(_tokenizer.Json, _tokenizerJson) ? _tokenizer : SetTokenizer(ByteLevelBpeTokenizer.FromJson(_tokenizerJson));
+            if (_options.Backbone != OuteTTSBackbone.Qwen3_0_6B) throw Llama3Tokenizers.NotLoaded("OuteTTS", "OuteAI/Llama-OuteTTS-1.0-1B");
+            return _tokenizer is { Json: null } ? _tokenizer : SetTokenizer(OuteTTSTokenizers.Qwen3);
         }
     }
 
@@ -184,8 +187,9 @@ public partial class OuteTTS<T> : TtsModelBase<T>, ICodecTts<T>
         return tokenizer;
     }
 
-    /// <summary>Reads the language model's tokenizer from a Hugging Face <c>tokenizer.json</c>.</summary>
-    public void LoadTokenizer(string path) => SetTokenizer(OuteTTSTokenizers.FromFile(path));
+    /// <summary>Reads the language model's tokenizer from a Hugging Face <c>tokenizer.json</c>. The Llama release needs it; it is
+    /// saved and cloned with the model.</summary>
+    public void LoadTokenizer(string path) => _tokenizerJson = SetTokenizer(OuteTTSTokenizers.FromFile(path)).Json;
 
     /// <inheritdoc />
     public override LayerInputDomain GetInputDomain(int[]? inputShape) =>

@@ -8,11 +8,12 @@ namespace AiDotNet.TextToSpeech.VoiceCloning;
 /// Torchaudio 2.1's legacy alias reaches Kaiser rather than its modern Hann branch.</summary>
 internal sealed class MetaVoiceSincFastResample<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Tensor<T> _kernel;
     internal MetaVoiceSincFastResample(IEngine engine)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         var values = typeof(T) == typeof(float) ? MetaVoiceSincFastCoefficients.SinglePrecision : MetaVoiceSincFastCoefficients.DoublePrecision;
         _kernel = new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { 2, 1, 1, 35 });
     }

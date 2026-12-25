@@ -11,7 +11,8 @@ namespace AiDotNet.TextToSpeech.EndToEnd;
 /// phoneme encoder and style-conditioned harmonic iSTFTNet. This model has no style diffusion.</summary>
 internal sealed class KokoroCore<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly AlbertNetwork<T> _bert;
     private readonly DenseLayer<T> _bertProjection;
     private readonly StyleTtsTextEncoder<T> _text;
@@ -25,7 +26,7 @@ internal sealed class KokoroCore<T>
     internal KokoroCore(IEngine engine, bool originalFloat32Buffers = true, KokoroOptions? options = null)
     {
         options ??= new KokoroOptions();
-        _engine = engine;
+        _constructionEngine = engine;
         _bert = new AlbertNetwork<T>(engine, _layers, new AlbertConfiguration
         {
             VocabSize = 178, EmbeddingSize = 128, Hidden = 768, Layers = 12, Heads = options.NumHeads,

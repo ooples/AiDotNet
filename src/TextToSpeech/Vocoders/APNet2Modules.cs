@@ -71,7 +71,8 @@ internal sealed partial class GlobalResponseNormLayer<T> : LayerBase<T>
 internal sealed class ConvNeXtV2Predictor<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly NormedConv1DLayer<T> _input;
     private readonly LayerNormalizationLayer<T> _norm;
     private readonly List<(NormedConv1DLayer<T> Depthwise, LayerNormalizationLayer<T> Norm, NormedConv1DLayer<T> Expand,
@@ -82,7 +83,7 @@ internal sealed class ConvNeXtV2Predictor<T>
     public ConvNeXtV2Predictor(IEngine engine, Random initialization, int melChannels, int dim, int intermediate, int blocks, int depthwiseKernel,
         int inputKernel, int outputKernel, int bins, int outputCount, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Func<double> normal = () =>
         {
             double u1 = 1.0 - initialization.NextDouble(), u2 = initialization.NextDouble();
@@ -148,7 +149,8 @@ internal sealed class ConvNeXtV2Predictor<T>
 internal sealed class ApNet2ResolutionDiscriminators<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly List<(CenteredComplexStft<T> Stft, List<Conv2DLayer<T>> Convs, Conv2DLayer<T> Post)> _discriminators = new();
 
@@ -156,7 +158,7 @@ internal sealed class ApNet2ResolutionDiscriminators<T>
     {
         if (fftSizes.Length != hopSizes.Length || fftSizes.Length != windowSizes.Length)
             throw new ArgumentException("Every resolution needs an FFT size, a hop and a window.");
-        _engine = engine;
+        _constructionEngine = engine;
         for (int r = 0; r < fftSizes.Length; r++)
         {
             var convs = new List<Conv2DLayer<T>>

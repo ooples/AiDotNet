@@ -202,7 +202,8 @@ public class SORT<T> : ObjectTrackerBase<T>
 internal sealed class KalmanTrack<T>
 {
     private static readonly INumericOperations<T> NumOps = Tensors.Helpers.MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine = AiDotNetEngine.Current;
+    private readonly IEngine _constructionEngine = AiDotNetEngine.Current;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _trackId;
     private readonly Tensor<double> _f;
     private readonly Tensor<double> _fT;

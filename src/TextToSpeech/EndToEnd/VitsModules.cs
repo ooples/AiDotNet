@@ -88,14 +88,15 @@ internal static class VitsOps
 /// k^i, LayerNorm, GELU, a 1×1 convolution, LayerNorm, GELU, dropout and a residual.</summary>
 internal sealed class VitsDdsConv<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<(GroupedConv1DLayer<T> Separable, LayerNormalizationLayer<T> Norm1, Conv1DLayer<T> Pointwise,
         LayerNormalizationLayer<T> Norm2)> _layers = new();
     private readonly DropoutLayer<T>? _dropout;
 
     public VitsDdsConv(IEngine engine, List<LayerBase<T>> owned, int channels, int kernelSize, int layers, double dropout)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         for (int i = 0; i < layers; i++)
         {
             int dilation = (int)Math.Pow(kernelSize, i);
@@ -134,7 +135,8 @@ internal sealed class VitsConvFlow<T>
 {
     private const int Bins = 10;
     private const double TailBound = 5.0;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Conv1DLayer<T> _pre;
     private readonly VitsDdsConv<T> _convs;
     private readonly Conv1DLayer<T> _proj;
@@ -142,7 +144,7 @@ internal sealed class VitsConvFlow<T>
 
     public VitsConvFlow(IEngine engine, List<LayerBase<T>> owned, int filters, int kernelSize, int layers)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _filters = filters;
         _pre = new Conv1DLayer<T>(1, filters, 1, 1, 1, 0);
         owned.Add(_pre);
@@ -176,7 +178,8 @@ internal sealed class VitsConvFlow<T>
 /// </summary>
 internal sealed class VitsStochasticDurationPredictor<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly Conv1DLayer<T> _pre;
     private readonly VitsDdsConv<T> _convs;
@@ -203,7 +206,7 @@ internal sealed class VitsStochasticDurationPredictor<T>
     public VitsStochasticDurationPredictor(IEngine engine, int inChannels, int filters, int kernelSize, double dropout, int flows,
         int conditionChannels = 0, int languageChannels = 0)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _layers.Add(_affine = new ChannelAffineLayer<T>(2));
         for (int i = 0; i < flows; i++) _flows.Add(new VitsConvFlow<T>(engine, _layers, filters, kernelSize, 3));
         _layers.Add(_postPre = new Conv1DLayer<T>(1, filters, 1, 1, 1, 0));
@@ -309,7 +312,8 @@ internal sealed class VitsStochasticDurationPredictor<T>
 /// WaveNet (16 layers, kernel 5) and a projection to mean and log standard deviation; z = m + ε e^{logs}.</summary>
 internal sealed class VitsPosteriorEncoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Conv1DLayer<T> _pre;
     private readonly PortaSpeechWaveNet<T> _net;
     private readonly Conv1DLayer<T> _proj;
@@ -317,7 +321,7 @@ internal sealed class VitsPosteriorEncoder<T>
 
     public VitsPosteriorEncoder(IEngine engine, List<LayerBase<T>> owned, int inChannels, int channels, int hidden, int kernelSize, int layers, int conditionChannels)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _channels = channels;
         owned.Add(_pre = new Conv1DLayer<T>(inChannels, hidden, 1, 1, 1, 0));
         _net = new PortaSpeechWaveNet<T>(engine, owned, hidden, kernelSize, layers, conditionChannels);
@@ -342,14 +346,15 @@ internal sealed class VitsPosteriorEncoder<T>
 /// unchanged, so the coupling stays invertible.</remarks>
 internal sealed class VitsFlow<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<(List<RelativePositionTransformerBlock<T>> Transformer, Conv1DLayer<T> Pre, PortaSpeechWaveNet<T> Net, Conv1DLayer<T> Post)> _couplings = new();
     private readonly int _half;
 
     public VitsFlow(IEngine engine, List<LayerBase<T>> owned, int channels, int hidden, int kernelSize, int layers, int steps, int conditionChannels,
         int transformerLayers = 0, int transformerHeads = 2, int transformerKernelSize = 3, double transformerDropout = 0.1)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _half = channels / 2;
         for (int i = 0; i < steps; i++)
         {
@@ -410,7 +415,8 @@ internal sealed class VitsFlow<T>
 /// projected and added to the (stop-gradient) text encoding first, as the reference does.</remarks>
 internal sealed class Vits2DurationPredictor<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly Conv1DLayer<T> _conv1;
     private readonly LayerNormalizationLayer<T> _norm1;
@@ -424,7 +430,7 @@ internal sealed class Vits2DurationPredictor<T>
     public Vits2DurationPredictor(IEngine engine, int inChannels, int filters, int kernelSize, double dropout, int conditionChannels,
         int languageChannels = 0)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _layers.Add(_conv1 = new Conv1DLayer<T>(inChannels + 1, filters, kernelSize, 1, 1, kernelSize / 2));
         _layers.Add(_norm1 = new LayerNormalizationLayer<T>(filters, 1e-5));
         _layers.Add(_conv2 = new Conv1DLayer<T>(filters, filters, kernelSize, 1, 1, kernelSize / 2));
@@ -464,7 +470,8 @@ internal sealed class Vits2DurationPredictor<T>
 /// convolutions, then a per-token linear map and a sigmoid.</remarks>
 internal sealed class Vits2DurationDiscriminator<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly Conv1DLayer<T> _conv1;
     private readonly LayerNormalizationLayer<T> _norm1;
@@ -479,7 +486,7 @@ internal sealed class Vits2DurationDiscriminator<T>
 
     public Vits2DurationDiscriminator(IEngine engine, int inChannels, int filters, int kernelSize)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         int pad = kernelSize / 2;
         _layers.Add(_conv1 = new Conv1DLayer<T>(inChannels, filters, kernelSize, 1, 1, pad));
         _layers.Add(_norm1 = new LayerNormalizationLayer<T>(filters, 1e-5));

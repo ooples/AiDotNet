@@ -579,7 +579,8 @@ internal sealed class OneFormerNetwork<T>
 
     private const int ClassLayerCount = 13;
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly DenseLayer<T> _taskHidden;
     private readonly DenseLayer<T> _taskOutput;
     private readonly ConvolutionalLayer<T> _classInputProjection;
@@ -589,7 +590,7 @@ internal sealed class OneFormerNetwork<T>
     public OneFormerNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration, Random random,
         Common.IMultiScaleBackbone<T>? suppliedBackbone = null)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Image = new Common.Mask2FormerNetwork<T>(engine, layers, configuration with { LearnedQueryFeatures = false }, random, suppliedBackbone);
         int d = configuration.Dim;
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
