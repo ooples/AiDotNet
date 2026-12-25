@@ -2,9 +2,16 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Layers.SSM;
+using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Optimization;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -16,6 +23,7 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 /// S4Block's GELU and GLU output projection. Values from torch 2.15 in float64 (zero-order hold through
 /// torch.linalg.matrix_exp of the Van Loan block).
 /// </summary>
+[Collection("FusedTrainingSerial")]
 public class S4LayerReferenceTests
 {
     private sealed record S4Case(S4HippoMethod Measure, S4Discretization Discretization, int N, int H, int L, int Rank, bool LowRank,
@@ -115,6 +123,34 @@ public class S4LayerReferenceTests
     {
         Assert.Equal(target.Length, values.Length);
         AiDotNetEngine.Current.TensorCopy(new Tensor<double>(values, target.Shape.ToArray()), target);
+    }
+
+    [Fact]
+    public void CausalConvolution_RecordsTheMixedSignalKernelDerivative()
+    {
+        using var layer = new S4Layer<double>(1, 1, 2);
+        var signal = new Tensor<double>(new[] { 2.0 }, new[] { 1, 1, 1 });
+        var kernel = new Tensor<double>(new[] { 3.0 }, new[] { 1, 1 });
+        using var tape = new GradientTape<double>(new GradientTapeOptions { Persistent = true });
+        var y = layer.CausalConvolution(signal, kernel);
+        var first = tape.ComputeGradients(y, new[] { signal }, createGraph: true)[signal];
+        var mixed = tape.ComputeGradients(first, new[] { kernel })[kernel];
+        AssertClose(new[] { 1.0 }, mixed.ToArray(), 1e-10);
+    }
+
+    [Fact]
+    public void Kernel_RecordsTheMixedOutputInputDerivative()
+    {
+        using var layer = new S4Layer<double>(1, 1, 2, useLowRankCorrection: false);
+        // With A = -I and dt = 1 the bilinear discretization gives K[0] = 2/3 C B.
+        Load(layer.NormalA, new[] { -1.0, 0.0, 0.0, -1.0 });
+        Load(layer.LogStep, new[] { 0.0 });
+        using var tape = new GradientTape<double>(new GradientTapeOptions { Persistent = true });
+        var kernel = layer.ComputeKernel(1);
+        var first = tape.ComputeGradients(kernel, new[] { layer.OutputMatrix }, createGraph: true)[layer.OutputMatrix];
+        var sum = AiDotNetEngine.Current.ReduceSum(first, new[] { 0, 1 }, false);
+        var mixed = tape.ComputeGradients(sum, new[] { layer.InputMatrix })[layer.InputMatrix];
+        AssertClose(new[] { 2.0 / 3.0, 2.0 / 3.0 }, mixed.ToArray(), 1e-10);
     }
 
     private static S4Layer<double> Build(S4Case c)
@@ -241,6 +277,105 @@ public class S4LayerReferenceTests
         AssertClose(expected, layer.ComputeKernel(length).ToArray(), 1e-9);
     }
 
+    [Theory]
+    [InlineData(S4Discretization.Bilinear, S4HippoMethod.LegS, true, 1, 1)]
+    [InlineData(S4Discretization.Bilinear, S4HippoMethod.LegS, true, 1, 2)]
+    [InlineData(S4Discretization.Bilinear, S4HippoMethod.LegT, true, 2, 33)]
+    [InlineData(S4Discretization.Bilinear, S4HippoMethod.LagT, false, 1, 100)]
+    [InlineData(S4Discretization.ZOH, S4HippoMethod.LegS, true, 1, 1)]
+    [InlineData(S4Discretization.ZOH, S4HippoMethod.LegT, true, 2, 33)]
+    [InlineData(S4Discretization.ZOH, S4HippoMethod.LagT, false, 1, 100)]
+    public void Kernel_AndItsGradient_MatchTheEngineOperations(
+        S4Discretization discretization, S4HippoMethod measure, bool lowRank, int rank, int length)
+    {
+        const int width = 3, order = 6;
+        var layer = new S4Layer<double>(length, width, order, measure, discretization, lowRank, rank);
+        var sources = new List<Tensor<double>> { layer.NormalA, layer.InputMatrix, layer.OutputMatrix, layer.LogStep };
+        if (layer.LowRankP is { } p) sources.Add(p);
+        var weights = new Tensor<double>(
+            Enumerable.Range(0, width * length).Select(i => Math.Sin(1.0 + i)).ToArray(), new[] { width, length });
+
+        (double[] Kernel, double[][] Gradients) Differentiate(Func<Tensor<double>> compute)
+        {
+            var engine = AiDotNetEngine.Current;
+            using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<double>();
+            var kernel = compute();
+            var loss = engine.ReduceSum(engine.TensorMultiply(kernel, weights), new[] { 0, 1 }, false);
+            var gradients = tape.ComputeGradients(loss, sources: sources.ToArray());
+            return (kernel.ToArray(), sources.Select(source => gradients[source].ToArray()).ToArray());
+        }
+
+        var expected = Differentiate(() => layer.ComputeKernelWithEngine(length));
+        var actual = Differentiate(() => layer.ComputeKernel(length));
+        AssertClose(expected.Kernel, actual.Kernel, 1e-11);
+        for (int i = 0; i < sources.Count; i++) AssertClose(expected.Gradients[i], actual.Gradients[i], 1e-10);
+        Assert.All(expected.Gradients, gradient => Assert.Contains(gradient, value => value != 0.0));
+
+        // Under a tape both take the engine's operations. The CPU kernel runs only without one.
+        OnTheCpu(() => AssertClose(expected.Kernel, layer.ComputeKernel(length).ToArray(), 1e-11));
+    }
+
+    private static void OnTheCpu(Action check)
+    {
+        var engine = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            Assert.Null(GradientTape<double>.Current);
+            check();
+        }
+        finally
+        {
+            AiDotNetEngine.Current = engine;
+        }
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(2, 2)]
+    [InlineData(3, 33)]
+    [InlineData(1, 64)]
+    public void Convolution_AndItsGradient_MatchTheDirectSum(int batch, int length)
+    {
+        const int width = 2;
+        var layer = new S4Layer<double>(length, width, 4);
+        double Value(int seed, int i) => Math.Sin(seed + 1.7 * i);
+        var u = Enumerable.Range(0, batch * width * length).Select(i => Value(1, i)).ToArray();
+        var k = Enumerable.Range(0, width * length).Select(i => Value(2, i)).ToArray();
+        var g = Enumerable.Range(0, u.Length).Select(i => Value(3, i)).ToArray();
+        var expected = new double[u.Length];
+        var signalGradient = new double[u.Length];
+        var kernelGradient = new double[k.Length];
+        for (int b = 0; b < batch; b++)
+            for (int h = 0; h < width; h++)
+                for (int t = 0; t < length; t++)
+                    for (int j = 0; j <= t; j++)
+                    {
+                        int row = ((b * width) + h) * length;
+                        expected[row + t] += k[(h * length) + j] * u[row + t - j];
+                        signalGradient[row + t - j] += k[(h * length) + j] * g[row + t];
+                        kernelGradient[(h * length) + j] += u[row + t - j] * g[row + t];
+                    }
+
+        foreach (bool withEngine in new[] { false, true })
+        {
+            var engine = AiDotNetEngine.Current;
+            var signal = new Tensor<double>((double[])u.Clone(), new[] { batch, width, length });
+            var kernel = new Tensor<double>((double[])k.Clone(), new[] { width, length });
+            using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<double>();
+            var y = withEngine ? layer.CausalConvolutionWithEngine(signal, kernel) : layer.CausalConvolution(signal, kernel);
+            var weights = new Tensor<double>((double[])g.Clone(), new[] { batch, width, length });
+            var loss = engine.ReduceSum(engine.TensorMultiply(y, weights), new[] { 0, 1, 2 }, false);
+            var gradients = tape.ComputeGradients(loss, sources: new[] { signal, kernel });
+            AssertClose(expected, y.ToArray(), 1e-11);
+            AssertClose(signalGradient, gradients[signal].ToArray(), 1e-11);
+            AssertClose(kernelGradient, gradients[kernel].ToArray(), 1e-11);
+        }
+
+        OnTheCpu(() => AssertClose(expected, layer.CausalConvolution(
+            new Tensor<double>(u, new[] { batch, width, length }), new Tensor<double>(k, new[] { width, length })).ToArray(), 1e-11));
+    }
+
     [Fact]
     public void StepConstraint_ReachesALayerInsideAnother()
     {
@@ -361,5 +496,55 @@ public class S4LayerReferenceTests
         set.SetParameters(chosen);
         set.RandomSeed = 11;
         Assert.Equal(chosen.ToArray(), set.GetParameters().ToArray());
+    }
+
+    [Theory]
+    [InlineData(S4Discretization.Bilinear)]
+    [InlineData(S4Discretization.ZOH)]
+    public void TrainingWithCompilationOn_TakesTheOrdinaryStep_AndGivesItsLossesAndWeights(S4Discretization discretization)
+    {
+        var eager = Train(discretization, compiled: false);
+        var requested = Train(discretization, compiled: true);
+        Assert.False(requested.Compiled);
+        Assert.NotEqual(requested.Before, requested.After);
+        Assert.All(requested.Losses.Concat(requested.After), value => Assert.False(double.IsNaN(value) || double.IsInfinity(value)));
+        Assert.Equal(eager.Losses, requested.Losses);
+        Assert.Equal(eager.After, requested.After);
+    }
+
+    private static (double[] Before, double[] After, double[] Losses, bool Compiled) Train(S4Discretization discretization, bool compiled)
+    {
+        const int length = 8, width = 4, steps = 5;
+        var layer = new S4Layer<double>(length, width, 4, discretizationMethod: discretization, stateSpaceMaxLearningRate: 0.001);
+        var optimizer = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.01 });
+        using var network = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
+            InputType.TwoDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Simple,
+            inputHeight: length, inputWidth: width, outputSize: length * width,
+            layers: new List<ILayer<double>> { layer }) { RandomSeed = 7 }, optimizer, new MeanSquaredErrorLoss<double>());
+        Tensor<double> Wave(double shift) => new(
+            Enumerable.Range(0, 3 * length * width).Select(i => Math.Sin(0.37 * i + shift)).ToArray(), new[] { 3, length, width });
+        var input = Wave(0);
+        var saved = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compiled });
+            network.Predict(input);
+            layer.SetParameters(new Vector<double>(
+                Enumerable.Range(0, (int)layer.ParameterCount).Select(i => 0.4 * Math.Sin(1.7 * i + 0.3)).ToArray()));
+            var before = layer.GetParameters().ToArray();
+            var losses = new double[steps];
+            for (int step = 0; step < steps; step++)
+            {
+                network.Train(input, Wave(0.7));
+                losses[step] = network.GetLastLoss();
+            }
+
+            return (before, layer.GetParameters().ToArray(), losses, network.FusedSession.IsCommitted);
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(saved);
+        }
     }
 }
