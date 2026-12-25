@@ -679,12 +679,12 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         OrthogonalLoRA().InitializeWeights(_v2, _mvLoraRank, _modelDimension);
         _g1.Fill(NumOps.Zero);
         OrthogonalLoRA().InitializeWeights(_g2, _gateLoraRank, _modelDimension);
-        // x_g uses the same 0.2 exponent as x_r in the reference's token-shift ramp.
-        // 1 - (n/C)^0.2, or 1 everywhere when C == 1.
+        // The reference starts x_g = 1 - (n/C)^0.2 as the share of the PREVIOUS token (xg = x + (shift(x) - x) * x_g).
+        // _timeMixG is the share of the current token, 1 - x_g = (n/C)^0.2, or 0 when C == 1.
         var gateRatio = _modelDimension > 1
             ? Engine.TensorDivideScalar(channelIndex, (double)_modelDimension)
             : new Tensor<double>([_modelDimension]);
-        Engine.TensorCopy(Engine.ScalarMinusTensor(1.0, Engine.TensorPower(gateRatio, 0.2)).Cast<T>(), _timeMixG);
+        Engine.TensorCopy(Engine.TensorPower(gateRatio, 0.2).Cast<T>(), _timeMixG);
 
         _groupNormGamma.Fill(NumOps.One);
         _groupNormBeta.Fill(NumOps.Zero);
