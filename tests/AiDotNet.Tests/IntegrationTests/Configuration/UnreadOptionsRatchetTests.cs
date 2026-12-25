@@ -294,18 +294,15 @@ public class UnreadOptionsRatchetTests
     /// out of <c>Train</c>, present unlabelled stimuli, pair each layer's spike train with its
     /// predecessor's and apply the existing rule. What is NOT straightforward is where to write
     /// the result. The supervised path addresses a layer's weights as
-    /// <c>post * preSize + pre</c> into the flat vector from <c>GetParameters</c>, but a
-    /// <c>SpikingLayer</c> stores its weights as [inputs, outputs], follows them with the bias, and
+    /// <c>pre * postSize + post</c> into the flat vector from <c>GetParameters</c>. A
+    /// <c>SpikingLayer</c> stores its weights in that order, but follows them with the bias, and
     /// ends the vector with the neurons' state (membrane potential, refractory countdown and spikes),
-    /// so running a simulation moves the vector with no weight update applied at all. A plain flat
-    /// index would write STDP deltas to the wrong synapses -- silently, and in a direction nothing
-    /// would report.
+    /// so running a simulation moves the vector with no weight update applied at all.
     /// </para>
     /// <para>
     /// The unblock is therefore not the rule but the addressing: <c>SpikingLayer</c> needs to
     /// expose which span of its parameter vector is synaptic weight (or accept a weight delta
-    /// directly), and the supervised path's own indexing should be checked against that answer at
-    /// the same time, since it makes the identical assumption.
+    /// directly).
     /// </para>
     /// <para>
     /// Wired: <c>AudioVisualEventLocalization.LearningRate</c> and

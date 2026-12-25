@@ -968,20 +968,23 @@ public partial class SpikingNeuralNetwork<T> : SequenceModelLayoutBase<T>
             surrogateSums = Engine.TensorFullLike(new Tensor<double>(new[] { postSize }), stepCount);
         }
 
-        // grad[post, pre] = -error[post] * surrogateSum[post] * preCount[pre] / steps^2.
+        // grad[pre, post] = -error[post] * surrogateSum[post] * preCount[pre] / steps^2, in the [inputs, outputs] order in
+        // which layers store their weights. An output without a target has no error.
         // This retains the existing first-moment approximation: sum surrogate and spike counts separately;
         // it is not the full per-timestep adjoint recurrence through hidden spiking layers.
         int errorPosts = Math.Min(postSize, outputError.Length);
-        int updated = Math.Min(errorPosts * preSize, parameterUpdates.Length);
-        if (updated == 0) return;
+        int updated = Math.Min(preSize * postSize, parameterUpdates.Length);
+        if (errorPosts == 0 || updated == 0) return;
         var preCount = Engine.ReduceSum(Engine.TensorStack(preSynapticSpikes
             .Select(v => Tensor<T>.FromVector(v.GetSubVector(0, preSize)).Cast<double>()).ToArray(), 0), new[] { 0 }, false);
         var postFactor = Engine.TensorMultiply(
             Tensor<T>.FromVector(outputError.GetSubVector(0, errorPosts)).Cast<double>(),
             Engine.TensorSlice(surrogateSums, new[] { 0 }, new[] { errorPosts }));
-        var gradMatrix = Engine.TensorMatMul(postFactor.Reshape(new[] { errorPosts, 1 }), preCount.Reshape(new[] { 1, preSize }));
+        if (errorPosts < postSize)
+            postFactor = Engine.TensorConcatenate(new[] { postFactor, new Tensor<double>(new[] { postSize - errorPosts }) }, 0);
+        var gradMatrix = Engine.TensorMatMul(preCount.Reshape(new[] { preSize, 1 }), postFactor.Reshape(new[] { 1, postSize }));
         var grad = Engine.TensorSlice(Engine.TensorDivideScalar(
-            Engine.TensorNegate(gradMatrix.Reshape(new[] { errorPosts * preSize })), stepCount * stepCount),
+            Engine.TensorNegate(gradMatrix.Reshape(new[] { preSize * postSize })), stepCount * stepCount),
             new[] { 0 }, new[] { updated });
 
         var mHead = new Tensor<double>(mVec.AsSpan(0, updated).ToArray(), new[] { updated });
