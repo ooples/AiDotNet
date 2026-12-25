@@ -1373,18 +1373,16 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
     /// </remarks>
     public virtual void ApplyGradients(Vector<T> gradients, T learningRate)
     {
-        // ComputeGradients returns only coefficients and the optional intercept.
-        // A step must leave the fitted buffers in the registry intact.
-        var core = AdditionalParameterRegistry.HasComponents ? GetCoreParameters() : null;
-        long expected = core?.Length ?? ParameterCount;
-        if (gradients.Length != expected)
+        if (gradients.Length != ParameterCount)
         {
-            throw new ArgumentException($"Expected {expected} gradients, but got {gradients.Length}", nameof(gradients));
+            throw new ArgumentException($"Expected {ParameterCount} gradients, but got {gradients.Length}", nameof(gradients));
         }
 
-        if (core is not null)
+        // ComputeGradients returns only coefficients and the optional intercept.
+        // A step must leave the fitted buffers in the registry intact.
+        if (AdditionalParameterRegistry.HasComponents)
         {
-            SetCoreParameters(Engine.Subtract(core, Engine.Multiply(gradients, learningRate)));
+            SetCoreParameters(Engine.Subtract(GetCoreParameters(), Engine.Multiply(gradients, learningRate)));
             return;
         }
         var currentParams = GetParameters();

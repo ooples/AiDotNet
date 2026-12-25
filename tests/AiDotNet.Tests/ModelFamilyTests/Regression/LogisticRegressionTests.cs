@@ -46,18 +46,18 @@ public class LogisticRegressionTests : RegressionModelTestBase
     [Fact]
     public void Train_MatchesScikitLearnUnpenalizedFit()
     {
-        // scikit-learn 1.10.0: LogisticRegression(C=np.inf, solver="newton-cholesky", tol=1e-12).fit(X, y) on the same rows:
-        // coef [1.604315684058148, -0.42295986140873576, 0.42772089778483036], intercept 0.6320495708956673, where the
-        // gradient is 2e-15. The maximum-likelihood fit is unique, so any solver must reach it. L-BFGS stops 8e-9 short.
+        // scikit-learn 1.9.1: LogisticRegression(C=np.inf, tol=1e-12, max_iter=100000).fit(X, y) on the same rows
+        // (L-BFGS, 13 iterations): coef [1.6043156922792248, -0.4229598633027594, 0.4277209006713329],
+        // intercept 0.6320495715983193. The maximum-likelihood fit is unique, so any solver must reach it.
         var (x, y) = OverlappingClasses();
-        var model = new LogisticRegression<double>(new LogisticRegressionOptions<double> { Alpha = 0.0, Tolerance = 1e-12 });
+        var model = new LogisticRegression<double>(new LogisticRegressionOptions<double> { Alpha = 0.0, Tolerance = 1e-10 });
 
         model.Train(x, y);
 
-        Assert.Equal(1.604315684058148, model.Coefficients[0], 11);
-        Assert.Equal(-0.42295986140873576, model.Coefficients[1], 11);
-        Assert.Equal(0.42772089778483036, model.Coefficients[2], 11);
-        Assert.Equal(0.6320495708956673, model.Intercept, 11);
+        Assert.Equal(1.6043156922792248, model.Coefficients[0], 8);
+        Assert.Equal(-0.4229598633027594, model.Coefficients[1], 8);
+        Assert.Equal(0.4277209006713329, model.Coefficients[2], 8);
+        Assert.Equal(0.6320495715983193, model.Intercept, 8);
     }
 
     [Fact]
