@@ -374,8 +374,7 @@ public class SegmentationForwardReferenceTests
         int d = c.Dim;
         var engine = AiDotNetEngine.Current;
         var layers = new List<LayerBase<double>>();
-        var network = new AiDotNet.ComputerVision.Segmentation.Foundation.OneFormerNetwork<double>(engine, layers, c,
-            AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(0), new GivenFeatures(data));
+        var network = new AiDotNet.ComputerVision.Segmentation.Foundation.OneFormerNetwork<double>(engine, layers, c, new Random(0), new GivenFeatures(data));
         var image = network.Image;
         var spec = image.Spec;
         var decoder = image.DecoderLayers;
