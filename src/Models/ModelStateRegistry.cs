@@ -442,7 +442,7 @@ public sealed class ModelStateRegistry<T>
         // Resets the member to its absent value when a payload lacks the entry, so a restore never keeps this
         // instance's previous value for state the checkpoint does not carry. Runs before every other commit of the
         // phase that restores the entry, so migrations see the payload's state rather than the instance's.
-        public Action? ResetWhenAbsent;
+        public Func<IReadOnlyCollection<string>?, Action>? StageWhenAbsent;
         // Training rows can be read from it: written only when the caller asks for the training data.
         public bool HoldsTrainingRows;
 
@@ -870,7 +870,7 @@ public sealed class ModelStateRegistry<T>
     {
         foreach (var entry in _entries)
         {
-            if (entry.ResetWhenAbsent is not null && InPhase(entry, restoreAfterParameters)) entry.ResetWhenAbsent();
+            if (entry.StageWhenAbsent is { } stage && InPhase(entry, restoreAfterParameters)) stage(null)();
         }
 
         if (restoreAfterParameters == false) return;
@@ -879,6 +879,20 @@ public sealed class ModelStateRegistry<T>
             if (entry.RestoreAfterParameters && entry.OnAbsent is not null) entry.OnAbsent();
         }
     }
+
+    /// <summary>Refuses a payload without any state block when some entry must be in it.</summary>
+    /// <exception cref="InvalidDataException">An entry is required.</exception>
+    internal void RequireNothingMissing()
+    {
+        foreach (var entry in _entries)
+        {
+            if (entry.Required) throw MissingState(entry);
+        }
+    }
+
+    private static InvalidDataException MissingState(Entry entry) => new(
+        $"State '{entry.Name}' is required but missing from the payload: it was not written by this " +
+        "version of the model. Refit the model and save it again.");
 
     private static bool InPhase(Entry entry, bool? restoreAfterParameters)
         => !restoreAfterParameters.HasValue || entry.RestoreAfterParameters == restoreAfterParameters.Value;
@@ -894,10 +908,20 @@ public sealed class ModelStateRegistry<T>
     internal void ResetWhenAbsent(string name, Action reset)
     {
         if (reset is null) throw new ArgumentNullException(nameof(reset));
+        StageWhenAbsent(name, _ => reset);
+    }
+
+    /// <summary>
+    /// Stages an absent member's migration using the names stored in its block, or null if the entire
+    /// block is missing. Resolve ambiguous formats here so rejection precedes every state mutation.
+    /// </summary>
+    internal void StageWhenAbsent(string name, Func<IReadOnlyCollection<string>?, Action> stage)
+    {
+        if (stage is null) throw new ArgumentNullException(nameof(stage));
         foreach (var entry in _entries)
         {
             if (!string.Equals(entry.Name, name, StringComparison.Ordinal)) continue;
-            entry.ResetWhenAbsent = reset;
+            entry.StageWhenAbsent = stage;
             return;
         }
 
@@ -3452,9 +3476,7 @@ public sealed class ModelStateRegistry<T>
             {
                 if (!entry.Required || present.Contains(entry.Name)) continue;
                 if (restoreAfterParameters.HasValue && entry.RestoreAfterParameters != restoreAfterParameters.Value) continue;
-                throw new InvalidDataException(
-                    $"State '{entry.Name}' is required but missing from the payload: it was not written by this " +
-                    "version of the model. Refit the model and save it again.");
+                throw MissingState(entry);
             }
 
             // Entries the payload predates install their absent meaning (a layout-version migration), after every
@@ -3474,9 +3496,9 @@ public sealed class ModelStateRegistry<T>
             var resets = new List<Action>();
             foreach (var entry in _entries)
             {
-                if (entry.ResetWhenAbsent is null || present.Contains(entry.Name) || !InPhase(entry, restoreAfterParameters))
+                if (entry.StageWhenAbsent is not { } stage || present.Contains(entry.Name) || !InPhase(entry, restoreAfterParameters))
                     continue;
-                resets.Add(entry.ResetWhenAbsent);
+                resets.Add(stage(present));
             }
 
             commits.InsertRange(0, resets);

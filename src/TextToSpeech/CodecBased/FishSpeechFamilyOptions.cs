@@ -101,14 +101,6 @@ public abstract class FishSpeechFamilyOptions : TtsModelOptions
     /// <see cref="FishSpeechBase{T}.LoadReferenceWeights"/> takes it from the checkpoint directory.</summary>
     public string? TokenizerPath { get; set; }
 
-    /// <summary>Whether text is read through the Chinese number normalizer first (the 1.4 API's
-    /// <c>ChnNormedText</c>, its <c>normalize</c> default; the 1.5 engine ignores the flag).</summary>
-    public bool NormalizeChineseText { get; set; }
-
-    /// <summary>The text is split into segments of at most this many UTF-8 bytes, each generated in turn
-    /// (<c>chunk_length</c>; 0 speaks the whole text as one segment).</summary>
-    public int ChunkLength { get; set; } = 200;
-
     // ---------------------------------------------------------------- decoding
 
     /// <summary>The most frames generated per segment (<c>max_new_tokens</c>; 0 fills the context).</summary>
@@ -122,10 +114,6 @@ public abstract class FishSpeechFamilyOptions : TtsModelOptions
 
     /// <summary>The repetition penalty over the last 16 frames, in (0, 2).</summary>
     public double RepetitionPenalty { get; set; } = 1.2;
-
-    /// <summary>The token budget <c>generate_long</c> keeps earlier segments within (<c>max_length</c>: what remains after
-    /// 1,024 tokens for the new segment and the references).</summary>
-    public int ContextLength { get; set; } = 4096;
 
     /// <summary>Whether every generated frame is speech: the token is sampled among the semantic tokens only (1.4: and each
     /// code among those a frame can store), so decoding runs to <see cref="MaxNewTokens"/>. The release samples freely

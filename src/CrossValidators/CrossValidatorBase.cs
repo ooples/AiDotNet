@@ -204,11 +204,13 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : IRecordsUsedSeed,
         IFullModel<T, TInput, TOutput> model, IOptimizer<T, TInput, TOutput> optimizer, TInput trainingFeatures,
         TOutput trainingTargets, TrainingRowData<T, TInput, TOutput>? rowData)
     {
-        if (model is IDirectFitModel { FitsInTrain: true })
+        // The optimizer trains on parts of the rows and cannot pass on who was treated or whose event was observed.
+        bool hasIndicators = rowData?.Indicators is not null;
+        if (hasIndicators || model is IDirectFitModel { FitsInTrain: true })
         {
             // The preparation can change the number of features, which decides whether the optimizer searches for some.
             var prepared = PrepareFold(trainingFeatures, trainingTargets);
-            if (FitsItself(model, optimizer, prepared.TrainingFeatures)) return prepared;
+            if (hasIndicators || FitsItself(model, optimizer, prepared.TrainingFeatures)) return prepared;
         }
 
         if (rowData is null || TrainingRows.IsEmpty(rowData)) return null;

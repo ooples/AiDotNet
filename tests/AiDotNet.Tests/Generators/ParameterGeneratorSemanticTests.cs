@@ -831,11 +831,13 @@ public partial class CompositeModel<T> : AiDotNet.Models.ModelBase<T, object, ob
 public partial class LifecycleModel<T> : AiDotNet.Models.ModelBase<T, object, object>
 {
     private bool _componentsRegistered;
+    private bool _additionalParametersRegistered;
     private bool _trained;
 }";
 
         string generated = Run(new AiDotNet.Generators.ModelStateGenerator(), source);
         Assert.DoesNotContain("_componentsRegistered", generated, StringComparison.Ordinal);
+        Assert.DoesNotContain("_additionalParametersRegistered", generated, StringComparison.Ordinal);
         Assert.Contains("LifecycleModel._trained", generated, StringComparison.Ordinal);
     }
 

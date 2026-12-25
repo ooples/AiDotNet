@@ -10,7 +10,7 @@ namespace AiDotNet.TextToSpeech.FrontEnd;
 /// gruut 2.2.3's (MIT) settings and data for Spanish (es-es) and French (fr-fr) with eSpeak phonemes, as MeloTTS
 /// loads them: the break and punctuation sets of <c>get_es_settings</c>/<c>get_fr_settings</c>, the eSpeak lexicon,
 /// the grapheme-to-phoneme CRF, French's part-of-speech CRF, Babel's number symbols, month names and currency symbols
-/// (under the en_US_POSIX default locale MeloTTS runs with on Linux), and num2words for verbalization.
+/// (under the en_US_POSIX default locale MeloTTS runs with on Linux); numbers, dates and amounts are not read aloud.
 /// </summary>
 internal sealed class GruutLanguage
 {
@@ -38,7 +38,6 @@ internal sealed class GruutLanguage
         MinorBreakPattern = new Regex(@"((?:,|;|:|\.\.\.)(?:" + ws + "+|$))", RegexOptions.CultureInvariant);
         WordBreakPattern = new Regex("(?:-|_)", RegexOptions.CultureInvariant);
         DateFormat = isFrench ? "OMY" : "DMY";
-        Numbers = isFrench ? Num2WordsFrench.Default : Num2WordsSpanish.Default;
 
         _lexicon = new Lazy<Dictionary<string, List<(string, string)>>>(() =>
         {
@@ -85,7 +84,6 @@ internal sealed class GruutLanguage
     public Regex MinorBreakPattern { get; }
     public Regex WordBreakPattern { get; }
     public string DateFormat { get; }
-    public Num2WordsBase Numbers { get; }
     public string DecimalSymbol { get; }
     public string GroupSymbol { get; }
     public string[] Months { get; }

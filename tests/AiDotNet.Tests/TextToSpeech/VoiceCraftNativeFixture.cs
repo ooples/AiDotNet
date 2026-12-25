@@ -23,6 +23,7 @@ internal static class VoiceCraftNativeFixture
         var operations = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
         var recording = new Tensor<T>(new[] { 640 }, new Vector<T>(Enumerable.Range(0, 640)
             .Select(index => operations.FromDouble(.25 * Math.Sin(index * .07) + .05 * Math.Cos(index * .031))).ToArray()));
+        model.SetPhoneVocabulary(VoiceCraftPaperTests.PhoneVocabulary());
         model.Voice = model.CreateVoice(recording, "hello");
     }
 }
