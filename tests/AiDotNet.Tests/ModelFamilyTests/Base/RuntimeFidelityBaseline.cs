@@ -2348,7 +2348,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.TextToSpeech.Classic.FastSpeech`1::PostnetDim", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.Classic.FastSpeech`1::PostnetLayers", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.Classic.FastSpeech`1::SampleRate", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.TextToSpeech.Classic.ForwardTacotron`1::DurationScale", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.Classic.ForwardTacotron`1::FftSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.Classic.ForwardTacotron`1::HopSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.Classic.ForwardTacotron`1::MaxTextLength", OptionSensitivityOutcome.Insensitive },
