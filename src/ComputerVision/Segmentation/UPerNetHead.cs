@@ -425,11 +425,12 @@ internal sealed record ConvModule<T>(ConvolutionalLayer<T> Conv, BatchNormalizat
 internal sealed class SegmentationClassifier<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public SegmentationClassifier(IEngine engine, Func<LayerBase<T>, LayerBase<T>> own, int inputs, int classes, double dropout)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Dropout = dropout;
         Conv = (ConvolutionalLayer<T>)own(ConvolutionalLayer<T>.WithInputDepth(inputs, classes, 1, 1, padding: 0,
             initializationStrategy: new Initialization.ZeroInitializationStrategy<T>()));
@@ -472,12 +473,13 @@ internal sealed class SegmentationClassifier<T>
 /// </summary>
 internal sealed class UPerNetHead<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public UPerNetHead(IEngine engine, List<LayerBase<T>> layers, int[] inputChannels, int channels, int classes,
         int[] poolScales, double dropout = 0.1)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         PoolScales = poolScales;
         LayerBase<T> Own(LayerBase<T> layer)
         {
@@ -550,11 +552,12 @@ internal sealed class UPerNetHead<T>
 /// <summary>mmsegmentation's <c>FCNHead</c> with one 3×3 ConvModule and no input concatenation: the auxiliary head.</summary>
 internal sealed class FcnHead<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public FcnHead(IEngine engine, List<LayerBase<T>> layers, int inputChannels, int channels, int classes, double dropout = 0.1)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         LayerBase<T> Own(LayerBase<T> layer)
         {
             layers.Add(layer);

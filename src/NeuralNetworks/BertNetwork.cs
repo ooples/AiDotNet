@@ -39,7 +39,8 @@ internal sealed record BertConfiguration
 internal sealed class BertNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _owned = new();
     private readonly List<DropoutLayer<T>> _dropouts = new();
 
@@ -49,7 +50,7 @@ internal sealed class BertNetwork<T>
 
     public BertNetwork(IEngine engine, List<LayerBase<T>> layers, BertConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Hidden % c.Heads != 0) throw new ArgumentException("The width must divide by the head count.", nameof(configuration));

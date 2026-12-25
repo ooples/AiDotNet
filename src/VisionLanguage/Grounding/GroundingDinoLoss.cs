@@ -24,9 +24,10 @@ internal sealed class GroundingDinoLoss<T>
     /// <summary>The tokens that separate phrases: [CLS], [SEP], "." and "?" in the BERT vocabulary, and padding.</summary>
     internal static readonly int[] Delimiters = { 101, 102, 1012, 1029, 0 };
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
-    public GroundingDinoLoss(IEngine engine) => _engine = engine;
+    public GroundingDinoLoss(IEngine engine) => _constructionEngine = engine;
 
     public double ClassCost { get; init; } = 1.0;
 

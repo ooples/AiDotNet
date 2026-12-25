@@ -543,7 +543,8 @@ internal sealed class MiaVsrNetwork<T>
     /// </summary>
     private sealed class PatchAlignment
     {
-        private readonly IEngine _engine;
+        private readonly IEngine _constructionEngine;
+        private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
         private readonly SpyNetLayer<T>? _flow;
         private readonly Tensor<T>[] _frames;
         private readonly WindowGeometry _geometry;
@@ -559,7 +560,7 @@ internal sealed class MiaVsrNetwork<T>
             int minimumFlowSize, int channels, bool trackFlowLoss)
         {
             _trackFlowLoss = trackFlowLoss;
-            _engine = engine;
+            _constructionEngine = engine;
             _flow = flow;
             _frames = frames;
             _geometry = geometry;

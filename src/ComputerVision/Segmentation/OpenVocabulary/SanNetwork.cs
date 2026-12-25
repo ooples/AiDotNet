@@ -131,7 +131,7 @@ internal sealed class SanNetwork<T> : ILayerAliasOwner<T>
         if (c.ImageHeight % c.SidePatchSize != 0 || c.ImageWidth % c.SidePatchSize != 0)
             throw new ArgumentException("The image size must be a multiple of the side adapter's patch.", nameof(configuration));
         Configuration = c;
-        _engine = factory.Engine;
+        _constructionEngine = factory.Engine;
         if (textDim != c.Clip.OutputDim) throw new ArgumentException("The CLIP projection must map to the text embedding width.", nameof(textDim));
 
         Clip = new ClipVisionTransformer<T>(factory, c.Clip);
@@ -161,7 +161,8 @@ internal sealed class SanNetwork<T> : ILayerAliasOwner<T>
         BackgroundEmbedding = factory.Table(textDim, factory.Normal(1.0 / Math.Sqrt(textDim)));
     }
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal SanConfiguration Configuration { get; }
 

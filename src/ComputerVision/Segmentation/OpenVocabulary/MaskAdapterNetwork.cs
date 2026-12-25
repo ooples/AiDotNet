@@ -62,7 +62,7 @@ internal sealed class MaskAdapterNetwork<T> : ILayerAliasOwner<T>
         if (c.MaskInChannels % 4 != 0 || c.MaskInChannels < 4) throw new ArgumentException("MASK_IN_CHANNELS must be a positive multiple of 4.", nameof(configuration));
         if (textDim != c.Clip.OutputDim) throw new ArgumentException("The CLIP projection must map to the text embedding width.", nameof(textDim));
         Configuration = c;
-        _engine = factory.Engine;
+        _constructionEngine = factory.Engine;
         Clip = new ClipConvNeXt<T>(factory, c.Clip);
         int e = c.Clip.OutputDim, quarter = c.MaskInChannels / 4;
         Downscale1 = factory.Conv(1, quarter, 3, 2, 1);
@@ -77,7 +77,8 @@ internal sealed class MaskAdapterNetwork<T> : ILayerAliasOwner<T>
         VoidEmbedding = factory.Table(textDim, factory.Normal(1.0));
     }
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal MaskAdapterConfiguration Configuration { get; }
 
