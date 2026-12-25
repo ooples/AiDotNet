@@ -682,7 +682,8 @@ public class GanFusedTrainingTests
 
             case "CycleGAN":
             {
-                var options = new CycleGANOptions { InitialLearningRate = 1e-3, CycleWeightA = 1.0, CycleWeightB = 1.0 };
+                // The pool of earlier images draws once it is full; both runs must draw the same.
+                var options = new CycleGANOptions { InitialLearningRate = 1e-3, CycleWeightA = 1.0, CycleWeightB = 1.0, Seed = 42 };
                 var gan = new CycleGAN<double>(
                     DenseNet(NeuralNetworkTaskType.Generative, 4, 16, 4, new TanhActivation<double>()),
                     DenseNet(NeuralNetworkTaskType.Generative, 4, 16, 4, new TanhActivation<double>()),
