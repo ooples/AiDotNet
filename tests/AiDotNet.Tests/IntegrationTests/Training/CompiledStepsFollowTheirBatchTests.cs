@@ -597,6 +597,17 @@ public sealed class CompiledStepsFollowTheirBatchTests
         network.Predict(batches[0].Input);
         if (accumulated) network.TrainWithTapeAccumulated(batches);
         else foreach (var (input, target) in batches) network.Train(input, target);
+        if (compiled && loss is SegGPTInContextLoss<double>)
+        {
+            // Falling back to the uncompiled step would pass the comparison without checking a compiled one.
+            if (accumulated)
+            {
+                Assert.Null(network.LastCompiledAccumulationMiss);
+                Assert.Equal(Batches, network.CompiledAccumulationMicroBatches);
+            }
+            else Assert.True(network.FusedSession.IsCommitted, "the SegGPT steps did not run compiled");
+        }
+
         return network.GetParameters().ToArray();
     }
 
