@@ -18,7 +18,8 @@ namespace AiDotNet.SpeechRecognition.AlibabaASR;
 /// </remarks>
 internal sealed class SeACoBiasNetwork<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _width;
 
     /// <param name="engine">The tensor engine.</param>
@@ -34,7 +35,7 @@ internal sealed class SeACoBiasNetwork<T>
         int encoderLayers, int classes)
     {
         if (encoderLayers < 1) throw new ArgumentException("The bias encoder needs at least one LSTM layer.", nameof(encoderLayers));
-        _engine = engine;
+        _constructionEngine = engine;
         _width = width;
         for (int i = 0; i < encoderLayers; i++)
         {

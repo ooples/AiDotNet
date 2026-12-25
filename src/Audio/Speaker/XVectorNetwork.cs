@@ -27,14 +27,15 @@ internal sealed class XVectorNetwork<T> : ILayerAliasOwner<T>
         => LayerAliasGraph.Rebind(this, previousLayers, replacementLayers);
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly MelSpectrogram<T> _mel;
     private readonly int _normalizationWindow;
 
     public XVectorNetwork(IEngine engine, List<LayerBase<T>> layers, int sampleRate, int numFilterbanks, int fftSize, int hopLength,
         int frameDim, int poolingDim, int embeddingDim, int numSpeakers, int normalizationWindow)
     {
-        _engine = engine ?? throw new ArgumentNullException(nameof(engine));
+        _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         _normalizationWindow = normalizationWindow;
         _mel = new MelSpectrogram<T>(sampleRate: sampleRate, nMels: numFilterbanks, nFft: fftSize, hopLength: hopLength, logMel: true, logOffset: 1e-6);
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T> { layers.Add(layer); return layer; }

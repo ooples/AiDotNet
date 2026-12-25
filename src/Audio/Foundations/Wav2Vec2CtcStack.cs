@@ -15,7 +15,8 @@ namespace AiDotNet.Audio.Foundations;
 internal sealed class Wav2Vec2CtcStack<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _vocabSize;
 
     /// <summary>Builds the encoder and head, initialized as <c>Wav2Vec2ForCTC</c> initializes them.</summary>
@@ -25,7 +26,7 @@ internal sealed class Wav2Vec2CtcStack<T>
     /// <param name="seed">The initialization seed.</param>
     public Wav2Vec2CtcStack(IEngine engine, Wav2Vec2Configuration configuration, int vocabSize, int seed)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _vocabSize = vocabSize;
         var layers = new List<LayerBase<T>>();
         Network = new Wav2Vec2Network<T>(engine, layers, configuration);
@@ -58,19 +59,7 @@ internal sealed class Wav2Vec2CtcStack<T>
     /// </summary>
     public Tensor<T> Run(Tensor<T> waveform, bool training, Random random, bool freezeFeatureEncoder, double finalDropout)
     {
-        if (waveform.Rank > 2) waveform = _engine.Reshape(waveform, new[] { waveform.Shape[0], waveform.Length / waveform.Shape[0] });
-        int field = ReceptiveField;
-        if (waveform.Shape[^1] < field)
-        {
-            var padded = new Tensor<T>(waveform.Rank == 1 ? new[] { field } : new[] { waveform.Shape[0], field });
-            int length = waveform.Shape[^1], rows = waveform.Rank == 1 ? 1 : waveform.Shape[0];
-            var source = waveform.Contiguous().AsSpan();
-            var target = padded.AsWritableSpan();
-            for (int r = 0; r < rows; r++)
-                source.Slice(r * length, length).CopyTo(target.Slice(r * field, length));
-            waveform = padded;
-        }
-
+        waveform = Network.PadToReceptiveField(waveform);
         var hidden = Network.Forward(waveform, training, random, freezeFeatureEncoder: freezeFeatureEncoder).Hidden;
         if (training && finalDropout > 0)
         {
@@ -85,16 +74,7 @@ internal sealed class Wav2Vec2CtcStack<T>
     }
 
     /// <summary>The fewest samples the feature encoder turns into one frame.</summary>
-    public int ReceptiveField
-    {
-        get
-        {
-            int receptive = 1;
-            var c = Network.Configuration;
-            for (int i = c.ConvKernels.Length - 1; i >= 0; i--) receptive = (receptive - 1) * c.ConvStrides[i] + c.ConvKernels[i];
-            return receptive;
-        }
-    }
+    public int ReceptiveField => Network.ReceptiveField;
 
     /// <summary>Whether a layer belongs to the convolutional feature encoder (frozen during fine-tuning).</summary>
     public bool IsFeatureEncoderLayer(object layer)

@@ -11,8 +11,6 @@ internal static class ModelDefectBaselines
     internal static readonly System.Collections.Generic.HashSet<string> DuplicatePapers =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
         {
-            "AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>",
-            "AiDotNet.Audio.Foundations.Wav2Vec2<T>",
         };
 
     /// <summary>ADNDEF002: LayerHelper factories yielding a bare MultiHeadAttentionLayer, 102 entries; an overloaded factory is keyed by its signature.</summary>

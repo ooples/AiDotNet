@@ -68,11 +68,12 @@ internal sealed class SilentCipherConfiguration
 /// </summary>
 internal sealed class SilentCipherGatedLayer<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public SilentCipherGatedLayer(IEngine engine, int input, int output, int kernel, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         int padding = kernel / 2;
         owner.Add(Conv = new NormedConv2DLayer<T>(input, output, kernel, kernel, 1, 1, padding, padding, 1, ConvolutionNormalization.None));
         owner.Add(Gate = new NormedConv2DLayer<T>(input, output, kernel, kernel, 1, 1, padding, padding, 1, ConvolutionNormalization.None));
@@ -110,7 +111,8 @@ internal sealed class SilentCipherGatedLayer<T>
 internal sealed class SilentCipherNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers;
     private readonly SilentCipherGatedLayer<T>[] _encoder, _carrierDecoder, _messageDecoder;
     private readonly DenseLayer<T> _messageMap, _messageReadout;
@@ -120,7 +122,7 @@ internal sealed class SilentCipherNetwork<T>
 
     public SilentCipherNetwork(IEngine engine, SilentCipherConfiguration configuration, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         var c = configuration;
         if (c.EncoderLayers < 2 || c.CarrierDecoderLayers < 2 || c.MessageDecoderLayers < 2)

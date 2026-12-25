@@ -106,12 +106,13 @@ internal sealed class MimiConfiguration
 internal sealed class MimiTransformerLayer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dim, _heads;
 
     public MimiTransformerLayer(IEngine engine, MimiConfiguration c, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = c.Dimension;
         _heads = c.Heads;
         if (_dim % _heads != 0 || (_dim / _heads) % 2 != 0)
@@ -178,12 +179,13 @@ internal sealed class MimiTransformerLayer<T>
 internal sealed class MimiTransformer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly MimiConfiguration _c;
 
     public MimiTransformer(IEngine engine, MimiConfiguration c, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = c;
         Layers = Enumerable.Range(0, c.TransformerLayers).Select(_ => new MimiTransformerLayer<T>(engine, c, owner)).ToArray();
     }
@@ -231,12 +233,13 @@ internal sealed class MimiTransformer<T>
 internal sealed class MimiCodebook<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _size, _dim;
 
     public MimiCodebook(IEngine engine, int size, int dim)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _size = size;
         _dim = dim;
         Entries = new Tensor<T>(new[] { size, dim });
@@ -448,11 +451,12 @@ internal sealed class MimiCodebook<T>
 /// </summary>
 internal sealed class MimiResidualQuantizer<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public MimiResidualQuantizer(IEngine engine, MimiConfiguration c, int codebooks, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         owner.Add(InputProjection = new NormedConv1DLayer<T>(c.Dimension, c.CodebookDim, 1, 1, 1, 1, 0, false, ConvolutionNormalization.None, useBias: false));
         owner.Add(OutputProjection = new NormedConv1DLayer<T>(c.CodebookDim, c.Dimension, 1, 1, 1, 1, 0, false, ConvolutionNormalization.None, useBias: false));
         Codebooks = Enumerable.Range(0, codebooks).Select(_ => new MimiCodebook<T>(engine, c.CodebookSize, c.CodebookDim)).ToArray();
@@ -542,7 +546,8 @@ internal sealed class MimiResidualQuantizer<T>
 internal sealed class Mimi<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers;
     private readonly SeanetEncoder<T> _encoder;
     private readonly SeanetDecoder<T> _decoder;
@@ -552,7 +557,7 @@ internal sealed class Mimi<T>
 
     public Mimi(IEngine engine, MimiConfiguration configuration, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         if (configuration.SemanticCodebooks <= 0 || configuration.SemanticCodebooks >= configuration.Codebooks)
             throw new ArgumentException("Mimi needs at least one semantic and one acoustic codebook.", nameof(configuration));

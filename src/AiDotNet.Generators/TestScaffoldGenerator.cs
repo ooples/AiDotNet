@@ -1714,7 +1714,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // get a CI-smoke constructor (below) + <float> here, whose Fp32-gated audio-branch smoke-iteration
         // caps fit them to budget — the same recipe as Wav2Vec2ASR, and WITHOUT the MoreDataTolerance
         // double-define that HeavyTrainingTimeoutClassNames would cause (the audio branch already emits it).
-        "Wav2Vec2", "Wav2Vec2Model", "HuBERT", "WavLM", "W2vBert", "Data2Vec2",
+        "Wav2Vec2Model", "HuBERT", "WavLM", "W2vBert", "Data2Vec2",
         // ConvTransformer (SpeechRecognition/ConformerFamily): same deep conv+attention ASR encoder;
         // routes to the audio branch and already gets its relaxed MoreDataTolerance there, but without
         // this membership it missed the smoke-iteration caps and MoreData (250 iters) timed out solo.
@@ -10910,11 +10910,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "WavLMSER" && model.TypeParameterCount == 1)
             {
-                // The published network, narrower and with two layers. The 2,048 samples of the input give six frames.
+                // The published network, narrower and with two layers. The input is one channel of 2,048 samples, six frames.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
-                    "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
+                    "inputHeight: 1, inputWidth: 2048, inputDepth: 1, outputSize: 4), " +
                     "new AiDotNet.Audio.Emotion.WavLMSEROptions { HiddenDim = 32, NumLayers = 2, NumAttentionHeads = 4, FeedForwardDim = 64, FeatureEncoderDim = 16, ClassifierHiddenDim = 16, NumClasses = 4, DropoutRate = 0.0, LayerDropRate = 0.0, " +
                     "MaskTimeProbability = 0.0, EmotionLabels = new[] { \"neutral\", \"happy\", \"sad\", \"angry\" } })";
             }
@@ -12031,9 +12031,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "MaskProbability = 0.3, MaskLength = 2, SemanticLayer = 1, SemanticClusters = 4, WarmupSteps = 1, LearningRate = 3e-5, " +
                     "FixedDraw = 7 })";
             }
-            else if ((model.ClassName is "Wav2Vec2" or "HuBERT" or "WavLM") && model.TypeParameterCount == 1)
+            else if ((model.ClassName is "HuBERT" or "WavLM") && model.TypeParameterCount == 1)
             {
-                // Foundations Wav2Vec2 / HuBERT / WavLM share CreateDefaultFoundationModelLayers, whose
+                // Foundations HuBERT / WavLM share CreateDefaultFoundationModelLayers, whose
                 // paper default is BERT-base scale (768-wide, 12 RESIDUAL transformer layers). After the
                 // residual-TransformerEncoderBlock refactor each per-step forward+backward is multi-second
                 // even at <float>, so the smoke-capped training invariants still overran the 120/180 s gate

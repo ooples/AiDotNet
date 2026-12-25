@@ -52,7 +52,8 @@ internal sealed record AvHubertConfiguration
 internal sealed class AvHubertNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly AvHubertConfiguration _c;
     private readonly MelSpectrogram<T> _filterbank;
     private readonly Tensor<T> _unitScalarInput = new(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One }));
@@ -63,7 +64,7 @@ internal sealed class AvHubertNetwork<T>
 
     public AvHubertNetwork(IEngine engine, List<LayerBase<T>> layers, AvHubertConfiguration configuration)
     {
-        _engine = engine ?? throw new ArgumentNullException(nameof(engine));
+        _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         _c = configuration ?? throw new ArgumentNullException(nameof(configuration));
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
         {
@@ -97,7 +98,7 @@ internal sealed class AvHubertNetwork<T>
         AudioMaskEmbedding = Own(new BiasFreeLinearLayer<T>(1, _c.FilterbankBins * _c.StackedFrames));
         FusionNorm = Own(new LayerNormalizationLayer<T>(2 * _c.EncoderDim));
         FusionProjection = Linear(_c.EncoderDim);
-        Encoder = new PreNormTransformerEncoder<T>(_engine, layers, _c.EncoderDim, _c.Layers, _c.Heads, _c.FeedForwardDim);
+        Encoder = new PreNormTransformerEncoder<T>(_constructionEngine, layers, _c.EncoderDim, _c.Layers, _c.Heads, _c.FeedForwardDim);
         FinalProjection = Linear(_c.FinalDim);
         ClusterEmbeddings = Own(new BiasFreeLinearLayer<T>(_c.FinalDim, _c.Clusters));
         CtcHead = Linear(_c.VocabSize);

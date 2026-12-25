@@ -109,6 +109,24 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
     /// </summary>
     protected Random Random { get; set; }
 
+    /// <summary>The population the last optimizer run ended with, which the next run must not start from.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private List<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>>? _searchedPopulation;
+
+    /// <summary>
+    /// Starts a new optimizer run. A population that was loaded, or evolved outside an optimizer, is still taken as the
+    /// starting point; the one an earlier run left is not, because the run would then depend on more than its seed and
+    /// data.
+    /// </summary>
+    internal void BeginSearch()
+    {
+        if (ReferenceEquals(Population, _searchedPopulation))
+            Population = new List<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>>();
+    }
+
+    /// <summary>Marks the current population as the outcome of an optimizer run.</summary>
+    internal void EndSearch() => _searchedPopulation = Population;
+
     /// <summary>
     /// Replaces the random source with one seeded from <paramref name="seed"/>, so an optimizer configured with a seed
     /// evolves reproducibly.
@@ -444,6 +462,13 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
             YTrain = trainingOutput,
         };
 
+        if (_testingData is { } testing
+            && (FitnessCalculator is not IPreferredDataSetFitnessCalculator<T, TInput, TOutput> preferred
+                || preferred.PreferredDataSetType == DataSetType.Testing))
+        {
+            subsetInputData.XTest = testing.Input;
+            subsetInputData.YTest = testing.Output;
+        }
         var input = new ModelEvaluationInput<T, TInput, TOutput>
         {
             Model = model,
@@ -495,7 +520,11 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
         {
             TrainingSet = trainingSet,
             ValidationSet = validationSet ?? new DataSetStats<T, TInput, TOutput>(),
-            TestSet = new DataSetStats<T, TInput, TOutput>(),
+            TestSet = inputData.XTest is not null && inputData.YTest is not null
+                && InputHelper<T, TInput>.GetBatchSize(inputData.XTest) > 0
+                && InputHelper<T, TInput>.GetInputSize(inputData.XTest) > 0
+                ? CalculateDataSetStatsForGenetics(model, inputData.XTest, inputData.YTest, predictionType)
+                : new DataSetStats<T, TInput, TOutput>(),
             ModelStats = ModelStats<T, TInput, TOutput>.Empty()
         };
     }
@@ -592,6 +621,25 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
         catch (NotSupportedException) { }
 
         return false;
+    }
+
+    // The public virtual Evolve overload is shared with custom algorithms, which
+    // also evaluate offspring via EvaluateIndividual. Scope the extra split to
+    // this run so a subsequent standalone call cannot reuse it.
+    private (TInput Input, TOutput Output)? _testingData;
+
+    internal EvolutionStats<T, TInput, TOutput> Evolve(int generations, OptimizationInputData<T, TInput, TOutput> data)
+    {
+        var previous = _testingData;
+        _testingData = (data.XTest, data.YTest);
+        try
+        {
+            return Evolve(generations, data.XTrain, data.YTrain, data.XValidation, data.YValidation);
+        }
+        finally
+        {
+            _testingData = previous;
+        }
     }
 
     /// <summary>
