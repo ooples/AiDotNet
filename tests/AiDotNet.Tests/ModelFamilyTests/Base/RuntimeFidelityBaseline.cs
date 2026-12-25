@@ -1863,7 +1863,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.NeuralNetworks.Tabular.TabPFNNetwork`1::CategoricalCardinalities", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.Tabular.TabPFNNetwork`1::ConfidenceLevel", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.Tabular.TabPFNNetwork`1::InitScale", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.NeuralNetworks.Tabular.TabPFNNetwork`1::LearningRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.Tabular.TabPFNNetwork`1::MaxClasses", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.Tabular.TabPFNNetwork`1::MaxContextSamples", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.Tabular.TabPFNNetwork`1::NumFeatures", OptionSensitivityOutcome.Insensitive },
