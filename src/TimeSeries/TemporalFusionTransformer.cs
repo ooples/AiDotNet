@@ -217,7 +217,8 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
         // The network is trained on the series less its fitted trend (TimeSeriesRegressionOptions.Trend;
         // None leaves the series as it is): a window shows it a level and a short stretch of movement, and it
         // forecast a rising series flat.
-        y = ArimaEstimation.ToVector<T>(RemoveFittedTrend(ArimaEstimation.ToDoubles(y)));
+        // It is rounded to T only once it is normalized.
+        double[] detrended = RemoveFittedTrend(ArimaEstimation.ToDoubles(y));
         ModelParameters = new Vector<T>(1);
         ModelParameters[0] = NumOps.FromDouble(y.Length);
 
@@ -225,10 +226,8 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
         int horizon = _options.ForecastHorizon;
 
         // z-normalize for stable gradient flow (mirrors NBEATS / NHiTS / Informer).
-        ComputeNormStats(y);
-        var yNorm = new Vector<T>(y.Length);
-        for (int i = 0; i < y.Length; i++)
-            yNorm[i] = NumOps.Divide(NumOps.Subtract(y[i], _normMean), _normStd);
+        ComputeNormStats(detrended);
+        Vector<T> yNorm = Normalized(detrended);
 
         var validIndices = new List<int>();
         for (int i = lookback; i + horizon <= y.Length; i++) validIndices.Add(i);
@@ -436,28 +435,34 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
 
     // Inference forward for a single lookback window using the SAME Engine ops as training.
     // Full quantile forecast for a single lookback window: [H*Q] denormalized (index = qi*H + h).
-    private Tensor<T> ForwardEngineQuantiles(Vector<T> input)
+    private double[] ForwardEngineQuantiles(double[] input)
     {
         int horizon = _options.ForecastHorizon;
         int numQuantiles = _options.QuantileLevels.Length;
         int outDim = horizon * numQuantiles;
         int seqLen = Math.Min(input.Length, _options.LookbackWindow);
-        if (seqLen <= 0) return new Tensor<T>([outDim]);
-        var inData = TimeSeriesEngineOps<T>.Standardize(input.GetSubVector(input.Length - seqLen, seqLen), _normMean, _normStd);
+        if (seqLen <= 0) return new double[outDim];
+        var inData = Normalized(input.Skip(input.Length - seqLen).ToArray());
         var batchInput = new Tensor<T>([1, seqLen], inData);
         var outBHQ = ForwardBatch(batchInput, 1, seqLen); // [1, H*Q]
 
-        return Tensor<T>.FromVector(
-            TimeSeriesEngineOps<T>.Destandardize(outBHQ.Contiguous().ToVector().GetSubVector(0, outDim), _normStd, _normMean));
+        return Denormalized(outBHQ.Contiguous().ToVector().GetSubVector(0, outDim));
     }
 
+    // Both directions use the statistics as they are stored, so what rounding them to T moved cancels.
+    private Vector<T> Normalized(double[] values)
+        => TimeSeriesEngineOps<T>.StandardizeInDouble(values, NumOps.ToDouble(_normMean), NumOps.ToDouble(_normStd));
+
+    private double[] Denormalized(Vector<T> values)
+        => TimeSeriesEngineOps<T>.DestandardizeInDouble(values, NumOps.ToDouble(_normStd), NumOps.ToDouble(_normMean));
+
     // Point forecast = the median (closest-to-0.5) quantile's H-step forecast.
-    private Tensor<T> ForwardEngine(Vector<T> input)
+    private double[] ForwardEngine(double[] input)
     {
         int horizon = _options.ForecastHorizon;
         var all = ForwardEngineQuantiles(input); // [H*Q]
         int medQi = MedianQuantileIndex();
-        return Tensor<T>.FromVector(all.ToVector().GetSubVector(medQi * horizon, horizon));
+        return all.Skip(medQi * horizon).Take(horizon).ToArray();
     }
 
     // Index of the quantile level nearest 0.5 — used as the point forecast.
@@ -479,12 +484,12 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
     public override Vector<T> Predict(Matrix<T> input)
     {
         // A one-column time index: the model's own forecasts (in-sample one-step, or past the training series).
-        if (TryForecastTimeIndex(input, _trainingSeries, _options.LookbackWindow, NextStep, out var forecasts))
+        if (TryForecastTimeIndexInDouble(input, _trainingSeries, _options.LookbackWindow, NextStep, out var forecasts))
             return forecasts;
 
         int n = input.Rows;
         int lookback = _options.LookbackWindow;
-        var predictions = new Vector<T>(n);
+        var predictions = new double[n];
 
         // In-sample: forecast each position from its proper lookback window of the observed
         // series (a genuine one-step forecast, not a memorized target).
@@ -499,7 +504,7 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
         // takes it (so a row's prediction is PredictSingle's of its window). The trend of its times comes out
         // here and that of the predicted time goes back below.
         int[] windowEnds = windows.Select(window => EndOf(window.Length)).ToArray();
-        windows = windows.Select((window, i) => WithoutTrend(window, windowEnds[i])).ToArray();
+        double[][] detrended = windows.Select((window, i) => WithoutTrend(window, windowEnds[i])).ToArray();
 
         // One batched forward per (effective window length, chunk) instead of one ForwardEngine call per row:
         // AiModelBuilder predicts the whole dataset after fitting, which made per-row inference a large share of a
@@ -523,22 +528,17 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
                 using var chunkArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
                 int[] chunkRows = all.Skip(c0).Take(rows).ToArray();
                 // The last len values of each window
-                var data = TimeSeriesEngineOps<T>.Standardize(
-                    Vector<T>.Concatenate(chunkRows.Select(r => windows[r].GetSubVector(windows[r].Length - len, len)).ToArray()),
-                    _normMean, _normStd);
+                var data = Normalized(chunkRows.SelectMany(r => detrended[r].Skip(detrended[r].Length - len)).ToArray());
                 var outBHQ = ForwardBatch(new Tensor<T>([rows, len], data), rows, len); // [rows, H*Q]
                 var pointForecast = Engine.StridedGather(outBHQ.Contiguous().ToVector(), pointCol, outDim, rows);
-                predictions = TimeSeriesEngineOps<T>.Scatter(
-                    predictions, chunkRows, TimeSeriesEngineOps<T>.Destandardize(pointForecast, _normStd, _normMean));
+                double[] forecast = Denormalized(pointForecast);
+                for (int r = 0; r < rows; r++) predictions[chunkRows[r]] = forecast[r];
             }
         }
 
         // Empty windows keep the per-row path (ascending row order)
-        int[] emptyRows = Enumerable.Range(0, n).Where(i => windows[i].Length == 0).ToArray();
-        var emptyPredictions = new Vector<T>(emptyRows.Select(i => NextStep(windows[i])).ToArray());
-        return (Vector<T>)Engine.Add(
-            TimeSeriesEngineOps<T>.Scatter(predictions, emptyRows, emptyPredictions),
-            ArimaEstimation.ToVector<T>(windowEnds.Select(end => TrendOffsetAt(end)).ToArray()));
+        foreach (int i in Enumerable.Range(0, n).Where(i => windows[i].Length == 0)) predictions[i] = NextStep(detrended[i]);
+        return ArimaEstimation.ToVector<T>(predictions.Select((value, i) => value + TrendOffsetAt(windowEnds[i])).ToArray());
     }
 
     // Rows per batched predict forward; bounds activation memory (rows x length x HiddenSize per GRN).
@@ -551,7 +551,7 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
         // A window on its own ends where training ended (or where it ends itself, when it is longer).
         if (input is null) throw new ArgumentNullException(nameof(input));
         int end = Math.Max(_trainingSeries.Length, input.Length);
-        return WithTrend(new Vector<T>(new[] { NextStep(WithoutTrend(input, end)) }), end)[0];
+        return WithTrend(new[] { NextStep(WithoutTrend(input, end)) }, end)[0];
     }
 
     // Predict(lookback, horizon) is Forecast of the lookback: the direct horizon, with the trend of each step's own
@@ -560,11 +560,7 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
 
     // The first forecast step after a window that is already in the model's own terms (the fitted trend and
     // season taken out), in the same terms.
-    private T NextStep(Vector<T> window)
-    {
-        var output = ForwardEngine(window);
-        return output.Length > 0 ? output[0] : NumOps.Zero;
-    }
+    private double NextStep(double[] window) => ForwardEngine(window)[0];
 
     /// <summary>
     /// Forecasts <paramref name="steps"/> values past the end of <paramref name="history"/>, a series taken to
@@ -583,17 +579,16 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
         // (The base forecast handed PredictSingle lag features, newest first with a step counter, and
         // PredictSingle read them as a history.)
         int end = EndOf(history.Length);
-        Vector<T> extended = WithoutTrend(history, end);
+        double[] extended = WithoutTrend(history, end);
         int start = extended.Length;
         while (extended.Length - start < steps)
         {
-            Vector<T> forecast = GuardPredictions(ForwardEngine(extended));
-            int taken = Math.Min(forecast.Length, steps - (extended.Length - start));
-            if (taken <= 0) throw new InvalidOperationException("The model produced no forecast to continue from.");
-            extended = Vector<T>.Concatenate(extended, forecast.GetSubVector(0, taken));
+            double[] forecast = GuardInDouble(ForwardEngine(extended));
+            if (forecast.Length == 0) throw new InvalidOperationException("The model produced no forecast to continue from.");
+            extended = extended.Concat(forecast.Take(steps - (extended.Length - start))).ToArray();
         }
 
-        return WithTrend(extended.GetSubVector(start, steps), end);
+        return WithTrend(extended.Skip(start).ToArray(), end);
     }
 
     /// <summary>
@@ -603,8 +598,7 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         int end = Math.Max(_trainingSeries.Length, input.Length);
-        var output = ForwardEngine(WithoutTrend(input, end));
-        return WithTrend(new Vector<T>(output.ToArray()), end);
+        return WithTrend(ForwardEngine(WithoutTrend(input, end)), end);
     }
 
     /// <summary>
@@ -619,17 +613,15 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
         int end = Math.Max(_trainingSeries.Length, input.Length);
         var all = ForwardEngineQuantiles(WithoutTrend(input, end)); // [H*Q] denormalized, index = qi*H + h
         int horizon = _options.ForecastHorizon;
-        var offsets = new double[all.Length];
-        for (int k = 0; k < offsets.Length; k++) offsets[k] = TrendOffsetAt(end + k % horizon);
-        return (Vector<T>)Engine.Add(new Vector<T>(all.ToArray()), ArimaEstimation.ToVector<T>(offsets));
+        return ArimaEstimation.ToVector<T>(all.Select((value, k) => value + TrendOffsetAt(end + k % horizon)).ToArray());
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────────
-    private void ComputeNormStats(Vector<T> y)
+    private void ComputeNormStats(double[] y)
     {
         // The mean and variance in double, rounded once: in Half the sum of squared deviations passes 65504 long
         // before the std does, and the infinite std scaled every target to 0.
-        var (mean, variance) = TensorReductionHelper.MeanAndPopulationVarianceAsDouble(Engine, y.AsTensor());
+        var (mean, variance) = TensorReductionHelper.MeanAndPopulationVarianceAsDouble(Engine, new Tensor<double>(new[] { y.Length }, new Vector<double>(y)));
         _normMean = NumOps.FromDouble(mean);
         _normStd = NumOps.FromDouble(Math.Max(Math.Sqrt(variance), 1e-8));
     }

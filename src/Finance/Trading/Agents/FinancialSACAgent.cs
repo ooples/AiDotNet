@@ -486,8 +486,15 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
             SetTrainingModes(false);
         }
 
+        // The paper's targets follow every update (Table 1: target update interval 1) unless the caller set an interval.
+        int targetInterval = TradingOptions.TargetUpdateFrequencyIsSet ? Math.Max(1, TradingOptions.TargetUpdateFrequency) : 1;
+        bool targetsFollow = (_updateCount + 1L) % targetInterval == 0;
         double tau = TradingOptions.Tau;
-        if (v1)
+        if (!targetsFollow)
+        {
+            // The targets stay as they are until the next multiple of the interval.
+        }
+        else if (v1)
         {
             SoftUpdateTargetNetwork(RequireValueNetwork(), RequireTargetValueNetwork(), tau);
         }

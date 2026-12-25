@@ -172,6 +172,15 @@ internal sealed class DeepARNetwork<T>
         return scale;
     }
 
+    /// <summary><see cref="Scale(double[,])"/> of the conditioning ranges <c>[B, t₀]</c> of a tensor, as <c>[B, 1]</c>.</summary>
+    internal Tensor<double> WindowScales(Tensor<double> conditioning)
+    {
+        int batch = conditioning.Shape[0], length = conditioning.Shape[1];
+        var values = new double[batch, length];
+        Buffer.BlockCopy(conditioning.Contiguous().ToArray(), 0, values, 0, batch * length * sizeof(double));
+        return new Tensor<double>(new[] { batch, 1 }, new Vector<double>(Scale(values)));
+    }
+
     /// <summary>The scale ν <c>[B, 1]</c> of each series from its conditioning range <c>[B, t₀]</c> (§3.3), in engine
     /// ops, so a compiled training plan computes it from each step's window.</summary>
     public Tensor<T> Scale(Tensor<T> conditioning)
@@ -297,21 +306,39 @@ internal sealed class DeepARNetwork<T>
         => Parameters(top, ScaleColumn(scale, s => s));
 
     /// <summary>The likelihood parameters of one step, scale-adjusted by ν <c>[B, 1]</c> (each <c>[B, 1]</c>).</summary>
-    public (Tensor<T> A, Tensor<T> B, Tensor<T>? C) Parameters(Tensor<T> top, Tensor<T> nu)
+    public (Tensor<T> A, Tensor<T> B, Tensor<T>? C) Parameters(Tensor<T> top, Tensor<T>? nu)
+    {
+        var (a, b, c) = UnscaledParameters(top);
+        if (nu is null) return (a, b, c);
+        return Configuration.Likelihood switch
+        {
+            DeepARLikelihood.Gaussian => (_engine.TensorMultiply(a, nu), _engine.TensorMultiply(b, nu), null),
+            DeepARLikelihood.NegativeBinomial =>
+                (_engine.TensorMultiply(a, nu), _engine.TensorMultiply(b, _engine.TensorReciprocal(_engine.TensorSqrt(nu))), null),
+            _ => (a, _engine.TensorMultiply(b, nu), _engine.TensorMultiply(c!, nu)),
+        };
+    }
+
+    // The likelihood parameters of one step for a series of scale 1.
+    private (Tensor<T> A, Tensor<T> B, Tensor<T>? C) UnscaledParameters(Tensor<T> top)
     {
         var raw = Head.Forward(top);
-        switch (Configuration.Likelihood)
+        return Configuration.Likelihood switch
         {
-            case DeepARLikelihood.Gaussian:
-                return (_engine.TensorMultiply(Column(raw, 0), nu), _engine.TensorMultiply(_engine.Softplus(Column(raw, 1)), nu), null);
-            case DeepARLikelihood.NegativeBinomial:
-                return (_engine.TensorMultiply(_engine.Softplus(Column(raw, 0)), nu),
-                    _engine.TensorMultiply(_engine.Softplus(Column(raw, 1)), _engine.TensorReciprocal(_engine.TensorSqrt(nu))), null);
-            default:
-                var df = _engine.TensorAddScalar(_engine.Softplus(Column(raw, 0)), NumOps.FromDouble(2.0));
-                return (df, _engine.TensorMultiply(Column(raw, 1), nu), _engine.TensorMultiply(_engine.Softplus(Column(raw, 2)), nu));
-        }
+            DeepARLikelihood.StudentT => (_engine.TensorAddScalar(_engine.Softplus(Column(raw, 0)), NumOps.FromDouble(2.0)),
+                Column(raw, 1), _engine.Softplus(Column(raw, 2))),
+            DeepARLikelihood.Gaussian => (Column(raw, 0), _engine.Softplus(Column(raw, 1)), null),
+            _ => (_engine.Softplus(Column(raw, 0)), _engine.Softplus(Column(raw, 1)), null),
+        };
     }
+
+    // The same parameters of one path, scale-adjusted in double.
+    private (double A, double B, double C) ScaleParameters(double a, double b, double c, double nu) => Configuration.Likelihood switch
+    {
+        DeepARLikelihood.Gaussian => (a * nu, b * nu, 0.0),
+        DeepARLikelihood.NegativeBinomial => (a * nu, b / Math.Sqrt(nu), 0.0),
+        _ => (a, b * nu, c * nu),
+    };
 
     /// <summary>The negative log-likelihood <c>[B, 1]</c> of observations z <c>[B, 1]</c>.</summary>
     public Tensor<T> NegativeLogLikelihood((Tensor<T> A, Tensor<T> B, Tensor<T>? C) p, Tensor<T> z)
@@ -381,9 +408,11 @@ internal sealed class DeepARNetwork<T>
     /// <summary>
     /// <see cref="Loss(double[,], double[,,], int, bool, Random, int[])"/> of a window tensor <c>[B, T + 1]</c> and
     /// covariates <c>[B, T, C]</c>, in engine ops only: a compiled training plan that rebinds the window computes the
-    /// loss of every step's window, not the first one's.
+    /// loss of every step's window, not the first one's. With <paramref name="windowIsScaled"/> the window was already
+    /// divided by its ν, and the loss is that of the scaled values.
     /// </summary>
-    public Tensor<T> Loss(Tensor<T> window, Tensor<T>? covariates, int conditioning, bool training, Random random, int[]? items = null)
+    public Tensor<T> Loss(Tensor<T> window, Tensor<T>? covariates, int conditioning, bool training, Random random, int[]? items = null,
+        bool windowIsScaled = false)
     {
         if (window.Rank != 2) throw new ArgumentException("The window is [series, T + 1].", nameof(window));
         int batch = window.Shape[0], steps = window.Shape[1] - 1;
@@ -393,14 +422,14 @@ internal sealed class DeepARNetwork<T>
         if (c > 0 && (covariates is null || covariates.Rank != 3 || covariates.Shape[0] != batch || covariates.Shape[1] != steps || covariates.Shape[2] != c))
             throw new ArgumentException($"This network has covariates: supply them as [{batch}, {steps}, {c}].", nameof(covariates));
         Tensor<T> Columns(int from, int count) => _engine.TensorSlice(window, new[] { 0, from }, new[] { batch, count });
-        var nu = Scale(Columns(1, conditioning));
+        Tensor<T>? nu = windowIsScaled ? null : Scale(Columns(1, conditioning));
         var embedding = Embed(items, batch);
         var state = Initial(batch);
         Tensor<T>? total = null;
         for (int t = 0; t < steps; t++)
         {
             // [z_{t−1}/ν, x_t, item embedding]
-            var parts = new List<Tensor<T>> { _engine.TensorDivide(Columns(t, 1), nu) };
+            var parts = new List<Tensor<T>> { nu is null ? Columns(t, 1) : _engine.TensorDivide(Columns(t, 1), nu) };
             if (c > 0) parts.Add(_engine.Reshape(_engine.TensorSlice(covariates!, new[] { 0, t, 0 }, new[] { batch, 1, c }), new[] { batch, c }));
             if (embedding is not null) parts.Add(embedding);
             var input = parts.Count == 1 ? parts[0] : _engine.TensorConcatenate(parts.ToArray(), 1);
@@ -520,14 +549,15 @@ internal sealed class DeepARNetwork<T>
         for (int h = 0; h < horizon; h++)
         {
             var output = Step(Input(last, rowScale, rowCovariates, h, rowEmbedding), paths, training: false, random);
-            var p = Parameters(output, rowScale);
+            var p = UnscaledParameters(output);
             // Bring each [rows, 1] parameter column to the host once for the per-path random draws.
             var aValues = p.A.Cast<double>().ToArray();
             var bValues = p.B.Cast<double>().ToArray();
             var cValues = p.C?.Cast<double>().ToArray();
             for (int r = 0; r < rows; r++)
             {
-                double draw = Draw(aValues[r], bValues[r], cValues?[r] ?? 0.0, streams[r]);
+                var (a, b, c) = ScaleParameters(aValues[r], bValues[r], cValues?[r] ?? 0.0, rowScale[r]);
+                double draw = Draw(a, b, c, streams[r]);
                 result[r / samples][r % samples][h] = draw;
                 last[r] = draw;
             }

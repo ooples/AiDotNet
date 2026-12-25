@@ -1341,7 +1341,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Finance.Trading.Agents.FinancialSACAgent`1::PPOClipRange", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Trading.Agents.FinancialSACAgent`1::RiskFreeRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Trading.Agents.FinancialSACAgent`1::StateSize", OptionSensitivityOutcome.NoValidPerturbation },
-            { "AiDotNet.Finance.Trading.Agents.FinancialSACAgent`1::TargetUpdateFrequency", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Trading.Agents.FinancialSACAgent`1::TransactionCost", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Trading.Agents.FinancialSACAgent`1::UseRiskAdjustedReward", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Trading.Agents.FinancialSACAgent`1::ValueCoefficient", OptionSensitivityOutcome.Insensitive },

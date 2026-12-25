@@ -920,14 +920,19 @@ public static partial class CloneEngine
         var type = ResolveSavedType(saved, target, path);
         object options = CreateWithDefaults(type) ?? CreateWithSavedValues(type, saved, path)
             ?? throw new InvalidOperationException($"{path} is a {type.Name}, which cannot be created without arguments.");
-        foreach (var hidden in saved.Hidden)
+        void RestoreHidden()
         {
-            if (type.GetProperty(hidden.Key, BindingFlags.Instance | BindingFlags.NonPublic) is not { CanWrite: true } property) continue;
-            object? current = property.GetValue(options);
-            // A constructor that sets it again leaves nothing missing.
-            if (Matches(hidden.Value, current) || (current is not null && hidden.Value is SavedReference { Kind: SavedValueKind.Unsaved })) continue;
-            property.SetValue(options, Restore(hidden.Value, property.PropertyType, $"{path}.{hidden.Key}"));
+            foreach (var hidden in saved.Hidden)
+            {
+                if (type.GetProperty(hidden.Key, BindingFlags.Instance | BindingFlags.NonPublic) is not { CanWrite: true } property) continue;
+                object? current = property.GetValue(options);
+                // A constructor that sets it again leaves nothing missing.
+                if (Matches(hidden.Value, current) || (current is not null && hidden.Value is SavedReference { Kind: SavedValueKind.Unsaved })) continue;
+                property.SetValue(options, Restore(hidden.Value, property.PropertyType, $"{path}.{hidden.Key}"));
+            }
         }
+
+        RestoreHidden();
 
         var entries = CloneRegistry.GetPlan(type).Entries.ToDictionary(entry => entry.Property.Name, StringComparer.Ordinal);
         var pending = new List<(ClonePlanEntry Entry, object? Value)>();
@@ -951,6 +956,8 @@ public static partial class CloneEngine
         }
 
         Assign(type, options, pending);
+        // A public setter can change a hidden setting, such as whether the caller chose the value.
+        RestoreHidden();
         return options;
     }
 
