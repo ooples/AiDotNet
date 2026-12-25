@@ -690,7 +690,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <b>For Beginners:</b> Not all neural networks can learn. Some are designed only for making predictions
     /// with pre-set parameters. This property tells you if the network can learn from data.
     /// </remarks>
-    public virtual bool SupportsTraining => Layers.Count > 0;
+    public virtual bool SupportsTraining => Layers.Count > 0 || OwnsNetworkWithLayers();
+
+    // A GAN keeps its layers in the networks it owns (its generator and its discriminator) and none of its own.
+    private bool OwnsNetworkWithLayers()
+    {
+        var plan = GetOwnedOptimizerPlan(GetType());
+        return plan.Models.Select(field => field.GetValue(this))
+            .Concat(plan.ModelSequences.SelectMany(field => EnumerateOwned(field.GetValue(this)).Cast<object?>()))
+            .OfType<NeuralNetworkBase<T>>()
+            .Any(network => network.Layers.Count > 0);
+    }
 
     /// <summary>
     /// Gets whether all layers in the network support GPU-resident training.
@@ -16440,12 +16450,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 Guard.NotNull(objective);
                 var owner = objective.Network ?? this;
                 T loss = default!;
-                // The caller's optimizer (TrainStepWithOptimizer) outranks every configured one on this network; an
-                // objective another network owns (a GAN's generator and discriminator) resolves its optimizer on that
-                // owner, so the override is scoped there too for the objective's step, and restored after it.
+                // The caller's optimizer (TrainStepWithOptimizer), then one configured on this network, outranks the
+                // model's own; an objective another network owns (a GAN's generator and discriminator) resolves its
+                // optimizer on that owner, so the override is scoped there too for the objective's step, and restored
+                // after it.
                 var ownerPrevious = owner._externalStepOptimizer;
-                bool scopeOwner = !ReferenceEquals(owner, this) && _externalStepOptimizer is not null;
-                if (scopeOwner) owner._externalStepOptimizer = _externalStepOptimizer;
+                var configured = _externalStepOptimizer ?? (BaseTrainOptimizerTakesPrecedence ? _baseTrainOptimizer : null);
+                bool scopeOwner = !ReferenceEquals(owner, this) && configured is not null;
+                if (scopeOwner) owner._externalStepOptimizer = configured;
                 try
                 {
                     owner.RunWithOptimizerStepHooks(() => loss = owner.TrainDeclaredObjective(objective));

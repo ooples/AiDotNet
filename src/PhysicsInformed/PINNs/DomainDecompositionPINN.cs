@@ -173,6 +173,7 @@ public partial class DomainDecompositionPINN<T> : PhysicsInformedNeuralNetwork<T
         : base(architecture, pdeSpecification, boundaryConditions, initialCondition, optimizer,
                new PhysicsInformedNeuralNetworkOptions
                {
+                   MaxGradNorm = options.MaxGradNorm,
                    NumCollocationPoints = options.NumCollocationPointsPerSubdomain,
                    PdeWeight = options.PdeWeight,
                    BoundaryWeight = options.BoundaryWeight,

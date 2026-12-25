@@ -225,6 +225,7 @@ public partial class MultiFidelityPINN<T> : PhysicsInformedNeuralNetwork<T>
         : base(architecture, pdeSpecification, boundaryConditions, initialCondition, optimizer,
                new PhysicsInformedNeuralNetworkOptions
                {
+                   MaxGradNorm = options.MaxGradNorm,
                    NumCollocationPoints = options.NumCollocationPoints,
                    PdeWeight = options.PdeWeight,
                    BoundaryWeight = options.BoundaryWeight,

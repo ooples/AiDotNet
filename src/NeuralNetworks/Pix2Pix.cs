@@ -78,9 +78,10 @@ public partial class Pix2Pix<T> : ImageTranslationModelLayoutBase<T>
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _generatorOptimizer;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _discriminatorOptimizer;
 
-    // Under the constructor's parameter names, so that a clone is built with them.
-    private readonly NeuralNetworkArchitecture<T> _generatorArchitecture;
-    private readonly NeuralNetworkArchitecture<T> _discriminatorArchitecture;
+    // Under the constructor's parameter names, so that a clone is built with them. Null when the options describe the
+    // networks: a clone then builds them from its own options.
+    private readonly NeuralNetworkArchitecture<T>? _generatorArchitecture;
+    private readonly NeuralNetworkArchitecture<T>? _discriminatorArchitecture;
 
     /// <summary>Gets the network that translates the source image; a U-Net unless configured otherwise.</summary>
     public NeuralNetworkBase<T> Generator { get; private set; }
@@ -113,6 +114,8 @@ public partial class Pix2Pix<T> : ImageTranslationModelLayoutBase<T>
             ImageTranslationNetworks<T>.Discriminator(options, options.InputChannels + options.OutputChannels),
             InputType.ThreeDimensional, options, generatorOptimizer, discriminatorOptimizer)
     {
+        _generatorArchitecture = null;
+        _discriminatorArchitecture = null;
     }
 
     /// <summary>Creates pix2pix with networks of your own.</summary>

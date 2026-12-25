@@ -181,7 +181,8 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
             int[]? spatialDimensions = null,
             IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
             FourierNeuralOperatorOptions? options = null)
-            : base(architecture, NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), 1.0)
+            : base(architecture, NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType),
+                (options ??= new FourierNeuralOperatorOptions()).MaxGradNorm)
         {
             options ??= new FourierNeuralOperatorOptions();
             _options = options;
