@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -510,21 +511,38 @@ public class DeepFactorReferenceTests
         var y = new Tensor<double>(new[] { 12, 4 },
             new Vector<double>(Enumerable.Range(0, 48).Select(i => 2.0 + Math.Cos(0.5 * i)).ToArray()));
 
-        async Task<double[]> Train(int epochs, int batchSize)
+        async Task<(double[] Parameters, List<double> Losses, int? Returned)> Train(int epochs, int batchSize)
         {
+            var losses = new List<double>();
             var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                .ConfigureTrainingCallback(progress => { losses.Add(progress.Loss); return true; })
                 .ConfigureModel(new DeepFactor<double>(Architecture(1, 4), new DeepFactorOptions<double>
                 {
                     LookbackWindow = 8, ForecastHorizon = 4, NumFactors = 2, FactorHiddenDimension = 6, Epochs = epochs, BatchSize = batchSize, Seed = 5,
                 }))
                 .ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(x, y))
                 .BuildAsync();
-            return Assert.IsType<DeepFactor<double>>(result.Model).GetParameters().ToArray();
+            return (Assert.IsType<DeepFactor<double>>(result.Model).GetParameters().ToArray(), losses, result.ReturnedEpoch);
         }
 
-        double[] control = await Train(2, 4);
-        Assert.Equal(control, await Train(2, 4));
-        Assert.NotEqual(control, await Train(1, 4));
-        Assert.NotEqual(control, await Train(2, 2));
+        var control = await Train(2, 4);
+        var repeated = await Train(2, 4);
+        Assert.Equal(control.Parameters, repeated.Parameters);
+        Assert.Equal(control.Losses, repeated.Losses);
+
+        var oneEpoch = await Train(1, 4);
+        Assert.Equal(2, control.Losses.Count);
+        Assert.Equal(control.Losses[0], Assert.Single(oneEpoch.Losses));
+        Assert.Equal(1, oneEpoch.Returned);
+
+        // The builder returns the epoch with the best validation score, so two epochs end in the parameters of one
+        // exactly when the first was the better one.
+        Assert.InRange(control.Returned ?? 0, 1, 2);
+        Assert.Equal(control.Returned == 1, control.Parameters.SequenceEqual(oneEpoch.Parameters));
+
+        var smallBatches = await Train(2, 2);
+        Assert.Equal(2, smallBatches.Losses.Count);
+        Assert.NotEqual(control.Losses[0], smallBatches.Losses[0]);
+        Assert.NotEqual(control.Parameters, smallBatches.Parameters);
     }
 }
