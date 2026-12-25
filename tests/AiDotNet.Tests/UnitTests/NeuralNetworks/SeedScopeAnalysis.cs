@@ -149,6 +149,9 @@ internal sealed class SeedScopeAnalysis
         if (!visited.Add((Key(method), receiver))) return null;
         if (depth > MaxDepth) return $"reached through {Name(method)} from {IncompleteMessage}";
         var (callers, keys) = CallersOf(method, receiver);
+        // Only code outside the library calls a public constructor nothing here calls; its type has to arm the scope
+        // itself or be listed with the models that own it
+        if (callers.Count == 0 && method is ConstructorInfo { IsPublic: true } && method.DeclaringType!.IsVisible) return null;
         if (callers.Count == 0) return $"reached from {Name(method)}, which no armed construction calls";
         foreach (var (caller, callerReceiver) in callers)
         {
@@ -275,14 +278,7 @@ internal sealed class SeedScopeAnalysis
     {
         var key = Key(method);
         if (_resumeWrappers.TryGetValue(key, out bool wrapper)) return wrapper;
-        var code = BodyOf(method).Code;
-        var armed = ArmedAt(method, entryArmed: false);
-        var invocations = Enumerable.Range(0, code.Length)
-            .Where(i => (code[i].OpCode == OpCodes.Callvirt || code[i].OpCode == OpCodes.Call)
-                        && Resolve(method, code[i].Token) is { Name: "Invoke", DeclaringType: { } d }
-                        && typeof(Delegate).IsAssignableFrom(d))
-            .ToList();
-        wrapper = CallsScope(method, "ResumeSequence") && invocations.Count > 0 && invocations.All(i => armed[i]);
+        wrapper = CallsScope(method, "ResumeSequence") && InvokesDelegatesOnlyArmed(method);
         _resumeWrappers[key] = wrapper;
         return wrapper;
     }
@@ -322,6 +318,40 @@ internal sealed class SeedScopeAnalysis
         var result = seen.Select(s => s == 1 << Armed).ToArray();
         _armedAt[memo] = result;
         return result;
+    }
+
+    // Whether the delegate loaded at index goes to a base(...) or this(...) constructor that invokes its delegates, and
+    // only once the scope is armed. The next call that is not a constructor of the delegate itself takes it.
+    private bool HandedToArmedBaseConstructor(MethodBase method, Instruction[] code, int index, Type root)
+    {
+        if (!method.IsConstructor) return false;
+        for (int i = index + 1; i < code.Length; i++)
+        {
+            var op = code[i].OpCode;
+            if (op == OpCodes.Callvirt) return false;
+            if (op != OpCodes.Call) continue;
+            return Resolve(method, code[i].Token) is { IsConstructor: true, DeclaringType: { } declaring } callee
+                && callee.Module == _module && InChain(root, declaring) && InvokesDelegatesOnlyArmed(callee);
+        }
+
+        return false;
+    }
+
+    private bool InvokesDelegatesOnlyArmed(MethodBase method)
+    {
+        var armed = ArmedAt(method, entryArmed: false);
+        var invocations = DelegateInvocations(method);
+        return invocations.Count > 0 && invocations.All(i => armed[i]);
+    }
+
+    private List<int> DelegateInvocations(MethodBase method)
+    {
+        var code = BodyOf(method).Code;
+        return Enumerable.Range(0, code.Length)
+            .Where(i => (code[i].OpCode == OpCodes.Callvirt || code[i].OpCode == OpCodes.Call)
+                        && Resolve(method, code[i].Token) is { Name: "Invoke", DeclaringType: { } d }
+                        && typeof(Delegate).IsAssignableFrom(d))
+            .ToList();
     }
 
     private bool IsBuilder(Type type) =>
@@ -373,6 +403,8 @@ internal sealed class SeedScopeAnalysis
                     }
                 }
 
+                // A delegate handed to a base constructor that invokes it only after resetting runs armed
+                if (op == OpCodes.Ldftn && HandedToArmedBaseConstructor(method, body.Code, i, root)) return state;
                 var followed = Followed(method, op, instruction.Token, root, includeFunctions: true);
                 if (followed is null) return state;
                 var nested = SummaryOf(followed, root, depth + 1, onPath);

@@ -131,6 +131,16 @@ public class LayerSeedScopeRootModelTests
     }
 
     [Fact]
+    public void TheAnalysisFollowsABuilderHandedToTheBaseConstructor()
+    {
+        var analysis = FixtureAnalysis();
+
+        // The base resets and then invokes the builder: armed. A base that invokes it first is caught.
+        Assert.Null(analysis.FirstLayerBeforeScopeReset(typeof(HandsBuilderToArmedBase).GetConstructors().Single()));
+        Assert.Equal("DenseLayer`1", analysis.FirstLayerBeforeScopeReset(typeof(HandsBuilderToUnarmedBase).GetConstructors().Single()));
+    }
+
+    [Fact]
     public void TheAnalysisReportsAPathThatSkipsTheReset()
     {
         var analysis = FixtureAnalysis();
@@ -274,6 +284,34 @@ public class LayerSeedScopeRootModelTests
             _ = new DenseLayer<double>(2);
             LayerInitializationSeedScope.ResetForModelConstruction(1);
         }
+    }
+
+    private abstract class InvokesAfterReset
+    {
+        protected InvokesAfterReset(Func<object> build)
+        {
+            LayerInitializationSeedScope.ResetForModelConstruction(1);
+            _ = build();
+        }
+    }
+
+    private sealed class HandsBuilderToArmedBase : InvokesAfterReset
+    {
+        public HandsBuilderToArmedBase(int width) : base(() => new DenseLayer<double>(width)) { }
+    }
+
+    private abstract class InvokesBeforeReset
+    {
+        protected InvokesBeforeReset(Func<object> build)
+        {
+            _ = build();
+            LayerInitializationSeedScope.ResetForModelConstruction(1);
+        }
+    }
+
+    private sealed class HandsBuilderToUnarmedBase : InvokesBeforeReset
+    {
+        public HandsBuilderToUnarmedBase(int width) : base(() => new DenseLayer<double>(width)) { }
     }
 
     private sealed class BuildsThroughHelper

@@ -137,7 +137,18 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
 
     /// <summary>The value of every action in <paramref name="state"/>.</summary>
     private protected Vector<T> ActionValues(Vector<T> state)
-        => QValues(_onlineNetwork.Predict(Tensor<T>.FromVector(state, [1, state.Length]))).ToVector();
+        => QValues(_onlineNetwork.Predict(StateRow(state))).ToVector();
+
+    /// <summary><paramref name="state"/> as a batch of one.</summary>
+    /// <remarks>The network's layers size themselves on their first input, so a state of another length would fix them at
+    /// that length instead of failing.</remarks>
+    private protected Tensor<T> StateRow(Vector<T> state)
+    {
+        Guard.NotNull(state);
+        if (state.Length != _qOptions.StateSize)
+            throw new ArgumentException($"The state has {state.Length} values but the agent was built for {_qOptions.StateSize}.", nameof(state));
+        return Tensor<T>.FromVector(state, [1, state.Length]);
+    }
 
     /// <summary>The action values used to act during training.</summary>
     private protected virtual Vector<T> TrainingActionValues(Vector<T> state) => ActionValues(state);
