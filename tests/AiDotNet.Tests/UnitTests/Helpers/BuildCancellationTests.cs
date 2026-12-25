@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
@@ -73,14 +74,39 @@ public class BuildCancellationTests
             LayerSizes = [3, 8, 1],
             MaxEpochs = int.MaxValue // without the cancellation this never ends
         };
-        using var source = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        using var source = new CancellationTokenSource();
+        var started = new StrongBox<bool>();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Task.Run(() =>
             new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-                .ConfigureModel(new MultilayerPerceptronRegression<double>(options))
+                .ConfigureModel(new CancelsItsOwnTraining(options, source, started))
                 .BuildAsync(x, Targets(x), source.Token)));
 
+        Assert.True(started.Value);
         Assert.False(BuildCancellation.Token.CanBeCanceled);
+    }
+
+    [Fact]
+    public void AnotherFailureBesideTheCancellationIsKept()
+    {
+        using var source = new CancellationTokenSource();
+        source.Cancel();
+        var cancelled = new OperationCanceledException(source.Token);
+        Assert.True(BuildCancellation.Caused(new AggregateException(cancelled, cancelled), source.Token));
+        Assert.False(BuildCancellation.Caused(new AggregateException(cancelled, new InvalidOperationException()), source.Token));
+        Assert.False(BuildCancellation.Caused(new AggregateException(), source.Token));
+    }
+
+    private sealed class CancelsItsOwnTraining(
+        MultilayerPerceptronOptions<double, Matrix<double>, Vector<double>> options, CancellationTokenSource source, StrongBox<bool> started)
+        : MultilayerPerceptronRegression<double>(options)
+    {
+        public override void Train(Matrix<double> x, Vector<double> y)
+        {
+            started.Value = true;
+            source.Cancel();
+            base.Train(x, y);
+        }
     }
 
     private static void AssertCancelled(Action action, CancellationToken token)

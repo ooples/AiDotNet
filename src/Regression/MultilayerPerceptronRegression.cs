@@ -352,6 +352,11 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
     /// <inheritdoc />
     public override void Train(Matrix<T> X, Vector<T> y)
     {
+        if (X.Rows != y.Length)
+        {
+            throw new ArgumentException($"Feature rows ({X.Rows}) must match target count ({y.Length}).", nameof(y));
+        }
+
         // This method previously fitted ORDINARY LEAST SQUARES and returned immediately —
         // `_useOLS = true` was set unconditionally, making the entire perceptron training path
         // below unreachable. A caller asking for a multilayer perceptron received a linear

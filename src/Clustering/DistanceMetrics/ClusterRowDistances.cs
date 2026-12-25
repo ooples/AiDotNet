@@ -24,7 +24,7 @@ internal static class ClusterRowDistances
         switch (metric)
         {
             case null:
-            case EuclideanDistance<T>:
+            case EuclideanDistance<T> when metric.GetType() == typeof(EuclideanDistance<T>):
                 return (row, target) =>
                 {
                     int origin = row * columns;
@@ -40,7 +40,7 @@ internal static class ClusterRowDistances
                         target[i] = Math.Sqrt(distance);
                     }
                 };
-            case ManhattanDistance<T>:
+            case ManhattanDistance<T> when metric.GetType() == typeof(ManhattanDistance<T>):
                 return (row, target) =>
                 {
                     int origin = row * columns;
@@ -51,7 +51,7 @@ internal static class ClusterRowDistances
                         target[i] = distance;
                     }
                 };
-            case ChebyshevDistance<T>:
+            case ChebyshevDistance<T> when metric.GetType() == typeof(ChebyshevDistance<T>):
                 return (row, target) =>
                 {
                     int origin = row * columns;
@@ -63,7 +63,7 @@ internal static class ClusterRowDistances
                     }
                 };
             // In double also for float rows: one minus a similarity close to one has few correct digits otherwise.
-            case CosineDistance<T>:
+            case CosineDistance<T> when metric.GetType() == typeof(CosineDistance<T>):
                 var norms = new double[n];
                 for (int i = 0, at = 0; i < n; i++)
                 {
@@ -81,6 +81,18 @@ internal static class ClusterRowDistances
                         for (int c = 0; c < columns; c++, at++) product += rows[at] * rows[origin + c];
                         double scale = norms[i] * norms[row];
                         target[i] = i == row ? 0 : scale == 0 ? 1 : Math.Min(2, Math.Max(0, 1 - product / scale));
+                    }
+                };
+            // A subclass may override Compute alone, which the whole-matrix operations of these metrics do not call.
+            case EuclideanDistance<T> or ManhattanDistance<T> or ChebyshevDistance<T> or CosineDistance<T>:
+                return (row, target) =>
+                {
+                    var from = x.GetRow(row);
+                    var single = new T[1];
+                    for (int i = 0; i < n; i++)
+                    {
+                        single[0] = metric.Compute(from, x.GetRow(i));
+                        target[i] = HostDoubles.Of(new Vector<T>(single))[0];
                     }
                 };
             default:
@@ -119,7 +131,7 @@ internal static class ClusterRowDistances
     /// </summary>
     public static Func<double[], int, double[], int, double> Between<T>(IDistanceMetric<T>? metric, int columns)
     {
-        if (metric is null or EuclideanDistance<T>)
+        if (metric is null || metric.GetType() == typeof(EuclideanDistance<T>))
         {
             return (a, i, b, j) =>
             {

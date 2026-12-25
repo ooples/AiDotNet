@@ -32,6 +32,11 @@ internal sealed class RowLookup
     /// <summary>For every row of <paramref name="queries"/>, the first stored row equal to it, or -1.</summary>
     public int[] Find<T>(Matrix<T> queries)
     {
+        if (queries.Rows > 0 && queries.Columns != _columns)
+        {
+            throw new ArgumentException($"The rows have {queries.Columns} columns; the stored rows have {_columns}.", nameof(queries));
+        }
+
         var values = RowMetric.ToRowMajor(queries);
         var found = new int[queries.Rows];
         for (int i = 0; i < found.Length; i++)

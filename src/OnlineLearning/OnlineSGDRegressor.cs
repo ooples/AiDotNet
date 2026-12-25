@@ -367,7 +367,7 @@ public partial class OnlineSGDRegressor<T> : OnlineLearningModelBase<T>
             // only remove a small part of the remaining error is held to that part of the tolerance: a small
             // improvement then means little is left, not that the steps are short.
             double epochTol = relativeTolerance ? tol * EpochProgress(rowNorms, smallestVariance) : tol;
-            if (loss > bestLoss - epochTol)
+            if (loss > bestLoss - epochTol || loss == bestLoss)
             {
                 if (++noImprovementEpochs >= nIterNoChange) break;
             }

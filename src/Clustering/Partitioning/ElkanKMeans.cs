@@ -32,14 +32,14 @@ internal static class ElkanKMeans
             iterations++;
             if (previous is not null && run.Labels.AsSpan().SequenceEqual(previous))
             {
-                return (run.Centers, run.Labels, iterations);
+                break;
             }
 
             if (shift <= tolerance) break;
             previous = (int[])run.Labels.Clone();
         }
 
-        // Stopped by the tolerance or the limit: label the rows by the centers returned.
+        // Label the rows by the centers returned: the last move may have given an empty cluster another place.
         run.Assign();
         return (run.Centers, run.Labels, iterations);
     }

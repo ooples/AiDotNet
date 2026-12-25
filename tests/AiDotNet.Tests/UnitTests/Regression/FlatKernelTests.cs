@@ -36,6 +36,16 @@ public class FlatKernelTests
         Assert.Equal(LocalLinearFit.Outcome.Singular, LocalLinearFit.Solve(new[] { 0.0, 0 }, new double[80], y, 2, 1, 30, 1e-6, 1e-15).Outcomes[0]);
     }
 
+    [Fact]
+    public void ALocalFitWeighsNearRowsMore()
+    {
+        // The rows at distance 1/2 weigh (1 - 1/8)^3 = 343/512, the row at the query 1; equal weights would give 1/3.
+        var (coefficients, outcomes) = LocalLinearFit.Solve(new[] { 0.0 }, new[] { -0.5, 0, 0.5 }, new[] { 1.0, 0, 0 }, 1, 1, 3, 1e-6, 1e-15);
+        Assert.Equal(LocalLinearFit.Outcome.Solved, outcomes[0]);
+        Same(343.0 / 1198, coefficients[0]);
+        Same(-1, coefficients[1]);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

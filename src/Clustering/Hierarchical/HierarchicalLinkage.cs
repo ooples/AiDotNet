@@ -25,18 +25,6 @@ internal sealed class LinkageTree
     public double[] Distances { get; }
     public int[] Sizes { get; }
 
-    /// <summary>The number of clusters left when no merge at or above the distance is made.</summary>
-    public int ClustersBelow(double threshold)
-    {
-        int count = 1;
-        foreach (double distance in Distances)
-        {
-            if (distance >= threshold) count++;
-        }
-
-        return Leaves == 0 ? 0 : count;
-    }
-
     /// <summary>
     /// Labels the clusters of a tree without its last merges. Clusters are numbered in the order they were made, single rows
     /// first, as in scikit-learn when it stops early.

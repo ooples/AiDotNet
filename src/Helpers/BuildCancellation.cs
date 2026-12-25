@@ -25,9 +25,10 @@ internal static class BuildCancellation
     /// <summary>Ends the work with an <see cref="OperationCanceledException"/> when the build was cancelled.</summary>
     internal static void ThrowIfRequested() => Ambient.Value.ThrowIfCancellationRequested();
 
-    /// <summary>Whether <paramref name="error"/> is a parallel loop's report of the cancellation of <paramref name="token"/>.</summary>
+    /// <summary>Whether <paramref name="error"/> reports the cancellation of <paramref name="token"/> and no other failure.</summary>
     internal static bool Caused(AggregateException error, CancellationToken token)
-        => token.IsCancellationRequested && error.Flatten().InnerExceptions.Any(inner => inner is OperationCanceledException);
+        => token.IsCancellationRequested && error.Flatten().InnerExceptions is { Count: > 0 } all
+            && all.All(inner => inner is OperationCanceledException);
 
     private sealed class Scope(CancellationToken previous) : IDisposable
     {

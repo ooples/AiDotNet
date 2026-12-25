@@ -10,6 +10,34 @@ internal static class SmallestEigenvectors
     // Below this size the full decomposition takes milliseconds.
     private const int SmallMatrix = 200;
 
+    // The search pays off when the matrix has at least this many rows per searched vector.
+    private const int RowsPerSearchedVector = 5;
+
+    // Extra vectors: a share of the wanted ones, but not fewer than the smallest number.
+    private const int FewestExtraVectors = 2;
+    private const int WantedPerExtraVector = 4;
+
+    // Relative to the largest eigenvalue the matrix can have.
+    private const double DefaultTolerance = 1e-10;
+
+    // Above this size the full decomposition is not used as a fallback: it needs the square of it in memory.
+    private const int LargestFallback = 10_000;
+
+    // Blocks kept in the basis: vectors, residuals and directions for LOBPCG, more for the Krylov search.
+    private const int ConjugateBlocks = 3;
+    private const int KrylovBlocks = 8;
+    private const int SmallestKrylovBasis = 40;
+    private const int MaxRounds = 2000;
+
+    // Gram-Schmidt is repeated until a pass leaves most of the vector; a vector of which this little is left adds nothing.
+    private const int MaxOrthogonalPasses = 3;
+    private const double DependentShare = 1e-14;
+    private const double KeptShare = 0.7;
+
+    // The distance from 1 to the next double.
+    private const double MachineEpsilon = 2.220446049250313e-16;
+    private const int MaxRotationRounds = 200;
+
     /// <summary>
     /// Finds the eigenvectors of the smallest eigenvalues, smallest first, each as an array of its entries.
     /// </summary>
@@ -24,15 +52,15 @@ internal static class SmallestEigenvectors
     {
         int n = matrix.Rows;
         // Extra vectors make the last wanted ones converge faster.
-        int block = Math.Min(n, count + Math.Max(2, count / 4));
-        if (solver != EigenSolver.Full && n >= SmallMatrix && n >= 5 * block)
+        int block = Math.Min(n, count + Math.Max(FewestExtraVectors, count / WantedPerExtraVector));
+        if (solver != EigenSolver.Full && n >= SmallMatrix && n >= RowsPerSearchedVector * block)
         {
-            double limit = (tolerance is > 0 ? tolerance.Value : 1e-10) * Math.Max(matrix.Bound, double.Epsilon);
+            double limit = (tolerance is > 0 ? tolerance.Value : DefaultTolerance) * Math.Max(matrix.Bound, double.Epsilon);
             var found = Iterate(
                 matrix, count, block, solver != EigenSolver.Arpack, limit, random,
                 solver == EigenSolver.Amg ? new AlgebraicMultigrid(matrix, smooth) : null);
             if (found is not null) return found;
-            if (n > 10_000)
+            if (n > LargestFallback)
             {
                 throw new InvalidOperationException(
                     "The eigenvector search did not converge. Allow a larger EigenTolerance, or use EigenSolver.Full, "
@@ -51,7 +79,7 @@ internal static class SmallestEigenvectors
         SpectralGraph.Laplacian matrix, int count, int block, bool conjugate, double limit, Random random,
         AlgebraicMultigrid? preconditioner)
     {
-        int n = matrix.Rows, capacity = conjugate ? 3 * block : Math.Min(n, Math.Max(8 * block, 40));
+        int n = matrix.Rows, capacity = conjugate ? ConjugateBlocks * block : Math.Min(n, Math.Max(KrylovBlocks * block, SmallestKrylovBasis));
         var basis = new List<double[]>(capacity);
         var images = new List<double[]>(capacity);
         for (int i = 0; i < block; i++)
@@ -59,7 +87,7 @@ internal static class SmallestEigenvectors
             Extend(matrix, basis, images, Enumerable.Range(0, n).Select(_ => random.NextDouble() - 0.5).ToArray());
         }
 
-        for (int round = 0; round < 2000; round++)
+        for (int round = 0; round < MaxRounds; round++)
         {
             BuildCancellation.ThrowIfRequested();
             int size = basis.Count;
@@ -103,7 +131,6 @@ internal static class SmallestEigenvectors
             // Nothing new to add: the basis holds an invariant subspace, and random vectors look outside it.
             if (basis.Count == size && !conjugate)
             {
-                if (size == n) return best.Take(count).ToArray();
                 Extend(matrix, basis, images, Enumerable.Range(0, n).Select(_ => random.NextDouble() - 0.5).ToArray());
             }
         }
@@ -116,7 +143,7 @@ internal static class SmallestEigenvectors
     {
         double length = Math.Sqrt(Dot(vector, vector));
         if (length == 0) return;
-        for (int pass = 0; pass < 3; pass++)
+        for (int pass = 0; pass < MaxOrthogonalPasses; pass++)
         {
             foreach (var other in basis)
             {
@@ -125,10 +152,10 @@ internal static class SmallestEigenvectors
             }
 
             double left = Math.Sqrt(Dot(vector, vector));
-            if (!(left > 1e-14 * length)) return;
+            if (!(left > DependentShare * length)) return;
             for (int i = 0; i < vector.Length; i++) vector[i] /= left;
             length = 1;
-            if (left > 0.7) break;
+            if (left > KeptShare) break;
         }
 
         basis.Add(vector);
@@ -288,10 +315,10 @@ internal static class SmallestEigenvectors
             BuildCancellation.ThrowIfRequested();
             largest = Math.Max(largest, Math.Abs(d[l]) + Math.Abs(e[l]));
             int m = l;
-            while (m < n - 1 && Math.Abs(e[m]) > 2.220446049250313e-16 * largest) m++;
-            for (int round = 0; m > l && Math.Abs(e[l]) > 2.220446049250313e-16 * largest; round++)
+            while (m < n - 1 && Math.Abs(e[m]) > MachineEpsilon * largest) m++;
+            for (int round = 0; m > l && Math.Abs(e[l]) > MachineEpsilon * largest; round++)
             {
-                if (round == 200) throw new InvalidOperationException("The eigenvalue iteration did not converge.");
+                if (round == MaxRotationRounds) throw new InvalidOperationException("The eigenvalue iteration did not converge.");
                 double g = d[l], p = (d[l + 1] - g) / (2 * e[l]), r = Hypotenuse(p, 1);
                 if (p < 0) r = -r;
                 d[l] = e[l] / (p + r);

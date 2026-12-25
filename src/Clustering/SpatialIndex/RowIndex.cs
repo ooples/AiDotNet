@@ -165,7 +165,7 @@ internal sealed class RowIndex
     /// </summary>
     public int NearestWithin(double[] queries, int offset, double radius)
     {
-        if (Count == 0) return -1;
+        if (!(radius >= 0.0) || Count == 0) return -1;
         var nearest = Nearest(queries, offset, 1);
         return nearest.ReducedAt(0) <= _metric.ToReduced(radius) ? nearest.IndexAt(0) : -1;
     }

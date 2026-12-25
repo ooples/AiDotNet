@@ -127,7 +127,9 @@ public class GeneticAlgorithmRegressionScaleTests
 
         for (int i = 0; i < 50; i++)
         {
-            foreach (var child in algorithm.Crossover(first, second, 1.0))
+            var children = algorithm.Crossover(first, second, 1.0).ToList();
+            Assert.Equal(2, children.Count);
+            foreach (var child in children)
             {
                 var genes = child.GetGenes().ToArray();
                 Assert.InRange(genes[0].Value, 0.0, 4.0);

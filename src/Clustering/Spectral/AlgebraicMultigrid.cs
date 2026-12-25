@@ -10,6 +10,13 @@ internal sealed class AlgebraicMultigrid
     private const double Shift = 1e-5;
     private const int SmallestGraph = 100;
 
+    // Coarsening stops when a level keeps more than this share of the rows.
+    private const double LargestCoarseShare = 0.9;
+    private const int CoarsestSweeps = 4;
+
+    // Smaller eigenvalues, relative to the largest, count as zero in the inverse.
+    private const double InverseCutoff = 1e-14;
+
     private readonly List<Level> _levels = new();
     private readonly double[]? _coarseInverse;
 
@@ -24,7 +31,7 @@ internal sealed class AlgebraicMultigrid
             _levels.Add(level);
             if (current.Rows <= SmallestGraph) break;
             int[] groups = Aggregate(current, out int count);
-            if (count >= 0.9 * current.Rows) break;
+            if (count >= LargestCoarseShare * current.Rows) break;
             var prolongation = Smooth(level, Tentative(groups, count, ref smooth));
             level.Prolongation = prolongation;
             level.Restriction = prolongation.Transpose();
@@ -53,7 +60,7 @@ internal sealed class AlgebraicMultigrid
             }
             else
             {
-                for (int sweep = 0; sweep < 4; sweep++) level.Relax(x, right);
+                for (int sweep = 0; sweep < CoarsestSweeps; sweep++) level.Relax(x, right);
             }
 
             return x;
@@ -163,7 +170,7 @@ internal sealed class AlgebraicMultigrid
         }
 
         var (values, vectors) = SmallestEigenvectors.Decompose(full, n);
-        double smallest = 1e-14 * values.Max(Math.Abs);
+        double smallest = InverseCutoff * values.Max(Math.Abs);
         var inverse = new double[n * n];
         for (int k = 0; k < n; k++)
         {

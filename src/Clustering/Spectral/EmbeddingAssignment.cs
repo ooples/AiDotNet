@@ -5,6 +5,20 @@ namespace AiDotNet.Clustering.Spectral;
 /// </summary>
 internal static class EmbeddingAssignment
 {
+    // The search for the rotation ends when the cut changes by less than this, or after this many rounds.
+    private const double SmallestCutChange = 2.220446049250313e-16;
+    private const int MaxRotationSearches = 20;
+
+    // Jacobi sweeps; two columns with a smaller cosine than this count as orthogonal.
+    private const int MaxJacobiSweeps = 60;
+    private const double OrthogonalCosine = 1e-16;
+
+    // Relative to the longest direction: shorter ones have no direction of their own.
+    private const double SmallestDirection = 1e-14;
+
+    // A column that keeps less than this share of its length depends on the others.
+    private const double DependentShare = 1e-8;
+
     /// <summary>
     /// Searches the rotation that brings the embedding closest to a table of zeros and ones (Yu and Shi 2003).
     /// </summary>
@@ -70,7 +84,7 @@ internal static class EmbeddingAssignment
 
             var (nearest, singularSum) = NearestRotation(sums, k);
             double cut = 2 * (n - singularSum);
-            if (Math.Abs(cut - last) < 2.220446049250313e-16 || round > 20) return labels;
+            if (Math.Abs(cut - last) < SmallestCutChange || round > MaxRotationSearches) return labels;
             last = cut;
             for (int i = 0; i < k; i++)
             {
@@ -145,7 +159,7 @@ internal static class EmbeddingAssignment
         var v = new double[k * k];
         for (int i = 0; i < k; i++) v[i * k + i] = 1;
         bool rotated = true;
-        for (int sweep = 0; rotated && sweep < 60; sweep++)
+        for (int sweep = 0; rotated && sweep < MaxJacobiSweeps; sweep++)
         {
             rotated = false;
             for (int p = 0; p < k; p++)
@@ -160,7 +174,7 @@ internal static class EmbeddingAssignment
                         pq += u[i * k + p] * u[i * k + q];
                     }
 
-                    if (pq == 0 || Math.Abs(pq) <= 1e-16 * Math.Sqrt(pp * qq)) continue;
+                    if (pq == 0 || Math.Abs(pq) <= OrthogonalCosine * Math.Sqrt(pp * qq)) continue;
                     rotated = true;
                     double zeta = (qq - pp) / (2 * pq);
                     double t = (zeta >= 0 ? 1 : -1) / (Math.Abs(zeta) + Math.Sqrt(1 + zeta * zeta));
@@ -179,7 +193,7 @@ internal static class EmbeddingAssignment
         }
 
         // Directions without length get any vector orthogonal to the others.
-        double smallest = 1e-14 * Math.Max(lengths.Max(), double.Epsilon);
+        double smallest = SmallestDirection * Math.Max(lengths.Max(), double.Epsilon);
         var done = new List<double[]>();
         foreach (int c in Enumerable.Range(0, k).OrderByDescending(c => lengths[c]))
         {
@@ -217,7 +231,7 @@ internal static class EmbeddingAssignment
         }
 
         double length = Math.Sqrt(column.Sum(value => value * value));
-        if (!(length > 1e-8 * before)) return false;
+        if (!(length > DependentShare * before)) return false;
         for (int i = 0; i < column.Length; i++) column[i] /= length;
         return true;
     }

@@ -118,6 +118,9 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
 
         // Feature statistics (for leaves)
         public Dictionary<int, FeatureStats>? FeatureStatistics { get; set; }
+
+        // The features a streaming leaf may split on, and how many were asked for. Not saved: the draw can be repeated.
+        public (int Count, int[]? Features)? StreamingDraw { get; set; }
     }
 
     /// <summary>
@@ -270,7 +273,12 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
         var leaf = SortToLeaf(root, features);
 
         // Update the leaf's class weights and, while it may still split, its Gaussian estimators
-        LearnAtLeaf(leaf, features, classIdx, 1.0, StreamingCandidates(root, features, splitFeatures));
+        if (leaf.Active && leaf.StreamingDraw?.Count != splitFeatures)
+        {
+            leaf.StreamingDraw = (splitFeatures, StreamingCandidates(root, features, splitFeatures));
+        }
+
+        LearnAtLeaf(leaf, features, classIdx, 1.0, leaf.StreamingDraw?.Features);
         SamplesSeen++;
 
         // As river's VFDT: a leaf at the depth limit stops growing; otherwise it attempts a split each time the
@@ -451,6 +459,8 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
             ForceBestSplit(node, candidates);
             if (node.IsLeaf)
             {
+                // Only growing reads them, and it starts by rebuilding them.
+                node.FeatureStatistics = null;
                 return;
             }
 
@@ -462,7 +472,6 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
                 node.IsLeaf = true;
                 node.Left = null;
                 node.Right = null;
-                node.FeatureStatistics = rebuilt;
                 return;
             }
 
@@ -638,10 +647,7 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
         node.FeatureStatistics = new Dictionary<int, FeatureStats>();
         for (int f = 0; f < numFeatures; f++)
         {
-            node.FeatureStatistics[f] = new FeatureStats
-            {
-                BinsByClass = new Dictionary<int, BinStats>()
-            };
+            node.FeatureStatistics[f] = new FeatureStats();
         }
     }
 
@@ -697,10 +703,10 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
                 stats.Max = Math.Max(stats.Max, value);
             }
 
-            var binsByClass = stats.BinsByClass ?? throw new InvalidOperationException("BinsByClass has not been initialized.");
+            var binsByClass = stats.BinsByClass ??= new Dictionary<int, BinStats>();
             if (!binsByClass.ContainsKey(classIdx))
             {
-                stats.BinsByClass[classIdx] = new BinStats
+                binsByClass[classIdx] = new BinStats
                 {
                     Counts = new long[_options.NumBins]
                 };
@@ -708,7 +714,7 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
 
             // Assign to bin using the same Min/Max range that CalculateInformationGain uses
             int binIdx = GetBinIndex(value, stats.Min, stats.Max);
-            stats.BinsByClass[classIdx].Counts[binIdx]++;
+            binsByClass[classIdx].Counts[binIdx]++;
         }
     }
 
@@ -1068,32 +1074,6 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
 
         leaf.Left = CreateLeaf(leaf.Depth + 1);
         leaf.Right = CreateLeaf(leaf.Depth + 1);
-
-        InitializeFeatureStats(leaf.Left, NumFeatures);
-        InitializeFeatureStats(leaf.Right, NumFeatures);
-
-        // Copy parent's feature ranges to children so they can compute valid bin indices
-        // without needing to see data again (batch replay won't feed data past this point).
-        if (leaf.FeatureStatistics is not null)
-        {
-            foreach (var kvp in leaf.FeatureStatistics)
-            {
-                int f = kvp.Key;
-                var parentStats = kvp.Value;
-                if (leaf.Left.FeatureStatistics is not null && leaf.Left.FeatureStatistics.ContainsKey(f))
-                {
-                    leaf.Left.FeatureStatistics[f].Min = parentStats.Min;
-                    leaf.Left.FeatureStatistics[f].Max = parentStats.Max;
-                    leaf.Left.FeatureStatistics[f].RangeFrozen = parentStats.RangeFrozen;
-                }
-                if (leaf.Right.FeatureStatistics is not null && leaf.Right.FeatureStatistics.ContainsKey(f))
-                {
-                    leaf.Right.FeatureStatistics[f].Min = parentStats.Min;
-                    leaf.Right.FeatureStatistics[f].Max = parentStats.Max;
-                    leaf.Right.FeatureStatistics[f].RangeFrozen = parentStats.RangeFrozen;
-                }
-            }
-        }
 
         // Distribute parent's class counts to children based on the split.
         // In streaming mode, new samples populate children naturally. In batch mode

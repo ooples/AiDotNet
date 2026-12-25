@@ -28,7 +28,7 @@ internal sealed class SpectralGraph
         {
             for (int j = 0; j < i; j++)
             {
-                double average = 0.5 * (weights[i * rows + j] + weights[j * rows + i]);
+                double average = 0.5 * weights[i * rows + j] + 0.5 * weights[j * rows + i];
                 weights[i * rows + j] = weights[j * rows + i] = average;
             }
         }
@@ -73,7 +73,8 @@ internal sealed class SpectralGraph
     }
 
     /// <summary>
-    /// The Laplacian of the graph without its self-links, as SciPy's <c>csgraph.laplacian</c> defines it.
+    /// The Laplacian of the graph without its self-links, as SciPy's <c>csgraph.laplacian</c> defines it. Normalized, a row
+    /// without links has 1 on the diagonal too, which scikit-learn's <c>spectral_embedding</c> sets after SciPy's 0.
     /// </summary>
     /// <param name="normalized">Whether rows and columns are divided by the square roots of the degrees.</param>
     /// <param name="scale">The square roots of the degrees, 1 for a row without links; all 1 if not normalized.</param>
@@ -131,6 +132,9 @@ internal sealed class SpectralGraph
     /// <summary>A symmetric matrix as its diagonal and the entries beside it.</summary>
     internal sealed class Laplacian
     {
+        // Fewer entries are multiplied faster by one thread.
+        private const int SmallestParallelProduct = 50_000;
+
         private readonly double[] _diagonal;
         private readonly double[] _offDiagonal;
         private readonly int[]? _starts;
@@ -171,7 +175,7 @@ internal sealed class SpectralGraph
                 result[i] = sum;
             }
 
-            if (_offDiagonal.Length < 50_000)
+            if (_offDiagonal.Length < SmallestParallelProduct)
             {
                 for (int i = 0; i < Rows; i++) Row(i);
             }
