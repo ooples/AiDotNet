@@ -83,8 +83,9 @@ public abstract class ForecastingModelTestBase<T> : FinancialModelTestBase<T>
         for (int i = 0; i < steps; i++)
         {
             double scale = Math.Max(1e-6, Math.Abs(uncompiled[i]));
-            // A model that draws new noise in every run has no loss to compare from here on.
-            if (Math.Abs(uncompiled[i] - repeated[i]) > tolerance * scale) return;
+            Assert.True(Math.Abs(uncompiled[i] - repeated[i]) <= tolerance * scale,
+                $"Step {i + 1}: the loss is {uncompiled[i]:G6} and {repeated[i]:G6} in two uncompiled runs from the same weights. "
+                + "Without a repeatable run there is nothing to compare the compiled one with.");
             Assert.True(Math.Abs(uncompiled[i] - compiled[i]) <= tolerance * scale,
                 $"Step {i + 1}: the loss is {uncompiled[i]:G6} uncompiled and {compiled[i]:G6} compiled. "
                 + "The compiled step keeps something of the first batch.");

@@ -460,6 +460,8 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
             errors.Add("IntermediateSize must be at least 1.");
         if (options.LagIndices == null || options.LagIndices.Length == 0)
             errors.Add("LagIndices must contain at least one lag.");
+        else if (options.LagIndices.Any(lag => lag < 0))
+            errors.Add("LagIndices must not contain negative lags; those would be future values.");
         if (options.DropoutRate < 0 || options.DropoutRate >= 1)
             errors.Add("DropoutRate must be between 0 and 1 (exclusive).");
 
@@ -733,7 +735,7 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
         for (int l = 0; l < _lagIndices.Length; l++)
         {
             int lag = _lagIndices[l];
-            if (lag <= 0)
+            if (lag == 0)
                 columns[l + 1] = values;
             else if (lag >= ctx)
                 columns[l + 1] = new Tensor<T>(new[] { ctx });
