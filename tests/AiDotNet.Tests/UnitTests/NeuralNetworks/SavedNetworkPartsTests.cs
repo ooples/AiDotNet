@@ -114,6 +114,49 @@ public class SavedNetworkPartsTests
         public override Tensor<double> ComputeTapeLoss(Tensor<double> predicted, Tensor<double> target) => predicted;
     }
 
+    // Loading must not depend on the published files, which may have moved since: the saved state has every weight.
+    [Theory(Timeout = 120000)]
+    [InlineData("clip_quick")]
+    [InlineData("t5_v11")]
+    public async Task AnEncoderWithPublishedWeights_LoadsWithoutThem(string name)
+    {
+        await Task.Yield();
+        using var reference = new TextEncoderReference(name);
+        var source = reference.Checkpoint();
+        TextConditioningBase<double> Create() => name == "clip_quick"
+            ? new CLIPTextConditioner<double>(options: new CLIPTextConditionerOptions { Pretrained = source })
+            : new T5TextConditioner<double>(options: new T5TextConditionerOptions { Pretrained = source });
+        // The tokenizer is not in the saved file, so it stays in the directory.
+        string[] special = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]"];
+        string[] words = [.. special, "a", "cat", "dog", "on", "the", "mat", "sun", "sea", "red", "blue", "sky"];
+        File.WriteAllText(Path.Combine(source.Locator, "tokenizer.json"), new JObject
+        {
+            ["added_tokens"] = new JArray(special.Select((word, id) => new JObject { ["id"] = id, ["content"] = word, ["special"] = true })),
+            ["model"] = new JObject
+            {
+                ["type"] = "WordPiece",
+                ["unk_token"] = "[UNK]",
+                ["continuing_subword_prefix"] = "##",
+                ["vocab"] = new JObject(words.Select((word, id) => new JProperty(word, id))),
+            },
+        }.ToString());
+        File.WriteAllText(Path.Combine(source.Locator, "tokenizer_config.json"), "{}");
+        using var network = Create();
+        var bytes = network.Serialize();
+        File.Delete(Path.Combine(source.Locator, "model.safetensors"));
+        File.Delete(Path.Combine(source.Locator, "config.json"));
+        Assert.ThrowsAny<IOException>(() => Create());
+
+        using var file = new MemoryStream(bytes, writable: false);
+        using var rebuilt = Assert.IsAssignableFrom<TextConditioningBase<double>>(ModelTypeRegistry.CreateInstance<double>(network.GetType(), file));
+        rebuilt.Deserialize(bytes);
+        var encoded = rebuilt.EncodeText(reference.Ids);
+        TextEncoderReference.Same(TextEncoderReference.Values(reference.Case, "output"), encoded, "encoding");
+        if (network.ProducesPooledOutput)
+            Assert.Equal(network.GetPooledEmbedding(network.EncodeText(reference.Ids)).ToArray(), rebuilt.GetPooledEmbedding(encoded).ToArray());
+        Assert.False(CloneEngine.IsRebuildingModel);
+    }
+
     private static byte[] Record(Action<BinaryWriter> value)
     {
         using var buffer = new MemoryStream();
