@@ -1591,9 +1591,9 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         while (produced < steps)
         {
             T later = NumOps.FromDouble(TrendOffsetAt(end + produced) - trainedOffset);
-            Vector<T> block = GuardPredictions(Tensor<T>.FromVector(ForecastWindowDirect(
-                (Vector<T>)Engine.Subtract(window, Engine.Fill(window.Length, later)))));
-            block = (Vector<T>)Engine.Add(block, Engine.Fill(block.Length, later));
+            Vector<T> block = ForecastWindowDirect((Vector<T>)Engine.Subtract(window, Engine.Fill(window.Length, later)));
+            // Guarded with the trend in it: the limit is one on the forecast itself.
+            block = GuardPredictions(Tensor<T>.FromVector((Vector<T>)Engine.Add(block, Engine.Fill(block.Length, later))));
             int taken = Math.Min(block.Length, steps - produced);
             if (taken <= 0) throw new InvalidOperationException("The model produced no forecast to continue from.");
             Vector<T> kept = block.GetSubVector(0, taken);

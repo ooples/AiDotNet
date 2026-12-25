@@ -39,6 +39,41 @@ public class NBEATSTrendTests
         for (int i = 0; i < n; i++) Assert.Equal(c[i] + slope * (i + 10), d[i], 6);
     }
 
+    [Fact]
+    public void PredictionLimit_HoldsForTheForecastWithItsTrend()
+    {
+        var options = Options();
+        options.Trend = AutoRegressiveTrend.ConstantAndLinear;
+        options.Epochs = 1;
+        options.MaxPredictionAbsValue = 1;
+        var x = new Matrix<double>(90, 1);
+        for (int i = 0; i < 90; i++) x[i, 0] = i;
+        var model = new NBEATSModel<double>(options);
+        model.Train(x, Series(2.5, 90));
+
+        Assert.All(model.Forecast(Series(2.5, 90), 7).ToArray(), value => Assert.InRange(value, -1.0, 1.0));
+    }
+
+#if NET5_0_OR_GREATER
+    [Fact]
+    public void HalfSeries_ThatLeavesTheRangeWithoutItsTrend_StillTrains()
+    {
+        // About 71,700 is left of the first value once the slope of about 693 is taken out; Half ends at 65,504.
+        var y = new Vector<Half>(Enumerable.Range(0, 90).Select(t => (Half)(t == 0 ? 10000 : 500 + 700 * t)).ToArray());
+        var x = new Matrix<Half>(90, 1);
+        for (int i = 0; i < 90; i++) x[i, 0] = (Half)i;
+        var model = new NBEATSModel<Half>(new NBEATSModelOptions<Half>
+        {
+            NumStacks = 2, HiddenLayerSize = 8, LookbackWindow = 6, ForecastHorizon = 3, Epochs = 3, BatchSize = 16, Seed = 3,
+            Trend = AutoRegressiveTrend.ConstantAndLinear,
+        });
+        model.Train(x, y);
+
+        // The series ends at 62,800 and would leave Half after four more steps.
+        Assert.All(model.Forecast(y, 3).ToArray(), value => Assert.InRange((double)value, 55000, 65504));
+    }
+#endif
+
     private static NBEATSModelOptions<double> Options() => new()
     {
         NumStacks = 2, HiddenLayerSize = 8, LookbackWindow = 6, ForecastHorizon = 3, Epochs = 40, BatchSize = 16, Seed = 3

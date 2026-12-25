@@ -343,9 +343,9 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
     /// 65504, so the standard deviation was infinite and every standardized target 0.
     /// </remarks>
     /// <param name="y">The training series.</param>
-    private void ComputeNormalizationStatistics(Vector<T> y)
+    private void ComputeNormalizationStatistics(double[] y)
     {
-        var (mean, variance) = TensorReductionHelper.MeanAndPopulationVarianceAsDouble(Engine, y.AsTensor());
+        var (mean, variance) = TensorReductionHelper.MeanAndPopulationVarianceAsDouble(Engine, new Tensor<double>(new[] { y.Length }, new Vector<double>(y)));
         double std = Math.Sqrt(variance);
         _normMean = NumOps.FromDouble(mean);
         _normStd = std <= 1e-10 ? NumOps.One : NumOps.FromDouble(std);
@@ -367,17 +367,13 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
         // The network is trained on the series less its fitted trend (TimeSeriesRegressionOptions.Trend; None leaves the
         // series as it is), as the other window models are: it could not follow a rising series past the range it was
         // trained on.
-        y = ArimaEstimation.ToVector<T>(RemoveFittedTrend(ArimaEstimation.ToDoubles(y)));
+        double[] detrended = RemoveFittedTrend(ArimaEstimation.ToDoubles(y));
 
-        // Normalize the input series to zero mean / unit variance for stable gradient flow.
-        ComputeNormalizationStatistics(y);
-        T yMean = _normMean;
-        T yStd = _normStd;
-
-        // Create normalized copies
-        Vector<T> yNorm = new Vector<T>(y.Length);
-        for (int i = 0; i < y.Length; i++)
-            yNorm[i] = NumOps.Divide(NumOps.Subtract(y[i], yMean), yStd);
+        // Normalize the input series to zero mean / unit variance for stable gradient flow. In double until it is
+        // normalized: without its trend a series that fits in Half can pass 65504.
+        ComputeNormalizationStatistics(detrended);
+        double yMean = NumOps.ToDouble(_normMean), yStd = NumOps.ToDouble(_normStd);
+        Vector<T> yNorm = ArimaEstimation.ToVector<T>(Array.ConvertAll(detrended, v => (v - yMean) / yStd));
 
         // Create Adam optimizer (per Oreshkin et al. 2020) with the configured moments and epsilon.
         var adamOptions = CreateAdamOptions();
