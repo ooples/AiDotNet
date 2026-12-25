@@ -3181,6 +3181,138 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     }
 
     // =====================================================
+    // COMPILED TRAINING: every batch trains on its own values
+    // The compiled (prepared) training step traces the forward once and replays it. A value the forward builds from the
+    // batch on the host (a window's mean and scale, lags, an index, noise drawn outside CompiledStepRandom) would stay
+    // the first batch's on every replay. Every network must train on changing batches exactly as it does uncompiled.
+    // =====================================================
+
+    /// <summary>
+    /// Three different batches, trained compiled and uncompiled from the same weights with the same seed, give the same
+    /// loss and the same update at every step. A compiled step that kept anything of the first batch (normalization
+    /// statistics, lag windows, noise, positional caches) computes another loss and another update for the later
+    /// batches. A value the plan cannot prepare must be computed again for each batch, or the step must train eagerly.
+    /// </summary>
+    [ScaledFact(120000)]
+    public virtual async Task CompiledTraining_OnChangingBatches_TrainsLikeUncompiledTraining()
+    {
+        await Task.Yield();
+        using var _arena = TensorArena.Create();
+        const int steps = 3;
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        var inputs = new Tensor<T>[steps];
+        var targets = new Tensor<T>[steps];
+        using (var probe = CreateNetwork())
+        {
+            if (TrainingInvariantsNotApplicable(probe)) return;
+            for (int i = 0; i < steps; i++)
+            {
+                inputs[i] = CreateRandomTensor(EffectiveInputShape, rng);
+                targets[i] = ResolveTrainingObjectiveTarget(probe, inputs[i],
+                    CreateLossCompatibleTarget(probe, ShapeCheckedOutputShape, rng));
+            }
+        }
+
+        var uncompiled = Train(compile: false);
+        var repeated = Train(compile: false);
+        var compiled = Train(compile: true);
+
+        bool isDouble = typeof(T) == typeof(double);
+        double lossTolerance = isDouble ? 1e-4 : 1e-3;
+        double updateTolerance = isDouble ? 1e-4 : 1e-2;
+        Assert.Equal(uncompiled.Start.Length, repeated.Start.Length);
+        Assert.Equal(uncompiled.Start.Length, compiled.Start.Length);
+        for (int p = 0; p < uncompiled.Start.Length; p++)
+            Assert.True(uncompiled.Start[p] == repeated.Start[p] && uncompiled.Start[p] == compiled.Start[p],
+                $"Parameter {p} starts at {uncompiled.Start[p]:R}, {repeated.Start[p]:R} and {compiled.Start[p]:R} in three "
+                + "builds of the network. Without the same starting weights there is nothing to compare.");
+
+        for (int i = 0; i < steps; i++)
+        {
+            double scale = Math.Max(1e-6, Math.Abs(uncompiled.Losses[i]));
+            Assert.True(Math.Abs(uncompiled.Losses[i] - repeated.Losses[i]) <= lossTolerance * scale,
+                $"Step {i + 1}: the loss is {uncompiled.Losses[i]:G6} and {repeated.Losses[i]:G6} in two uncompiled runs from the "
+                + "same weights and seed. Without a repeatable run there is nothing to compare the compiled one with.");
+            Assert.True(Math.Abs(uncompiled.Losses[i] - compiled.Losses[i]) <= lossTolerance * scale,
+                $"Step {i + 1}: the loss is {uncompiled.Losses[i]:G6} uncompiled and {compiled.Losses[i]:G6} compiled. The compiled "
+                + "step keeps something of the first batch (statistics, lags, noise or a cache built from its values). "
+                + $"Compiled route: {compiled.Route}.");
+            AssertSameUpdate(i, uncompiled, repeated, "two uncompiled runs");
+            AssertSameUpdate(i, uncompiled, compiled, "the uncompiled and the compiled run");
+        }
+
+        void AssertSameUpdate(int step, CompiledTrainingRun expected, CompiledTrainingRun actual, string runs)
+        {
+            double[] expectedFrom = step == 0 ? expected.Start : expected.Parameters[step - 1];
+            double[] actualFrom = step == 0 ? actual.Start : actual.Parameters[step - 1];
+            double[] expectedTo = expected.Parameters[step];
+            double[] actualTo = actual.Parameters[step];
+            Assert.Equal(expectedTo.Length, actualTo.Length);
+            double updateScale = 0, worst = 0;
+            int worstIndex = -1;
+            for (int p = 0; p < expectedTo.Length; p++)
+            {
+                double update = expectedTo[p] - expectedFrom[p];
+                updateScale = Math.Max(updateScale, Math.Abs(update));
+                double difference = Math.Abs(actualTo[p] - actualFrom[p] - update);
+                if (double.IsNaN(difference) || difference > worst)
+                {
+                    worst = double.IsNaN(difference) ? double.PositiveInfinity : difference;
+                    worstIndex = p;
+                }
+            }
+
+            Assert.True(worst <= updateTolerance * updateScale,
+                $"Step {step + 1}, parameter {worstIndex}: {runs} update the weights differently, by {worst:G6} "
+                + $"(largest update {updateScale:G6}). Compiled route: {actual.Route}.");
+        }
+
+        CompiledTrainingRun Train(bool compile)
+        {
+            AiDotNet.Training.CompiledTapeTrainingStep<T>.Invalidate();
+            using var options = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Push(
+                new AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions { EnableCompilation = compile });
+            using var network = CreateNetwork();
+            // Size lazily shaped layers before the starting weights are read; inference draws nothing a step uses.
+            network.Predict(inputs[0]);
+            PrepareForSupervisedTrainingInvariant(network, inputs[0]);
+            // A fixed-rate SGD makes each update proportional to its gradient: Adam's normalization turns rounding in a
+            // near-zero gradient into a whole step, which would hide nothing but would fail on rounding alone.
+            if (network is NeuralNetworkBase<T> layered)
+                layered.SetBaseTrainOptimizer(new AiDotNet.Optimizers.StochasticGradientDescentOptimizer<T, Tensor<T>, Tensor<T>>(null,
+                    new AiDotNet.Models.Options.StochasticGradientDescentOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                    {
+                        InitialLearningRate = 1e-3,
+                        UseAdaptiveLearningRate = false,
+                        EnableGradientClipping = false,
+                    }));
+            var start = ParameterValues(network);
+            var losses = new double[steps];
+            var parameters = new double[steps][];
+            for (int i = 0; i < steps; i++)
+            {
+                TrainOn(network, inputs[i], targets[i]);
+                losses[i] = ConvertToDouble(network.GetLastLoss());
+                parameters[i] = ParameterValues(network);
+            }
+
+            string route = network is NeuralNetworkBase<T> trained
+                ? (trained.LastTrainingRoute ?? "none recorded") : "not a NeuralNetworkBase";
+            return new CompiledTrainingRun(start, losses, parameters, route);
+        }
+
+        static double[] ParameterValues(INeuralNetworkModel<T> network)
+        {
+            var values = network.GetParameters();
+            var result = new double[values.Length];
+            for (int p = 0; p < values.Length; p++) result[p] = ConvertToDouble(values[p]);
+            return result;
+        }
+    }
+
+    private sealed record CompiledTrainingRun(double[] Start, double[] Losses, double[][] Parameters, string Route);
+
+    // =====================================================
     // MATHEMATICAL INVARIANT: Training Should Not Degrade Performance
     // One adequate deterministic training budget should beat the same model's untrained baseline.
     // Per-step monotonicity is not an SGD invariant and belongs neither here nor in timeout policy.
