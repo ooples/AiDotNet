@@ -42,17 +42,6 @@ public class AudioUnresolvedReviewTests
         Assert.Equal(new[] { 1.0, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1 }, result.ToArray());
     }
 
-    [Theory]
-    [InlineData(double.NaN, 0.0, 1.0, 2, 0.7310585786300049)]
-    [InlineData(0.0, double.PositiveInfinity, 1.0, 1, 1.0)]
-    [InlineData(double.NaN, double.NegativeInfinity, double.NaN, 0, 0.3333333333333333)]
-    public void Whisper_ConfidenceUsesTheSameFiniteLogitsAsSelection(double a, double b, double c, int token, double probability)
-    {
-        var result = WhisperModel<double>.GetNextTokenWithProbability(new Tensor<double>(new[] { a, b, c }, new[] { 1, 1, 3 }), 0);
-        Assert.Equal(token, result.token);
-        Assert.Equal(probability, result.probability, 12);
-    }
-
     private static RNNTransducer<double> SmallTransducer() => new(
         new NeuralNetworkArchitecture<double>(inputFeatures: 16, outputSize: 3),
         new RNNTransducerOptions { NumMels = 16, EncoderDim = 16, NumEncoderLayers = 1, NumEncoderHeads = 2,

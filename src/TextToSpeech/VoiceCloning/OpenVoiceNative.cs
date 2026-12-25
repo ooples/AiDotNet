@@ -1,5 +1,5 @@
+using AiDotNet.Helpers;
 using System.Collections.Generic;
-using AiDotNet.Audio.Resampling;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.TextToSpeech.CodecBased;
@@ -103,7 +103,7 @@ internal sealed class OpenVoiceNative<T>
     internal static Tensor<T> Resample(Tensor<T> audio, int inputRate)
     {
         if (inputRate == 22050) return audio;
-        var values = SoxrResampler.LibrosaResample(ConversionsHelper.ToDoubles<T>(audio.ToArray()), inputRate, 22050);
+        var values = AudioHelper<double>.ResampleSamples(ConversionsHelper.ToDoubles<T>(audio.ToArray()), inputRate, 22050);
         return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { values.Length });
     }
 

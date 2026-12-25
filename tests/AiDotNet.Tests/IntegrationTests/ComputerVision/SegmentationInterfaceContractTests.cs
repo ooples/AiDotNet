@@ -195,7 +195,7 @@ public class SegmentationInterfaceContractTests : IDisposable
         var model = new FastSAM<float>(Arch(), options: new FastSAMOptions { ModelSize = FastSAMModelSize.S });
         var promptable = (IPromptableSegmentation<float>)model;
         promptable.SetImage(Rand(3, 32, 32));
-        var result = promptable.SegmentFromPoints(Rand(1, 2), Rand(1));
+        var result = promptable.SegmentFromPoints(Rand(1, 2), new Tensor<float>(new[] { 1f }, new[] { 1 }));
         Assert.NotNull(result);
     }
 

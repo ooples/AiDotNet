@@ -43,6 +43,7 @@ internal sealed class YoloSegmentationRuntime<T> : ILayerAliasOwner<T>
     /// Checks a training batch and converts its objects to the loss's layout. The images must be <c>[B, C, H, W]</c>
     /// with sides that are multiples of 32 (ultralytics trains at such sizes; no letterbox is applied here).
     /// </summary>
+    /// <exception cref="NotSupportedException">The batch is valid, but the training loss is not available in this version.</exception>
     internal YoloSegmentationTargets PrepareTargets(Tensor<T> input,
         IReadOnlyList<IReadOnlyList<InstanceSegmentationTrainingTarget<T>>> targets)
     {
@@ -54,7 +55,9 @@ internal sealed class YoloSegmentationRuntime<T> : ILayerAliasOwner<T>
             throw new ArgumentException($"Training images need sides that are multiples of 32; got {input.Shape[2]}x{input.Shape[3]}.", nameof(input));
         if (targets.Count != input.Shape[0])
             throw new ArgumentException($"The batch has {input.Shape[0]} images but {targets.Count} target lists.", nameof(targets));
-        return YoloSegmentationTargets.FromInstances(targets, input.Shape[2], input.Shape[3], NumClasses);
+        var prepared = YoloSegmentationTargets.FromInstances(targets, input.Shape[2], input.Shape[3], NumClasses);
+        YoloSegmentationLoss<T>.RequireAvailable();
+        return prepared;
     }
 
     /// <summary>

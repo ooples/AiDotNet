@@ -8965,6 +8965,33 @@ AiDotNet.TextToSpeech.CodecBased.FishSpeechV15<T>.FishSpeechV15(AiDotNet.NeuralN
 AiDotNet.TextToSpeech.CodecBased.FishSpeechV15<T>.FishSpeechV15(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture) -> void
 override AiDotNet.TextToSpeech.CodecBased.NaturalSpeech2<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> bool
 override AiDotNet.TextToSpeech.CodecBased.OrpheusTTS<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+AiDotNet.TextToSpeech.CodecBased.CSM<T>.LoadTokenizer(string! path) -> void
+AiDotNet.SpeechRecognition.NeMo.NemotronSpeech<T>.LoadTokenizer(string! path) -> void
+AiDotNet.SpeechRecognition.NeMo.NemotronSpeech<T>.Tokenizer.get -> AiDotNet.Tokenization.Algorithms.SentencePieceModel!
+override AiDotNet.SpeechRecognition.NeMo.NemotronSpeech<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Audio.Whisper.WhisperModel<T>.MaxGradNormValue.get -> double
+override AiDotNet.Audio.Whisper.WhisperModel<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+*REMOVED*override AiDotNet.Audio.Whisper.WhisperModel<T>.OnTrainingStepEnded(bool succeeded) -> void
+*REMOVED*override AiDotNet.Audio.Whisper.WhisperModel<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
+*REMOVED*override AiDotNet.Audio.Whisper.WhisperModel<T>.PrepareTrainingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? target, long draw) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Target)
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.Decode(System.Collections.Generic.IEnumerable<long>! tokenIds) -> string!
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.Encode(string! text) -> System.Collections.Generic.List<long>!
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.EndOfText.get -> int
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.GetLanguageToken(string! languageCode) -> int
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.GetTimeFromToken(int tokenId) -> double
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.GetTimestampToken(double timeSeconds) -> int
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.IsSpecialToken(int tokenId) -> bool
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.IsTimestampToken(int tokenId) -> bool
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.NoSpeechToken.get -> int
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.NoTimestampsToken.get -> int
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.StartOfTranscript.get -> int
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.StrictBpeMode.get -> bool
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.StrictBpeMode.set -> void
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.TranscribeToken.get -> int
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.TranslateToken.get -> int
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.WhisperTokenizer() -> void
+*REMOVED*static AiDotNet.Audio.Whisper.WhisperTokenizer.SupportedLanguages.get -> System.Collections.Generic.IReadOnlyList<string!>!
 AiDotNet.TextToSpeech.CodecBased.Zonos<T>.LoadSpeakerModel(string! directory) -> void
 override AiDotNet.TextToSpeech.CodecBased.Pheme<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.TextToSpeech.CodecBased.Llasa<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> bool
@@ -12719,7 +12746,6 @@ override AiDotNet.SpeechRecognition.NeMo.NeMoMultitask<T>.OutputFeatureWidth.get
 AiDotNet.SpeechRecognition.Foundation.SPIRAL<T>.Pretrain(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio) -> T
 override AiDotNet.SpeechRecognition.NeMo.CanaryFlash<T>.OutputFeatureWidth.get -> int
 override AiDotNet.SpeechRecognition.Foundation.Data2VecASR<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
-static AiDotNet.SpeechRecognition.NeMo.NemotronSpeech<T>.Tokenizer.get -> AiDotNet.Tokenization.Algorithms.SentencePieceModel!
 AiDotNet.SpeechRecognition.NeMo.CanaryQwenOptions.FeedForwardMultiplier.get -> int
 AiDotNet.SpeechRecognition.NeMo.CanaryQwenOptions.ConvKernel.get -> int
 AiDotNet.SpeechRecognition.NeMo.CanaryQwenOptions.FeedForwardMultiplier.set -> void
