@@ -4,7 +4,9 @@ using System.Threading.Tasks;
 using AiDotNet.Configuration;
 using AiDotNet.Enums;
 using AiDotNet.Finance.AutoML;
+using AiDotNet.Finance.Base;
 using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -88,31 +90,105 @@ public class FinancialAutoMLTests
 
     // Without an architecture the search assumed 16 inputs and 1 output, so any other table failed in every trial.
     [Theory]
-    [InlineData(typeof(AiDotNet.Finance.Forecasting.Transformers.PatchTST<>), FinancialDomain.Forecasting, new[] { 8, 1 })]
-    [InlineData(typeof(AiDotNet.Finance.Forecasting.Transformers.ITransformer<>), FinancialDomain.Forecasting, new[] { 12, 3 })]
-    [InlineData(typeof(AiDotNet.Finance.Forecasting.Transformers.PatchTST<>), FinancialDomain.Forecasting, new[] { 6, 6 })]
-    [InlineData(typeof(AiDotNet.Finance.Risk.NeuralVaR<>), FinancialDomain.Risk, new[] { 9 })]
-    public async Task WithoutAnArchitecture_TheModelsAreSizedFromTheData(Type candidate, FinancialDomain domain, int[] sample)
+    [InlineData(typeof(AiDotNet.Finance.Forecasting.Transformers.PatchTST<>), FinancialDomain.Forecasting, new[] { 8, 1 }, 1)]
+    [InlineData(typeof(AiDotNet.Finance.Forecasting.Transformers.PatchTST<>), FinancialDomain.Forecasting, new[] { 8 }, 1)]
+    [InlineData(typeof(AiDotNet.Finance.Forecasting.Transformers.PatchTST<>), FinancialDomain.Forecasting, new[] { 8, 1 }, 3)]
+    [InlineData(typeof(AiDotNet.Finance.Forecasting.Transformers.ITransformer<>), FinancialDomain.Forecasting, new[] { 12, 3 }, 1)]
+    [InlineData(typeof(AiDotNet.Finance.Forecasting.Transformers.PatchTST<>), FinancialDomain.Forecasting, new[] { 6, 6 }, 1)]
+    [InlineData(typeof(AiDotNet.Finance.Risk.NeuralVaR<>), FinancialDomain.Risk, new[] { 9 }, 1)]
+    [InlineData(typeof(AiDotNet.Finance.Risk.NeuralVaR<>), FinancialDomain.Forecasting, new[] { 9 }, 1)] // A table a risk model can read.
+    public async Task WithoutAnArchitecture_TheModelsAreSizedFromTheData(Type candidate, FinancialDomain domain, int[] sample, int outputs)
     {
-        var automl = new FinancialAutoML<double>(new FinancialAutoMLOptions<double>
+        var automl = OneTrial(candidate, domain);
+        Tensor<double> Inputs(int rows) => Filled(sample.Length == 1 ? new[] { rows, sample[0] } : new[] { rows, sample[0], sample[1] });
+
+        var best = await automl.SearchAsync(Inputs(24), Filled(24, outputs), Inputs(8), Filled(8, outputs), TimeSpan.FromMinutes(2));
+
+        Assert.Equal(AutoMLStatus.Completed, automl.Status);
+        var model = Assert.IsAssignableFrom<FinancialModelBase<double>>(best);
+        bool forecasts = model is ForecastingModelBase<double>;
+        int features = sample.Length == 1 && forecasts ? 1 : sample[sample.Length - 1];
+        Assert.Equal(features, model.NumFeatures);
+        Assert.Equal(outputs, model.Architecture.OutputSize);
+        if (forecasts)
         {
+            Assert.Equal(sample[0], model.SequenceLength);
+            Assert.Equal(outputs, model.PredictionHorizon);
+        }
+        else
+        {
+            Assert.Equal(InputType.OneDimensional, model.Architecture.InputType);
+        }
+
+        var predictions = best.Predict(Inputs(4));
+        Assert.Equal(4, predictions.Shape[0]);
+        Assert.Equal(4 * outputs * (forecasts ? features : 1), predictions.Length);
+        Assert.All(predictions.ToArray(), v => Assert.False(double.IsNaN(v)));
+    }
+
+    /// <summary>A risk model reads rows of features, so windows of several time steps are not turned into a size for it.</summary>
+    [Fact]
+    public async Task ARiskModel_DoesNotTakeItsSizeFromAForecastingWindow()
+    {
+        var automl = OneTrial(typeof(AiDotNet.Finance.Risk.NeuralVaR<>), FinancialDomain.Forecasting);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => automl.SearchAsync(
+            Filled(24, 12, 3), Filled(24, 1), Filled(8, 12, 3), Filled(8, 1), TimeSpan.FromMinutes(2)));
+
+        Assert.Contains("reads one row of features per sample", error.Message);
+    }
+
+    [Fact]
+    public async Task AGivenArchitecture_IsUsedInsteadOfTheDatasShape()
+    {
+        var automl = OneTrial(typeof(AiDotNet.Finance.Forecasting.Transformers.PatchTST<>), FinancialDomain.Forecasting,
+            new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 8, outputSize: 2));
+        FinancialModelBase<double>? created = null;
+        automl.OnCandidateCreated += model => created = (FinancialModelBase<double>)model;
+
+        // Whether windows of another length can be trained on is up to the model.
+        await Record.ExceptionAsync(() => automl.SearchAsync(
+            Filled(24, 16, 1), Filled(24, 1), Filled(8, 16, 1), Filled(8, 1), TimeSpan.FromMinutes(2)));
+
+        Assert.NotNull(created);
+        Assert.Equal((8, 1, 2), (created!.SequenceLength, created.NumFeatures, created.PredictionHorizon));
+    }
+
+    [Theory]
+    [InlineData(false, new[] { 24, 16 }, new[] { 23, 1 })] // Another number of targets.
+    [InlineData(true, new[] { 24, 16 }, new[] { 23, 1 })]
+    [InlineData(false, new[] { 0, 16 }, new[] { 0, 1 })] // No samples.
+    [InlineData(true, new[] { 0, 16 }, new[] { 0, 1 })]
+    [InlineData(false, new[] { 24 }, new[] { 24, 1 })] // Without an architecture, no sample shape either.
+    public async Task DataWithoutOneTargetPerSample_IsRefusedBeforeATrial(bool givenArchitecture, int[] inputs, int[] targets)
+    {
+        var automl = OneTrial(typeof(AiDotNet.Finance.Risk.NeuralVaR<>), FinancialDomain.Risk, givenArchitecture
+            ? new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 16, outputSize: 1)
+            : null);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => automl.SearchAsync(
+            Filled(inputs), Filled(targets), Filled(8, 16), Filled(8, 1), TimeSpan.FromMinutes(2)));
+
+        Assert.Equal(AutoMLStatus.Failed, automl.Status);
+        Assert.Empty(automl.GetTrialHistory());
+    }
+
+    private static FinancialAutoML<double> OneTrial(
+        Type candidate, FinancialDomain domain, NeuralNetworkArchitecture<double>? architecture = null) => new(
+        new FinancialAutoMLOptions<double>
+        {
+            Architecture = architecture,
             Domain = domain,
             CandidateModels = new() { candidate },
             Budget = new AutoMLBudgetOptions { TrialLimitOverride = 1 },
         }, RandomHelper.CreateSeededRandom(5));
+
+    private static Tensor<double> Filled(params int[] shape)
+    {
         var random = RandomHelper.CreateSeededRandom(9);
-        Tensor<double> Filled(params int[] shape)
-        {
-            var t = new Tensor<double>(shape);
-            for (int i = 0; i < t.Length; i++) t.SetFlat(i, random.NextDouble() - 0.5);
-            return t;
-        }
-        Tensor<double> Inputs(int rows) => Filled(sample.Length == 1 ? new[] { rows, sample[0] } : new[] { rows, sample[0], sample[1] });
-
-        var best = await automl.SearchAsync(Inputs(24), Filled(24, 1), Inputs(8), Filled(8, 1), TimeSpan.FromMinutes(2));
-
-        Assert.Equal(AutoMLStatus.Completed, automl.Status);
-        Assert.All(best.Predict(Inputs(4)).ToArray(), v => Assert.False(double.IsNaN(v)));
+        var tensor = new Tensor<double>(shape);
+        for (int i = 0; i < tensor.Length; i++) tensor.SetFlat(i, random.NextDouble() - 0.5);
+        return tensor;
     }
 
     // The applicator sets an option only when a property has the key's exact name and skips the rest silently,

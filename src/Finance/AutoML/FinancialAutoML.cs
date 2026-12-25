@@ -118,20 +118,24 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
         inputSize: 16,
         outputSize: 1);
 
-    /// <summary>
-    /// Sizes the candidates for this data: a risk model takes a row of features, a forecaster a window of time steps by
-    /// features (a two-dimensional table is one feature per time step), and both give what a row of the targets holds.
-    /// </summary>
-    private void TakeShapeFrom(Tensor<T> inputs, Tensor<T> targets)
+    // Every trial would fail on such data. Without an architecture the shape of a sample must be readable too.
+    private static void RequireOneTargetPerSample(Tensor<T> inputs, Tensor<T> targets, int leastRank)
     {
-        if (inputs.Rank < 2 || inputs.Shape[0] == 0 || targets.Rank < 1 || targets.Shape[0] != inputs.Shape[0])
+        if (inputs.Rank < leastRank || inputs.Shape[0] == 0 || targets.Rank < 1 || targets.Shape[0] != inputs.Shape[0])
         {
             throw new ArgumentException(
                 $"FinancialAutoML needs one row of inputs and one of targets per sample, got inputs of shape " +
                 $"[{string.Join(", ", inputs.Shape.ToArray())}] and targets of shape [{string.Join(", ", targets.Shape.ToArray())}].",
                 nameof(inputs));
         }
+    }
 
+    /// <summary>
+    /// Sizes the candidates for this data: a risk model takes a row of features, a forecaster a window of time steps by
+    /// features (a two-dimensional table is one feature per time step), and both give what a row of the targets holds.
+    /// </summary>
+    private void TakeShapeFrom(Tensor<T> inputs, Tensor<T> targets)
+    {
         int samples = inputs.Shape[0];
         int outputs = Math.Max(1, targets.Length / samples);
         if (_options.Domain == FinancialDomain.Forecasting)
@@ -140,7 +144,7 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
             var window = new NeuralNetworkArchitecture<T>(
                 InputType.TwoDimensional, NeuralNetworkTaskType.Regression,
                 inputHeight: steps, inputWidth: Math.Max(1, inputs.Length / samples / Math.Max(1, steps)), outputSize: outputs);
-            _modelFactory.Use(window, isTimeByFeatures: true);
+            _modelFactory.UseWindow(window, rowsAreFlat: inputs.Rank == 2);
         }
         else
         {
@@ -165,6 +169,7 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
     /// <b>For Beginners:</b> AutoML repeatedly tries candidate models until
     /// it runs out of time or reaches the trial limit.
     /// </para>
+    /// <para>An instance runs one search at a time; use one instance per search to run several at once.</para>
     /// </remarks>
     public override async Task<IFullModel<T, Tensor<T>, Tensor<T>>> SearchAsync(
         Tensor<T> inputs,
@@ -181,6 +186,7 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
         {
             EnsureDefaultOptimizationMetric();
             EnsureDefaultCandidateModels();
+            RequireOneTargetPerSample(inputs, targets, leastRank: _architectureGiven ? 1 : 2);
             if (!_architectureGiven) TakeShapeFrom(inputs, targets);
 
             var deadline = BeginSearch(timeLimit);

@@ -326,13 +326,14 @@ namespace AiDotNet.AutoML
             CancellationToken cancellationToken = default)
         {
             Status = AutoMLStatus.Running;
+            ForgetEarlierSearch();
+            BestConfig = null;
             var deadline = SearchLimit.DeadlineAfter(timeLimit);
             var outer = BuildCancellation.Token;
             using var limit = SearchLimit.LimitTo(deadline, cancellationToken, outer);
             // Training takes no token, so the training loops look at this one.
             using var training = BuildCancellation.Enter(limit.Token);
             int stoppedByLimit = 0;
-            bool finished = false;
 
             try
             {
@@ -370,6 +371,8 @@ namespace AiDotNet.AutoML
                         var score = await EvaluateModelAsync(model, validationInputs, validationTargets).ConfigureAwait(false);
 
                         trialStopwatch.Stop();
+                        if (double.IsNaN(score) || double.IsInfinity(score))
+                            throw new ArithmeticException($"The trial scored {score}: its samples are not finite.");
 
                         // Compare against the best score BEFORE reporting: ReportTrialResultAsync already
                         // moves BestScore to an improving score, after which "score < BestScore" is false.
@@ -377,15 +380,13 @@ namespace AiDotNet.AutoML
                         await ReportTrialResultAsync(parameters, score, trialStopwatch.Elapsed).ConfigureAwait(false);
 
                         // Update best model
-                        bool isBetter = !finished || BestModel is null || (_maximize ? score > previousBest : score < previousBest);
+                        bool isBetter = _maximize ? score > previousBest : score < previousBest;
                         if (isBetter)
                         {
                             BestScore = score;
                             BestModel = model;
                             BestConfig = DiffusionTrialConfig<T>.FromDictionary(parameters);
                         }
-
-                        finished = true;
                     }
                     catch (Exception ex) when (SearchLimit.IsCancellation(ex))
                     {
@@ -410,11 +411,10 @@ namespace AiDotNet.AutoML
 
                 cancellationToken.ThrowIfCancellationRequested();
                 outer.ThrowIfCancellationRequested();
-                if (!finished || BestModel is not { } best)
+                if (BestModel is not { } best)
                 {
                     // An untrained default model would look like a result.
-                    var trials = GetTrialHistory().Select(t => (t.Success, (string?)t.ErrorMessage)).ToList();
-                    throw SearchLimit.NoFinishedTrial(trials, stoppedByLimit, timeLimit, "lower the training iterations or the sizes in the search space");
+                    throw SearchLimit.NoFinishedTrial(TrialsOfThisSearch(), stoppedByLimit, timeLimit, "lower the training iterations or the sizes in the search space");
                 }
 
                 Status = AutoMLStatus.Completed;

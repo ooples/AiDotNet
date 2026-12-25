@@ -53,7 +53,66 @@ public class AutoMLTimeLimitTests
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Run(search, TimeSpan.FromSeconds(2)));
 
         Assert.Contains("stopped at the time limit", error.Message);
+        Assert.Contains(search.GetTrialHistory(), t => !t.Success);
         Assert.DoesNotContain(search.GetTrialHistory(), t => t.Success);
+    }
+
+    /// <summary>The model of an earlier search was fitted to other data, so it is no answer to this one.</summary>
+    [Theory(Timeout = 120_000)]
+    [InlineData("random")]
+    [InlineData("evolutionary")]
+    [InlineData("bayesian")]
+    [InlineData("multi-fidelity")]
+    [InlineData("multi-fidelity, parallel")]
+    public async Task ASecondSearchWithoutAFinishedTrial_DoesNotReturnTheFirstOnesModel(string kind)
+    {
+        var search = Search(kind);
+        search.EnableEarlyStopping(patience: 100);
+        Assert.NotNull(await Run(search, TimeSpan.FromMinutes(1)));
+        search.OnCandidateCreated += _ => TrainUntilStopped();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Run(search, TimeSpan.FromSeconds(2)));
+
+        Assert.Contains("success: 0", error.Message);
+        Assert.Null(search.BestModel);
+        Assert.True(double.IsInfinity(search.BestScore));
+        Assert.Equal(AutoMLStatus.Failed, search.Status);
+    }
+
+    [Fact(Timeout = 120_000)]
+    public async Task ASecondSearch_StartsItsOwnPatience()
+    {
+        var search = Search("random");
+        search.EnableEarlyStopping(patience: 1);
+        await Run(search, TimeSpan.FromMinutes(1));
+
+        Assert.NotNull(await Run(search, TimeSpan.FromMinutes(1)));
+    }
+
+    // Shows which candidates the defaults choose for some data.
+    private sealed class CandidateProbe : RandomSearchAutoML<double, Matrix<double>, Vector<double>>
+    {
+        internal Type[] CandidatesFor(Vector<double> targets)
+        {
+            EnsureDefaultCandidateModels(new Matrix<double>(targets.Length, 2), targets);
+            return _candidateModels.ToArray();
+        }
+    }
+
+    [Fact]
+    public void DefaultCandidates_AreChosenForEachSearch_AndGivenOnesAreKept()
+    {
+        var values = Vector<double>.FromArray(Enumerable.Range(0, 40).Select(i => Math.Sin(i) * 10).ToArray());
+        var classes = Vector<double>.FromArray(Enumerable.Range(0, 40).Select(i => (double)(i % 2)).ToArray());
+        var probe = new CandidateProbe();
+
+        Assert.DoesNotContain(typeof(LogisticRegression<>), probe.CandidatesFor(values));
+        var forClasses = probe.CandidatesFor(classes);
+        Assert.Equal(new CandidateProbe().CandidatesFor(classes), forClasses);
+        Assert.NotEqual(probe.CandidatesFor(values), forClasses);
+
+        probe.SetCandidateModels(new List<Type> { typeof(MultipleRegression<>) });
+        Assert.Equal(new[] { typeof(MultipleRegression<>) }, probe.CandidatesFor(classes));
     }
 
     [Theory(Timeout = 120_000)]

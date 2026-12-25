@@ -5,6 +5,7 @@ using AiDotNet.ActivationFunctions;
 using AiDotNet.Configuration;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Inference;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
@@ -198,6 +199,108 @@ public class PredictInBatchesByDefaultTests
         }
     }
 
+    /// <summary>Each batch's answer is copied into the whole one, so none may stay behind, also when a later batch fails.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PredictBatches_ReleasesEveryBatchOutput(bool lastFails)
+    {
+        var outputs = new List<Tensor<float>>();
+        Tensor<float> Predict(Tensor<float> batch)
+        {
+            if (lastFails && batch.Shape[0] < 32) throw new InvalidOperationException("the last batch");
+            outputs.Add(batch.Clone());
+            return outputs[outputs.Count - 1];
+        }
+
+        var input = Values(9, Rows, 4);
+        if (lastFails)
+            Assert.Throws<InvalidOperationException>(() => NeuralNetworkBase<float>.PredictBatches(input, 32, Predict));
+        else
+            AssertClose(input, NeuralNetworkBase<float>.PredictBatches(input, 32, Predict), 0f);
+
+        Assert.Equal(lastFails ? 2 : 3, outputs.Count);
+        Assert.All(outputs, output => Assert.ThrowsAny<ObjectDisposedException>(() => output.Clone()));
+    }
+
+    // Splits by hand and predicts through Predict, as an override may.
+    private sealed class OwnBatchesNetwork : NeuralNetwork<float>
+    {
+        internal int Calls;
+
+        internal OwnBatchesNetwork() : base(Flat(6, new DenseLayer<float>(2, new IdentityActivation<float>() as IActivationFunction<float>))) { }
+
+        public override Tensor<float> PredictInBatches(Tensor<float> input, int batchSize)
+        {
+            if (++Calls > 1) throw new InvalidOperationException("Predict split the input again.");
+            return Predict(input);
+        }
+    }
+
+    [Fact]
+    public void AnOverrideOfPredictInBatches_MayCallPredict()
+    {
+        var network = new OwnBatchesNetwork();
+        var input = Values(10, Rows, 6);
+
+        AssertClose(network.PredictAsOneBatch(input).Clone(), network.Predict(input), 1e-5f);
+        Assert.Equal(1, network.Calls);
+    }
+
+    private sealed class FailingTrainingNetwork : NeuralNetwork<float>
+    {
+        internal bool Fails;
+
+        internal FailingTrainingNetwork() : base(Flat(6, new DenseLayer<float>(2, new IdentityActivation<float>() as IActivationFunction<float>))) { }
+
+        public override Tensor<float> ForwardForTraining(Tensor<float> input)
+            => Fails ? throw new InvalidOperationException("no memory") : base.ForwardForTraining(input);
+    }
+
+    /// <summary>Only a batch that trained shows that its size fits.</summary>
+    [Fact]
+    public void ATrainingStepThatFails_DoesNotRaiseThePredictionBatch()
+    {
+        var network = new FailingTrainingNetwork { Fails = true };
+        var input = Values(11, Rows, 6);
+        var batch = Values(12, 40, 6);
+        var target = Values(13, 40, 2);
+
+        Assert.ThrowsAny<Exception>(() => network.Train(batch, target));
+        Assert.Equal(32, network.PredictionBatchRows(input));
+
+        network.Fails = false;
+        network.Train(batch, target);
+        Assert.Equal(40, network.PredictionBatchRows(input));
+    }
+
+    private static TransformerArchitecture<float> SmallTransformer() => new(
+        inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.SequenceClassification,
+        numEncoderLayers: 1, numDecoderLayers: 0, numHeads: 2, modelDimension: 8, feedForwardDimension: 16,
+        inputSize: 4, outputSize: 5, dropoutRate: 0.0, maxSequenceLength: 4, vocabularySize: 5);
+
+    // Its rows influence each other, which the layers do not show.
+    private sealed class RowMixingTransformer : Transformer<float>
+    {
+        internal RowMixingTransformer() : base(SmallTransformer()) { }
+
+        protected override Tensor<float> PredictEager(Tensor<float> input)
+        {
+            var output = base.PredictEager(input);
+            return Engine.TensorMultiplyScalar(output, input.Shape[0]);
+        }
+    }
+
+    [Fact]
+    public void ATransformerWithAForwardOfItsOwn_KeepsOnePass()
+    {
+        var tokens = new Tensor<float>(new[] { Rows, 4 });
+        for (int i = 0; i < tokens.Length; i++) tokens[i] = i % 5;
+
+        Assert.Equal(32, new Transformer<float>(SmallTransformer()).PredictionBatchRows(tokens));
+        Assert.Null(new RowMixingTransformer().PredictionBatchRows(tokens));
+    }
+
     private static float[][] RowByRow(NeuralNetworkBase<float> network, Tensor<float> input)
     {
         var answers = new float[input.Shape[0]][];
@@ -254,6 +357,47 @@ public class PredictInBatchesByDefaultTests
             for (int row = 0; row < input.Shape[0]; row++)
                 for (int column = 0; column < (int)input[row, 0]; column++) output[row, column] = input[row, 1];
             return output;
+        }
+    }
+}
+
+/// <summary>
+/// The scratch path answers from one buffer per layer, so a batch's answer must be kept before the next batch runs.
+/// </summary>
+/// <remarks>Serial: both switches are process-wide.</remarks>
+[Collection("NonParallelIntegration")]
+public sealed class PredictInBatchesWithScratchBuffersTests
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EveryBatchKeepsItsOwnAnswer(bool compiledHelper)
+    {
+        var network = new NeuralNetwork<float>(new NeuralNetworkArchitecture<float>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression, inputSize: 3, outputSize: 2,
+            layers: new List<ILayer<float>> { new FeedForwardLayer<float>(2) }) { RandomSeed = 5 });
+        var input = new Tensor<float>(new[] { 64, 3 });
+        for (int i = 0; i < input.Length; i++) input[i] = i;
+        var expected = network.PredictAsOneBatch(input).ToArray();
+
+        bool? gate = ForwardScratchGate.Override;
+        bool arena = InferenceArenaSettings.Enabled;
+        try
+        {
+            ForwardScratchGate.Override = true;
+            InferenceArenaSettings.Enabled = false;
+            var actual = compiledHelper
+                ? NeuralNetworkBase<float>.PredictBatches(input, 32, network.PredictAsOneBatch)
+                : network.PredictInBatches(input, 32);
+
+            Assert.Equal(new[] { 64, 2 }, actual.Shape.ToArray());
+            for (int i = 0; i < expected.Length; i++)
+                Assert.True(Math.Abs(expected[i] - actual[i]) <= 1e-3f * (1 + Math.Abs(expected[i])), $"value {i}: {expected[i]} and {actual[i]}");
+        }
+        finally
+        {
+            ForwardScratchGate.Override = gate;
+            InferenceArenaSettings.Enabled = arena;
         }
     }
 }

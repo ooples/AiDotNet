@@ -8137,7 +8137,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     /// <inheritdoc />
     public virtual Tensor<T> Predict(Tensor<T> input)
-        => PredictionBatchRows(input) is int rows ? PredictInBatches(input, rows) : PredictFunnel(input, differentiable: false);
+    {
+        if (PredictionBatchRows(input) is not int rows) return PredictFunnel(input, differentiable: false);
+        // Also for an override of PredictInBatches that calls Predict, which would split the same input again.
+        using var chosen = new ChosenBatchSize(this);
+        return PredictInBatches(input, rows);
+    }
 
     /// <summary>
     /// Runs the same inference forward as <see cref="Predict(Tensor{T})"/> (evaluation mode: dropout off, batch
@@ -8696,7 +8701,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             {
                 int start = chunkIdx * batchSize;
                 int end = Math.Min(start + batchSize, n);
-                perChunkOutputs[chunkIdx] = Predict(SliceAlongAxis0(input, start, end));
+                perChunkOutputs[chunkIdx] = KeepPastNextBatch(Predict(SliceAlongAxis0(input, start, end)));
             }
             return Tensor<T>.Concatenate(perChunkOutputs, axis: 0);
         }
@@ -8725,7 +8730,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                         for (int rest = chunkIdx + 1; rest < nChunks; rest++)
                         {
                             int restStart = rest * batchSize;
-                            perChunkOutputs[rest] = Predict(SliceAlongAxis0(input, restStart, Math.Min(restStart + batchSize, n)));
+                            perChunkOutputs[rest] = KeepPastNextBatch(
+                                Predict(SliceAlongAxis0(input, restStart, Math.Min(restStart + batchSize, n))));
                         }
                         return Tensor<T>.Concatenate(perChunkOutputs, axis: 0);
                     }
@@ -8868,6 +8874,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             RunWithOptimizerStepHooks(() => TrainRankInvariantStep(microBatches, ResolveAccumulatedOptimizer(learningRate, optimizer)));
         else
             RunWithOptimizerStepHooks(() => TrainWithTapeAccumulatedCore(microBatches, learningRate, optimizer, normalizeAndPrepareInputs: true));
+        foreach (var (batchInput, _) in microBatches) NoteTrainedBatch(batchInput);
     }
 
     private struct AccumulationStepState
@@ -9400,7 +9407,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             {
                 if (leadingAxisIsBatch)
                     (mbIn, mbTgt) = NormalizeBatchDim(mbIn, mbTgt);
-                NoteTrainedBatch(mbIn);
                 var pair = PrepareTrainingPair(mbIn, mbTgt, _trainingPairDraws++);
                 mbIn = pair.Input;
                 mbTgt = pair.Target ?? throw new InvalidOperationException(
@@ -11710,8 +11716,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// True when this model's <see cref="Predict(Tensor{T})"/> is the base funnel and its <see cref="PredictCore"/>
     /// is the one <paramref name="type"/> declares: a type whose <see cref="PredictCore"/> runs the layer chain uses
     /// this to keep <see cref="InferenceForwardIsLayerChain"/> false for a subclass that overrides it again.
-    /// The base <see cref="PredictCore"/> runs <see cref="PredictEager"/>, so for the base type an override of
-    /// <see cref="PredictEager"/> also makes the forward something other than the layer chain.
+    /// <see cref="PredictCore"/> may run <see cref="PredictEager"/>, so an override of that below
+    /// <paramref name="type"/> also makes the forward something other than the one the type knows.
     /// </summary>
     private protected bool InferenceForwardDeclaredBy(Type type)
     {
@@ -11727,7 +11733,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 ?? typeof(object);
         }
         return _predictDeclarer == typeof(NeuralNetworkBase<T>) && _predictCoreDeclarer == type
-            && (type != typeof(NeuralNetworkBase<T>) || _predictEagerDeclarer == typeof(NeuralNetworkBase<T>));
+            && _predictEagerDeclarer is { } eager && !eager.IsSubclassOf(type);
     }
 
     /// <summary>
@@ -18922,6 +18928,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         try
         {
             TrainWithTapeCore(input, expected, optimizer);
+            NoteTrainedBatch(input);
         }
         finally
         {
@@ -18945,7 +18952,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // trained on the raw page, and Donut fed a rank-3 page into a patch embedding that indexes NCHW.
         // A model whose ForwardForTraining or PredictCore owns its input convention gets the input unchanged.
         var pair = PrepareTrainingPair(input, expected, _trainingPairDraws++);
-        NoteTrainedBatch(pair.Input);
         input = pair.Input;
         expected = pair.Target ?? throw new InvalidOperationException(
             $"{GetType().Name}.{nameof(PrepareTrainingPair)} returned no target for a training step.");

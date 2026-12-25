@@ -7,6 +7,7 @@ using AiDotNet.Diffusion.NoisePredictors;
 using AiDotNet.Diffusion.Schedulers;
 using AiDotNet.Diffusion.VAE;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.Models;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -190,14 +191,101 @@ public class DiffusionAutoMLTrainingTests
         Assert.False(Assert.Single(automl.GetTrialHistory()).Success);
     }
 
+    // Reports each denoiser training step as it starts.
+    private sealed class ReportingModel : DiffusionAutoMLModel<double>
+    {
+        private readonly Action _stepStarted;
+
+        internal ReportingModel(DiffusionTrialConfig<double> config, Action stepStarted) : base(config, seed: 1) => _stepStarted = stepStarted;
+
+        protected override Tensor<double> PrepareTrainingSample(Tensor<double> input, Tensor<double> expectedOutput)
+        {
+            _stepStarted();
+            return base.PrepareTrainingSample(input, expectedOutput);
+        }
+    }
+
+    private sealed class ProbedSearch : DiffusionAutoML<double>
+    {
+        internal Action? StepStarted;
+        internal Queue<double>? Scores;
+
+        internal ProbedSearch() : base(seed: 1) { }
+
+        protected override Task<IFullModel<double, Tensor<double>, Tensor<double>>> CreateModelAsync(
+            Type modelType, Dictionary<string, object> parameters)
+            => StepStarted is null
+                ? base.CreateModelAsync(modelType, parameters)
+                : Task.FromResult<IFullModel<double, Tensor<double>, Tensor<double>>>(
+                    new ReportingModel(DiffusionTrialConfig<double>.FromDictionary(parameters), StepStarted));
+
+        protected override Task<double> EvaluateModelAsync(
+            IFullModel<double, Tensor<double>, Tensor<double>> model, Tensor<double> validationInputs, Tensor<double> validationTargets)
+            => Scores is null ? base.EvaluateModelAsync(model, validationInputs, validationTargets) : Task.FromResult(Scores.Dequeue());
+    }
+
+    /// <summary>A cancel that comes while a trial trains stops it before its next step.</summary>
+    [Fact(Timeout = 300000)]
+    public async Task Search_CancelledDuringATrainingStep_Stops()
+    {
+        using var source = new System.Threading.CancellationTokenSource();
+        int steps = 0;
+        var search = new ProbedSearch
+        {
+            StepStarted = () =>
+            {
+                if (++steps == 2) source.Cancel();
+            },
+        };
+        Configure(search);
+        search.DiffusionTrainingIterations = int.MaxValue;
+        var conditions = Random(new[] { 2, 3 }, 13);
+        var images = Random(new[] { 2, 3, 16, 16 }, 14);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => search.SearchAsync(conditions, images, conditions, images, TimeSpan.FromHours(1), source.Token));
+
+        Assert.Equal(AutoMLStatus.Cancelled, search.Status);
+        Assert.Equal(2, steps);
+    }
+
+    /// <summary>A score that is no number compares false with every other, so the first model with one stayed the best.</summary>
+    [Theory(Timeout = 300000)]
+    [InlineData(double.NaN)]
+    [InlineData(double.NegativeInfinity)]
+    public async Task Search_CountsAScoreThatIsNotFinite_AsAFailedTrial(double score)
+    {
+        var search = new ProbedSearch { Scores = new Queue<double>(new[] { score, 0.5, score }) };
+        Configure(search);
+        search.TrialLimit = 2;
+        var conditions = Random(new[] { 2, 3 }, 13);
+        var images = Random(new[] { 2, 3, 16, 16 }, 14);
+        Task<IFullModel<double, Tensor<double>, Tensor<double>>> Search()
+            => search.SearchAsync(conditions, images, conditions, images, TimeSpan.FromMinutes(4));
+
+        Assert.NotNull(await Search());
+        Assert.Equal(new[] { false, true }, search.GetTrialHistory().Select(t => t.Success));
+        Assert.Equal(0.5, search.BestScore);
+
+        // Alone, such a trial leaves the search without a model, also after a search that found one.
+        search.TrialLimit = 1;
+        await Assert.ThrowsAsync<InvalidOperationException>(Search);
+        Assert.Null(search.BestModel);
+        Assert.Null(search.BestConfig);
+    }
+
     private static DiffusionAutoML<double> SmallSearch()
     {
-        var automl = new DiffusionAutoML<double>(seed: 1)
-        {
-            AutoencoderTrainingIterations = 1,
-            DiffusionTrainingIterations = 1,
-            TrialLimit = 1,
-        };
+        var automl = new DiffusionAutoML<double>(seed: 1);
+        Configure(automl);
+        return automl;
+    }
+
+    private static void Configure(DiffusionAutoML<double> automl)
+    {
+        automl.AutoencoderTrainingIterations = 1;
+        automl.DiffusionTrainingIterations = 1;
+        automl.TrialLimit = 1;
         automl.NoisePredictorTypesToTry.Clear();
         automl.NoisePredictorTypesToTry.Add(NoisePredictorType.DiT);
         automl.SetSearchSpace(new Dictionary<string, ParameterRange>
@@ -209,6 +297,5 @@ public class DiffusionAutoMLTrainingTests
             ["NumResBlocks"] = new ParameterRange { Type = ParameterType.Integer, MinValue = 1, MaxValue = 1, Step = 1 },
             ["LatentDim"] = new ParameterRange { Type = ParameterType.Integer, MinValue = 4, MaxValue = 4, Step = 4 },
         });
-        return automl;
     }
 }

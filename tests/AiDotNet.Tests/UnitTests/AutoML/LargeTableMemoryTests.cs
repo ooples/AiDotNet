@@ -10,6 +10,23 @@ namespace AiDotNet.Tests.UnitTests.AutoML;
 /// <summary>A search candidate does not hold an entry per pair of training rows when its method does not need that.</summary>
 public class LargeTableMemoryTests
 {
+    /// <summary>A large kernel matrix is built in blocks, which must not change what is refused.</summary>
+    [Theory]
+    [InlineData(3)]
+    [InlineData(2100)] // More entries than one block holds.
+    public void KernelMatrix_RefusesRowsOfDifferentLengths(int rows)
+    {
+        var left = new Matrix<double>(rows, 2);
+        var right = new Matrix<double>(rows, 3);
+        var options = new NonLinearRegressionOptions();
+
+        var error = Assert.Throws<System.ArgumentException>(() => RegressionEngineOps2.KernelMatrix(left, right, options));
+        Assert.Equal("right", error.ParamName);
+
+        var empty = RegressionEngineOps2.KernelMatrix(new Matrix<double>(0, 2), right, options);
+        Assert.Equal((0, rows), (empty.Rows, empty.Columns));
+    }
+
     [Fact(Timeout = 300_000)]
     public async System.Threading.Tasks.Task SupportVectors_LearnFromMoreRowsThanTheKernelMatrixIsBuiltFor()
     {

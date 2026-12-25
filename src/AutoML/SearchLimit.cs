@@ -3,6 +3,9 @@ namespace AiDotNet.AutoML;
 /// <summary>What every AutoML search does about its time limit: the deadline, the token that carries it, the report.</summary>
 internal static class SearchLimit
 {
+    /// <summary>The different trial errors that the error of a search quotes.</summary>
+    private const int MaxSampleErrors = 3;
+
     /// <summary>The end of a search that starts now. A limit beyond the calendar is none.</summary>
     internal static DateTime DeadlineAfter(TimeSpan timeLimit)
     {
@@ -44,7 +47,7 @@ internal static class SearchLimit
             .Where(t => !t.Success && !string.IsNullOrWhiteSpace(t.Error))
             .Select(t => t.Error)
             .Distinct(StringComparer.Ordinal)
-            .Take(3)
+            .Take(MaxSampleErrors)
             .ToArray();
 
         string message = "AutoML failed to find a valid model configuration within the given budget. " +

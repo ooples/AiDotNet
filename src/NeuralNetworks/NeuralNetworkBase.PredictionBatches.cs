@@ -45,8 +45,12 @@ public abstract partial class NeuralNetworkBase<T>
 
     private int _largestTrainedBatch;
 
+    /// <summary>Records the rows of a batch whose training step succeeded: one that ran out of memory shows no size that fits.</summary>
     private void NoteTrainedBatch(Tensor<T> input)
-        => _largestTrainedBatch = Math.Max(_largestTrainedBatch, LeadingAxisExamples(input));
+    {
+        if (input is null || input.Rank < 2 || input.Shape[0] <= Math.Max(DefaultPredictionBatchSize, _largestTrainedBatch)) return;
+        if (input.Rank == GetExpectedUnbatchedInputRank() + 1 && !IsOneSample(input)) _largestTrainedBatch = input.Shape[0];
+    }
 
     private readonly struct ChosenBatchSize : IDisposable
     {
@@ -93,16 +97,27 @@ public abstract partial class NeuralNetworkBase<T>
     }
 
     /// <summary>
-    /// <paramref name="predict"/> on every batch of <paramref name="rows"/> rows, concatenated.
+    /// <paramref name="predict"/> on every batch of <paramref name="rows"/> rows, concatenated. The caller of a prediction
+    /// owns its result, so each batch's is released here.
     /// </summary>
     internal static Tensor<T> PredictBatches(Tensor<T> input, int rows, Func<Tensor<T>, Tensor<T>> predict)
     {
         int count = input.Shape[0];
         var outputs = new List<Tensor<T>>((count + rows - 1) / rows);
-        for (int start = 0; start < count; start += rows)
-            outputs.Add(predict(SliceAlongAxis0(input, start, Math.Min(start + rows, count))));
-        return Tensor<T>.Concatenate(outputs.ToArray(), axis: 0);
+        try
+        {
+            for (int start = 0; start < count; start += rows)
+                outputs.Add(KeepPastNextBatch(predict(SliceAlongAxis0(input, start, Math.Min(start + rows, count)))));
+            return Tensor<T>.Concatenate(outputs.ToArray(), axis: 0);
+        }
+        finally
+        {
+            foreach (var output in outputs) output.Dispose();
+        }
     }
+
+    // With the scratch path on, a layer writes every answer into one buffer, so the next batch would overwrite this one.
+    private static Tensor<T> KeepPastNextBatch(Tensor<T> output) => ForwardScratchGate.Enabled ? output.Clone() : output;
 
     /// <summary>
     /// Whether inference computes each row of a batch from that row alone. False unless it is known: a model with a forward

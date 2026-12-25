@@ -220,11 +220,12 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
     }
 
     /// <summary>
-    /// Starts the clock of a search. Until the returned moment its trials may train; one that is still training then is
+    /// Starts a search and its clock. Until the returned moment its trials may train; one that is still training then is
     /// stopped and recorded as failed.
     /// </summary>
     private protected DateTime BeginSearch(TimeSpan timeLimit)
     {
+        ForgetEarlierSearch();
         var deadline = SearchLimit.DeadlineAfter(timeLimit);
         _searchDeadline = deadline;
         _trialsStoppedByLimit = 0;
@@ -234,9 +235,8 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
     /// <summary>The error of a search that ends without a single finished trial, with the reasons.</summary>
     private protected InvalidOperationException NoFinishedTrial()
     {
-        var trials = GetTrialHistory().Select(t => (t.Success, (string?)t.ErrorMessage)).ToList();
         return SearchLimit.NoFinishedTrial(
-            trials, Volatile.Read(ref _trialsStoppedByLimit), TimeLimit, "choose candidate models that train faster on this many rows");
+            TrialsOfThisSearch(), Volatile.Read(ref _trialsStoppedByLimit), TimeLimit, "choose candidate models that train faster on this many rows");
     }
 
     /// <summary>Whether the error means that this candidate does not work, so that the search goes on with the next one.</summary>

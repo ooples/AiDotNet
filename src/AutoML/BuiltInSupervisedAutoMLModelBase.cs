@@ -58,7 +58,7 @@ public abstract class BuiltInSupervisedAutoMLModelBase<T, TInput, TOutput> : Sup
     {
         lock (_lock)
         {
-            if (_candidateModels.Count != 0)
+            if (_candidateModels.Count != 0 && !_candidateModelsAreDefaults)
             {
                 return;
             }
@@ -68,6 +68,9 @@ public abstract class BuiltInSupervisedAutoMLModelBase<T, TInput, TOutput> : Sup
                 return;
             }
 
+            // They depend on the data, so an earlier search's are not kept.
+            _candidateModels.Clear();
+            _candidateModelsAreDefaults = true;
             int featureCount = InputHelper<T, TInput>.GetInputSize(inputs);
             var taskFamily = AutoMLTaskFamilyInference.InferFromTargets<T, TOutput>(targets);
             foreach (var candidate in AutoMLDefaultCandidateModelsPolicy.GetDefaultCandidates(

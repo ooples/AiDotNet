@@ -475,7 +475,15 @@ internal static class RegressionEngineOps2
     /// same formulas as <c>NonLinearRegressionBase.KernelFunction</c>.
     /// </summary>
     public static Matrix<T> KernelMatrix<T>(Matrix<T> left, Matrix<T> right, NonLinearRegressionOptions options)
-        => InRowBlocks(left, right, rows => KernelMatrixOf(rows, right, options));
+    {
+        if (left.Rows > 0 && right.Rows > 0 && left.Columns != right.Columns)
+        {
+            throw new ArgumentException(
+                $"Vectors must have the same length. Got {right.Columns} and {left.Columns}.", nameof(right));
+        }
+
+        return InRowBlocks(left, right, rows => KernelMatrixOf(rows, right, options));
+    }
 
     /// <summary>Entries of a pairwise matrix that are worked out at once.</summary>
     private const long PairwiseEntriesPerBlock = 1L << 22;
@@ -507,12 +515,6 @@ internal static class RegressionEngineOps2
         if (left.Rows == 0 || right.Rows == 0)
         {
             return new Matrix<T>(left.Rows, right.Rows);
-        }
-
-        if (left.Columns != right.Columns)
-        {
-            throw new ArgumentException(
-                $"Vectors must have the same length. Got {right.Columns} and {left.Columns}.", nameof(right));
         }
 
         // Distance kernels go through the shared pairwise reduction, which blocks both row axes.
