@@ -1369,6 +1369,10 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
     /// </summary>
     private Tensor<T> WithSurrogateGradient(Tensor<T> spikes, Tensor<T> margin)
     {
+        // A potential can overflow, as the exponential of the adaptive model does in half precision, and infinity / infinity
+        // is no number. Nor is the gradient of a clamp there, so such a potential gets none; its true one is about 0.
+        margin = Engine.TensorWhere(Engine.TensorGreaterThan(Engine.TensorAbs(margin), NumOps.MaxValue),
+            Engine.StopGradient(Engine.TensorClamp(margin, NumOps.MinValue, NumOps.MaxValue)), margin);
         var soft = Engine.TensorDivide(margin, Engine.TensorAddScalar(Engine.TensorAbs(margin), NumOps.One));
         // The difference is exactly zero, so the spikes stay exactly 0 or 1.
         return Engine.TensorAdd(Engine.StopGradient(spikes), Engine.TensorSubtract(soft, Engine.StopGradient(soft)));

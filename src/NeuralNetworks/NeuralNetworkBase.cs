@@ -569,7 +569,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             _fusedSession?.Reset(stickyDisable: FusedTrainingDisabledByConfiguration);
             // A compiled backprop plan computes the old objective's gradients; the next step recompiles for the new rule.
             _compiledGradients?.Reset();
-            _compiledGradientsReachAWeight = null;
         }
         if (seed.HasValue)
         {
@@ -21002,9 +21001,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     private Training.CompiledGradientsStep<T>? _compiledGradients;
 
-    // Null until a compiled step has shown whether the loss reaches a weight.
-    private bool? _compiledGradientsReachAWeight;
-
     /// <summary>
     /// Whether the loss of a compiled plan reaches a weight. A plan fills in zeros for a weight it does not reach, so
     /// when every gradient is zero the eager tape is asked, once.
@@ -21051,9 +21047,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         T lossValue = lossTensor.Length > 0 ? lossTensor[0] : NumOps.Zero;
         LastLoss = lossValue;
-        _compiledGradientsReachAWeight = PlanReachesAWeight(_compiledGradientsReachAWeight, gradients.Values, parameters,
-            () => request.ComputeLoss(request.Forward(input), expected));
-        Training.EagerTrainingLog.RecordGradients(_compiledGradientsReachAWeight == true);
+        bool reaches = PlanReachesAWeight(step.LossReachesAWeight, gradients.Values, parameters, () =>
+        {
+            // An optimizer that reads layer statistics refuses a step with two backwards. This one repeats the plan's on
+            // the same batch, so it replaces it.
+            AiDotNet.Tensors.Engines.Autodiff.LayerStatisticsCapture<T>.RewindStep(parameters);
+            return request.ComputeLoss(request.Forward(input), expected);
+        });
+        step.LossReachesAWeight = reaches;
+        Training.EagerTrainingLog.RecordGradients(reaches);
         CompleteAccumulatedUpdate(optimizer, parameters, gradients, lossValue,
             createContext: () => new TapeStepContext<T>(
                 parameters, gradients, lossValue, input, expected,

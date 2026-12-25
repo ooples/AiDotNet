@@ -150,6 +150,8 @@ public class SpikingLayerGradientTests
                 foreach (var network in networks)
                     network.Train(Row(0.5 + 0.2 * step, -1.0, 2.0), Row(0.3));
 
+                Assert.Equal("compiled fused plan", networks[1].LastTrainingRoute);
+                Assert.False(networks[1].FusedSession.LastStepRanOutsidePlan);
                 var (eager, compiled) = (State(layers[0]), State(layers[1]));
                 for (int i = 0; i < eager.Length; i++)
                     Assert.True(System.Math.Abs(eager[i] - compiled[i]) <= 1e-9 * System.Math.Max(1.0, System.Math.Abs(eager[i])),
@@ -205,6 +207,35 @@ public class SpikingLayerGradientTests
             Assert.All(gradient.ToArray(), value => Assert.True(value != 0.0 && !double.IsNaN(value) && !double.IsInfinity(value)));
         });
     }
+
+#if NET5_0_OR_GREATER
+    /// <summary>In half precision the potential of the adaptive exponential model overflows in its first step.</summary>
+    [Theory]
+    [InlineData(SpikingNeuronType.LeakyIntegrateAndFire)]
+    [InlineData(SpikingNeuronType.IntegrateAndFire)]
+    [InlineData(SpikingNeuronType.Izhikevich)]
+    [InlineData(SpikingNeuronType.AdaptiveExponential)]
+    [InlineData(SpikingNeuronType.HodgkinHuxley)]
+    public void InHalfPrecision_SpikesStayBinaryAndGradientsFinite(SpikingNeuronType type)
+    {
+        var layer = new SpikingLayer<System.Half>(3, 2, type);
+        var trained = layer.GetTrainableParameters().ToArray();
+        for (int i = 0; i < trained[0].Length; i++) trained[0].SetFlat(i, (System.Half)(0.4 + 0.1 * i));
+        var input = new Tensor<System.Half>(new[] { 3 },
+            new Vector<System.Half>(new[] { (System.Half)0.5, (System.Half)(-1.0), (System.Half)2.0 }));
+
+        for (int step = 0; step < 20; step++)
+        {
+            using var tape = new GradientTape<System.Half>();
+            var spikes = layer.Forward(input);
+            var gradients = tape.ComputeGradients(AiDotNetEngine.Current.ReduceSum(spikes, null), trained);
+
+            Assert.All(spikes.ToArray(), value => Assert.True(value == (System.Half)0 || value == (System.Half)1, $"step {step}: spike {value}"));
+            Assert.All(trained, weight => Assert.All(gradients[weight].ToArray(),
+                value => Assert.True(System.Half.IsFinite(value), $"step {step}: gradient {value}")));
+        }
+    }
+#endif
 
     [Theory]
     [InlineData(5.0, 1.0)]

@@ -248,13 +248,14 @@ public class CustomObjectiveFusedRoutingTests
     /// <summary>A loss whose gradient is zero, either because it is scaled by 0 or because it never uses the prediction.</summary>
     private sealed class ZeroGradientLoss(bool reaches) : MeanSquaredErrorLoss<float>
     {
+        internal bool Reaches { get; set; } = reaches;
         internal override bool KeepsResultsBetweenCalls => false;
         internal override bool ReadsTargetOnHost => false;
 
         public override Tensor<float> ComputeTapeLoss(Tensor<float> predicted, Tensor<float> target)
         {
             var engine = AiDotNetEngine.Current;
-            return reaches
+            return Reaches
                 ? engine.TensorMultiplyScalar(base.ComputeTapeLoss(predicted, target), 0f)
                 : engine.ReduceSum(engine.TensorMultiply(target, target), null);
         }
@@ -282,6 +283,44 @@ public class CustomObjectiveFusedRoutingTests
 
             Assert.True(log.StepCount == 0, $"{log.StepCount} steps ran on the eager tape: {log.Reason}");
             Assert.Equal(reaches ? 0 : Steps, log.StepsOfTrainingWithoutGradient);
+        }
+        finally { options.EnableCompilation = saved; }
+    }
+
+    /// <summary>The answer belongs to the plan: the next plan of a model can be connected when the last one was not, or not when it was.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async System.Threading.Tasks.Task AReplacedCompiledGradientsPlan_IsAskedAgainWhetherTheLossReachesAWeight(
+        bool reachesFirst, bool readsLayerStatistics)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var loss = new ZeroGradientLoss(reachesFirst);
+        var model = new ObjectiveNetwork(NewOptimizer(), loss);
+        var options = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
+        bool saved = options.EnableCompilation;
+        try
+        {
+            options.EnableCompilation = true;
+            model.Predict(Batch(0, 4, 6, 1.0));
+            foreach (bool reaches in new[] { reachesFirst, !reachesFirst })
+            {
+                // An optimizer without a fused kernel takes the compiled-gradients step; another one gets another plan.
+                model.SetBaseTrainOptimizer(readsLayerStatistics
+                    ? new ExactWriteOptimizer<float, Tensor<float>, Tensor<float>>(null,
+                        new ExactWriteOptimizerOptions<float, Tensor<float>, Tensor<float>> { UseAdaptiveLearningRate = false })
+                    : new MuonOptimizer<float, Tensor<float>, Tensor<float>>(null,
+                        new MuonOptimizerOptions<float, Tensor<float>, Tensor<float>> { UseAdaptiveLearningRate = false }));
+                loss.Reaches = reaches;
+                long before = model.CompiledGradientsStepCount;
+                var log = EagerTrainingLog.Collect();
+                for (int s = 0; s < 2; s++) model.Train(Batch(s, 4, 6, 1.0), Batch(s + 100, 4, 2, 0.5));
+
+                Assert.Equal(before + 2, model.CompiledGradientsStepCount);
+                Assert.Equal(reaches ? 0 : 2, log.StepsOfTrainingWithoutGradient);
+            }
         }
         finally { options.EnableCompilation = saved; }
     }

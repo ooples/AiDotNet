@@ -3966,6 +3966,9 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
     /// <summary>Steps that ran compiled.</summary>
     internal long CompiledStepCount { get; private set; }
 
+    /// <summary>Whether the loss of the current plans reaches a weight; null until a step has shown it. Forgotten with the plans.</summary>
+    internal bool? LossReachesAWeight { get; set; }
+
     /// <summary>
     /// Runs the compiled forward and backward for <paramref name="request"/>'s batch.
     /// <paramref name="beforeCompile"/> sees the parameters before a plan is compiled over them.
@@ -4142,6 +4145,7 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
         _parameters = null;
         _layers = null;
         _optimizer = null;
+        LossReachesAWeight = null;
     }
 
     /// <summary>Drops every compiled plan; called when a plan's capture settings change (a restored checkpoint).</summary>
