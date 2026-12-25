@@ -36210,3 +36210,5 @@ override AiDotNet.NeuralNetworks.Tabular.TabMNetwork<T>.DefineTrainingObjectives
 override AiDotNet.NeuralNetworks.Tabular.TabMNetwork<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTabMLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.TabMOptions<T>? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 virtual AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.SpikingLayer<T>.ClearGradients() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.SpikingLayer<T>.UpdateParameters(T learningRate) -> void

@@ -842,12 +842,16 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
 
     /// <summary>
     /// Writes a new value into a state tensor. The tensor itself stays: it is a registered buffer, and what saves and
-    /// restores the state of a step (the check of a compiled step, for one) holds on to it.
+    /// restores the state of a step (the check of a compiled step, for one) holds on to it. A forward that is not a
+    /// training step, such as the one that sizes lazy layers, leaves the state alone.
     /// </summary>
     private void Store(Tensor<T> state, Tensor<T> value)
     {
+        if (AiDotNet.Training.CompiledStepRandom<T>.InNonStepForward) return;
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        Engine.TensorCopy(value._shape.SequenceEqual(state._shape) ? value : Engine.Reshape(value, state._shape), state);
+        // Not TensorCopy: a compiled plan does not repeat it, and every replayed step would start from the same state.
+        Engine.TensorMultiplyScalarInPlace(state, NumOps.Zero);
+        Engine.TensorAddInPlace(state, value._shape.SequenceEqual(state._shape) ? value : Engine.Reshape(value, state._shape));
         state.IncrementVersion();
         Engine.InvalidatePersistentTensor(state);
     }

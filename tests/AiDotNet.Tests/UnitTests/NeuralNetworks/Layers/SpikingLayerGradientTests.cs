@@ -78,6 +78,10 @@ public class SpikingLayerGradientTests
 
         Assert.NotEqual(before, during);
         Assert.Equal(before, State(layer));
+
+        // A forward that is marked as no training step, such as the one that sizes lazy layers, does not write at all.
+        using (CompiledStepRandom<double>.SuppressDraws()) layer.Forward(Input(1.5));
+        Assert.Equal(before, State(layer));
     }
 
     [Theory]
