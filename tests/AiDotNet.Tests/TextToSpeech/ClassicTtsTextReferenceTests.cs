@@ -377,4 +377,3 @@ public sealed class ClassicTtsTextReferenceTests
         Assert.Throws<ArgumentException>("symbols", () => new TransformerTTS<double>(Architecture(), path, new TransformerTTSOptions { TextSymbols = empty }));
     }
 }
-
