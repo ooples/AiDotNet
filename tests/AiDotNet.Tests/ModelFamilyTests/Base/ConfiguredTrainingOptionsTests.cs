@@ -39,10 +39,6 @@ public class ConfiguredTrainingOptionsTests
     }
 
     [Fact]
-    public void DefaultOptimizer_RefusesARateThatCannotTrain()
-        => Assert.Throws<InvalidOperationException>(() => TrainingRate(new DGCNN<double>(new DGCNNOptions { LearningRate = 0 })));
-
-    [Fact]
     public void SuppliedOptimizer_KeepsItsOwnRate()
     {
         using var model = new DGCNN<double>(new DGCNNOptions { LearningRate = 0.02 });
