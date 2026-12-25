@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Text;
@@ -2302,7 +2302,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // iteration-override properties (CS0102) — these two sets must stay disjoint.
         "RegionCLIP", "SigLIP",
         // SegGPT's ViT-Large in-context segmentation stack timed out in MoreData.
-        // Its generated fixture uses the same four-stage public topology at CI scale.
+        // Its generated fixture narrows the same in-context ViT through public options at CI scale.
         "SEEM", "SegGPT", "ShowO", "SlimSAM",
         // RIFE's full FP32 interpolation fixture completes ordinary invariants, but its
         // generic 50+200-step MoreData probe exceeded 120 seconds. Bound repeated generated
@@ -6375,18 +6375,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "WhisperModel" && model.TypeParameterCount == 1)
             {
-                // Whisper's layer chain keeps the ENCODER's sequence length all the way to the vocab
-                // projection, so at the paper-scale 30 s default the model emits one 51865-wide logit
-                // row per mel frame: [3001, 51865] = 155.6M values, 622 MB per tensor in float with
-                // several live on the tape. That is what OOM'd the lane. Bind a 2 s clip through the
-                // public ctor -- (16000 * 2) / 160 = 200 frames instead of 3000 -- which exercises the
-                // identical code path at 1/15th the footprint. Every assertion still runs in full;
-                // only the clip length changes, and the library's own 30 s paper default is untouched.
+                // The checkpoint's network a thirty-second as wide with a sixth of its blocks, over a one-second window.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceClassification, " +
-                    "inputSize: 32000, outputSize: 32), " +
-                    "options: new AiDotNet.Audio.Whisper.WhisperOptions { ModelSize = AiDotNet.Audio.Whisper.WhisperModelSize.Tiny, MaxAudioLengthSeconds = 2, MaxTokens = 16 }" + ")";
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
+                    "inputSize: 16000, outputSize: 51865), " +
+                    "new AiDotNet.Audio.Whisper.WhisperOptions { MaxAudioLengthSeconds = 1 }, " +
+                    "d => d with { AudioState = d.AudioState / 32, TextState = d.TextState / 32, AudioHeads = System.Math.Max(1, d.AudioHeads / 4), " +
+                    "TextHeads = System.Math.Max(1, d.TextHeads / 4), AudioLayers = System.Math.Max(1, d.AudioLayers / 6), TextLayers = System.Math.Max(1, d.TextLayers / 6) })";
             }
             else if (model.ClassName == "MedSAM2" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.ComputerVision.Segmentation.Medical.", System.StringComparison.Ordinal))
@@ -7729,18 +7725,58 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "SegGPT" && model.TypeParameterCount == 1)
             {
-                // SegGPT retains the paper's ViT-Large [64,128,320,1024] / [2,2,4,24]
-                // encoder and 256-wide decoder defaults. The generated FP32 MoreData
-                // invariant exceeded 120 seconds, so exercise the identical four-stage
-                // encoder/decoder topology through public options at bounded CI scale.
+                // SegGPT builds the paper's in-context ViT (production: ViT-L, 1024 wide, 24 layers, 16 heads over an
+                // 896x448 canvas of 16-pixel patches, streams merged after layer 2, layers 5/11/17/23 decoded). The fixture
+                // narrows it through its public options to a 32x32 canvas of 8-pixel patches, 16 wide over 4 layers,
+                // keeping the mask token, the stream merge, relative positions and the multi-layer decoder.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
-                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 1), " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 3), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Interactive.SegGPTOptions { " +
-                    "NumClasses = 1, ModelSize = AiDotNet.Enums.SegGPTModelSize.ViTLarge, DropRate = 0.0, " +
-                    "ChannelDimensions = new[] { 8, 16, 24, 32 }, StageDepths = new[] { 1, 1, 1, 1 }, " +
-                    "DecoderDimension = 16 })";
+                    "NumClasses = 3, ModelSize = AiDotNet.Enums.SegGPTModelSize.ViTLarge, DropRate = 0.0, " +
+                    "PatchSize = 8, HiddenSize = 16, NumLayers = 4, NumHeads = 2, MlpDim = 32, PretrainImageSize = 32, " +
+                    "MergeIndex = 1, IntermediateLayerIndices = new[] { 2, 3 }, DecoderHiddenSize = 8 })";
+            }
+            else if (model.ClassName == "RepViTSAM" && model.TypeParameterCount == 1)
+            {
+                // RepViT-SAM is SAM with RepViT-M2.3 (widths 80-640 over 7, 8, 36, 3 blocks); the fixture keeps every
+                // module (the stem, RepViT blocks with squeeze-and-excitation, the stride-1 last downsample, the neck,
+                // SAM's prompt encoder and two-way decoder) and narrows only the encoder's stages.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 1), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Efficient.RepViTSAMOptions { " +
+                    "StageWidths = new[] { 16, 24, 32, 40 }, StageDepths = new[] { 2, 2, 2, 2 } })";
+            }
+            else if (model.ClassName == "SAMHQ" && model.TypeParameterCount == 1)
+            {
+                // HQ-SAM is SAM's ViT, prompt encoder and decoder plus the HQ token and global-local fusion; the
+                // fixture keeps every module (windowed and global attention, the early-feature tap, the fusion) and
+                // scales only the selected size's ViT through the internal EncoderScale, 16x narrower and 3x shallower
+                // with its heads and relative global-block depths kept (production ViT-L: 1024 wide over 24 blocks; here
+                // 64 over 8), so ViT-B, ViT-L and ViT-H stay distinct and EncoderLayerCount sets the block count.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 1), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Foundation.SAMHQOptions { " +
+                    "EncoderScale = (16, 3) })";
+            }
+            else if (model.ClassName == "EoMT" && model.TypeParameterCount == 1)
+            {
+                // EoMT is a DINOv2 ViT whose last blocks also process the queries; the fixture keeps every module
+                // (registers, LayerScale, the query blocks' masked attention, the mask MLP and both ScaleBlocks) and
+                // narrows the query set (production: ViT-L, 24 blocks, 200 queries, 133 classes) and, through the
+                // internal ArchitectureScale, the selected size's ViT (16x narrower, 3x shallower, heads kept), so
+                // ViT-S, ViT-B and ViT-L stay distinct.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Foundation.EoMTOptions { " +
+                    "NumClasses = 4, NumQueries = 6, ArchitectureScale = new AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale(16, 3) })";
             }
             else if (model.ClassName == "SlimSAM" && model.TypeParameterCount == 1)
             {
@@ -8420,6 +8456,21 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "options: new AiDotNet.ComputerVision.Segmentation.Foundation.XDecoderOptions { " +
                     "NumClasses = 4, NumQueries = 6, DropRate = 0.0, ArchitectureScale = new AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale(16, 3) })";
             }
+            else if (model.ClassName == "U2Seg" && model.TypeParameterCount == 1)
+            {
+                // U2Seg's default is the paper's R50 Panoptic FPN with an 800-class Cascade Mask R-CNN branch.
+                // Exercise the same FPN -> semantic head on the smallest library ResNet (R18) at test widths, without
+                // the instance branch, through the internal ArchitectureOverride (#3064).
+                pinInitSeed = true;
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Foundation.U2SegOptions { " +
+                    "NumClasses = 4, ArchitectureOverride = new AiDotNet.ComputerVision.Segmentation.Foundation.U2SegConfiguration { " +
+                    "Backbone = AiDotNet.ComputerVision.Segmentation.Common.MultiScaleBackboneConfiguration.ResNet(new[] { 2, 2, 2, 2 }, bottleneck: false), " +
+                    "FpnDim = 16, SemanticDim = 8, Groups = 4, SemanticClasses = 4, InstanceClasses = 0 } })";
+            }
             else if (model.ClassName == "KMaXDeepLab" && model.TypeParameterCount == 1)
             {
                 // Same family and the same rung as Mask2Former above. Its own fallback geometry is
@@ -8441,6 +8492,24 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputHeight: 128, inputWidth: 128, inputDepth: 3, outputSize: 4), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions { NumClasses = 4 })";
+            }
+            else if ((model.ClassName == "MaskDINO" || model.ClassName == "MixedQueryTransformer" || model.ClassName == "UNINEXT")
+                     && model.TypeParameterCount == 1)
+            {
+                // The Mask DINO family (Mask DINO, MQ-Former, UNINEXT) on the shared query-based mask transformer:
+                // backbone, 6-layer deformable pixel decoder and deformable query decoder, unchanged. The fixture
+                // keeps the R50 backbone (MQ-Former's paper default is Swin-B), 128x128 inputs, four classes and
+                // eight selected queries (four learnable for MQ-Former) instead of 300 / 900, the same rung as
+                // Mask2Former above. Paper defaults remain the options' defaults.
+                string ns = "AiDotNet.ComputerVision.Segmentation.Foundation";
+                string extra = model.ClassName == "MixedQueryTransformer"
+                    ? ", NumLearnableQueries = 4, ModelSize = AiDotNet.Enums.MixedQueryTransformerModelSize.R50"
+                    : "";
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
+                    "inputHeight: 128, inputWidth: 128, inputDepth: 3, outputSize: 4), " +
+                    $"options: new {ns}.{model.ClassName}Options {{ NumClasses = 4, NumQueries = 8{extra} }})";
             }
             else if (model.ClassName == "CRNNEventDetector" && model.TypeParameterCount == 1)
             {
@@ -10539,7 +10608,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // its 320-sample hop. An untrained model rarely writes a speech token, which the release skips, so the
                 // fixture restricts sampling to the speech tokens (ConstrainToSpeechTokens) and stops at 80 tokens in all.
                 // The chat date is pinned so the prompt does not change with the day.
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                constructorExpr = $"AiDotNet.Tests.TextToSpeech.SmallLlamaTokenizer.Load(new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 1, outputSize: 1), " +
@@ -10547,7 +10616,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "HiddenDim = 16, Layers = 1, Heads = 2, KeyValueHeads = 1, HeadDim = 8, Intermediate = 32, MaxLength = 80, " +
                     "ChatDate = \"26 Jul 2024\", ConstrainToSpeechTokens = true, CodecEncoderDim = 2, CodecAcousticDim = 32, " +
                     "CodecSemanticDim = 32, CodecDecoderDim = 32, CodecDecoderDepth = 1, CodecDecoderHeads = 4, " +
-                    "SemanticHiddenSize = 32, SemanticHeads = 4, SemanticIntermediateSize = 64, SemanticLayer = 2 })";
+                    "SemanticHiddenSize = 32, SemanticHeads = 4, SemanticIntermediateSize = 64, SemanticLayer = 2 }))";
             }
             else if (model.ClassName == "OrpheusTTS" && model.TypeParameterCount == 1)
             {
@@ -10556,13 +10625,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // never writes a well-formed seven-token frame (each token must fall in its slot's 4096 of 156,940), which the
                 // release drops, so the fixture restricts each sampled token to its slot (ConstrainToAudioTokens) and writes
                 // five frames (35 tokens).
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                constructorExpr = $"AiDotNet.Tests.TextToSpeech.SmallLlamaTokenizer.Load(new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 1, outputSize: 1), " +
                     "new AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions { " +
                     "HiddenDim = 16, Layers = 1, Heads = 2, KeyValueHeads = 1, HeadDim = 8, Intermediate = 32, MaxNewTokens = 35, " +
-                    "ConstrainToAudioTokens = true, CodecEncoderDim = 2, CodecDecoderDim = 32, CodecCodebookDim = 2 })";
+                    "ConstrainToAudioTokens = true, CodecEncoderDim = 2, CodecDecoderDim = 32, CodecCodebookDim = 2 }))";
             }
             else if (model.ClassName == "ParlerTTS" && model.TypeParameterCount == 1)
             {
@@ -10691,8 +10760,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
                     "new AiDotNet.VisionLanguage.Unified.ShowOOptions { ImageSize = 32, OutputImageSize = 32, " +
                     "VisionDim = 32, DecoderDim = 32, NumVisionLayers = 1, NumDecoderLayers = 2, " +
-                    "NumHeads = 2, VocabSize = 64, NumVisualTokens = 64, ImageTokenCount = 4, " +
-                    "DiffusionSteps = 2, MaxSequenceLength = 16, MaxGenerationLength = 8, DropoutRate = 0.0 })";
+                    "NumHeads = 2, VocabSize = 64, NumVisualTokens = 64, " +
+                    "MaxSequenceLength = 16, MaxGenerationLength = 8, DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "ShowO2" && model.TypeParameterCount == 1)
             {
@@ -12278,7 +12347,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // decode, so sampling is restricted to Mimi's (ConstrainToCodebook), and generation stops after 400 ms (15
                 // frames). The SilentCipher watermark needs the release's weights, which CI does not have, so it is off;
                 // SilentCipherReferenceTests and CsmReferenceTests cover it.
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                constructorExpr = $"AiDotNet.Tests.TextToSpeech.SmallLlamaTokenizer.Load(new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 1, outputSize: 1), " +
@@ -12287,7 +12356,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "DecoderHidden = 16, DecoderLayers = 1, DecoderHeads = 2, DecoderKeyValueHeads = 1, DecoderIntermediate = 32, " +
                     "AudioCodebooks = 4, AudioVocabSize = 19, MimiCodebookSize = 16, MimiCodebookDim = 8, MimiDimension = 16, " +
                     "MimiFilters = 2, MimiRatios = [4, 4, 4, 5], MimiTransformerLayers = 1, MimiHeads = 2, MimiFeedForward = 32, " +
-                    "MaxAudioLengthMs = 400, ConstrainToCodebook = true, Watermark = false })";
+                    "MaxAudioLengthMs = 400, ConstrainToCodebook = true, Watermark = false }))";
             }
             else if (model.ClassName == "Dia" && model.TypeParameterCount == 1)
             {
@@ -13184,7 +13253,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 // InternVL2's production defaults are the published 3200/4096-wide,
                 // 48+32-layer, 448px model. The generated batch-consistency test exhausted
-                // its CI runner. Keep the dynamic-resolution/pixel-shuffle/decoder topology,
+                // its CI runner. Keep the vision/connector/decoder layout,
                 // but instantiate it through the public options at scaffold scale after FP32.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
@@ -13193,7 +13262,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.VisionLanguage.InstructionTuned.InternVL2Options { VisionDim = 32, " +
                     "DecoderDim = 32, ProjectionDim = 32, NumVisionLayers = 1, NumDecoderLayers = 1, " +
                     "NumHeads = 2, ImageSize = 32, MaxVisualTokens = 4, VocabSize = 64, " +
-                    "MaxSequenceLength = 8, MaxGenerationLength = 8, PixelShuffleFactor = 2, " +
+                    "MaxSequenceLength = 8, MaxGenerationLength = 8, " +
                     "EnableDynamicResolution = true, DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "InternVL25"
@@ -13872,29 +13941,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // training invariants time out. This generic fallback would shadow RAFT's CI-smoke constructor
             // branch further down, so let RAFT fall through to it. (RVRT/RealisVSR/DAMVSR/etc. have no
             // parameterless ctor, so they already skip this branch and reach their own overrides.)
-            else if (model.ClassName == "WhisperModel" && model.TypeParameterCount == 1
-                     && typeName.StartsWith("AiDotNet.Audio.Whisper.", System.StringComparison.Ordinal))
-            {
-                // Exact Generated U-Z evidence after the production-correct Whisper rewrite:
-                // the full default FP32 forward passes in 24 s, but the already-capped 1-vs-2
-                // MoreData training probe still hit 120 s. Precision and iteration caps have
-                // therefore both been exhausted. Use the model's supported custom-layer contract
-                // for a small legal CI fixture: exact 16 kHz/400-point-STFT preprocessing, one
-                // residual audio-encoder block, one cross-attention decoder block, and the full
-                // 51,865-token Whisper vocabulary. Production defaults remain unchanged.
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SpeechRecognition, " +
-                    "inputSize: 1600, outputSize: 51865, " +
-                    "layers: new System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<double>>(" +
-                    "AiDotNet.Helpers.LayerHelper<double>.CreateDefaultWhisperLayers(" +
-                    "modelDim: 32, numEncoderLayers: 1, numDecoderLayers: 1, numHeads: 4, " +
-                    "ffDim: 64, " +
-                    "options: new AiDotNet.Audio.Whisper.WhisperOptions { NumMels = 80 }" + ", maxFrames: 100, maxTokens: 4, " +
-                    "vocabSize: 51865, dropoutRate: 0.0))), " +
-                    "modelSize: AiDotNet.Audio.Whisper.WhisperModelSize.Tiny, " +
-                    "maxAudioLengthSeconds: 1, maxTokens: 4)";
-            }
             else if (model.ClassName == "DeepSVDDDetector" && model.TypeParameterCount == 1)
             {
                 // Deep SVDD's production defaults remain the paper-scale 64/32 network trained
@@ -17699,7 +17745,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // token objective. Exercise the paper's waveform -> log-mel -> encoder ->
                 // autoregressive-decoder path with a short non-silent waveform fixture.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1600 };");
-                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 1, 51865 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 4, 51865 };");
             }
             else if (model.ClassName == "RoomImpulseResponse")
             {

@@ -77,7 +77,8 @@ internal sealed class CUPSNetwork<T> : ILayerAliasOwner<T>
     private static readonly double[] PixelMean = { 0.485, 0.456, 0.406 };
     private static readonly double[] PixelStd = { 0.229, 0.224, 0.225 };
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record SemanticBlock(ConvolutionalLayer<T> Conv, GroupNormalizationLayer<T> Norm, bool Upsample);
 
@@ -86,7 +87,7 @@ internal sealed class CUPSNetwork<T> : ILayerAliasOwner<T>
         if (layers is null) throw new ArgumentNullException(nameof(layers));
         var c = configuration ?? throw new ArgumentNullException(nameof(configuration));
         Validate(c);
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = c;
 
         TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T>

@@ -19,7 +19,7 @@ internal sealed class ConvNeXtBlock<T>
     internal ConvNeXtBlock(OpenVocabLayerFactory<T> factory, int channels, int kernelSize, double layerScale)
     {
         if (factory is null) throw new ArgumentNullException(nameof(factory));
-        _engine = factory.Engine;
+        _constructionEngine = factory.Engine;
         Channels = channels;
         KernelSize = kernelSize;
         Depthwise = factory.Conv(channels, channels, kernelSize, 1, kernelSize / 2, bias: true, groups: channels);
@@ -29,7 +29,8 @@ internal sealed class ConvNeXtBlock<T>
         Scale = factory.Table(channels, layerScale);
     }
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal int Channels { get; }
 
@@ -142,7 +143,7 @@ internal sealed class ClipConvNeXt<T>
         if (c.Dims.Length != 4 || c.Depths.Length != 4 || c.Depths.Any(d => d < 1) || c.Dims.Any(d => d < 1))
             throw new ArgumentException("The ConvNeXt tower has four stages of at least one block.", nameof(configuration));
         Configuration = c;
-        _engine = factory.Engine;
+        _constructionEngine = factory.Engine;
         Stem = factory.Conv(3, c.Dims[0], 4, 4, 0);
         StemNorm = factory.LayerNorm(c.Dims[0], 1e-6);
         for (int s = 0; s < 4; s++)
@@ -171,7 +172,8 @@ internal sealed class ClipConvNeXt<T>
         }
     }
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal ClipConvNeXtConfiguration Configuration { get; }
 

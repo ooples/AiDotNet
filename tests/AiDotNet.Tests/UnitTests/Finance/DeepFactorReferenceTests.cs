@@ -501,4 +501,30 @@ public class DeepFactorReferenceTests
         loaded.Deserialize(trained.Serialize());
         Assert.Equal(trained.Predict(x).ToArray(), loaded.Predict(x).ToArray());
     }
+
+    [Fact(Timeout = 120000)]
+    public async Task TheBuilderUsesTheEpochsAndTheBatchSizeOfTheOptions()
+    {
+        var x = new Tensor<double>(new[] { 12, 8, 1 },
+            new Vector<double>(Enumerable.Range(0, 96).Select(i => Math.Sin(0.5 * i)).ToArray()));
+        var y = new Tensor<double>(new[] { 12, 4 },
+            new Vector<double>(Enumerable.Range(0, 48).Select(i => 2.0 + Math.Cos(0.5 * i)).ToArray()));
+
+        async Task<double[]> Train(int epochs, int batchSize)
+        {
+            var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                .ConfigureModel(new DeepFactor<double>(Architecture(1, 4), new DeepFactorOptions<double>
+                {
+                    LookbackWindow = 8, ForecastHorizon = 4, NumFactors = 2, FactorHiddenDimension = 6, Epochs = epochs, BatchSize = batchSize, Seed = 5,
+                }))
+                .ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(x, y))
+                .BuildAsync();
+            return Assert.IsType<DeepFactor<double>>(result.Model).GetParameters().ToArray();
+        }
+
+        double[] control = await Train(2, 4);
+        Assert.Equal(control, await Train(2, 4));
+        Assert.NotEqual(control, await Train(1, 4));
+        Assert.NotEqual(control, await Train(2, 2));
+    }
 }

@@ -35,7 +35,8 @@ internal static class MaskPointSampling
     /// their weights (zero for a corner outside the mask, whose index is then clamped to its row's first pixel).
     /// </summary>
     [AiDotNet.Attributes.ScalarKernel("Host bilinear corner indices and weights of the sampled points.")]
-    private static (int[][] Index, double[][] Weight) Corners(int rows, int height, int width, double[] coords, int points, bool shared)
+    private static (int[][] Index, double[][] Weight) Corners(int rows, int height, int width, double[] coords, int points, bool shared,
+        int firstPoint = 0)
     {
         var index = new int[4][];
         var weight = new double[4][];
@@ -50,7 +51,7 @@ internal static class MaskPointSampling
         {
             for (int p = 0; p < points; p++)
             {
-                int at = shared ? p * 2 : (r * points + p) * 2, slot = r * points + p;
+                int at = (firstPoint + (shared ? p : r * points + p)) * 2, slot = r * points + p;
                 double ix = coords[at] * width - 0.5, iy = coords[at + 1] * height - 0.5;
                 int x0 = (int)Math.Floor(ix), y0 = (int)Math.Floor(iy);
                 double fx = ix - x0, fy = iy - y0;
@@ -76,6 +77,24 @@ internal static class MaskPointSampling
         for (int c = 0; c < 4; c++)
             for (int s = 0; s < result.Length; s++)
                 result[s] += weight[c][s] * masks[index[c][s]];
+        return result;
+    }
+
+    /// <summary>Samples matched ground-truth masks directly from the original image buffers, including repeated matches.</summary>
+    [AiDotNet.Attributes.ScalarKernel("Host point sampling of matched detached masks.")]
+    internal static double[] SampleMatched(double[][] masks, IReadOnlyList<(int Image, int Segment)> pairs,
+        int height, int width, double[] coords, int points)
+    {
+        var result = new double[pairs.Count * points];
+        for (int row = 0; row < pairs.Count; row++)
+        {
+            var (image, segment) = pairs[row];
+            int offset = checked(segment * height * width);
+            var (index, weight) = Corners(1, height, width, coords, points, false, row * points);
+            for (int c = 0; c < 4; c++)
+                for (int p = 0; p < points; p++)
+                    result[row * points + p] += weight[c][p] * masks[image][offset + index[c][p]];
+        }
         return result;
     }
 

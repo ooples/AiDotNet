@@ -16,7 +16,8 @@ namespace AiDotNet.TextToSpeech.StyleEmotion;
 internal sealed class EmotiVoiceEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Block(LayerNormalizationLayer<T> Norm1, DenseLayer<T> Query, DenseLayer<T> Key, DenseLayer<T> Value,
         DenseLayer<T> Output, LayerNormalizationLayer<T> Norm2, NormedConv1DLayer<T> FeedForward1, NormedConv1DLayer<T> FeedForward2);
@@ -24,7 +25,7 @@ internal sealed class EmotiVoiceEncoder<T>
     public EmotiVoiceEncoder(IEngine engine, List<LayerBase<T>> layers, int dim, int heads, int linearUnits, int blocks, int kernel, double dropout)
     {
         if (dim % heads != 0) throw new ArgumentException("The width must divide by the heads.", nameof(heads));
-        _engine = engine;
+        _constructionEngine = engine;
         Dim = dim;
         Heads = heads;
         LinearUnits = linearUnits;
@@ -133,11 +134,12 @@ internal sealed class EmotiVoiceEncoder<T>
 /// </summary>
 internal sealed class EmotiVoiceVariancePredictor<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public EmotiVoiceVariancePredictor(IEngine engine, List<LayerBase<T>> layers, int input, int layersCount, int channels, int kernel, double dropout)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Channels = channels;
         Dropout = dropout;
         for (int i = 0; i < layersCount; i++)
@@ -187,11 +189,12 @@ internal sealed class EmotiVoiceVariancePredictor<T>
 internal sealed class EmotiVoiceAlignment<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public EmotiVoiceAlignment(IEngine engine, List<LayerBase<T>> layers, int textDim, int mels)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         NormedConv1DLayer<T> Conv(int input, int output, int kernel) =>
             StyleTtsOps.Own(layers, new NormedConv1DLayer<T>(input, output, kernel, 1, 1, 1, (kernel - 1) / 2, false, ConvolutionNormalization.None));
         TextConv1 = Conv(textDim, textDim, 3);

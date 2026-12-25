@@ -91,6 +91,7 @@ internal static class OptionSensitivityFixtureSetup
     internal static string ControlGroup<T>(INeuralNetworkModel<T> network, string option)
         => ForecasterOptionFixture.ControlGroup(network, option) is { Length: > 0 } forecaster ? forecaster
             : UsesT5Tokenization(network, option) ? "t5-tokenization"
+            : option == CustomLayerRole ? "custom-layer-role"
             : network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> && DevaOptionFixture.Handles(option) ? "deva-video-" + option
             : TtsMelOptionFixture.Handles(network, option) ? "tts-mel-" + option
             : network is AiDotNet.TextToSpeech.Classic.ProDiff<T> && option == "CosineScheduleOffset" ? "prodiff-cosine"
@@ -3044,7 +3045,14 @@ internal static class OptionSensitivityFixtureSetup
         if (option == nameof(AiDotNet.Models.Options.ModelOptions.Seed)
             && network is AiDotNet.NeuralNetworks.NeuralNetworkBase<T> neural)
             neural.Architecture.RandomSeed = null;
+        // CustomLayerRole says what the architecture's own layers stand for, so both runs get one: a convolution whose
+        // output reads as class scores (whole network) and as a feature map (backbone). The shell is only copied from.
+        if (option == CustomLayerRole && network is AiDotNet.ComputerVision.Segmentation.Common.SegmentationModelBase<T> segmentation)
+            segmentation.Architecture.Layers.Add(new AiDotNet.NeuralNetworks.Layers.ConvolutionalLayer<T>(segmentation.NumClasses, 3, 1, 1,
+                (AiDotNet.Interfaces.IActivationFunction<T>)new AiDotNet.ActivationFunctions.IdentityActivation<T>()));
     }
+
+    private const string CustomLayerRole = "CustomLayerRole";
 
 
     /// <summary>

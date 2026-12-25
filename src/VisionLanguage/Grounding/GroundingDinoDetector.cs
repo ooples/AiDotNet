@@ -29,7 +29,8 @@ internal interface IGroundingDetectorOptions
 internal sealed class GroundingDinoDetector<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public GroundingDinoDetector(IEngine engine, List<LayerBase<T>> layers, IGroundingDetectorOptions options, int seed)
     {
@@ -40,7 +41,7 @@ internal sealed class GroundingDinoDetector<T>
             throw new ArgumentException("ImageMean and ImageStd must each hold three values: red, green and blue.", nameof(options));
         if (mean.Concat(deviation).Any(v => double.IsNaN(v) || double.IsInfinity(v)) || deviation.Any(v => v <= 0))
             throw new ArgumentException("ImageMean must be finite and ImageStd finite and positive.", nameof(options));
-        _engine = engine;
+        _constructionEngine = engine;
         Options = options;
         Network = new GroundingDinoNetwork<T>(engine, layers, configuration);
         Network.InitializeLikeReference(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));

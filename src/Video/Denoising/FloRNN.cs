@@ -187,8 +187,8 @@ public partial class FloRNN<T> : VideoDenoisingBase<T>
 
         int ch = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
         int f = _options.NumFeatures;
-        var rng = _options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
+        var rng = (_options.Seed ?? UsedSeed) is int seed
+            ? RandomHelper.CreateSeededRandom(seed)
             : RandomHelper.CreateSecureRandom();
 
         Layers.Add(new SpyNetLayer<T>(_options.FlowPyramidLevels));

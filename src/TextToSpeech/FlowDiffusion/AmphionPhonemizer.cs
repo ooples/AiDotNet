@@ -9,7 +9,8 @@ namespace AiDotNet.TextToSpeech.FlowDiffusion;
 /// </summary>
 internal sealed class AmphionPhonemizer<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Func<string?> _polyphoneModelPath;
     private readonly Func<string?> _openJTalkDictionaryPath;
     private readonly string _owner;
@@ -20,7 +21,7 @@ internal sealed class AmphionPhonemizer<T>
     /// <param name="owner">The options class whose paths the errors name.</param>
     public AmphionPhonemizer(IEngine engine, Func<string?> polyphoneModelPath, Func<string?> openJTalkDictionaryPath, string owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _polyphoneModelPath = polyphoneModelPath;
         _openJTalkDictionaryPath = openJTalkDictionaryPath;
         _owner = owner;
@@ -45,7 +46,7 @@ internal sealed class AmphionPhonemizer<T>
         if (_mandarin is not null) return _mandarin;
         string path = _polyphoneModelPath()
             ?? throw new InvalidOperationException($"Chinese text needs the release's polyphone model; set {_owner}.PolyphoneModelPath to poly_bert_model.onnx.");
-        var model = new MaskGctPolyphoneModel<T>(_engine);
+        var model = new MaskGctPolyphoneModel<T>(_constructionEngine);
         model.Load(path);
         return _mandarin = new MaskGctMandarinFrontEnd(model.Predict);
     }

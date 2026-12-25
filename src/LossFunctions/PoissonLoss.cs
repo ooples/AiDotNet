@@ -69,10 +69,10 @@ public class PoissonLoss<T> : LossFunctionBase<T>
             return ComputeMeanDirectCpu(predicted.AsSpan(), actual.AsSpan());
         }
 
-        // Poisson loss: predicted - actual * log(predicted)
+        // Poisson loss: predicted - actual * log(predicted + LogOffset)
         // (Omitting log(actual!) as it's constant wrt predictions)
         var p = predicted.AsTensor();
-        var logP = SafeLogTensor(p, NumericalStabilityHelper.SmallEpsilon);
+        var logP = LogRate(p);
         T sum = Engine.TensorSum(Engine.TensorSubtract(p, Engine.TensorMultiply(actual.AsTensor(), logP)));
 
         return NumOps.Divide(sum, NumOps.FromDouble(predicted.Length));
@@ -110,14 +110,29 @@ public class PoissonLoss<T> : LossFunctionBase<T>
             return scalar;
         }
 
-        // Poisson = mean(predicted - target * log(predicted))
-        // Below the log floor only the linear prediction term contributes a gradient.
-        var logPred = SafeLogTensor(predicted, NumericalStabilityHelper.SmallEpsilon);
+        // Poisson = mean(predicted - target * log(predicted + LogOffset))
+        var logPred = LogRate(predicted);
         var targetLogPred = Engine.TensorMultiply(target, logPred);
         var result = Engine.TensorSubtract(predicted, targetLogPred);
         var allAxes = Enumerable.Range(0, result.Shape.Length).ToArray();
         return Engine.ReduceMean(result, allAxes, keepDims: false);
     }
+
+    // The offset inside the logarithm, as in PyTorch's poisson_nll_loss (log_input: false), whose default is 1e-8.
+    private const double LogOffset = 1e-8;
+
+    // log(rate + LogOffset). A rate is never negative, but an unbounded network output can be: there the logarithm goes on
+    // along its tangent at 0, so the loss stays finite and its gradient still pushes the output up to a valid rate.
+    private Tensor<T> LogRate(Tensor<T> rate)
+    {
+        var log = Engine.TensorLog(Engine.TensorAddScalar(
+            Engine.TensorClampMin(rate, NumOps.Zero), NumOps.FromDouble(LogOffset)));
+        var belowZero = Engine.ReLU(Engine.TensorNegate(rate));
+        return Engine.TensorSubtract(log, Engine.TensorMultiplyScalar(belowZero, NumOps.FromDouble(1.0 / LogOffset)));
+    }
+
+    private static double LogRate(double rate)
+        => rate < 0 ? Math.Log(LogOffset) + rate / LogOffset : Math.Log(rate + LogOffset);
 
     private bool CanUseDirectCpu()
     {
@@ -129,7 +144,6 @@ public class PoissonLoss<T> : LossFunctionBase<T>
 
     private static T ComputeMeanDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> ySpan)
     {
-        const double eps = NumericalStabilityHelper.SmallEpsilon;
         int n = pSpan.Length;
         double sum = 0.0;
         if (typeof(T) == typeof(double))
@@ -139,8 +153,7 @@ public class PoissonLoss<T> : LossFunctionBase<T>
             for (int i = 0; i < n; i++)
             {
                 double p = Unsafe.Add(ref pRef, i);
-                double pSafe = p < eps ? eps : p;
-                sum += p - Unsafe.Add(ref yRef, i) * Math.Log(pSafe);
+                sum += p - Unsafe.Add(ref yRef, i) * LogRate(p);
             }
 
             double res = sum / n;
@@ -148,14 +161,12 @@ public class PoissonLoss<T> : LossFunctionBase<T>
         }
         else
         {
-            float epsF = (float)eps;
             ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
             ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
             for (int i = 0; i < n; i++)
             {
                 float p = Unsafe.Add(ref pRef, i);
-                double pSafe = p < epsF ? epsF : p;
-                sum += p - Unsafe.Add(ref yRef, i) * Math.Log(pSafe);
+                sum += p - Unsafe.Add(ref yRef, i) * LogRate(p);
             }
 
             float res = (float)(sum / n);

@@ -86,13 +86,16 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
 
     private T _anomalyThreshold;
     private bool _hasAnomalyThreshold;
+
+    // Files written before the flag existed carry only the threshold, which was zero without a calibration.
+    private bool HasAnomalyThreshold => _hasAnomalyThreshold || !NumOps.Equals(_anomalyThreshold, NumOps.Zero);
     private T _residualStdDev;
     private T _residualMean;
 
     // The format of this model's saved state, written after the base payload (SerializeCore). Earlier payloads carry no
     // marker; their coefficients belong to a different curve.
     internal const int StateFormatMarker = 0x50525048; // "PRPH"
-    internal const int CurrentStateFormat = 2;
+    internal const int CurrentStateFormat = 3;
 
     /// <summary>
     /// Initializes a new instance of the model.
@@ -307,7 +310,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         }
 
         double[] times = Enumerable.Range(history.Length, steps)
-            .Select(step => HasTimeAxis ? TimeAxisValueAt(step) : design.Start + design.Spacing * step).ToArray();
+            .Select(step => HasTimeAxis ? TimeAxisValueAt(step) : design.Origin + design.Spacing * step).ToArray();
         return Guarded(Forecaster(design).Predict(design.Prepare(new[] { times })).Value);
     }
 
@@ -392,7 +395,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     /// <exception cref="InvalidOperationException"><c>EnableAnomalyDetection</c> is off, or the model is not trained.</exception>
     public T GetAnomalyThreshold()
     {
-        if (!_prophetOptions.EnableAnomalyDetection || !_hasAnomalyThreshold)
+        if (!_prophetOptions.EnableAnomalyDetection || !HasAnomalyThreshold)
         {
             throw new InvalidOperationException("Anomaly detection was not enabled. Set EnableAnomalyDetection = true in ProphetOptions and train the model.");
         }
@@ -416,7 +419,11 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     {
         base.RegisterState(state);
         // A file saved before the flag existed must not inherit a previous fit's threshold.
-        state.ResetWhenAbsent("ProphetModel._hasAnomalyThreshold", () => _hasAnomalyThreshold = false);
+        state.ResetWhenAbsent("ProphetModel._hasAnomalyThreshold", () =>
+        {
+            _hasAnomalyThreshold = false;
+            _anomalyThreshold = NumOps.Zero;
+        });
     }
 
     /// <inheritdoc/>
@@ -485,7 +492,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     }
 
     /// <summary>
-    /// Reads the current state format only. An earlier one held the coefficients of a different curve, so it is refused and
+    /// Reads the current state format only. An earlier one held the coefficients of a different curve, or no origin of the time axis, so it is refused and
     /// the model must be trained and saved again.
     /// </summary>
     /// <exception cref="InvalidDataException">The payload is not in the current state format.</exception>
@@ -501,7 +508,8 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         {
             throw new InvalidDataException(
                 $"This {GetType().Name} was saved in state format {format}; only format {CurrentStateFormat} can be loaded. " +
-                "Earlier versions fitted a different curve, whose coefficients would give wrong forecasts here. Train the model and save it again.");
+                "Earlier versions fitted a different curve or saved its time axis in another layout, which would give wrong forecasts here. " +
+                "Train the model and save it again.");
         }
 
         var changepoints = new double[ProphetDesign.ReadCount(reader)];

@@ -7,8 +7,6 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Generative;
@@ -33,17 +31,20 @@ namespace AiDotNet.VisionLanguage.Generative;
 /// paper settings.</para>
 /// </remarks>
 /// <example>
+/// <para>Encode one RGB image as an embedding with a small, randomly initialized native PaLI3 model.</para>
 /// <code>
-/// // Create a PaLI-3 model for efficient vision-language understanding
-/// // with SigLIP ViT encoder for smaller, faster, stronger performance
+/// var options = new PaLI3Options
+/// {
+///     ImageSize = 28, VisionDim = 16, DecoderDim = 16,
+///     NumVisionLayers = 1, NumDecoderLayers = 2, NumHeads = 2
+/// };
 /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
-///     inputType: InputType.TwoDimensional,
-///     taskType: NeuralNetworkTaskType.ImageClassification,
-///     inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: 512);
-///
-/// var model = new PaLI3&lt;double&gt;(architecture, new PaLI3Options());
-/// var image = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB, the architecture's input size
-/// Tensor&lt;double&gt; caption = model.GenerateFromImage(image, "Describe this image.");
+///     inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.Embedding,
+///     inputHeight: options.ImageSize, inputWidth: options.ImageSize, inputDepth: 3, outputSize: options.DecoderDim);
+/// using var model = new PaLI3&lt;double&gt;(architecture, options);
+/// model.SetTrainingMode(false);
+/// var image = Tensor&lt;double&gt;.CreateRandom(1, 3, options.ImageSize, options.ImageSize);
+/// Tensor&lt;double&gt; embedding = model.EncodeImage(image);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -65,7 +66,6 @@ public partial class PaLI3<T> : VisionLanguageModelBase<T>, IGenerativeVisionLan
     private readonly PaLI3Options _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -90,7 +90,6 @@ public partial class PaLI3<T> : VisionLanguageModelBase<T>, IGenerativeVisionLan
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -109,7 +108,6 @@ public partial class PaLI3<T> : VisionLanguageModelBase<T>, IGenerativeVisionLan
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -148,6 +146,7 @@ public partial class PaLI3<T> : VisionLanguageModelBase<T>, IGenerativeVisionLan
     /// (5) Classification token pooling: SigLIP uses sigmoid per-pair scoring
     ///     rather than softmax over full batch, enabling efficient scaling.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -155,28 +154,7 @@ public partial class PaLI3<T> : VisionLanguageModelBase<T>, IGenerativeVisionLan
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        // Step 1: SigLIP ViT encoder (sigmoid-based contrastive pretraining)
-        var encoderOut = TokenizeIfNCHW(p);
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            encoderOut = Layers[i].Forward(encoderOut);
-
-        // Step 2: Tokenize task-prefixed prompt
-        Tensor<T>? promptTokens = null;
-        if (prompt is not null)
-            promptTokens = TokenizeText(prompt);
-
-        // Step 3: Build prepended sequence [visual_tokens | task_prefix | text_tokens]
-        // PaLI-3 prepends SigLIP visual tokens to text and feeds through decoder
-        var decoderInput = encoderOut;
-        if (promptTokens is not null)
-            decoderInput = FusePromptTokens(encoderOut, promptTokens);
-
-        // Step 4: Text decoder (prefix LM) generates output
-        var output = decoderInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
+        throw TextUnavailable();
     }
 
     protected override void InitializeLayers()
@@ -213,16 +191,6 @@ public partial class PaLI3<T> : VisionLanguageModelBase<T>, IGenerativeVisionLan
             + (_options.VisionDim != _options.DecoderDim ? 1 : 0);
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        var tokens = TokenIdsToTensor(encoding.TokenIds, seqLen);
-        return tokens;
-    }
-
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
@@ -255,26 +223,6 @@ public partial class PaLI3<T> : VisionLanguageModelBase<T>, IGenerativeVisionLan
     // _patchEmbed is discovered as a single-layer member and surfaced automatically.
     // Removed under AIDN082.
 
-    /// <summary>
-    /// Lazily creates _patchEmbed when the incoming parameter vector is
-    /// longer than the layer-sum, indicating the saved model was trained
-    /// in vision mode. Builds it by running a probe NCHW tensor through
-    /// the helper, which constructs and weight-allocates the conv. Idempotent.
-    /// </summary>
-    private void EnsurePatchEmbedForParameterVector(int paramVectorLength)
-    {
-        if (_patchEmbed is not null)
-            return;
-        int layerSum = 0;
-        foreach (var l in Layers)
-            layerSum += (int)l.ParameterCount;
-        if (paramVectorLength <= layerSum)
-            return;
-
-        var probe = new Tensor<T>(new[] { 1, 3, _options.ImageSize, _options.ImageSize });
-        TokenizeIfNCHW(probe);
-    }
-
     // ParameterCount restated a fold the base now derives from generated component registration.
     // Removed under AIDN082.
     // GetParameters restated a fold the base now derives from generated component registration.
@@ -305,10 +253,6 @@ public partial class PaLI3<T> : VisionLanguageModelBase<T>, IGenerativeVisionLan
         m.AdditionalInfo["GenerativeType"] = _options.ArchitectureType.ToString();
         return m;
     }
-
-
-
-
 
     private void ThrowIfDisposed()
     {

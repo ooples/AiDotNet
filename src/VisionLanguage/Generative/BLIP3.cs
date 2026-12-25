@@ -7,8 +7,6 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Generative;
@@ -62,7 +60,6 @@ public partial class BLIP3<T> : VisionLanguageModelBase<T>, IGenerativeVisionLan
     private readonly BLIP3Options _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -93,7 +90,6 @@ public partial class BLIP3<T> : VisionLanguageModelBase<T>, IGenerativeVisionLan
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -113,7 +109,6 @@ public partial class BLIP3<T> : VisionLanguageModelBase<T>, IGenerativeVisionLan
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -156,6 +151,7 @@ public partial class BLIP3<T> : VisionLanguageModelBase<T>, IGenerativeVisionLan
     ///     interleaved with text tokens for flexible multimodal generation,
     /// (4) LLM decoder (Phi-3) generates text conditioned on interleaved visual+text.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -163,32 +159,7 @@ public partial class BLIP3<T> : VisionLanguageModelBase<T>, IGenerativeVisionLan
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        // Step 1: Vision encoder
-        var visionOut = p;
-        foreach (var l in Layers)
-            visionOut = l.Forward(visionOut);
-
-        // Step 2: Scaled Q-Former cross-attention
-        var qFormerOut = visionOut;
-        foreach (var l in _qFormerLayers)
-            qFormerOut = l.Forward(qFormerOut);
-
-        // Step 3: Tokenize prompt for interleaved sequence
-        Tensor<T>? promptTokens = null;
-        if (prompt is not null)
-            promptTokens = TokenizeText(prompt);
-
-        // Step 4: Concatenate Q-Former output with prompt tokens for LLM decoder
-        var decoderInput = qFormerOut;
-        if (promptTokens is not null)
-            decoderInput = FusePromptTokens(qFormerOut, promptTokens);
-
-        // Step 5: LLM decoder generates output
-        var output = decoderInput;
-        foreach (var l in _decoderLayers)
-            output = l.Forward(output);
-
-        return output;
+        throw TextUnavailable();
     }
 
     protected override void InitializeLayers()
@@ -250,16 +221,6 @@ public partial class BLIP3<T> : VisionLanguageModelBase<T>, IGenerativeVisionLan
         RegisterAuxiliaryEncoderStream(_decoderLayers);
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        var tokens = TokenIdsToTensor(encoding.TokenIds, seqLen);
-        return tokens;
-    }
-
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
@@ -300,10 +261,6 @@ public partial class BLIP3<T> : VisionLanguageModelBase<T>, IGenerativeVisionLan
         m.AdditionalInfo["GenerativeType"] = _options.ArchitectureType.ToString();
         return m;
     }
-
-
-
-
 
     private void ThrowIfDisposed()
     {

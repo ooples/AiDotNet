@@ -17,11 +17,12 @@ internal sealed class OpenVocabLayerFactory<T>
 {
     private readonly List<LayerBase<T>> _layers;
     private readonly Random _random;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal OpenVocabLayerFactory(IEngine engine, List<LayerBase<T>> layers, Random random)
     {
-        _engine = engine ?? throw new ArgumentNullException(nameof(engine));
+        _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         _layers = layers ?? throw new ArgumentNullException(nameof(layers));
         _random = random ?? throw new ArgumentNullException(nameof(random));
     }

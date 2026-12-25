@@ -53,13 +53,14 @@ internal static class T5RelativePosition
 /// </summary>
 internal sealed class T5Attention<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _heads;
     private readonly int _keyValueDim;
 
     public T5Attention(IEngine engine, List<LayerBase<T>> layers, int modelDim, int heads, int keyValueDim, double dropout)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _heads = heads;
         _keyValueDim = keyValueDim;
         DropoutRate = dropout;
@@ -135,12 +136,13 @@ internal sealed class T5Attention<T>
 /// <c>wo · dropout(gelu(wi_0 · x) ⊙ wi_1 · x)</c> (<c>T5DenseGatedActDense</c>, GELU's tanh form).</summary>
 internal sealed class T5Block<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private double _dropout;
 
     public T5Block(IEngine engine, List<LayerBase<T>> layers, T5Configuration c, bool decoder)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dropout = c.Dropout;
         SelfNorm = T5Attention<T>.Own(layers, new RMSNormalizationLayer<T>(c.ModelDim, c.LayerNormEpsilon));
         SelfAttention = new T5Attention<T>(engine, layers, c.ModelDim, c.Heads, c.KeyValueDim, c.Dropout);
@@ -224,12 +226,13 @@ internal sealed class T5Block<T>
 /// </summary>
 internal sealed class T5Seq2Seq<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
     public T5Seq2Seq(IEngine engine, List<LayerBase<T>> layers, T5Configuration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         DropoutRate = configuration.Dropout;
         var c = configuration;
@@ -839,11 +842,12 @@ internal sealed class T5Seq2Seq<T>
 internal sealed class T5DecoderOnly<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public T5DecoderOnly(IEngine engine, List<LayerBase<T>> layers, T5Configuration configuration)
     {
-        _engine = engine ?? throw new ArgumentNullException(nameof(engine));
+        _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         Configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         var c = configuration;
         Embedding = T5Attention<T>.Own(layers, new TiedEmbeddingLayer<T>(c.VocabularySize, c.ModelDim));

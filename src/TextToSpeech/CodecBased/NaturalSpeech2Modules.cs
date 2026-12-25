@@ -126,14 +126,15 @@ internal static class Ns2Ops
 internal sealed class Ns2Attention<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dim, _heads;
     private readonly double _dropout;
 
     public Ns2Attention(IEngine engine, List<LayerBase<T>> layers, Random random, int dim, int heads, double dropout = 0)
     {
         if (dim % heads != 0) throw new ArgumentException($"The attention width {dim} must divide by its {heads} heads.");
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = dim;
         _heads = heads;
         _dropout = dropout;
@@ -171,12 +172,13 @@ internal sealed class Ns2Attention<T>
 /// </summary>
 internal sealed class Ns2Norm<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dim;
 
     public Ns2Norm(IEngine engine, List<LayerBase<T>> layers, Random random, int dim, bool styleAdaptive)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = dim;
         if (styleAdaptive)
         {

@@ -19,12 +19,13 @@ namespace AiDotNet.TextToSpeech.MultiModal;
 internal sealed class SpiritLmStyleEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public SpiritLmStyleEncoder(IEngine engine, List<LayerBase<T>> layers, HubertConfiguration configuration, int projection = 256, int styles = 100,
         int poolSize = 50)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Network = new HubertNetwork<T>(engine, layers, configuration);
         ProjectionWidth = projection;
         Styles = styles;

@@ -8,7 +8,7 @@ namespace AiDotNet.Models;
 
 public static partial class CloneEngine
 {
-    private static object ConstructFromBindings(Type type, ClonePlan plan, object source)
+    private static object ConstructFromBindings(Type type, ClonePlan plan, object source, bool asBuilt, ref bool replaced)
     {
         foreach (var candidate in plan.ConstructorBindings)
         {
@@ -23,6 +23,8 @@ public static partial class CloneEngine
                     available = false;
                     break;
                 }
+                else
+                    originalArguments[i] = BuiltValue(originalArguments[i], asBuilt, ref replaced);
             }
             if (!available) continue;
 

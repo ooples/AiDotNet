@@ -53,13 +53,14 @@ internal static class StagedEncoder
 /// <remarks>The per-stage <c>nn.Linear</c> over tokens is a 1×1 convolution with a bias on the map.</remarks>
 internal sealed class SegFormerHead<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public SegFormerHead(IEngine engine, List<LayerBase<T>> layers, int[] inputChannels, int embedDim, int classes,
         double dropout = 0.1)
     {
         if (inputChannels is null || inputChannels.Length != 4) throw new ArgumentException("SegFormer's head reads four stages.", nameof(inputChannels));
-        _engine = engine;
+        _constructionEngine = engine;
         LayerBase<T> Own(LayerBase<T> layer)
         {
             layers.Add(layer);

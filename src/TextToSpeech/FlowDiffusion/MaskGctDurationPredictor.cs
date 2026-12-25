@@ -20,12 +20,13 @@ namespace AiDotNet.TextToSpeech.FlowDiffusion;
 internal sealed class MaskGctDurationPredictor<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _hidden;
 
     public MaskGctDurationPredictor(IEngine engine, List<LayerBase<T>> owner, MaskGctTransformerConfiguration backbone, int phones, Random initialization)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _hidden = backbone.Hidden;
         Phones = phones;
         Phone = new TiedEmbeddingLayer<T>(phones, _hidden);

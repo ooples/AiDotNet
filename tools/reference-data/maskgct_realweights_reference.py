@@ -1,7 +1,6 @@
 """Real-weights reference for MaskGCT: the released checkpoints (amphion/MaskGCT at 265c6ce, facebook/w2v-bert-2.0,
 Amphion's wav2vec2bert_stats.pt) run by the release's own classes in float64 on the release's prompt (its first three
-seconds, mixed to mono as librosa.load does): the prompt resampled to 16 and 24 kHz (librosa.load's soxr_hq, which
-SoxrResamplerReferenceTests covers), its semantic
+seconds, mixed to mono as librosa.load does): the prompt resampled to 16 and 24 kHz (librosa.load's soxr_hq), its semantic
 tokens (extract_features, w2v-BERT's 17th hidden state with the mask, the statistics, RepCodec), its acoustic codes and
 the audio decoded from them, and one forward of each generator on those tokens (the text-to-semantic model on phones of
 the prompt's transcript with half the target masked at t = 0.5, the full acoustic model on layer 3 the same way) — the

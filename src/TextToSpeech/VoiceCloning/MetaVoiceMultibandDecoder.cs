@@ -10,7 +10,8 @@ namespace AiDotNet.TextToSpeech.VoiceCloning;
 /// four independent diffusion processes, fitted processor inversion and 32-band re-equalization.</summary>
 internal sealed class MetaVoiceMultibandDecoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly EnCodec<T> _codec;
     private readonly MetaVoiceDiffusionUnet<T>?[] _models = new MetaVoiceDiffusionUnet<T>?[4];
     private readonly MetaVoiceBandProcessor<T>?[] _processors = new MetaVoiceBandProcessor<T>?[4];
@@ -21,7 +22,7 @@ internal sealed class MetaVoiceMultibandDecoder<T>
 
     internal MetaVoiceMultibandDecoder(IEngine engine, EnCodec<T> trainedCodec)
     {
-        _engine = engine; _codec = trainedCodec;
+        _constructionEngine = engine; _codec = trainedCodec;
         _schedule = new MetaVoiceDiffusionSchedule<T>(engine, MetaVoiceDiffusionBetas.CreateReleaseSchedule());
         _equalizer = new MetaVoiceBandFilters<T>(engine, 32);
     }
@@ -36,12 +37,12 @@ internal sealed class MetaVoiceMultibandDecoder<T>
         bool Band(string name) => name.StartsWith(prefix + "model_state.", StringComparison.Ordinal) ||
             name.StartsWith(prefix + "processor_state.", StringComparison.Ordinal);
         using var file = TorchCheckpointFile.Open(checkpoint, strictAxes: true, include: Band);
-        var model = new MetaVoiceDiffusionUnet<T>(_engine);
+        var model = new MetaVoiceDiffusionUnet<T>(_constructionEngine);
         model.LoadTorch(file.WithPrefix(prefix + "model_state."));
         MetaVoiceBandProcessor<T>? processor = null;
         if (band >= 2)
         {
-            processor = new MetaVoiceBandProcessor<T>(_engine, band == 2 ? .4 : .75);
+            processor = new MetaVoiceBandProcessor<T>(_constructionEngine, band == 2 ? .4 : .75);
             var fitted = new Dictionary<string, double[]>(StringComparer.Ordinal);
             processor.LoadTorch((name, shape) =>
             {
@@ -102,7 +103,7 @@ internal sealed class MetaVoiceMultibandDecoder<T>
         if (band >= 2)
         {
             if (fitted is null) throw new InvalidDataException("A fitted processor is required for the upper bands.");
-            processor = new MetaVoiceBandProcessor<T>(_engine, band == 2 ? .4 : .75);
+            processor = new MetaVoiceBandProcessor<T>(_constructionEngine, band == 2 ? .4 : .75);
             processor.LoadTorch((name, shape) =>
             {
                 if (!fitted.TryGetValue(name, out var values) || values.Length != shape.Aggregate(1, (a, b) => checked(a * b)))

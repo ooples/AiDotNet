@@ -1,5 +1,5 @@
+using AiDotNet.Helpers;
 using System.Collections.Generic;
-using AiDotNet.Audio.Resampling;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.TextToSpeech.CodecBased;
@@ -10,7 +10,8 @@ namespace AiDotNet.TextToSpeech.VoiceCloning;
 /// <summary>Shared waveform analysis and neural tone-color conversion for both OpenVoice releases.</summary>
 internal sealed class OpenVoiceNative<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _fft, _hop, _latent, _speakerChannels;
     private readonly DifferentiableMel<T> _analysis;
     private readonly OpenVoiceReferenceEncoder<T> _reference;
@@ -28,7 +29,7 @@ internal sealed class OpenVoiceNative<T>
         int[]? residualKernels = null, int[][]? residualDilations = null)
     {
         if (fft < 2 || hop <= 0 || hop > fft) throw new ArgumentOutOfRangeException(nameof(fft));
-        _engine = engine; _fft = fft; _hop = hop; _latent = latent; _speakerChannels = speakerChannels;
+        _constructionEngine = engine; _fft = fft; _hop = hop; _latent = latent; _speakerChannels = speakerChannels;
         _analysis = new DifferentiableMel<T>(engine, 22050, fft, hop, fft, 80, 0, 11025);
         _reference = new OpenVoiceReferenceEncoder<T>(engine, fft / 2 + 1, speakerChannels);
         _converter = new OpenVoiceConverterCore<T>(engine, fft / 2 + 1, latent, hidden, speakerChannels, versionTwo,
@@ -102,7 +103,7 @@ internal sealed class OpenVoiceNative<T>
     internal static Tensor<T> Resample(Tensor<T> audio, int inputRate)
     {
         if (inputRate == 22050) return audio;
-        var values = SoxrResampler.LibrosaResample(ConversionsHelper.ToDoubles<T>(audio.ToArray()), inputRate, 22050);
+        var values = AudioHelper<double>.ResampleSamples(ConversionsHelper.ToDoubles<T>(audio.ToArray()), inputRate, 22050);
         return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { values.Length });
     }
 

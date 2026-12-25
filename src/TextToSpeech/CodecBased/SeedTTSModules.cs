@@ -10,7 +10,8 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 internal sealed class SeedTTSSpeechTokenizer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SeedTTSOptions _options;
     private readonly DacEncoder<T> _analysis;
     internal FactorizedVectorQuantizerLayer<T> Quantizer { get; }
@@ -18,7 +19,7 @@ internal sealed class SeedTTSSpeechTokenizer<T>
 
     public SeedTTSSpeechTokenizer(IEngine engine, List<LayerBase<T>> layers, SeedTTSOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         int start = layers.Count;
         _analysis = new DacEncoder<T>(engine, options.TokenizerChannels, options.CodecRates, options.AcousticDimension, layers);
@@ -79,7 +80,8 @@ internal sealed class SeedTTSSpeechTokenizer<T>
 internal sealed class SeedTTSTokenLanguageModel<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SeedTTSOptions _options;
     private readonly LlamaNetwork<T> _transformer;
     private readonly DropoutLayer<T> _inputDropout;
@@ -88,7 +90,7 @@ internal sealed class SeedTTSTokenLanguageModel<T>
 
     public SeedTTSTokenLanguageModel(IEngine engine, List<LayerBase<T>> layers, SeedTTSOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         _speechBos = options.CodebookSize;
         _speechEos = options.CodebookSize + 1;
@@ -241,7 +243,8 @@ internal sealed class SeedTTSTokenLanguageModel<T>
 internal sealed class SeedTTSTokenDiffusion<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SeedTTSOptions _options;
     private readonly TiedEmbeddingLayer<T> _tokens;
     private readonly FullyConnectedLayer<T> _noisyInput;
@@ -254,7 +257,7 @@ internal sealed class SeedTTSTokenDiffusion<T>
 
     public SeedTTSTokenDiffusion(IEngine engine, List<LayerBase<T>> layers, SeedTTSOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         if (options.DiffusionTrainingSteps < 2 || options.DiffusionSteps < 1 ||
             options.DiffusionSteps > options.DiffusionTrainingSteps ||
@@ -423,14 +426,15 @@ internal sealed class SeedTTSTokenDiffusion<T>
 /// <summary>Separately trained convolutional DAC-family acoustic vocoder, as cited in Seed-TTS section 2.</summary>
 internal sealed class SeedTTSAcousticVocoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SeedTTSOptions _options;
     private readonly DacDecoder<T> _waveform;
     internal IReadOnlyList<LayerBase<T>> Layers { get; }
 
     public SeedTTSAcousticVocoder(IEngine engine, List<LayerBase<T>> layers, SeedTTSOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         int start = layers.Count;
         _waveform = new DacDecoder<T>(engine, options.AcousticDimension, options.VocoderHiddenDimension,
