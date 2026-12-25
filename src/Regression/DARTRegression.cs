@@ -213,7 +213,7 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
         var tree = _trees[t];
         double weight = sign * NumOps.ToDouble(_treeWeights[t]);
         var answers = DecisionTreeRegression<T>.ToDoubles(
-            new Vector<T>(Enumerable.Range(0, values.Length).Select(i => PredictTree(tree, x, i))));
+            new Vector<T>(Enumerable.Range(0, values.Length).Select(i => PredictTree(tree, x, i, gates: null))));
         for (int i = 0; i < values.Length; i++)
         {
             values[i] += weight * answers[i];
