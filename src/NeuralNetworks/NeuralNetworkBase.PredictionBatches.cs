@@ -70,12 +70,15 @@ public abstract partial class NeuralNetworkBase<T>
 
     /// <summary>
     /// The rows per batch <paramref name="input"/> is predicted in, or null when it takes one pass: it fits one batch, its
-    /// first axis isn't known to be the batch, its rows may influence each other, or something records this forward.
+    /// first axis isn't known to be the batch, its rows may influence each other, the model chooses its next step from
+    /// computed values, or something records this forward.
     /// </summary>
     internal int? PredictionBatchRows(Tensor<T> input)
     {
         int rows = Math.Max(DefaultPredictionBatchSize, _largestTrainedBatch);
         if (input is null || input.Rank < 2 || input.Shape[0] <= rows) return null;
+        // How long the answer gets can depend on all rows together, and answers of different lengths don't join.
+        if (ChoosesNextStepWhilePredicting) return null;
         if (ReferenceEquals(t_batchSizeChosenFor, this) || ReferenceEquals(t_callerArena.Owner, this)
             || AuxiliaryInput is not null || t_differentiablePredict || GradientRecording.IsRecording<T>()
             || GraphMode.IsActive || GraphCaptureCompatibility.IsActive || Graph.LayerForwardObserver<T>.Current is not null)

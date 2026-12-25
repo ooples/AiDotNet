@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Configuration;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
+using AiDotNet.Inference;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
@@ -136,5 +138,122 @@ public class PredictInBatchesByDefaultTests
             new DenseLayer<float>(2, new IdentityActivation<float>() as IActivationFunction<float>)));
         Assert.Equal(NeuralNetworkBase<float>.DefaultPredictionBatchSize, dense.PredictionBatchRows(input));
         Assert.Null(dense.PredictionBatchRows(Values(8, 32, 8)));
+    }
+
+    /// <summary>
+    /// The compiled prediction gives every row the answer it gets alone: from a plan, from a model that never uses one,
+    /// and from a model whose plan a later batch proves wrong.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public void CompiledPrediction_InBatches_EqualsRowByRow(bool readsValues, bool declaresIt)
+    {
+        var network = new RowScalingNetwork(readsValues, declaresIt);
+        var input = Values(8, Rows, 6);
+        var expected = RowByRow(network, input);
+        var predictor = new CompiledNeuralPredictor<float>(network, JitCompilationConfig.Default);
+        // A model that declares its choices keeps one pass, the others are split.
+        Assert.Equal(declaresIt, network.PredictionBatchRows(input) is null);
+
+        for (int repeat = 0; repeat < 2; repeat++)
+        {
+            var actual = predictor.Predict(new[] { input })[0];
+            Assert.Equal(new[] { Rows, 2 }, actual.Shape.ToArray());
+            for (int row = 0; row < Rows; row++)
+                for (int column = 0; column < 2; column++)
+                    Assert.Equal(expected[row][column], actual[row, column], 4);
+        }
+
+        // Only the model without choices of its own still has a plan.
+        Assert.Equal(!readsValues, predictor.Export(example: null) is not null);
+    }
+
+    /// <summary>
+    /// The longest row sets the length of the whole answer, so batches would come out at different lengths.
+    /// </summary>
+    [Fact]
+    public void AnswerWhoseLengthDependsOnTheInput_EqualsRowByRow()
+    {
+        var network = new RepeatingNetwork();
+        var input = new Tensor<float>(new[] { Rows, 2 });
+        for (int row = 0; row < Rows; row++)
+        {
+            input[row, 0] = 1 + (row / 10); // how often the row's value is repeated
+            input[row, 1] = row;
+        }
+
+        var expected = RowByRow(network, input);
+        Assert.Equal(1, expected[0].Length);
+        Assert.Equal(7, expected[Rows - 1].Length);
+        var predictor = new CompiledNeuralPredictor<float>(network, JitCompilationConfig.Default);
+
+        foreach (var actual in new[] { network.Predict(input), predictor.Predict(new[] { input })[0] })
+        {
+            Assert.Equal(new[] { Rows, 7 }, actual.Shape.ToArray());
+            for (int row = 0; row < Rows; row++)
+                for (int column = 0; column < 7; column++)
+                    Assert.Equal(column < expected[row].Length ? expected[row][column] : 0f, actual[row, column]);
+        }
+    }
+
+    private static float[][] RowByRow(NeuralNetworkBase<float> network, Tensor<float> input)
+    {
+        var answers = new float[input.Shape[0]][];
+        for (int row = 0; row < answers.Length; row++)
+        {
+            var single = new Tensor<float>(new[] { 1, input.Shape[1] });
+            for (int i = 0; i < input.Shape[1]; i++) single[0, i] = input[row, i];
+            answers[row] = network.Predict(single).ToArray();
+        }
+
+        return answers;
+    }
+
+    // Optionally scales each row by a factor read from its values, which a traced plan holds as a constant.
+    private sealed class RowScalingNetwork : NeuralNetwork<float>
+    {
+        private readonly bool _readsValues, _declaresIt;
+
+        internal RowScalingNetwork(bool readsValues, bool declaresIt)
+            : base(Flat(6,
+                new DenseLayer<float>(5, new ReLUActivation<float>() as IActivationFunction<float>),
+                new DenseLayer<float>(2, new IdentityActivation<float>() as IActivationFunction<float>)))
+            => (_readsValues, _declaresIt) = (readsValues, declaresIt);
+
+        internal override bool ChoosesNextStepWhilePredicting => _declaresIt;
+
+        private protected override bool RowsPredictIndependently(int sampleRank) => LayersKeepRowsApart(sampleRank);
+
+        protected override Tensor<float> PredictCore(Tensor<float> input)
+        {
+            var output = base.PredictCore(input);
+            if (!_readsValues) return output;
+            var factors = new Tensor<float>(new[] { input.Shape[0], 2 });
+            for (int row = 0; row < input.Shape[0]; row++) factors[row, 0] = factors[row, 1] = input[row, 0] > 0 ? 2 : -1;
+            return Engine.TensorMultiply(output, factors);
+        }
+    }
+
+    // Repeats each row's second value as often as its first says, padded to the longest row, as speech models do.
+    private sealed class RepeatingNetwork : NeuralNetwork<float>
+    {
+        internal RepeatingNetwork()
+            : base(Flat(2, new DenseLayer<float>(2, new IdentityActivation<float>() as IActivationFunction<float>))) { }
+
+        internal override bool ChoosesNextStepWhilePredicting => true;
+
+        private protected override bool RowsPredictIndependently(int sampleRank) => true;
+
+        protected override Tensor<float> PredictCore(Tensor<float> input)
+        {
+            int longest = 0;
+            for (int row = 0; row < input.Shape[0]; row++) longest = Math.Max(longest, (int)input[row, 0]);
+            var output = new Tensor<float>(new[] { input.Shape[0], longest });
+            for (int row = 0; row < input.Shape[0]; row++)
+                for (int column = 0; column < (int)input[row, 0]; column++) output[row, column] = input[row, 1];
+            return output;
+        }
     }
 }

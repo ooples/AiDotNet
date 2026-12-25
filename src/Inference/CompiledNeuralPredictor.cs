@@ -27,6 +27,9 @@ namespace AiDotNet.Inference;
 /// the eager forward.</item>
 /// <item>The eager forward.</item>
 /// </list>
+/// <para>A model that chooses its next step from computed values (<see cref="NeuralNetworkBase{T}.ChoosesNextStepWhilePredicting"/>)
+/// always takes the eager forward. For every other model, the first input that differs from the traced one and its
+/// reversed copy is also run eagerly, once per program or captured shape, and a plan that disagrees is dropped.</para>
 /// </remarks>
 internal sealed class CompiledNeuralPredictor<T>
 {
@@ -36,6 +39,14 @@ internal sealed class CompiledNeuralPredictor<T>
     private ProgramPackage? _package;
     private bool _programDisabled;
     private Tensor<T>? _example;
+
+    // The input the program was traced on, until an input the trace did not check has confirmed the program. A program
+    // loaded with a model has no traced input, so its first input confirms it.
+    private bool _programConfirmed;
+    private T[]? _programTracedValues;
+    // Set when a program disagreed with the eager forward: no plan of this model is trusted again.
+    private volatile bool _planDisagreed;
+    private int _uncompiledReported;
 
     private readonly CompiledModelCache<T> _cache = new();
 
@@ -58,6 +69,8 @@ internal sealed class CompiledNeuralPredictor<T>
         internal readonly object Gate = new();
         internal readonly JitValueStability<T> Stability = new();
         internal Tensor<T>? StagedInput;
+        internal T[]? TracedValues;
+        internal volatile bool Confirmed;
     }
 
     private sealed class ParameterMutationStamp
@@ -189,8 +202,10 @@ internal sealed class CompiledNeuralPredictor<T>
         return PredictInOnePass(inputs);
     }
 
+    // Asked for every batch: a batch can show that the plan traced on an earlier one answers wrongly.
     private Tensor<T>[] PredictInOnePass(Tensor<T>[] inputs)
     {
+        if (PredictsUncompiled()) return [EagerPredict(_model, inputs[0])];
         if (inputs.Length == 1 && TryProgram(inputs[0], out var programOutput)) return programOutput;
         return GraphCapturePredict(inputs[0]);
     }
@@ -206,11 +221,14 @@ internal sealed class CompiledNeuralPredictor<T>
         if (consumer is null) throw new ArgumentNullException(nameof(consumer));
         _config.ApplyToTensorCodec();
 
-        if (s_tryExecuteBorrowed is not null && TryProgramBorrowed(input, consumer))
-            return;
+        if (!PredictsUncompiled())
+        {
+            if (s_tryExecuteBorrowed is not null && TryProgramBorrowed(input, consumer))
+                return;
 
-        if (TryGraphCaptureBorrowed(input, consumer))
-            return;
+            if (TryGraphCaptureBorrowed(input, consumer))
+                return;
+        }
 
         var owned = Predict(new[] { input });
         if (owned.Length == 0)
@@ -232,6 +250,7 @@ internal sealed class CompiledNeuralPredictor<T>
     /// </summary>
     internal ProgramPackage? Export(Tensor<T>? example)
     {
+        if (PredictsUncompiled()) return null;
         lock (_programGate)
         {
             var sample = _example ?? example;
@@ -289,7 +308,26 @@ internal sealed class CompiledNeuralPredictor<T>
             try
             {
                 using var noGrad = new NoGradScope<T>();
-                return package.TryExecuteCompiled(AiDotNetEngine.Current, new[] { input }, out output);
+                if (!package.TryExecuteCompiled(AiDotNetEngine.Current, new[] { input }, out output)) return false;
+                if (_programConfirmed || (_programTracedValues is { } traced && IsTracedOrReversed(input, traced))) return true;
+
+                var reference = CaptureCompatiblePredict(_model, input);
+                if (Agrees(output[0], reference))
+                {
+                    _programConfirmed = true;
+                    _programTracedValues = null;
+                    return true;
+                }
+
+                _package = null;
+                _programDerivedStamp = null;
+                _programDisabled = true;
+                _planDisagreed = true;
+                System.Diagnostics.Trace.TraceWarning(
+                    $"Program tier disabled for {_model.GetType().FullName}: the compiled program answers differently from the " +
+                    "network on a new input, so it holds values of the input it was traced on. Predictions run uncompiled.");
+                output = new[] { reference };
+                return true;
             }
             catch (ArgumentException)
             {
@@ -340,6 +378,8 @@ internal sealed class CompiledNeuralPredictor<T>
             if (_package is null && !TryTrace(input, allowDerivedCaches: useDerivedCaches)) return false;
             if (_package is not { } package) return false;
             if (package.Program.InputDimensions[0].Count != input.Rank) return false;
+            // The owned path compares the program with the eager forward first.
+            if (!_programConfirmed) return false;
             bool consumerEntered = false;
             try
             {
@@ -427,6 +467,7 @@ internal sealed class CompiledNeuralPredictor<T>
                 throw new InvalidOperationException("the traced program names parameters the model does not have.");
             }
             _package = package;
+            if (!_programConfirmed) _programTracedValues = example.Contiguous().AsSpan().ToArray();
             _programDerivedStamp = derivedScope.HadCacheHits ? new ParameterMutationStamp(_model) : null;
             RecordBinding(traced);
             return true;
@@ -600,7 +641,29 @@ internal sealed class CompiledNeuralPredictor<T>
                         _graphDerivedStamp ??= new ParameterMutationStamp(_model);
                     }
                 }
-                if (stability.IsVerified) return new[] { ClonePlanOutput(plan.Execute()) };
+                if (stability.IsVerified)
+                {
+                    if (slot.Confirmed || (slot.TracedValues is { } traced && IsTracedOrReversed(input, traced)))
+                        return new[] { ClonePlanOutput(plan.Execute()) };
+
+                    var answer = ClonePlanOutput(plan.Execute());
+                    var expected = CaptureCompatiblePredict(_model, input);
+                    if (Agrees(answer, expected))
+                    {
+                        slot.Confirmed = true;
+                        slot.TracedValues = null;
+                        return new[] { answer };
+                    }
+
+                    if (stability.TryMarkPermanentlyDisabled())
+                    {
+                        _planDisagreed = true;
+                        System.Diagnostics.Trace.TraceWarning(
+                            $"JIT disabled for {_model.GetType().FullName}: the compiled plan answers differently from the network on " +
+                            "a new input, so it holds values of the input it was traced on. Predictions run uncompiled.");
+                    }
+                    return new[] { expected };
+                }
 
                 if (TryCreateReversedProbe(input, out var probe))
                 {
@@ -610,6 +673,7 @@ internal sealed class CompiledNeuralPredictor<T>
                     double probeDiscrepancy = MaxAbsoluteDifference(probeReplayed, probeReference);
                     if (probeDiscrepancy <= ValueStabilityTolerance)
                     {
+                        slot.TracedValues = input.Contiguous().AsSpan().ToArray();
                         stability.MarkVerified();
                         AiDotNetEngine.Current.TensorCopy(input.Contiguous(), staged);
                         return new[] { ClonePlanOutput(plan.Execute()) };
@@ -632,6 +696,7 @@ internal sealed class CompiledNeuralPredictor<T>
                 double discrepancy = MaxAbsoluteDifference(replayed, reference);
                 if (discrepancy <= ValueStabilityTolerance)
                 {
+                    slot.Confirmed = true;
                     stability.MarkVerified();
                     return new[] { replayed };
                 }
@@ -662,6 +727,52 @@ internal sealed class CompiledNeuralPredictor<T>
                 $"{ex.GetType().Name}: {ex.Message}");
             return new[] { EagerPredict(_model, input) };
         }
+    }
+
+    // Whether this model never runs a compiled plan: it declares so, or a plan was caught answering wrongly.
+    private bool PredictsUncompiled()
+    {
+        if (!_model.ChoosesNextStepWhilePredicting) return _planDisagreed;
+        if (System.Threading.Interlocked.Exchange(ref _uncompiledReported, 1) == 0)
+        {
+            System.Diagnostics.Trace.TraceInformation(
+                $"JIT disabled for {_model.GetType().FullName}: runs uncompiled on purpose, because it chooses its next step " +
+                "from computed values while predicting.");
+        }
+        return true;
+    }
+
+    private static bool IsTracedOrReversed(Tensor<T> input, T[] traced)
+    {
+        if (input.Length != traced.Length) return false;
+        var current = input.Contiguous().AsSpan().ToArray();
+        if (AllElementsEqual(current, traced)) return true;
+        Array.Reverse(current);
+        return AllElementsEqual(current, traced);
+    }
+
+    // Rounding grows with the size of the answers, so the tolerance does too.
+    private static bool Agrees(Tensor<T> answer, Tensor<T> expected)
+    {
+        if (!answer.Shape.ToArray().SequenceEqual(expected.Shape.ToArray())) return false;
+        var left = ConversionsHelper.ToDoubles<T>(answer.Contiguous().AsSpan());
+        var right = ConversionsHelper.ToDoubles<T>(expected.Contiguous().AsSpan());
+        double difference = 0, scale = 1;
+        for (int i = 0; i < left.Length; i++)
+        {
+            double a = left[i], b = right[i];
+            if (a.Equals(b))
+            {
+                if (!double.IsNaN(b) && !double.IsInfinity(b)) scale = Math.Max(scale, Math.Abs(b));
+                continue;
+            }
+
+            double distance = Math.Abs(a - b);
+            if (double.IsNaN(distance) || double.IsInfinity(distance)) return false;
+            difference = Math.Max(difference, distance);
+            scale = Math.Max(scale, Math.Abs(b));
+        }
+        return difference <= ValueStabilityTolerance * scale;
     }
 
     private static Tensor<T> EagerPredict(NeuralNetworkBase<T> model, Tensor<T> input)
@@ -703,7 +814,7 @@ internal sealed class CompiledNeuralPredictor<T>
 
     private bool TryGraphCaptureBorrowed(Tensor<T> input, Action<Tensor<T>> consumer)
     {
-        if (!_graphSlotsByShape.TryGetValue(input.Shape, out var slot) || !slot.Stability.IsVerified || slot.Stability.IsPermanentlyDisabled)
+        if (!_graphSlotsByShape.TryGetValue(input.Shape, out var slot) || !slot.Confirmed || !slot.Stability.IsVerified || slot.Stability.IsPermanentlyDisabled)
             return false;
 
         if (!IsBorrowedSlotCurrent(input.Shape, slot))

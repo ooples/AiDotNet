@@ -1763,6 +1763,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     private void SetLearningRate(double learningRate)
     {
         _currentLearningRate = learningRate;
+        _rateSetOverSchedule = false;
         CurrentLearningRate = NumOps.FromDouble(learningRate);
         if (_epochLrSchedule is not null) _epochLrSchedule.LearningRate = learningRate;
     }
@@ -3565,7 +3566,16 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         if (double.IsNaN(learningRate) || double.IsInfinity(learningRate) || learningRate < 0)
             throw new ArgumentOutOfRangeException(nameof(learningRate), learningRate, "The learning rate must be finite and non-negative.");
         SetLearningRate(learningRate);
+        _rateSetOverSchedule = _learningRateScheduler is not null;
     }
+
+    private bool _rateSetOverSchedule;
+
+    /// <summary>
+    /// The rate a trainer set in place of the schedule's, until the schedule steps again; null when the schedule's rate
+    /// holds. A compiled plan that evaluates the schedule itself cannot see it in the schedule.
+    /// </summary>
+    internal double? RateSetOverSchedule => _rateSetOverSchedule ? _currentLearningRate : null;
 
     /// <summary>
     /// Installs (or clears) the learning-rate scheduler on an already-constructed optimizer.

@@ -571,6 +571,9 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is the text's token ids; the result is the speech at
     /// <see cref="TtsModelOptions.SampleRate"/> in the voice's timbre (the release's <c>infer</c>: per segment, semantic
     /// tokens, their GPT latents, the flow's mel after the prompt, BigVGAN; segments joined by silence, the end faded).</remarks>

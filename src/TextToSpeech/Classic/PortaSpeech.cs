@@ -386,6 +386,9 @@ public partial class PortaSpeech<T> : TtsModelBase<T>, IAcousticModel<T>
     // ---------------------------------------------------------------- inference
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks>Inference (§3.4): encode, round the predicted word durations (× <see cref="PortaSpeechOptions.DurationScale"/>),
     /// align, sample the latent from the flow prior and decode the coarse mel; in the post-net phase the post-net then
     /// generates the fine mel from noise at temperature 0.8.</remarks>
