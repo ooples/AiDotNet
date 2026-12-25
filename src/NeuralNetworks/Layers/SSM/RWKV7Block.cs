@@ -579,17 +579,85 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         InitializeParameters();
     }
 
+    // Where the block stands in its stack: the reference's layer_id and n_layer. A block on its own is the first of one.
+    [AiDotNet.Attributes.Scratch]
+    private int _stackIndex;
+
+    [AiDotNet.Attributes.Scratch]
+    private int _stackCount = 1;
+
+    /// <summary>Tells a new block its place in a stack, on which the reference's starting ramps depend.</summary>
+    internal void SetStackPosition(int index, int count)
+    {
+        if (index < 0 || index >= count) throw new ArgumentOutOfRangeException(nameof(index));
+        _stackIndex = index;
+        _stackCount = count;
+        InitializeRamps();
+        if (_initializedWithoutSeed) _unseededInitFingerprint = ComputeParameterFingerprint(InitializedTensors());
+    }
+
+    /// <summary>
+    /// The starting values that depend on the channel and on the block's place in the stack (RWKV-LM,
+    /// RWKV-v7/train_temp/src/model.py): the token-shift mixes, the decay logit w0 and the in-context rate a0.
+    /// </summary>
+    private void InitializeRamps()
+    {
+        double fromFirst = _stackCount > 1 ? (double)_stackIndex / (_stackCount - 1) : 0.0;
+        double toLast = 1.0 - (double)_stackIndex / _stackCount;
+        var channel = Engine.TensorArange<double>(0.0, _modelDimension, 1.0);
+
+        // The reference stores x = 1 - (n/C)^p, the share of the PREVIOUS token (x + (shift(x) - x) * x_r). The mixes here
+        // are the share of the current token, (n/C)^p.
+        var ratio = Engine.TensorDivideScalar(channel, (double)_modelDimension);
+        void Mix(Tensor<T> mix, double power) => Engine.TensorCopy(Engine.TensorPower(ratio, power).Cast<T>(), mix);
+        Mix(_timeMixR, 0.2 * toLast);
+        Mix(_timeMixK, 0.7 * toLast);
+        Mix(_timeMixV, 0.7 * toLast);
+        Mix(_timeMixA, 0.9 * toLast);
+        Mix(_timeMixB, 0.9 * toLast);
+        Mix(_timeMixG, 0.2 * toLast);
+        Mix(_channelMixK, Math.Pow(toLast, 4));
+
+        // The ramps are evaluated in double and rounded to T once, as the reference does: w0 is a sum of terms near +/-6
+        // that cancels toward 0, so evaluating it in a narrow T such as Half loses ulps.
+        var fraction = _modelDimension > 1
+            ? Engine.TensorDivideScalar(channel, (double)(_modelDimension - 1))
+            : new Tensor<double>([_modelDimension]);
+
+        // zz is the channel's position within its head mapped to [-1, 1]; the head pattern repeats numHeads times.
+        Tensor<double> zz;
+        if (_headDimension > 1)
+        {
+            double halfSpan = (_headDimension - 1) / 2.0;
+            var inHead = Engine.TensorTile(Engine.TensorArange<double>(0.0, _headDimension, 1.0), [_numHeads]);
+            zz = Engine.TensorDivideScalar(Engine.TensorAddScalar(inHead, -halfSpan), halfSpan);
+        }
+        else
+        {
+            zz = new Tensor<double>([_modelDimension]);
+        }
+
+        var zigzag = Engine.TensorMultiply(zz, Engine.TensorAbs(zz));
+        double exponent = fromFirst > 0.0 ? 1.0 + Math.Pow(fromFirst, 0.3) : 1.0;
+        var curve = fromFirst > 0.0 ? Engine.TensorPower(fraction, exponent) : fraction;
+        Engine.TensorCopy(
+            Engine.TensorAdd(
+                Engine.TensorAddScalar(Engine.TensorMultiplyScalar(curve, 6.0), -6.0 + 0.5),
+                Engine.TensorMultiplyScalar(zigzag, 2.5)).Cast<T>(),
+            _aBias);
+
+        // a0 = -0.19 + 0.3 zigzag + 0.4 (n/(C-1) - 0.5)
+        var centred = _modelDimension > 1 ? Engine.TensorAddScalar(fraction, -0.5) : fraction;
+        Engine.TensorCopy(
+            Engine.TensorAdd(
+                Engine.TensorAddScalar(Engine.TensorMultiplyScalar(centred, 0.4), -0.19),
+                Engine.TensorMultiplyScalar(zigzag, 0.3)).Cast<T>(),
+            _bBias);
+    }
+
     private void InitializeParameters()
     {
-        T half = NumOps.FromDouble(0.5);
-
-        // Token shift mixing coefficients initialized to 0.5
-        _timeMixR.Fill(half);
-        _timeMixK.Fill(half);
-        _timeMixV.Fill(half);
-        _timeMixA.Fill(half);
-        _timeMixB.Fill(half);
-        _channelMixK.Fill(half);
+        InitializeRamps();
 
         // Channel index n = 0..C-1 and its fraction n/(C-1) (all zeros when C == 1), shared by the ramps below.
         // The ramps are evaluated in double and rounded to T once, as the reference does: w0 is a sum of
@@ -628,35 +696,12 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         // the same value gives ~0.85 on EVERY channel â€” uniform, long, and outside the spread the
         // architecture relies on to mix short- and long-range memory.
         //
-        // ratio_0_to_1 is layer_id/(n_layer-1) in the reference. This block does not receive a layer
-        // index, so the exponent uses ratio_0_to_1 = 0 (exponent 1, a linear ramp) â€” the reference's
-        // first-layer schedule. Threading a layer index through would let later layers use the
-        // steeper curve the reference gives them.
-        // zz is the channel's position within its head mapped to [-1, 1]; the head pattern repeats numHeads times.
-        Tensor<double> zz;
-        if (_headDimension > 1)
-        {
-            double halfSpan = (_headDimension - 1) / 2.0;
-            var inHead = Engine.TensorTile(Engine.TensorArange<double>(0.0, _headDimension, 1.0), [_numHeads]);
-            zz = Engine.TensorDivideScalar(Engine.TensorAddScalar(inHead, -halfSpan), halfSpan);
-        }
-        else
-        {
-            zz = new Tensor<double>([_modelDimension]);
-        }
-
-        var zigzag = Engine.TensorMultiply(zz, Engine.TensorAbs(zz));
-        Engine.TensorCopy(
-            Engine.TensorAdd(
-                Engine.TensorAddScalar(Engine.TensorMultiplyScalar(channelFraction, 6.0), -6.0 + 0.5),
-                Engine.TensorMultiplyScalar(zigzag, 2.5)).Cast<T>(),
-            _aBias);
+        // InitializeRamps writes it.
 
         // ICL-rate LoRA, same scheme. No tanh on this path in the reference â€” the sigmoid applied to
         // the sum bounds it.
         _a1.Fill(NumOps.Zero);
         OrthogonalLoRA().InitializeWeights(_a2, _loraRank, _modelDimension);
-        _bBias.Fill(NumOps.FromDouble(0.0));
 
         // Removal- and injection-key scales, initialised as in the reference implementation
         // (RWKV-LM RWKV-v7): k_k = 0.71 - linear*0.1 with linear[n] = n/(C-1) - 0.5, and
@@ -679,13 +724,6 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         OrthogonalLoRA().InitializeWeights(_v2, _mvLoraRank, _modelDimension);
         _g1.Fill(NumOps.Zero);
         OrthogonalLoRA().InitializeWeights(_g2, _gateLoraRank, _modelDimension);
-        // The reference starts x_g = 1 - (n/C)^0.2 as the share of the PREVIOUS token (xg = x + (shift(x) - x) * x_g).
-        // _timeMixG is the share of the current token, 1 - x_g = (n/C)^0.2, or 0 when C == 1.
-        var gateRatio = _modelDimension > 1
-            ? Engine.TensorDivideScalar(channelIndex, (double)_modelDimension)
-            : new Tensor<double>([_modelDimension]);
-        Engine.TensorCopy(Engine.TensorPower(gateRatio, 0.2).Cast<T>(), _timeMixG);
-
         _groupNormGamma.Fill(NumOps.One);
         _groupNormBeta.Fill(NumOps.Zero);
 
