@@ -17323,7 +17323,7 @@ public static partial class LayerHelper<T>
     /// <param name="numFeatures">Number of input features.</param>
     /// <param name="numTrees">Number of oblivious decision trees.</param>
     /// <param name="treeDepth">Depth of each tree.</param>
-    /// <param name="treeOutputDim">Output dimension per tree.</param>
+    /// <param name="treeOutputDim">Not used: every tree answers with <paramref name="outputSize"/> values, which are averaged.</param>
     /// <param name="outputSize">Final output size.</param>
     /// <param name="useBatchNorm">Whether to use batch normalization.</param>
     /// <param name="dropoutRate">Dropout rate for regularization.</param>
@@ -17338,16 +17338,13 @@ public static partial class LayerHelper<T>
         bool useBatchNorm = true,
         double dropoutRate = 0.0)
     {
-        // NODE (Popov et al. 2019) is a PARALLEL ensemble of differentiable oblivious decision
-        // trees: every tree sees the full feature vector and their outputs are concatenated, then a
-        // linear head maps to the prediction. NodeEnsembleLayer encapsulates the parallel ensemble.
-        // (The previous design stacked SoftTreeLayers SEQUENTIALLY — each tree consumed the prior
-        // tree's [treeOutputDim] output as its input, a feature-dimension mismatch and not an
-        // ensemble at all.)
-        yield return new NodeEnsembleLayer<T>(numFeatures, numTrees, treeDepth, treeOutputDim);
+        // Popov et al. 2019: every tree sees the whole row and answers with one value per output, and the network's answer is
+        // the average of the trees, without a trained layer behind them.
+        yield return new ObliviousTreesLayer<T>(numFeatures, numTrees, treeDepth, outputSize);
 
-        // Linear prediction head (task-dependent output activation; linear for regression).
-        yield return new DenseLayer<T>(outputSize, GetTabularOutputActivation(architecture));
+        // Classification converts the averaged scores to probabilities. Regression uses them directly.
+        var activation = GetTabularOutputActivation(architecture);
+        if (activation is not IdentityActivation<T>) yield return new ActivationLayer<T>(activation);
     }
 
     /// <summary>

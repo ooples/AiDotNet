@@ -25,20 +25,15 @@ namespace AiDotNet.NeuralNetworks.Tabular;
 /// <b>For Beginners:</b> NODE brings the interpretability of decision trees to deep learning:
 ///
 /// Architecture:
-/// 1. **Feature Preprocessing**: Optional batch normalization and feature transformation
-/// 2. **Oblivious Trees**: Trees where all nodes at the same depth use the same feature
-/// 3. **Soft Splits**: Differentiable split decisions using entmax for sparse attention
-/// 4. **Ensemble Aggregation**: Multiple tree outputs combined for final prediction
+/// 1. **Oblivious trees**: every tree asks a few questions, the same ones for all rows at the same depth
+/// 2. **Soft splits**: each question has a learned threshold and a learned temperature, which says how sharp the split is
+/// 3. **Average**: the answers of all trees are averaged into the prediction
+///
+/// The thresholds and temperatures start from the first 32 rows of the first training batch.
 ///
 /// Key insight: Traditional trees are hard to train with gradient descent.
 /// NODE uses soft, differentiable splits that allow end-to-end training
 /// while maintaining tree-like interpretability.
-///
-/// Example flow:
-/// Features [batch, num_features] → Preprocessing [batch, hidden]
-///                                → Tree 1 [batch, tree_out] \
-///                                → Tree 2 [batch, tree_out]  → Aggregate → Prediction
-///                                → Tree N [batch, tree_out] /
 /// </para>
 /// <para>
 /// Reference: "Neural Oblivious Decision Ensembles for Deep Learning on Tabular Data" (2019)
@@ -151,6 +146,37 @@ public partial class NODENetwork<T> : TabularNeuralNetworkBase<T>
         }
     }
 
+    // Set once the thresholds have values, so later steps don't read them again.
+    [Scratch]
+    private bool _treesHaveStarted;
+
+    /// <inheritdoc/>
+    private protected override bool PreparesWholeBatch => true;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Before the first step, the thresholds and temperatures of the trees start from the batch, as in the authors' code. A
+    /// prediction never starts them, and trees that were trained, loaded or given weights keep theirs.
+    /// </remarks>
+    protected override void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
+    {
+        base.OnTrainingStepStarting(input, target);
+        if (_treesHaveStarted || input.Length == 0) return;
+        if (Layers.Count > 0 && Layers[0] is ObliviousTreesLayer<T> trees && !trees.HasStarted)
+        {
+            trees.StartFromRows(input);
+            InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+        }
+        _treesHaveStarted = true;
+    }
+
+    /// <inheritdoc/>
+    protected override void DeserializeNetworkSpecificData(BinaryReader reader)
+    {
+        base.DeserializeNetworkSpecificData(reader);
+        _treesHaveStarted = false;
+    }
+
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
@@ -174,6 +200,13 @@ public partial class NODENetwork<T> : TabularNeuralNetworkBase<T>
     {
         var importance = new Dictionary<string, T>();
         int numFeatures = Architecture.CalculatedInputSize;
+
+        if (Layers.Count > 0 && Layers[0] is ObliviousTreesLayer<T> trees)
+        {
+            var weights = trees.ColumnWeights().ToArray();
+            for (int f = 0; f < weights.Length; f++) importance[$"feature_{f}"] = weights[f];
+            return importance;
+        }
 
         var featureScores = new Tensor<T>(new[] { numFeatures });
 
