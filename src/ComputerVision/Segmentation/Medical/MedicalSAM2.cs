@@ -99,7 +99,7 @@ public partial class MedicalSAM2<T> : Common.MedicalSegmentationBase<T>, ITraini
             throw new NotSupportedException("Medical SAM 2 builds the paper's network; custom layers are not supported.");
         var bank = new Sam2BankSettings(_options.MemoryBankCapacity, _options.ConfidenceThreshold, _options.MemoryBankRule, _options.MemoryResampling);
         _runtime = new Sam2Runtime<T>(Engine, _options, _options.ModelSize == MedicalSAM2ModelSize.Tiny ? 0 : 1, sam21: false,
-            _options.ImageSize ?? 256, new Sam2TrainingSettings(), _userOptimizer, bank);
+            _options.ImageSize ?? 256, new Sam2TrainingSettings(), _userOptimizer, bank) { Owner = this };
         Layers.AddRange(_runtime.Layers);
         _encoderLayerEnd = _runtime.Layers.Count;
     }

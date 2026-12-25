@@ -111,7 +111,7 @@ public partial class MedSAM2<T> : Common.MedicalSegmentationBase<T>, ITrainingOb
             BoxNoiseBound = 10.0,
             CorrectedFramesAsPrompted = true,
         };
-        _runtime = new Sam2Runtime<T>(Engine, _options, sizeIndex: 0, sam21: true, side, training, _userOptimizer);
+        _runtime = new Sam2Runtime<T>(Engine, _options, sizeIndex: 0, sam21: true, side, training, _userOptimizer) { Owner = this };
         Layers.AddRange(_runtime.Layers);
         _encoderLayerEnd = _runtime.Layers.Count;
     }

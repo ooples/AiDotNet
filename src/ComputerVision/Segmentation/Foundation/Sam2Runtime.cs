@@ -109,7 +109,7 @@ internal static class Sam2SettingsValidation
 /// (<c>Video.Segmentation.SAM2</c>, <see cref="SAM21{T}"/> and <c>Medical.MedSAM2</c>), which differ only in their
 /// configuration, recipe and public API.
 /// </summary>
-internal sealed class Sam2Runtime<T>
+internal sealed class Sam2Runtime<T> : IHoldsOptimizers
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _constructionEngine;
@@ -120,6 +120,9 @@ internal sealed class Sam2Runtime<T>
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _userOptimizer;
     private readonly Sam2BankSettings? _bank;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+
+    /// <summary>The model that trains through this object.</summary>
+    public NeuralNetworkBase<T>? Owner { get; init; }
 
     /// <param name="engine">The engine.</param>
     /// <param name="settings">The model's settings.</param>
@@ -489,7 +492,13 @@ internal sealed class Sam2Runtime<T>
             Steps = _settings.TrainingSteps,
             WarmupSteps = _settings.WarmupSteps,
         };
-        _optimizer ??= _userOptimizer ?? Sam2Optimizer.Create(Network, Layers, recipe).Optimizer;
+        if (_optimizer is null)
+        {
+            _optimizer = _userOptimizer ?? Sam2Optimizer.Create(Network, Layers, recipe).Optimizer;
+            // The optimizer does not know the model it trains, whose loaded file may have a schedule for it.
+            Owner?.BeginSavedSchedule(_optimizer);
+        }
+
         var parameters = _userOptimizer is null && _optimizer is AdamWOptimizer<T, Tensor<T>, Tensor<T>> paper
             ? Sam2Optimizer.Refresh(paper, Network, Layers, recipe)
             : Training.TapeTrainingStep<T>.CollectParameters(Layers).ToList();

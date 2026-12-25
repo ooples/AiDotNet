@@ -23141,11 +23141,18 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// the step's optimizer (for example its learning rate) adjusts the one that actually steps. An external step
     /// optimizer wins, then an explicitly configured one, then the model's own, then any adopted default.
     /// </summary>
-    internal IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? ActiveStepOptimizer =>
-        _externalStepOptimizer
-        ?? (BaseTrainOptimizerTakesPrecedence
-            ? _baseTrainOptimizer
-            : TrainingOptimizer ?? _baseTrainOptimizer);
+    internal IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? ActiveStepOptimizer
+    {
+        get
+        {
+            var active = _externalStepOptimizer
+                ?? (BaseTrainOptimizerTakesPrecedence
+                    ? _baseTrainOptimizer
+                    : TrainingOptimizer ?? _baseTrainOptimizer);
+            GiveSavedSchedules();
+            return active;
+        }
+    }
 
     /// <summary>
     /// The optimizer <see cref="Train(Tensor{T}, Tensor{T})"/> steps with, created now if the network creates it lazily:
@@ -23153,7 +23160,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// itself, such as a GAN's generator and discriminator, the first of them, whose options declare its epochs.
     /// </summary>
     internal IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> ResolveTrainingOptimizer()
-        => FirstOfSeveralOwnOptimizers() ?? GetOrCreateBaseOptimizer();
+    {
+        var optimizer = FirstOfSeveralOwnOptimizers() ?? GetOrCreateBaseOptimizer();
+        GiveSavedSchedules();
+        return optimizer;
+    }
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? FirstOfSeveralOwnOptimizers()
     {
@@ -23983,6 +23994,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         internal FieldInfo[] OptimizerSequences = System.Array.Empty<FieldInfo>();
         internal FieldInfo[] Models = System.Array.Empty<FieldInfo>();
         internal FieldInfo[] ModelSequences = System.Array.Empty<FieldInfo>();
+
+        /// <summary>Objects that keep optimizers for the network. Only the names of saved schedules follow them.</summary>
+        internal FieldInfo[] Holders = System.Array.Empty<FieldInfo>();
     }
 
     /// <summary>
@@ -24011,6 +24025,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             var optimizerSequences = new List<FieldInfo>();
             var models = new List<FieldInfo>();
             var modelSequences = new List<FieldInfo>();
+            var holders = new List<FieldInfo>();
 
             for (var current = type; current is not null && current != typeof(object); current = current.BaseType)
             {
@@ -24023,6 +24038,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     if (canHoldOptimizer) optimizers.Add(field);
                     if (canHoldModel) models.Add(field);
                     if (canHoldOptimizer || canHoldModel) continue;
+                    if (typeof(Optimizers.IHoldsOptimizers).IsAssignableFrom(fieldType))
+                    {
+                        holders.Add(field);
+                        continue;
+                    }
 
                     // Only a sequence whose DECLARED element type could hold one of the two is
                     // followed. Walking every IEnumerable field would enumerate datasets, caches and
@@ -24046,6 +24066,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 OptimizerSequences = optimizerSequences.ToArray(),
                 Models = models.ToArray(),
                 ModelSequences = modelSequences.ToArray(),
+                Holders = holders.ToArray(),
             };
         });
 
@@ -24577,6 +24598,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// that allows automatic model type detection when loading.
     /// </para>
     /// <para>
+    /// The learning-rate schedules of the network's optimizers are saved with how far they got, so training continues at
+    /// the same rates after loading. The optimizers' own state (Adam's moments, momentum) is not saved: it starts over. A
+    /// schedule that a file cannot hold, such as one computed by a function, does not stop the network from being saved or
+    /// from predicting after it was loaded, and training it on says that the schedule has to be set again.
+    /// </para>
+    /// <para>
     /// <b>For Beginners:</b> This saves your trained neural network to a file on your computer.
     ///
     /// Think of it like saving a document - you can later load the model back from the file
@@ -24705,7 +24732,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <summary>The network payload followed by its declared-state trailer.</summary>
     private void WriteSerializedPayload(Stream destination)
     {
-        WriteNetworkPayloadUnchecked(destination);
+        WriteNetworkPayloadUnchecked(destination, withSchedules: true);
         AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, destination);
     }
 
@@ -24749,7 +24776,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// Writes straight to <paramref name="destination"/>. It used to fill a <see cref="MemoryStream"/>, whose
     /// one backing array caps the payload at ~2 GB, so any larger network failed to serialize, save or clone.
     /// </remarks>
-    private void WriteNetworkPayloadUnchecked(Stream destination)
+    private void WriteNetworkPayloadUnchecked(Stream destination, bool withSchedules = false)
     {
         // A model that builds its layers on first use builds them now, so the layer walk below sees them.
         EnsureParametersReady();
@@ -24880,9 +24907,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
 
         WriteGeneratedAdditionalLayerState(writer);
+        WriteSavedSchedules(writer, withSchedules);
 
         // Write network-specific data
-        SerializeNetworkSpecificData(writer);
+        using (OutermostNetwork.Enter()) SerializeNetworkSpecificData(writer);
         WriteRegisteredComponentValues(writer, encoding);
         writer.Flush();
     }
@@ -25039,13 +25067,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // each layer, the generated auxiliary layers, network-specific data, registered components, the training mode)
         // is copied just before it is first written, and put back if any later step throws.
         ValidateCheckpointBeforeRestore(source);
+        Dictionary<string, AwaitingSchedule>? schedules;
         using var rollback = new CheckpointRollback();
         var rebuild = BeginCheckpointGraphRebuild();
         var maskedOptimizers = OptimizersWithNamedMasks();
         var trainedBefore = maskedOptimizers.Count > 0 ? TrainedTensorLists() : null;
         try
         {
-            DeserializeInternalUnchecked(source, rollback, rebuild?.Prepare);
+            schedules = DeserializeInternalUnchecked(source, rollback, rebuild?.Prepare);
             _ = ModelStateEnvelope.ReadOwned(DeclaredState, source, restoreAfterParameters: true);
             rollback.ConfigurationRestoreStarted = true;
             OnMutableConstructorConfigurationRestored();
@@ -25070,8 +25099,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
 
         OnDeserialized();
+        _savedSchedules = null;
         // An optimizer with an entry per weight can be created only now that the network has its final tensors.
         AiDotNet.Models.CloneEngine.RestoreMaskedOptimizers(this, ResolveTrainingOptimizer);
+        TakeOverSavedSchedules(schedules);
     }
 
     /// <summary>The options of this network's own optimizers whose masks name the tensors they describe.</summary>
@@ -25279,10 +25310,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// framework call sites such as <see cref="DeepCopy"/>. Users cannot
     /// call this and cannot override it.
     /// </summary>
-    private void DeserializeInternalUnchecked(
+    /// <returns>The learning-rate schedules the payload has, which only a load the caller asked for takes over.</returns>
+    private Dictionary<string, AwaitingSchedule>? DeserializeInternalUnchecked(
         Stream payload, CheckpointRollback? rollback = null, Action? prepareGraph = null)
     {
-        long headerLength = SavedNetworkHeader.ReadPrefix(payload);
+        long headerLength = SavedNetworkHeader.ReadPrefix(payload, out int version);
 
         // Declared state can change the live model. Check its payload version before installing any state.
         bool inPlace = RequiresInPlaceLayerRestore;
@@ -25602,6 +25634,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         rollback?.SaveStream(WriteGeneratedAdditionalLayerState, RestoreGeneratedAdditionalLayerState);
         RestoreGeneratedAdditionalLayerState(reader);
+        var schedules = version >= SavedNetworkHeader.FirstVersionWithSchedules ? ReadSavedSchedules(reader) : null;
 
         // Deserialized models should be in inference mode by default.
         // This ensures BatchNorm uses running statistics (not batch statistics)
@@ -25628,6 +25661,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         InvalidateWeightCachesAfterSuccessfulWeightUpdate();
         // A load that can still be rolled back drops the old weights' training state once it has succeeded.
         if (rollback is null) OnDeserialized();
+        return schedules;
     }
 
     /// <summary>
@@ -26575,7 +26609,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // per-step TensorArena. Under an active arena every parameter install also scanned the arena for the
         // tensor it was given, which made cloning a large convolutional model inside a training scope take minutes.
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        var copy = DeepCopyRestoredInInferenceMode();
+        IFullModel<T, Tensor<T>, Tensor<T>> copy;
+        using (OutermostNetwork.Enter()) copy = DeepCopyRestoredInInferenceMode();
         if (copy is NeuralNetworkBase<T> network && network.IsTrainingMode != IsTrainingMode)
         {
             network.SetTrainingMode(IsTrainingMode);
@@ -26600,6 +26635,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         if (copy is NeuralNetworkBase<T> maskedCopy)
             GiveCopyItsOwnMaskedOptimizers(maskedCopy);
+        if (copy is NeuralNetworkBase<T> scheduledCopy)
+            GiveCopyTheSavedSchedules(scheduledCopy);
 
         return copy;
     }

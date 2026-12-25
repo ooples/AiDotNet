@@ -407,6 +407,7 @@ internal static class StreamingOptimizerResolver<T>
     {
         if (optimizer is GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> gradientBased)
         {
+            gradientBased.BeginSavedSchedule();
             return gradientBased.GetCurrentLearningRate();
         }
 

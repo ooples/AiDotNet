@@ -13,7 +13,7 @@ namespace AiDotNet.TextToSpeech.StyleEmotion;
 /// </summary>
 /// <remarks>The configured options are the default module's; <see cref="GradientTransform"/>, when set, rewrites the
 /// gradients before any module steps (the SLM adversarial step's gradient scaling).</remarks>
-internal sealed class StyleTts2ModuleOptimizer<T> : AdamWOptimizer<T, Tensor<T>, Tensor<T>>
+internal sealed class StyleTts2ModuleOptimizer<T> : AdamWOptimizer<T, Tensor<T>, Tensor<T>>, IHoldsOptimizers
 {
     private readonly Func<Tensor<T>, string?> _moduleOf;
     private readonly Func<string, AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>> _optionsFor;

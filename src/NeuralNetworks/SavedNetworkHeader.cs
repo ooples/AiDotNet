@@ -20,16 +20,21 @@ internal static class SavedNetworkHeader
 
     /// <summary>
     /// 11 describes a layer inside another one without its values when the outer layer's values include them. A reader of
-    /// format 10 does not know that form, so it has to refuse the file.
+    /// format 10 does not know that form, so it has to refuse the file. It also has the learning-rate schedules of the
+    /// network's optimizers.
     /// </summary>
     internal const int Version = 11;
+
+    internal const int FirstVersionWithSchedules = 11;
 
     /// <summary>The oldest format that is still read. It has the values in both places.</summary>
     internal const int OldestVersion = 10;
 
     // Validate before installing any declared state. The descriptor follows in the payload window
     // that excludes the state trailer, so the caller needs the offset of its first byte.
-    internal static long ReadPrefix(Stream source)
+    internal static long ReadPrefix(Stream source) => ReadPrefix(source, out _);
+
+    internal static long ReadPrefix(Stream source, out int version)
     {
         source.Position = 0;
         using var reader = new BinaryReader(source, System.Text.Encoding.UTF8, leaveOpen: true);
@@ -37,7 +42,7 @@ internal static class SavedNetworkHeader
         {
             if (reader.ReadInt32() != Magic)
                 throw new InvalidDataException("Expected a versioned AIDN neural-network payload.");
-            int version = reader.ReadInt32();
+            version = reader.ReadInt32();
             if (version is < OldestVersion or > Version)
                 throw new InvalidDataException(
                     $"Serialized network format version {version} is unsupported. Expected {OldestVersion} to {Version}.");

@@ -147,7 +147,7 @@ public partial class EfficientTAM<T> : Common.VideoSegmentationBase<T>, ITrainin
         if (Architecture.Layers is { Count: > 0 })
             throw new NotSupportedException("EfficientTAM builds the paper's network; custom layers are not supported.");
         _runtime = new Sam2Runtime<T>(Engine, _options, BuildConfiguration(_options, Math.Max(_height, _width)), sizeIndex: 0,
-            new Sam2TrainingSettings(), _userOptimizer);
+            new Sam2TrainingSettings(), _userOptimizer) { Owner = this };
         Layers.AddRange(_runtime.Layers);
         _encoderLayerEnd = _runtime.Layers.Count;
     }

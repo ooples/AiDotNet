@@ -117,7 +117,7 @@ public partial class SAM21<T> : Common.PromptableSegmentationBase<T>, ITrainingO
         if (!_useNativeMode) { ClearLayers(); return; }
         if (Architecture.Layers is { Count: > 0 })
             throw new NotSupportedException("SAM 2.1 builds the paper's network; custom layers are not supported.");
-        _runtime = new Sam2Runtime<T>(Engine, _options, SizeIndex, sam21: true, Math.Max(_height, _width), new Sam2TrainingSettings(), _userOptimizer);
+        _runtime = new Sam2Runtime<T>(Engine, _options, SizeIndex, sam21: true, Math.Max(_height, _width), new Sam2TrainingSettings(), _userOptimizer) { Owner = this };
         Layers.AddRange(_runtime.Layers);
         _encoderLayerEnd = _runtime.Layers.Count;
     }

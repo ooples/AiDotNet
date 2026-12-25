@@ -120,7 +120,7 @@ public class NestedLayerFileTests
     /// <summary>
     /// The same file as format 10 had it: every layer inside another one is described with its values.
     /// </summary>
-    private static byte[] InTheOlderForm(NeuralNetworkBase<double> network, byte[] saved, out List<string> descriptions)
+    internal static byte[] InTheOlderForm(NeuralNetworkBase<double> network, byte[] saved, out List<string> descriptions)
     {
         descriptions = new List<string>();
         using var source = new MemoryStream(saved, writable: false);
@@ -166,6 +166,16 @@ public class NestedLayerFileTests
             }
         }
 
+        Assert.Equal(0, reader.ReadInt32()); // These networks keep no layers outside their list.
+        writer.Write(saved, copied, (int)source.Position - copied);
+        // The older format had no learning-rate schedules.
+        for (int schedules = reader.ReadInt32(); schedules > 0; schedules--)
+        {
+            _ = reader.ReadString();
+            _ = AiDotNet.LearningRateSchedulers.SavedSchedule.Read(reader);
+        }
+
+        copied = (int)source.Position;
         writer.Write(saved, copied, saved.Length - copied);
         writer.Flush();
         byte[] result = older.ToArray();

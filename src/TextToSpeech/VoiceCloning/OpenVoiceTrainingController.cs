@@ -11,7 +11,7 @@ using AiDotNet.Training;
 namespace AiDotNet.TextToSpeech.VoiceCloning;
 
 /// <summary>Separate discriminator/generator optimizer steps over the actual paper graph.</summary>
-internal sealed class OpenVoiceTrainingController<T>
+internal sealed class OpenVoiceTrainingController<T> : IHoldsOptimizers
 {
     internal delegate T TrainingStep(Tensor<T> input, Tensor<T> target, Func<Tensor<T>, Tensor<T>, Tensor<T>> objective,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer);

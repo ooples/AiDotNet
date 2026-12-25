@@ -393,6 +393,14 @@ public static partial class CloneEngine
             return;
         }
 
+        // A schedule that an earlier file could not hold is still missing in this one.
+        if (value is AiDotNet.LearningRateSchedulers.MissingSchedule missing)
+        {
+            writer.Write((byte)SavedValueKind.Unsaved);
+            writer.Write(missing.Saved.TypeName);
+            return;
+        }
+
         // A loss, an activation, an optimizer: its type is enough to tell whether the constructor built the same one.
         // A collection's or a delegate's is not, because what it holds would be missing.
         bool component = value is not (IEnumerable or Delegate) && !type.IsValueType;
@@ -760,9 +768,12 @@ public static partial class CloneEngine
         if (saved is not { Count: 1 } || OptimizerOptions(optimizer) is not { } options) return;
         if (options.GetType().GetProperty(ScheduleSetting) is not { } own || Matches(saved[0].Value, own.GetValue(options))) return;
 
-        object? schedule = Restore(saved[0].Value, own.PropertyType, $"{part.Path}'s options.{ScheduleSetting}");
+        string path = $"{part.Path}'s options.{ScheduleSetting}";
+        object? schedule = saved[0].Value is SavedReference { Kind: SavedValueKind.Component or SavedValueKind.Unsaved } component
+            ? CreateSchedule(component, own.PropertyType, path)
+            : Restore(saved[0].Value, own.PropertyType, path);
         var install = optimizer.GetType().GetMethod("Set" + ScheduleSetting, BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? throw NotHeld($"{part.Path}'s options.{ScheduleSetting}", own.PropertyType.Name);
+            ?? throw NotHeld(path, own.PropertyType.Name);
         install.Invoke(optimizer, new[] { ReferenceEquals(schedule, Type.Missing) ? null : schedule });
     }
 
@@ -1038,7 +1049,9 @@ public static partial class CloneEngine
             if (value is SavedReference { Kind: SavedValueKind.Component or SavedValueKind.Unsaved or SavedValueKind.Digest } component)
             {
                 if (Matches(component, entry.Property.GetValue(options))) continue;
-                value = CreateComponent(component, entry.Property.PropertyType, propertyPath);
+                value = entry.Property.PropertyType == typeof(AiDotNet.LearningRateSchedulers.ILearningRateScheduler)
+                    ? CreateSchedule(component, entry.Property.PropertyType, propertyPath)
+                    : CreateComponent(component, entry.Property.PropertyType, propertyPath);
             }
             else
             {
@@ -1125,6 +1138,23 @@ public static partial class CloneEngine
     private static bool IsWeightList(Type type)
         => type.IsGenericType && type.GetGenericArguments() is { Length: 1 } arguments
             && arguments[0].IsGenericType && arguments[0].GetGenericTypeDefinition() == typeof(Tensor<>);
+
+    /// <summary>
+    /// The saved schedule, or one in its place that refuses a training step by name: a network predicts without its
+    /// schedule, so a schedule the file cannot hold does not stop the network from being loaded.
+    /// </summary>
+    private static object CreateSchedule(SavedReference saved, Type target, string path)
+    {
+        try
+        {
+            return CreateComponent(saved, target, path);
+        }
+        catch (InvalidOperationException)
+        {
+            return new AiDotNet.LearningRateSchedulers.MissingSchedule(
+                AiDotNet.LearningRateSchedulers.SavedSchedule.Named(saved.TypeName.Split(',')[0]), path);
+        }
+    }
 
     private static object CreateComponent(SavedReference saved, Type target, string path)
     {

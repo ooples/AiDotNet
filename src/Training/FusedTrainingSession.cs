@@ -398,6 +398,8 @@ internal sealed class FusedTrainingSession<T>
     public FusedStepOutcome TryStep(FusedTrainingStepRequest<T> request, out T loss, out Tensor<T>? lossTensor)
     {
         Guard.NotNull(request);
+        // The plan reads the rate before the optimizer steps.
+        (request.Optimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.BeginSavedSchedule();
         request.RetryDraws = null;
         // Mixed precision rides the compiled plan (PyTorch's autocast + GradScaler): every matmul of the step -- the
         // trace, the replay and the replay-agreement forward -- multiplies in the configured precision, and the plan
