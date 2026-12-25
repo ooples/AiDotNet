@@ -248,11 +248,10 @@ public partial class OrdinalRidgeRegression<T> : OrdinalClassifierBase<T>,
         _thresholds = new Vector<T>(Math.Max(0, grades.Length - 1));
         if (_thresholds.Length > 0)
         {
-            var lower = grades.AsSpan().Slice(0, _thresholds.Length);
-            var borders = _thresholds.AsWritableSpan();
-            NumOps.Subtract(grades.AsSpan().Slice(1, _thresholds.Length), lower, borders);
-            NumOps.DivideScalar(borders, NumOps.FromDouble(2.0), borders);
-            NumOps.Add(borders, lower, borders);
+            // Halved before adding: the sum or difference of two grades can exceed the range of T
+            var halves = new Vector<T>(grades.Length);
+            NumOps.DivideScalar(grades.AsSpan(), NumOps.FromDouble(2.0), halves.AsWritableSpan());
+            NumOps.Add(halves.AsSpan().Slice(0, _thresholds.Length), halves.AsSpan().Slice(1, _thresholds.Length), _thresholds.AsWritableSpan());
         }
     }
 

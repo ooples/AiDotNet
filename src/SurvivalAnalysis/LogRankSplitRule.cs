@@ -3,22 +3,11 @@ namespace AiDotNet.SurvivalAnalysis;
 /// <summary>A split of a tree node by one feature.</summary>
 internal readonly struct LogRankSplit
 {
-    internal LogRankSplit(double threshold, double leftValue, int leftCount, double statistic)
+    internal LogRankSplit(int leftCount, double statistic)
     {
-        Threshold = threshold;
-        LeftValue = leftValue;
         LeftCount = leftCount;
         Statistic = statistic;
     }
-
-    /// <summary>The midpoint of the two neighbouring values. Rows with a value at or below it go left.</summary>
-    /// <remarks>
-    /// Rounded to a less precise type it can reach the value on the right. If it does, use <see cref="LeftValue"/>.
-    /// </remarks>
-    internal double Threshold { get; }
-
-    /// <summary>The largest feature value on the left.</summary>
-    internal double LeftValue { get; }
 
     /// <summary>The number of rows on the left.</summary>
     internal int LeftCount { get; }
@@ -52,12 +41,12 @@ internal static class LogRankSplitRule
     // Splits whose statistics differ by less than this share are equal except for rounding.
     private const double RelativeRounding = 1e-10;
 
-    /// <summary>Finds the split with the largest statistic; of equal ones, the one with the lowest threshold.</summary>
-    /// <param name="sortedValues">The feature values, ascending. Equal values stay together.</param>
-    /// <param name="times">The observed times, in the order of the values.</param>
+    /// <summary>Finds the split with the largest statistic; of equal ones, the one with the fewest rows on the left.</summary>
+    /// <param name="sortedValues">The feature values, ascending, or their ranks. Equal values stay together.</param>
+    /// <param name="times">The observed times, or their ranks, in the order of the values.</param>
     /// <param name="events">The event indicators in the same order; 0 means censored.</param>
     /// <param name="minLeafSize">The smallest number of rows on each side.</param>
-    /// <returns>The split, or null when none is allowed or none separates the rows.</returns>
+    /// <returns>The split, or null when none is allowed or none has a variance.</returns>
     internal static LogRankSplit? FindBest(double[] sortedValues, double[] times, int[] events, int minLeafSize)
     {
         int n = sortedValues.Length;
@@ -135,24 +124,19 @@ internal static class LogRankSplitRule
             }
 
             double variance = varianceLinear - varianceSquare;
-            if (variance <= RelativeRounding * varianceLinear || Math.Abs(difference) <= RelativeRounding * left)
+            if (variance <= RelativeRounding * varianceLinear)
             {
                 continue;
             }
 
-            double statistic = Math.Abs(difference) / Math.Sqrt(variance);
+            // A split with a statistic of 0 is still a split: the features may only separate the rows together.
+            double statistic = Math.Abs(difference) <= RelativeRounding * left ? 0.0 : Math.Abs(difference) / Math.Sqrt(variance);
             if (best is not LogRankSplit current || statistic > current.Statistic * (1 + RelativeRounding))
             {
-                best = new LogRankSplit(Midpoint(sortedValues[i], sortedValues[i + 1]), sortedValues[i], left, statistic);
+                best = new LogRankSplit(left, statistic);
             }
         }
 
         return best;
-    }
-
-    private static double Midpoint(double lower, double upper)
-    {
-        double middle = lower + 0.5 * (upper - lower);
-        return middle >= lower && middle < upper ? middle : lower;
     }
 }

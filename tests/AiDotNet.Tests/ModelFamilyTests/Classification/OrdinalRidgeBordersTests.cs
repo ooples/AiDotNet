@@ -51,6 +51,16 @@ public class OrdinalRidgeBordersTests
     }
 
     [Fact]
+    public void GradesNearTheLimitOfTheType_GetAFiniteBorder()
+    {
+        // The regression returns about -6.7e307 and 6.7e307, and the border between the grades is 0.
+        var x = new Matrix<double>(new[,] { { -1.0 }, { 1.0 } });
+        var model = new OrdinalRidgeRegression<double>(alpha: 1.0);
+        model.Train(x, new Vector<double>(new[] { -1e308, 1e308 }));
+        Assert.Equal(new[] { -1e308, 1e308 }, model.Predict(x).ToArray());
+    }
+
+    [Fact]
     public void TheBorders_SurviveSavingAndCopying()
     {
         var (x, y) = Data();

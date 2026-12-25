@@ -142,30 +142,22 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         // From the setting, not from an earlier training, whose data may have had another number of features.
         MaxFeatures = Math.Min(_options.MaxFeatures > 0 ? _options.MaxFeatures : (int)Math.Ceiling(Math.Sqrt(p)), p);
 
-        var features = Tensor<T>.FromMatrix(x);
-        var timeTensor = times.AsTensor();
-        var eventTensor = events.AsTensor().Cast<T>();
-
-        // Store event times (sorted, unique, computed in T so they compare exactly with the data)
-        TrainedEventTimes = UniqueEventTimes(engine, timeTensor, eventTensor).ToVector();
-
         // Build trees
         _trees = new List<SurvivalTree>();
-        double[] values = features.Cast<double>().ToArray();
         var columns = new double[p][];
         for (int column = 0; column < p; column++)
         {
-            columns[column] = new double[n];
-            for (int row = 0; row < n; row++)
-            {
-                // A missing value goes right at every split, so it sorts behind all others
-                double value = values[row * p + column];
-                columns[column][row] = double.IsNaN(value) ? double.PositiveInfinity : value;
-            }
+            columns[column] = Ranks(x.GetColumn(column).ToArray());
         }
 
-        var growing = new Growing(columns, timeTensor.Cast<double>().ToArray(), events.ToArray(),
-            TrainedEventTimes.Length == 0 ? Array.Empty<double>() : TrainedEventTimes.AsTensor().Cast<double>().ToArray());
+        T[] observedTimes = times.ToArray();
+        double[] timeRanks = Ranks(observedTimes);
+        int[] eventFlags = events.ToArray();
+        int[] eventRows = Enumerable.Range(0, n).Where(row => eventFlags[row] != 0)
+            .GroupBy(row => timeRanks[row]).OrderBy(group => group.Key).Select(group => group.First()).ToArray();
+        TrainedEventTimes = new Vector<T>(Array.ConvertAll(eventRows, row => observedTimes[row]));
+
+        var growing = new Growing(x, columns, timeRanks, eventFlags, Array.ConvertAll(eventRows, row => timeRanks[row]));
         for (int t = 0; t < NumTrees; t++)
         {
             int[] rows = Enumerable.Range(0, n).ToArray();
@@ -194,24 +186,60 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         }
     }
 
+    /// <summary>
+    /// The rank of each value among the distinct values, 0 for the smallest. The trees need only the order of values and
+    /// times, and ranks keep it exactly for every number type, where a conversion to double could make two values equal.
+    /// </summary>
+    /// <remarks>
+    /// A missing value goes right at every split, so it ranks behind all others, together with positive infinity.
+    /// </remarks>
+    private static double[] Ranks(T[] values)
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        bool IsLast(T value) => numOps.IsNaN(value) || (numOps.IsInfinity(value) && numOps.GreaterThan(value, numOps.Zero));
+        int Compare(T a, T b)
+        {
+            bool aLast = IsLast(a), bLast = IsLast(b);
+            if (aLast || bLast) return aLast.CompareTo(bLast);
+            return numOps.LessThan(a, b) ? -1 : numOps.GreaterThan(a, b) ? 1 : 0;
+        }
+
+        var sorted = (T[])values.Clone();
+        int[] order = Enumerable.Range(0, values.Length).ToArray();
+        Array.Sort(sorted, order, Comparer<T>.Create(Compare));
+        var ranks = new double[values.Length];
+        for (int i = 1; i < order.Length; i++)
+        {
+            ranks[order[i]] = ranks[order[i - 1]] + (Compare(sorted[i - 1], sorted[i]) == 0 ? 0 : 1);
+        }
+
+        return ranks;
+    }
+
     /// <summary>The training data in columns and the leaves found so far.</summary>
     private sealed class Growing
     {
-        public Growing(double[][] columns, double[] times, int[] events, double[] eventTimes)
+        public Growing(Matrix<T> features, double[][] columns, double[] times, int[] events, double[] eventTimes)
         {
+            Features = features;
             Columns = columns;
             Times = times;
             Events = events;
             EventTimes = eventTimes;
         }
 
+        /// <summary>The feature values, [rows, features].</summary>
+        public Matrix<T> Features { get; }
+
+        /// <summary>The ranks of the values of each feature.</summary>
         public double[][] Columns { get; }
 
+        /// <summary>The ranks of the observed times.</summary>
         public double[] Times { get; }
 
         public int[] Events { get; }
 
-        /// <summary>The distinct event times of the whole training data, at which every leaf's curves are stored.</summary>
+        /// <summary>The ranks of the distinct event times of the whole training data, at which every leaf's curves are stored.</summary>
         public double[] EventTimes { get; }
 
         public List<double[]> LeafHazards { get; } = new();
@@ -260,12 +288,15 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
             return CreateLeaf(growing, rows);
         }
 
-        // In T the midpoint can round up to the value on the right, whose rows would then go left.
-        double right = growing.Columns[bestFeature][bestOrder[chosen.LeftCount]];
-        T threshold = NumOps.FromDouble(chosen.Threshold);
-        if (!(NumOps.ToDouble(threshold) < right))
+        // The midpoint, halved before adding so that it stays in range. It can round to the value on the right, or be
+        // unusable next to a missing or infinite one; the value on the left then separates the same rows.
+        T left = growing.Features[bestOrder[chosen.LeftCount - 1], bestFeature];
+        T right = growing.Features[bestOrder[chosen.LeftCount], bestFeature];
+        T two = NumOps.FromDouble(2.0);
+        T threshold = NumOps.Add(NumOps.Divide(left, two), NumOps.Divide(right, two));
+        if (!NumOps.GreaterThanOrEquals(threshold, left) || !NumOps.LessThan(threshold, right))
         {
-            threshold = NumOps.FromDouble(chosen.LeftValue);
+            threshold = left;
         }
 
         var leftRows = new int[chosen.LeftCount];
@@ -304,36 +335,6 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         growing.LeafHazards.Add(hazard);
         growing.LeafSurvival.Add(survival);
         return new SurvivalTree { IsLeaf = true, LeafIndex = growing.LeafHazards.Count - 1, SplitThreshold = NumOps.Zero };
-    }
-
-    /// <summary>
-    /// Sorted unique times of the observed events.
-    /// </summary>
-    private static Tensor<T> UniqueEventTimes(IEngine engine, Tensor<T> times, Tensor<T> events)
-    {
-        var observed = engine.TensorIndexSelect(times, Positions(engine, events), 0);
-        // A single event time is already unique; TensorDiff needs two entries (its narrow is empty below that).
-        if (observed.Length <= 1)
-            return observed;
-
-        var sorted = engine.TensorSort(observed, 0, false).Values;
-        var isNew = engine.Concat(
-            new[]
-            {
-                Tensor<T>.CreateDefault(new[] { 1 }, MathHelper.GetNumericOperations<T>().One),
-                engine.TensorNotEquals(engine.TensorDiff(sorted, 1, 0), MathHelper.GetNumericOperations<T>().Zero),
-            },
-            0);
-        return engine.TensorIndexSelect(sorted, Positions(engine, isNew), 0);
-    }
-
-    /// <summary>
-    /// Positions of the non-zero entries of a 1-D tensor.
-    /// </summary>
-    private static Tensor<int> Positions(IEngine engine, Tensor<T> mask)
-    {
-        var coordinates = engine.TensorNonzero(mask);
-        return engine.Reshape(coordinates, new[] { coordinates.Shape[0] });
     }
 
     /// <summary>
