@@ -3210,6 +3210,14 @@ internal static class OptionSensitivityFixtureSetup
                 SpeakerId = 0, LanguageId = 0,
             };
 
+        // The factory loads the tokenizer after construction, and a model rebuilt from its options has none. Qwen3's is
+        // built into OuteTTS; its Llama release needs one.
+        if (network is AiDotNet.TextToSpeech.CodecBased.OrpheusTTS<T> orpheus) SmallLlamaTokenizer.Load(orpheus);
+        if (network is AiDotNet.TextToSpeech.CodecBased.Llasa<T> llasa) SmallLlamaTokenizer.Load(llasa);
+        if (network is AiDotNet.TextToSpeech.Latest.OuteTTS<T> oute && oute.GetOptions() is AiDotNet.TextToSpeech.Latest.OuteTTSOptions
+            { Backbone: not AiDotNet.TextToSpeech.Latest.OuteTTSBackbone.Qwen3_0_6B })
+            SmallLlamaTokenizer.Load(oute);
+
         if (network is AiDotNet.TextToSpeech.CodecBased.GPTSoVITS<T> gptSoVits)
             GptSoVitsFixture.Prepare(gptSoVits);
 
