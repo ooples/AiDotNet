@@ -26,7 +26,6 @@ public class RIFEOptions : VideoHyperparameterOptions
         }
 
         Seed = other.Seed;
-        EncoderLayerCount = other.EncoderLayerCount;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
             NumFlowBlocks = other.NumFlowBlocks;

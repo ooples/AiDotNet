@@ -43,7 +43,7 @@ Local TRXs are retained under `artifacts/options-contracts/linux` and
 
 ### What the cases establish
 
-- Every public writable property, including inherited `Seed`, `EncoderLayerCount`,
+- Every public writable property, including inherited `Seed`,
   `MaxGradNorm`, and all nine sequence properties, receives a non-default sentinel before
   copying. The assertion reports **all** lost values. Copies remain independent when the
   original is changed, preserve nullable defaults, and reject null as `other`.
