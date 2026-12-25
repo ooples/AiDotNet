@@ -1,4 +1,5 @@
 using AiDotNet.Enums;
+using AiDotNet.Exceptions;
 using AiDotNet.Video.Options;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Models.Options;
@@ -471,6 +472,59 @@ public class RealESRGANIntegrationTests
         Assert.Equal(state, DiscriminatorState(model));
         model.TrainStep(input, target);
         Assert.Equal(model.LastDiscriminatorLoss, copy.LastDiscriminatorLoss, 8);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Clone_WithSuppliedOptimizers_TrainsWithItsOwn(bool oneForBoth)
+    {
+        var generatorOptimizer = SuppliedAdam();
+        var discriminatorOptimizer = oneForBoth ? generatorOptimizer : SuppliedAdam();
+        var model = CreateTinyModel(generatorOptimizer: generatorOptimizer, discriminatorOptimizer: discriminatorOptimizer);
+        var (input, target) = CreateTinyPair(1);
+        model.TrainStep(input, target);
+        var generatorState = generatorOptimizer.Serialize();
+        var discriminatorState = discriminatorOptimizer.Serialize();
+        var generator = GeneratorWeights(model);
+        var discriminator = DiscriminatorWeights(model);
+
+        // A copy of the copy must not go back to the optimizers of the first model either.
+        var copy = Assert.IsType<RealESRGAN<double>>(model.Clone());
+        var second = Assert.IsType<RealESRGAN<double>>(copy.Clone());
+        foreach (var trained in new[] { copy, second })
+        {
+            trained.TrainStep(input, target);
+            AssertMostlyChanged(generator, GeneratorWeights(trained));
+            AssertMostlyChanged(discriminator, DiscriminatorWeights(trained));
+        }
+
+        Assert.Equal(generatorState, generatorOptimizer.Serialize());
+        Assert.Equal(discriminatorState, discriminatorOptimizer.Serialize());
+        Assert.Equal(generator, GeneratorWeights(model));
+        Assert.Equal(discriminator, DiscriminatorWeights(model));
+
+        // The settings came along: both copies started from the same weights with new moments.
+        Assert.Equal(GeneratorWeights(copy), GeneratorWeights(second));
+    }
+
+    private static AdamOptimizer<double, Tensor<double>, Tensor<double>> SuppliedAdam() =>
+        new(null, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-3 });
+
+    [Fact]
+    public void TrainStep_TargetWithOtherChannelsOrOrder_IsRefused()
+    {
+        var model = CreateTinyModel();
+        var (input, target) = CreateTinyPair(2);
+        int channels = target.Shape[1], height = target.Shape[2], width = target.Shape[3];
+
+        var gray = target.Reshape(2 * channels, 1, height, width);
+        Assert.Throws<TensorShapeMismatchException>(() => model.TrainStep(input, gray));
+        var exchanged = target.Reshape(channels, 2, height, width);
+        Assert.Throws<TensorShapeMismatchException>(() => model.TrainStep(input, exchanged));
+
+        // Extra leading dimensions of size 1 say the same thing.
+        model.TrainStep(input, target.Reshape(1, 2, channels, height, width));
     }
 
     #endregion

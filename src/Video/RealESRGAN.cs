@@ -83,7 +83,7 @@ namespace AiDotNet.Video;
                         + "betas (0.9, 0.99), batch 48, 400k iterations, no schedule.")]
 [PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-4, Beta2 = 0.99, ReferenceBatchSize = 48, Component = "discriminator",
                 Source = "options/train_realesrgan_x4plus.yml: discriminator Adam lr 1e-4, betas (0.9, 0.99).")]
-public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>
+public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>, AiDotNet.Models.IConfigurationCopyCompletion
 {
     private readonly RealESRGANOptions _options;
 
@@ -118,14 +118,14 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>
     private readonly InputType _inputType;
 
     /// <summary>
-    /// The optimizer used for training the generator network.
+    /// The optimizer the caller supplied for the generator, or null. A copy replaces it with its own.
     /// </summary>
-    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _generatorOptimizer;
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _generatorOptimizer;
 
     /// <summary>
-    /// The optimizer used for training the discriminator network.
+    /// The optimizer the caller supplied for the discriminator, or null. A copy replaces it with its own.
     /// </summary>
-    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _discriminatorOptimizer;
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _discriminatorOptimizer;
 
     /// <summary>
     /// The combined loss function for Real-ESRGAN training.
@@ -581,8 +581,22 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>
     }
 
     // Kept apart from the constructor's arguments: a clone is built from those, and must not share these moments.
-    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _generatorStepOptimizer;
-    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _discriminatorStepOptimizer;
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _generatorStepOptimizer;
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _discriminatorStepOptimizer;
+
+    // The constructor of a copy receives the optimizers the caller supplied to the source. They hold the source's
+    // moments and step count, so the copy trains with new ones of the same type and settings.
+    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        bool shared = ReferenceEquals(_generatorOptimizer, _discriminatorOptimizer);
+        if (_generatorOptimizer is not null)
+            _generatorStepOptimizer = _generatorOptimizer = OwnCopyOf(_generatorOptimizer);
+        if (_discriminatorOptimizer is not null)
+            _discriminatorStepOptimizer = _discriminatorOptimizer = shared ? _generatorOptimizer : OwnCopyOf(_discriminatorOptimizer);
+
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> OwnCopyOf(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> supplied)
+            => (IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>)AiDotNet.Models.CloneEngine.RebuildOptimizer(supplied, this);
+    }
 
     // Both steps run the discriminator, whose spectral normalization refines its vectors on every training forward; a
     // compiled plan would replay the ones it was traced with.
@@ -652,9 +666,7 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>
     // The target in the output's shape; the two may differ in leading dimensions of size 1.
     private Tensor<T> MatchTarget(Tensor<T> target, Tensor<T> output)
     {
-        if (target.Rank < 2 || target.Length != output.Length
-            || target.Shape[target.Rank - 2] != output.Shape[output.Rank - 2]
-            || target.Shape[target.Rank - 1] != output.Shape[output.Rank - 1])
+        if (target.Rank < 2 || !WithoutLeadingOnes(target._shape).SequenceEqual(WithoutLeadingOnes(output._shape)))
         {
             throw new TensorShapeMismatchException(
                 $"Shape mismatch in RealESRGAN: the target [{string.Join(", ", target._shape)}] does not match " +
@@ -662,6 +674,8 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>
         }
 
         return Engine.Reshape(target, output._shape);
+
+        static IEnumerable<int> WithoutLeadingOnes(int[] shape) => shape.SkipWhile(size => size == 1);
     }
 
     // [..., C, H, W] as a batch of images [N, C, H, W].
