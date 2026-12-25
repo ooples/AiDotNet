@@ -550,6 +550,8 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
 
     private double[] Design(Matrix<T> x, double[] lowest, double[] highest, int splines)
     {
+        if (highest.Length != lowest.Length)
+            throw new InvalidDataException("The saved GAM has a different number of lower and upper range ends.");
         double[] values = Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
         if (values.Any(value => double.IsNaN(value) || double.IsInfinity(value)))
             throw new ArgumentException("Feature values must be finite.", nameof(x));

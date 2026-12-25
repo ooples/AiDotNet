@@ -2870,6 +2870,55 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     // out as orders-of-magnitude divergent.
     // =====================================================
 
+    /// <summary>The part of this fixture's network that a file cannot hold (a function, a tokenizer), or null when it holds all.</summary>
+    protected virtual string? PartAFileCannotHold => null;
+
+    /// <summary>
+    /// A saved network must come back from its bytes alone, computing what it computed. When it was built with something a
+    /// file cannot hold, loading must name that part, and the file must load into a network built in code.
+    /// </summary>
+    [ScaledFact(120000)]
+    public async Task SavedNetwork_IsRebuiltFromItsBytesAlone()
+    {
+        await Task.Yield();
+        using var _arena = TensorArena.Create();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        using var network = CreateNetwork();
+        SetEvalMode(network);
+        var input = CreateRandomTensor(EffectiveInputShape, rng);
+        var original = network.Predict(input);
+        byte[] saved = network.Serialize();
+
+        using var payload = new System.IO.MemoryStream(saved, writable: false);
+        AiDotNet.Interfaces.IModelSerializer rebuilt;
+        if (PartAFileCannotHold is { } part)
+        {
+            var refusal = Assert.Throws<InvalidOperationException>(
+                () => AiDotNet.Helpers.ModelTypeRegistry.CreateInstance<T>(network.GetType(), payload));
+            Assert.Contains($"{part} was a ", refusal.Message, StringComparison.Ordinal);
+            Assert.Contains("which a file cannot hold", refusal.Message, StringComparison.Ordinal);
+            rebuilt = CreateNetwork();
+        }
+        else
+        {
+            rebuilt = AiDotNet.Helpers.ModelTypeRegistry.CreateInstance<T>(network.GetType(), payload);
+        }
+
+        using var restored = Assert.IsAssignableFrom<INeuralNetworkModel<T>>(rebuilt);
+        using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin()) restored.Deserialize(saved);
+        SetEvalMode(restored);
+        var actual = restored.Predict(input);
+        Assert.Equal(original.Shape.ToArray(), actual.Shape.ToArray());
+        bool isFloat = typeof(T) == typeof(float);
+        for (int i = 0; i < original.Length; i++)
+        {
+            double a = ConvertToDouble(original[i]);
+            double b = ConvertToDouble(actual[i]);
+            Assert.True(Math.Abs(a - b) <= (isFloat ? 1e-4 : 1e-10) + ((isFloat ? 1e-3 : 0.0) * Math.Abs(a)),
+                $"Output[{i}] changed after loading: {a} -> {b}");
+        }
+    }
+
     [ScaledFact(120000)]
     public async Task Clone_AfterTraining_ShouldPreserveLearnedWeights()
     {

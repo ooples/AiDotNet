@@ -49,7 +49,7 @@ public partial class PercentileDetector<T> : AnomalyDetectorBase<T>
     /// <inheritdoc/>
     private protected override void RegisterEarlierState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
-        state.ResetWhenAbsent("PercentileDetector._skipsConstantFeatures", () => _skipsConstantFeatures = true);
+        RegisterSkippedConstantFeatures(state, "PercentileDetector._skipsConstantFeatures", skips => _skipsConstantFeatures = skips);
     }
 
     private protected override bool HasOwnThreshold => true;
