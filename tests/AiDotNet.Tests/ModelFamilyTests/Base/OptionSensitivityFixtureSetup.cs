@@ -2189,6 +2189,9 @@ internal static class OptionSensitivityFixtureSetup
     internal static void Reconcile(AiDotNet.Models.Options.ModelOptions options, string option)
     {
         TinyTextTable.Reconcile(options, option);
+        // Every label has a name.
+        if (options is AiDotNet.NER.Options.SpanBasedNEROptions spans && option == "NumLabels")
+            spans.LabelNames = Enumerable.Range(0, spans.NumLabels).Select(i => i == 0 ? "O" : "B-" + i).ToArray();
         if (options is AiDotNet.TextToSpeech.Latest.MegaTTSOptions or AiDotNet.TextToSpeech.Latest.MegaTTS2Options)
             MegaTtsOptionFixture.Reconcile(options, option);
         if (options is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech2Options naturalSpeech2)
@@ -2949,6 +2952,16 @@ internal static class OptionSensitivityFixtureSetup
         if (options is AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions tiled && option == "MaxVisualTokens")
             tiled.MaxVisualTokens = 52;
         if (option == "MaxGenerationLength") PrepareVisualAnswer(options);
+        if (options is AiDotNet.NER.Options.SpanBasedNEROptions spans)
+        {
+            // The compact sentence has fewer than 100 spans without an entity, and training takes fewer than 100 steps.
+            if (option is "UseNegativeSampling" or "NegativeSpansPerSentence")
+            {
+                spans.UseNegativeSampling = option == "NegativeSpansPerSentence";
+                spans.NegativeSpansPerSentence = 4;
+            }
+            if (option == "DecayRate") spans.DecayFrequency = 1;
+        }
         // Text needs one embedding row per symbol of the published table; compact fixtures have rows for numeric inputs.
         if (options is AiDotNet.TextToSpeech.TtsModelOptions speech && option is "TextCleaner" or "UsePronunciationDictionary"
             && Activator.CreateInstance(speech.GetType()) is AiDotNet.TextToSpeech.TtsModelOptions published)
