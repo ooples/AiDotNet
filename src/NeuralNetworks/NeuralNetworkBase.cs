@@ -449,6 +449,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.RestoreScope(enclosing);
         }
+
+        ApplyInferenceModeToLayersBuiltWhilePredicting();
     }
 
     /// <summary>
@@ -481,6 +483,20 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.RestoreScope(enclosing);
         }
+
+        ApplyInferenceModeToLayersBuiltWhilePredicting();
+    }
+
+    // Set while Predict runs in inference mode.
+    private bool _predicting;
+
+    // A new layer starts in training mode. Layers built during a prediction missed Predict's switch to inference mode, so
+    // the first prediction used the training forward (active dropout, another rounding) and later ones did not.
+    private void ApplyInferenceModeToLayersBuiltWhilePredicting()
+    {
+        if (!_predicting) return;
+        foreach (var layer in _layers) layer.SetTrainingMode(false);
+        foreach (var layer in GetExtraTrainableLayers()) layer?.SetTrainingMode(false);
     }
 
     private ModelOptions _modelOptions = new NeuralNetworkOptions();
@@ -8214,6 +8230,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             ? TensorScope.Begin()
             : null;
         IDisposable? noGrad = differentiable ? null : new NoGradScope<T>();
+        bool priorPredicting = _predicting;
+        _predicting = true;
         try
         {
             var engine = !differentiable && !GraphCaptureCompatibility.IsActive ? Engine : null;
@@ -8221,6 +8239,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
         finally
         {
+            _predicting = priorPredicting;
             try
             {
                 _deferLazyShapeResolutionToForward = true;
