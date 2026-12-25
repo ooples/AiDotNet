@@ -120,9 +120,9 @@ internal sealed class ForecastQuantileFunction
         var mirrored = Tail(
             _lower,
             nameof(ForecastSamplingOptions.LowerTail),
-            Array.ConvertAll(_levels, level => 1 - level).Reverse().ToArray(),
-            Array.ConvertAll(_scores, score => -score).Reverse().ToArray(),
-            Array.ConvertAll(values, value => -value).Reverse().ToArray());
+            Enumerable.Reverse(Array.ConvertAll(_levels, level => 1 - level)).ToArray(),
+            Enumerable.Reverse(Array.ConvertAll(_scores, score => -score)).ToArray(),
+            Enumerable.Reverse(Array.ConvertAll(values, value => -value)).ToArray());
         return level => -mirrored(1 - level);
     }
 

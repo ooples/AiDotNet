@@ -18,31 +18,15 @@ public sealed class XttsTextReferenceTests
     }
 
     [Fact]
-    public void NumberBoundaries_MatchAuthorCleanerAcrossThirteenLanguages()
+    public void NumberBoundaries_NeedTheUnavailableCleaner()
     {
         using var reference = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,
             "TextToSpeech", "ReferenceData", "xtts_number_boundaries.json")));
         foreach (var item in reference.RootElement.GetProperty("cases").EnumerateArray())
         {
-            string language = item.GetProperty("language").GetString()!;
-            string text = item.GetProperty("text").GetString()!;
-            string expected = item.GetProperty("expected").GetString()!;
-            string actual = XTTSv2<double>.NormalizeText(text, language);
-            Assert.True(expected == actual, $"{language}: {text}\nAuthor: {expected}\nNative: {actual}");
-        }
-    }
-
-    [Fact]
-    public void TurkishCardinalsAndOrdinals_MatchEveryTripletAndTargetedGroupBoundaries()
-    {
-        using var reference = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,
-            "TextToSpeech", "ReferenceData", "xtts_turkish_reference.json")));
-        var reader = AiDotNet.TextToSpeech.FrontEnd.Num2WordsTurkish.Default;
-        foreach (var item in reference.RootElement.GetProperty("cases").EnumerateArray())
-        {
-            var value = System.Numerics.BigInteger.Parse(item.GetProperty("value").GetString()!, System.Globalization.CultureInfo.InvariantCulture);
-            Assert.Equal(item.GetProperty("cardinal").GetString(), reader.ToCardinal(value));
-            Assert.Equal(item.GetProperty("ordinal").GetString(), reader.ToOrdinal(value));
+            string language = item.GetProperty("language").GetString() ?? "", text = item.GetProperty("text").GetString() ?? "";
+            var error = Assert.Throws<NotSupportedException>(() => XTTSv2<double>.NormalizeText(text, language));
+            Assert.Contains("SynthesizeTokens", error.Message);
         }
     }
 
@@ -57,13 +41,16 @@ public sealed class XttsTextReferenceTests
     }
 
     [Fact]
-    public void LatinLanguages_MatchReleasedNum2WordsCurrencyOrdinalsAndWhitespace()
+    public void LanguagesWithReleasedCleanerRules_GiveAClearError()
     {
         using var reference = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,
             "TextToSpeech", "ReferenceData", "xtts_latin_reference.json")));
-        foreach (var item in reference.RootElement.GetProperty("cases").EnumerateArray())
-            Assert.Equal(item.GetProperty("expected").GetString(), XTTSv2<double>.NormalizeText(
-                item.GetProperty("text").GetString()!, item.GetProperty("language").GetString()!));
+        foreach (string language in reference.RootElement.GetProperty("cases").EnumerateArray()
+            .Select(item => item.GetProperty("language").GetString() ?? "").Append("en").Distinct())
+        {
+            var error = Assert.Throws<NotSupportedException>(() => XTTSv2<double>.NormalizeText("hello", language));
+            Assert.Contains("SynthesizeTokens", error.Message);
+        }
     }
 
     [Fact]
@@ -72,7 +59,13 @@ public sealed class XttsTextReferenceTests
         using var reference = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,
             "TextToSpeech", "ReferenceData", "xtts_chinese_reference.json")));
         foreach (var item in reference.RootElement.GetProperty("cases").EnumerateArray())
-            Assert.Equal(item.GetProperty("expected").GetString(), XTTSv2<double>.NormalizeText(item.GetProperty("text").GetString()!, "zh-cn"));
+        {
+            string text = item.GetProperty("text").GetString() ?? "";
+            if (text.Contains('£') || text.Contains('°')) Assert.Throws<NotSupportedException>(() => XTTSv2<double>.NormalizeText(text, "zh-cn"));
+            else Assert.Equal(item.GetProperty("expected").GetString(), XTTSv2<double>.NormalizeText(text, "zh-cn"));
+        }
+        var error = Assert.Throws<NotSupportedException>(() => XTTSv2<double>.NormalizeText("今天20°", "zh-cn"));
+        Assert.Contains("symbol", error.Message);
     }
 
     [Fact]
@@ -84,10 +77,4 @@ public sealed class XttsTextReferenceTests
             Assert.Equal(item.GetProperty("expected").GetString(), XTTSv2<double>.NormalizeText(item.GetProperty("text").GetString()!, "ja"));
     }
 
-    [Fact]
-    public void English_NormalizesAbbreviationsAndNumbersBeforeBpe()
-    {
-        Assert.Equal("doctor smith has twelve apples.", XTTSv2<double>.NormalizeText("Dr. Smith has 12 apples.", "en"));
-        Assert.Equal("mister jones is twenty-first.", XTTSv2<double>.NormalizeText("Mr. Jones is 21st.", "en"));
-    }
 }

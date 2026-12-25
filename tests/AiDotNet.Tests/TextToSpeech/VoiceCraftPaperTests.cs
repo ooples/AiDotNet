@@ -207,12 +207,17 @@ public class VoiceCraftPaperTests
         Assert.True(domain.IsIndices);
         Assert.Equal(0, domain.MinInclusive);
         Assert.Equal(100, domain.MaxExclusive);
-        var vocabulary = VoiceCraftPhoneTokenizer.Vocabulary.ToDictionary(kv => kv.Key, kv => 79 - kv.Value);
-        int[] expected = VoiceCraftPhoneTokenizer.Tokenize("hello", 32, phonemizer: RecordedPhones).Select(id => 79 - id).ToArray();
+        Assert.Equal(0, model.PhoneVocabularySize);
+        var error = Assert.Throws<NotSupportedException>(() => model.TokenizeText("hello"));
+        Assert.Contains("SetPhoneVocabulary", error.Message);
+        int lastId = SmallOptions().TextVocabularySize - 1;
+        var vocabulary = PhoneVocabulary().ToDictionary(pair => pair.Key, pair => lastId - pair.Value, StringComparer.Ordinal);
+        int size = vocabulary.Count;
+        int[] expected = RecordedPhones("hello").Select(phone => vocabulary[phone]).ToArray();
         model.SetPhoneVocabulary(vocabulary);
         vocabulary.Clear();
         Assert.Equal(expected.Select(id => (double)id), model.TokenizeText("hello").ToArray());
-        Assert.Equal(80, model.PhoneVocabularySize);
+        Assert.Equal(size, model.PhoneVocabularySize);
         Assert.Throws<ArgumentException>(() => model.SetPhoneVocabulary(new Dictionary<string, int> { ["a"] = 100 }));
         Assert.Throws<ArgumentException>(() => model.SetPhoneVocabulary(new Dictionary<string, int> { ["a"] = 1, ["b"] = 1 }));
     }
@@ -269,8 +274,23 @@ public class VoiceCraftPaperTests
     private static NeuralNetworkArchitecture<double> Architecture() =>
         new(InputType.OneDimensional, NeuralNetworkTaskType.Generative, inputSize: 16, outputSize: 12);
 
-    private static VoiceCraft<double> Create(VoiceCraftOptions? options = null) =>
-        new(Architecture(), options ?? SmallOptions());
+    private static VoiceCraft<double> Create(VoiceCraftOptions? options = null)
+    {
+        var model = new VoiceCraft<double>(Architecture(), options ?? SmallOptions());
+        model.SetPhoneVocabulary(PhoneVocabulary());
+        return model;
+    }
+
+    /// <summary>A phone table for the tests: the recorded phones, numbered in ordinal order.</summary>
+    internal static Dictionary<string, int> PhoneVocabulary()
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,
+            "TextToSpeech", "ReferenceData", "voicecraft_text_reference.json")));
+        return document.RootElement.GetProperty("cases").EnumerateArray()
+            .SelectMany(item => item.GetProperty("phones").EnumerateArray().Select(phone => phone.GetString() ?? ""))
+            .Distinct().OrderBy(phone => phone, StringComparer.Ordinal).Select((phone, id) => (phone, id))
+            .ToDictionary(p => p.phone, p => p.id, StringComparer.Ordinal);
+    }
 
     private static Tensor<double> Audio(int samples = 640, double phase = 0)
     {
@@ -343,14 +363,14 @@ public class VoiceCraftPaperTests
     }
 
     [Fact]
-    public void NativeModel_ExposesCodecCausalTransformerAndOfficialVocabulary()
+    public void NativeModel_ExposesCodecCausalTransformerAndPhoneVocabulary()
     {
         var model = Create();
         var metadata = model.GetModelMetadata();
 
         Assert.True(model.HasPaperPipeline);
         Assert.Equal(2, model.TransformerLayerCount);
-        Assert.Equal(80, model.PhoneVocabularySize);
+        Assert.Equal(PhoneVocabulary().Count, model.PhoneVocabularySize);
         Assert.Equal(4, model.CodecTokenCodebooks);
         Assert.Equal(8, model.CodecTokenVocabulary);
         Assert.Equal(true, metadata.AdditionalInfo["OfficialWeightsAvailable"]);
@@ -358,12 +378,12 @@ public class VoiceCraftPaperTests
     }
 
     [Fact]
-    public void ReleasedPhoneFrontEnd_ProducesOnlyExactPhn2numIds()
+    public void PhoneFrontEnd_ProducesOnlyIdsOfTheVocabulary()
     {
         var values = Create().TokenizeText("hello world").ToArray();
 
         Assert.NotEmpty(values);
-        Assert.All(values, value => Assert.InRange(value, 0, 79));
+        Assert.All(values, value => Assert.InRange(value, 0, PhoneVocabulary().Count - 1));
     }
 
     [Fact]

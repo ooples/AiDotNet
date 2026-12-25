@@ -29,7 +29,7 @@ internal static class EnglishTextCleaner
 
     private static string End(string text) => text.Length == 0 || "!,.:;?".IndexOf(text[text.Length - 1]) >= 0 ? text : text + ".";
 
-    /// <summary>Unidecode 1.3.8, shared with the TorToiSe cleaner and the reference generator.</summary>
+    /// <summary>ASCII text unchanged; other characters give a clear error, as in the TorToiSe cleaner.</summary>
     internal static string ToAscii(string text) => AsciiTransliterator.Convert(text);
 
     internal static string ExpandAbbreviations(string text)
