@@ -545,6 +545,10 @@ public partial class Pheme<T> : TtsModelBase<T>, ITtsModel<T>
         return (_, _) => objective();
     }
 
+    /// <inheritdoc />
+    /// <remarks>The current stage's optimizer.</remarks>
+    private protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageTrainingOptimizer => HasPaperLayers ? StageOptimizer() : null;
+
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageOptimizer()
     {
         if (_suppliedOptimizer is not null)
