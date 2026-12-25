@@ -780,7 +780,7 @@ public static class DeserializationHelper
                 tnNumFeatures, tnDecisionDim, tnAttentionDim, tnNumSteps, tnNumShared,
                 tnNumStep, tnRelax, tnVbs, tnMomentum, tnEpsilon
             });
-            RestoreStepNormalization((TabNetEncoderLayer<T>)instance!, additionalParams);
+            ShareTabNetStepNormalization(instance as ILayer<T>, additionalParams);
         }
         else if (genericDef == typeof(NeuralNetworks.Layers.DuelingCombinationLayer<>))
         {
@@ -4927,14 +4927,25 @@ public static class DeserializationHelper
             layer.ConfigureQueryPreAttentionScalar(scalar);
     }
 
-    // A file without the key is from when all steps shared one normalization.
-    private static void RestoreStepNormalization<T>(TabNetEncoderLayer<T> layer, Dictionary<string, object>? additionalParams)
+    /// <summary>Gives a TabNet encoder from a file without a normalization per step the layout that file was saved with.</summary>
+    private static void ShareTabNetStepNormalization<T>(ILayer<T>? layer, Dictionary<string, object>? additionalParams)
     {
-        if (additionalParams is null
-            || !additionalParams.TryGetValue(TabNetEncoderLayer<T>.StepNormalizationKey, out var stepNormalization)
-            || stepNormalization?.ToString() != "Separate")
+        if (layer is not TabNetEncoderLayer<T> encoder) return;
+
+        const string key = TabNetEncoderLayer<T>.StepNormalizationKey;
+        object? normalization = null;
+        additionalParams?.TryGetValue(key, out normalization);
+        switch (normalization?.ToString())
         {
-            layer.ShareStepNormalization();
+            case "Separate":
+                break;
+            case null: // A file from before the key: all its steps shared one normalization.
+            case "Shared":
+                encoder.ShareStepNormalization();
+                break;
+            default:
+                throw new InvalidOperationException(
+                    $"TabNetEncoderLayer metadata has an unknown {key} '{normalization}'; expected 'Separate' or 'Shared'.");
         }
     }
 
@@ -4950,10 +4961,8 @@ public static class DeserializationHelper
         ILayer<T> layer,
         Dictionary<string, object>? additionalParams)
     {
+        ShareTabNetStepNormalization(layer, additionalParams);
         RestoreAttentionSinkFreeGate(layer, additionalParams);
-
-        if (layer is TabNetEncoderLayer<T> tabNetEncoder)
-            RestoreStepNormalization(tabNetEncoder, additionalParams);
 
         if (layer is NeuralNetworks.Layers.GroupedQueryAttentionLayer<T> groupedQuery)
             RestoreQueryPreAttentionScalar(groupedQuery, additionalParams);

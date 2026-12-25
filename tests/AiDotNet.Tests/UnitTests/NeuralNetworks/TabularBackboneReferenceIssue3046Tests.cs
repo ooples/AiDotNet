@@ -197,11 +197,10 @@ public class TabularBackboneReferenceIssue3046Tests
     public void TabNetEncoder_InferenceMatchesTrainingOnceTheAveragesSettle()
     {
         // Every step normalizes its own input, so on one repeated batch the running averages reach that batch's statistics
-        // and inference repeats the training output (up to the n / (n - 1) variance of torch's BatchNorm1d,
-        // which moves the output by 4 to 10% with 128 rows and by about 1% with these 1024). One
+        // and inference repeats the training output (up to the n / (n - 1) variance of torch's BatchNorm1d). One
         // normalization for all steps averages over differently masked inputs and never gets there.
-        var layer = new TabNetEncoderLayer<double>(6, 8, 8, 3, virtualBatchSize: 1024, momentum: 0.5);
-        var x = Sine(new[] { 1024, 6 }, 1.0, 0.4);
+        var layer = new TabNetEncoderLayer<double>(6, 8, 8, 3, virtualBatchSize: 2048, momentum: 0.5);
+        var x = Sine(new[] { 2048, 6 }, 1.0, 0.4);
         layer.SetTrainingMode(true);
         double[] trained = [];
         for (int i = 0; i < 60; i++) trained = layer.Forward(x).ToArray();
@@ -209,7 +208,7 @@ public class TabularBackboneReferenceIssue3046Tests
         var inferred = layer.Forward(x).ToArray();
 
         double difference = trained.Zip(inferred, (a, b) => Math.Abs(a - b)).Sum();
-        Assert.True(difference < 0.05 * trained.Sum(Math.Abs), $"difference {difference} of {trained.Sum(Math.Abs)}");
+        Assert.True(difference < 0.02 * trained.Sum(Math.Abs), $"difference {difference} of {trained.Sum(Math.Abs)}");
     }
 
     [Fact]
@@ -238,10 +237,26 @@ public class TabularBackboneReferenceIssue3046Tests
         var older = (TabNetEncoderLayer<double>)AiDotNet.Helpers.DeserializationHelper.CreateLayerFromType<double>(
             "TabNetEncoderLayer`1", new[] { 6 }, new[] { 8 }, metadata);
 
-        // Three steps with two shared blocks each had no gamma, beta, running mean and running variance of width
-        // 2 * (8 + 8) of their own.
+        // Three steps with two shared blocks each had no gamma, beta, running mean and variance of width 2 * (8 + 8) of their own.
         Assert.Equal(current.ParameterCount - 3 * 2 * 4 * 32, older.ParameterCount);
         Assert.Equal("Shared", older.GetMetadata()[TabNetEncoderLayer<double>.StepNormalizationKey]);
+    }
+
+    [Theory]
+    [InlineData("Shared", "Shared")]
+    [InlineData("Separate", "Separate")]
+    [InlineData("Separat", null)]
+    public void TabNetStepNormalization_IsReadFromTheFileOrRefused(string marker, string? expected)
+    {
+        var metadata = new TabNetEncoderLayer<double>(6, 8, 8, 3).GetMetadata().ToDictionary(p => p.Key, p => (object)p.Value);
+        metadata[TabNetEncoderLayer<double>.StepNormalizationKey] = marker;
+        TabNetEncoderLayer<double> Restore() => (TabNetEncoderLayer<double>)AiDotNet.Helpers.DeserializationHelper.CreateLayerFromType<double>(
+            "TabNetEncoderLayer`1", new[] { 6 }, new[] { 8 }, metadata);
+
+        if (expected is null)
+            Assert.Contains(marker, Assert.ThrowsAny<Exception>(() => Restore()).ToString());
+        else
+            Assert.Equal(expected, Restore().GetMetadata()[TabNetEncoderLayer<double>.StepNormalizationKey]);
     }
 
     [Fact]
@@ -255,7 +270,6 @@ public class TabularBackboneReferenceIssue3046Tests
 
         Assert.Equal(values.ToArray(), model.GetParameters().ToArray());
         var shared = ((List<FullyConnectedLayer<double>>)Field(model, "_sharedFCLayers"))[0].GetParameters().ToArray();
-        // They follow the input normalization's gamma, beta, running mean and running variance.
         Assert.Equal(values.ToArray().Skip(4 * 4).Take(shared.Length), shared);
     }
 
