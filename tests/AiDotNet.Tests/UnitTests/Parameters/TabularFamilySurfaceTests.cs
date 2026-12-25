@@ -1,6 +1,8 @@
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Tabular;
 using AiDotNet.Tensors;
 using Xunit;
@@ -34,11 +36,65 @@ namespace AiDotNet.Tests.UnitTests.Parameters;
 /// </remarks>
 public class TabularFamilySurfaceTests
 {
+    [Theory]
+    [InlineData(-1.0)]
+    [InlineData(0.0)]
+    [InlineData(0.25)]
+    public void GradientClipping_AcceptsFiniteLimitsIncludingDisabledValues(double limit)
+    {
+        foreach (var options in TabularOptions())
+        {
+            options.MaxGradNorm = limit;
+            options.Validate(4);
+            Assert.Equal(limit, options.MaxGradNorm);
+        }
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.NegativeInfinity)]
+    [InlineData(double.PositiveInfinity)]
+    public void GradientClipping_RejectsNonFiniteLimits(double limit)
+    {
+        foreach (var options in TabularOptions())
+        {
+            options.MaxGradNorm = limit;
+            var error = Assert.Throws<ArgumentOutOfRangeException>(() => options.Validate(4));
+            Assert.Equal(nameof(options.MaxGradNorm), error.ParamName);
+        }
+    }
+
+    private static TabularNetworkOptions[] TabularOptions() =>
+        [new AutoIntOptions<double>(), new FTTransformerOptions<double>(), new GANDALFOptions<double>()];
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(123)]
+    public void FTTransformer_RejectsUndefinedActivationInOptionsAndDirectBlock(int value)
+    {
+        var invalid = (TabularFeedForwardActivation)value;
+        var options = new FTTransformerOptions<double> { FeedForwardActivation = invalid };
+        var optionError = Assert.Throws<ArgumentOutOfRangeException>(() => options.Validate(4));
+        Assert.Equal(nameof(options.FeedForwardActivation), optionError.ParamName);
+        var blockError = Assert.Throws<ArgumentOutOfRangeException>(
+            () => new TabularTransformerBlockLayer<double>(8, 2, 12, invalid));
+        Assert.Equal("feedForwardActivation", blockError.ParamName);
+    }
+
+    [Theory]
+    [InlineData(TabularFeedForwardActivation.ReLU)]
+    [InlineData(TabularFeedForwardActivation.GELU)]
+    [InlineData(TabularFeedForwardActivation.ReGLU)]
+    [InlineData(TabularFeedForwardActivation.GEGLU)]
+    public void FTTransformer_AcceptsSupportedActivations(TabularFeedForwardActivation activation)
+    {
+        var options = new FTTransformerOptions<double> { FeedForwardActivation = activation };
+        options.Validate(4);
+    }
+
     /// <summary>Every Tabular family, built at the same small size.</summary>
     public static IEnumerable<object[]> Families()
     {
-        yield return Row("AutoInt", () => new AutoIntRegression<double>(4));
-        yield return Row("GANDALF", () => new GANDALFRegression<double>(4));
         yield return Row("Mambular", () => new MambularRegression<double>(4));
         yield return Row("NODE", () => new NODERegression<double>(4));
         yield return Row("SAINT", () => new SAINTRegression<double>(4));
@@ -50,7 +106,6 @@ public class TabularFamilySurfaceTests
         yield return Row("TabTransformer", () => new TabTransformerRegression<double>(
             4, 1, new TabTransformerOptions<double> { CategoricalCardinalities = [5, 3] }));
         yield return Row("TabR", () => new TabRRegression<double>(4));
-        yield return Row("FTTransformer", () => new FTTransformerRegression<double>(4));
     }
 
     private static object[] Row(string name, Func<IParameterSource<double>> factory)
@@ -59,8 +114,6 @@ public class TabularFamilySurfaceTests
     /// <summary>Regression/classification variants that share the same backbone configuration.</summary>
     public static IEnumerable<object[]> VariantPairs()
     {
-        yield return Pair("AutoInt", () => new AutoIntRegression<double>(4), () => new AutoIntClassifier<double>(4, 3));
-        yield return Pair("GANDALF", () => new GANDALFRegression<double>(4), () => new GANDALFClassifier<double>(4, 3));
         yield return Pair("Mambular", () => new MambularRegression<double>(4), () => new MambularClassifier<double>(4, 3));
         yield return Pair("NODE", () => new NODERegression<double>(4), () => new NODEClassifier<double>(4, 3));
         yield return Pair("SAINT", () => new SAINTRegression<double>(4), () => new SAINTClassifier<double>(4, 3));
@@ -73,7 +126,6 @@ public class TabularFamilySurfaceTests
                 new TabTransformerOptions<double> { CategoricalCardinalities = [5, 3] }),
             () => new TabTransformerClassifier<double>(4, 3,
                 new TabTransformerOptions<double> { CategoricalCardinalities = [5, 3] }));
-        yield return Pair("FTTransformer", () => new FTTransformerRegression<double>(4), () => new FTTransformerClassifier<double>(4, 3));
     }
 
     private static object[] Pair(
@@ -85,10 +137,6 @@ public class TabularFamilySurfaceTests
     /// <summary>Families whose declared dimensions are sufficient to run a first prediction.</summary>
     public static IEnumerable<object[]> FamiliesWithWarmup()
     {
-        yield return WarmupRow("AutoInt", () => new AutoIntRegression<double>(4),
-            model => _ = ((AutoIntRegression<double>)model).Predict(CreateNumericalFeatures()));
-        yield return WarmupRow("GANDALF", () => new GANDALFRegression<double>(4),
-            model => _ = ((GANDALFRegression<double>)model).Predict(CreateNumericalFeatures()));
         yield return WarmupRow("Mambular", () => new MambularRegression<double>(4),
             model => _ = ((MambularRegression<double>)model).Predict(CreateNumericalFeatures()));
         yield return WarmupRow("NODE", () => new NODERegression<double>(4),
@@ -113,8 +161,6 @@ public class TabularFamilySurfaceTests
                 new TabTransformerOptions<double> { CategoricalCardinalities = [5, 3] }),
             model => _ = ((TabTransformerRegression<double>)model).Predict(
                 CreateNumericalFeatures(), CreateCategoricalIndices()));
-        yield return WarmupRow("FTTransformer", () => new FTTransformerRegression<double>(4),
-            model => _ = ((FTTransformerRegression<double>)model).Predict(CreateNumericalFeatures()));
     }
 
     private static object[] WarmupRow(
@@ -234,8 +280,6 @@ public class TabularFamilySurfaceTests
 
         var classifiers = new IParameterSource<double>[]
         {
-            new AutoIntClassifier<double>(4, 3),
-            new GANDALFClassifier<double>(4, 3),
             new MambularClassifier<double>(4, 3),
             new NODEClassifier<double>(4, 3),
             new SAINTClassifier<double>(4, 3),
@@ -327,10 +371,6 @@ public class TabularFamilySurfaceTests
     /// <summary>Every Tabular family, paired with a way to obtain one prediction from it.</summary>
     public static IEnumerable<object[]> FamiliesWithPredict()
     {
-        yield return PredictRow("AutoInt", () => new AutoIntRegression<double>(4),
-            model => ((AutoIntRegression<double>)model).Predict(CreateNumericalFeatures()));
-        yield return PredictRow("GANDALF", () => new GANDALFRegression<double>(4),
-            model => ((GANDALFRegression<double>)model).Predict(CreateNumericalFeatures()));
         yield return PredictRow("Mambular", () => new MambularRegression<double>(4),
             model => ((MambularRegression<double>)model).Predict(CreateNumericalFeatures()));
         yield return PredictRow("NODE", () => new NODERegression<double>(4),
@@ -355,8 +395,6 @@ public class TabularFamilySurfaceTests
                 new TabTransformerOptions<double> { CategoricalCardinalities = [5, 3] }),
             model => ((TabTransformerRegression<double>)model).Predict(
                 CreateNumericalFeatures(), CreateCategoricalIndices()));
-        yield return PredictRow("FTTransformer", () => new FTTransformerRegression<double>(4),
-            model => ((FTTransformerRegression<double>)model).Predict(CreateNumericalFeatures()));
     }
 
     private static object[] PredictRow(

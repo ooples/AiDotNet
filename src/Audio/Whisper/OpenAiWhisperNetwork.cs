@@ -62,7 +62,8 @@ internal interface IWhisperNetwork<T>
 internal sealed class OpenAiWhisperNetwork<T> : IWhisperNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed class Attention
     {
@@ -82,7 +83,7 @@ internal sealed class OpenAiWhisperNetwork<T> : IWhisperNetwork<T>
 
     public OpenAiWhisperNetwork(IEngine engine, List<LayerBase<T>> layers, WhisperDimensions dimensions, Random initialization)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Dimensions = dimensions;
         var d = dimensions;
         if (d.AudioState % d.AudioHeads != 0 || d.TextState % d.TextHeads != 0)

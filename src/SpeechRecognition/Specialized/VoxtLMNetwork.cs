@@ -23,7 +23,8 @@ internal sealed class VoxtLMNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     public const int StartSpeech = 2, GenerateText = 3, StartText = 4, GenerateSpeech = 5, UnitOffset = 6;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly VoxtLMOptions _o;
 
     internal sealed record Block(LayerNormalizationLayer<T> AttentionNorm, DenseLayer<T> Query, DenseLayer<T> Key, DenseLayer<T> Value,
@@ -31,7 +32,7 @@ internal sealed class VoxtLMNetwork<T>
 
     public VoxtLMNetwork(IEngine engine, VoxtLMOptions options, List<LayerBase<T>> lmLayers, List<LayerBase<T>> hubertLayers, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _o = options;
         if (options.ModelDim % options.NumAttentionHeads != 0)
             throw new ArgumentException($"The width {options.ModelDim} must divide into {options.NumAttentionHeads} heads.", nameof(options));

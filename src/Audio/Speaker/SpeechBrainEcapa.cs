@@ -33,7 +33,8 @@ internal sealed record SpeechBrainEcapaConfiguration
 internal sealed class SpeechBrainEcapa<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SpeechBrainEcapaConfiguration _c;
     private readonly double[,] _filters;
 
@@ -54,7 +55,7 @@ internal sealed class SpeechBrainEcapa<T>
 
     public SpeechBrainEcapa(IEngine engine, List<LayerBase<T>> layers, SpeechBrainEcapaConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = configuration;
         var c = configuration;
         int stages = c.Channels.Length;

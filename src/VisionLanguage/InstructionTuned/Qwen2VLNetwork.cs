@@ -19,7 +19,8 @@ internal sealed class Qwen2VLNetwork<T> : ILayerAliasOwner<T>
     // The most attention scores computed at once; more patches are read in several blocks of queries.
     private const long ScoresAtOnce = 1L << 26;
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Qwen2VLOptions _options;
 
     private sealed record Block(LayerNormalizationLayer<T> Norm1, DenseLayer<T> QueryKeyValue, DenseLayer<T> Output,
@@ -33,7 +34,7 @@ internal sealed class Qwen2VLNetwork<T> : ILayerAliasOwner<T>
 
     public Qwen2VLNetwork(IEngine engine, List<LayerBase<T>> layers, Qwen2VLOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         int width = options.VisionDim, merged = width * options.SpatialMergeSize * options.SpatialMergeSize;
         TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T>

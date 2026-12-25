@@ -128,10 +128,11 @@ public class AdaptiveRandomForestOptions<T> : OnlineClassifierOptions<T>
     public int NumTrees { get; set; } = 10;
 
     /// <summary>
-    /// Gets or sets the number of features to consider for each tree.
+    /// Gets or sets the number of features each split of a tree chooses from.
     /// </summary>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Each tree uses a random subset of features for diversity.
+    /// <para><b>For Beginners:</b> Every leaf of a tree draws its own random features, so the trees differ and
+    /// each tree can still use all features.
     /// Set to 0 to use sqrt(total_features), which is a common default.</para>
     /// <para>Default: 0 (auto)</para>
     /// </remarks>

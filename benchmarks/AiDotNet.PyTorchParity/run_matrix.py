@@ -55,6 +55,13 @@ FAMILIES = {
     "gcn": dict(family="GNN (GCN)"),
     "gat": dict(family="GNN (GAT)", batch=1, inference=[1]),
 }
+# Tabular networks on an Adult-sized table, at the batch size FT-Transformer's paper uses there. The RTX qualification
+# covers MODELS only, so these rows are not part of it.
+TABULAR = {
+    "ft-transformer": dict(family="tabular (attention)", batch=256, inference=[1, 256, 1024]),
+    "autoint": dict(family="tabular (attention)", batch=256, inference=[1, 256, 1024]),
+    "gandalf": dict(family="tabular (gated features)", batch=256, inference=[1, 256, 1024]),
+}
 # The signing step and the model-record verifier read these same scopes and batch sizes.
 PILOTS = json.loads((HERE.parents[1] / "tools/ModelDone/speed-sources.json").read_text(encoding="utf-8-sig"))["pilots"]
 PILOT_ROWS = {item["row"]: item for item in PILOTS.values()}
@@ -62,10 +69,12 @@ if len(PILOT_ROWS) != len(PILOTS) or any(item["scope"] not in ("model", "stage")
     raise ValueError("Each pilot requires its own benchmark row and an explicit model or stage scope.")
 # MODELS and "all" are the 19-row RTX qualification protocol. DCGAN and the pilots are opt-in.
 MODELS = CORE_MODELS + list(FAMILIES)
-if PILOT_ROWS.keys() & {*MODELS, "dcgan"}:
-    raise ValueError("A pilot cannot replace a qualification row or DCGAN.")
-SELECTABLE_MODELS = MODELS + ["dcgan"] + list(PILOT_ROWS)
-GROUPS = {"core": CORE_MODELS, "families": list(FAMILIES), "all": MODELS, "pilots": list(PILOT_ROWS)}
+if PILOT_ROWS.keys() & {*MODELS, *TABULAR, "dcgan"}:
+    raise ValueError("A pilot cannot replace a qualification row, a tabular row or DCGAN.")
+SELECTABLE_MODELS = MODELS + ["dcgan"] + list(TABULAR) + list(PILOT_ROWS)
+SPECS = {**FAMILIES, **TABULAR, **PILOT_ROWS}
+# --models accepts these group names as well as row names.
+GROUPS = {"core": CORE_MODELS, "families": list(FAMILIES), "tabular": list(TABULAR), "all": MODELS, "pilots": list(PILOT_ROWS)}
 DEFAULT_LAUNCHES = 9
 # The PyTorch configurations AiDotNet is compared against. Each row's bar is the fastest of those run on its device.
 ARMS = {
@@ -545,7 +554,7 @@ def clock_lock_path(gpu_id):
 
 def row_arguments(model, smoke, batch_size=None, inference_batches=None):
     """The benchmark arguments for one row: the core rows' shared schedule, or a family row's own shape."""
-    spec = FAMILIES.get(model, PILOT_ROWS.get(model, {}))
+    spec = SPECS.get(model, {})
     batch = spec.get("batch", 64) if batch_size is None else batch_size
     inference = spec.get("inference", BATCHES) if inference_batches is None else inference_batches
     epochs, batches, iters, warm = (2, 2, 3, 1) if smoke else (3, spec.get("train_batches", 20), spec.get("iterations", 100), 10)
@@ -1071,7 +1080,8 @@ def parse_arguments(argv=None):
     parser.add_argument("--devices", nargs="+", choices=["cuda", "cpu"], default=["cuda", "cpu"])
     parser.add_argument("--models", nargs="+", choices=SELECTABLE_MODELS + list(GROUPS), default=["core"],
                         help="Rows or groups: core (the 11 original rows, the default), families (the A-6 rows: "
-                             + ", ".join(FAMILIES) + "), all (core and families), dcgan (opt-in), or pilots (opt-in)")
+                             + ", ".join(FAMILIES) + "), all (core and families), dcgan (opt-in), "
+                             + "tabular (opt-in: " + ", ".join(TABULAR) + ") or pilots (opt-in)")
     parser.add_argument("--batch-size", type=int, help="Training batch size for a single explicitly selected model")
     parser.add_argument("--inference-batches", metavar="B1,B2,...",
                         help="Comma-separated inference batch sizes for a single explicitly selected model")
@@ -1218,7 +1228,7 @@ def main():
         print(f"Results: {dest}", flush=True)
         info = dict(started=now(), models=args.models, devices=args.devices, launches=launches, smoke=args.smoke, common=common,
                     rowArguments={m: row_arguments(m, args.smoke, args.batch_size, args.inference_batches) for m in args.models},
-                    families={m: spec["family"] for m in args.models if (spec := FAMILIES.get(m, PILOT_ROWS.get(m)))},
+                    families={m: SPECS[m]["family"] for m in args.models if m in SPECS},
                     scale=scale, gpuClockLock=args.gpu_clock_lock, aidotnetOptimizer=args.aidotnet_optimizer or "adamw",
                     threads=THREADS, referenceModels=[m for m in REFERENCE if m in args.models],
                     torchConfigurations={d: arms[d] for d in args.devices},

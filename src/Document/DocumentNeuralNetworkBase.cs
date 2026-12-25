@@ -613,6 +613,15 @@ public abstract partial class DocumentNeuralNetworkBase<T> : NeuralNetworkBase<T
     /// </summary>
     internal Tensor<T> PreprocessForInspection(Tensor<T> rawImage) => PreprocessDocument(rawImage);
 
+    /// <summary>The error of a question-answering call on a network that never sees the question.</summary>
+    private protected static NotSupportedException QuestionsNotRead(string model) => new(
+        $"{model} cannot answer questions yet: this network has no input for the question, so every question about a page " +
+        "would get the same answer. Donut and UDOP read the question.");
+
+    /// <summary>The error of a layout-detection call on a network that predicts no boxes.</summary>
+    private protected static NotSupportedException RegionsNotLocated(string model) => new(
+        $"{model} cannot locate regions yet: this network predicts no boxes. Predict returns its scores.");
+
     protected void ValidateImageShape(Tensor<T> image)
     {
         if (image is null)

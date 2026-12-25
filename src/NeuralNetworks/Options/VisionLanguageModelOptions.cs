@@ -4,7 +4,7 @@ namespace AiDotNet.NeuralNetworks.Options;
 
 /// <summary>
 /// Shared native-tower configuration for vision-language and multimodal models (BLIP, BLIP-2,
-/// Flamingo, LLaVA, ImageBind, GPT-4 Vision, VideoCLIP and relatives).
+/// Flamingo, LLaVA, ImageBind, VideoCLIP and relatives).
 /// </summary>
 /// <remarks>
 /// <para>

@@ -717,6 +717,10 @@ internal sealed class AiDotNetTensorBackend(int seed, HifiBenchmarkFixture? hifi
         "panns-cnn14" => new AiDotNetPannsCnn14Model(seed),
         "wav2vec2-base" => new AiDotNetWav2Vec2BaseModel(seed),
         "hifigan-v1" => new AiDotNetHifiGanV1Model(seed, hifiFixture),
+        // Tabular networks on an Adult-sized table of 14 columns (TabularRows.cs).
+        "ft-transformer" => new AiDotNetTabularModel(seed, TabularFamily.FTTransformer),
+        "autoint" => new AiDotNetTabularModel(seed, TabularFamily.AutoInt),
+        "gandalf" => new AiDotNetTabularModel(seed, TabularFamily.Gandalf),
         _ => throw new ArgumentException($"Unknown model '{model}'.")
     };
 }

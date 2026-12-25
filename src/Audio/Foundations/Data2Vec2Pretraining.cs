@@ -45,7 +45,8 @@ internal sealed record Data2Vec2PretrainingConfiguration
 internal sealed class Data2Vec2Pretraining<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Wav2Vec2Network<T> _student;
     private readonly List<LayerBase<T>> _studentLayers;
     private readonly int _width;
@@ -60,7 +61,7 @@ internal sealed class Data2Vec2Pretraining<T>
         if (c.MaskSpan <= 0 || c.Copies <= 0 || c.TopLayers <= 0 || c.DecaySteps <= 0) throw new ArgumentException("Spans, copies, layers and steps must be positive.", nameof(configuration));
         if (!(c.Decay >= 0 && c.Decay <= 1 && c.FinalDecay >= 0 && c.FinalDecay <= 1)) throw new ArgumentException("The teacher's decay must lie in [0, 1].", nameof(configuration));
         if (c.DecoderLayers <= 0) throw new ArgumentException("The decoder needs a layer.", nameof(configuration));
-        _engine = engine;
+        _constructionEngine = engine;
         _student = student;
         _studentLayers = new List<LayerBase<T>>(layers);
         _width = student.Configuration.HiddenSize;
@@ -217,10 +218,22 @@ internal sealed class Data2Vec2Pretraining<T>
     private Wav2Vec2Network<T> Teacher()
     {
         if (_teacher is not null) return _teacher;
-        _teacher = new Wav2Vec2Network<T>(_engine, _teacherLayers, _student.Configuration);
-        _teacher.InitializeLikeReference(new Random(0));
-        Blend(0);
-        return _teacher;
+        // The teacher is built lazily during training, potentially on another model's
+        // construction thread. Keep the same fixed initialization used before copying
+        // the student, and leave the caller's generator and deferred model seed untouched.
+        var enclosing = LayerInitializationSeedScope.CaptureScope();
+        LayerInitializationSeedScope.ResumeSequence(new Random(0));
+        try
+        {
+            _teacher = new Wav2Vec2Network<T>(_engine, _teacherLayers, _student.Configuration);
+            _teacher.InitializeLikeReference(new Random(0));
+            Blend(0);
+            return _teacher;
+        }
+        finally
+        {
+            LayerInitializationSeedScope.RestoreScope(enclosing);
+        }
     }
 
     // teacher = decay · teacher + (1 − decay) · student. The features before the encoder are the student's own, so the teacher has none to follow.

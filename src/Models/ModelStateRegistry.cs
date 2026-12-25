@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
@@ -435,7 +436,7 @@ public sealed class ModelStateRegistry<T>
     private readonly List<Entry> _entries = new();
     private readonly HashSet<string> _names = new(StringComparer.Ordinal);
 
-    private sealed class Entry
+    internal sealed class Entry
     {
         public string Name = string.Empty;
         public Action<BinaryWriter> Write = _ => { };
@@ -459,6 +460,15 @@ public sealed class ModelStateRegistry<T>
         // instance's previous value for state the checkpoint does not carry. Runs before every other commit of the
         // phase that restores the entry, so migrations see the payload's state rather than the instance's.
         public Func<IReadOnlyCollection<string>?, Action>? StageWhenAbsent;
+        // The state itself, for entries a copy restores inside the live object instead of through bytes: a tensor, a
+        // list of tensors, or the nested models and layers.
+        public Func<object?>? Live;
+        // Installs tensors in place of the current ones, for a tensor entry whose number or shapes changed.
+        public Action<IReadOnlyList<Tensor<T>>>? InstallTensors;
+        // Settings, which training does not learn.
+        public bool IsConfiguration;
+        // Rebuilds what the model derives from ordinary state or parameters; the entry itself carries nothing.
+        public Action? RefreshDerived;
         // Refuses a payload that lacks this layout entry before anything is installed (null: such a payload migrates
         // from version 0). Set only by RefuseLayoutsBelow, for a layout whose older versions cannot be migrated.
         public string? AbsentRefusal;
@@ -507,6 +517,67 @@ public sealed class ModelStateRegistry<T>
         }
 
         throw new ArgumentException($"State '{name}' is not declared on this model.", nameof(name));
+    }
+
+    /// <summary>One declared entry of a live model, for a copy of its state that never leaves the process.</summary>
+    internal sealed class LiveState
+    {
+        private readonly Entry _entry;
+
+        internal LiveState(Entry entry) => _entry = entry;
+
+        internal string Name => _entry.Name;
+
+        /// <summary>The same object in every listing of the model's state.</summary>
+        internal object Identity => _entry;
+
+        /// <summary>The tensor, the list of tensors, or the nested models and layers; null for any other state.</summary>
+        internal object? Object => _entry.Live?.Invoke();
+
+        /// <summary>Replaces the tensors of a tensor entry.</summary>
+        internal void Install(IReadOnlyList<Tensor<T>> tensors)
+            => (_entry.InstallTensors ?? throw new InvalidOperationException($"State '{Name}' does not hold tensors."))(tensors);
+
+        internal byte[] Write()
+        {
+            using var buffer = new MemoryStream();
+            using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                _entry.Write(writer);
+            }
+
+            return buffer.ToArray();
+        }
+
+        /// <summary>Reads <paramref name="bytes"/> without installing them.</summary>
+        internal void Check(byte[] bytes) => (Stage(bytes).Target as IDisposable)?.Dispose();
+
+        internal void Restore(byte[] bytes) => Stage(bytes)();
+
+        private Action Stage(byte[] bytes)
+        {
+            using var reader = new BinaryReader(new MemoryStream(bytes), System.Text.Encoding.UTF8);
+            return _entry.Stage(reader);
+        }
+    }
+
+    /// <summary>The declared state that training can change, in registration order.</summary>
+    internal IEnumerable<LiveState> LiveStates()
+    {
+        foreach (var entry in _entries)
+        {
+            if (!entry.ReadOnly && !entry.IsConfiguration && entry.RefreshDerived is null) yield return new LiveState(entry);
+        }
+    }
+
+    /// <summary>Repairs a live copy after all values have been restored, in the same two phases as a load.</summary>
+    internal void RefreshAfterLiveRestore()
+    {
+        // A parameter-aware repair can depend on an ordinary repair even if it was registered first.
+        foreach (var entry in _entries)
+            if (!entry.RestoreAfterParameters) entry.RefreshDerived?.Invoke();
+        foreach (var entry in _entries)
+            if (entry.RestoreAfterParameters) entry.RefreshDerived?.Invoke();
     }
 
     /// <summary>
@@ -615,7 +686,7 @@ public sealed class ModelStateRegistry<T>
         public void Run() => _run();
     }
 
-    private void Add(
+    private Entry Add(
         string name,
         Action<BinaryWriter> write,
         Func<BinaryReader, Action> stage,
@@ -630,13 +701,15 @@ public sealed class ModelStateRegistry<T>
         if (!_names.Add(name))
             throw new ArgumentException($"State '{name}' is already declared on this model.", nameof(name));
 
-        _entries.Add(new Entry
+        var entry = new Entry
         {
             Name = name,
             Write = write,
             Stage = stage,
             RestoreAfterParameters = restoreAfterParameters
-        });
+        };
+        _entries.Add(entry);
+        return entry;
     }
 
     /// <summary>Declares a vector, such as a fitted knot vector or a set of dual coefficients.</summary>
@@ -828,7 +901,7 @@ public sealed class ModelStateRegistry<T>
     public void DeclareAfterRestore(string name, Action restore)
     {
         if (restore is null) throw new ArgumentNullException(nameof(restore));
-        Add(name, _ => { }, _ => new FallibleCommit(restore).Run);
+        Add(name, _ => { }, _ => new FallibleCommit(restore).Run).RefreshDerived = restore;
     }
 
     /// <summary>
@@ -1004,7 +1077,7 @@ public sealed class ModelStateRegistry<T>
     public void DeclareAfterParameterRestore(string name, Action restore)
     {
         if (restore is null) throw new ArgumentNullException(nameof(restore));
-        Add(name, _ => { }, _ => new FallibleCommit(restore).Run, restoreAfterParameters: true);
+        Add(name, _ => { }, _ => new FallibleCommit(restore).Run, restoreAfterParameters: true).RefreshDerived = restore;
     }
 
     /// <summary>Declares a readonly list of vectors and restores its contents in place.</summary>
@@ -1796,9 +1869,13 @@ public sealed class ModelStateRegistry<T>
     /// <param name="get">Reads the current value.</param>
     /// <param name="set">Installs a restored value.</param>
     public void Declare(string name, Func<Tensor<T>?> get, Action<Tensor<T>?> set)
-        => Add(name,
+    {
+        var entry = Add(name,
             w => WriteTensor(w, get()),
             r => Assign(set, ReadTensor(r)));
+        entry.Live = get;
+        entry.InstallTensors = tensors => set(tensors[0]);
+    }
 
     /// <summary>Restores a constructor-owned tensor without replacing its identity or device.</summary>
     /// <param name="name">The stable state name.</param>
@@ -1834,7 +1911,8 @@ public sealed class ModelStateRegistry<T>
 
     /// <summary>Declares a list of tensors, such as a temporal memory bank.</summary>
     public void Declare(string name, Func<List<Tensor<T>>?> get, Action<List<Tensor<T>>?> set)
-        => Add(name,
+    {
+        var entry = Add(name,
             w =>
             {
                 var list = get();
@@ -1851,6 +1929,9 @@ public sealed class ModelStateRegistry<T>
                     list.Add(ReadTensor(r) ?? new Tensor<T>([0]));
                 return Assign(set, list);
             });
+        entry.Live = get;
+        entry.InstallTensors = tensors => set(tensors.ToList());
+    }
 
     /// <summary>Declares an integer array, such as node indices or a feature mapping.</summary>
     /// <param name="name">A stable name, unique within the model.</param>
@@ -2217,7 +2298,7 @@ public sealed class ModelStateRegistry<T>
                 if (length < 0) return;
                 var bytes = r.ReadBytes(length);
                 if (length > 0) get()?.Deserialize(bytes);
-            }));
+            })).Live = get;
 
     /// <summary>Declares an assignable child that may not exist until its fitted state is restored.</summary>
     /// <typeparam name="TChild">The child's concrete or abstract serializer type.</typeparam>
@@ -2306,7 +2387,7 @@ public sealed class ModelStateRegistry<T>
                 if (length > 0) replacement.Deserialize(bytes);
                 set(replacement);
                 if (child is IDisposable previous && !ReferenceEquals(previous, replacement)) previous.Dispose();
-            }));
+            })).Live = get;
 
     private static TChild? CreateFromFactory<TChild>(Func<Type, TChild?>? createForType, string typeName)
         where TChild : class, IModelSerializer
@@ -2366,7 +2447,7 @@ public sealed class ModelStateRegistry<T>
                 }
 
                 if (length > 0) child.Deserialize(bytes);
-            }));
+            })).Live = get;
     }
 
     /// <summary>Declares a nested parameter source, such as a duelling agent's target network.</summary>
@@ -2384,7 +2465,7 @@ public sealed class ModelStateRegistry<T>
             {
                 var values = ReadVector(r);
                 if (values is not null) get()?.SetParameters(values);
-            }));
+            })).Live = get;
 
     /// <summary>Declares a list of layers the model owns directly, such as a conv stack.</summary>
     /// <typeparam name="TLayer">The layer type.</typeparam>
@@ -2455,7 +2536,7 @@ public sealed class ModelStateRegistry<T>
                     using var lr = new BinaryReader(ms, System.Text.Encoding.UTF8, leaveOpen: true);
                     layers[i]?.Deserialize(lr);
                 }
-            }));
+            })).Live = get;
 
     /// <summary>Declares a list of nested models, such as an agent's per-actor target networks.</summary>
     /// <typeparam name="TChild">The child type.</typeparam>
@@ -2517,28 +2598,64 @@ public sealed class ModelStateRegistry<T>
                     children = new List<TChild>(count);
                     set(children);
                 }
+                // A clone or an ensemble with other default members holds too few members, or members of another
+                // type: the recorded type is built for those. Members of the same type are loaded in place.
+                var payloads = new List<byte[]>();
+                var fresh = new List<TChild?>();
                 for (int i = 0; i < count; i++)
                 {
                     string typeName = carriesTypes ? r.ReadString() : string.Empty;
                     int length = r.ReadInt32();
                     var bytes = r.ReadBytes(length);
-                    if (length == 0 || children is null) continue;
+                    if (bytes.Length != length)
+                        throw new InvalidDataException($"Member {i + 1} of {count} in the saved state '{name}' is truncated.");
 
-                    // GROW THE LIST. Restoring in place is right when the parent rebuilt its children
-                    // first, and silently wrong the moment it did not: a CLONE is constructed empty, so
-                    // `i < children.Count` was false for every child and the whole payload was read and
-                    // dropped. RandomForest, ExtremelyRandomizedTrees and AdaBoostR2 all round-tripped
-                    // through Serialize and Deserialize perfectly and still cloned into a forest with no
-                    // trees, which is exactly the silent loss this work exists to remove -- the bytes
-                    // were there, and nothing was listening.
-                    while (children.Count <= i)
+                    // Members to add or replace are complete before the list changes.
+                    TChild? member = null;
+                    if (children is not null && (typeName.Length > 0 || length > 0))
                     {
-                        children.Add(CreateChild<TChild>(name, typeName));
+                        var present = i < children.Count ? children[i] : null;
+                        if (present is null || (typeName.Length > 0 && !IsOfRecordedType(present.GetType(), typeName)))
+                        {
+                            member = CreateChild<TChild>(name, typeName);
+                            if (length > 0) member.Deserialize(bytes);
+                        }
                     }
 
-                    children[i]?.Deserialize(bytes);
+                    payloads.Add(bytes);
+                    fresh.Add(member);
                 }
-            }));
+
+                if (children is null) return;
+                for (int i = 0; i < count && i < children.Count; i++)
+                    if (fresh[i] is null && payloads[i].Length > 0) children[i]?.Deserialize(payloads[i]);
+
+                for (int i = 0; i < count; i++)
+                {
+                    if (fresh[i] is { } member)
+                    {
+                        if (i < children.Count) children[i] = member;
+                        else children.Add(member);
+                    }
+                    else if (i >= children.Count)
+                    {
+                        ((System.Collections.IList)children).Add(null); // An empty place was saved.
+                    }
+                }
+
+                // Members beyond the saved ones are not part of the saved model.
+                if (carriesTypes && children.Count > count) children.RemoveRange(count, children.Count - count);
+            })).Live = get;
+
+    private static bool IsOfRecordedType(Type type, string typeName)
+        => string.Equals(PlainName(TypeKey(type)), PlainName(typeName), StringComparison.Ordinal);
+
+    // A type name without versions, and with one name for the core library of every runtime.
+    private static string PlainName(string typeName)
+        => System.Text.RegularExpressions.Regex.Replace(
+                typeName, @", Version=[^,\]]+, Culture=[^,\]]+, PublicKeyToken=[^,\]]+", string.Empty,
+                System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1))
+            .Replace("System.Private.CoreLib", "mscorlib");
 
     /// <summary>Builds an empty child for a restored list to fill.</summary>
     /// <param name="name">The state name, for the error message when it cannot be built.</param>
@@ -2825,10 +2942,15 @@ public sealed class ModelStateRegistry<T>
     /// the same contract.
     /// </para>
     /// <para>
-    /// The named format carries scalar properties and the small integer arrays explicitly marked with
-    /// <see cref="SavedIntArrayAttribute"/>. Arrays use the existing string tag so older readers can skip
-    /// an unfamiliar option without losing the next declaration. The positional format remains scalar-only.
-    /// The constructor still supplies strategies, kernels and delegates.
+    /// SCALARS AND ARRAYS OF SCALARS ONLY, DELIBERATELY. Arrays of numbers, switches, enums and strings travel, with null
+    /// kept apart from empty. A setting marked <see cref="NotSavedWithModelAttribute"/> and an array of another element type
+    /// stay out; the file then carries the name, and loading reports it. Settings that are objects -- a regularization strategy, a kernel,
+    /// a delegate -- are reproduced by the constructor that built them, and writing them here would
+    /// mean a second, weaker copy of what the clone plan already does properly. Restricting the scope
+    /// is not the same as dropping state silently: the boundary is a property's type, it is the same
+    /// on both sides of the round-trip, and it is stated here rather than discovered from a wrong
+    /// prediction.
+    /// The integer arrays marked with <see cref="SavedIntArrayAttribute"/> are written as text, so an older release can skip them.
     /// </para>
     /// </remarks>
     public void DeclareOptions<TOptions>(string name, Func<TOptions?> get)
@@ -2839,19 +2961,22 @@ public sealed class ModelStateRegistry<T>
                 var options = get();
                 if (options is null) { w.Write(-1); return; }
 
-                var properties = SavedOptionProperties(options.GetType(), named: true);
+                var properties = SavedOptionProperties(options.GetType());
                 string? marker = (options as IPendingOptionsMigration)?.PendingMigrationKey;
                 w.Write(NamedOptionsFormat);
                 w.Write(properties.Count + (marker is null ? 0 : 1));
                 foreach (var property in properties)
                 {
                     w.Write(property.Name);
-                    WriteScalarOption(w, property.GetValue(options));
+                    if (!MaySave(property)) w.Write(OptionLeftOut);
+                    else if (property.IsDefined(typeof(SavedIntArrayAttribute), inherit: true) && property.GetValue(options) is int[] list)
+                        WriteOption(w, string.Join(",", list.Select(v => v.ToString(System.Globalization.CultureInfo.InvariantCulture))));
+                    else WriteOption(w, property.GetValue(options));
                 }
                 if (marker is not null)
                 {
                     w.Write(marker);
-                    WriteScalarOption(w, true);
+                    WriteOption(w, true);
                 }
             },
             r =>
@@ -2864,9 +2989,10 @@ public sealed class ModelStateRegistry<T>
                 // or every later declaration reads from the wrong offset.
                 var properties = options is null
                     ? new List<System.Reflection.PropertyInfo>()
-                    : SavedOptionProperties(options.GetType(), named: marker == NamedOptionsFormat);
+                    : SavedOptionProperties(options.GetType());
                 var assignments = new List<(System.Reflection.PropertyInfo Property, object? Value)>();
-                var savedNames = new List<string>();
+                var notRestored = new List<string>();
+                var savedNames = new HashSet<string>(StringComparer.Ordinal);
 
                 if (marker == NamedOptionsFormat)
                 {
@@ -2877,9 +3003,15 @@ public sealed class ModelStateRegistry<T>
                         string propertyName = r.ReadString();
                         savedNames.Add(propertyName);
                         byName.TryGetValue(propertyName, out var target);
-                        var value = ReadScalarOption(r, target?.PropertyType);
-                        if (options is not null && target is not null) assignments.Add((target, value));
+                        // Earlier files could encode an excluded null as an ordinary null.
+                        bool excluded = target is not null && !MaySave(target);
+                        var value = ReadOption(r, excluded ? null : target?.PropertyType);
+                        if (excluded || ReferenceEquals(value, LeftOut)) notRestored.Add(propertyName);
+                        else if (options is not null && target is not null) assignments.Add((target, value));
                     }
+
+                    // Files written before arrays were saved do not name them.
+                    notRestored.AddRange(properties.Where(p => p.PropertyType.IsArray && !savedNames.Contains(p.Name)).Select(p => p.Name));
                 }
                 else
                 {
@@ -2892,15 +3024,30 @@ public sealed class ModelStateRegistry<T>
                             $"An options payload carries an unknown format marker {marker}.");
                     }
 
+                    var scalars = properties.Where(p => !p.PropertyType.IsArray).ToList();
                     for (int i = 0; i < marker; i++)
                     {
-                        var target = i < properties.Count ? properties[i] : null;
-                        var value = ReadScalarOption(r, target?.PropertyType);
-                        if (options is not null && target is not null) assignments.Add((target, value));
+                        var target = i < scalars.Count ? scalars[i] : null;
+                        bool excluded = target is not null && !MaySave(target);
+                        var value = ReadOption(r, excluded ? null : target?.PropertyType);
+                        if (target is not null && (excluded || ReferenceEquals(value, LeftOut))) notRestored.Add(target.Name);
+                        else if (options is not null && target is not null) assignments.Add((target, value));
                     }
+
+                    notRestored.AddRange(properties.Where(p => p.PropertyType.IsArray).Select(p => p.Name));
                 }
 
-                if (options is null || assignments.Count == 0) return NoOp;
+                if (options is null) return NoOp;
+                if (notRestored.Count > 0)
+                {
+                    string type = options.GetType().Name, names = string.Join(", ", notRestored);
+                    assignments.RemoveAll(assignment => notRestored.Contains(assignment.Property.Name));
+                    if (assignments.Count == 0) return () => ReportNotRestored(type, names);
+                }
+                else if (assignments.Count == 0)
+                {
+                    return NoOp;
+                }
 
                 // Dry-run every setter on a shallow copy, so a setter that validates rejects the checkpoint NOW, while
                 // nothing is installed. The commit replays the same values through the same deterministic setters.
@@ -2917,24 +3064,25 @@ public sealed class ModelStateRegistry<T>
                     var live = get() ?? options;   // re-fetched: an earlier entry may have replaced the options object
                     foreach (var (property, value) in assignments) property.SetValue(live, value);
                     if (live is ISavedOptionsUpgrade older) older.UpgradeSaved(savedNames);
+                    if (notRestored.Count > 0) ReportNotRestored(live.GetType().Name, string.Join(", ", notRestored));
                 };
 
                 bool aliased = false;
                 for (int i = 0; i < properties.Count; i++)
                 {
-                    if (!Equals(properties[i].GetValue(options), liveBefore[i])) { aliased = true; break; }
+                    if (!SameOption(properties[i].GetValue(options), liveBefore[i])) { aliased = true; break; }
                 }
 
                 if (!aliased) return commit;
                 for (int i = 0; i < properties.Count; i++) properties[i].SetValue(options, liveBefore[i]);
                 return new FallibleCommit(commit).Run;
-            });
+            }).IsConfiguration = true;
 
     /// <summary>Captures exactly the option fields that a checkpoint reader may replace, preserving
     /// the identity of the model's options object if a graph replacement subsequently fails.</summary>
     internal static Action CaptureOptionsRollback(object options)
     {
-        var entries = SavedOptionProperties(options.GetType(), named: true).Select(p => (Property: p, Value: p.GetValue(options))).ToArray();
+        var entries = SavedOptionProperties(options.GetType()).Select(p => (Property: p, Value: p.GetValue(options))).ToArray();
         return () =>
         {
             foreach (var (property, old) in entries)
@@ -2944,17 +3092,18 @@ public sealed class ModelStateRegistry<T>
 
     /// <summary>The settings carried by an options payload in stable name order.</summary>
     /// <param name="type">The options type.</param>
-    /// <param name="named">Whether the payload identifies individual settings by name.</param>
     /// <returns>The properties carried by <see cref="DeclareOptions"/>.</returns>
     /// <remarks>
     /// Ordered by name so the reader walks what the writer wrote. Reflection order is not specified
     /// and can differ between runtimes, which would silently pair one setting's bytes with another's.
     /// </remarks>
-    private static List<System.Reflection.PropertyInfo> SavedOptionProperties(Type type, bool named)
+    private static List<System.Reflection.PropertyInfo> SavedOptionProperties(Type type)
         => type.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
             .Where(p => p.CanRead && p.CanWrite && p.GetIndexParameters().Length == 0)
-            .Where(p => IsCarriedScalar(p.PropertyType) || (named && p.PropertyType == typeof(int[])
-                && p.IsDefined(typeof(SavedIntArrayAttribute), inherit: true)))
+            .Where(p => IsCarriedScalar(p.PropertyType) || p.PropertyType.IsArray)
+            // A property that hides one of another type is listed twice; the most derived one is the setting.
+            .GroupBy(p => p.Name, StringComparer.Ordinal)
+            .Select(same => same.Aggregate((a, b) => a.DeclaringType is { } declaring && b.DeclaringType?.IsAssignableFrom(declaring) == true ? a : b))
             .OrderBy(p => p.Name, StringComparer.Ordinal)
             .ToList();
 
@@ -2965,6 +3114,28 @@ public sealed class ModelStateRegistry<T>
             || bare == typeof(int) || bare == typeof(long) || bare == typeof(double)
             || bare == typeof(float) || bare == typeof(bool) || bare == typeof(string);
     }
+
+    private static bool IsCarriedArray(Type type)
+        => type.IsArray && type.GetArrayRank() == 1 && type.GetElementType() is { } element
+            && (IsCarriedScalar(element) || IsCarriedArray(element));
+
+    private static bool MaySave(System.Reflection.PropertyInfo property)
+        => !Attribute.IsDefined(property, typeof(NotSavedWithModelAttribute))
+            && (IsCarriedScalar(property.PropertyType) || IsCarriedArray(property.PropertyType));
+
+    private static bool SameOption(object? a, object? b)
+        => a is Array first && b is Array second
+            ? ReferenceEquals(a, b) || (first.Length == second.Length
+                && first.Cast<object?>().Zip(second.Cast<object?>(), SameOption).All(same => same))
+            : Equals(a, b);
+
+    private static void ReportNotRestored(string type, string names)
+        => System.Diagnostics.Trace.TraceWarning(
+            $"The file does not contain these settings of {type}: {names}. They keep the values the loading model has; set them "
+            + "again if the saved model used others.");
+
+    // Stands for a setting the writer named but did not save.
+    private static readonly object LeftOut = new();
 
     // Each value is TAGGED with its own type. The reader must be able to consume a value it has
     // nowhere to put -- an options object that is null, or a setting that no longer exists -- and
@@ -2981,11 +3152,18 @@ public sealed class ModelStateRegistry<T>
     private const byte OptionFloat = 5;
     private const byte OptionString = 6;
     private const byte OptionEnum = 7;
+    private const byte OptionArray = 8;
+    private const byte OptionLeftOut = 9;
 
-    private static void WriteScalarOption(BinaryWriter w, object? value)
+    private static void WriteOption(BinaryWriter w, object? value)
     {
         switch (value)
         {
+            case Array items:
+                w.Write(OptionArray);
+                w.Write(items.Length);
+                foreach (object? item in items) WriteOption(w, item);
+                break;
             case null: w.Write(OptionNull); break;
             case bool v: w.Write(OptionBool); w.Write(v); break;
             case int v: w.Write(OptionInt); w.Write(v); break;
@@ -2993,10 +3171,6 @@ public sealed class ModelStateRegistry<T>
             case double v: w.Write(OptionDouble); w.Write(v); break;
             case float v: w.Write(OptionFloat); w.Write(v); break;
             case string v: w.Write(OptionString); w.Write(v); break;
-            case int[] values:
-                w.Write(OptionString);
-                w.Write(string.Join(",", values.Select(v => v.ToString(System.Globalization.CultureInfo.InvariantCulture))));
-                break;
             // An enum travels as its underlying integer, so renaming a member does not move values.
             default:
                 w.Write(OptionEnum);
@@ -3005,9 +3179,25 @@ public sealed class ModelStateRegistry<T>
         }
     }
 
-    private static object? ReadScalarOption(BinaryReader r, Type? target)
+    private static object? ReadOption(BinaryReader r, Type? target)
     {
         byte tag = r.ReadByte();
+        if (tag == OptionLeftOut) return LeftOut;
+        if (tag == OptionArray)
+        {
+            int length = r.ReadInt32();
+            if (length < 0) throw new InvalidOperationException($"An options payload carries an array of length {length}.");
+            var element = target is not null && IsCarriedArray(target) ? target.GetElementType() : null;
+
+            // Grown item by item, so a damaged length runs into the end of the payload instead of a huge allocation.
+            var items = new List<object?>();
+            for (int i = 0; i < length; i++) items.Add(ReadOption(r, element));
+            if (element is null) return target is null ? null : LeftOut;
+            var array = Array.CreateInstance(element, length);
+            for (int i = 0; i < length; i++) array.SetValue(items[i], i);
+            return array;
+        }
+
         object? value = tag switch
         {
             OptionNull => null,
@@ -3022,6 +3212,7 @@ public sealed class ModelStateRegistry<T>
                 $"An options payload carries an unknown value tag {tag}."),
         };
 
+        if (value is null || target is null) return null;
         if (target == typeof(int[]))
         {
             if (value is not string text)
@@ -3030,7 +3221,6 @@ public sealed class ModelStateRegistry<T>
             return text.Split(',').Select(item => int.Parse(item, System.Globalization.NumberStyles.Integer,
                 System.Globalization.CultureInfo.InvariantCulture)).ToArray();
         }
-        if (value is null || target is null) return null;
 
         var bare = Nullable.GetUnderlyingType(target) ?? target;
         if (bare.IsEnum)
@@ -3387,7 +3577,7 @@ public sealed class ModelStateRegistry<T>
                     child.Deserialize(bytes);
                     children.Add(child);
                 }
-            }));
+            })).Live = get;
 
     /// <summary>Rebuilds a child from the type name saved beside its bytes.</summary>
     /// <typeparam name="TInput">The child's input type.</typeparam>
@@ -3826,7 +4016,7 @@ internal interface ISavedOptionsUpgrade
     void UpgradeSaved(ICollection<string> savedNames);
 }
 
-/// <summary>Includes a small integer array in name-tagged option payloads. Legacy positional layouts stay scalar-only.</summary>
+/// <summary>Writes an integer array as text in name-tagged option payloads, so older releases can skip it.</summary>
 [AttributeUsage(AttributeTargets.Property)]
 internal sealed class SavedIntArrayAttribute : Attribute
 {

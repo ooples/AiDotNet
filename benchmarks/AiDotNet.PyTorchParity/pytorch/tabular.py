@@ -1,0 +1,230 @@
+"""PyTorch twins of the tabular networks (../TabularRows.cs), on a table shaped like the Adult data set: six numeric columns,
+then eight categorical ones, two classes.
+
+Each twin takes the table as one [rows, columns] tensor, as AiDotNet does, and in evaluation mode returns probabilities,
+as AiDotNet's Predict does. They are written for speed (one embedding table for all columns where the model allows it,
+scaled_dot_product_attention) and compute what the authors' code computes: test_tabular_twins.py checks the output, the
+losses and three updates against the reference values the C# tests use.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+from collections.abc import Iterator, Sequence
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+ADULT_NUMERIC = 6
+ADULT_CATEGORIES = (9, 16, 7, 15, 6, 5, 2, 42)
+
+
+class TableModel(nn.Module):
+    """What the twins share: splitting the table, and the batch the C# rows build."""
+
+    def __init__(self, columns: int, categorical: Sequence[int], cardinalities: Sequence[int]) -> None:
+        super().__init__()
+        self.cardinalities = tuple(cardinalities)
+        numeric = [column for column in range(columns) if column not in categorical]
+        offsets = [0, *itertools.accumulate(self.cardinalities)][:-1]
+        self.register_buffer("numeric", torch.tensor(numeric, dtype=torch.long), persistent=False)
+        self.register_buffer("categorical", torch.tensor(list(categorical), dtype=torch.long), persistent=False)
+        self.register_buffer("offsets", torch.tensor(offsets, dtype=torch.long), persistent=False)
+
+    def split(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        return x[:, self.numeric], x[:, self.categorical].long()
+
+    def scores(self, x: torch.Tensor) -> torch.Tensor:
+        raise NotImplementedError
+
+    def library_order(self) -> Iterator[torch.Tensor]:
+        """The weights in AiDotNet's order. Its linear layers store [inputs, outputs], so those come transposed."""
+        raise NotImplementedError
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        scores = self.scores(x)
+        return scores if self.training else scores.softmax(-1)
+
+    @staticmethod
+    def make_batch(batch_size: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        """Standard-normal numbers and uniform categories; the class is the sign of the first two columns' sum."""
+        numbers = torch.randn(batch_size, ADULT_NUMERIC)
+        codes = torch.stack([torch.randint(0, count, (batch_size,)) for count in ADULT_CATEGORIES], dim=1)
+        return torch.cat([numbers, codes.float()], dim=1).to(device), (numbers[:, 0] + numbers[:, 1] > 0).long().to(device)
+
+
+def heads(x: torch.Tensor, count: int) -> torch.Tensor:
+    return x.reshape(x.shape[0], x.shape[1], count, -1).transpose(1, 2)
+
+
+def linear_weights(*layers: nn.Linear) -> Iterator[torch.Tensor]:
+    for layer in layers:
+        yield layer.weight.T
+        yield layer.bias
+
+
+class FTTransformer(TableModel):
+    """FT-Transformer (Gorishniy et al. 2021) with the defaults of the authors' package: width 192, 3 blocks, 8 heads."""
+
+    def __init__(self, columns=14, categorical=tuple(range(6, 14)), cardinalities=ADULT_CATEGORIES, outputs=2, width=192,
+                 blocks=3, head_count=8, multiplier=4 / 3, attention_dropout=0.2, feed_forward_dropout=0.1) -> None:
+        super().__init__(columns, categorical, cardinalities)
+        self.heads, self.attention_dropout = head_count, attention_dropout
+        bound = 1 / math.sqrt(width)
+
+        def uniform(*shape: int) -> nn.Parameter:
+            return nn.Parameter(torch.empty(*shape).uniform_(-bound, bound))
+
+        self.cls = uniform(width)
+        self.weight, self.bias = uniform(self.numeric.numel(), width), uniform(self.numeric.numel(), width)
+        self.table, self.column_bias = uniform(sum(self.cardinalities), width), uniform(len(self.cardinalities), width)
+        hidden = int(width * multiplier)
+        self.blocks = nn.ModuleList()
+        for block in range(blocks):
+            self.blocks.append(nn.ModuleDict({
+                **({"attention_norm": nn.LayerNorm(width)} if block else {}),
+                "query": nn.Linear(width, width), "key": nn.Linear(width, width), "value": nn.Linear(width, width),
+                **({"mix": nn.Linear(width, width)} if head_count > 1 else {}),
+                "norm": nn.LayerNorm(width), "expand": nn.Linear(width, 2 * hidden), "contract": nn.Linear(hidden, width)}))
+        for block in self.blocks:
+            for name in ("query", "key", "value", "mix"):
+                if name in block:
+                    nn.init.zeros_(block[name].bias)
+        self.dropout = nn.Dropout(feed_forward_dropout)
+        self.norm, self.head = nn.LayerNorm(width), nn.Linear(width, outputs)
+
+    def scores(self, x: torch.Tensor) -> torch.Tensor:
+        numbers, codes = self.split(x)
+        tokens = [self.cls.expand(x.shape[0], 1, -1)]
+        if self.numeric.numel():
+            tokens.append(numbers[..., None] * self.weight + self.bias)
+        if self.cardinalities:
+            tokens.append(F.embedding(codes + self.offsets, self.table) + self.column_bias)
+        h = torch.cat(tokens, dim=1)
+        for i, block in enumerate(self.blocks):
+            normed = block["attention_norm"](h) if "attention_norm" in block else h
+            # Only the [CLS] token is read at the end, so the last block computes no other.
+            last = i + 1 == len(self.blocks)
+            query, h = (normed[:, :1], h[:, :1]) if last else (normed, h)
+            mixed = F.scaled_dot_product_attention(
+                heads(block["query"](query), self.heads), heads(block["key"](normed), self.heads),
+                heads(block["value"](normed), self.heads), dropout_p=self.attention_dropout if self.training else 0.0)
+            mixed = mixed.transpose(1, 2).flatten(2)
+            h = h + (block["mix"](mixed) if "mix" in block else mixed)
+            left, right = block["expand"](block["norm"](h)).chunk(2, dim=-1)
+            h = h + block["contract"](self.dropout(left * F.relu(right)))
+        return self.head(F.relu(self.norm(h[:, 0])))
+
+    def library_order(self):
+        yield self.cls
+        if self.numeric.numel():
+            yield from (self.weight, self.bias)
+        if self.cardinalities:
+            yield from (self.table, self.column_bias)
+        for block in self.blocks:
+            if "attention_norm" in block:
+                yield from block["attention_norm"].parameters()
+            yield from linear_weights(*(block[name] for name in ("query", "key", "value", "mix") if name in block))
+            yield from block["norm"].parameters()
+            yield from linear_weights(block["expand"], block["contract"])
+        yield from self.norm.parameters()
+        yield from linear_weights(self.head)
+
+
+class AutoInt(TableModel):
+    """AutoInt (Song et al. 2019) with the paper's settings: embedding 16, three interacting layers, two heads of 32."""
+
+    def __init__(self, columns=14, categorical=tuple(range(6, 14)), cardinalities=ADULT_CATEGORIES, outputs=2, embedding=16,
+                 blocks=3, head_count=2, width=32, residual=True) -> None:
+        super().__init__(columns, categorical, cardinalities)
+        self.heads, self.residual = head_count, residual
+        # One vector per numeric column, scaled by its value, then one per category.
+        self.table = nn.Parameter(torch.randn(self.numeric.numel() + sum(self.cardinalities), embedding) * 0.01)
+        total = head_count * width
+        self.projections = nn.ModuleList()
+        self.norms = nn.ModuleList()
+        for block in range(blocks):
+            projection = nn.Linear(embedding if block == 0 else total, (4 if residual else 3) * total)
+            for part in projection.weight.chunk(4 if residual else 3):
+                nn.init.xavier_uniform_(part)
+            nn.init.zeros_(projection.bias)
+            self.projections.append(projection)
+            self.norms.append(nn.LayerNorm(total, eps=1e-8))
+        self.head = nn.Linear(columns * total, outputs)
+        nn.init.xavier_normal_(self.head.weight)
+        nn.init.normal_(self.head.bias)
+
+    def scores(self, x: torch.Tensor) -> torch.Tensor:
+        numbers, codes = self.split(x)
+        count = self.numeric.numel()
+        parts = []
+        if count:
+            parts.append(numbers[..., None] * self.table[:count])
+        if self.cardinalities:
+            parts.append(F.embedding(codes + self.offsets + count, self.table))
+        h = torch.cat(parts, dim=1)
+        for projection, norm in zip(self.projections, self.norms):
+            query, key, value, *skip = F.relu(projection(h)).chunk(4 if self.residual else 3, dim=-1)
+            mixed = F.scaled_dot_product_attention(*(heads(part, self.heads) for part in (query, key, value)))
+            mixed = mixed.transpose(1, 2).flatten(2)
+            h = norm(F.relu(mixed + skip[0] if skip else mixed))
+        return self.head(h.flatten(1))
+
+    def library_order(self):
+        yield self.table
+        for projection, norm in zip(self.projections, self.norms):
+            count = 4 if self.residual else 3
+            for weight, bias in zip(projection.weight.chunk(count), projection.bias.chunk(count)):
+                yield weight.T
+                yield bias
+            yield from norm.parameters()
+        yield from linear_weights(self.head)
+
+
+class Gandalf(TableModel):
+    """GANDALF (Joseph and Raj 2022) with the defaults of pytorch_tabular: six stages, batch norm on the numeric columns."""
+
+    def __init__(self, columns=14, categorical=tuple(range(6, 14)), cardinalities=ADULT_CATEGORIES, outputs=2, stages=6,
+                 widths: Sequence[int] | None = None, norm=True) -> None:
+        super().__init__(columns, categorical, cardinalities)
+        widths = [min(50, (count + 1) // 2) for count in self.cardinalities] if widths is None else widths
+        self.tables = nn.ModuleList(nn.Embedding(count, width) for count, width in zip(self.cardinalities, widths))
+        self.norm = nn.BatchNorm1d(self.numeric.numel()) if norm and self.numeric.numel() else None
+        features = self.features = self.numeric.numel() + sum(widths)
+        shape = torch.distributions.Beta(0.5 + 9.5 * torch.rand(stages, 1), 0.5 + 9.5 * torch.rand(stages, 1))
+        masks = shape.sample((features,)).squeeze(-1).T.contiguous()
+        self.masks = nn.Parameter(masks)
+        shifted = masks - masks.amax(dim=1, keepdim=True)
+        self.sparsity = nn.Parameter(1e-8 - torch.quantile(shifted, 0.3, dim=1, keepdim=True))
+        self.gates = nn.ModuleList(nn.Linear(2 * features, 2 * features) for _ in range(stages))
+        self.candidates = nn.ModuleList(nn.Linear(2 * features, features) for _ in range(stages))
+        self.head = nn.Linear(features, outputs)
+        nn.init.kaiming_normal_(self.head.weight, nonlinearity="relu")
+        self.offset = nn.Parameter(torch.rand(outputs))
+
+    def scores(self, x: torch.Tensor) -> torch.Tensor:
+        numbers, codes = self.split(x)
+        parts = [] if not self.numeric.numel() else [numbers if self.norm is None else self.norm(numbers)]
+        parts += [table(codes[:, i]) for i, table in enumerate(self.tables)]
+        x = h = torch.cat(parts, dim=1)
+        shifted = self.masks - self.masks.amax(dim=1, keepdim=True)
+        masks = F.softmax(shifted + torch.log(F.relu(shifted + F.relu(self.sparsity)) + 1e-8), dim=1)
+        for i, (gate, candidate) in enumerate(zip(self.gates, self.candidates)):
+            update, reset = torch.sigmoid(gate(torch.cat([masks[i] * x, h], dim=1))).chunk(2, dim=1)
+            h = (1 - update) * h + update * torch.tanh(candidate(torch.cat([reset * h, x], dim=1)))
+        return self.head(h) + self.offset
+
+    def library_order(self):
+        yield from (table.weight for table in self.tables)
+        if self.norm is not None:
+            yield from self.norm.parameters()
+        yield from (self.masks, self.sparsity)
+        for pair in zip(self.gates, self.candidates):
+            yield from linear_weights(*pair)
+        yield from linear_weights(self.head)
+        yield self.offset
+
+
+TABULAR_MODELS = {"ft-transformer": FTTransformer, "autoint": AutoInt, "gandalf": Gandalf}

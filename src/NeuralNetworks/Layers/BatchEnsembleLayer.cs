@@ -94,10 +94,10 @@ public partial class BatchEnsembleLayer<T> : LayerBase<T>, IShapeContract
     // Per-member rank vectors
     [TrainableParameter(Role = PersistentTensorRole.Weights)]
 
-    private Tensor<T> _rVectors;     // Shape: [numMembers, inputDim]
+    private Tensor<T>? _rVectors;     // Shape: [numMembers, inputDim]
     [TrainableParameter(Role = PersistentTensorRole.Weights)]
 
-    private Tensor<T> _sVectors;     // Shape: [numMembers, outputDim]
+    private Tensor<T>? _sVectors;     // Shape: [numMembers, outputDim]
 
     // Gradients
     [AiDotNet.Attributes.TrainableParameter]
@@ -129,6 +129,9 @@ public partial class BatchEnsembleLayer<T> : LayerBase<T>, IShapeContract
 
     /// <summary>Construction state: the 'rankInitScale' the layer was built with.</summary>
     private readonly double _rankInitScale;
+    private readonly int _signColumns;
+    private readonly bool _ownWeights;
+    private readonly bool _sharedBias = true;
 
     /// <summary>
     /// Initializes a new instance of the BatchEnsembleLayer class.
@@ -180,6 +183,54 @@ public partial class BatchEnsembleLayer<T> : LayerBase<T>, IShapeContract
         // Initialize s vectors (output modulation)
         _sVectors = new Tensor<T>([numMembers, outputDim]);
         InitializeRankVectors(_sVectors, rankInitScale);
+    }
+
+    /// <summary>Creates a layer that starts like the layers of TabM (Gorishniy et al. 2024).</summary>
+    /// <param name="inputDim">The number of input columns.</param>
+    /// <param name="outputDim">The number of output columns.</param>
+    /// <param name="numMembers">The number of members.</param>
+    /// <param name="useBias">Whether each member adds its own bias.</param>
+    /// <param name="rankInitScale">The half width of the uniform noise added to the scalings, which otherwise start at 1 or -1.</param>
+    /// <param name="signColumns">The number of input columns that share one random starting sign; 0 starts every input scaling at 1.</param>
+    /// <param name="ownWeights">Whether each member has its own weights, without scalings, as in TabM's output layer.</param>
+    /// <param name="sharedBias">Whether the members share one bias, as layers from the public constructor do.</param>
+    internal BatchEnsembleLayer(
+        [LayerState] int inputDim, [LayerState] int outputDim, [LayerState] int numMembers, [LayerState] bool useBias,
+        [LayerState] double rankInitScale, [LayerState] int signColumns, [LayerState] bool ownWeights, [LayerState] bool sharedBias)
+        : base([inputDim], [outputDim])
+    {
+        _rankInitScale = rankInitScale;
+        _signColumns = signColumns;
+        _ownWeights = ownWeights;
+        _sharedBias = sharedBias;
+        _inputDim = inputDim;
+        _outputDim = outputDim;
+        _numMembers = numMembers;
+        _useBias = useBias;
+
+        var random = RandomSeed.HasValue ? RandomHelper.CreateSeededRandom(RandomSeed.Value) : RandomHelper.CreateSecureRandom();
+        var start = new Initialization.TorchDefaultInitializationStrategy<T>(random);
+        _weights = new Tensor<T>(ownWeights ? new[] { numMembers, inputDim, outputDim } : new[] { inputDim, outputDim });
+        start.InitializeWeights(_weights, inputDim, outputDim);
+        if (useBias)
+        {
+            _bias = new Tensor<T>(sharedBias ? new[] { outputDim } : new[] { numMembers, outputDim });
+            start.InitializeBiases(_bias);
+        }
+
+        if (ownWeights) return;
+
+        double sign = 1;
+        int column = 0;
+        _rVectors = new Tensor<T>([numMembers, inputDim]);
+        ConversionsHelper.FillFromSamples(_rVectors.AsWritableSpan(), () =>
+        {
+            if (signColumns > 0 && column % inputDim % signColumns == 0) sign = random.Next(2) == 0 ? -1 : 1;
+            column++;
+            return sign + ((random.NextDouble() * 2 - 1) * rankInitScale);
+        });
+        _sVectors = new Tensor<T>([numMembers, outputDim]);
+        ConversionsHelper.FillFromSamples(_sVectors.AsWritableSpan(), () => 1 + ((random.NextDouble() * 2 - 1) * rankInitScale));
     }
 
     /// <summary>
@@ -256,48 +307,9 @@ public partial class BatchEnsembleLayer<T> : LayerBase<T>, IShapeContract
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
         int batchSize = input.Shape[0];
-        int expandedBatchSize = batchSize * _numMembers;
-
-        // Build expandedInput [B*M, inputDim] = input tiled M times along a
-        // synthetic member axis. Layout matches the original [b*M + m, i]
-        // indexing because the reshape collapses the (b, m) dims in row-major
-        // order. Replaces the per-(b, m, i) scalar copy loop.
-        var input3D = Engine.Reshape(input, [batchSize, 1, _inputDim]);
-        var inputTiled = Engine.TensorTile(input3D, [1, _numMembers, 1]);
-        var expandedInput = Engine.Reshape(inputTiled, [expandedBatchSize, _inputDim]);
-
-        // Build the per-row r-vector tensor by tiling _rVectors [M, inputDim]
-        // to [B, M, inputDim] then collapsing to [B*M, inputDim]. Each row's
-        // r-vector matches the row's member index.
-        var rVecs3D = Engine.Reshape(_rVectors, [1, _numMembers, _inputDim]);
-        var rVecsTiled = Engine.TensorTile(rVecs3D, [batchSize, 1, 1]);
-        var rVecsFlat = Engine.Reshape(rVecsTiled, [expandedBatchSize, _inputDim]);
-
-        // scaledInput = expandedInput * rVecsFlat (elementwise, vectorized)
-        var scaledInput = Engine.TensorMultiply(expandedInput, rVecsFlat);
-
-        // Compute output via batched matmul: [B*M, inputDim] @ [inputDim, outputDim]
-        // = [B*M, outputDim]. Replaces the O(B*M*outputDim*inputDim) scalar
-        // accumulation chain with one Engine.TensorMatMul.
-        var weights2D = Engine.Reshape(_weights, [_inputDim, _outputDim]);
-        var matmul = Engine.TensorMatMul(scaledInput, weights2D);
-
-        // Apply s-vector scaling per member by broadcasting [M, outputDim] â†’
-        // [B, M, outputDim] â†’ [B*M, outputDim]. Same tiling pattern used for
-        // r-vectors above.
-        var sVecs3D = Engine.Reshape(_sVectors, [1, _numMembers, _outputDim]);
-        var sVecsTiled = Engine.TensorTile(sVecs3D, [batchSize, 1, 1]);
-        var sVecsFlat = Engine.Reshape(sVecsTiled, [expandedBatchSize, _outputDim]);
-        var output = Engine.TensorMultiply(matmul, sVecsFlat);
-
-        // Add shared bias [outputDim] broadcast across all rows.
-        if (_bias != null)
-        {
-            var biasBcast = Engine.Reshape(_bias, [1, _outputDim]);
-            output = Engine.TensorAdd(output, biasBcast);
-        }
-
-        return output;
+        // Row b of the input becomes rows b * members to b * members + members - 1.
+        var tiled = Engine.TensorTile(Engine.Reshape(input, [batchSize, 1, _inputDim]), [1, _numMembers, 1]);
+        return ForwardExpanded(Engine.Reshape(tiled, [batchSize * _numMembers, _inputDim]));
     }
 
     /// <summary>
@@ -325,27 +337,32 @@ public partial class BatchEnsembleLayer<T> : LayerBase<T>, IShapeContract
         }
         int batchSize = expandedBatchSize / _numMembers;
 
-        var rVecs3D = Engine.Reshape(_rVectors, [1, _numMembers, _inputDim]);
-        var rVecsTiled = Engine.TensorTile(rVecs3D, [batchSize, 1, 1]);
-        var rVecsFlat = Engine.Reshape(rVecsTiled, [expandedBatchSize, _inputDim]);
-        var scaledInput = Engine.TensorMultiply(expandedInput, rVecsFlat);
-
-        var weights2D = Engine.Reshape(_weights, [_inputDim, _outputDim]);
-        var matmul = Engine.TensorMatMul(scaledInput, weights2D);
-
-        var sVecs3D = Engine.Reshape(_sVectors, [1, _numMembers, _outputDim]);
-        var sVecsTiled = Engine.TensorTile(sVecs3D, [batchSize, 1, 1]);
-        var sVecsFlat = Engine.Reshape(sVecsTiled, [expandedBatchSize, _outputDim]);
-        var output = Engine.TensorMultiply(matmul, sVecsFlat);
-
-        if (_bias != null)
+        Tensor<T> output;
+        if (_rVectors is not null && _sVectors is not null)
         {
-            var biasBcast = Engine.Reshape(_bias, [1, _outputDim]);
-            output = Engine.TensorAdd(output, biasBcast);
+            var scaledInput = Engine.TensorMultiply(expandedInput, PerRow(_rVectors, batchSize, _inputDim));
+            var product = Engine.TensorMatMul(scaledInput, Engine.Reshape(_weights, [_inputDim, _outputDim]));
+            output = Engine.TensorMultiply(product, PerRow(_sVectors, batchSize, _outputDim));
+        }
+        else
+        {
+            // Every member multiplies its own rows by its own weights: [members, batch, in] x [members, in, out].
+            var rows = Engine.TensorPermute(Engine.Reshape(expandedInput, [batchSize, _numMembers, _inputDim]), [1, 0, 2]);
+            var product = Engine.TensorPermute(Engine.BatchMatMul(rows, _weights), [1, 0, 2]);
+            output = Engine.Reshape(product, [expandedBatchSize, _outputDim]);
         }
 
-        return output;
+        if (_bias is null) return output;
+        return _bias.Rank == 1
+            ? Engine.TensorAdd(output, Engine.Reshape(_bias, [1, _outputDim]))
+            : Engine.TensorAdd(output, PerRow(_bias, batchSize, _outputDim));
     }
+
+    // Repeats one row per member for every row of the batch: [members, columns] to [batch * members, columns].
+    private Tensor<T> PerRow(Tensor<T> members, int batchSize, int columns)
+        => Engine.Reshape(
+            Engine.TensorTile(Engine.Reshape(members, [1, _numMembers, columns]), [batchSize, 1, 1]),
+            [batchSize * _numMembers, columns]);
 
     /// <summary>
     /// Averages the outputs across ensemble members.
@@ -379,20 +396,20 @@ public partial class BatchEnsembleLayer<T> : LayerBase<T>, IShapeContract
             Engine.TensorSubtractInPlace(_bias, Engine.TensorMultiplyScalar(_biasGrad, learningRate));
         }
 
-        if (_rVectorsGrad != null)
+        if (_rVectors != null && _rVectorsGrad != null)
         {
             Engine.TensorSubtractInPlace(_rVectors, Engine.TensorMultiplyScalar(_rVectorsGrad, learningRate));
         }
 
-        if (_sVectorsGrad != null)
+        if (_sVectors != null && _sVectorsGrad != null)
         {
             Engine.TensorSubtractInPlace(_sVectors, Engine.TensorMultiplyScalar(_sVectorsGrad, learningRate));
         }
 
         // Register trainable parameters for tape-based autodiff
         RegisterTrainableParameter(_weights, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_rVectors, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_sVectors, PersistentTensorRole.Weights);
+        if (_rVectors != null) RegisterTrainableParameter(_rVectors, PersistentTensorRole.Weights);
+        if (_sVectors != null) RegisterTrainableParameter(_sVectors, PersistentTensorRole.Weights);
 
     }
 
@@ -415,12 +432,14 @@ public partial class BatchEnsembleLayer<T> : LayerBase<T>, IShapeContract
     /// <summary>
     /// Gets the r vectors tensor.
     /// </summary>
-    public Tensor<T> GetRVectors() => _rVectors;
+    public Tensor<T> GetRVectors() => _rVectors
+        ?? throw new InvalidOperationException("The members of this layer have their own weights instead of scalings.");
 
     /// <summary>
     /// Gets the s vectors tensor.
     /// </summary>
-    public Tensor<T> GetSVectors() => _sVectors;
+    public Tensor<T> GetSVectors() => _sVectors
+        ?? throw new InvalidOperationException("The members of this layer have their own weights instead of scalings.");
 
     /// <inheritdoc/>
     public override void ResetState()

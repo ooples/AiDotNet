@@ -58,8 +58,9 @@ public partial class FastABODDetector<T> : AnomalyDetectorBase<T>
     private protected override string? RetrainReason(int savedVersion) =>
         "Older versions left the squared distances out of the formula, or gave a row on a pile of duplicates the highest score.";
 
-    private readonly int _k;
-    private readonly bool _distanceWeighted;
+    // Not readonly: a saved detector keeps its settings
+    private int _k;
+    private bool _distanceWeighted;
     [Buffer]
     private Matrix<T>? _trainingData;
 

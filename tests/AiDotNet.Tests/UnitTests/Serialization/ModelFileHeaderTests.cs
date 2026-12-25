@@ -13,7 +13,7 @@ using Xunit;
 /// <summary>
 /// A minimal IModelSerializer stub for testing AIMF header wrapping.
 /// </summary>
-internal sealed class StubModelSerializer : IModelSerializer, IModelShape
+internal class StubModelSerializer : IModelSerializer, IModelShape
 {
     private byte[] _data = Array.Empty<byte>();
 

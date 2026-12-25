@@ -256,23 +256,10 @@ public partial class InfographicVQA<T> : DocumentNeuralNetworkBase<T>, IDocument
     }
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">Always: this network has no input for the question.</exception>
     public DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question, int maxAnswerLength, double temperature = 0.0)
     {
-        ValidateImageShape(documentImage);
-        var startTime = DateTime.UtcNow;
-
-        var preprocessed = PreprocessDocument(documentImage);
-        var output = _useNativeMode ? Forward(preprocessed) : RunOnnxInference(preprocessed);
-
-        var (answer, confidence) = DecodeOutput(output, maxAnswerLength, temperature);
-
-        return new DocumentQAResult<T>
-        {
-            Answer = answer,
-            Confidence = confidence,
-            Question = question,
-            ProcessingTimeMs = (DateTime.UtcNow - startTime).TotalMilliseconds
-        };
+        throw QuestionsNotRead(nameof(InfographicVQA<T>));
     }
 
     /// <inheritdoc/>
@@ -289,71 +276,6 @@ public partial class InfographicVQA<T> : DocumentNeuralNetworkBase<T>, IDocument
         foreach (var field in fieldPrompts)
             results[field] = AnswerQuestion(documentImage, $"What is the {field} shown in this infographic?");
         return results;
-    }
-
-    /// <summary>
-    /// Decodes the answer rows: greedy at temperature 0, sampled otherwise. The confidence is the mean softmax
-    /// probability of the tokens kept in the answer (0 when none is).
-    /// </summary>
-    private (string Text, T Confidence) DecodeOutput(Tensor<T> output, int maxLength, double temperature)
-    {
-        var tokens = new List<int>();
-        var probabilities = new List<T>();
-        var (steps, stepProbabilities) = DocumentTensorOps.DecodeRows(Engine, output, maxLength, temperature, RandomHelper.Shared.Next());
-        for (int step = 0; step < steps.Length; step++)
-        {
-            int maxIdx = steps[step];
-            // BERT-style special tokens: 0=PAD, 101=CLS, 102=SEP
-            if (maxIdx == 102) break; // SEP token
-            if (maxIdx == 0 || maxIdx == 101) continue; // Skip PAD and CLS
-            tokens.Add(maxIdx);
-            probabilities.Add(stepProbabilities[step]);
-        }
-
-        return (DecodeTokensToText(tokens), DocumentTensorOps.Mean(Engine, probabilities.ToArray()));
-    }
-
-    /// <summary>
-    /// Converts token IDs to text using BERT-style vocabulary decoding.
-    /// </summary>
-    /// <remarks>
-    /// BERT vocabulary mapping (approximate):
-    /// 0-99: Special tokens and unused
-    /// 100-999: Special tokens, punctuation, numbers
-    /// 1000+: Subword tokens
-    /// This provides a simplified character-level mapping for inference.
-    /// </remarks>
-    private static string DecodeTokensToText(List<int> tokens)
-    {
-        if (tokens.Count == 0) return string.Empty;
-
-        var sb = new System.Text.StringBuilder();
-        foreach (int token in tokens)
-        {
-            // BERT vocabulary simplified decoding
-            char c = token switch
-            {
-                // Common ASCII range (offset for BERT vocab)
-                >= 1000 and <= 1031 => (char)(token - 1000 + 32),   // Space, punctuation, digits
-                >= 1032 and <= 1057 => (char)(token - 1032 + 65),   // A-Z
-                >= 1058 and <= 1083 => (char)(token - 1058 + 97),   // a-z
-                >= 103 and <= 125 => (char)(token - 103 + 48),      // Digits 0-9 and punct
-                >= 126 and <= 151 => (char)(token - 126 + 65),      // A-Z
-                >= 152 and <= 177 => (char)(token - 152 + 97),      // a-z
-                _ => DecodeSubwordToken(token)
-            };
-            sb.Append(c);
-        }
-
-        return sb.ToString();
-    }
-
-    private static char DecodeSubwordToken(int token)
-    {
-        // Subword tokens often start with ## for continuation
-        // Map remaining tokens to reasonable characters
-        int charCode = (token % 95) + 32; // Map to printable ASCII
-        return (char)charCode;
     }
 
     #endregion
