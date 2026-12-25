@@ -288,15 +288,15 @@ public partial class CogVideoModel<T> : VideoDiffusionModelBase<T>
     /// The checkpoint's noise process (THUDM/CogVideoX-2b and -5b: CogVideoXDDIMScheduler, VP scaled_linear 0.00085 to 0.012 with v-prediction, zero terminal SNR, trailing spacing). Its sampler also sets set_alpha_to_one, which the default scheduler configures.
     /// </summary>
     private static DiffusionModelOptions<T> CreateDefaultOptions(string variant) => new DiffusionModelOptions<T>
-        {
-            TrainTimesteps = 1000,
-            BetaStart = 0.00085,
-            BetaEnd = 0.012,
-            BetaSchedule = BetaSchedule.ScaledLinear,
-            PredictionType = DiffusionPredictionType.VPrediction,
-            TimestepSpacing = TimestepSpacing.Trailing,
-            RescaleBetasZeroSnr = true,
-            // THUDM/CogVideoX-2b: snr_shift_scale 3.0; CogVideoX-5b: 1.0.
-            SnrShiftScale = variant == "2B" ? 3.0 : 1.0
-        };
+    {
+        TrainTimesteps = 1000,
+        BetaStart = 0.00085,
+        BetaEnd = 0.012,
+        BetaSchedule = BetaSchedule.ScaledLinear,
+        PredictionType = DiffusionPredictionType.VPrediction,
+        TimestepSpacing = TimestepSpacing.Trailing,
+        RescaleBetasZeroSnr = true,
+        // THUDM/CogVideoX-2b: snr_shift_scale 3.0; CogVideoX-5b: 1.0.
+        SnrShiftScale = variant == "2B" ? 3.0 : 1.0
+    };
 }

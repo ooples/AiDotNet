@@ -36155,7 +36155,6 @@ override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.WriteCon
 override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
 override AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
 override AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.TrainWithGradientAccumulation(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target, int batchSize) -> void
-override AiDotNet.NeuralNetworks.Tabular.TabularNeuralNetworkBase<T>.DeserializeNetworkSpecificData(System.IO.BinaryReader! reader) -> void
 override AiDotNet.TextToSpeech.CodecBased.CSM<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.Deserialize(System.IO.Stream! source) -> void
 override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!

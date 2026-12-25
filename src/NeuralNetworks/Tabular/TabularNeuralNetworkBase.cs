@@ -56,10 +56,11 @@ public abstract class TabularNeuralNetworkBase<T> : NeuralNetworkBase<T>, IShape
         };
 
     /// <summary>
-    /// Whether the restored layers are those an earlier version of this network built by default. Such a file loads without
+    /// Whether a saved model has the layers an earlier version of this network built by default. Such a file loads without
     /// an error into layers that no longer match the network's options, so it is refused.
     /// </summary>
-    private protected virtual bool HasOutdatedLayers => false;
+    /// <param name="layers">The names of the saved layers' types, such as DenseLayer`1.</param>
+    private protected virtual bool AreOutdatedLayers(IReadOnlyList<string> layers) => false;
 
     /// <summary>
     /// Whether <see cref="NeuralNetworkBase{T}.OnTrainingStepStarting"/> also runs, on all rows together, before a step whose
@@ -82,10 +83,14 @@ public abstract class TabularNeuralNetworkBase<T> : NeuralNetworkBase<T>, IShape
 
     /// <inheritdoc/>
     /// <exception cref="InvalidDataException">The file was saved by an earlier version with other default layers.</exception>
-    protected override void DeserializeNetworkSpecificData(BinaryReader reader)
+    private protected override void ValidateCheckpointBeforeRestore(Stream source)
     {
-        base.DeserializeNetworkSpecificData(reader);
-        if (Architecture.Layers is not { Count: > 0 } && HasOutdatedLayers)
+        base.ValidateCheckpointBeforeRestore(source);
+        // A model the loader created itself takes the file's architecture, and with it whether a caller supplied the layers.
+        var (architectureLayers, layers) = ReadSavedLayers(source);
+        if (SerializedArchitectureAdoption.IsActive && architectureLayers >= 0
+            ? architectureLayers > 0 : Architecture.Layers is { Count: > 0 }) return;
+        if (AreOutdatedLayers(layers.Select(layer => layer.TypeName).ToList()))
             throw new InvalidDataException(
                 $"This {GetType().Name.Split('`')[0]} was saved by an earlier version of AiDotNet, whose layers differ from the "
                 + "published model the network now follows. Its weights can't be used; train the network again.");
