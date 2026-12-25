@@ -17,6 +17,9 @@ namespace AiDotNet.TimeSeries;
 /// The recursion, the squared-error objective, the range of the smoothing factors and the defaults are those of
 /// statsmodels' <c>ExponentialSmoothing</c> (<c>initialization_method="estimated"</c>).
 /// </para>
+/// <para>
+/// A saved model contains the series it was trained on, because its forecasts continue that series.
+/// </para>
 /// <para><b>For Beginners:</b> Exponential smoothing helps predict future values based on past data.
 /// 
 /// Think of it like predicting tomorrow's weather:

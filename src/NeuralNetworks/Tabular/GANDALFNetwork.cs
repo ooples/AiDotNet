@@ -133,7 +133,8 @@ public partial class GANDALFNetwork<T> : TabularNeuralNetworkBase<T>
         }
     }
 
-    private protected override bool HasOutdatedLayers => Layers.Count > 0 && Layers[0] is GandalfGFLULayer<T>;
+    private protected override bool AreOutdatedLayers(IReadOnlyList<string> layers)
+        => layers.Count > 0 && layers[0] == typeof(GandalfGFLULayer<>).Name;
 
     /// <inheritdoc/>
     private protected override bool PreparesWholeBatch => true;

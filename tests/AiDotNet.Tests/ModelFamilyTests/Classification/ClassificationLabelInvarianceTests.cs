@@ -126,6 +126,7 @@ public class ClassificationLabelInvarianceTests
         [Name(typeof(QuadraticDiscriminantAnalysis<>))] = new(() => new QuadraticDiscriminantAnalysis<double>()),
         [Name(typeof(RandomForestClassifier<>))] = new(() => new RandomForestClassifier<double>(new RandomForestClassifierOptions<double> { Seed = 7, NEstimators = 30 })),
         [Name(typeof(RidgeClassifier<>))] = new(() => new RidgeClassifier<double>()),
+        [Name(typeof(StackingLogisticClassifier<>))] = new(() => new StackingLogisticClassifier<double>()),
         [Name(typeof(RocketClassifier<>))] = new(() => new RocketClassifier<double>(new RocketOptions<double> { RandomSeed = 7, NumKernels = 500 }), DataKind.Series,
             shiftExclusion: "its convolutions are zero-padded and their biases random, so an offset changes the max and positive-proportion features"),
         [Name(typeof(SelfTrainingClassifier<>))] = new(() => new SelfTrainingClassifier<double>()),

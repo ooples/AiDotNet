@@ -219,11 +219,9 @@ public class BSRoFormerOptions : ModelOptions, IConfigurationCopyCompletion
     public double WeightDecay { get; set; } = 1e-2;
 
     /// <summary>Gets or sets the window lengths, in samples, that the loss compares spectrograms at.</summary>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The harness keeps the loss built from the original options (issue #3176). BSRoFormerPaperTests.LossOptions_ChangeTheLoss checks it.")]
     public int[] LossWindowSizes { get; set; } = [4096, 2048, 1024, 512, 256];
 
     /// <summary>Gets or sets the number of samples between the loss's windows.</summary>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The harness keeps the loss built from the original options (issue #3176). BSRoFormerPaperTests.LossOptions_ChangeTheLoss checks it.")]
     public int LossHopLength { get; set; } = 147;
 
     #endregion
