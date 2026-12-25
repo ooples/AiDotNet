@@ -246,10 +246,13 @@ public partial class OrdinalRidgeRegression<T> : OrdinalClassifierBase<T>,
         // The borders sit halfway between neighboring grades, so a prediction goes to the nearest one
         var grades = ClassLabels ?? throw new InvalidOperationException("The grades are unknown before training.");
         _thresholds = new Vector<T>(Math.Max(0, grades.Length - 1));
-        for (int k = 0; k < _thresholds.Length; k++)
+        if (_thresholds.Length > 0)
         {
-            T gap = NumOps.Subtract(grades[k + 1], grades[k]);
-            _thresholds[k] = NumOps.Add(grades[k], NumOps.Divide(gap, NumOps.FromDouble(2.0)));
+            var lower = grades.AsSpan().Slice(0, _thresholds.Length);
+            var borders = _thresholds.AsWritableSpan();
+            NumOps.Subtract(grades.AsSpan().Slice(1, _thresholds.Length), lower, borders);
+            NumOps.DivideScalar(borders, NumOps.FromDouble(2.0), borders);
+            NumOps.Add(borders, lower, borders);
         }
     }
 

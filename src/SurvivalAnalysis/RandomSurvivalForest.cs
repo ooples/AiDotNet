@@ -402,6 +402,7 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
     }
 
     /// <summary>The leaf a subject reaches. A value at or below the threshold goes left; a missing one goes right.</summary>
+    [AiDotNet.Attributes.ScalarKernel("Walks one path down a tree: which value is compared next depends on the comparison before it.")]
     private int LeafOf(SurvivalTree tree, ReadOnlySpan<T> subject)
     {
         var node = tree;
