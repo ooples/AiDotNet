@@ -236,6 +236,27 @@ public class OptimizerCheckpointAtomicityTests
 
     [Theory]
     [MemberData(nameof(AllOptimizers))]
+    public void A_restore_keeps_the_fitness_calculator_in_use(string name)
+    {
+        var restored = Create(name, steps: 0);
+        object before = CalculatorInUse(restored);
+
+        Deserialize(restored, Serialize(Create(name, steps: 0)));
+
+        Assert.Same(before, CalculatorInUse(restored));
+    }
+
+    private static object CalculatorInUse(object optimizer)
+    {
+        FieldInfo? field = null;
+        for (var t = optimizer.GetType(); t is not null && field is null; t = t.BaseType)
+            field = t.GetField("FitnessCalculator", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+        return (field ?? throw new InvalidOperationException("OptimizerBase.FitnessCalculator was not found.")).GetValue(optimizer)
+            ?? throw new InvalidOperationException("the optimizer has no fitness calculator");
+    }
+
+    [Theory]
+    [MemberData(nameof(AllOptimizers))]
     public void A_restore_that_throws_changes_nothing(string name)
     {
         byte[] source = Serialize(Create(name, steps: 2));
