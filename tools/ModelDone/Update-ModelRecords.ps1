@@ -112,8 +112,12 @@ function New-Point([string[]] $Missing, [string[]] $Tests = @(), [object[]] $Fix
 $unmeasured = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 function Get-Unmeasured([string] $Reason) { [void] $unmeasured.Add($Reason); return $Reason }
 
+# A point that does not apply to the model is never proven, and it is not open either.
+function Test-Settled($Point) { return $Point.proven -or [bool] (Get-Field ([pscustomobject] $Point) 'notApplicable') }
+
 function Get-PointState($Point) {
     if ($Point.proven) { return 'proven' }
+    if (Test-Settled $Point) { return 'not applicable' }
     if (@($Point.missing | Where-Object { -not $unmeasured.Contains($_) }).Count -gt 0) { return 'failing' }
     return 'no evidence'
 }
@@ -228,6 +232,7 @@ function Get-OptionPoint($Inventory, [object[]] $Evidence) {
 
 function Get-FeaturePoint($Inventory) {
     if ($null -eq $Inventory) { return New-Point @(Get-Unmeasured 'no inventory of the public members') }
+    if (@($Inventory.members).Count -eq 0) { return [ordered]@{ proven = $false; notApplicable = 'the model adds no public member of its own' } }
     $missing = [Collections.Generic.List[string]]::new()
     $tests = [Collections.Generic.List[string]]::new()
     foreach ($member in @($Inventory.members)) {
@@ -331,7 +336,7 @@ function Get-Record([string] $Model) {
         lists        = Get-ListPoint $Model $inventory
         start        = Get-MeasuredPoint 'start' $evidence
     }
-    $done = @($points | Where-Object { -not $result[$_].proven }).Count -eq 0
+    $done = @($points | Where-Object { -not (Test-Settled $result[$_]) }).Count -eq 0
     $status = 'NotYetVerified'
     if ($done) {
         $used = @(@($result.output.fixtures) + @($result.trainingStep.fixtures) + @($result.start.fixtures) | ForEach-Object { $kinds.IndexOf($_.referenceKind) })
@@ -344,18 +349,18 @@ function Get-Record([string] $Model) {
 function Write-Scoreboard([string] $Directory) {
     $enrolled = @($allEvidence | Where-Object { $_.check -cin $inventoryChecks } | ForEach-Object { $_.model } | Sort-Object -Unique -CaseSensitive)
     if ($enrolled.Count -eq 0) { throw 'the run holds no model inventory' }
-    $marks = @{ 'proven' = 'proven'; 'failing' = 'failing'; 'no evidence' = '-' }
+    $marks = @{ 'proven' = 'proven'; 'failing' = 'failing'; 'no evidence' = '-'; 'not applicable' = 'n/a' }
     $lines = [Collections.Generic.List[string]]::new()
     $lines.Add((@('area', 'model') + $points + 'level') -join "`t")
     $details = [Collections.Generic.List[object]]::new()
     $areas = [Collections.Generic.SortedDictionary[string, object]]::new([StringComparer]::Ordinal)
     $total = @{ models = 0; Correct = 0; Done = 0 }
-    foreach ($point in $points) { $total["$point/proven"] = 0; $total["$point/failing"] = 0 }
+    foreach ($point in $points) { $total["$point/proven"] = 0; $total["$point/failing"] = 0; $total["$point/not applicable"] = 0 }
     foreach ($model in $enrolled) {
         $record = Get-Record $model
         $states = [ordered]@{}
         foreach ($point in $points) { $states[$point] = Get-PointState $record.points[$point] }
-        $open = @($points | Where-Object { $states[$_] -cne 'proven' })
+        $open = @($points | Where-Object { $states[$_] -cnotin 'proven', 'not applicable' })
         $level = if ($open.Count -eq 0) { 'Done' } elseif (($open -join ',') -ceq 'speed') { 'Correct' } else { 'Open' }
         $parts = $model.Split('.')
         $area = if ($parts.Count -gt 2) { $parts[1] } else { '(root)' }
@@ -376,13 +381,16 @@ function Write-Scoreboard([string] $Directory) {
     }
 
     function Format-Row([string] $Name, $Sum) {
-        $cells = $points | ForEach-Object { "$($Sum["$_/proven"]) / $($Sum["$_/failing"])" }
+        $cells = $points | ForEach-Object {
+            $skipped = $Sum["$_/not applicable"]
+            "$($Sum["$_/proven"]) / $($Sum["$_/failing"])$(if ($skipped) { " ($skipped n/a)" })"
+        }
         return "| $Name | $($Sum.models) | $($cells -join ' | ') | $($Sum.Correct) | $($Sum.Done) |"
     }
     $summary = @('## Model scoreboard', '',
         'Each cell: models with the point proven / failing. All other models have no evidence for it.',
         'Correct = every point except speed. Done = Correct and fast. `lists` is proven when no known-problem list names the model.',
-        '`features` is also proven when a model adds no public member of its own.', '',
+        '`features` is n/a when a model adds no public member of its own. A model without an options class keeps `options` open.', '',
         "| Area | Models | $($points -join ' | ') | Correct | Done |", "|---|---$('|---' * $points.Count)|---|---|",
         (Format-Row '**All**' $total)) + @($areas.Keys | ForEach-Object { Format-Row $_ $areas[$_] })
     New-Item -ItemType Directory -Force -Path $Directory | Out-Null
@@ -490,12 +498,12 @@ try {
         }
         if ($before.ContainsKey($model)) {
             foreach ($point in ($points | Where-Object { $_ -cne 'speed' })) {
-                if ($before[$model].points.$point.proven -and -not $record.points[$point].proven) {
+                if ($before[$model].points.$point.proven -and -not (Test-Settled $record.points[$point])) {
                     $problems.Add("${model}: '$point' was proven and no longer is: $($record.points[$point].missing -join '; ')")
                 }
             }
         }
-        $rows.Add("| ``$model`` | $(($points | ForEach-Object { if ($record.points[$_].proven) { 'yes' } else { 'no' } }) -join ' | ') | $($record.status) |")
+        $rows.Add("| ``$model`` | $(($points | ForEach-Object { if ($record.points[$_].proven) { 'yes' } elseif (Test-Settled $record.points[$_]) { 'n/a' } else { 'no' } }) -join ' | ') | $($record.status) |")
     }
 }
 catch {

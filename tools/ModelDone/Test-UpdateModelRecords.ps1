@@ -245,6 +245,10 @@ exit $LASTEXITCODE
     Assert-Board 'a family check without a second training is incomplete' "A $other - - - - - - proven - Open" { Add-Other @($steps[0..2] | ForEach-Object { New-Lifecycle $_ }) }
     Assert-Board 'different answers after loading are failing' "A $other - - - - failing - proven - Open" { Add-Other @((New-Lifecycle 'Train'), (New-Lifecycle 'Reload' 'Failed')) }
     Assert-Board 'a list entry is failing' "A $other - - - - - - failing - Open" { Add-Other; Write-File 'repo/src/DefectBaselines.cs' "`"global::N.A.Other<T>`",`n" }
+    Assert-Board 'a feature point without features does not apply' "A $model proven proven proven n/a proven - proven proven Correct" { Edit-Evidence { param($e) $e[3].members = @() } }
+    Assert-Speed 'a model without features of its own can be done' $true { Edit-Evidence { param($e) $e[3].members = @() }; Write-Speed } 'notApplicable'
+    Assert-Board 'a model without an options class keeps the point open' "A $model proven proven - proven proven - proven proven Open" { Edit-Evidence { param($e) $e[3].optionsType = $null; $e[3].options = @() } }
+    Assert-Board 'running uncompiled on purpose does not open the builder point' "A $other - - - - proven - proven - Open" { Add-Other (@($steps | ForEach-Object { New-Lifecycle $_ }) + (New-Lifecycle 'Compiled' 'NotMeasured')) }
     Assert-Case 'an enrolled model needs no record' 0 { Add-Other }
 
     Assert-Speed 'a fast model with a signed receipt is done' $true { Write-Speed }
