@@ -555,12 +555,17 @@ public abstract class CausalDiscoveryTestBase<T>
         if (!GuaranteesDAG) return;
 
         var algo = CreateAlgorithm();
-        var adj = ToD(algo.DiscoverStructure(ToT(CreateKnownStructureData())).AdjacencyMatrix);
+        var graph = algo.DiscoverStructure(ToT(CreateKnownStructureData()));
+        var adj = ToD(graph.AdjacencyMatrix);
+        bool Directed(int from, int to) => graph.GetEndpoints(from, to) == (EdgeEndpoint.Tail, EdgeEndpoint.Arrow);
 
         for (int i = 0; i < NumVariables; i++)
         {
             for (int j = i + 1; j < NumVariables; j++)
             {
+                // One edge without a known direction carries the effect of either direction, and those differ.
+                if (!Directed(i, j) || !Directed(j, i)) continue;
+
                 double forward = Math.Abs(adj[i, j]);
                 double backward = Math.Abs(adj[j, i]);
 

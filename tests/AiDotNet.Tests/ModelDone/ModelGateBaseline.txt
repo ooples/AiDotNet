@@ -177,7 +177,6 @@
 1	ChangedSettings|AiDotNet.SpeechRecognition.WhisperFamily.WhisperLargeV3`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.WhisperFamily.WhisperLive`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.WhisperFamily.WhisperTimestamped`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.Classic.AlignTTS`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.TextToSpeech.Classic.FastSpeech2`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.Classic.FastSpeech`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.Classic.PortaSpeech`1|Single.LearningRate
@@ -292,7 +291,6 @@
 1	ChangedSettings|AiDotNet.Video.Stabilization.StabStitch`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Video.Understanding.VideoCLIP`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.VisionLanguage.Document.DocPedia`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.VisionLanguage.Document.GOTOCR2`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.VisionLanguage.Document.TextMonkey`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.VisionLanguage.Encoders.BiomedCLIP`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.VisionLanguage.Encoders.DINOv2`1|Single.LearningRate
@@ -313,10 +311,8 @@
 1	ChangedSettings|AiDotNet.VisionLanguage.InstructionTuned.Dragonfly`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.VisionLanguage.InstructionTuned.InternVL`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.VisionLanguage.InstructionTuned.LLaVA15`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.VisionLanguage.InstructionTuned.MiniGPTv2`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.VisionLanguage.InstructionTuned.Monkey`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.VisionLanguage.InstructionTuned.Qwen2VL`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.VisionLanguage.Medical.DragonflyMed`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.VisionLanguage.RemoteSensing.SkyEyeGPT`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.VisionLanguage.Robotics.GR00TN1`1|Single.LearningRate

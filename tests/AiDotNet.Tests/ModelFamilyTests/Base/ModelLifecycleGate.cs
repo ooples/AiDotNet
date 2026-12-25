@@ -72,20 +72,28 @@ internal static class ModelLifecycleGate
     internal static Task CheckNetworkThroughBuilderAsync<T>(Type fixture, string testMethod, Func<NeuralNetworkBase<T>> create,
         Tensor<T> inputs, Tensor<T> targets)
     {
+        // The default number of passes is a setting of its own (TrainingDefaultsGate); here only the path matters. A copy and a
+        // loaded network have an optimizer of their own, so each network that is trained gets the limit.
+        static void LimitTraining(IFullModel<T, Tensor<T>, Tensor<T>> model)
+        {
+            if (model is NeuralNetworkBase<T> network && network.ResolveTrainingOptimizer() is IOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+                optimizer.GetOptions().MaxIterations = 2;
+        }
+
         IFullModel<T, Tensor<T>, Tensor<T>> Create()
         {
             var network = create();
-            // The default number of passes is a setting of its own (TrainingDefaultsGate); here only the path matters.
-            if (network.ResolveTrainingOptimizer() is IOptimizer<T, Tensor<T>, Tensor<T>> optimizer) optimizer.GetOptions().MaxIterations = 2;
+            LimitTraining(network);
             return network;
         }
 
         return CheckThroughBuilderAsync(fixture, testMethod, "Builder.", Create, DataLoaders.FromTensors(inputs, targets), inputs,
-            inputs.Shape[0], singleRow: null);
+            inputs.Shape[0], singleRow: null, LimitTraining);
     }
 
     private static async Task CheckThroughBuilderAsync<T, TInput, TOutput>(Type fixture, string testMethod, string prefix,
-        Func<IFullModel<T, TInput, TOutput>> create, IDataLoader<T> loader, TInput probe, int rows, Func<int, TInput>? singleRow)
+        Func<IFullModel<T, TInput, TOutput>> create, IDataLoader<T> loader, TInput probe, int rows, Func<int, TInput>? singleRow,
+        Action<IFullModel<T, TInput, TOutput>>? beforeTraining = null)
     {
         using var first = create();
         var run = new Run(fixture, testMethod, first.GetType(), typeof(T), prefix);
@@ -127,7 +135,7 @@ internal static class ModelLifecycleGate
             var state = model.Serialize();
             return untrained is not null && state.SequenceEqual(untrained) ? "the trained model is byte for byte the untrained one" : null;
         });
-        run.Attempt("Reload", () => run.InTemporaryFile(path =>
+        run.Attempt("Reload", () => run.InSavedFile(path =>
         {
             trained.SaveModel(path);
             var loaded = AiModelResult<T, TInput, TOutput>.LoadModel(path, _ => create());
@@ -147,6 +155,7 @@ internal static class ModelLifecycleGate
             double[] fromLoaded = Array.Empty<double>(), fromCopy = Array.Empty<double>();
             async Task<double[]> TrainAgain(IFullModel<T, TInput, TOutput> start)
             {
+                beforeTraining?.Invoke(start);
                 var again = await new AiModelBuilder<T, TInput, TOutput>().ConfigureDataLoader(loader).ConfigureModel(start).BuildAsync();
                 return Values<T, TOutput>(again.Predict(probe));
             }
@@ -182,7 +191,7 @@ internal static class ModelLifecycleGate
             });
         }
 
-        run.KeepForNewProcess(answers, path => trained.SaveModel(path));
+        run.KeepForNewProcess(answers);
         run.Enforce();
     }
 
@@ -220,7 +229,7 @@ internal static class ModelLifecycleGate
         });
         if (answers.Length > 0)
         {
-            run.Attempt("Reload", () => run.InTemporaryFile(path =>
+            run.Attempt("Reload", () => run.InSavedFile(path =>
             {
                 trained.SaveModel(path);
                 return Difference(answers, LoadedAnswers(path), 0);
@@ -230,7 +239,7 @@ internal static class ModelLifecycleGate
                 using var copy = (NeuralNetworkBase<T>)trained.DeepCopy();
                 return Difference(answers, Answers(copy), 0);
             });
-            run.KeepForNewProcess(answers, path => trained.SaveModel(path));
+            run.KeepForNewProcess(answers);
         }
 
         run.Enforce();
@@ -320,11 +329,25 @@ internal static class ModelLifecycleGate
                 failure is null ? "Matches" : "Failed", failure, _testMethod);
         }
 
-        internal string? InTemporaryFile(Func<string, string?> use)
+        /// <summary>
+        /// Saves and loads in the file the new process will load, so a large model is written once. Without a new process, or
+        /// when the step fails, the file does not stay.
+        /// </summary>
+        internal string? InSavedFile(Func<string, string?> use)
         {
-            string path = Path.Combine(Path.GetTempPath(), "aidotnet-lifecycle-" + Guid.NewGuid().ToString("N") + ".bin");
-            try { return use(path); }
-            finally { File.Delete(path); }
+            string? shared = SharedFile();
+            string path = shared ?? Path.Combine(Path.GetTempPath(), "aidotnet-lifecycle-" + Guid.NewGuid().ToString("N") + ".bin");
+            bool keep = false;
+            try
+            {
+                string? failure = use(path);
+                keep = shared is not null && failure is null;
+                return failure;
+            }
+            finally
+            {
+                if (!keep) File.Delete(path);
+            }
         }
 
         private string? SharedFile()
@@ -336,12 +359,10 @@ internal static class ModelLifecycleGate
             return Path.Combine(directory, string.Concat(name.Select(c => char.IsLetterOrDigit(c) || c == '.' ? c : '-')) + ".model");
         }
 
-        internal void KeepForNewProcess(double[] answers, Action<string> save)
+        /// <summary>Stores the answers beside the model that the Reload step saved; a model that failed that step left no file.</summary>
+        internal void KeepForNewProcess(double[] answers)
         {
-            if (SharedFile() is not { } path) return;
-            // A model that cannot be saved has already failed its Reload step.
-            if (_failures.ContainsKey(_precision + ".Reload")) return;
-            save(path);
+            if (SharedFile() is not { } path || !File.Exists(path)) return;
             File.WriteAllLines(path + ".answers", answers.Select(value => value.ToString("R", CultureInfo.InvariantCulture)));
         }
 

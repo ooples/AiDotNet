@@ -3062,18 +3062,24 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         inputShape = (int[])inputShape.Clone();
         outputShape = (int[])outputShape.Clone();
         inputShape[0] = outputShape[0] = rows;
-        var inputs = CreateRandomTensor(inputShape, rng);
-        var targets = CreateLossCompatibleTarget(created, outputShape, rng);
-        if (targets.Shape[0] != rows)
-        {
-            // CTC reads all labels of a batch from one flat tensor, so there is no target per row for a data loader.
-            PaperFidelityResultLog.Record(PaperFidelityCheck.Lifecycle, GetType(), PaperFidelityResultLog.ModelKey(created.GetType()),
-                "Builder", "NotMeasured", "its loss reads one target for the whole batch", nameof(ModelTrainedByTheBuilder_AnswersLikeTheOriginal));
-            return;
-        }
-
         await ModelLifecycleGate.CheckNetworkThroughBuilderAsync(GetType(), nameof(ModelTrainedByTheBuilder_AnswersLikeTheOriginal),
-            () => (NeuralNetworkBase<T>)CreateNetwork(), inputs, targets);
+            () => (NeuralNetworkBase<T>)CreateNetwork(), CreateRandomTensor(inputShape, rng),
+            OneTargetPerRow(created, CreateLossCompatibleTarget(created, outputShape, rng), rows));
+    }
+
+    /// <summary>
+    /// The builder splits rows into batches and held-out sets, so each needs its own target. The flat CTC encoding
+    /// <c>[batch, length, labels..., length, labels...]</c> describes a whole batch; its label sequences, here all equally long,
+    /// become the rows of <c>[batch, length]</c>.
+    /// </summary>
+    private static Tensor<T> OneTargetPerRow(INeuralNetworkModel<T> model, Tensor<T> target, int rows)
+    {
+        if (model is not NeuralNetworkBase<T> { DefaultLossFunction: AiDotNet.LossFunctions.CTCLoss<T> } || target.Rank != 1) return target;
+        T[] encoded = target.ToArray();
+        int stride = (encoded.Length - 1) / rows;
+        Assert.Equal(encoded.Length, 1 + rows * stride);
+        T[] labels = encoded.Skip(1).Where((_, i) => i % stride != 0).ToArray();
+        return new Tensor<T>(labels, new[] { rows, stride - 1 });
     }
 
     [ScaledFact(300000)]

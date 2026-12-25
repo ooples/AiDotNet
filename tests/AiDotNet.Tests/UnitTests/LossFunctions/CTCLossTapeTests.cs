@@ -39,6 +39,43 @@ public class CTCLossTapeTests
         Assert.All(gradient.ToArray(), item => Assert.True(IsFinite(item)));
     }
 
+    /// <summary>
+    /// One row of label ids per sequence, padded with -1, gives the loss and gradient of the flat encoding, and a row alone
+    /// gives that sequence's loss. A training pipeline cuts such targets into batches with their inputs.
+    /// </summary>
+    [Fact]
+    public void ComputeTapeLoss_ReadsOneLabelRowPerSequence()
+    {
+        const int timeSteps = 6, classes = 4;
+        double[] Frames(int sequence) => Enumerable.Range(0, timeSteps).SelectMany(t =>
+        {
+            double[] scores = Enumerable.Range(0, classes).Select(c => Math.Sin(1 + 7 * sequence + 3 * t + 2 * c)).ToArray();
+            double total = Math.Log(scores.Sum(Math.Exp));
+            return scores.Select(score => score - total);
+        }).ToArray();
+        var loss = new CTCLoss<double>(classes, blankIndex: 0, inputsAreLogProbs: true);
+        (double Loss, double[] Gradient) Score(double[] frames, int batch, Tensor<double> target)
+        {
+            var logProbs = new Tensor<double>(frames, new[] { batch, timeSteps, classes });
+            using var tape = new GradientTape<double>();
+            var value = loss.ComputeTapeLoss(logProbs, target);
+            return (value[0], tape.ComputeGradients(value, [logProbs])[logProbs].ToArray());
+        }
+
+        double[] both = Frames(0).Concat(Frames(1)).ToArray();
+        var encoded = Score(both, 2, new Tensor<double>(new double[] { 2, 3, 1, 2, 3, 1, 2 }, new[] { 7 }));
+        var rows = Score(both, 2, new Tensor<double>(new double[] { 1, 2, 3, 2, -1, -1 }, new[] { 2, 3 }));
+        Assert.Equal(encoded.Loss, rows.Loss);
+        Assert.Equal(encoded.Gradient, rows.Gradient);
+
+        var first = Score(Frames(0), 1, new Tensor<double>(new double[] { 1, 2, 3 }, new[] { 1, 3 }));
+        var second = Score(Frames(1), 1, new Tensor<double>(new double[] { 2, -1, -1 }, new[] { 1, 3 }));
+        Assert.Equal(rows.Loss, (first.Loss + second.Loss) / 2, 12);
+
+        Assert.Throws<ArgumentException>(() => Score(both, 2, new Tensor<double>(new double[] { 1, 2, 3 }, new[] { 1, 3 })));
+        Assert.Throws<ArgumentException>(() => Score(both, 2, new Tensor<double>(new double[] { 1, 0 }, new[] { 2, 1 })));
+    }
+
     [Fact]
     public void EfficientConformer_ProducesFiniteNormalizedCtcInput()
     {
