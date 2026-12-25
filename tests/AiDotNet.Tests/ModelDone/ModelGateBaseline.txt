@@ -274,14 +274,12 @@
 1	ChangedSettings|AiDotNet.Video.Motion.FlowFormerPlusPlus`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Video.Motion.FlowFormer`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Video.Motion.GMFlow`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.Video.Motion.MemFlow`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Video.Motion.NeuFlowV2`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Video.Motion.RAFT`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Video.Motion.RAPIDFlow`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Video.Motion.RPKNet`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Video.Motion.RoMa`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Video.Motion.SEARAFT`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.Video.Motion.SKFlow`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Video.Motion.UFM`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Video.Motion.UniMatch`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Video.Motion.VideoFlow`1|Single.LearningRate
@@ -393,7 +391,7 @@
 1	Defaults|AiDotNet.Audio.Emotion.Wav2Small`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001, Beta1=0.9, Beta2=0.999, Epsilon=1E-08, InitialMomentum=0.9, WeightDecay=0.01, UseAMSGrad=False, UseAdaptiveLearningRate=False, UseAdaptiveMomentum=True, UseAdaptiveBetas=False, BatchSize=32, MaxIterations=100, EnableGradientClipping=True, MaxGradientNorm=1, LearningRateScheduler=null, Regularization=L2Regularization)
 1	Defaults|AiDotNet.Audio.Emotion.Wav2Small`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.Audio.Emotion.Wav2Small`1|Options.LearningRate=0.0001
-1	Defaults|AiDotNet.Audio.Emotion.WavLMSER`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001, Beta1=0.9, Beta2=0.999, Epsilon=1E-08, InitialMomentum=0.9, WeightDecay=0.01, UseAMSGrad=False, UseAdaptiveLearningRate=False, UseAdaptiveMomentum=True, UseAdaptiveBetas=False, BatchSize=32, MaxIterations=100, EnableGradientClipping=True, MaxGradientNorm=1, LearningRateScheduler=null, Regularization=L2Regularization)
+1	Defaults|AiDotNet.Audio.Emotion.WavLMSER`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001, Beta1=0.9, Beta2=0.999, Epsilon=1E-08, InitialMomentum=0.9, WeightDecay=0.01, UseAMSGrad=False, UseAdaptiveLearningRate=False, UseAdaptiveMomentum=True, UseAdaptiveBetas=False, BatchSize=32, MaxIterations=100, EnableGradientClipping=False, MaxGradientNorm=1, LearningRateScheduler=null, Regularization=L2Regularization)
 1	Defaults|AiDotNet.Audio.Emotion.WavLMSER`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.Audio.Emotion.WavLMSER`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.Audio.Emotion.WavLMSER`1|Options.WeightDecay=0.01
@@ -3382,15 +3380,7 @@
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.OrpheusTTS`1|Options.MaxGradNorm=1
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.OrpheusTTS`1|Options.TrainingSteps=0
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.OrpheusTTS`1|Options.WeightDecay=0
-1	Defaults|AiDotNet.TextToSpeech.CodecBased.Pheme`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, Beta1=0.9, Beta2=0.999, Epsilon=1E-08, InitialMomentum=0.9, UseAMSGrad=False, UseAdaptiveLearningRate=False, UseAdaptiveMomentum=True, UseAdaptiveBetas=True, BatchSize=32, MaxIterations=100, EnableGradientClipping=True, MaxGradientNorm=1, LearningRateScheduler=null, Regularization=L2Regularization)
-1	Defaults|AiDotNet.TextToSpeech.CodecBased.Pheme`1|Options.AcousticTrainingSteps=800000
-1	Defaults|AiDotNet.TextToSpeech.CodecBased.Pheme`1|Options.AcousticWarmupSteps=10000
-1	Defaults|AiDotNet.TextToSpeech.CodecBased.Pheme`1|Options.DropoutRate=0.1
-1	Defaults|AiDotNet.TextToSpeech.CodecBased.Pheme`1|Options.LearningRate=0.0005
-1	Defaults|AiDotNet.TextToSpeech.CodecBased.Pheme`1|Options.SpeakerEmbeddingDropout=0.05
-1	Defaults|AiDotNet.TextToSpeech.CodecBased.Pheme`1|Options.TextTrainingSteps=800000
-1	Defaults|AiDotNet.TextToSpeech.CodecBased.Pheme`1|Options.TextWarmupSteps=10000
-1	Defaults|AiDotNet.TextToSpeech.CodecBased.Pheme`1|Options.WeightDecay=0.01
+1	Defaults|AiDotNet.TextToSpeech.CodecBased.Pheme`1|OptimizerSettingsWithoutDeclaration=AdamWOptimizer(InitialMomentum=0.9, UseAMSGrad=False, UseAdaptiveLearningRate=False, UseAdaptiveMomentum=True, UseAdaptiveBetas=False, BatchSize=32, MaxIterations=100, EnableGradientClipping=True, MaxGradientNorm=1, LearningRateScheduler=LambdaLRScheduler, Regularization=L2Regularization)
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.SPEARTTS`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, Beta1=0.9, Beta2=0.999, Epsilon=1E-08, InitialMomentum=0.9, UseAMSGrad=False, UseAdaptiveLearningRate=False, UseAdaptiveMomentum=True, UseAdaptiveBetas=True, BatchSize=32, MaxIterations=100, EnableGradientClipping=True, MaxGradientNorm=1, LearningRateScheduler=null, Regularization=L2Regularization)
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.SPEARTTS`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.SPEARTTS`1|Options.LabelSmoothing=0.1
@@ -3446,14 +3436,7 @@
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.VALLE`1|Options.TrainingSteps=800000
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.VALLE`1|Options.WarmupSteps=32000
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.VALLE`1|Options.WeightDecay=0.01
-1	Defaults|AiDotNet.TextToSpeech.CodecBased.Vevo`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, Beta1=0.9, Beta2=0.999, Epsilon=1E-08, InitialMomentum=0.9, WeightDecay=0.01, UseAMSGrad=False, UseAdaptiveLearningRate=False, UseAdaptiveMomentum=True, UseAdaptiveBetas=False, BatchSize=32, MaxIterations=100, EnableGradientClipping=True, MaxGradientNorm=1, LearningRateScheduler=LambdaLRScheduler, Regularization=L2Regularization)
-1	Defaults|AiDotNet.TextToSpeech.CodecBased.Vevo`1|Options.Beta1=0.9
-1	Defaults|AiDotNet.TextToSpeech.CodecBased.Vevo`1|Options.Beta2=0.999
-1	Defaults|AiDotNet.TextToSpeech.CodecBased.Vevo`1|Options.DropoutRate=0
-1	Defaults|AiDotNet.TextToSpeech.CodecBased.Vevo`1|Options.FlowLearningRate=7.5E-05
-1	Defaults|AiDotNet.TextToSpeech.CodecBased.Vevo`1|Options.LearningRate=0.0002
-1	Defaults|AiDotNet.TextToSpeech.CodecBased.Vevo`1|Options.WarmupSteps=32000
-1	Defaults|AiDotNet.TextToSpeech.CodecBased.Vevo`1|Options.WeightDecay=0.01
+1	Defaults|AiDotNet.TextToSpeech.CodecBased.Vevo`1|OptimizerSettingsWithoutDeclaration=AdamWOptimizer(InitialMomentum=0.9, UseAMSGrad=False, UseAdaptiveLearningRate=False, UseAdaptiveMomentum=True, UseAdaptiveBetas=False, BatchSize=32, MaxIterations=100, EnableGradientClipping=True, MaxGradientNorm=1, LearningRateScheduler=LambdaLRScheduler, Regularization=L2Regularization)
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.VoiceCraft`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001, Beta1=0.9, Beta2=0.999, Epsilon=1E-08, InitialMomentum=0.9, WeightDecay=0, UseAMSGrad=False, UseAdaptiveLearningRate=False, UseAdaptiveMomentum=True, UseAdaptiveBetas=False, BatchSize=32, MaxIterations=100, EnableGradientClipping=True, MaxGradientNorm=1, LearningRateScheduler=null, Regularization=L2Regularization)
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.VoiceCraft`1|Options.AudioEmbeddingDropout=0
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.VoiceCraft`1|Options.AudioPositionDropout=0.1
@@ -4719,15 +4702,6 @@
 1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork`1|Options.Momentum=0.9
 1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork`1|Options.TaskType=Binary
 1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork`1|Options.WeightDecay=0.0005
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.AdaptationWeight=1
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.BatchSize=32
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.ClassWeightMode=None
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.ClassWeights=null
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.DecisionThreshold=0.5
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.Epochs=100
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.HiddenUnits=32
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.LearningRate=0.01
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.TaskType=Binary
 1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork`1|Options.AdaptationWeight=1
 1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork`1|Options.BatchSize=32
 1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork`1|Options.ClassWeightMode=None
@@ -5766,6 +5740,10 @@
 1	Lifecycle|AiDotNet.Audio.Emotion.SpeechEmotionRecognizer`1|Single.Predict
 1	Lifecycle|AiDotNet.Audio.Emotion.SpeechEmotionRecognizer`1|Single.Reload
 1	Lifecycle|AiDotNet.Audio.Emotion.Wav2Small`1|Builder.Single.TrainAfterLoad
+1	Lifecycle|AiDotNet.Audio.Emotion.WavLMSER`1|Builder.Single.Train
+1	Lifecycle|AiDotNet.Audio.Emotion.WavLMSER`1|Single.Copy
+1	Lifecycle|AiDotNet.Audio.Emotion.WavLMSER`1|Single.Predict
+1	Lifecycle|AiDotNet.Audio.Emotion.WavLMSER`1|Single.Reload
 1	Lifecycle|AiDotNet.Audio.Enhancement.BandSplitRNNEnhancer`1|Builder.Single.TrainAfterLoad
 1	Lifecycle|AiDotNet.Audio.Enhancement.CMGAN`1|Builder.Single.TrainAfterLoad
 1	Lifecycle|AiDotNet.Audio.Enhancement.DCCRN`1|Single.Copy
@@ -6572,6 +6550,7 @@
 1	Lifecycle|AiDotNet.SpeechRecognition.AlibabaASR.SenseVoice`1|Single.Predict
 1	Lifecycle|AiDotNet.SpeechRecognition.AlibabaASR.SenseVoice`1|Single.Reload
 1	Lifecycle|AiDotNet.SpeechRecognition.ConformerFamily.CIFEncoder`1|Builder.Single.TrainAfterLoad
+1	Lifecycle|AiDotNet.SpeechRecognition.ConformerFamily.EfficientConformer`1|Builder.Single.TrainAfterLoad
 1	Lifecycle|AiDotNet.SpeechRecognition.ConformerFamily.RWKVTransducer`1|Builder.Single.Train
 1	Lifecycle|AiDotNet.SpeechRecognition.ConformerFamily.RWKVTransducer`1|Single.Copy
 1	Lifecycle|AiDotNet.SpeechRecognition.ConformerFamily.RWKVTransducer`1|Single.Predict
@@ -7122,6 +7101,7 @@
 1	Lifecycle|AiDotNet.Video.Motion.FlowFormer`1|Builder.Single.TrainAfterLoad
 1	Lifecycle|AiDotNet.Video.Motion.GMFlow`1|Builder.Single.TrainAfterLoad
 1	Lifecycle|AiDotNet.Video.Motion.MemFlow`1|Builder.Single.Reload
+1	Lifecycle|AiDotNet.Video.Motion.MemFlow`1|Builder.Single.TrainAfterLoad
 1	Lifecycle|AiDotNet.Video.Motion.NeuFlowV2`1|Builder.Single.Reload
 1	Lifecycle|AiDotNet.Video.Motion.NeuFlowV2`1|Builder.Single.TrainAfterLoad
 1	Lifecycle|AiDotNet.Video.Motion.NeuFlowV2`1|Single.Copy
@@ -7146,6 +7126,9 @@
 1	Lifecycle|AiDotNet.Video.Understanding.VideoCLIP`1|Single.Copy
 1	Lifecycle|AiDotNet.Video.Understanding.VideoCLIP`1|Single.Predict
 1	Lifecycle|AiDotNet.Video.Understanding.VideoCLIP`1|Single.Reload
+1	Lifecycle|AiDotNet.VisionLanguage.Document.GOTOCR2`1|Single.Copy
+1	Lifecycle|AiDotNet.VisionLanguage.Document.GOTOCR2`1|Single.Predict
+1	Lifecycle|AiDotNet.VisionLanguage.Document.GOTOCR2`1|Single.Reload
 1	Lifecycle|AiDotNet.VisionLanguage.Encoders.ALIGN`1|Single.Copy
 1	Lifecycle|AiDotNet.VisionLanguage.Encoders.ALIGN`1|Single.Predict
 1	Lifecycle|AiDotNet.VisionLanguage.Encoders.ALIGN`1|Single.Reload
@@ -7227,6 +7210,9 @@
 1	Lifecycle|AiDotNet.VisionLanguage.Generative.KOSMOS2`1|Single.Copy
 1	Lifecycle|AiDotNet.VisionLanguage.Generative.KOSMOS2`1|Single.Predict
 1	Lifecycle|AiDotNet.VisionLanguage.Generative.KOSMOS2`1|Single.Reload
+1	Lifecycle|AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT`1|Single.Copy
+1	Lifecycle|AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT`1|Single.Predict
+1	Lifecycle|AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT`1|Single.Reload
 1	Lifecycle|AiDotNet.VisionLanguage.InstructionTuned.MiniGPT4`1|Single.Copy
 1	Lifecycle|AiDotNet.VisionLanguage.InstructionTuned.MiniGPT4`1|Single.Predict
 1	Lifecycle|AiDotNet.VisionLanguage.InstructionTuned.MiniGPT4`1|Single.Reload
