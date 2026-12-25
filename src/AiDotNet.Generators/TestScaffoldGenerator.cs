@@ -9656,11 +9656,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "Pix2Pix" && model.TypeParameterCount == 1)
             {
-                // The published networks at a small width on 64x64 images. Built from its options, not from architectures of
+                // The published networks at a small width on 64x64 images; six levels are the fewest with dropout. Predictions are
+                // repeatable only in evaluation mode. Built from its options, not from architectures of
                 // the fixture's own: those replace the options that describe the networks.
                 constructorExpr = "new " + typeName + "<double>(new AiDotNet.NeuralNetworks.Options.Pix2PixOptions { "
-                    + "ImageHeight = 64, ImageWidth = 64, GeneratorChannels = 4, UNetDepth = 5, DiscriminatorChannels = 4, "
-                    + "DiscriminatorLayers = 1 })";
+                    + "ImageHeight = 64, ImageWidth = 64, GeneratorChannels = 4, UNetDepth = 6, DiscriminatorChannels = 4, "
+                    + "DiscriminatorLayers = 1, EvaluationMode = true })";
             }
             else if (model.ClassName == "CodeT5" && model.TypeParameterCount == 1)
             {
