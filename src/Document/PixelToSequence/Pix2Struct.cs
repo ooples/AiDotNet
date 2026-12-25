@@ -22,21 +22,13 @@ namespace AiDotNet.Document.PixelToSequence;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// Pix2Struct is a visually-situated language model that learns to parse screenshots
-/// into structured outputs. It uses a variable-resolution vision encoder with ViT
-/// and a text decoder to generate structured text from images.
-/// </para>
-/// <para>
-/// <b>For Beginners:</b> Pix2Struct can:
-/// 1. Parse screenshots of web pages, charts, and documents
-/// 2. Extract structured information (tables, code, data)
-/// 3. Answer questions about visual content
-/// 4. Handle images of different sizes without resizing
-///
-/// Example usage:
+/// The Pix2Struct paper describes a model that generates structured text from screenshots.
+/// This implementation exposes the model output through <see cref="EncodeDocument"/>.
+/// It cannot condition on a prompt or decode a screenshot into text, so
+/// <see cref="ParseScreenshot"/> always throws <see cref="NotSupportedException"/>.
 /// <code>
-/// var model = new Pix2Struct&lt;float&gt;(architecture);
-/// var structuredOutput = model.ParseScreenshot(screenshotImage, "Extract the table data");
+/// using var model = new Pix2Struct&lt;float&gt;(architecture);
+/// var output = model.EncodeDocument(screenshotImage);
 /// </code>
 /// </para>
 /// <para>
@@ -273,26 +265,10 @@ public partial class Pix2Struct<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T
     }
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">Always: this network has no input for the question.</exception>
     public DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question, int maxAnswerLength, double temperature = 0.0)
     {
-        ValidateImageShape(documentImage);
-        var startTime = DateTime.UtcNow;
-
-        var preprocessed = PreprocessDocument(documentImage);
-        var output = _useNativeMode
-            ? ForwardAfterNativeInitialization(preprocessed)
-            : RunOnnxInference(preprocessed);
-
-        // Decode output to text
-        var (answer, confidence) = DecodeOutput(output, maxAnswerLength, temperature);
-
-        return new DocumentQAResult<T>
-        {
-            Answer = answer,
-            Confidence = confidence,
-            Question = question,
-            ProcessingTimeMs = (DateTime.UtcNow - startTime).TotalMilliseconds
-        };
+        throw QuestionsNotRead(nameof(Pix2Struct<T>));
     }
 
     /// <inheritdoc/>
@@ -312,60 +288,11 @@ public partial class Pix2Struct<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T
     }
 
     /// <summary>
-    /// Decodes the answer rows: greedy at temperature 0, sampled otherwise. The confidence is the mean softmax
-    /// probability of the tokens kept in the answer (0 when none is).
-    /// </summary>
-    private (string Text, T Confidence) DecodeOutput(Tensor<T> output, int maxLength, double temperature)
-    {
-        var tokens = new List<int>();
-        var probabilities = new List<T>();
-        var (steps, stepProbabilities) = DocumentTensorOps.DecodeRows(Engine, output, maxLength, temperature, RandomHelper.Shared.Next());
-        for (int step = 0; step < steps.Length; step++)
-        {
-            int maxIdx = steps[step];
-            // Special tokens: 0=PAD, 1=EOS
-            if (maxIdx == 1) break; // EOS token
-            if (maxIdx == 0) continue; // Skip PAD
-            tokens.Add(maxIdx);
-            probabilities.Add(stepProbabilities[step]);
-        }
-
-        return (DecodeTokensToText(tokens), DocumentTensorOps.Mean(Engine, probabilities.ToArray()));
-    }
-
-    /// <summary>
-    /// Converts token IDs to text using T5-style SentencePiece decoding.
-    /// </summary>
-    private static string DecodeTokensToText(List<int> tokens)
-    {
-        if (tokens.Count == 0) return string.Empty;
-
-        var sb = new System.Text.StringBuilder();
-        foreach (int token in tokens)
-        {
-            // T5/SentencePiece vocabulary mapping (simplified)
-            char c = token switch
-            {
-                // Common ASCII characters (offset by 2 for PAD/EOS)
-                >= 2 and <= 33 => (char)(token - 2 + 32),    // Space, punctuation, digits
-                >= 34 and <= 59 => (char)(token - 34 + 65),  // A-Z
-                >= 60 and <= 85 => (char)(token - 60 + 97),  // a-z
-                >= 86 and <= 213 => (char)(token - 86 + 128), // Extended ASCII
-                // For larger vocab tokens, use modular mapping
-                _ => (char)((token % 95) + 32) // Map to printable ASCII
-            };
-            sb.Append(c);
-        }
-
-        return sb.ToString();
-    }
-
-    /// <summary>
-    /// Parses a screenshot image and generates structured output.
+    /// Screenshot parsing is unsupported. Use <see cref="EncodeDocument"/> for the model output.
     /// </summary>
     /// <param name="screenshotImage">The screenshot image tensor.</param>
-    /// <param name="prompt">Optional prompt to guide extraction.</param>
-    /// <returns>Structured text output.</returns>
+    /// <param name="prompt">An optional prompt that this implementation cannot process.</param>
+    /// <exception cref="NotSupportedException">Always thrown because the model cannot decode a screenshot into structured text.</exception>
     public string ParseScreenshot(Tensor<T> screenshotImage, string? prompt = null)
     {
         var result = AnswerQuestion(screenshotImage, prompt ?? "Parse this screenshot");
