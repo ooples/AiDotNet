@@ -34,6 +34,7 @@ public class Wav2Vec2ModelOptions : AudioNeuralNetworkOptions
         NumTransformerLayers = 12;
         NumHeads = 12;
         FfDim = 3072;
+        MaxGradNorm = 0;   // The authors' recipes do not clip.
     }
 
 
@@ -62,7 +63,7 @@ public class Wav2Vec2ModelOptions : AudioNeuralNetworkOptions
     public int HiddenDim { get; set; }
 
     /// <summary>
-    /// Gets or sets the num transformer layers.
+    /// Gets or sets the number of transformer layers.
     /// </summary>
     [AiDotNet.Attributes.PaperDefault(12, Source = "Baevski et al. 2020, Sec. 4.2: the BASE model.")]
     public int NumTransformerLayers { get; set; }
@@ -97,6 +98,9 @@ public class Wav2Vec2ModelOptions : AudioNeuralNetworkOptions
         ValidateCore();
         if (!(LearningRate > 0) || double.IsInfinity(LearningRate))
             throw new ArgumentOutOfRangeException(nameof(LearningRate), "The peak learning rate must be positive and finite.");
+        if (NumTransformerLayers < 1) throw new ArgumentException("NumTransformerLayers must be at least 1.");
+        if (FeatureEncoderDim < 1) throw new ArgumentException("FeatureEncoderDim must be at least 1.");
+        Pretraining?.Validate();
         if (MaxAudioLengthSeconds < 1) throw new ArgumentException("MaxAudioLengthSeconds must be at least 1.");
         foreach (var (name, rate) in new[] { (nameof(FinalDropout), FinalDropout), (nameof(HiddenDropout), HiddenDropout), (nameof(AttentionDropout), AttentionDropout),
             (nameof(ActivationDropout), ActivationDropout), (nameof(LayerDrop), LayerDrop) })
@@ -159,9 +163,26 @@ public class Wav2Vec2ModelOptions : AudioNeuralNetworkOptions
     [AiDotNet.Attributes.PaperDefault(0.0001, Source = "The authors' base_960h.yaml (fairseq, examples/wav2vec/config/finetuning).")]
     public double LearningRate { get; set; } = 1e-4;
 
-    /// <summary>The network these options describe.</summary>
+    /// <summary>Gets or sets the width of the seven feature-encoder convolutions.</summary>
+    /// <value>Defaults to 512 channels per convolution.</value>
+    /// <remarks><para><b>For Beginners:</b> More channels let each stage detect more sound patterns but use more memory.</para></remarks>
+    [AiDotNet.Attributes.PaperDefault(512, Source = "Baevski et al. 2020, Sec. 4.2: seven blocks of 512 channels.")]
+    public int FeatureEncoderDim { get; set; } = 512;
+
+    /// <summary>Gets or sets the self-supervised pre-training settings; unset, the model learns to transcribe.</summary>
+    /// <value>Defaults to <see langword="null"/> for transcription. Supply settings for self-supervised learning.</value>
+    /// <remarks>
+    /// <para>With these set, <c>Train</c> reads unlabeled recordings and ignores the target, <c>Predict</c> returns the
+    /// encoder's representations, and the model has no transcription head. The rate, dropout and LayerDrop then come from
+    /// the pre-training settings, and the feature encoder is trained.</para>
+    /// <para><b>For Beginners:</b> Pre-training lets the model learn what speech sounds like from recordings nobody has
+    /// written down. Leave this unset to train on recordings with their transcripts.</para>
+    /// </remarks>
+    public Wav2Vec2PretrainingOptions? Pretraining { get; set; }
+
     internal AiDotNet.Audio.Foundations.Wav2Vec2Configuration ToConfiguration() => new()
     {
+        ConvDims = Enumerable.Repeat(FeatureEncoderDim, 7).ToArray(),
         HiddenSize = HiddenDim,
         Layers = NumTransformerLayers,
         Heads = NumHeads,
@@ -170,11 +191,14 @@ public class Wav2Vec2ModelOptions : AudioNeuralNetworkOptions
         LayerNormFeatureEncoder = StableLayerNorm,
         StableLayerNorm = StableLayerNorm,
         ConvBias = StableLayerNorm,
-        HiddenDropout = HiddenDropout,
-        AttentionDropout = AttentionDropout,
-        ActivationDropout = ActivationDropout,
-        LayerDrop = LayerDrop,
-        MaskTimeProbability = MaskTimeProbability,
-        MaskFeatureProbability = MaskFeatureProbability,
+        FeatureProjectionDropout = Pretraining?.Dropout ?? 0,
+        HiddenDropout = Pretraining?.Dropout ?? HiddenDropout,
+        AttentionDropout = Pretraining?.Dropout ?? AttentionDropout,
+        ActivationDropout = Pretraining is null ? ActivationDropout : 0,
+        LayerDrop = Pretraining?.LayerDrop ?? LayerDrop,
+        // The network takes fairseq's mask_prob, which is the paper's span-start rate times the span length.
+        MaskTimeProbability = Pretraining is null ? MaskTimeProbability : Pretraining.MaskProbability * Pretraining.MaskLength,
+        MaskTimeLength = Pretraining?.MaskLength ?? 10,
+        MaskFeatureProbability = Pretraining is null ? MaskFeatureProbability : 0,
     };
 }

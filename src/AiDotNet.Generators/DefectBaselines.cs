@@ -115,7 +115,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Audio.Fingerprinting.PeakNetFP<T>",
             "global::AiDotNet.Audio.Foundations.HuBERT<T>",
             "global::AiDotNet.Audio.Foundations.MERT<T>",
-            "global::AiDotNet.Audio.Foundations.Wav2Vec2<T>",
             "global::AiDotNet.Audio.Foundations.WavLM<T>",
             "global::AiDotNet.Audio.Generation.ACEStep<T>",
             "global::AiDotNet.Audio.Generation.YuE<T>",

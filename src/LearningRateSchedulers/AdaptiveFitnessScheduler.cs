@@ -29,7 +29,7 @@ public class AdaptiveFitnessScheduler : LearningRateSchedulerBase
 {
     private readonly double _decay;
     private readonly double _maxLearningRate;
-    private readonly bool _higherIsBetter;
+    private bool _higherIsBetter;
     private double _bestMetric;
 
     /// <summary>
@@ -91,6 +91,21 @@ public class AdaptiveFitnessScheduler : LearningRateSchedulerBase
         _maxLearningRate = maxLearningRate;
         _higherIsBetter = higherIsBetter;
         _bestMetric = higherIsBetter ? double.NegativeInfinity : double.PositiveInfinity;
+    }
+
+    // Metrics from different calculators cannot share a best value. Only the
+    // comparison changes for this run, while the rate and step count advance.
+    internal Action UseScoreDirection(bool higherIsBetter)
+    {
+        bool previousDirection = _higherIsBetter;
+        double previousBest = _bestMetric;
+        _higherIsBetter = higherIsBetter;
+        _bestMetric = higherIsBetter ? double.NegativeInfinity : double.PositiveInfinity;
+        return () =>
+        {
+            _higherIsBetter = previousDirection;
+            _bestMetric = previousBest;
+        };
     }
 
     /// <inheritdoc />
