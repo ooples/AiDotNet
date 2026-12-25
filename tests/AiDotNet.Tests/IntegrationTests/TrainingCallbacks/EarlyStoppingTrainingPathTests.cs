@@ -1,11 +1,13 @@
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
+using AiDotNet.FitnessCalculators;
 using AiDotNet.Interfaces;
 using AiDotNet.KnowledgeDistillation.Privileged;
 using AiDotNet.KnowledgeDistillation.Strategies;
 using AiDotNet.KnowledgeDistillation.Teachers;
 using AiDotNet.LossFunctions;
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -425,6 +427,39 @@ public class EarlyStoppingTrainingPathTests
         int unvalidated = 0;
         await DistillationBuilder(ValidatedDistillation(validate: false, () => unvalidated++)).BuildAsync(features, labels);
         Assert.Equal(Planned, unvalidated);
+    }
+
+    private sealed class ImprovingCalculator()
+        : FitnessCalculatorBase<float, Tensor<float>, Tensor<float>>(isHigherScoreBetter: true)
+    {
+        public int Calls { get; private set; }
+
+        protected override float GetFitnessScore(DataSetStats<float, Tensor<float>, Tensor<float>> dataSet)
+        {
+            Assert.Equal(new[] { 2, 2 }, dataSet.Actual.Shape.ToArray());
+            Assert.Equal(new[] { 2, 2 }, dataSet.Predicted.Shape.ToArray());
+            return ++Calls;
+        }
+    }
+
+    /// <summary>The validation loss of this run rises from the first epoch on, but the calculator says it gets better.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task Distillation_ComparesItsEpochsByTheChosenCalculator()
+    {
+        await Task.Yield();
+        var calculator = new ImprovingCalculator();
+        int trained = 0;
+        var scores = new List<float>();
+        var result = await DistillationBuilder(ValidatedDistillation(validate: true, () => trained++))
+            .ConfigureFitnessCalculator(calculator)
+            .ConfigureTrainingCallback(progress => { scores.Add(progress.Metrics["score"]); return true; })
+            .BuildAsync(WithColumns(LinearRows().X, InDim), new Tensor<float>(new[] { Rows, 2 }));
+
+        Assert.Equal(Planned, trained);
+        Assert.Equal(Planned, calculator.Calls);
+        Assert.Equal(Planned, result.ReturnedEpoch);
+        Assert.Equal(Planned, scores.Count);
+        Assert.True(scores[^1] > scores[0]);
     }
 
     [Fact(Timeout = 120000)]
