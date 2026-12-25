@@ -26,8 +26,9 @@ namespace AiDotNet.Classification.Ordinal;
 /// </list>
 /// </para>
 ///
-/// <para><b>Borders between the grades:</b> After the regression, the borders are placed where they give the most
-/// training rows their own grade. A grade with very few rows may then never be predicted.</para>
+/// <para><b>Borders between the grades:</b> The borders sit halfway between neighboring grades, so every predicted
+/// number becomes the nearest grade, as in OrdinalRidge of the Python package mord. A grade with very few rows may
+/// then never be predicted.</para>
 ///
 /// <para><b>Ridge regularization:</b> Adds λ·||β||² to the loss function, which:
 /// <list type="bullet">
@@ -186,7 +187,7 @@ public partial class OrdinalRidgeRegression<T> : OrdinalClassifierBase<T>,
     /// <para><b>For Beginners:</b> Training involves two steps:
     /// <list type="number">
     /// <item><b>Ridge regression:</b> Solve (X^T X + λI)^(-1) X^T y for coefficients</item>
-    /// <item><b>Threshold learning:</b> Choose the borders between the grades with the fewest training errors</item>
+    /// <item><b>Threshold learning:</b> Put the borders halfway between neighboring grades</item>
     /// </list>
     ///
     /// The closed-form solution means this is very fast compared to iterative methods.
@@ -242,10 +243,14 @@ public partial class OrdinalRidgeRegression<T> : OrdinalClassifierBase<T>,
             ? NumOps.Subtract(targetMean, p == 0 ? NumOps.Zero : engine.DotProduct(_coefficients, featureMeans.ToVector()))
             : NumOps.Zero;
 
-        // The borders between the grades, chosen on the predictions for the training rows
-        var predictions = LinearPredictions(x, _coefficients, _bias).Cast<double>().ToArray();
-        _thresholds = new Vector<double>(OrdinalCutPointFit.Fit(predictions, GetOrdinalClassIndices(y).ToArray(), NumClasses))
-            .AsTensor().Cast<T>().ToVector();
+        // The borders sit halfway between neighboring grades, so a prediction goes to the nearest one
+        var grades = ClassLabels ?? throw new InvalidOperationException("The grades are unknown before training.");
+        _thresholds = new Vector<T>(Math.Max(0, grades.Length - 1));
+        for (int k = 0; k < _thresholds.Length; k++)
+        {
+            T gap = NumOps.Subtract(grades[k + 1], grades[k]);
+            _thresholds[k] = NumOps.Add(grades[k], NumOps.Divide(gap, NumOps.FromDouble(2.0)));
+        }
     }
 
     /// <summary>

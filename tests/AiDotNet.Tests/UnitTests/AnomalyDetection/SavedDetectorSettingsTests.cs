@@ -3,7 +3,6 @@ using AiDotNet.AnomalyDetection;
 using AiDotNet.AnomalyDetection.AngleBased;
 using AiDotNet.AnomalyDetection.DistanceBased;
 using AiDotNet.AnomalyDetection.Linear;
-using AiDotNet.Enums;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -34,8 +33,8 @@ public class SavedDetectorSettingsTests
     {
         "OneClassSVM" => (new OneClassSVM<double>(nu: 0.2, gamma: 0.7, tolerance: 1e-12), new OneClassSVM<double>()),
         "OCSVM" => (new OCSVMDetector<double>(nu: 0.2, gamma: 0.7), new OCSVMDetector<double>()),
-        "INFLO" => (new INFLODetector<double>(k: 4, metric: DistanceMetricType.Manhattan), new INFLODetector<double>()),
-        "LoOP" => (new LoOPDetector<double>(k: 4, lambda: 2.0, metric: DistanceMetricType.Manhattan), new LoOPDetector<double>()),
+        "INFLO" => (new INFLODetector<double>(k: 4), new INFLODetector<double>()),
+        "LoOP" => (new LoOPDetector<double>(k: 4, lambda: 2.0), new LoOPDetector<double>()),
         "COF" => (new COFDetector<double>(k: 4), new COFDetector<double>()),
         "PCA" => (new PCADetector<double>(standardize: false, projectionDistance: false), new PCADetector<double>()),
         "ABOD" => (new ABODDetector<double>(distanceWeighted: true), new ABODDetector<double>()),

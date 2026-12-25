@@ -278,24 +278,9 @@ def fit_predict(spec: Spec, expr: str, data, seed=None) -> Fitted:
                 proba = np.column_stack([p[:, 1] for p in proba])
             return Fitted(proba.argmax(axis=1), proba)
         if spec.adapter == "ordinal_ridge":
-            # Ridge regression on the ordered labels. The two borders between the three grades are those with the fewest
-            # training errors, found by trying every ordered pair of places between neighbouring predictions; of
-            # equally good pairs, the lowest upper and then the lowest lower border. A border lies midway between its
-            # neighbours, or one grade outside all predictions.
-            assert data["classes"] == 3
+            # The nearest grade to a ridge regression on the grades 0..K-1: mord's OrdinalRidge.predict.
             est.fit(Xtr, ytr)
-            order = np.argsort(est.predict(Xtr), kind="stable")
-            fitted, grades = est.predict(Xtr)[order], ytr[order]
-            n = len(fitted)
-            wrong = [np.concatenate([[0], np.cumsum(grades != c)]) for c in range(3)]
-            places = [k for k in range(n + 1) if k in (0, n) or fitted[k] > fitted[k - 1]]
-            _, upper, lower = min(
-                (wrong[0][i] + wrong[1][j] - wrong[1][i] + wrong[2][n] - wrong[2][j], j, i)
-                for j in places for i in places if i <= j)
-            thresholds = np.array([
-                fitted[0] - 1 if k == 0 else fitted[-1] + 1 if k == n else (fitted[k - 1] + fitted[k]) / 2
-                for k in (lower, upper)])
-            labels = (est.predict(Xte)[:, None] > thresholds[None, :]).sum(axis=1)
+            labels = np.clip(np.round(est.predict(Xte)), 0, data["classes"] - 1).astype(int)
             return Fitted(labels, None)
     raise ValueError(spec.adapter)
 
