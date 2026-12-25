@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -14,6 +14,13 @@ using Newtonsoft.Json.Linq;
 using Newtonsoft.Json.Serialization;
 
 namespace AiDotNet.Models;
+
+/// <summary>A diagnostic about the origin of saved weights that must survive another save.
+/// Named options readers already consume and ignore unknown keys.</summary>
+internal interface IPendingOptionsMigration
+{
+    string? PendingMigrationKey { get; }
+}
 
 internal interface IValidatableModelState
 {
@@ -42,6 +49,15 @@ public static class ModelStateEnvelope
 {
     private const int Magic = unchecked((int)0xA1D057A7);
     private const int TrailerLength = sizeof(int) * 2;
+
+    /// <summary>Whether a payload ends with a declared-state block.</summary>
+    /// <param name="payload">The whole payload.</param>
+    internal static bool HasState(byte[] payload)
+    {
+        if (payload.Length < TrailerLength || BitConverter.ToInt32(payload, payload.Length - sizeof(int)) != Magic) return false;
+        int blockLength = BitConverter.ToInt32(payload, payload.Length - TrailerLength);
+        return blockLength >= 0 && blockLength <= payload.Length - TrailerLength;
+    }
 
     /// <summary>Appends the declared state to a payload, or returns it unchanged when none exists.</summary>
     /// <typeparam name="T">The model's numeric type.</typeparam>
@@ -204,14 +220,21 @@ public static class ModelStateEnvelope
         hasFallibleCommit = false;
         isComplete = state is null || state.Count == 0;
         inner = payload;
-        if (payload.Length < TrailerLength) return () => { };
+        // Staging validates compatibility without running the resets or migrations of a load.
+        Action WithoutState()
+        {
+            state?.ValidateAbsentLayout();
+            return () => { };
+        }
+
+        if (payload.Length < TrailerLength) return WithoutState();
 
         int magic = BitConverter.ToInt32(payload, payload.Length - sizeof(int));
-        if (magic != Magic) return () => { };
+        if (magic != Magic) return WithoutState();
 
         int blockLength = BitConverter.ToInt32(payload, payload.Length - TrailerLength);
         int innerLength = payload.Length - TrailerLength - blockLength;
-        if (blockLength < 0 || innerLength < 0) return () => { };
+        if (blockLength < 0 || innerLength < 0) return WithoutState();
 
         Action commit = () => { };
         if (state is not null && state.Count > 0)
@@ -435,7 +458,10 @@ public sealed class ModelStateRegistry<T>
         // Resets the member to its absent value when a payload lacks the entry, so a restore never keeps this
         // instance's previous value for state the checkpoint does not carry. Runs before every other commit of the
         // phase that restores the entry, so migrations see the payload's state rather than the instance's.
-        public Action? ResetWhenAbsent;
+        public Func<IReadOnlyCollection<string>?, Action>? StageWhenAbsent;
+        // Refuses a payload that lacks this layout entry before anything is installed (null: such a payload migrates
+        // from version 0). Set only by RefuseLayoutsBelow, for a layout whose older versions cannot be migrated.
+        public string? AbsentRefusal;
         // Training rows can be read from it: written only when the caller asks for the training data.
         public bool HoldsTrainingRows;
 
@@ -849,10 +875,53 @@ public sealed class ModelStateRegistry<T>
     }
 
     /// <summary>
+    /// Refuses checkpoints saved with a layout older than <paramref name="oldestReadable"/> of an already-declared layout
+    /// entry, in the check that runs before the parameters are replaced, so a refused load leaves the model unchanged.
+    /// A checkpoint without the entry (with or without a declared-state block) reports version 0 and is refused too.
+    /// Other entries, and models that do not call this, keep restoring payloads without them.
+    /// </summary>
+    /// <param name="name">The name the layout version was declared under.</param>
+    /// <param name="oldestReadable">The oldest layout version this release reads, at least 1.</param>
+    /// <param name="refusal">The message of the refusal, given the checkpoint's layout version.</param>
+    internal void RefuseLayoutsBelow(string name, int oldestReadable, Func<int, string> refusal)
+    {
+        if (refusal is null) throw new ArgumentNullException(nameof(refusal));
+        if (oldestReadable < 1)
+            throw new ArgumentOutOfRangeException(nameof(oldestReadable), "The oldest readable layout version must be at least 1.");
+        foreach (var entry in _entries)
+        {
+            if (!string.Equals(entry.Name, name, StringComparison.Ordinal)) continue;
+            if (!entry.ValidateBeforeParameters)
+                throw new ArgumentException($"State '{name}' is not a layout version.", nameof(name));
+            var stage = entry.Stage;
+            entry.Stage = r =>
+            {
+                long start = r.BaseStream.Position;
+                int saved = r.ReadInt32();
+                if (saved >= 0 && saved < oldestReadable) throw new InvalidDataException(refusal(saved));
+                r.BaseStream.Position = start;
+                return stage(r);
+            };
+            entry.AbsentRefusal = refusal(0);
+            return;
+        }
+
+        throw new ArgumentException($"State '{name}' is not declared on this model.", nameof(name));
+    }
+
+    /// <summary>
     /// Runs the absent-entry migrations of a payload that has no declared-state block at all, so a checkpoint written
     /// before any state was declared is migrated like one whose block lacks the entry.
     /// </summary>
     internal void RestoreAbsentAfterParameters() => RestoreAbsent(restoreAfterParameters: null);
+
+    internal void ValidateAbsentLayout()
+    {
+        foreach (var entry in _entries)
+        {
+            if (entry.AbsentRefusal is not null) throw new InvalidDataException(entry.AbsentRefusal);
+        }
+    }
 
     /// <summary>
     /// Applies a payload without any declared-state block to one restore phase: every entry of that phase is absent,
@@ -861,9 +930,10 @@ public sealed class ModelStateRegistry<T>
     /// <param name="restoreAfterParameters">The phase: null for a single-phase restore.</param>
     internal void RestoreAbsent(bool? restoreAfterParameters)
     {
+        ValidateAbsentLayout();
         foreach (var entry in _entries)
         {
-            if (entry.ResetWhenAbsent is not null && InPhase(entry, restoreAfterParameters)) entry.ResetWhenAbsent();
+            if (entry.StageWhenAbsent is { } stage && InPhase(entry, restoreAfterParameters)) stage(null)();
         }
 
         if (restoreAfterParameters == false) return;
@@ -872,6 +942,20 @@ public sealed class ModelStateRegistry<T>
             if (entry.RestoreAfterParameters && entry.OnAbsent is not null) entry.OnAbsent();
         }
     }
+
+    /// <summary>Refuses a payload without any state block when some entry must be in it.</summary>
+    /// <exception cref="InvalidDataException">An entry is required.</exception>
+    internal void RequireNothingMissing()
+    {
+        foreach (var entry in _entries)
+        {
+            if (entry.Required) throw MissingState(entry);
+        }
+    }
+
+    private static InvalidDataException MissingState(Entry entry) => new(
+        $"State '{entry.Name}' is required but missing from the payload: it was not written by this " +
+        "version of the model. Refit the model and save it again.");
 
     private static bool InPhase(Entry entry, bool? restoreAfterParameters)
         => !restoreAfterParameters.HasValue || entry.RestoreAfterParameters == restoreAfterParameters.Value;
@@ -887,10 +971,20 @@ public sealed class ModelStateRegistry<T>
     internal void ResetWhenAbsent(string name, Action reset)
     {
         if (reset is null) throw new ArgumentNullException(nameof(reset));
+        StageWhenAbsent(name, _ => reset);
+    }
+
+    /// <summary>
+    /// Stages an absent member's migration using the names stored in its block, or null if the entire
+    /// block is missing. Resolve ambiguous formats here so rejection precedes every state mutation.
+    /// </summary>
+    internal void StageWhenAbsent(string name, Func<IReadOnlyCollection<string>?, Action> stage)
+    {
+        if (stage is null) throw new ArgumentNullException(nameof(stage));
         foreach (var entry in _entries)
         {
             if (!string.Equals(entry.Name, name, StringComparison.Ordinal)) continue;
-            entry.ResetWhenAbsent = reset;
+            entry.StageWhenAbsent = stage;
             return;
         }
 
@@ -2731,12 +2825,10 @@ public sealed class ModelStateRegistry<T>
     /// the same contract.
     /// </para>
     /// <para>
-    /// SCALARS ONLY, DELIBERATELY. Settings that are objects -- a regularization strategy, a kernel,
-    /// a delegate -- are reproduced by the constructor that built them, and writing them here would
-    /// mean a second, weaker copy of what the clone plan already does properly. Restricting the scope
-    /// is not the same as dropping state silently: the boundary is a property's type, it is the same
-    /// on both sides of the round-trip, and it is stated here rather than discovered from a wrong
-    /// prediction.
+    /// The named format carries scalar properties and the small integer arrays explicitly marked with
+    /// <see cref="SavedIntArrayAttribute"/>. Arrays use the existing string tag so older readers can skip
+    /// an unfamiliar option without losing the next declaration. The positional format remains scalar-only.
+    /// The constructor still supplies strategies, kernels and delegates.
     /// </para>
     /// </remarks>
     public void DeclareOptions<TOptions>(string name, Func<TOptions?> get)
@@ -2747,13 +2839,19 @@ public sealed class ModelStateRegistry<T>
                 var options = get();
                 if (options is null) { w.Write(-1); return; }
 
-                var properties = ScalarOptionProperties(options.GetType());
+                var properties = SavedOptionProperties(options.GetType(), named: true);
+                string? marker = (options as IPendingOptionsMigration)?.PendingMigrationKey;
                 w.Write(NamedOptionsFormat);
-                w.Write(properties.Count);
+                w.Write(properties.Count + (marker is null ? 0 : 1));
                 foreach (var property in properties)
                 {
                     w.Write(property.Name);
                     WriteScalarOption(w, property.GetValue(options));
+                }
+                if (marker is not null)
+                {
+                    w.Write(marker);
+                    WriteScalarOption(w, true);
                 }
             },
             r =>
@@ -2766,8 +2864,9 @@ public sealed class ModelStateRegistry<T>
                 // or every later declaration reads from the wrong offset.
                 var properties = options is null
                     ? new List<System.Reflection.PropertyInfo>()
-                    : ScalarOptionProperties(options.GetType());
+                    : SavedOptionProperties(options.GetType(), named: marker == NamedOptionsFormat);
                 var assignments = new List<(System.Reflection.PropertyInfo Property, object? Value)>();
+                var savedNames = new List<string>();
 
                 if (marker == NamedOptionsFormat)
                 {
@@ -2776,6 +2875,7 @@ public sealed class ModelStateRegistry<T>
                     for (int i = 0; i < count; i++)
                     {
                         string propertyName = r.ReadString();
+                        savedNames.Add(propertyName);
                         byName.TryGetValue(propertyName, out var target);
                         var value = ReadScalarOption(r, target?.PropertyType);
                         if (options is not null && target is not null) assignments.Add((target, value));
@@ -2816,6 +2916,7 @@ public sealed class ModelStateRegistry<T>
                 {
                     var live = get() ?? options;   // re-fetched: an earlier entry may have replaced the options object
                     foreach (var (property, value) in assignments) property.SetValue(live, value);
+                    if (live is ISavedOptionsUpgrade older) older.UpgradeSaved(savedNames);
                 };
 
                 bool aliased = false;
@@ -2829,17 +2930,31 @@ public sealed class ModelStateRegistry<T>
                 return new FallibleCommit(commit).Run;
             });
 
-    /// <summary>The settable scalar settings of an options type, in a stable order.</summary>
+    /// <summary>Captures exactly the option fields that a checkpoint reader may replace, preserving
+    /// the identity of the model's options object if a graph replacement subsequently fails.</summary>
+    internal static Action CaptureOptionsRollback(object options)
+    {
+        var entries = SavedOptionProperties(options.GetType(), named: true).Select(p => (Property: p, Value: p.GetValue(options))).ToArray();
+        return () =>
+        {
+            foreach (var (property, old) in entries)
+                if (!Equals(property.GetValue(options), old)) property.SetValue(options, old);
+        };
+    }
+
+    /// <summary>The settings carried by an options payload in stable name order.</summary>
     /// <param name="type">The options type.</param>
+    /// <param name="named">Whether the payload identifies individual settings by name.</param>
     /// <returns>The properties carried by <see cref="DeclareOptions"/>.</returns>
     /// <remarks>
     /// Ordered by name so the reader walks what the writer wrote. Reflection order is not specified
     /// and can differ between runtimes, which would silently pair one setting's bytes with another's.
     /// </remarks>
-    private static List<System.Reflection.PropertyInfo> ScalarOptionProperties(Type type)
+    private static List<System.Reflection.PropertyInfo> SavedOptionProperties(Type type, bool named)
         => type.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
             .Where(p => p.CanRead && p.CanWrite && p.GetIndexParameters().Length == 0)
-            .Where(p => IsCarriedScalar(p.PropertyType))
+            .Where(p => IsCarriedScalar(p.PropertyType) || (named && p.PropertyType == typeof(int[])
+                && p.IsDefined(typeof(SavedIntArrayAttribute), inherit: true)))
             .OrderBy(p => p.Name, StringComparer.Ordinal)
             .ToList();
 
@@ -2878,6 +2993,10 @@ public sealed class ModelStateRegistry<T>
             case double v: w.Write(OptionDouble); w.Write(v); break;
             case float v: w.Write(OptionFloat); w.Write(v); break;
             case string v: w.Write(OptionString); w.Write(v); break;
+            case int[] values:
+                w.Write(OptionString);
+                w.Write(string.Join(",", values.Select(v => v.ToString(System.Globalization.CultureInfo.InvariantCulture))));
+                break;
             // An enum travels as its underlying integer, so renaming a member does not move values.
             default:
                 w.Write(OptionEnum);
@@ -2903,6 +3022,14 @@ public sealed class ModelStateRegistry<T>
                 $"An options payload carries an unknown value tag {tag}."),
         };
 
+        if (target == typeof(int[]))
+        {
+            if (value is not string text)
+                throw new InvalidDataException("Expected an integer list in the saved options.");
+            if (text.Length == 0) return Array.Empty<int>();
+            return text.Split(',').Select(item => int.Parse(item, System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        }
         if (value is null || target is null) return null;
 
         var bare = Nullable.GetUnderlyingType(target) ?? target;
@@ -3182,6 +3309,18 @@ public sealed class ModelStateRegistry<T>
             w => { var v = get(); w.Write(v is not null); if (v is not null) w.Write(v); },
             r => Assign(set, r.ReadBoolean() ? r.ReadString() : null));
 
+    // Validate constructor-owned layout at staging time, before any setters or layer writes.
+    internal void DeclareLayoutString(string name, string expected, string mismatch, string missing)
+    {
+        Add(name, w => w.Write(expected), r =>
+        {
+            if (!string.Equals(r.ReadString(), expected, StringComparison.Ordinal))
+                throw new InvalidDataException(mismatch);
+            return static () => { };
+        });
+        _entries[_entries.Count - 1].AbsentRefusal = missing;
+    }
+
     /// <summary>
     /// Declares a child model whose own state travels with this one -- an ensemble member, a base
     /// learner, a per-output head.
@@ -3412,9 +3551,14 @@ public sealed class ModelStateRegistry<T>
             {
                 if (!entry.Required || present.Contains(entry.Name)) continue;
                 if (restoreAfterParameters.HasValue && entry.RestoreAfterParameters != restoreAfterParameters.Value) continue;
-                throw new InvalidDataException(
-                    $"State '{entry.Name}' is required but missing from the payload: it was not written by this " +
-                    "version of the model. Refit the model and save it again.");
+                throw MissingState(entry);
+            }
+
+            // A layout older than the oldest readable one is refused in every phase, the before-parameters one included.
+            foreach (var entry in _entries)
+            {
+                if (entry.AbsentRefusal is not null && !present.Contains(entry.Name))
+                    throw new InvalidDataException(entry.AbsentRefusal);
             }
 
             // Entries the payload predates install their absent meaning (a layout-version migration), after every
@@ -3434,9 +3578,9 @@ public sealed class ModelStateRegistry<T>
             var resets = new List<Action>();
             foreach (var entry in _entries)
             {
-                if (entry.ResetWhenAbsent is null || present.Contains(entry.Name) || !InPhase(entry, restoreAfterParameters))
+                if (entry.StageWhenAbsent is not { } stage || present.Contains(entry.Name) || !InPhase(entry, restoreAfterParameters))
                     continue;
-                resets.Add(entry.ResetWhenAbsent);
+                resets.Add(stage(present));
             }
 
             commits.InsertRange(0, resets);
@@ -3456,6 +3600,36 @@ public sealed class ModelStateRegistry<T>
             foreach (var commit in commits) commit();
         };
     }
+
+    /// <summary>Declares matrices keyed by a pair of numbers, such as the joint effect of two features.</summary>
+    internal void DeclarePairs(
+        string name, Func<Dictionary<(int, int), Matrix<T>>?> get, Action<Dictionary<(int, int), Matrix<T>>?> set)
+        => Add(name,
+            w =>
+            {
+                var pairs = get();
+                if (pairs is null) { w.Write(-1); return; }
+                w.Write(pairs.Count);
+                foreach (var pair in pairs)
+                {
+                    w.Write(pair.Key.Item1);
+                    w.Write(pair.Key.Item2);
+                    WriteMatrix(w, pair.Value);
+                }
+            },
+            r =>
+            {
+                int count = r.ReadInt32();
+                if (count < 0) return Assign(set, null);
+                var pairs = new Dictionary<(int, int), Matrix<T>>();
+                for (int i = 0; i < count; i++)
+                {
+                    var key = (r.ReadInt32(), r.ReadInt32());
+                    pairs.Add(key, ReadMatrix(r) ?? throw new InvalidDataException($"State '{name}' has no matrix for pair {key}."));
+                }
+
+                return Assign(set, pairs);
+            });
 
     private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
 
@@ -3641,4 +3815,19 @@ public sealed class ModelStateRegistry<T>
         for (int i = 0; i < source.Length; i++)
             CopyDoublesInPlace($"{name}[{i}]", destination[i], source[i]);
     }
+}
+
+/// <summary>Options that recognise a file saved by an older release and take over the settings that release used but did not
+/// store, because it had no option for them.</summary>
+internal interface ISavedOptionsUpgrade
+{
+    /// <summary>Called after the saved settings have been applied.</summary>
+    /// <param name="savedNames">The names of every setting in the file, including those that no longer exist.</param>
+    void UpgradeSaved(ICollection<string> savedNames);
+}
+
+/// <summary>Includes a small integer array in name-tagged option payloads. Legacy positional layouts stay scalar-only.</summary>
+[AttributeUsage(AttributeTargets.Property)]
+internal sealed class SavedIntArrayAttribute : Attribute
+{
 }

@@ -9,12 +9,7 @@ using Xunit;
 
 namespace AiDotNet.Tests.IntegrationTests.VisionLanguage;
 
-/// <summary>
-/// The documented prompt-conditioned calls of the vision-language models run in native mode: the prompt is embedded
-/// through the learned prompt embedding and joined to the visual tokens on the sequence axis, and the decoder receives
-/// a [tokens, DecoderDim] sequence. Before, the raw token ids were concatenated on the last axis (a rank mismatch that
-/// threw), and the video, reasoning and action paths handed the decoder's attention a flat vector.
-/// </summary>
+/// <summary>Checks the native prompt contract when a connector produces hidden states.</summary>
 public class PromptFusionIntegrationTests
 {
     // The decoder width, and a different vision width: with equal widths a boundary that stops before the projection
@@ -35,23 +30,8 @@ public class PromptFusionIntegrationTests
         return image;
     }
 
-    private static void AssertFinite(Tensor<double> output)
-    {
-        Assert.True(output.Length > 0);
-        for (int i = 0; i < output.Length; i++)
-            Assert.False(double.IsNaN(output[i]) || double.IsInfinity(output[i]), $"output[{i}] = {output[i]}");
-    }
-
-    private static bool Differ(Tensor<double> a, Tensor<double> b)
-    {
-        if (a.Length != b.Length) return true;
-        for (int i = 0; i < a.Length; i++)
-            if (a[i] != b[i]) return true;
-        return false;
-    }
-
     [Fact(Timeout = 120000)]
-    public async Task SEEDX_GenerateFromImage_JoinsThePromptAtTheDecoderWidth()
+    public async Task SEEDX_GenerateFromImage_RejectsHiddenStatesAsText()
     {
         await Task.Yield();
         var model = new SEEDX<double>(Architecture(32), new SEEDXOptions
@@ -61,12 +41,8 @@ public class PromptFusionIntegrationTests
         });
         var image = Image(32, 7);
 
-        var answer = model.GenerateFromImage(image, "Describe this image.");
-        var other = model.GenerateFromImage(image, "What color is the sky?");
-
-        AssertFinite(answer);
-        Assert.Equal(Width, answer.Shape[answer.Rank - 1]);
-        Assert.True(Differ(answer, other));
+        var error = Assert.Throws<NotSupportedException>(() => model.GenerateFromImage(image, "Describe this image."));
+        Assert.Contains("vocabulary output layer", error.Message);
+        Assert.Throws<NotSupportedException>(() => model.GenerateFromImage(image));
     }
-
 }

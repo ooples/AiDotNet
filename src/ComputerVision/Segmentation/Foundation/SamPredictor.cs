@@ -28,7 +28,8 @@ internal enum SamImageTransform
 internal sealed class SamPredictor<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SamImageTransform _transform;
     private int _originalHeight, _originalWidth, _inputHeight, _inputWidth;
 
@@ -40,7 +41,7 @@ internal sealed class SamPredictor<T>
     public SamPredictor(IEngine engine, SamNetwork<T> network, SamImageTransform transform,
         NeuralNetworks.NeuralNetworkBase<T>? model = null)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Network = network;
         _transform = transform;
         _model = model;

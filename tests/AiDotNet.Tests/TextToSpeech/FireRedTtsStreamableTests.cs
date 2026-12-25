@@ -186,7 +186,7 @@ public class FireRedTtsStreamableTests
             o.TrainingCfgRate = 0;
         });
         var audio = Recording(24000, 210);
-        var ids = model.TokenizeText("the quick brown fox");
+        var ids = new[] { 57189, 262, 2068, 7586, 21831 };
         var codes = new Tensor<double>(new[] { 25, 1 });
         for (int i = 0; i < 25; i++) codes[i, 0] = (11 * i + 5) % 64;
         var sample = new TtsTrainingSample<double>
@@ -206,20 +206,25 @@ public class FireRedTtsStreamableTests
     [Fact]
     public void InstructionMarkup_LabelsTheMarkedCharacters()
     {
-        var tokenizer = FireRedTtsTokenizer.Get(instructionTokens: true);
         const string text = "真是笑ˆ死ˆ我了[laugh]你真@棒@";       // 真是笑ˆ死ˆ我了[laugh]你真@棒@
         string stripped = FireRedTtsInstruction.Strip(text);
         Assert.Equal("真是笑死我了[laugh]你真棒", stripped);
-        var (ids, labels) = FireRedTtsInstruction.Encode(tokenizer, stripped, FireRedTtsInstruction.Parse(text));
+        // One token per byte, and the tags.
+        var ranks = new Dictionary<byte[], int>();
+        for (int b = 0; b < 256; b++) ranks[new[] { (byte)b }] = b;
+        var encoding = new AiDotNet.Tokenization.Algorithms.TiktokenEncoding(ranks, new[] { "[zh]", "[laugh]" },
+            AiDotNet.Tokenization.Algorithms.TiktokenPattern.FireRed);
+        var (ids, labels) = FireRedTtsInstruction.Encode(encoding, stripped, "zh", FireRedTtsInstruction.Parse(text));
         Assert.NotNull(labels);
-        Assert.Equal(ids.Length, labels!.Length);
-        Assert.Contains(tokenizer.Special("[laugh]"), ids);
-        // Two laugh-marked characters (label 1) and two emphasized ones (label 2), the rest unlabeled.
-        Assert.True(labels.Count(l => l == 1) >= 2 && labels.Count(l => l == 2) >= 2, string.Join(",", labels));
+        Assert.Equal(ids.Length, labels.Length);
+        Assert.Contains(encoding.SpecialTokenId("[laugh]"), ids);
+        // Two laugh-marked characters (label 1) and two emphasized ones (label 2), three bytes each, the rest unlabeled.
+        Assert.Equal(6, labels.Count(l => l == 1));
+        Assert.Equal(6, labels.Count(l => l == 2));
         Assert.Equal(0, labels[0]);                                                   // the language tag
         var model = Tiny(o => o.InstructionTuning = true);
         model.Voice = model.CreateVoice(Recording(24000, 180), 24000);
-        var audio = model.SynthesizeInstruction(text, FireRedTtsEmotion.Happy);
-        Assert.True(audio.Length > 0);
+        Assert.Throws<NotSupportedException>(() => model.SynthesizeInstruction(text, FireRedTtsEmotion.Happy));
+        Assert.True(model.Predict(new Tensor<double>(new[] { 2 }, new Vector<double>(new[] { 262.0, 2068.0 }))).Length > 0);
     }
 }

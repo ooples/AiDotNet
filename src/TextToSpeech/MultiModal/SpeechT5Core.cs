@@ -14,11 +14,12 @@ namespace AiDotNet.TextToSpeech.MultiModal;
 internal sealed class SpeechT5Core<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public SpeechT5Core(IEngine engine, List<LayerBase<T>> layers, List<LayerBase<T>> pretrainLayers, SpeechT5Configuration c, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = c;
         int start = layers.Count;
         // fairseq's Embedding: N(0, d^-1/2) with the padding row zero.

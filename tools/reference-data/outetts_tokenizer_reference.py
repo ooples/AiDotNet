@@ -9,8 +9,7 @@
 - A small tokenizer of Llama 3's form is trained with the tokenizers library (Llama 3's Split pattern, ByteLevel
   without its own regex, ignore_merges, the release's special tokens) and stored with the ids it gives the corpus.
   A GPT-2-form tokenizer (ByteLevel with its own regex) is added for coverage. The separate
-  outetts_llama_tokenizer_reference.py verifies the actual Llama release against the existing embedded Llama 3
-  resources and reproduces the published token ids used by the native tokenizer tests.
+  outetts_llama_tokenizer_reference.py reproduces the Llama release's token ids used by the native tokenizer tests.
 Writes tests/AiDotNet.Tests/TextToSpeech/ReferenceData/outetts_tokenizer_reference.json. Default: verify; --write:
 regenerate.
 """

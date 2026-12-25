@@ -166,14 +166,13 @@ internal sealed class AiDotNetGatModel(int seed) : AiDotNetBenchmarkModel(seed)
 
 /// <summary>
 /// The "dcgan" row: the shipped <see cref="DCGAN{T}"/> at Radford et al.'s 64x64 configuration (latent 100, 64 base
-/// feature maps). The generator is Dense(100 -> 512*4*4) + reshape, then transposed convolutions 4x4 stride 2
-/// 512 -> 256 -> 128 -> 64 (BatchNorm + ReLU) -> 3 (tanh); the discriminator is 4x4 stride-2 convolutions 3 -> 64
-/// (LeakyReLU 0.2) -> 128 -> 256 -> 512 (BatchNorm + LeakyReLU 0.2) and a 4x4 convolution to one logit. One training
-/// step is the model's adversarial iteration: the discriminator on the concatenated [real; generated] batch with
-/// BCE-with-logits, then the generator through the frozen (eval-mode) discriminator with the non-saturating loss, each
-/// under the paper's Adam (lr 2e-4, betas 0.5 / 0.999). The reported loss is the discriminator's. Inference generates
-/// a batch of images. benchmark.py's <c>DCGAN64</c> is a layer-for-layer twin of the networks as AiDotNet builds them
-/// (with biases, and with no BatchNorm after the projection; see the report), with the same parameter count.
+/// feature maps). The generator is Dense(100 -> 512*4*4) with BatchNorm and ReLU, then transposed convolutions 4x4
+/// stride 2 512 -> 256 -> 128 -> 64 (BatchNorm + ReLU) -> 3 (tanh); the discriminator is 4x4 stride-2 convolutions
+/// 3 -> 64 (LeakyReLU 0.2) -> 128 -> 256 -> 512 (BatchNorm + LeakyReLU 0.2) and a dense layer to one logit, all without
+/// biases. One training step is the model's adversarial iteration: the discriminator on the real and on the generated
+/// images with BCE-with-logits, then the generator through the discriminator with the non-saturating loss, each under
+/// the authors' Adam (lr 2e-4, betas 0.5 / 0.999, L2 1e-5). The reported loss is the discriminator's. Inference
+/// generates a batch of images. benchmark.py's <c>DCGAN64</c> is a layer-for-layer twin with the same parameter count.
 /// </summary>
 internal sealed class AiDotNetDcganModel : IBenchmarkModel
 {
@@ -190,7 +189,7 @@ internal sealed class AiDotNetDcganModel : IBenchmarkModel
     public AiDotNetDcganModel(int seed)
     {
         _random = new Random(seed);
-        _model = new DCGAN<float>(Latent, Channels, ImageSize, ImageSize);
+        _model = new DCGAN<float>(new DCGANOptions { GeneratorChannels = 64, DiscriminatorChannels = 64, KernelSize = 4 });
 
         // Materialize both networks' lazy layers before counting: generate, then score the real batch.
         LoadSyntheticBatch(2);

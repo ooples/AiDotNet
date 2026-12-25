@@ -36,13 +36,14 @@ public enum NaturalSpeechPhonemeEncoder
 /// </summary>
 internal sealed class NaturalSpeechDurationPredictor<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly double _dropout;
     private readonly List<(NormedConv1DLayer<T> Conv, LayerNormalizationLayer<T> Norm)> _layers = new();
 
     public NaturalSpeechDurationPredictor(IEngine engine, List<LayerBase<T>> layers, int inChannels, int filter, int kernel, int count, double dropout)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dropout = dropout;
         for (int i = 0; i < count; i++)
             _layers.Add((MeloOps.Conv(layers, i == 0 ? inChannels : filter, filter, kernel, 1, kernel / 2),
@@ -88,14 +89,15 @@ internal sealed class NaturalSpeechDurationPredictor<T>
 internal sealed class NaturalSpeechUpsampler<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly NaturalSpeechUpsampling _variant;
     private readonly int _hidden, _convOut, _q, _p, _out;
 
     public NaturalSpeechUpsampler(IEngine engine, List<LayerBase<T>> layers, Random random, NaturalSpeechUpsampling variant, int hidden, int kernel,
         int convOut, int q, int p, int outChannels)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _variant = variant;
         _hidden = hidden;
         _convOut = convOut;
@@ -306,12 +308,13 @@ internal sealed class NaturalSpeechUpsampler<T>
 /// </summary>
 internal sealed class NaturalSpeechMemoryBank<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _hidden, _size, _heads;
 
     public NaturalSpeechMemoryBank(IEngine engine, List<LayerBase<T>> layers, Random random, int hidden, int size, int heads)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _hidden = hidden;
         _size = size;
         _heads = heads;

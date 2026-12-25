@@ -109,6 +109,7 @@ public partial class Tacotron<T> : TtsModelBase<T>, IAcousticModel<T>
             throw new ArgumentException("Model path required.", nameof(modelPath));
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
+        FrontEnd.SymbolTextEncoder.Validate(nameof(TacotronOptions), _options.TextSymbols, _options.VocabSize);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
@@ -146,6 +147,11 @@ public partial class Tacotron<T> : TtsModelBase<T>, IAcousticModel<T>
     int ITtsModel<T>.SampleRate => _options.SampleRate;
     /// <inheritdoc />
     public int MaxTextLength => _options.MaxTextLength;
+
+    /// <inheritdoc/>
+    private protected override List<int> ReadText(string text)
+        => FrontEnd.ModelText.Tacotron(new FrontEnd.TextTable(nameof(Tacotron<T>), _options.TextSymbols ?? FrontEnd.TextSymbolTables.Tacotron,
+            _options.VocabSize, MaxTextTokens), text, _options.TextCleaner, _options.UsePronunciationDictionary, end: true);
     /// <inheritdoc />
     public new int MelChannels => _options.MelChannels;
     /// <inheritdoc />
@@ -175,6 +181,7 @@ public partial class Tacotron<T> : TtsModelBase<T>, IAcousticModel<T>
     /// <inheritdoc/>
     protected override void InitializeLayers()
     {
+        FrontEnd.SymbolTextEncoder.Validate(nameof(TacotronOptions), _options.TextSymbols, _options.VocabSize);
         if (!_useNativeMode)
             return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
@@ -186,7 +193,10 @@ public partial class Tacotron<T> : TtsModelBase<T>, IAcousticModel<T>
         var o = _options;
         IActivationFunction<T> relu = new ReLUActivation<T>();
         IActivationFunction<T> identity = new IdentityActivation<T>();
-        _embedding = new EmbeddingLayer<T>(o.VocabSize, o.EmbeddingDim);
+        _embedding = new EmbeddingLayer<T>(o.VocabSize, o.EmbeddingDim)
+        {
+            TableStart = new AiDotNet.Initialization.TruncatedNormalInitializationStrategy<T>(0.5),
+        };
         AddPrenet(_encoderPrenet, o.PrenetSizes, relu);
         _encoderCbhg = new CbhgLayer<T>(o.PrenetSizes[^1], o.EncoderBankSize, o.CbhgChannels,
             new[] { o.CbhgChannels, o.PrenetSizes[^1] }, o.CbhgChannels, o.CbhgChannels);
@@ -448,7 +458,7 @@ public partial class Tacotron<T> : TtsModelBase<T>, IAcousticModel<T>
     private Tensor<T> PadFrames(Tensor<T> x, int frames)
     {
         if (x.Shape[0] == frames) return x;
-        return Engine.TensorConcatenate(new[] { x, new Tensor<T>(new[] { frames - x.Shape[0], x.Shape[1] }) }, 0);
+        return Engine.TensorConcatenate(new[] { x, SilentFrames(frames - x.Shape[0], x.Shape[1]) }, 0);
     }
 
     private Tensor<T> MeanAbsolute(Tensor<T> prediction, Tensor<T> target)

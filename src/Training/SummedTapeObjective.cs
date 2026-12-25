@@ -93,6 +93,7 @@ internal static class SummedTapeObjective<T>
         var (total, selected, all) = AccumulateTerms(objectives, parameters, hooks);
         hooks?.OnTapeGradients?.Invoke(all);
         var reached = selected.Where(all.ContainsKey).ToList();
+        EagerTrainingLog.RecordGradients(reached.Count > 0);
         var gradients = new Dictionary<Tensor<T>, Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
         foreach (var parameter in reached) gradients.Add(parameter, all[parameter]);
         hooks?.OnGradients?.Invoke(gradients);

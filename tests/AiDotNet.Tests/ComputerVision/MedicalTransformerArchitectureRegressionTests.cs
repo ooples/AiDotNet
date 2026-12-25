@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using AiDotNet.ComputerVision.Segmentation.Common;
+using AiDotNet.ComputerVision.Segmentation.Diffusion;
 using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
@@ -178,7 +179,7 @@ public class MedicalTransformerArchitectureRegressionTests
     }
 
     [Fact]
-    public void Options_ReturnedByGetOptions_DoNotChangeTheModel()
+    public void SpatialDimensions_StayAsBuilt_WhenTheReportedOptionsChange()
     {
         var model = new SwinUNETR<double>(Architecture(32, 32, 1, 2),
             options: new SwinUNETROptions { NumClasses = 2, ModelSize = SwinUNETRModelSize.Tiny, SpatialDimensions = 2 });
@@ -187,7 +188,92 @@ public class MedicalTransformerArchitectureRegressionTests
         Assert.Equal(new[] { 2, 32, 32 }, model.Predict(Pattern(1, 32, 32)).Shape.ToArray());
     }
 
+    // Shape settings are read only when the network is built, so changing them in the reported options must not reach a
+    // copy or a saved model.
+    private static void AssertCopiesKeepTheBuiltNetwork(NeuralNetworkBase<double> model, NeuralNetworkBase<double> target,
+        Tensor<double> input, Action changeReportedOptions)
+    {
+        model.Predict(input);
+        changeReportedOptions();
+        var expected = model.Predict(input);
+        void Same(Tensor<double> actual)
+        {
+            Assert.Equal(expected.Shape.ToArray(), actual.Shape.ToArray());
+            Assert.Equal(expected.ToArray(), actual.ToArray());
+        }
+
+        var deep = model.DeepCopy();
+        Same(deep.Predict(input));
+        Same(model.Clone().Predict(input));
+        Same(((NeuralNetworkBase<double>)deep).DeepCopy().Predict(input));
+        target.Deserialize(model.Serialize());
+        Same(target.Predict(input));
+    }
+
+    [Fact]
+    public void SwinUNETR_CopiesKeepTheBuiltNetwork_WhenTheReportedOptionsChange()
+    {
+        SwinUNETR<double> Build(int seed) => new(Architecture(32, 32, 1, 2),
+            options: new SwinUNETROptions { NumClasses = 2, ModelSize = SwinUNETRModelSize.Tiny, SpatialDimensions = 2, Seed = seed });
+        var model = Build(1);
+        var options = (SwinUNETROptions)model.GetOptions();
+        AssertCopiesKeepTheBuiltNetwork(model, Build(2), Pattern(1, 1, 32, 32), () =>
+        {
+            options.SpatialDimensions = 3;
+            options.ModelSize = SwinUNETRModelSize.Small;
+        });
+        var copy = (SwinUNETR<double>)model.DeepCopy();
+        Assert.True(copy.Supports2D);
+        Assert.Equal(3, ((SwinUNETROptions)copy.GetOptions()).SpatialDimensions);
+    }
+
+    [Fact]
+    public void TransUNet_CopiesKeepTheBuiltNetwork_WhenTheReportedOptionsChange()
+    {
+        TransUNet<double> Build(int seed) => new(Architecture(32, 32, 1, 3),
+            options: new TransUNetOptions { NumClasses = 3, HiddenSize = 32, TransformerLayers = 1, AttentionHeads = 4, MlpSize = 64, Seed = seed });
+        var model = Build(1);
+        var options = (TransUNetOptions)model.GetOptions();
+        AssertCopiesKeepTheBuiltNetwork(model, Build(2), Pattern(1, 1, 32, 32), () =>
+        {
+            options.HiddenSize = 64;
+            options.TransformerLayers = 2;
+        });
+    }
+
+    [Fact]
+    public void UniverSeg_CopiesKeepTheBuiltNetwork_WhenTheReportedOptionsChange()
+    {
+        UniverSeg<double> Build(int seed) => new(Architecture(8, 8, 1, 1),
+            options: new UniverSegOptions { NumClasses = 1, EncoderFeatures = new[] { 4, 4 }, DecoderFeatures = new[] { 4 }, Seed = seed });
+        var model = Build(1);
+        model.SetSupportSet(Pattern(2, 1, 8, 8), Labels(new[] { 2, 8, 8 }, 2));
+        var options = (UniverSegOptions)model.GetOptions();
+        AssertCopiesKeepTheBuiltNetwork(model, Build(2), Pattern(1, 1, 8, 8), () =>
+        {
+            options.EncoderFeatures = new[] { 8, 8, 8 };
+            options.DecoderFeatures = new[] { 8, 8 };
+        });
+    }
+
     // ---- MedSegDiff-V2 ----
+
+    [Fact]
+    public void MedSegDiffV2_CopiesKeepTheBuiltNetwork_AndTheCurrentEnsembleSize()
+    {
+        MedSegDiffV2<double> Build(int ensemble) => new(Architecture(32, 32, 3, 1), options: new MedSegDiffV2Options
+        {
+            NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] { 1, 2 }, ResBlocksPerLevel = 1, DiffusionSteps = 21, EnsembleSize = ensemble,
+        });
+        var model = Build(1);
+        var options = (MedSegDiffV2Options)model.GetOptions();
+        // The width was used once, to build the network; the ensemble size is read by every prediction, so copies follow it.
+        AssertCopiesKeepTheBuiltNetwork(model, Build(2), Pattern(1, 3, 32, 32), () =>
+        {
+            options.ModelChannels = 64;
+            options.EnsembleSize = 2;
+        });
+    }
 
     [Fact]
     public void MedSegDiffV2_AttentionLevelsFollowThePaddedSide()
@@ -196,6 +282,36 @@ public class MedicalTransformerArchitectureRegressionTests
         // A 31-pixel side is zero-padded to 32, so attention runs on the 16-pixel level in both.
         Assert.Equal(new[] { 2 }, MedSegDiffV2Settings.Configuration(options, 3, 1, 32, 0.0).AttentionRates);
         Assert.Equal(new[] { 2 }, MedSegDiffV2Settings.Configuration(options, 3, 1, 31, 0.0).AttentionRates);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MedSegDiffV2_NamesAnInvalidEnsembleSizeSetAfterBuilding(bool diffusionVariant)
+    {
+        var architecture = Architecture(32, 32, 3, 1);
+        NeuralNetworkBase<double> model;
+        if (diffusionVariant)
+        {
+            var segmentation = new MedSegDiffV2Segmentation<double>(architecture, options: new MedSegDiffV2SegmentationOptions
+            {
+                NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] { 1, 2 }, ResBlocksPerLevel = 1, DiffusionSteps = 21, EnsembleSize = 1,
+            });
+            ((MedSegDiffV2SegmentationOptions)segmentation.GetOptions()).EnsembleSize = 0;
+            model = segmentation;
+        }
+        else
+        {
+            var medical = new MedSegDiffV2<double>(architecture, options: new MedSegDiffV2Options
+            {
+                NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] { 1, 2 }, ResBlocksPerLevel = 1, DiffusionSteps = 21, EnsembleSize = 1,
+            });
+            ((MedSegDiffV2Options)medical.GetOptions()).EnsembleSize = 0;
+            model = medical;
+        }
+
+        var error = Assert.Throws<ArgumentException>(() => model.Predict(Pattern(1, 3, 32, 32)));
+        Assert.Contains("EnsembleSize", error.Message);
     }
 
     [Fact]

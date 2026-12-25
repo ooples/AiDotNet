@@ -115,7 +115,7 @@ public class FriedmanTest<T> : IMultipleSampleTest<T>
         if (x == 0) return 0;
         if (x == 1) return 1;
 
-        double bt = Math.Exp(LogGamma(a + b) - LogGamma(a) - LogGamma(b) + a * Math.Log(x) + b * Math.Log(1 - x));
+        double bt = Math.Exp(StatisticalSpecialFunctions.LogGamma(a + b) - StatisticalSpecialFunctions.LogGamma(a) - StatisticalSpecialFunctions.LogGamma(b) + a * Math.Log(x) + b * Math.Log(1 - x));
 
         if (x < (a + 1) / (a + b + 2))
             return bt * BetaContinuedFraction(a, b, x) / a;
@@ -161,17 +161,5 @@ public class FriedmanTest<T> : IMultipleSampleTest<T>
         }
 
         return h;
-    }
-
-    private static double LogGamma(double x)
-    {
-        double[] coef = { 76.18009173, -86.50532033, 24.01409822, -1.231739516, 0.00120858003, -0.00000536382 };
-        double y = x;
-        double tmp = x + 5.5;
-        tmp -= (x + 0.5) * Math.Log(tmp);
-        double ser = 1.000000000190015;
-        for (int j = 0; j < 6; j++)
-            ser += coef[j] / ++y;
-        return -tmp + Math.Log(2.5066282746310005 * ser / x);
     }
 }

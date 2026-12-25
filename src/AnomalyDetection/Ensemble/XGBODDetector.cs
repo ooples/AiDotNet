@@ -39,6 +39,10 @@ namespace AiDotNet.AnomalyDetection.Ensemble;
 /// Reference: Zhao, Y., Hryniewicki, M.K. (2018). "XGBOD: Improving Supervised Outlier
 /// Detection with Unsupervised Representation Learning." IJCNN.
 /// </para>
+/// <para>
+/// <b>Saved files contain training rows</b> whenever a base detector keeps them, as the neighbour-based ones do. Do not share
+/// a saved detector when its training data is private.
+/// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.Ensemble)]
@@ -52,6 +56,10 @@ public partial class XGBODDetector<T> : AnomalyDetectorBase<T>
     /// <inheritdoc/>
     /// <remarks>Version 1: AdaBoost stump weights 0.5 ln((1 - error) / error).</remarks>
     private protected override int ScoringVersion => 1;
+
+    /// <inheritdoc/>
+    private protected override string? RetrainReason(int savedVersion) =>
+        "The boosting weights were reversed: the best base score got the smallest weight.";
 
     private readonly int _nEstimators;
     private readonly int _boostingRounds;

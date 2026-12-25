@@ -12,15 +12,19 @@ namespace AiDotNet.TextToSpeech.StyleEmotion;
 internal sealed class StyleTtsFrontEnd<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly StyleTtsBaseOptions _options;
     private CenteredComplexStft<T>? _stft;
     private Tensor<T>? _melBasis;
+    private int _melBasisRate;
 
     public StyleTtsFrontEnd(IEngine engine, StyleTtsBaseOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
+        if (options.MelFilterSampleRate <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), $"{nameof(options.MelFilterSampleRate)} must be positive.");
     }
 
     // The released symbol table (text_utils.py): pad, punctuation, letters, IPA. A repeated symbol keeps its last index,
@@ -60,14 +64,17 @@ internal sealed class StyleTtsFrontEnd<T>
     {
         if (audio is null) throw new ArgumentNullException(nameof(audio));
         var o = _options;
-        _stft ??= new CenteredComplexStft<T>(_engine, o.FftSize, o.HopSize, o.WindowLength);
-        if (_melBasis is null)
+        _stft ??= new CenteredComplexStft<T>(_constructionEngine, o.FftSize, o.HopSize, o.WindowLength);
+        // Loading a file can change the rate after the filters were made.
+        if (_melBasis is null || _melBasisRate != o.MelFilterSampleRate)
         {
-            var basis = MelFilterbanks.Htk(o.SampleRate, o.FftSize, o.MelChannels, 0.0, Math.Floor(o.SampleRate / 2.0));
+            int rate = o.MelFilterSampleRate;
+            var basis = MelFilterbanks.Htk(rate, o.FftSize, o.MelChannels, 0.0, Math.Floor(rate / 2.0));
             // The filterbank is [mels, fft / 2 + 1], row-major like the tensor.
             var flat = new double[o.MelChannels * (o.FftSize / 2 + 1)];
             Buffer.BlockCopy(basis, 0, flat, 0, flat.Length * sizeof(double));
             _melBasis = new Tensor<T>(ConversionsHelper.FromDoubles<T>(flat), new[] { o.MelChannels, o.FftSize / 2 + 1 });
+            _melBasisRate = rate;
         }
         using var _ = new NoGradScope<T>();
         var (re, im) = _stft.Forward(_engine.Reshape(audio, new[] { audio.Length }));

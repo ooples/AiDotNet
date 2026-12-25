@@ -9,8 +9,6 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Generative;
@@ -66,7 +64,6 @@ public partial class IDEFICS<T> : VisionLanguageModelBase<T>, IGenerativeVisionL
     private readonly IDEFICSOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -94,7 +91,6 @@ public partial class IDEFICS<T> : VisionLanguageModelBase<T>, IGenerativeVisionL
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -116,7 +112,6 @@ public partial class IDEFICS<T> : VisionLanguageModelBase<T>, IGenerativeVisionL
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -160,6 +155,7 @@ public partial class IDEFICS<T> : VisionLanguageModelBase<T>, IGenerativeVisionL
     ///     each has a learned tanh gate initialized near zero for stable training,
     /// (4) Trained on interleaved image-text data (OBELICS) for in-context learning.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -167,32 +163,7 @@ public partial class IDEFICS<T> : VisionLanguageModelBase<T>, IGenerativeVisionL
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        // Step 1: OpenCLIP ViT-H vision encoder
-        var visionOut = p;
-        foreach (var l in Layers)
-            visionOut = l.Forward(visionOut);
-
-        // Step 2: Perceiver resampler compresses visual features into fixed latent tokens
-        var perceiverOut = visionOut;
-        foreach (var l in _perceiverLayers)
-            perceiverOut = l.Forward(perceiverOut);
-
-        // Step 3: Tokenize prompt
-        Tensor<T>? promptTokens = null;
-        if (prompt is not null)
-            promptTokens = TokenizeText(prompt);
-
-        // Step 4: Concatenate perceiver output with prompt tokens
-        var decoderInput = perceiverOut;
-        if (promptTokens is not null)
-            decoderInput = FusePromptTokens(perceiverOut, promptTokens);
-
-        // Step 5: LLaMA decoder
-        var output = decoderInput;
-        foreach (var l in _decoderLayers)
-            output = l.Forward(output);
-
-        return output;
+        throw TextUnavailable();
     }
 
     protected override void InitializeLayers()
@@ -247,16 +218,6 @@ public partial class IDEFICS<T> : VisionLanguageModelBase<T>, IGenerativeVisionL
         RegisterAuxiliaryEncoderStream(_decoderLayers);
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        var tokens = TokenIdsToTensor(encoding.TokenIds, seqLen);
-        return tokens;
-    }
-
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
@@ -298,10 +259,6 @@ public partial class IDEFICS<T> : VisionLanguageModelBase<T>, IGenerativeVisionL
         m.AdditionalInfo["GenerativeType"] = _options.ArchitectureType.ToString();
         return m;
     }
-
-
-
-
 
     private void ThrowIfDisposed()
     {

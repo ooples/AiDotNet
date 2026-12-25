@@ -74,22 +74,25 @@ public abstract class ContinuousOptimizationBase<T> : CausalDiscoveryBase<T>
     /// </exception>
     protected void ApplyOptions(Models.Options.CausalDiscoveryOptions? options)
     {
+        RejectForeignOptions(options);
         if (options == null) return;
 
         if (options.SparsityPenalty.HasValue)
         {
-            if (options.SparsityPenalty.Value < 0)
+            if (double.IsNaN(options.SparsityPenalty.Value) || double.IsInfinity(options.SparsityPenalty.Value)
+                || options.SparsityPenalty.Value < 0)
                 throw new ArgumentOutOfRangeException(
                     nameof(options.SparsityPenalty),
-                    $"SparsityPenalty must be >= 0; got {options.SparsityPenalty.Value}.");
+                    $"SparsityPenalty must be finite and >= 0; got {options.SparsityPenalty.Value}.");
             Lambda1 = options.SparsityPenalty.Value;
         }
         if (options.EdgeThreshold.HasValue)
         {
-            if (options.EdgeThreshold.Value < 0)
+            if (double.IsNaN(options.EdgeThreshold.Value) || double.IsInfinity(options.EdgeThreshold.Value)
+                || options.EdgeThreshold.Value < 0)
                 throw new ArgumentOutOfRangeException(
                     nameof(options.EdgeThreshold),
-                    $"EdgeThreshold must be >= 0; got {options.EdgeThreshold.Value}.");
+                    $"EdgeThreshold must be finite and >= 0; got {options.EdgeThreshold.Value}.");
             WThreshold = options.EdgeThreshold.Value;
         }
         if (options.MaxIterations.HasValue)
@@ -102,10 +105,11 @@ public abstract class ContinuousOptimizationBase<T> : CausalDiscoveryBase<T>
         }
         if (options.AcyclicityTolerance.HasValue)
         {
-            if (options.AcyclicityTolerance.Value <= 0)
+            if (double.IsNaN(options.AcyclicityTolerance.Value) || double.IsInfinity(options.AcyclicityTolerance.Value)
+                || options.AcyclicityTolerance.Value <= 0)
                 throw new ArgumentOutOfRangeException(
                     nameof(options.AcyclicityTolerance),
-                    $"AcyclicityTolerance must be > 0; got {options.AcyclicityTolerance.Value}.");
+                    $"AcyclicityTolerance must be finite and > 0; got {options.AcyclicityTolerance.Value}.");
             HTolerance = options.AcyclicityTolerance.Value;
         }
         if (options.LossType != null)

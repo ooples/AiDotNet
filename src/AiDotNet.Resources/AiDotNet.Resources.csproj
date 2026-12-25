@@ -35,7 +35,16 @@
 
   <ItemGroup>
     <None Include="..\..\LICENSE" Pack="True" PackagePath="\" />
+    <None Include="..\..\NOTICE" Pack="True" PackagePath="\" />
   </ItemGroup>
+
+  <!-- Fails when NOTICE is not among the package's files; after Build too, because pull requests build but do not pack this. -->
+  <Target Name="CheckNoticeInPackage" AfterTargets="Build;_GetPackageFiles" DependsOnTargets="_GetPackageFiles">
+    <ItemGroup>
+      <_NoticeInPackage Include="@(_PackageFiles)" Condition="'%(_PackageFiles.Filename)%(_PackageFiles.Extension)' == 'NOTICE' And Exists('%(_PackageFiles.FullPath)')" />
+    </ItemGroup>
+    <Error Condition="'@(_NoticeInPackage)' == ''" Text="The package does not contain NOTICE." />
+  </Target>
 
   <!-- The files stay beside the code that reads them (tools/reference-data writes them there); only
        the assembly they are embedded in changed. Logical names are unchanged.
@@ -43,11 +52,12 @@
        (BSD-2-Clause, see NOTICE) and the letter-to-sound rules of NRL Report 7948 (a US Government work). -->
   <ItemGroup>
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\maskgct_mandarin.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.maskgct_mandarin.json.gz" />
+    <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\f5tts_pinyin_vocabulary.txt.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.f5tts_pinyin_vocabulary.txt.gz" />
+    <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\cmudict_tacotron_changes.tsv.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.cmudict_tacotron_changes.tsv.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\maskgct_vocab.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.maskgct_vocab.json.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\openjtalk_rules.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.openjtalk_rules.json.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\ftfy_tables.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.ftfy_tables.json.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\langdetect_profiles.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.langdetect_profiles.json.gz" />
-    <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\fireredtts_multilingual.tiktoken.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.fireredtts_multilingual.tiktoken.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\budoux_ja.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.budoux_ja.json.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\budoux_zh_hans.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.budoux_zh_hans.json.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\tojyutping_words.tsv.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.tojyutping_words.tsv.gz" />
@@ -69,7 +79,6 @@
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\wetext_indextts_zh_tn_verbalizer.fst.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.wetext_indextts_zh_tn_verbalizer.fst.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\mecab_unidic_lite.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.mecab_unidic_lite.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\cutlet_unidic.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.cutlet_unidic.json.gz" />
-    <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\unidecode.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.unidecode.json.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\tortoise_tokenizer.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.tortoise_tokenizer.json.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\spark_added_tokens.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.spark_added_tokens.json.gz" />
     <EmbeddedResource Include="..\TextToSpeech\Latest\Resources\outetts_en_female_1_neutral.json" LogicalName="AiDotNet.TextToSpeech.Latest.outetts_en_female_1_neutral.json" />
@@ -93,11 +102,6 @@
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\perceptron_tagger_eng.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.perceptron_tagger_eng.json.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\pypinyin050_chars.tsv.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.pypinyin050_chars.tsv.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\xtts_pypinyin_chars.tsv.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.xtts_pypinyin_chars.tsv.gz" />
-    <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\num2words_english.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.num2words_english.json.gz" />
-    <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\num2words_european.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.num2words_european.json.gz" />
-    <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\num2words_slavic.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.num2words_slavic.json.gz" />
-    <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\num2words_arabic.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.num2words_arabic.json.gz" />
-    <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\xtts_cleaner_rules.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.xtts_cleaner_rules.json.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\xtts_pypinyin_phrases.tsv.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.xtts_pypinyin_phrases.tsv.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\pypinyin050_phrases.tsv.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.pypinyin050_phrases.tsv.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\jieba_pos.tsv.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.jieba_pos.tsv.gz" />
@@ -114,14 +118,10 @@
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\gruut_fr_g2p.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.gruut_fr_g2p.json.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\gruut_fr_pos.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.gruut_fr_pos.json.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\gruut_locales.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.gruut_locales.json.gz" />
-    <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\num2words_currency.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.num2words_currency.json.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\mecab_ko_dic.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.mecab_ko_dic.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\g2pkk012_idioms.txt.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.g2pkk012_idioms.txt.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\g2pkk012_table.csv.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.g2pkk012_table.csv.gz" />
     <EmbeddedResource Include="..\Tokenization\Resources\bert-kor-base-vocab.txt.gz" LogicalName="AiDotNet.Tokenization.bert-kor-base-vocab.txt.gz" />
-    <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\pykakasi221_kanwa.tsv.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.pykakasi221_kanwa.tsv.gz" />
-    <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\pykakasi221_itaiji.tsv.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.pykakasi221_itaiji.tsv.gz" />
-    <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\pykakasi230_kanwa_delta.tsv.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.pykakasi230_kanwa_delta.tsv.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\pkuseg_default_dict.txt.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.pkuseg_default_dict.txt.gz" />
     <EmbeddedResource Include="..\Tokenization\Resources\bert-base-japanese-v3-vocab.txt.gz" LogicalName="AiDotNet.Tokenization.bert-base-japanese-v3-vocab.txt.gz" />
     <EmbeddedResource Include="..\Tokenization\Resources\simbert-base-chinese-vocab.txt.gz" LogicalName="AiDotNet.Tokenization.simbert-base-chinese-vocab.txt.gz" />
@@ -130,13 +130,9 @@
     <EmbeddedResource Include="..\Tokenization\Resources\qwen2-vocab.json.gz" LogicalName="AiDotNet.Tokenization.qwen2-vocab.json.gz" />
     <EmbeddedResource Include="..\Tokenization\Resources\qwen2-merges.txt.gz" LogicalName="AiDotNet.Tokenization.qwen2-merges.txt.gz" />
     <EmbeddedResource Include="..\Tokenization\Resources\cosyvoice3-merges.txt.gz" LogicalName="AiDotNet.Tokenization.cosyvoice3-merges.txt.gz" />
-    <EmbeddedResource Include="..\Tokenization\Resources\llama3-vocab.json.gz" LogicalName="AiDotNet.Tokenization.llama3-vocab.json.gz" />
-    <EmbeddedResource Include="..\Tokenization\Resources\llama3-merges.txt.gz" LogicalName="AiDotNet.Tokenization.llama3-merges.txt.gz" />
-    <EmbeddedResource Include="..\Tokenization\Resources\llama3-special-tokens.json.gz" LogicalName="AiDotNet.Tokenization.llama3-special-tokens.json.gz" />
     <EmbeddedResource Include="..\Tokenization\Resources\granite3-tokenizer.json.gz" LogicalName="AiDotNet.Tokenization.granite3-tokenizer.json.gz" />
     <EmbeddedResource Include="..\Tokenization\Resources\phi4-tokenizer.json.gz" LogicalName="AiDotNet.Tokenization.phi4-tokenizer.json.gz" />
     <EmbeddedResource Include="..\Tokenization\Resources\megatron-gpt-256k.model.gz" LogicalName="AiDotNet.Tokenization.megatron-gpt-256k.model.gz" />
-    <EmbeddedResource Include="..\Tokenization\Resources\nemotron-speech-1024.model.gz" LogicalName="AiDotNet.Tokenization.nemotron-speech-1024.model.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\nrl_rules.tsv" LogicalName="AiDotNet.TextToSpeech.FrontEnd.nrl_rules.tsv" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\jieba_dict.tsv.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.jieba_dict.tsv.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\jieba_hmm.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.jieba_hmm.json.gz" />

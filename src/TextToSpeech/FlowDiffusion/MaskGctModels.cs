@@ -160,11 +160,12 @@ internal static class MaskGctSampling
 internal sealed class MaskGctTextToSemantic<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public MaskGctTextToSemantic(IEngine engine, List<LayerBase<T>> owner, MaskGctTransformerConfiguration backbone, int semanticCodes, int phones, Random initialization)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         SemanticCodes = semanticCodes;
         Phones = phones;
         int h = backbone.Hidden;
@@ -269,12 +270,13 @@ internal sealed class MaskGctTextToSemantic<T>
 internal sealed class MaskGctSemanticToAcoustic<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public MaskGctSemanticToAcoustic(IEngine engine, List<LayerBase<T>> owner, MaskGctTransformerConfiguration backbone, int quantizers, int codebookSize,
         int semanticCodes, bool predictFirstLayer, Random initialization)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Quantizers = quantizers;
         CodebookSize = codebookSize;
         PredictFirstLayer = predictFirstLayer;

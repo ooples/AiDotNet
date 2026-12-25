@@ -120,8 +120,6 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
         double beta2 = SecondMomentDecay(_tapeStep);
         double epsilon = _options.Epsilon;
         double clip = _options.UpdateClippingThreshold;
-        double decay = _options.WeightDecay;
-        bool applyWeightDecay = double.IsNaN(decay) || Math.Abs(decay) > 0.0;
         bool keepMomentum = !double.IsNaN(_options.Beta1);
         double beta1 = keepMomentum ? _options.Beta1 : 0.0;
 
@@ -157,6 +155,8 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
                     ? _tapeMomentum.GetOrAdd(param, _ => CreateOptimizerStateTensor(param._shape, gpuResident))
                     : null;
 
+                double decay = WeightDecayOf(param, _options.WeightDecay);
+                bool applyWeightDecay = double.IsNaN(decay) || Math.Abs(decay) > 0.0;
                 using var scope = TensorScope.Begin();
                 StepParameter(
                     param, gradient, beta2, epsilon, clip, decay, applyWeightDecay,

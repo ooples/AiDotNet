@@ -19,7 +19,8 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 internal sealed class PseudoQmf<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _bands;
     private readonly int _taps;
     private readonly Tensor<T> _analysis;     // [K, 1, 1, taps + 1]
@@ -29,7 +30,7 @@ internal sealed class PseudoQmf<T>
     {
         if (taps % 2 != 0) throw new ArgumentException("The number of taps must be even.", nameof(taps));
         if (cutoffRatio <= 0 || cutoffRatio >= 1) throw new ArgumentOutOfRangeException(nameof(cutoffRatio));
-        _engine = engine;
+        _constructionEngine = engine;
         _bands = bands;
         _taps = taps;
         int n = taps + 1;
@@ -118,14 +119,15 @@ internal sealed class PseudoQmf<T>
 internal sealed class MultiResolutionStftLoss<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<(int Fft, int Hop, Tensor<T> Cos, Tensor<T> Sin)> _resolutions = new();
 
     public MultiResolutionStftLoss(IEngine engine, int[] fftSizes, int[] hopSizes, int[] windowSizes)
     {
         if (fftSizes.Length != hopSizes.Length || fftSizes.Length != windowSizes.Length || fftSizes.Length == 0)
             throw new ArgumentException("Every resolution needs an FFT size, a hop and a window.");
-        _engine = engine;
+        _constructionEngine = engine;
         for (int r = 0; r < fftSizes.Length; r++)
         {
             if (fftSizes[r] < 1) throw new ArgumentOutOfRangeException(nameof(fftSizes));
@@ -271,7 +273,8 @@ internal sealed class MultiResolutionStftLoss<T>
 internal sealed class CenteredLogMel<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _fft;
     private readonly int _hop;
     private readonly int _mels;
@@ -315,7 +318,7 @@ internal sealed class CenteredLogMel<T>
         if (windowSize < 1 || windowSize > fftSize) throw new ArgumentOutOfRangeException(nameof(windowSize));
         _spectrumPower = spectrumPower;
         _naturalLog = naturalLog;
-        _engine = engine;
+        _constructionEngine = engine;
         _fft = fftSize;
         _hop = hopSize;
         _mels = melChannels;
@@ -418,7 +421,8 @@ internal sealed class CenteredLogMel<T>
 internal sealed class InverseStft<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _fft;
     private readonly int _hop;
     private readonly int _windowSize;
@@ -434,7 +438,7 @@ internal sealed class InverseStft<T>
         if (hopSize < 1) throw new ArgumentOutOfRangeException(nameof(hopSize));
         if (windowSize < 1 || windowSize > fftSize) throw new ArgumentOutOfRangeException(nameof(windowSize));
         _samePad = samePadding ? (windowSize - hopSize) / 2 : null;
-        _engine = engine;
+        _constructionEngine = engine;
         _fft = fftSize;
         _hop = hopSize;
         _windowSize = windowSize;

@@ -70,6 +70,7 @@ public class PortaSpeechOptions : AcousticModelOptions
     /// <summary>Creates PortaSpeech (normal).</summary>
     public PortaSpeechOptions()
     {
+        VocabSize = 81; // NATSpeech's English phones with its three reserved symbols
         EncoderDim = 192;
         DecoderDim = 192;
         HiddenDim = 192;

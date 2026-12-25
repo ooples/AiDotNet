@@ -13,12 +13,12 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 /// <summary>
 /// Issue #3088: DCGAN trains with its documented GAN Adam (lr 2e-4, beta1 0.5; Radford et al. 2016, Sec. 4), and its
 /// generator projection is followed by batch norm and ReLU like every other non-output generator layer
-/// (pytorch/examples dcgan: ConvTranspose2d(nz, ngf * 8, 4, 1, 0), BatchNorm2d, ReLU).
+/// (Newmu/dcgan_code, train_uncond_dcgan.py: relu(batchnorm(T.dot(Z, w)))).
 /// </summary>
 public class DCGANPaperReferenceIssue3088Tests
 {
     private static DCGAN<double> Create()
-        => new(8, 1, 16, 16, new DCGANOptions { LatentSize = 8, GeneratorChannels = 2, DiscriminatorChannels = 2 });
+        => new(new DCGANOptions { LatentSize = 8, ImageChannels = 1, ImageHeight = 16, ImageWidth = 16, GeneratorChannels = 2, DiscriminatorChannels = 2 });
 
     private static Tensor<double> Wave(int[] shape, double phase, double amplitude)
     {
@@ -65,10 +65,9 @@ public class DCGANPaperReferenceIssue3088Tests
         var layers = gan.Generator.Layers;
 
         Assert.IsType<DenseLayer<double>>(layers[0]);
-        Assert.IsType<ReshapeLayer<double>>(layers[1]);
-        Assert.IsType<BatchNormalizationLayer<double>>(layers[2]);
-        var relu = Assert.IsType<ActivationLayer<double>>(layers[3]);
+        Assert.IsType<BatchNormalizationLayer<double>>(layers[1]);
+        var relu = Assert.IsType<ActivationLayer<double>>(layers[2]);
         Assert.Equal(new[] { 0.0, 0.0, 1.5 }, relu.Forward(new Tensor<double>(new[] { 1, 3 }, new Vector<double>(new[] { -2.0, 0.0, 1.5 }))).ToArray());
-        Assert.IsType<DeconvolutionalLayer<double>>(layers[4]);
+        Assert.IsType<ReshapeLayer<double>>(layers[3]);
     }
 }

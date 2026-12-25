@@ -93,6 +93,11 @@ internal static class TorchParameters
         var w = layer.GetWeights();                                                                       // [in, out]
         WriteTransposed(weight, inputs, outputs, w.AsWritableSpan());
         engine.InvalidatePersistentTensor(w);
+        if (!layer.UseBias)
+        {
+            if (bias is not null) throw new ArgumentException("The layer has no bias to load.", nameof(bias));
+            return;
+        }
         var b = layer.GetBiases();
         var biasSpan = b.AsWritableSpan().Slice(0, outputs);
         if (bias is null) biasSpan.Fill(MathHelper.GetNumericOperations<T>().FromDouble(0.0));
@@ -137,6 +142,7 @@ internal static class TorchParameters
         w.IncrementVersion();
         engine.InvalidatePersistentTensor(w);
         var b = layer.GetBiases();
+        if (b.Length == 0) throw new ArgumentException("The layer has no bias to load.", nameof(layer));
         var biasSpan = b.AsWritableSpan();
         for (int o = 0; o < outputs; o++) Store(biasSpan, o, bias(), ops);
         b.IncrementVersion();
@@ -230,6 +236,11 @@ internal static class TorchParameters
         source.CopyTransposedTo(weightName, weightShape ?? new[] { outputs, inputs }, outputs, inputs, w);
         engine.InvalidatePersistentTensor(w);
         var b = layer.GetBiases();
+        if (b.Length == 0)
+        {
+            if (biasName is not null) throw new ArgumentException("The layer has no bias to load.", nameof(biasName));
+            return;
+        }
         if (biasName is null)
         {
             b.AsWritableSpan().Clear();
@@ -387,14 +398,15 @@ internal sealed record SoundStormConformerConfiguration(
 /// </remarks>
 internal sealed class SoundStormConformerBlock<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SoundStormConformerConfiguration _c;
     private readonly int _inner;
     private readonly int _convInner;
 
     public SoundStormConformerBlock(IEngine engine, List<LayerBase<T>> layers, SoundStormConformerConfiguration c)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = c;
         _inner = c.Heads * c.HeadDim;
         _convInner = c.Dim * c.ConvExpansion;

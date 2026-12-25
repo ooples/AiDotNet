@@ -50,14 +50,15 @@ internal sealed record NaturalSpeechConfiguration
 internal sealed class NaturalSpeechCore<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<(NormedConv1DLayer<T> Pre, MeloWaveNet<T> Net, NormedConv1DLayer<T> Post)> _couplings = new();
 
     public NaturalSpeechCore(IEngine engine, NaturalSpeechConfiguration configuration, Random random, List<LayerBase<T>> phonemeLayers,
         List<LayerBase<T>> duratorLayers, List<LayerBase<T>> flowLayers, List<LayerBase<T>> posteriorLayers, List<LayerBase<T>> decoderLayers,
         List<LayerBase<T>> memoryLayers, List<LayerBase<T>> pretrainingLayers)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         int h = c.Hidden;

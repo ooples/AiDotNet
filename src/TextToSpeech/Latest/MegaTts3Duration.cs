@@ -45,23 +45,24 @@ internal sealed class MegaTts3DurationCache<T>
 internal sealed class MegaTts3Duration<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Layer(LayerNormalizationLayer<T> Norm1, BiasFreeLinearLayer<T> InProjection, BiasFreeLinearLayer<T> OutProjection,
         LayerNormalizationLayer<T> Norm2, DenseLayer<T> Ffn1, DenseLayer<T> Ffn2);
 
     public MegaTts3Duration(IEngine engine, List<LayerBase<T>> layers, MegaTts3DurationConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.DecoderWidth % c.DecoderHeads != 0 || (c.DecoderWidth / c.DecoderHeads) % 2 != 0)
             throw new ArgumentException("The decoder width must divide into heads of even width.", nameof(configuration));
         Encoder = new MegaTts3RelEncoder<T>(engine, layers, c.PhoneVocabulary, c.EncoderWidth, c.EncoderFilter, c.EncoderHeads, c.EncoderLayers, c.EncoderKernel);
-        ToneEmbedding = new TiedEmbeddingLayer<T>(c.ToneVocabulary, c.EncoderWidth);
+        ToneEmbedding = TorchStart<T>.ScaledEmbedding(c.ToneVocabulary, c.EncoderWidth);
         layers.Add(ToneEmbedding);
         EncoderProjection = MegaTts3Ops.Linear(layers, c.DecoderWidth);
-        CodeEmbedding = new TiedEmbeddingLayer<T>(c.CodeSize + 2, c.DecoderWidth);
+        CodeEmbedding = TorchStart<T>.ScaledEmbedding(c.CodeSize + 2, c.DecoderWidth);
         layers.Add(CodeEmbedding);
         for (int i = 0; i < c.DecoderLayers; i++)
         {

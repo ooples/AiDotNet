@@ -395,9 +395,9 @@ public partial class VideoLLaMA2<T> : VisionLanguageModelBase<T>, IVideoLanguage
         if (options.STCPadding < 0) throw new ArgumentOutOfRangeException(nameof(options.STCPadding));
         if (options.STCStageDepth < 0) throw new ArgumentOutOfRangeException(nameof(options.STCStageDepth));
         if (options.STCMlpDepth <= 0) throw new ArgumentOutOfRangeException(nameof(options.STCMlpDepth));
-        if (options.LearningRate <= 0 || double.IsNaN(options.LearningRate) || double.IsInfinity(options.LearningRate))
+        if (options.LearningRate is { } rate && (rate <= 0 || double.IsNaN(rate) || double.IsInfinity(rate)))
             throw new ArgumentOutOfRangeException(nameof(options.LearningRate));
-        if (options.WeightDecay < 0 || double.IsNaN(options.WeightDecay) || double.IsInfinity(options.WeightDecay))
+        if (options.WeightDecay is { } decay && (decay < 0 || double.IsNaN(decay) || double.IsInfinity(decay)))
             throw new ArgumentOutOfRangeException(nameof(options.WeightDecay));
     }
 
@@ -406,8 +406,8 @@ public partial class VideoLLaMA2<T> : VisionLanguageModelBase<T>, IVideoLanguage
             this,
             new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
-                InitialLearningRate = _options.LearningRate,
-                WeightDecay = _options.WeightDecay
+                InitialLearningRate = PaperOptimizerFactory.LearningRateFor(this, _options),
+                WeightDecay = PaperOptimizerFactory.WeightDecayFor(this, _options)
             });
 
     /// <inheritdoc />

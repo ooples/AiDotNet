@@ -67,7 +67,8 @@ internal sealed partial class ChannelScaleLayer<T> : LayerBase<T>
 internal sealed class VocosGenerator<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly int _dim;
     private readonly int _fft;
@@ -90,7 +91,7 @@ internal sealed class VocosGenerator<T>
     public VocosGenerator(IEngine engine, Random initialization, int melChannels, int dim, int intermediate, int blocks, int fftSize, int hopSize,
         int adaptiveClasses = 0, bool samePadding = false, bool withHead = true)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = dim;
         _fft = fftSize;
         TiedEmbeddingLayer<T> Table(double value)

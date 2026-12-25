@@ -38,11 +38,12 @@ internal sealed class DetrLinear<T> : CvParameterModule<T>
     public Tensor<T> Bias { get; }
 
     /// <summary>Xavier-uniform weight and zero bias (the reference's attention and projection init).</summary>
-    public void XavierUniformZeroBias()
+    /// <param name="fanOut">The outputs of the matrix this one is a part of, or 0 for its own.</param>
+    public void XavierUniformZeroBias(int fanOut = 0)
     {
         var random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
-        double bound = Math.Sqrt(6.0 / (InFeatures + OutFeatures));
-        for (int i = 0; i < Weight.Length; i++) Weight[i] = _numOps.FromDouble(((random.NextDouble() * 2) - 1) * bound);
+        double bound = Math.Sqrt(6.0 / (InFeatures + (fanOut > 0 ? fanOut : OutFeatures)));
+        CvTensorOps<T>.FillUniform(Weight, random, bound);
         Bias.Fill(_numOps.Zero);
     }
 
@@ -56,6 +57,15 @@ internal sealed class DetrLinear<T> : CvParameterModule<T>
         double bound = Math.Sqrt(6.0 / (InFeatures + OutFeatures));
         for (int i = 0; i < Weight.Length; i++) Weight[i] = _numOps.FromDouble(((random.NextDouble() * 2) - 1) * bound);
     }
+
+    /// <summary>Loads a PyTorch <c>nn.Linear</c>, or with <paramref name="convolution"/> a 1x1 <c>nn.Conv2d</c>.</summary>
+    public void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix, bool convolution = false)
+    {
+        source.CopyTransposedTo(prefix + ".weight",
+            convolution ? new[] { OutFeatures, InFeatures, 1, 1 } : new[] { OutFeatures, InFeatures }, OutFeatures, InFeatures, Weight);
+        source.CopyTo(prefix + ".bias", new[] { OutFeatures }, Bias);
+    }
+
     /// <summary>Zero weight and bias.</summary>
     public void Zero()
     {
@@ -181,8 +191,7 @@ internal sealed class DinoGroupNorm<T> : CvParameterModule<T>
 
 /// <summary>
 /// The reference <c>DeformableTransformerEncoderLayer</c> (post-norm): deformable self-attention over the
-/// multi-scale tokens, then a ReLU feed-forward block, each with a residual and LayerNorm. DINO trains
-/// without dropout.
+/// multi-scale tokens, then a ReLU feed-forward block, each with a residual and LayerNorm.
 /// </summary>
 internal sealed class DeformableEncoderLayer<T> : CvParameterModule<T>
 {
@@ -192,8 +201,13 @@ internal sealed class DeformableEncoderLayer<T> : CvParameterModule<T>
     private readonly DetrLinear<T> _linear2;
     private readonly LayerNorm<T> _norm2;
 
-    public DeformableEncoderLayer(int dModel, int feedForward, int numLevels, int numHeads, int numPoints)
+    // After the attention, inside the feed-forward block and after it.
+    private readonly List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>> _dropouts = new();
+
+    public DeformableEncoderLayer(int dModel, int feedForward, int numLevels, int numHeads, int numPoints, double dropout = 0.0)
     {
+        if (dropout > 0)
+            for (int i = 0; i < 3; i++) _dropouts.Add(new AiDotNet.NeuralNetworks.Layers.DropoutLayer<T>(dropout));
         _selfAttention = new MultiScaleDeformableAttention<T>(dModel, numLevels, numHeads, numPoints);
         _norm1 = new LayerNorm<T>(dModel, 1e-5);
         _linear1 = new DetrLinear<T>(dModel, feedForward);
@@ -206,13 +220,17 @@ internal sealed class DeformableEncoderLayer<T> : CvParameterModule<T>
     /// <summary>The layer's LayerNorms, in forward order.</summary>
     internal IEnumerable<LayerNorm<T>> Norms() { yield return _norm1; yield return _norm2; }
 
+    internal IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>> Dropouts() => _dropouts;
+
+    private Tensor<T> Drop(int index, Tensor<T> x) => _dropouts.Count == 0 ? x : _dropouts[index].Forward(x);
+
     public Tensor<T> Forward(Tensor<T> source, Tensor<T> position, Tensor<T> referencePoints, int[][] spatialShapes, int[] levelStarts)
     {
         var engine = AiDotNetEngine.Current;
         var attended = _selfAttention.Forward(engine.TensorAdd(source, position), referencePoints, source, spatialShapes, levelStarts);
-        var x = _norm1.Forward(engine.TensorAdd(source, attended));
-        var ffn = _linear2.Forward(engine.ReLU(_linear1.Forward(x)));
-        return _norm2.Forward(engine.TensorAdd(x, ffn));
+        var x = _norm1.Forward(engine.TensorAdd(source, Drop(0, attended)));
+        var ffn = _linear2.Forward(Drop(1, engine.ReLU(_linear1.Forward(x))));
+        return _norm2.Forward(engine.TensorAdd(x, Drop(2, ffn)));
     }
 
     public void Write(BinaryWriter writer)
@@ -263,6 +281,9 @@ internal sealed class DeformableDecoderLayer<T> : CvParameterModule<T>
     private readonly DetrLinear<T> _linear2;
     private readonly LayerNorm<T> _norm3;
 
+    // After each of the three blocks, inside the feed-forward block, and on the attention weights.
+    private readonly List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>> _dropouts = new();
+
     /// <summary>Creates a deformable decoder layer: self-attention, multi-scale deformable cross-attention and a FFN.</summary>
     /// <param name="dModel">The model width.</param>
     /// <param name="feedForward">The FFN hidden width.</param>
@@ -274,7 +295,9 @@ internal sealed class DeformableDecoderLayer<T> : CvParameterModule<T>
     /// including the FFN and the attention output. False for RT-DETR, which keeps the torch defaults:
     /// nn.Linear init for the FFN, and nn.MultiheadAttention's out_proj with zero bias.
     /// </param>
-    public DeformableDecoderLayer(int dModel, int feedForward, int numLevels, int numHeads, int numPoints, bool transformerWideXavier = true)
+    /// <param name="dropout">The dropout rate of every place the reference layer has one.</param>
+    public DeformableDecoderLayer(int dModel, int feedForward, int numLevels, int numHeads, int numPoints, bool transformerWideXavier = true,
+        double dropout = 0.0)
     {
         _dModel = dModel;
         _numHeads = numHeads;
@@ -299,7 +322,13 @@ internal sealed class DeformableDecoderLayer<T> : CvParameterModule<T>
             _linear2.XavierUniformWeight();
         }
         _norm3 = new LayerNorm<T>(dModel, 1e-5);
+        if (dropout > 0)
+            for (int i = 0; i < 5; i++) _dropouts.Add(new AiDotNet.NeuralNetworks.Layers.DropoutLayer<T>(dropout));
     }
+
+    internal IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>> Dropouts() => _dropouts;
+
+    private Tensor<T> Drop(int index, Tensor<T> x) => _dropouts.Count == 0 ? x : _dropouts[index].Forward(x);
 
     /// <summary>The deformable cross-attention (test access for controlled-weight fixtures).</summary>
     internal MultiScaleDeformableAttention<T> CrossAttention => _crossAttention;
@@ -320,19 +349,32 @@ internal sealed class DeformableDecoderLayer<T> : CvParameterModule<T>
         int batch = target.Shape[0], queries = target.Shape[1], headDim = _dModel / _numHeads;
 
         var withPosition = engine.TensorAdd(target, queryPosition);
-        Tensor<T> Heads(Tensor<T> x) => engine.TensorPermute(engine.Reshape(x, new[] { batch, queries, _numHeads, headDim }), new[] { 0, 2, 1, 3 });
-        var context = engine.ScaledDotProductAttention(
-            Heads(_query.Forward(withPosition)), Heads(_key.Forward(withPosition)), Heads(_value.Forward(target)),
-            attendMask, 1.0 / Math.Sqrt(headDim), out _);
-        var merged = engine.Reshape(engine.TensorPermute(context, new[] { 0, 2, 1, 3 }), new[] { batch, queries, _dModel });
-        var x = _norm2.Forward(engine.TensorAdd(target, _selfOutput.Forward(merged)));
+        Tensor<T> merged;
+        if (_dropouts.Count == 0)
+        {
+            Tensor<T> Heads(Tensor<T> x) => engine.TensorPermute(engine.Reshape(x, new[] { batch, queries, _numHeads, headDim }), new[] { 0, 2, 1, 3 });
+            var context = engine.ScaledDotProductAttention(
+                Heads(_query.Forward(withPosition)), Heads(_key.Forward(withPosition)), Heads(_value.Forward(target)),
+                attendMask, 1.0 / Math.Sqrt(headDim), out _);
+            merged = engine.Reshape(engine.TensorPermute(context, new[] { 0, 2, 1, 3 }), new[] { batch, queries, _dModel });
+        }
+        else
+        {
+            merged = CvTensorOps<T>.MultiHeadAttention(_query.Forward(withPosition), _key.Forward(withPosition), _value.Forward(target),
+                _numHeads, 1.0 / Math.Sqrt(headDim), scoreBias: attendMask is null ? null : ScoreBias(attendMask), weightTransform: weights => Drop(4, weights));
+        }
+        var x = _norm2.Forward(engine.TensorAdd(target, Drop(0, _selfOutput.Forward(merged))));
 
         var crossed = _crossAttention.Forward(engine.TensorAdd(x, queryPosition), referenceBoxes, memory, spatialShapes, levelStarts);
-        x = _norm1.Forward(engine.TensorAdd(x, crossed));
+        x = _norm1.Forward(engine.TensorAdd(x, Drop(1, crossed)));
 
-        var ffn = _linear2.Forward(engine.ReLU(_linear1.Forward(x)));
-        return _norm3.Forward(engine.TensorAdd(x, ffn));
+        var ffn = _linear2.Forward(Drop(3, engine.ReLU(_linear1.Forward(x))));
+        return _norm3.Forward(engine.TensorAdd(x, Drop(2, ffn)));
     }
+
+    // Scores this low have no weight after the softmax.
+    private static Tensor<T> ScoreBias(Tensor<bool> attendMask)
+        => new Tensor<double>(Array.ConvertAll(attendMask.ToArray(), attend => attend ? 0.0 : -1e30), attendMask.Shape.ToArray()).Cast<T>();
 
     public void Write(BinaryWriter writer)
     {
@@ -491,5 +533,115 @@ internal static class DetrHeads<T>
             detections.Add(new Detection<T>(box, c, NumOps.FromDouble((float)score), c < classNames.Count ? classNames[c] : null));
         }
         return detections;
+    }
+}
+
+/// <summary>
+/// Layer normalization with learnable affine parameters (gamma and beta).
+/// </summary>
+/// <typeparam name="T">The numeric type used for calculations.</typeparam>
+internal class LayerNorm<T> : CvParameterModule<T>
+{
+    private readonly INumericOperations<T> _numOps;
+    private readonly int _hiddenDim;
+    private readonly Tensor<T> _gamma; // Scale parameter
+    private readonly Tensor<T> _beta;  // Shift parameter
+    private readonly double _eps;
+
+    /// <summary>
+    /// Gets the gamma (scale) parameter for weight loading.
+    /// </summary>
+    public Tensor<T> Gamma => _gamma;
+
+    /// <summary>
+    /// Gets the beta (shift) parameter for weight loading.
+    /// </summary>
+    public Tensor<T> Beta => _beta;
+
+    public LayerNorm(int hiddenDim, double eps = 1e-6)
+    {
+        _numOps = Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        _hiddenDim = hiddenDim;
+        _eps = eps;
+
+        // Initialize gamma to 1 and beta to 0 (standard initialization)
+        _gamma = CvTensorOps<T>.Fill(new[] { hiddenDim }, 1.0);
+        _beta = CvTensorOps<T>.Fill(new[] { hiddenDim }, 0.0);
+    }
+
+    /// <summary>Loads a PyTorch <c>nn.LayerNorm</c>.</summary>
+    public void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        source.CopyTo(prefix + ".weight", new[] { _hiddenDim }, _gamma);
+        source.CopyTo(prefix + ".bias", new[] { _hiddenDim }, _beta);
+    }
+
+    public Tensor<T> Forward(Tensor<T> x) => CvTensorOps<T>.LayerNormLastAxis(x, _gamma, _beta, _eps);
+
+    public long GetParameterCount()
+    {
+        return 2 * _hiddenDim; // gamma + beta
+    }
+
+    /// <summary>
+    /// Writes all parameters to a binary writer for serialization.
+    /// </summary>
+    public void WriteParameters(BinaryWriter writer)
+    {
+        writer.Write(_hiddenDim);
+        writer.Write(_eps);
+
+        for (int i = 0; i < _hiddenDim; i++)
+        {
+            writer.Write(_numOps.ToDouble(_gamma[i]));
+        }
+
+        for (int i = 0; i < _hiddenDim; i++)
+        {
+            writer.Write(_numOps.ToDouble(_beta[i]));
+        }
+    }
+
+    /// <summary>
+    /// Reads parameters from a binary reader for deserialization.
+    /// </summary>
+    public void ReadParameters(BinaryReader reader)
+    {
+        int hiddenDim = reader.ReadInt32();
+        double eps = reader.ReadDouble();
+
+        if (hiddenDim != _hiddenDim)
+        {
+            throw new InvalidOperationException(
+                $"LayerNorm configuration mismatch: expected hiddenDim={_hiddenDim}, got {hiddenDim}.");
+        }
+
+        // Validate eps matches within a small tolerance for floating point comparison
+        const double tolerance = 1e-12;
+        if (Math.Abs(eps - _eps) > tolerance)
+        {
+            throw new InvalidOperationException(
+                $"LayerNorm configuration mismatch: expected eps={_eps}, got {eps}.");
+        }
+
+        for (int i = 0; i < _hiddenDim; i++)
+        {
+            _gamma[i] = _numOps.FromDouble(reader.ReadDouble());
+        }
+
+        for (int i = 0; i < _hiddenDim; i++)
+        {
+            _beta[i] = _numOps.FromDouble(reader.ReadDouble());
+        }
+    }
+
+    /// <inheritdoc />
+    protected override IEnumerable<IParameterSource<T>?> ParameterChildren() => Array.Empty<IParameterSource<T>?>();
+
+    /// <inheritdoc />
+    protected override IEnumerable<Tensor<T>> OwnParameterTensors()
+    {
+        yield return _gamma;
+        yield return _beta;
     }
 }

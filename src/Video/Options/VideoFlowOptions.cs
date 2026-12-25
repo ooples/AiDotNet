@@ -22,14 +22,15 @@ public class VideoFlowOptions : VideoHyperparameterOptions
     /// changed in one place.
     /// </para>
     /// <para>
-    /// Carried over unchanged. Whether each matches the published paper is verified, and
-    /// corrected where it does not, in a later phase of issue #2090.
+    /// The published BOFNet values: hidden and context width 128 and 12 decoder refinements
+    /// (<c>decoder_depth</c>). <c>NumLayers</c> is not read by the architecture.
     /// </para>
     /// </remarks>
     public VideoFlowOptions()
     {
-        NumFeatures = 64;
+        NumFeatures = 128;
         NumLayers = 8;
+        NumIterations = 12;
     }
 
 

@@ -9,8 +9,6 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.InstructionTuned;
@@ -60,17 +58,17 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
     Authors = "Bai et al."
 )]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 2e-4, Beta1 = 0.9, Beta2 = 0.98,
-                Epsilon = 1e-6, ReferenceBatchSize = 30720,
+                Epsilon = 1e-6, ReferenceBatchSize = 30720, LayerwiseLearningRateDecay = 0.95,
                 Phase = TrainingPhase.PreTraining,
                 Source = "Bai et al. 2023, Sec. 3: AdamW with beta1 0.9, beta2 0.98 and eps 1e-6, a "
                         + "maximum learning rate of 2e-4 and a batch size of 30720 for image-text pairs, "
-                        + "the first pre-training stage lasting 50,000 steps.")]
+                        + "the first pre-training stage lasting 50,000 steps. The appendix's training "
+                        + "details give the ViT a layer-wise learning rate decay of 0.95.")]
 public partial class QwenVL<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<T>
 {
     private readonly QwenVLOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -99,7 +97,6 @@ public partial class QwenVL<T> : VisionLanguageModelBase<T>, IInstructionTunedVL
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -122,7 +119,6 @@ public partial class QwenVL<T> : VisionLanguageModelBase<T>, IInstructionTunedVL
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -166,6 +162,7 @@ public partial class QwenVL<T> : VisionLanguageModelBase<T>, IInstructionTunedVL
     /// (3) Qwen language model decoder with bounding box output capability,
     /// (4) Multi-resolution input support and OCR-friendly tokenization.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -173,27 +170,7 @@ public partial class QwenVL<T> : VisionLanguageModelBase<T>, IInstructionTunedVL
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        var visionOut = p;
-        foreach (var l in Layers)
-            visionOut = l.Forward(visionOut);
-
-        var resamplerOut = visionOut;
-        foreach (var l in _resamplerLayers)
-            resamplerOut = l.Forward(resamplerOut);
-
-        Tensor<T>? promptTokens = null;
-        if (prompt is not null)
-            promptTokens = TokenizeText(prompt);
-
-        var decoderInput = resamplerOut;
-        if (promptTokens is not null)
-            decoderInput = FusePromptTokens(resamplerOut, promptTokens);
-
-        var output = decoderInput;
-        foreach (var l in _decoderLayers)
-            output = l.Forward(output);
-
-        return output;
+        throw TextUnavailable();
     }
 
     /// <inheritdoc />
@@ -211,6 +188,12 @@ public partial class QwenVL<T> : VisionLanguageModelBase<T>, IInstructionTunedVL
         sb.Append($"\nUser: {userMessage}\nAssistant:");
         return GenerateFromImage(image, sb.ToString());
     }
+
+    /// <inheritdoc />
+    /// <remarks>The vision encoder only, as in the paper: its input projection, then each block. The resampler and the
+    /// language model train at the full rate.</remarks>
+    protected override IReadOnlyList<IReadOnlyList<Tensor<T>>> GetLearningRateDepthGroups()
+        => _useNativeMode ? LearningRateDepthGroupsBySize(_options.DropoutRate > 0 ? 6 : 5) : Array.Empty<IReadOnlyList<Tensor<T>>>();
 
     protected override void InitializeLayers()
     {
@@ -273,15 +256,6 @@ public partial class QwenVL<T> : VisionLanguageModelBase<T>, IInstructionTunedVL
         RegisterAuxiliaryEncoderStream(_decoderLayers);
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
-
     /// <summary>
     /// Vision-encoder-only forward: runs the patch-embedding +
     /// transformer stack in <see cref="NeuralNetworkBase{T}.Layers"/> and
@@ -334,10 +308,6 @@ public partial class QwenVL<T> : VisionLanguageModelBase<T>, IInstructionTunedVL
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         return m;
     }
-
-
-
-
 
     private void ThrowIfDisposed()
     {

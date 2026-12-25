@@ -25,6 +25,7 @@ public class DuelingNetworkIntegrationTests
             ReplayBufferSize = 4,
             TargetUpdateFrequency = 10,
             WarmupSteps = 0,
+            TrainFrequency = 1,
             EpsilonStart = 0.0,
             EpsilonEnd = 0.0,
             EpsilonDecay = 1.0,

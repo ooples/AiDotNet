@@ -33,7 +33,8 @@ internal sealed record GlmConfiguration
 internal sealed class GlmDecoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly GlmConfiguration _c;
 
     internal sealed class Block
@@ -45,7 +46,7 @@ internal sealed class GlmDecoder<T>
 
     public GlmDecoder(IEngine engine, List<LayerBase<T>> layers, GlmConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = configuration;
         var c = configuration;
         if (c.Heads % c.KeyValueGroups != 0) throw new ArgumentException("Heads must be a multiple of KeyValueGroups.", nameof(configuration));

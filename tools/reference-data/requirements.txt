@@ -1,5 +1,5 @@
 torch==2.14.1+cpu
-transformers==5.25.0
+transformers==5.27.1
 safetensors==0.8.0
 speechtokenizer==1.0.1
 beartype==0.22.9
@@ -9,11 +9,14 @@ librosa==1.0.0
 pyworld==0.3.5
 scipy==1.17.1
 numpy==2.5.3
+Pillow==13.0.0
 matplotlib==3.11.2
 tqdm==4.70.1
 torchaudio==2.11.0+cpu
 # CRAFT's VGG16-BN backbone (craft_reference.py): torchvision's release for torch 2.14.1.
 torchvision==0.29.1+cpu
+# VisionTransformer used by vision_tower_reference.py.
+timm==1.0.32
 # ChatTTS (chattts_reference.py): vector-quantize-pytorch as of ChatTTS's release (May 2024); later releases change FSQ.
 vector-quantize-pytorch==1.14.24
 einx==0.4.3

@@ -833,8 +833,8 @@ public partial class MuZeroAgent<T> : DeepReinforcementLearningAgentBase<T>
         // One joint Adam step over all three networks' parameters on the shared training step: the fused plan when
         // it applies, the shared eager step otherwise.
         var layers = repNet.Layers.Concat(dynNet.Layers).Concat(predNet.Layers).ToList();
-        var parameters = Training.TapeTrainingStep<T>.CollectParameters(layers);
-        T lossValue = Training.FusedTrainingStep<T>.Step(
+        var parameters = AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(layers);
+        T lossValue = AiDotNet.Training.FusedTrainingStep<T>.Step(
             this, layers.OfType<ITrainableLayer<T>>().ToList(), packed, packed,
             forward: JointObjective,
             computeLoss: (loss, _) => loss,

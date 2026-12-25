@@ -43,7 +43,8 @@ internal sealed record MaskGctTransformerConfiguration
 internal sealed class MaskGctTransformer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly MaskGctTransformerConfiguration _c;
 
     internal sealed record Layer(DenseLayer<T> InputNorm, BiasFreeLinearLayer<T> Query, BiasFreeLinearLayer<T> Key, BiasFreeLinearLayer<T> Value,
@@ -51,7 +52,7 @@ internal sealed class MaskGctTransformer<T>
 
     public MaskGctTransformer(IEngine engine, List<LayerBase<T>> owner, MaskGctTransformerConfiguration configuration, Random initialization)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = configuration;
         int h = configuration.Hidden;
         if (h % configuration.Heads != 0 || (h / configuration.Heads) % 2 != 0)

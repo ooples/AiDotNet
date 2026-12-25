@@ -163,7 +163,7 @@ public class McNemarTest<T> : ITwoSampleTest<T>
                 sum += term;
                 if (Math.Abs(term) < 1e-10 * Math.Abs(sum)) break;
             }
-            return sum * Math.Exp(-x + a * Math.Log(x) - LogGamma(a));
+            return sum * Math.Exp(-x + a * Math.Log(x) - StatisticalSpecialFunctions.LogGamma(a));
         }
         else
         {
@@ -193,18 +193,6 @@ public class McNemarTest<T> : ITwoSampleTest<T>
             if (Math.Abs(del - 1) < 1e-10) break;
         }
 
-        return h * Math.Exp(-x + a * Math.Log(x) - LogGamma(a));
-    }
-
-    private static double LogGamma(double x)
-    {
-        double[] coef = { 76.18009173, -86.50532033, 24.01409822, -1.231739516, 0.00120858003, -0.00000536382 };
-        double y = x;
-        double tmp = x + 5.5;
-        tmp -= (x + 0.5) * Math.Log(tmp);
-        double ser = 1.000000000190015;
-        for (int j = 0; j < 6; j++)
-            ser += coef[j] / ++y;
-        return -tmp + Math.Log(2.5066282746310005 * ser / x);
+        return h * Math.Exp(-x + a * Math.Log(x) - StatisticalSpecialFunctions.LogGamma(a));
     }
 }

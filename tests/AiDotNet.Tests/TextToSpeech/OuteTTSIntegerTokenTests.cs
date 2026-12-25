@@ -10,7 +10,7 @@ namespace AiDotNet.Tests.TextToSpeech;
 
 public class OuteTTSIntegerTokenTests
 {
-    private static OuteTTS<Half> Model() => new(
+    private static OuteTTS<Half> Model() => SmallLlamaTokenizer.Load(new OuteTTS<Half>(
         new NeuralNetworkArchitecture<Half>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
             inputSize: 1, outputSize: 1),
         new OuteTTSOptions
@@ -21,7 +21,7 @@ public class OuteTTSIntegerTokenTests
             CodecEncoderDim = 2, CodecEncoderRates = new[] { 2 }, CodecLatentDim = 2,
             CodecDecoderDim = 4, CodecDecoderRates = new[] { 2 }, CodecCodebookDim = 2,
             AlignerMels = 80, AlignerWidth = 4, AlignerHeads = 1, AlignerEncoderLayers = 1, AlignerDecoderLayers = 1,
-        });
+        }));
 
     [Fact]
     public void IntegerTokenIds_KeepTheReleaseIdThroughDecodeAndEmbedding()
@@ -32,15 +32,19 @@ public class OuteTTSIntegerTokenTests
 
         var ids = model.TextToTokenIds("Hello");
 
-        // OuteAI/Llama-OuteTTS-1.0-1B's published tokenizer encodes Hello as 9906; Half rounds it to 9904.
-        Assert.Equal(new[] { 9906 }, ids.ToArray());
+        // The test tokenizer has "Hello" at an odd id that Half cannot hold.
+        int hello = model.Tokenizer.TokenId("Hello"), rounded = (int)(Half)hello;
+        Assert.Equal(2049, hello);
+        Assert.Equal(2048, rounded);
+        Assert.NotEqual(hello, rounded);
+        Assert.Equal(new[] { hello }, ids.ToArray());
         Assert.Equal("Hello", model.TextFromTokenIds(ids));
         var embeddings = model.LanguageModel.Embeddings!;
         var parameters = new Vector<Half>(embeddings.GetParameters().Length);
         for (int d = 0; d < 4; d++)
         {
-            parameters[9906 * 4 + d] = (Half)(d + 1);
-            parameters[9904 * 4 + d] = (Half)(-d - 1);
+            parameters[hello * 4 + d] = (Half)(d + 1);
+            parameters[rounded * 4 + d] = (Half)(-d - 1);
         }
         embeddings.SetParameters(parameters);
 
@@ -61,7 +65,7 @@ public class OuteTTSIntegerTokenTests
 
         Assert.Contains("TextToTokenIds", error.Message);
         Assert.Contains("PredictFromTokenIds", error.Message);
-        Assert.Equal(new[] { 9906 }, model.TextToTokenIds("Hello").ToArray());
+        Assert.Equal(new[] { model.Tokenizer.TokenId("Hello") }, model.TextToTokenIds("Hello").ToArray());
     }
 #endif
 
@@ -69,13 +73,13 @@ public class OuteTTSIntegerTokenTests
     public void TrainingTranscript_PrefersExactTextOverRoundedNumericTokens()
     {
         using var model = Model();
-        var rounded = new Tensor<Half>(new[] { (Half)9904 }, new[] { 1 });
+        var rounded = new Tensor<Half>(new[] { (Half)model.Tokenizer.TokenId("Hello") }, new[] { 1 });
         var sample = new TtsTrainingSample<Half> { Tokens = rounded, Text = "Hello" };
 
         string transcript = model.TrainingTranscript(sample);
 
         Assert.Equal("Hello", transcript);
-        Assert.Equal(new[] { 9906 }, model.TextToTokenIds(transcript).ToArray());
+        Assert.Equal(new[] { model.Tokenizer.TokenId("Hello") }, model.TextToTokenIds(transcript).ToArray());
         Assert.Equal("!", model.TrainingTranscript(new TtsTrainingSample<Half>
         {
             Tokens = new Tensor<Half>(new[] { (Half)0 }, new[] { 1 }),

@@ -13,8 +13,6 @@ under on Linux (gruut reads its currency symbols from Babel's default locale, en
 - gruut_locales.json.gz: per locale (es_ES, fr_FR), Babel's decimal and group symbols, the stand-alone month names
   gruut verbalizes dates with (format_date "MMMM"), and gruut's currency symbols in the order it tries them with the
   currency each names.
-- num2words_currency.json.gz: num2words 0.5.12's (LGPL-2.1) Spanish and French currency forms (CURRENCY_FORMS) and the
-  Spanish feminine-currency lists (CURRENCIES_UNA, CENTS_UNA), which gruut's currency verbalization reads.
 
 Default: verify the committed files byte for byte; --write: regenerate them.
 """
@@ -119,17 +117,6 @@ def locales():
     return gz(json.dumps(result, ensure_ascii=False, sort_keys=True))
 
 
-def currency_forms():
-    from num2words import lang_ES, lang_FR
-    result = {
-        "es": {code: [list(forms[0]), list(forms[1])] for code, forms in lang_ES.Num2Word_ES.CURRENCY_FORMS.items()},
-        "fr": {code: [list(forms[0]), list(forms[1])] for code, forms in lang_FR.Num2Word_FR.CURRENCY_FORMS.items()},
-        "es_currencies_una": list(lang_ES.CURRENCIES_UNA),
-        "es_cents_una": list(lang_ES.CENTS_UNA),
-    }
-    return gz(json.dumps(result, ensure_ascii=False, sort_keys=True))
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", action="store_true", help="regenerate the resources (default: verify them)")
@@ -145,7 +132,6 @@ def main():
     outputs["gruut_fr_g2p.json.gz"], *_ = crf(os.path.join(fr_dir, "espeak", "g2p", "model.crf"))
     outputs["gruut_fr_pos.json.gz"], *_ = crf(os.path.join(fr_dir, "pos", "model.crf"))
     outputs["gruut_locales.json.gz"] = locales()
-    outputs["num2words_currency.json.gz"] = currency_forms()
     if args.write:
         for name, data in outputs.items():
             with open(os.path.join(OUT, name), "wb") as handle:

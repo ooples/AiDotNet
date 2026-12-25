@@ -1192,7 +1192,7 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
     {
         var mask = new Tensor<T>(input._shape);
         // With a seed the masks are reproducible but still differ from call to call.
-        var rand = _options.Seed is int seed
+        var rand = (_options.Seed ?? UsedSeed) is int seed
             ? RandomHelper.CreateSeededRandom(unchecked(seed + _maskDraws++))
             : RandomHelper.CreateSecureRandom();
 

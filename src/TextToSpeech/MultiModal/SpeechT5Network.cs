@@ -15,13 +15,14 @@ namespace AiDotNet.TextToSpeech.MultiModal;
 internal sealed class SpeechT5SpeechEncoderPrenet<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SpeechT5Configuration _c;
     private readonly int _features;
 
     public SpeechT5SpeechEncoderPrenet(IEngine engine, List<LayerBase<T>> layers, SpeechT5Configuration c, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = c;
         int inputs = 1;
         for (int i = 0; i < c.FeatureLayers.Length; i++)
@@ -180,12 +181,13 @@ internal sealed class SpeechT5SpeechEncoderPrenet<T>
 internal sealed class SpeechT5HubertPostnet<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SpeechT5Configuration _c;
 
     public SpeechT5HubertPostnet(IEngine engine, List<LayerBase<T>> layers, SpeechT5Configuration c, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = c;
         int classes = c.HubertClasses.Sum();
         LabelEmbeddings = IndexTtsOps.Values(layers, Enumerable.Range(0, classes * c.FinalDim).Select(_ => random.NextDouble()).ToArray());
@@ -254,12 +256,13 @@ internal sealed class SpeechT5HubertPostnet<T>
 internal sealed class SpeechT5Quantizer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _d, _groups, _vars;
 
     public SpeechT5Quantizer(IEngine engine, List<LayerBase<T>> layers, Random random, int d, int groups, int vars)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _d = d;
         _groups = groups;
         _vars = vars;

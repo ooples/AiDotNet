@@ -13,8 +13,21 @@ namespace AiDotNet.TextToSpeech.Classic;
 /// <para><b>For Beginners:</b> These options configure the GradTTS model. Default values follow the original paper settings.</para>
 /// </remarks>
 [Newtonsoft.Json.JsonConverter(typeof(ClassicFlowOptionsConverter))]
-public class GradTTSOptions : AcousticModelOptions
+public class GradTTSOptions : AcousticModelOptions, IMelHistory, AiDotNet.Models.ISavedOptionsUpgrade
 {
+    private bool _trainedOnOlderMel;
+
+    bool IMelHistory.TrainedOnOlderMel => _trainedOnOlderMel;
+
+    string? AiDotNet.Models.IPendingOptionsMigration.PendingMigrationKey => _trainedOnOlderMel ? MelHistory.OlderNote : null;
+
+    /// <summary>A file that does not name <see cref="MelMaxFrequency"/> was trained on the mel spectrogram of an older release.</summary>
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        if (savedNames is null) throw new ArgumentNullException(nameof(savedNames));
+        _trainedOnOlderMel = !savedNames.Contains(nameof(MelMaxFrequency)) || savedNames.Contains(MelHistory.OlderNote);
+    }
+
     /// <summary>The text encoder's actual hidden width (192 in the released configuration).</summary>
     public override int EncoderDim { get => HiddenDim; set => HiddenDim = value; }
 
@@ -56,11 +69,18 @@ public class GradTTSOptions : AcousticModelOptions
         Temperature = other.Temperature;
         LengthScale = other.LengthScale;
         SamplingSeed = other.SamplingSeed;
+        MelMinFrequency = other.MelMinFrequency;
+        MelMaxFrequency = other.MelMaxFrequency;
+        _trainedOnOlderMel = other._trainedOnOlderMel;
+        TextCleaner = other.TextCleaner;
+        UsePronunciationDictionary = other.UsePronunciationDictionary;
+        AddBlank = other.AddBlank;
     }
 
     /// <summary>Creates the paper's configuration.</summary>
     public GradTTSOptions()
     {
+        VocabSize = 149; // the 148 symbols of NVIDIA/tacotron2 and the blank
         EncoderDim = 192;
         HiddenDim = 192;
         DecoderDim = 64;
@@ -124,4 +144,25 @@ public class GradTTSOptions : AcousticModelOptions
 
     /// <summary>Gets or sets the seed of the training draws and the inference sample, for repeatable runs.</summary>
     public int SamplingSeed { get; set; }
+
+    /// <summary>Gets or sets the lowest frequency of the mel bands, in Hz (0).</summary>
+    public double MelMinFrequency { get; set; }
+
+    /// <summary>Gets or sets the highest frequency of the mel bands, in Hz (8,000), at most half the sample rate.</summary>
+    public double MelMaxFrequency { get; set; } = 8000;
+
+    /// <summary>How text is prepared before its characters are looked up (<see cref="TextCleaner.English"/>, as in the
+    /// official training configuration).</summary>
+    /// <remarks><b>For Beginners:</b> Choose the cleaner the model was trained with; for another language than English,
+    /// usually <see cref="TextCleaner.Transliteration"/> or <see cref="TextCleaner.Basic"/>.</remarks>
+    public TextCleaner TextCleaner { get; set; } = TextCleaner.English;
+
+    /// <summary>Whether words found in the CMU Pronouncing Dictionary are read as their sounds instead of their letters
+    /// (on in the official code). Sounds can also be written in the text, in braces: "{HH AH0 L OW1}".</summary>
+    public bool UsePronunciationDictionary { get; set; } = true;
+
+    /// <summary>Whether a blank symbol goes between and around the symbols of a text (on in the official configuration). Its id follows the symbol table's
+    /// last, so <see cref="TtsModelOptions.VocabSize"/> is one more than the table's length. Token ids given directly are read
+    /// as they are.</summary>
+    public bool AddBlank { get; set; } = true;
 }

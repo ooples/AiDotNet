@@ -95,6 +95,7 @@ public partial class GradTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainingO
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
+        FrontEnd.SymbolTextEncoder.Validate(nameof(GradTTSOptions), _options.TextSymbols, _options.VocabSize, _options.AddBlank);
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
     }
@@ -131,6 +132,11 @@ public partial class GradTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainingO
     int ITtsModel<T>.SampleRate => _options.SampleRate;
     /// <inheritdoc />
     public int MaxTextLength => _options.MaxTextLength;
+
+    /// <inheritdoc/>
+    private protected override List<int> ReadText(string text)
+        => FrontEnd.ModelText.Tacotron(new FrontEnd.TextTable(nameof(GradTTS<T>), _options.TextSymbols ?? FrontEnd.TextSymbolTables.Tacotron2,
+            _options.VocabSize, MaxTextTokens, _options.AddBlank), text, _options.TextCleaner, _options.UsePronunciationDictionary);
     /// <inheritdoc />
     public new int MelChannels => _options.MelChannels;
     /// <inheritdoc />
@@ -143,6 +149,7 @@ public partial class GradTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainingO
 
     protected override void InitializeLayers()
     {
+        FrontEnd.SymbolTextEncoder.Validate(nameof(GradTTSOptions), _options.TextSymbols, _options.VocabSize, _options.AddBlank);
         if (!_useNativeMode)
             return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
@@ -159,7 +166,7 @@ public partial class GradTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainingO
         if (o.MelChannels % downsample != 0)
             throw new ArgumentException("MelChannels must be divisible by the U-Net's downsampling factor.", nameof(o.MelChannels));
         int h = o.HiddenDim;
-        _embedding = new EmbeddingLayer<T>(o.VocabSize, h);
+        _embedding = TorchStart<T>.Embedding(o.VocabSize, h, 1.0 / Math.Sqrt(h));
         _prenet = new ResidualConvReluNormLayer<T>(h, o.PrenetKernelSize, o.PrenetLayers, o.PrenetDropout);
         for (int i = 0; i < o.NumEncoderLayers; i++)
             _encoderBlocks.Add(new RelativePositionTransformerBlock<T>(h, o.NumHeads, o.FilterChannels, o.EncoderKernelSize,
@@ -326,6 +333,14 @@ public partial class GradTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainingO
     // The condition under which the rule above takes the step.
     private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expectedOutput)
         => HasPaperLayers;
+
+    /// <inheritdoc />
+    protected override int TargetFftSize => _options.FftSize;
+
+    /// <inheritdoc />
+    /// <remarks>HiFi-GAN's mel spectrogram, as Grad-TTS's <c>data.py</c> computes it.</remarks>
+    private protected override Tensor<T> TargetMel(Tensor<T> audio, Tensor<T> magnitude, TacotronSpectrogram spectrogram)
+        => HiFiGanMel(audio, _options.MelMinFrequency, _options.MelMaxFrequency);
 
     /// <inheritdoc />
     /// <remarks>Grad-TTS finds its own alignment with monotonic alignment search, so a token/mel pair is its whole supervision.</remarks>

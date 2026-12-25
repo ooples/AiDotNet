@@ -569,7 +569,8 @@ public class ModelStateGenerator : IIncrementalGenerator
     /// <summary>Whether a field is one of the framework's lazy registry initialization latches.</summary>
     private static bool IsRegistryLifecycleLatch(ISymbol member)
         => member is IFieldSymbol { Type.SpecialType: SpecialType.System_Boolean }
-           && member.Name is "_componentsRegistered" or "_declaredStateRegistered" or "_stateRegistered";
+           && member.Name is "_componentsRegistered" or "_additionalParametersRegistered"
+               or "_declaredStateRegistered" or "_stateRegistered";
 
     /// <summary>Whether this hierarchy persists trainable storage outside declared model state.</summary>
     private static bool PersistsParametersSeparately(INamedTypeSymbol type)

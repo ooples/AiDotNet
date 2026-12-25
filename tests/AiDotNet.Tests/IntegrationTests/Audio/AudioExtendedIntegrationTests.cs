@@ -34,7 +34,7 @@ public class AudioExtendedIntegrationTests
         Assert.Equal(80, options.NumMels);
         Assert.Equal(30, options.MaxAudioLengthSeconds);
         Assert.NotNull(options.OnnxOptions);
-        Assert.Equal(448, options.MaxTokens);
+        Assert.Equal(224, options.MaxTokens);
         Assert.Equal(5, options.BeamSize);
         Assert.Equal(0.0, options.Temperature, Tolerance);
         Assert.False(options.ReturnTimestamps);

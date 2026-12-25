@@ -38,7 +38,8 @@ internal static class PortaSpeechOps
 /// post-net's grouped parameter sharing, Ren et al. 2021 §3.3) and owns only its condition projection.</remarks>
 internal sealed class PortaSpeechWaveNet<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _hidden;
     private readonly int _layers;
     private readonly List<WeightNormConv1DLayer<T>> _inLayers;
@@ -48,7 +49,7 @@ internal sealed class PortaSpeechWaveNet<T>
     public PortaSpeechWaveNet(IEngine engine, List<LayerBase<T>> owned, int hidden, int kernelSize, int layers,
         int conditionChannels, PortaSpeechWaveNet<T>? shareFrom = null)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _hidden = hidden;
         _layers = layers;
         if (shareFrom is not null)
@@ -111,7 +112,8 @@ internal sealed class PortaSpeechWaveNet<T>
 internal sealed class PortaSpeechVariationalGenerator<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly int _latent;
     private readonly int _stride;
@@ -131,7 +133,7 @@ internal sealed class PortaSpeechVariationalGenerator<T>
         int kernelSize, int encoderLayers, int decoderLayers, int stride, int priorSteps, int priorLayers, int priorHidden,
         int priorKernelSize)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _latent = latent;
         _stride = stride;
         _conditionSqueeze = Add(new Conv1DLayer<T>(conditionChannels, conditionChannels, 2 * stride, 1, stride, stride / 2));
@@ -235,7 +237,8 @@ internal sealed class PortaSpeechVariationalGenerator<T>
 internal sealed class PortaSpeechPostNet<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly int _channels;
     private readonly int _hidden;
@@ -247,7 +250,7 @@ internal sealed class PortaSpeechPostNet<T>
     public PortaSpeechPostNet(IEngine engine, int melChannels, int conditionChannels, int hidden, int kernelSize, int blocks,
         int blockLayers, int split, int shareGroupSize)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _channels = 2 * melChannels;
         _hidden = hidden;
         PortaSpeechWaveNet<T>? shared = null;

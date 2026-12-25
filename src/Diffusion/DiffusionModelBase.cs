@@ -43,8 +43,13 @@ namespace AiDotNet.Diffusion;
 public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusionModel<T>, IOwnTrainingSetup<T>, IConfigurableModel<T>, IModelShape, IDisposable,
     AiDotNet.Interfaces.IStreamingModelSerializer,
     AiDotNet.Interfaces.ISelfSupervisedModel, AiDotNet.Models.Parameters.IParameterManifestProvider,
-    AiDotNet.Models.Parameters.IParameterSurfaceLifecycle, AiDotNet.Models.Parameters.IParameterChunkSource<T>
+    AiDotNet.Models.Parameters.IParameterSurfaceLifecycle, AiDotNet.Models.Parameters.IParameterChunkSource<T>,
+    IGradientReachSource
 {
+    [AiDotNet.Attributes.Scratch] private bool? _lastGradientReachedAWeight;
+
+    bool? IGradientReachSource.LastGradientReachedAWeight => _lastGradientReachedAWeight;
+
     /// <summary>
     /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
     /// </summary>
@@ -1169,7 +1174,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     /// Runs after <see cref="SetSchedulerTimesteps"/> installs a schedule; a latent model hands the denoiser the
     /// scheduler's continuous model timesteps (EDM's c_noise) here.
     /// </summary>
-    private protected virtual void OnSchedulerTimestepsSet()
+    private protected virtual void OnSchedulerTimestepsSet(bool training = false)
     {
     }
 
@@ -1581,7 +1586,10 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
                 return cleanSample;
 
             case DiffusionPredictionType.VPrediction:
-                T alphaCumprod = _scheduler.GetAlphaCumulativeProduct(timestep);
+                // Euler's inference labels can coincide with training indices at a different sigma.
+                T alphaCumprod = _scheduler is EulerDiscreteScheduler<T> euler
+                    ? euler.TrainingAlpha(timestep)
+                    : _scheduler.GetAlphaCumulativeProduct(timestep);
                 return Engine.Subtract(
                     Engine.Multiply(noise, NumOps.Sqrt(alphaCumprod)),
                     Engine.Multiply(cleanSample, NumOps.Sqrt(NumOps.Subtract(NumOps.One, alphaCumprod))));
@@ -1597,8 +1605,8 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     /// </summary>
     private void PrepareTrainingTimestepEmbedding()
     {
-        if (_scheduler is IContinuousModelTimesteps)
-            OnSchedulerTimestepsSet();
+        // Called for every scheduler: an integer one has to remove the map a continuous one left behind.
+        OnSchedulerTimestepsSet(training: true);
     }
 
     /// <summary>
@@ -1618,7 +1626,8 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     private protected (Tensor<T> Input, Vector<T> Target)? PrepareEdmTrainingPair(
         Vector<T> clean, Vector<T> noise, int[] shape, int[] timesteps)
     {
-        if (_scheduler is not IContinuousModelTimesteps || _scheduler is not INoiseSchedulerInputScaling<T> inputScaling)
+        if (_scheduler is not IEdmOutputPreconditioning
+            || _scheduler is not INoiseSchedulerInputScaling<T> inputScaling)
             return null;
 
         int perElement = clean.Length / timesteps.Length;
@@ -1657,7 +1666,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     /// <see cref="ComputeTrainingTarget(Vector{T}, Vector{T}, int)"/> for a training batch whose element b (of
     /// <c>timesteps.Length</c> equal slices) was noised at <c>timesteps[b]</c>.
     /// </summary>
-    private Vector<T> ComputeTrainingTargetBatch(Tensor<T> cleanSamples, Vector<T> noise, int[] timesteps)
+    private protected Vector<T> ComputeTrainingTargetBatch(Tensor<T> cleanSamples, Vector<T> noise, int[] timesteps)
     {
         if (_scheduler is not INoiseSchedulerTrainingTarget<T>
             && _scheduler.Config.PredictionType == DiffusionPredictionType.Epsilon)
@@ -2042,11 +2051,38 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
 
     /// <summary>
     /// The optimizer every training step uses: the configured factory's, or the DDPM default of Adam with
-    /// global gradient-norm clipping at 1.0, built once on first use.
+    /// global gradient-norm clipping at 1.0 (AdamW for a model with a weight decay), built once on first use.
     /// </summary>
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateTrainingOptimizer()
     {
-        return _trainingOptimizer ??= _options.OptimizerFactory?.Invoke() ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
+        return _trainingOptimizer ??= _options.OptimizerFactory?.Invoke()
+            ?? DefaultWeightDecay switch
+            {
+                > 0 and < double.PositiveInfinity => CreateAdamWOptimizer(),
+                0 => CreateAdamOptimizer(),
+                _ => throw new InvalidOperationException(
+                    $"The weight decay must be zero or a positive number, but it is {DefaultWeightDecay}."),
+            };
+    }
+
+    /// <summary>The weight decay of the default optimizer; anything above 0 makes it AdamW.</summary>
+    private protected virtual double DefaultWeightDecay => 0.0;
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateAdamWOptimizer()
+        => new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
+            model: null,
+            options: new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = NumOps.ToDouble(LearningRate),
+                WeightDecay = DefaultWeightDecay,
+                UseAdaptiveLearningRate = false,
+                EnableGradientClipping = true,
+                GradientClippingMethod = GradientClippingMethod.ByNorm,
+                MaxGradientNorm = 1.0,
+            });
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateAdamOptimizer()
+        => new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
             model: null,
             options: new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
@@ -2066,7 +2102,6 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
                 GradientClippingMethod = GradientClippingMethod.ByNorm,
                 MaxGradientNorm = 1.0,
             });
-    }
 
     /// <summary>Runs one optimizer update against a caller-built differentiable objective.</summary>
     /// <param name="computeLoss">Builds the scalar objective from the model's live parameters.</param>
@@ -2253,17 +2288,18 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         LoadState(window);
     }
 
-    /// <inheritdoc/>
-    public virtual int[] GetInputShape()
-    {
-        return new[] { ParameterCountHelper.ToFlatVectorSize(ParameterCount) };
-    }
+    // The file header uses an empty shape when the dimensions are unavailable. A
+    // streamed model can exceed Int32 even though no single flat vector could hold it.
+    internal static int[] ParameterHeaderShape(long parameterCount)
+        => parameterCount > int.MaxValue
+            ? Array.Empty<int>()
+            : new[] { ParameterCountHelper.ToFlatVectorSize(parameterCount) };
 
     /// <inheritdoc/>
-    public virtual int[] GetOutputShape()
-    {
-        return new[] { ParameterCountHelper.ToFlatVectorSize(ParameterCount) };
-    }
+    public virtual int[] GetInputShape() => ParameterHeaderShape(ParameterCount);
+
+    /// <inheritdoc/>
+    public virtual int[] GetOutputShape() => ParameterHeaderShape(ParameterCount);
 
     /// <inheritdoc/>
     public virtual DynamicShapeInfo GetDynamicShapeInfo()
@@ -2572,6 +2608,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
             throw new ArgumentNullException(nameof(input));
         if (target == null)
             throw new ArgumentNullException(nameof(target));
+        _lastGradientReachedAWeight = null;
 
         // Sample a random timestep
         var timestep = RandomGenerator.Next(_scheduler.Config.TrainTimesteps);
@@ -2631,6 +2668,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         // still get a flat Vector<T>, though the internal Train path prefers the
         // per-tensor direct apply via TryTapeDirectTrainStep to avoid the flat
         // round-trip entirely.
+        _lastGradientReachedAWeight = paramTensors.Any(grads.ContainsKey);
         return FlattenGradients(paramTensors, grads);
     }
 

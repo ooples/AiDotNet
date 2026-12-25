@@ -29,7 +29,7 @@ public class FeatureSelectionContractTests
     private static readonly string[] NotYet =
     {
         "AiModelResult`3", "AutoMLModelBase`3", "CausalModelBase`1", "ClassifierBase`1", "ClusteringBase`1",
-        "ExpressionTree`3", "HistGradientBoostingRegression`1", "MultiLabelClassifierBase`1", "NeuralNetworkBase`1",
+        "ExpressionTree`3", "MultiLabelClassifierBase`1", "NeuralNetworkBase`1",
         "NonLinearRegressionBase`1", "OnlineLearningModelBase`1", "RegressionBase`1", "SurvivalModelBase`1",
         "TimeSeriesModelBase`1",
     };
@@ -51,7 +51,7 @@ public class FeatureSelectionContractTests
     }
 
     [Fact]
-    public void ListOfClassesStillToDo_CanOnlyShrink() => Assert.True(NotYet.Length <= 14);
+    public void ListOfClassesStillToDo_CanOnlyShrink() => Assert.True(NotYet.Length <= 13);
 
     [Fact]
     public void NoFinishedClass_HasAnEmptySetActiveFeatureIndices()

@@ -179,6 +179,8 @@ namespace AiDotNet.Tokenization.Core
     {
         protected override string Map(string scalar)
         {
+            // The one letter whose lowercase is always two characters: an i and a combining dot. .NET leaves it as it is.
+            if (scalar == "\u0130") return "i\u0307";
             string lower = scalar.ToLowerInvariant();
             if (scalar.Length == 2 && string.Equals(lower, scalar, StringComparison.Ordinal))
             {
@@ -750,6 +752,10 @@ namespace AiDotNet.Tokenization.Core
         internal IReadOnlyList<BpeSplitStage> SplitStages { get; set; } = Array.Empty<BpeSplitStage>();
 
         internal string? EndOfWordSuffix { get; set; }
+
+        /// <summary>Whether Hugging Face reads the files as a <c>CLIPTokenizer</c>, which replaces the end-of-word marker with a
+        /// space after the decoders.</summary>
+        internal bool DecodesAsClip { get; set; }
 
         internal string MetaspaceReplacement { get; set; } = "▁";
 

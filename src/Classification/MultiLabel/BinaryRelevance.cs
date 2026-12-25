@@ -224,7 +224,7 @@ public class BinaryRelevance<T> : MultiLabelClassifierBase<T>
             var classifier = _labelClassifiers[labelIndex];
 
             // Get predictions for this label
-            if (classifier is IProbabilisticClassifier<T> probabilisticClassifier)
+            if (ClassifierProbabilities.Of<T>(classifier) is { } probabilisticClassifier)
             {
                 // Get probability of the positive class (label present)
                 var labelProbs = probabilisticClassifier.PredictProbabilities(input);

@@ -87,24 +87,28 @@ internal static class TortoiseOps<T>
 /// <summary>GPT-2 block: pre-LayerNorm, biased multi-head attention, gelu_new MLP and residual dropout.</summary>
 internal sealed class TortoiseTransformerLayer<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dim;
     private readonly int _heads;
     private readonly double _dropout;
 
-    internal TortoiseTransformerLayer(IEngine engine, List<LayerBase<T>> owner, int dim, int heads, int feedForward, double dropout)
+    internal TortoiseTransformerLayer(IEngine engine, List<LayerBase<T>> owner, int dim, int heads, int feedForward, double dropout, int depth)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = dim;
         _heads = heads;
         _dropout = dropout;
         var identity = new IdentityActivation<T>() as IActivationFunction<T>;
         Norm1 = TortoiseOps<T>.Own(owner, new LayerNormalizationLayer<T>(dim));
-        Qkv = TortoiseOps<T>.Own(owner, new DenseLayer<T>(3 * dim, identity));
-        AttentionOut = TortoiseOps<T>.Own(owner, new DenseLayer<T>(dim, identity));
+        // GPT-2's start (Hugging Face _init_weights): N(0, 0.02), the residual projections divided by √(2 · layers).
+        var normal = TorchStart<T>.Normal(0.02);
+        var residual = TorchStart<T>.Normal(0.02 / Math.Sqrt(2.0 * depth));
+        Qkv = TortoiseOps<T>.Own(owner, new DenseLayer<T>(3 * dim, identity, normal));
+        AttentionOut = TortoiseOps<T>.Own(owner, new DenseLayer<T>(dim, identity, residual));
         Norm2 = TortoiseOps<T>.Own(owner, new LayerNormalizationLayer<T>(dim));
-        FeedForwardIn = TortoiseOps<T>.Own(owner, new DenseLayer<T>(feedForward, identity));
-        FeedForwardOut = TortoiseOps<T>.Own(owner, new DenseLayer<T>(dim, identity));
+        FeedForwardIn = TortoiseOps<T>.Own(owner, new DenseLayer<T>(feedForward, identity, normal));
+        FeedForwardOut = TortoiseOps<T>.Own(owner, new DenseLayer<T>(dim, identity, residual));
         // Sized now: a first training forward that sized them would read the traced input on the host.
         Qkv.ResolveFromShape(new[] { 1, dim });
         AttentionOut.ResolveFromShape(new[] { 1, dim });
@@ -168,7 +172,7 @@ internal sealed class TortoiseTransformer<T>
     {
         _engine = engine;
         for (int i = 0; i < depth; i++)
-            _layers.Add(new TortoiseTransformerLayer<T>(engine, owner, dim, heads, feedForward, dropout));
+            _layers.Add(new TortoiseTransformerLayer<T>(engine, owner, dim, heads, feedForward, dropout, depth));
         FinalNorm = TortoiseOps<T>.Own(owner, new LayerNormalizationLayer<T>(dim));
     }
 
@@ -185,12 +189,13 @@ internal sealed class TortoiseTransformer<T>
 /// <summary>The paper's four-times-compressed, single-codebook VQ-VAE tokenizer.</summary>
 internal sealed class TortoiseSpeechTokenizer<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly XttsDiscreteVae<T> _codec;
 
     internal TortoiseSpeechTokenizer(IEngine engine, List<LayerBase<T>> owner, TortoiseTTSOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _codec = new XttsDiscreteVae<T>(engine, owner, new XTTSv2Options
         {
             MelChannels = options.AutoregressiveMelChannels, CodebookSize = options.CodebookSize,
@@ -217,7 +222,8 @@ internal sealed record TortoiseAutoregressiveResult<T>(Tensor<T> TextLogits, Ten
 /// <summary>The released UnifiedVoice GPT-2 prior with separate text/speech embeddings and learned positions.</summary>
 internal sealed class TortoiseAutoregressive<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly TortoiseTTSOptions _options;
     private readonly Conv1DLayer<T> _conditioningInput;
     private readonly XttsConditioningAttention<T>[] _conditioningEncoder;
@@ -249,21 +255,23 @@ internal sealed class TortoiseAutoregressive<T>
 
     internal TortoiseAutoregressive(IEngine engine, List<LayerBase<T>> owner, TortoiseTTSOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         var identity = new IdentityActivation<T>() as IActivationFunction<T>;
+        int first = owner.Count;
         _conditioningInput = TortoiseOps<T>.Own(owner, new Conv1DLayer<T>(options.AutoregressiveMelChannels, options.LLMDim, 1, 1, 1, 0));
         _conditioningEncoder = Enumerable.Range(0, options.NumEncoderLayers).Select(_ =>
             new XttsConditioningAttention<T>(engine, owner, options.LLMDim, options.NumHeads, normalizeResidual: false)).ToArray();
-        _textEmbedding = TortoiseOps<T>.Own(owner, new EmbeddingLayer<T>(options.VocabSize, options.LLMDim));
-        _speechEmbedding = TortoiseOps<T>.Own(owner, new EmbeddingLayer<T>(options.CodebookSize + 2, options.LLMDim));
-        _textPosition = TortoiseOps<T>.Own(owner, new LearnedPositionalEmbeddingLayer<T>(options.MaxTextLength + 2, options.LLMDim));
-        _speechPosition = TortoiseOps<T>.Own(owner, new LearnedPositionalEmbeddingLayer<T>(options.MaxCodecFrames + 2 + options.MaxConditioningInputs, options.LLMDim));
+        TorchStart<T>.Convolutions(owner.Skip(first).ToArray());
+        _textEmbedding = TortoiseOps<T>.Own(owner, TorchStart<T>.Table(new EmbeddingLayer<T>(options.VocabSize, options.LLMDim), 0.02));
+        _speechEmbedding = TortoiseOps<T>.Own(owner, TorchStart<T>.Table(new EmbeddingLayer<T>(options.CodebookSize + 2, options.LLMDim), 0.02));
+        _textPosition = TortoiseOps<T>.Own(owner, TorchStart<T>.Table(new LearnedPositionalEmbeddingLayer<T>(options.MaxTextLength + 2, options.LLMDim), 0.02));
+        _speechPosition = TortoiseOps<T>.Own(owner, TorchStart<T>.Table(new LearnedPositionalEmbeddingLayer<T>(options.MaxCodecFrames + 2 + options.MaxConditioningInputs, options.LLMDim), 0.02));
         _gpt = new TortoiseTransformer<T>(engine, owner, options.LLMDim, options.NumHeads,
             options.NumLLMLayers, options.AutoregressiveFeedForwardDim, options.DropoutRate);
         _finalNorm = TortoiseOps<T>.Own(owner, new LayerNormalizationLayer<T>(options.LLMDim, 1e-5));
-        _textHead = TortoiseOps<T>.Own(owner, new DenseLayer<T>(options.VocabSize, identity));
-        _speechHead = TortoiseOps<T>.Own(owner, new DenseLayer<T>(options.CodebookSize + 2, identity));
+        _textHead = TortoiseOps<T>.Own(owner, new DenseLayer<T>(options.VocabSize, identity, TorchStart<T>.Default));
+        _speechHead = TortoiseOps<T>.Own(owner, new DenseLayer<T>(options.CodebookSize + 2, identity, TorchStart<T>.Default));
         _textHead.ResolveFromShape(new[] { 1, options.LLMDim });
         _speechHead.ResolveFromShape(new[] { 1, options.LLMDim });
     }
@@ -370,14 +378,15 @@ internal sealed class TortoiseAutoregressive<T>
 /// <summary>The two-tower contrastive language/voice model used to rank TorToiSe candidates.</summary>
 internal sealed class TortoiseClvp<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly TortoiseTTSOptions _options;
     private readonly TortoiseClvpTower<T> _text, _speech;
     private readonly TiedEmbeddingLayer<T> _temperature;
 
     internal TortoiseClvp(IEngine engine, List<LayerBase<T>> owner, TortoiseTTSOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         _text = new TortoiseClvpTower<T>(engine, owner, options.VocabSize, options.ClvpDim, options.ClvpHeads, options.ClvpLayers);
         _speech = new TortoiseClvpTower<T>(engine, owner, options.CodebookSize, options.ClvpDim, options.ClvpHeads, options.ClvpLayers);
@@ -432,14 +441,15 @@ internal sealed class TortoiseClvp<T>
 internal sealed class TortoiseDiffusion<T>
 {
     private const double MelMinimum = -11.512925148010254, MelMaximum = 2.3143386840820312;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly TortoiseTTSOptions _options;
     private readonly TortoiseDiffusionCore<T> _core;
     private readonly TortoiseDiffusionSchedule<T> _schedule;
 
     internal TortoiseDiffusion(IEngine engine, List<LayerBase<T>> owner, TortoiseTTSOptions options)
     {
-        _engine = engine; _options = options;
+        _constructionEngine = engine; _options = options;
         _core = new TortoiseDiffusionCore<T>(engine, owner, options);
         _schedule = new TortoiseDiffusionSchedule<T>(engine, options.DiffusionTrainingSteps, options.MelChannels);
     }
@@ -520,7 +530,8 @@ internal sealed class TortoiseDiffusion<T>
 internal sealed class TortoiseUnivNet<T>
 {
     internal IReadOnlyList<LayerBase<T>> Layers => _generator.Layers;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly TortoiseTTSOptions _options;
     private readonly UnivNetGenerator<T> _generator;
 
@@ -528,7 +539,7 @@ internal sealed class TortoiseUnivNet<T>
 
     internal TortoiseUnivNet(IEngine engine, List<LayerBase<T>> owner, TortoiseTTSOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         _generator = new UnivNetGenerator<T>(engine, options.MelChannels, options.UnivNetNoiseDim,
             options.UnivNetChannels, options.UnivNetUpsampleRates, options.UnivNetDilations, 0.2,

@@ -22,6 +22,12 @@ namespace AiDotNet.Audio.Classification;
 /// K-means start (section IV). The genres are the paper's ten.
 /// </para>
 /// <para>
+/// <b>Training data privacy.</b> A saved classifier includes the fitted means used to score each genre.
+/// If a genre has just one recording, its means reproduce that recording's 30 features. Even with more
+/// recordings, a mixture component can concentrate on a single example. Treat exported weights as
+/// potentially disclosing those features.
+/// </para>
+/// <para>
 /// This class supports both:
 /// <list type="bullet">
 /// <item><b>ONNX mode</b>: Load pre-trained models for fast inference</item>
@@ -246,7 +252,8 @@ public partial class GenreClassifier<T> : AudioClassifierBase<T>, IGenreClassifi
             // Section IV: one Gaussian mixture with diagonal covariance per genre over the 30 features.
             var mixtures = new AiDotNet.NeuralNetworks.Layers.GaussianMixtureClassifierLayer<T>(
                 ClassLabels.Count, _options.MixtureComponents, MusicalSurfaceFeatures.Length);
-            mixtures.InitializeMeans(_options.Seed is int seed
+            // This also sets the means of genres absent from a later EM batch.
+            mixtures.InitializeMeans(UsedSeed is int seed
                 ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed)
                 : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom());
             Layers.Add(mixtures);
@@ -591,7 +598,7 @@ public partial class GenreClassifier<T> : AudioClassifierBase<T>, IGenreClassifi
             vectors.Add(vector);
             labels.Add(label);
         }
-        layer.Fit(vectors, labels, _options.EmIterations, _options.Seed ?? 0);
+        layer.Fit(vectors, labels, _options.EmIterations, UsedSeed ?? 0);
         return true;
     }
 

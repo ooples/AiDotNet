@@ -14,13 +14,14 @@ namespace AiDotNet.TextToSpeech.EndToEnd;
 internal sealed class MeloTextEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _hidden, _out;
 
     public MeloTextEncoder(IEngine engine, List<LayerBase<T>> layers, int vocabulary, int tones, int languages, int outChannels,
         int hidden, int filter, int heads, int blocks, int kernel, double dropout, int speakerChannels, int bertDim = 1024, int jaBertDim = 768)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _hidden = hidden;
         _out = outChannels;
         layers.Add(Symbols = new TiedEmbeddingLayer<T>(vocabulary, hidden));
@@ -78,12 +79,13 @@ internal sealed class MeloTextEncoder<T>
 /// </summary>
 internal sealed class MeloDurationPredictor<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly double _dropout;
 
     public MeloDurationPredictor(IEngine engine, List<LayerBase<T>> layers, int inChannels, int filter, int kernel, double dropout, int speakerChannels)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dropout = dropout;
         Conv1 = MeloOps.Conv(layers, inChannels, filter, kernel, padding: kernel / 2);
         Norm1 = MeloOps.Norm(layers, filter);
@@ -130,13 +132,14 @@ internal sealed class MeloDurationPredictor<T>
 /// </summary>
 internal sealed class MeloDurationDiscriminator<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly double _dropout;
     private readonly int _filter;
 
     public MeloDurationDiscriminator(IEngine engine, List<LayerBase<T>> layers, int inChannels, int filter, int kernel, double dropout, int speakerChannels)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dropout = dropout;
         _filter = filter;
         Conv1 = MeloOps.Conv(layers, inChannels, filter, kernel, padding: kernel / 2);
@@ -213,13 +216,14 @@ internal sealed class MeloDurationDiscriminator<T>
 internal sealed class MeloStochasticDurationPredictor<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _filter;
 
     public MeloStochasticDurationPredictor(IEngine engine, List<LayerBase<T>> layers, int inChannels, int kernel, double dropout,
         int flows, int speakerChannels)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _filter = inChannels;
         Affine = new MeloAffine<T>(engine, layers, 2);
         for (int i = 0; i < flows; i++) Flows.Add(new MeloConvFlow<T>(engine, layers, _filter, kernel));
@@ -355,14 +359,15 @@ internal sealed class MeloStochasticDurationPredictor<T>
 /// </summary>
 internal sealed class MeloWaveNet<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _hidden;
     private readonly List<NormedConv1DLayer<T>> _in = new(), _resSkip = new();
     private readonly NormedConv1DLayer<T>? _condition;
 
     public MeloWaveNet(IEngine engine, List<LayerBase<T>> layers, int hidden, int kernel, int dilationRate, int count, int speakerChannels)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _hidden = hidden;
         if (speakerChannels > 0) _condition = MeloOps.WeightNormConv(layers, speakerChannels, 2 * hidden * count, 1);
         for (int i = 0; i < count; i++)
@@ -416,12 +421,13 @@ internal sealed class MeloWaveNet<T>
 /// and a projection to the posterior's mean and log-scale; z = m + ε·e^{logs}.</summary>
 internal sealed class MeloPosteriorEncoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _out;
 
     public MeloPosteriorEncoder(IEngine engine, List<LayerBase<T>> layers, int inChannels, int outChannels, int hidden, int speakerChannels)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _out = outChannels;
         Pre = MeloOps.Conv(layers, inChannels, hidden, 1);
         Net = new MeloWaveNet<T>(engine, layers, hidden, 5, 1, 16, speakerChannels);
@@ -458,14 +464,15 @@ internal sealed class MeloPosteriorEncoder<T>
 /// </summary>
 internal sealed class MeloTransformerFlow<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _half;
     private readonly List<(NormedConv1DLayer<T> Pre, MeloAttentionEncoder<T> Encoder, NormedConv1DLayer<T> Post)> _couplings = new();
 
     public MeloTransformerFlow(IEngine engine, List<LayerBase<T>> layers, int channels, int hidden, int filter, int heads, int blocks,
         int kernel, double dropout, int flows, int speakerChannels)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _half = channels / 2;
         for (int i = 0; i < flows; i++)
         {
