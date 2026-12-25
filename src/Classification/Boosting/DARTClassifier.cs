@@ -196,7 +196,13 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
             }
 
             ComputeGradients(score, target, gradient, hessian, hessianFactor);
-            double shrinkage = _options.LearningRate / (1.0 + dropped.Count);
+
+            // DART normalization as XGBoost and LightGBM's xgboost_dart_mode do it, with learning rate lr and k dropped
+            // rounds: Tree gives the new round lr / (k + lr) and keeps k / (k + lr) of every dropped one, Forest
+            // lr / (1 + lr) and 1 / (1 + lr). At lr = 1 Tree is the rule of the DART paper, which has no learning rate.
+            double learningRate = _options.LearningRate;
+            double droppedShare = _options.NormalizationType == DARTNormalizationType.Forest ? 1.0 : dropped.Count;
+            double shrinkage = dropped.Count == 0 ? learningRate : learningRate / (droppedShare + learningRate);
 
             var trees = new NewtonHistogramTree[outputs];
             var outputsOfRound = new double[outputs][];
@@ -207,11 +213,9 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
                 outputsOfRound[k] = trees[k].TrainingOutputs;
             }
 
-            // DART normalization ("tree"): each dropped round keeps k / (k + 1) of its weight.
-            int dropCount = dropped.Count;
             foreach (int round in dropped)
             {
-                double factor = dropCount / (dropCount + 1.0);
+                double factor = droppedShare / (droppedShare + learningRate);
                 roundScales[round] *= factor;
                 dropWeights[round] *= factor;
                 AddRound(score, roundOutputs[round], roundScales[round]);
