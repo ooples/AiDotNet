@@ -3,6 +3,7 @@ using AiDotNet.Video.Options;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Video;
 using Xunit;
@@ -375,7 +376,67 @@ public class RealESRGANIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task TrainedModel_SerializedCopy_KeepsBothNetworks()
+    public async Task AiModelBuilder_BuildsAndPredicts()
+    {
+        var generatorOptimizer = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(
+            null, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-3, MaxIterations = 2 });
+        var model = CreateTinyModel(generatorOptimizer: generatorOptimizer);
+        var (input, target) = CreateTinyPair(10);
+        model.Predict(input);
+        var generator = GeneratorWeights(model);
+
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureDataLoader(AiDotNet.Data.Loaders.DataLoaders.FromTensors(input, target))
+            .BuildAsync();
+
+        Assert.True(generatorOptimizer.CurrentStep > 0);
+        var trained = Assert.IsType<RealESRGAN<double>>(result.Model);
+        AssertMostlyChanged(generator, GeneratorWeights(trained));
+        var output = result.Predict(input);
+        Assert.Equal(target.Shape.ToArray(), output.Shape.ToArray());
+        Assert.All(output.ToVector().ToArray(), value => Assert.False(double.IsNaN(value) || double.IsInfinity(value)));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Discriminator_NormalizesEveryConvolutionButTheFirstAndLast()
+    {
+        var model = CreateTinyModel();
+        var (input, target) = CreateTinyPair(1);
+        for (int i = 0; i < 3; i++) model.TrainStep(input, target);
+        var discriminator = model.Discriminator ?? throw new InvalidOperationException("No discriminator.");
+        discriminator.SetTrainingMode(false);
+        var normalized = discriminator.GetSubLayers().SelectMany(block => block.GetSubLayers())
+            .OfType<SpectralNormalizationLayer<double>>().ToList();
+        Assert.Equal(4 * discriminator.NumBlocks, normalized.Count);
+        Assert.Equal(2, discriminator.GetSubLayers().OfType<ConvolutionalLayer<double>>().Count());
+
+        foreach (var layer in normalized)
+        {
+            var vectors = layer.GetRegisteredBuffers().Select(buffer => buffer.Tensor.ToVector().ToArray()).ToList();
+            Assert.Equal(2, vectors.Count);
+            // Unit vectors after training: nothing recycled their storage.
+            Assert.All(vectors, vector => Assert.Equal(1.0, vector.Sum(value => value * value), 6));
+        }
+
+        // Scaling a normalized layer's weights leaves its output alone.
+        var convolution = Assert.IsType<ConvolutionalLayer<double>>(Assert.Single(normalized[0].GetSubLayers()));
+        var image = CreateRandomTensor(new[] { 1, 3, 32, 32 });
+        var before = discriminator.Forward(image).ToVector().ToArray();
+        var weights = convolution.GetTrainableParameters();
+        var kernel = weights.Single(weight => weight.Rank == 4);
+        convolution.SetTrainableParameters(weights
+            .Select(weight => ReferenceEquals(weight, kernel)
+                ? new Tensor<double>(weight.Shape.ToArray(), new Vector<double>(weight.ToVector().ToArray().Select(w => 3 * w).ToArray()))
+                : weight).ToArray());
+        var after = discriminator.Forward(image).ToVector().ToArray();
+        for (int i = 0; i < before.Length; i++) Assert.Equal(before[i], after[i], 8);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TrainedModel_Copy_KeepsBothNetworksAndTrainsOn(bool clone)
     {
         var model = CreateTinyModel();
         var (input, target) = CreateTinyPair(1);
@@ -384,19 +445,32 @@ public class RealESRGANIntegrationTests
         var generator = GeneratorWeights(model);
         var discriminator = DiscriminatorWeights(model);
 
-        var loaded = CreateTinyModel();
-        loaded.Deserialize(model.Serialize());
+        var state = DiscriminatorState(model);
 
-        Assert.Equal(expected, loaded.Predict(input).ToVector().ToArray());
-        Assert.Equal(generator, GeneratorWeights(loaded));
-        Assert.Equal(discriminator, DiscriminatorWeights(loaded));
+        RealESRGAN<double> copy;
+        if (clone)
+        {
+            copy = Assert.IsType<RealESRGAN<double>>(model.Clone());
+        }
+        else
+        {
+            copy = CreateTinyModel();
+            copy.Deserialize(model.Serialize());
+        }
 
-        // The loaded copy trains on, and leaves the original alone.
-        loaded.TrainStep(input, target);
-        AssertMostlyChanged(generator, GeneratorWeights(loaded));
-        AssertMostlyChanged(discriminator, DiscriminatorWeights(loaded));
+        Assert.Equal(expected, copy.Predict(input).ToVector().ToArray());
+        Assert.Equal(generator, GeneratorWeights(copy));
+        Assert.Equal(discriminator, DiscriminatorWeights(copy));
+        Assert.Equal(state, DiscriminatorState(copy));
+
+        // The copy trains on without touching the original, and takes the step the original would have taken.
+        copy.TrainStep(input, target);
+        AssertMostlyChanged(generator, GeneratorWeights(copy));
+        AssertMostlyChanged(discriminator, DiscriminatorWeights(copy));
         Assert.Equal(generator, GeneratorWeights(model));
-        Assert.Equal(discriminator, DiscriminatorWeights(model));
+        Assert.Equal(state, DiscriminatorState(model));
+        model.TrainStep(input, target);
+        Assert.Equal(model.LastDiscriminatorLoss, copy.LastDiscriminatorLoss, 8);
     }
 
     #endregion
@@ -556,6 +630,15 @@ public class RealESRGANIntegrationTests
         => (model.Generator ?? throw new InvalidOperationException("No generator.")).GetParameters().ToArray();
 
     private static double[] DiscriminatorWeights(RealESRGAN<double> model)
+        => AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(
+                new AiDotNet.Interfaces.ILayer<double>[]
+                {
+                    model.Discriminator ?? throw new InvalidOperationException("No discriminator."),
+                }, structureVersion: -1)
+            .SelectMany(weight => weight.ToVector().ToArray()).ToArray();
+
+    // Everything the discriminator saves: its weights and its spectral normalization's vectors.
+    private static double[] DiscriminatorState(RealESRGAN<double> model)
         => (model.Discriminator ?? throw new InvalidOperationException("No discriminator.")).GetParameters().ToArray();
 
     private static void AssertMostlyChanged(double[] before, double[] after)

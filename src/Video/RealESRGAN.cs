@@ -112,6 +112,11 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>
 
     #region Native Mode Fields
 
+    // Named after the constructor's parameters, so a clone replays the native constructor with them.
+    private readonly NeuralNetworkArchitecture<T>? _generatorArchitecture;
+    private readonly NeuralNetworkArchitecture<T>? _discriminatorArchitecture;
+    private readonly InputType _inputType;
+
     /// <summary>
     /// The optimizer used for training the generator network.
     /// </summary>
@@ -403,6 +408,9 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>
 
         // Set native mode
         _useNativeMode = true;
+        _generatorArchitecture = generatorArchitecture;
+        _discriminatorArchitecture = discriminatorArchitecture;
+        _inputType = inputType;
 
         // Store configuration
         _scaleFactor = _options.ScaleFactor;
@@ -576,12 +584,9 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _generatorStepOptimizer;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _discriminatorStepOptimizer;
 
-    // One optimizer for both networks (the same instance passed twice, or one configured on the model): its compiled
-    // plan covers one network, so alternating would rebuild it and restart the moments on every step.
-    private string? SharedOptimizerReason()
-        => ConfiguredStepOptimizer is not null || ReferenceEquals(_generatorStepOptimizer, _discriminatorStepOptimizer)
-            ? "one optimizer steps both the generator and the discriminator"
-            : null;
+    // Both steps run the discriminator, whose spectral normalization refines its vectors on every training forward; a
+    // compiled plan would replay the ones it was traced with.
+    private const string UncompiledStepReason = "the discriminator's spectral normalization refines its vectors outside the tape";
 
     private AdamOptimizer<T, Tensor<T>, Tensor<T>> CreatePaperAdam()
         => new(this, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
@@ -611,7 +616,7 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>
                 VanillaGanLoss(DiscriminatorRequired.Forward(data[1]), targetIsReal: false)))
         {
             Optimizer = _discriminatorStepOptimizer,
-            EagerReason = SharedOptimizerReason(),
+            EagerReason = UncompiledStepReason,
             Parameters = () => ParametersOf(DiscriminatorRequired),
         };
 
@@ -629,7 +634,7 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>
             })
         {
             Optimizer = _generatorStepOptimizer,
-            EagerReason = SharedOptimizerReason(),
+            EagerReason = UncompiledStepReason,
             Parameters = () => ParametersOf(GeneratorRequired),
         };
 
