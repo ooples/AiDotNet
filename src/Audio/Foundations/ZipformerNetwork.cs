@@ -57,7 +57,8 @@ internal sealed record ZipformerConfiguration
 internal sealed class ZipformerNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly ZipformerConfiguration _o;
     private readonly MelSpectrogram<T> _mel;
     private readonly int _outputDim;
@@ -137,7 +138,7 @@ internal sealed class ZipformerNetwork<T>
 
     public ZipformerNetwork(IEngine engine, List<LayerBase<T>> layers, ZipformerConfiguration options)
     {
-        _engine = engine ?? throw new ArgumentNullException(nameof(engine));
+        _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         _o = options ?? throw new ArgumentNullException(nameof(options));
         int stacks = _o.EncoderDims.Length;
         if (_o.NumLayers.Length != stacks || _o.Downsampling.Length != stacks || _o.FeedForwardDims.Length != stacks || _o.NumHeads.Length != stacks || _o.ConvKernels.Length != stacks)

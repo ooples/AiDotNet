@@ -44,7 +44,8 @@ namespace AiDotNet.VisionLanguage.Encoders;
 public sealed class BertTextEncoder<T> : ITextEncoder<T>, ITokenTextEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly ITokenizer _tokenizer;
     private readonly BertNetwork<T> _network;
     private readonly int _maxLength;
@@ -58,7 +59,7 @@ public sealed class BertTextEncoder<T> : ITextEncoder<T>, ITokenTextEncoder<T>
     {
         if (options is null) throw new ArgumentNullException(nameof(options));
         options.Validate();
-        _engine = AiDotNetEngine.Current;
+        _constructionEngine = AiDotNetEngine.Current;
         _maxLength = options.MaxLength;
         _hidden = options.Hidden;
         _tokenizer = LoadTokenizer(options.TokenizerPath);
@@ -70,7 +71,7 @@ public sealed class BertTextEncoder<T> : ITextEncoder<T>, ITokenTextEncoder<T>
             Heads = options.Heads,
             Intermediate = 4 * options.Hidden,
         };
-        _network = new BertNetwork<T>(_engine, new List<LayerBase<T>>(), configuration) { Training = false };
+        _network = new BertNetwork<T>(_constructionEngine, new List<LayerBase<T>>(), configuration) { Training = false };
         Initialize(_network, options.WeightsPath);
     }
 

@@ -11,7 +11,8 @@ namespace AiDotNet.Audio.Classification;
 internal sealed class AstPipeline<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly ASTOptions _options;
     private readonly KaldiFbank<T> _fbank;
 
@@ -22,7 +23,7 @@ internal sealed class AstPipeline<T>
     public AstPipeline(IEngine engine, ASTOptions options, int classes, List<LayerBase<T>>? layers)
     {
         Validate(options);
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         _classes = classes;
         _fbank = new KaldiFbank<T>(engine, options.SampleRate, options.NumMels, options.Window);

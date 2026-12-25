@@ -45,7 +45,8 @@ internal sealed record Data2Vec2PretrainingConfiguration
 internal sealed class Data2Vec2Pretraining<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Wav2Vec2Network<T> _student;
     private readonly List<LayerBase<T>> _studentLayers;
     private readonly int _width;
@@ -60,7 +61,7 @@ internal sealed class Data2Vec2Pretraining<T>
         if (c.MaskSpan <= 0 || c.Copies <= 0 || c.TopLayers <= 0 || c.DecaySteps <= 0) throw new ArgumentException("Spans, copies, layers and steps must be positive.", nameof(configuration));
         if (!(c.Decay >= 0 && c.Decay <= 1 && c.FinalDecay >= 0 && c.FinalDecay <= 1)) throw new ArgumentException("The teacher's decay must lie in [0, 1].", nameof(configuration));
         if (c.DecoderLayers <= 0) throw new ArgumentException("The decoder needs a layer.", nameof(configuration));
-        _engine = engine;
+        _constructionEngine = engine;
         _student = student;
         _studentLayers = new List<LayerBase<T>>(layers);
         _width = student.Configuration.HiddenSize;

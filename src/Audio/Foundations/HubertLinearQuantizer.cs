@@ -16,12 +16,13 @@ internal sealed class HubertLinearQuantizer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private const int MaxRounds = 10000;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public HubertLinearQuantizer(IEngine engine, List<LayerBase<T>> layers, int dim, int upstreamDim, int units)
     {
         if (units <= 0) throw new ArgumentOutOfRangeException(nameof(units));
-        _engine = engine;
+        _constructionEngine = engine;
         Dim = dim;
         Units = units;
         int middle = upstreamDim - (units + 1);

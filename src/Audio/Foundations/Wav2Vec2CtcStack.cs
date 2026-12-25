@@ -15,7 +15,8 @@ namespace AiDotNet.Audio.Foundations;
 internal sealed class Wav2Vec2CtcStack<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _vocabSize;
 
     /// <summary>Builds the encoder and head, initialized as <c>Wav2Vec2ForCTC</c> initializes them.</summary>
@@ -25,7 +26,7 @@ internal sealed class Wav2Vec2CtcStack<T>
     /// <param name="seed">The initialization seed.</param>
     public Wav2Vec2CtcStack(IEngine engine, Wav2Vec2Configuration configuration, int vocabSize, int seed)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _vocabSize = vocabSize;
         var layers = new List<LayerBase<T>>();
         Network = new Wav2Vec2Network<T>(engine, layers, configuration);
