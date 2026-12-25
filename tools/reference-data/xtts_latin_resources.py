@@ -1,10 +1,9 @@
-"""Execute Coqui's original multilingual cleaner and export lexical replacement rules.
+"""Execute Coqui's original multilingual cleaner for the reference cases.
 
 Argument: coqui-ai/TTS checkout. Uses num2words 0.5.12. No native code participates
 in the expected outputs. Loading assignments/functions avoids unrelated spaCy models.
 """
 import ast
-import gzip
 import json
 import os
 import importlib
@@ -20,45 +19,7 @@ tree=ast.parse(source.read_text(encoding='utf-8'))
 body=[n for n in tree.body if isinstance(n,(ast.Assign,ast.FunctionDef))]
 namespace=dict(re=re,num2words=num2words,os=os,__file__=str(source),Transliter=Transliter,academic=academic)
 exec(compile(ast.Module(body=body,type_ignores=[]),str(source),'exec'),namespace)
-resources=repo/'src/TextToSpeech/FrontEnd/Resources'
-english=CONVERTER_CLASSES['en']
-with gzip.open(resources/'num2words_english.json.gz','wt',encoding='utf-8') as stream:
-    json.dump(dict(cards=[(str(k),v) for k,v in english.cards.items()],ordinals=english.ords),stream,separators=(',',':'))
-currency_path=resources/'num2words_currency.json.gz'
-with gzip.open(currency_path,'rt',encoding='utf-8') as stream:currencies=json.load(stream)
-currencies['en']=english.CURRENCY_FORMS
-european={}
-for language in ['de','nl','ko','pt','hu']:
-    converter=CONVERTER_CLASSES[language]
-    if language != 'ko': currencies[language]=converter.CURRENCY_FORMS
-    european[language]=dict(cards=[(str(k),v) for k,v in converter.cards.items()],
-        ordinals=list(getattr(converter,'ords',{}).items()) if isinstance(getattr(converter,'ords',{}),dict) else converter.ords,
-        negative=converter.negword,point=converter.pointword)
-    if language=='pt':european[language].update(hundreds=converter.hundreds,thousands=converter.thousand_separators)
-    if language=='hu':european[language].update(partial_ordinals=converter.partial_ords)
-currencies['it']=CONVERTER_CLASSES['it'].CURRENCY_FORMS
-slavic={}
-for language, module_name in [('ru','RU'),('pl','PL'),('cz','CZ')]:
-    converter=CONVERTER_CLASSES[language]
-    module=importlib.import_module('num2words.lang_'+module_name)
-    slavic[language]={name:getattr(module,name) for name in ['ZERO','ONES','TENS','TWENTIES','HUNDREDS','THOUSANDS']}
-    slavic[language].update(negative=converter.negword,point=converter.pointword)
-    if language=='ru':slavic[language].update(ONES_FEMININE=module.ONES_FEMININE,ordinals=converter.ords,feminine_ordinals=converter.ords_feminine)
-    if language=='pl':slavic[language].update(ONES_ORDINALS=module.ONES_ORDINALS,TWENTIES_ORDINALS=module.TWENTIES_ORDINALS,
-        HUNDREDS_ORDINALS=module.HUNDREDS_ORDINALS,ordinal_prefixes=module.prefixes_ordinal)
-    currencies[language]=converter.CURRENCY_FORMS
-with gzip.open(resources/'num2words_slavic.json.gz','wt',encoding='utf-8') as stream:json.dump(slavic,stream,ensure_ascii=False,separators=(',',':'))
 arabic_module=importlib.import_module('num2words.lang_AR')
-arabic={key:value for key,value in vars(CONVERTER_CLASSES['ar']).items() if key.startswith('arabic') and isinstance(value,list)}
-arabic['currencies']={key:getattr(arabic_module,'CURRENCY_'+key) for key in ['SR','EGP','KWD']}
-with gzip.open(resources/'num2words_arabic.json.gz','wt',encoding='utf-8') as stream:json.dump(arabic,stream,ensure_ascii=False,separators=(',',':'))
-with gzip.open(resources/'num2words_european.json.gz','wt',encoding='utf-8') as stream:json.dump(european,stream,ensure_ascii=False,separators=(',',':'))
-with gzip.open(currency_path,'wt',encoding='utf-8') as stream:json.dump(currencies,stream,ensure_ascii=False,separators=(',',':'))
-rules={}
-for language in namespace['_abbreviations']:
-    def export(values):return [dict(pattern=p.pattern,replacement=v,ignore_case=bool(p.flags & re.IGNORECASE)) for p,v in values]
-    rules[language]=dict(abbreviations=export(namespace['_abbreviations'][language]),symbols=export(namespace['_symbols_multilingual'][language]))
-with gzip.open(resources/'xtts_cleaner_rules.json.gz','wt',encoding='utf-8') as stream:json.dump(rules,stream,ensure_ascii=False,separators=(',',':'))
 texts=['Dr. Smith has 12 apples.','Mr. Jones is 21st.','She paid $1.50 and £20.','It costs 2€ or $0.01.',
     '1,234 and 1001 and 1234567.','0.01 12.50 100.001','Mrs. A & Dr. B @ 50% #1',
     '   Extra   whitespace!  ','The 100th and 1000th place.','There are 1000000000 stars.']

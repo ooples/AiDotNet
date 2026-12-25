@@ -40,33 +40,15 @@ internal static class VoiceCraftOps<T>
     }
 }
 
-/// <summary>The exact 80-symbol <c>phn2num</c> table shipped with the GigaSpeech VoiceCraft checkpoints.</summary>
+/// <summary>VoiceCraft's phones and their ids in a checkpoint's <c>phn2num</c> table, which the caller supplies.</summary>
 internal static class VoiceCraftPhoneTokenizer
 {
-    private static readonly Dictionary<string, int> Table = new(StringComparer.Ordinal)
-    {
-        ["ɑː"] = 0, ["u"] = 1, ["aɪɚ"] = 2, ["ɔ"] = 3, ["x"] = 4, ["ɹ"] = 5, ["eɪ"] = 6,
-        ["ð"] = 7, ["nʲ"] = 8, ["m"] = 9, ["ç"] = 10, ["ɛɹ"] = 11, ["̩"] = 12, ["ɔɪ"] = 13,
-        ["h"] = 14, ["_"] = 15, ["əl"] = 16, ["!"] = 17, ["ɛ"] = 18, ["w"] = 19, ["b"] = 20,
-        ["ɜː"] = 21, ["z"] = 22, ["n"] = 23, ["ɾ"] = 24, ["oʊ"] = 25, ["ʃ"] = 26, ["i"] = 27,
-        ["ʊɹ"] = 28, ["ɔː"] = 29, ["θ"] = 30, ["v"] = 31, ["æ"] = 32, ["ɔːɹ"] = 33,
-        ["p"] = 34, ["ɚ"] = 35, ["aʊ"] = 36, ["ɡʲ"] = 37, ["ʌ"] = 38, ["<MUSIC>"] = 39,
-        ["oːɹ"] = 40, ["k"] = 41, ["iə"] = 42, ["ʊ"] = 43, ["ɑːɹ"] = 44, ["̃"] = 45,
-        ["ɬ"] = 46, ["uː"] = 47, ["aɪ"] = 48, ["ɡ"] = 49, ["ææ"] = 50, ["iːː"] = 51,
-        ["<NOISE>"] = 52, ["<SIL>"] = 53, ["ə"] = 54, ["ʒ"] = 55, ["aɪə"] = 56, ["dʒ"] = 57,
-        ["ŋ"] = 58, ["ʔ"] = 59, ["<OTHER>"] = 60, ["ɑ"] = 61, ["ᵻ"] = 62, ["l"] = 63,
-        [","] = 64, ["ɪ"] = 65, ["s"] = 66, ["j"] = 67, ["iː"] = 68, ["f"] = 69, ["ɐ"] = 70,
-        ["ɐɐ"] = 71, ["d"] = 72, ["t"] = 73, ["oː"] = 74, ["tʃ"] = 75, ["ɪɹ"] = 76,
-        ["."] = 77, ["?"] = 78, ["r"] = 79
-    };
-
-    internal static int Count => Table.Count;
-
     internal static int[] Tokenize(string text, int maximum, IReadOnlyDictionary<string, int>? vocabulary = null,
         Func<string, IReadOnlyList<string>>? phonemizer = null)
     {
         if (string.IsNullOrWhiteSpace(text)) throw new ArgumentException("Text must not be empty.", nameof(text));
-        var table = vocabulary ?? Table;
+        var table = vocabulary ?? throw UnavailableTextStep.Error("VoiceCraft's built-in phone table",
+            "Pass the phn2num table of your checkpoint to SetPhoneVocabulary, or token ids to Predict.");
         return (phonemizer is null ? Phonemize(text) : phonemizer(text))
             .Where(table.ContainsKey).Select(phone => table[phone]).Take(maximum).ToArray();
     }
@@ -90,8 +72,6 @@ internal static class VoiceCraftPhoneTokenizer
         }
         return phones;
     }
-
-    internal static IReadOnlyDictionary<string, int> Vocabulary => Table;
 }
 
 /// <summary>VoiceCraft's released pre-norm Transformer encoder layer used as a causal decoder block.</summary>

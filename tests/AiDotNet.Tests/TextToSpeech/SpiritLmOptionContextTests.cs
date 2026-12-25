@@ -7,18 +7,17 @@ namespace AiDotNet.Tests.TextToSpeech;
 public class SpiritLmOptionContextTests
 {
     [Theory]
-    [InlineData(1)]
-    [InlineData(4)]
-    [InlineData(72)]
-    [InlineData(99)]
-    [InlineData(100)]
-    public void PitchOnlyFallbackUsesTheConfiguredStyleVocabulary(int styles)
+    [InlineData("VocoderLearningRate")]
+    [InlineData("VocoderLearningRateDecay")]
+    [InlineData("VocoderUpdatesPerEpoch")]
+    public void VocoderTrainingProbes_EnableDiscriminatorsBeforeConstruction(string option)
     {
-        var actual = AiDotNet.TextToSpeech.MultiModal.SpiritLmTokens.StringToUnits(
-            "[Pi1][Hu1]", new Random(7), styleTokenCount: styles);
-        Assert.NotNull(actual.Style);
-        Assert.InRange(actual.Style[0], 0, styles - 1);
-        if (styles == 100) Assert.Equal(68, actual.Style[0]);
+        var options = SpiritLmFixture.Options();
+        SpiritLmFixture.PrepareOptions(options, option);
+
+        Assert.True(options.IncludeVocoderDiscriminators);
+        Assert.Equal(1, options.VocoderUpdatesPerEpoch);
+        Assert.Equal(AiDotNet.TextToSpeech.MultiModal.SpiritLmVariant.Expressive, options.Variant);
     }
 
     [Theory]

@@ -146,8 +146,8 @@ public partial class VoiceCraft<T> : TtsModelBase<T>, ICodecTts<T>
         ? LayerInputDomain.Indices(_options.TextVocabularySize) : base.GetInputDomain(inputShape);
     /// <summary>Number of transformer layers in the native decoder (0 before it is built).</summary>
     public int TransformerLayerCount => _network?.LayerCount ?? 0;
-    /// <summary>Size of the phone vocabulary: the checkpoint mapping when one is set, otherwise the built-in table.</summary>
-    public int PhoneVocabularySize => _phoneVocabulary?.Count ?? VoiceCraftPhoneTokenizer.Count;
+    /// <summary>Size of the phone vocabulary: the number of phones set with <see cref="SetPhoneVocabulary"/>, 0 before.</summary>
+    public int PhoneVocabularySize => _phoneVocabulary?.Count ?? 0;
 
     /// <summary>Sets the original checkpoint's phn2num mapping without changing its token IDs.</summary>
     public void SetPhoneVocabulary(IReadOnlyDictionary<string, int> vocabulary)
@@ -163,7 +163,8 @@ public partial class VoiceCraft<T> : TtsModelBase<T>, ICodecTts<T>
     /// <summary>Whether the trainable codec's quantizer codebooks have been initialized.</summary>
     public bool CodecCodebooksInitialized => _codecNetwork?.CodebooksInitialized ?? false;
 
-    /// <summary>Runs the release's eSpeak-style IPA front end and exact checkpoint <c>phn2num</c> table.</summary>
+    /// <summary>Runs the release's eSpeak-style IPA front end and the checkpoint's <c>phn2num</c> table.</summary>
+    /// <exception cref="NotSupportedException">No table was set with <see cref="SetPhoneVocabulary"/>.</exception>
     public Tensor<T> TokenizeText(string text)
     {
         ThrowIfDisposed();
