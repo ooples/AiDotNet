@@ -148,7 +148,7 @@ public partial class GhostBatchNormalization<T> : LayerBase<T>, IShapeContract
 
         var engine = Engine;
 
-        // Choose normalization statistics. Batch statistics need >= 2 samples to be
+        // Batch statistics need >= 2 samples to be
         // meaningful; with a single sample (common at inference and in the invariant
         // tests, which feed one example) the batch mean equals the sample, so the
         // centered value is identically 0 — the output would not depend on the input
@@ -158,59 +158,49 @@ public partial class GhostBatchNormalization<T> : LayerBase<T>, IShapeContract
         // All Engine ops, so the autodiff tape records the computation (the previous
         // manual-loop implementation was a tape dead-end, so nothing upstream of a
         // GhostBatchNorm could train).
-        bool useBatchStats = IsTrainingMode && batchSize >= 2;
-        var minusOne = NumOps.FromDouble(-1.0);
-        var eps = NumOps.FromDouble(_epsilon);
         Tensor<T> normalized;
-
-        if (useBatchStats && _virtualBatchSize >= 2 && batchSize > _virtualBatchSize
-            && batchSize % _virtualBatchSize == 0)
+        if (!IsTrainingMode)
         {
-            // Ghost Batch Normalization (Hoffer et al. 2017; the GBN TabNet uses for
-            // regularization, Arik & Pfister 2019 §3.3): split the batch into virtual batches of
-            // _virtualBatchSize samples and normalize EACH independently — the "ghost" semantics.
-            // Reshape [B, F] -> [numGhosts, vbs, F], take per-ghost mean/var over the sample axis,
-            // normalize within each ghost, reshape back. Tape-safe (Engine ops).
-            int numGhosts = batchSize / _virtualBatchSize;
-            var grouped = engine.Reshape(input, new[] { numGhosts, _virtualBatchSize, _numFeatures });
-            var gMean = engine.ReduceMean(grouped, new[] { 1 }, keepDims: true);                 // [numGhosts,1,F]
-            var gCentered = engine.TensorAdd(grouped, engine.TensorMultiplyScalar(gMean, minusOne));
-            var gVar = engine.ReduceMean(engine.TensorMultiply(gCentered, gCentered), new[] { 1 }, keepDims: true);
-            var gStd = engine.TensorSqrt(engine.TensorAddScalar(gVar, eps));
-            var gNorm = engine.TensorDivide(gCentered, gStd);                            // [numGhosts,vbs,F]
-            normalized = engine.Reshape(gNorm, new[] { batchSize, _numFeatures });
-
-            // Running statistics track the FULL-batch mean/var (used at inference, which sees no
-            // virtual-batch structure).
-            var bMean = engine.ReduceMean(input, new[] { 0 }, keepDims: true);
-            var bCentered = engine.TensorAdd(input, engine.TensorMultiplyScalar(bMean, minusOne));
-            var bVar = engine.ReduceMean(engine.TensorMultiply(bCentered, bCentered), new[] { 0 }, keepDims: true);
-            UpdateRunningStatistics(bMean, bVar, batchSize);
-        }
-        else if (useBatchStats)
-        {
-            // Single virtual batch (batch <= virtualBatchSize, or not an exact multiple): normalize
-            // over the whole batch — one ghost.
-            var meanRow = engine.ReduceMean(input, new[] { 0 }, keepDims: true);
-            var centered = engine.TensorAdd(input, engine.TensorMultiplyScalar(meanRow, minusOne));
-            var varRow = engine.ReduceMean(engine.TensorMultiply(centered, centered), new[] { 0 }, keepDims: true);
-            UpdateRunningStatistics(meanRow, varRow, batchSize);
-            var std = engine.TensorSqrt(engine.TensorAddScalar(varRow, eps));
-            normalized = engine.TensorDivide(centered, std);
+            normalized = NormalizeWithRunningStatistics(input);
         }
         else
         {
-            // Inference / single-sample: input-independent running statistics.
-            var meanRow = _runningMean.Reshape(new[] { 1, _numFeatures });
-            var varRow = _runningVar.Reshape(new[] { 1, _numFeatures });
-            var centered = engine.TensorAdd(input, engine.TensorMultiplyScalar(meanRow, minusOne));
-            var std = engine.TensorSqrt(engine.TensorAddScalar(varRow, eps));
-            normalized = engine.TensorDivide(centered, std);
+            // Hoffer et al. 2017 as in the TabNet reference: torch.chunk(x, ceil(n / virtualBatchSize)), whose chunks hold
+            // ceil(n / chunks) rows and the last one the rest. Each is normalized alone and moves the running statistics once.
+            int chunks = _virtualBatchSize > 0 ? Math.Max(1, (batchSize + _virtualBatchSize - 1) / _virtualBatchSize) : 1;
+            int size = Math.Max(1, (batchSize + chunks - 1) / chunks);
+            int full = batchSize / size, rest = batchSize - full * size;
+            normalized = NormalizeChunks(rest == 0 ? input : engine.TensorNarrow(input, 0, 0, full * size), full, size);
+            if (rest > 0)
+                normalized = engine.TensorConcatenate(
+                    new[] { normalized, NormalizeChunks(engine.TensorNarrow(input, 0, full * size, rest), 1, rest) }, axis: 0);
         }
 
         // Scale/shift by the learnable gamma/beta (broadcast over the batch), on the tape
         var scaled = engine.TensorMultiply(normalized, _gamma.Reshape(new[] { 1, _numFeatures }));
         return engine.TensorAdd(scaled, _beta.Reshape(new[] { 1, _numFeatures }));
+    }
+
+    // rows: [chunks * size, features], consecutive chunks of equal size.
+    private Tensor<T> NormalizeChunks(Tensor<T> rows, int chunks, int size)
+    {
+        if (size < 2) return NormalizeWithRunningStatistics(rows);
+        var engine = Engine;
+        var grouped = engine.Reshape(rows, new[] { chunks, size, _numFeatures });
+        var mean = engine.ReduceMean(grouped, new[] { 1 }, keepDims: true);
+        var centered = engine.TensorSubtract(grouped, mean);
+        var variance = engine.ReduceMean(engine.TensorMultiply(centered, centered), new[] { 1 }, keepDims: true);
+        for (int chunk = 0; chunk < chunks; chunk++)
+            UpdateRunningStatistics(engine.TensorNarrow(mean, 0, chunk, 1), engine.TensorNarrow(variance, 0, chunk, 1), size);
+        var deviation = engine.TensorSqrt(engine.TensorAddScalar(variance, NumOps.FromDouble(_epsilon)));
+        return engine.Reshape(engine.TensorDivide(centered, deviation), new[] { chunks * size, _numFeatures });
+    }
+
+    private Tensor<T> NormalizeWithRunningStatistics(Tensor<T> rows)
+    {
+        var engine = Engine;
+        var deviation = engine.TensorSqrt(engine.TensorAddScalar(_runningVar.Reshape(new[] { 1, _numFeatures }), NumOps.FromDouble(_epsilon)));
+        return engine.TensorDivide(engine.TensorSubtract(rows, _runningMean.Reshape(new[] { 1, _numFeatures })), deviation);
     }
 
     private void UpdateRunningStatistics(Tensor<T> meanRow, Tensor<T> varRow, int sampleCount)

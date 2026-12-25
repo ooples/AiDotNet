@@ -240,7 +240,8 @@ internal sealed class DomainDiscretizer<T>
 
     /// <summary>
     /// Rejects a half-specified domain (only one of the bounds) and, for numeric columns, an upper bound
-    /// below its lower bound. Either would leave part of the domain to the private data or make it empty.
+    /// below its lower bound. Either would leave part of the domain to the private data or make it empty. Numeric
+    /// bounds and the distance between them must also be finite.
     /// </summary>
     private static void ValidateBounds(Vector<T>? lowerBounds, Vector<T>? upperBounds,
         IReadOnlyList<ColumnMetadata> columns, int d)
@@ -257,6 +258,16 @@ internal sealed class DomainDiscretizer<T>
         }
 
         var engine = AiDotNetEngine.Current;
+        // A bound that is infinite or NaN makes the width so too, and a comparison with NaN is false.
+        var width = engine.TensorAbs(engine.TensorSubtract(
+            Tensor<T>.FromVector(upperBounds), Tensor<T>.FromVector(lowerBounds)).Cast<double>());
+        var finite = engine.TensorLessThan(width, double.MaxValue).ToArray();
+        int unusable = Enumerable.Range(0, d).Where(j => !columns[j].IsCategorical && finite[j] == 0).DefaultIfEmpty(-1).First();
+        if (unusable >= 0)
+        {
+            throw new ArgumentException($"Column {unusable} must have finite numeric bounds and span.", "DomainUpperBounds");
+        }
+
         var numeric = new Tensor<T>(new[] { d });
         for (int j = 0; j < d; j++)
         {

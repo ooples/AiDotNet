@@ -8265,7 +8265,7 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                 AiDotNet.Tests.UnitTests.Finance.DeepFactorReferenceTests.AssertDatasetOption<T>(GetType(), option);
                 return;
             }
-            input = CreateRandomTensor(EffectiveInputShape, rng);
+            input = OptionSensitivityFixtureSetup.WithCategoryCodes(shapeProbe, CreateRandomTensor(EffectiveInputShape, rng));
             target = CreateLossCompatibleTarget(shapeProbe, ShapeCheckedOutputShape, rng);
             controlGroup = OptionSensitivityFixtureSetup.ResolveEffectiveControlGroup(shapeProbe, option, steps);
             hasReplaceableDefaults = OptionSensitivityFixtureSetup.UseConstructorDefaults(shapeProbe);

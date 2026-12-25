@@ -17310,13 +17310,14 @@ public static partial class LayerHelper<T>
             yield return new TransformerEncoderLayer<T>(numHeads, feedForwardDimension ?? (hiddenDimension * 4));
         }
 
-        // One vector per sample before the MLP. The head used to run per feature-token, so the model returned
-        // [batch, features, classes] and could not train against a [batch, classes] target. The paper (Huang et
-        // al. 2020, section 2) concatenates the contextual embeddings instead; measured here, concatenation gives
-        // the head a features x hidden fan-in (1280 at the defaults) and the first Adam steps overshoot (loss
-        // 0.45 -> 2.94 before settling), while the token mean keeps the fan-in at hidden and converges smoothly
-        // (the FT-Transformer-style per-sample readout). Pooling with a single output trains normally.
-        yield return new GlobalPoolingLayer<T>(PoolingType.Average);
+        // One vector per row for the MLP. For classes the column vectors stay side by side, as in the paper (Huang et
+        // al. 2020, section 2): their average mixes up which column a value came from. For numeric targets the average
+        // stays, because with few rows the wide vector fits the training rows and predicts new ones worse.
+        bool classTargets = architecture.TaskType is NeuralNetworkTaskType.BinaryClassification
+            or NeuralNetworkTaskType.MultiClassClassification or NeuralNetworkTaskType.MultiLabelClassification
+            or NeuralNetworkTaskType.SequenceClassification;
+        if (classTargets) yield return new FlattenLayer<T>();
+        else yield return new GlobalPoolingLayer<T>(PoolingType.Average);
 
         // MLP head (GELU projection -> output, no dropout). A ReLU projection + dropout here drove the
         // output layer into a dead/bias-only state during training; the smooth GELU keeps the head's units
@@ -17327,67 +17328,44 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default layers for a GANDALF (Gated Additive Neural Decision Forest) model.
+    /// Creates the layers of GANDALF: the feature encoder, the gated stages, the linear head with its offset, and the
+    /// activation of the task.
     /// </summary>
-    /// <param name="architecture">The neural network architecture configuration.</param>
-    /// <param name="numFeatures">Number of input features.</param>
-    /// <param name="outputSize">Number of output dimensions.</param>
-    /// <param name="numTrees">Number of soft decision trees in the ensemble (default: 20).</param>
-    /// <param name="treeDepth">Depth of each decision tree (default: 6).</param>
-    /// <param name="gatingHiddenDim">Hidden dimension for gating network (default: 128).</param>
-    /// <param name="numGatingLayers">Number of gating network hidden layers (default: 2).</param>
-    /// <param name="leafDimension">Output dimension per leaf node (default: 1).</param>
-    /// <param name="temperature">Temperature for soft tree decisions (default: 1.0).</param>
-    /// <param name="useBatchNorm">Whether to use batch normalization (default: true).</param>
-    /// <param name="dropoutRate">Dropout rate for regularization (default: 0.1).</param>
-    /// <returns>A collection of layers forming the GANDALF network.</returns>
+    /// <param name="architecture">The network architecture, which gives the number of columns, the outputs and the task.</param>
+    /// <param name="options">The settings, or null for the authors' defaults.</param>
+    /// <returns>The layers in order.</returns>
     /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> GANDALF combines learned feature gating with soft decision trees:
-    ///
-    /// 1. **Gating Network**: Learns which features are important for each prediction
-    ///    - Multiple fully connected layers with ReLU activation
-    ///    - Final sigmoid layer produces [0,1] importance weights per feature
-    ///
-    /// 2. **Soft Decision Tree Ensemble**: Trees with differentiable splits
-    ///    - Each tree has learnable split weights and leaf values
-    ///    - "Soft" decisions allow partial paths (differentiable for backprop)
-    ///
-    /// 3. **Output Projection**: Aggregates tree outputs to final prediction
-    /// </para>
-    /// <para>
-    /// Reference: "GANDALF: Gated Adaptive Network for Deep Automated Learning of Features" (2022)
-    /// </para>
+    /// Joseph and Raj 2022, "GANDALF: Gated Adaptive Network for Deep Automated Learning of Features", as in the authors'
+    /// <c>pytorch_tabular</c> package.
+    /// <para><b>For Beginners:</b> The encoder turns a table row into numbers. Each stage learns which features to
+    /// combine and how much of the previous result to keep. The final layers turn that result into a prediction.</para>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultGANDALFLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        int numFeatures = 50,
-        int outputSize = 1,
-        int numTrees = 20,
-        int treeDepth = 6,
-        int gatingHiddenDim = 128,
-        int numGatingLayers = 2,
-        int leafDimension = 1,
-        double temperature = 1.0,
-        bool useBatchNorm = true,
-        double dropoutRate = 0.1)
+        NeuralNetworkArchitecture<T> architecture, AiDotNet.Models.Options.GANDALFOptions<T>? options = null)
     {
-        // GANDALF (Joseph & Raj 2022) is a stack of Gated Feature Learning Units (GFLUs) — NOT a
-        // soft-decision-tree ensemble (that is NODE). Each GFLU does learnable softmax feature
-        // selection + a GLU-gated transformation + a gated residual update of the running
-        // representation, so later stages build hierarchically on earlier feature selections.
-        // GandalfGFLULayer encapsulates the whole stack and emits a [batch, numFeatures]
-        // representation; a linear head maps it to the prediction. (The earlier design — a sigmoid
-        // gating MLP feeding a stack of SoftTreeLayers — was a NODE-style tree ensemble mislabeled
-        // as GANDALF, and the trees crashed on unbatched input.)
-        //
-        // treeDepth doubles as the GFLU stage count (its default of 6 matches GANDALF's default
-        // n_stages); the tree-specific parameters are not used by the GFLU backbone.
-        int numStages = Math.Max(2, treeDepth);
-        yield return new GandalfGFLULayer<T>(numFeatures, numStages);
+        options ??= new AiDotNet.Models.Options.GANDALFOptions<T>();
+        int columns = architecture.CalculatedInputSize;
+        options.Validate(columns);
+        // Combine numeric columns with one learned vector per category value.
+        var encoder = new TabularFeatureEncoderLayer<T>(columns, options.CategoricalColumns, options.CategoricalCardinalities,
+            options.CategoricalEmbeddingDimensions, options.UseInputBatchNorm, options.VirtualBatchSize ?? 0, options.EmbeddingDropoutRate);
+        int features = encoder.FeatureColumns.Length;
+        yield return encoder;
 
-        // Linear prediction head (task-dependent output activation; linear for regression).
-        yield return new DenseLayer<T>(outputSize, GetTabularOutputActivation(architecture));
+        // The gates select features and update the representation at each stage.
+        yield return new GandalfGFLULayer<T>(features, options.NumStages, options.DropoutRate, options.InitialFeatureSparsity,
+            options.LearnSparsity);
+
+        // Project the learned features to one score per output and add the learned offset.
+        var head = new DenseLayer<T>(architecture.OutputSize, (IActivationFunction<T>)new IdentityActivation<T>(),
+            new KaimingNormalInitializationStrategy<T>(), BiasMode.Always);
+        head.ResolveFromShape(new[] { features });
+        yield return head;
+        yield return new OutputOffsetLayer<T>(architecture.OutputSize);
+
+        // Classification converts scores to probabilities. Regression uses the scores directly.
+        var activation = GetTabularOutputActivation(architecture);
+        if (activation is not IdentityActivation<T>) yield return new ActivationLayer<T>(activation);
     }
 
     /// <summary>
@@ -17425,50 +17403,33 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default layers for an AutoInt (Automatic Feature Interaction) model.
+    /// Creates the layers of AutoInt: one layer from the table to the raw scores, and the activation of the task.
     /// </summary>
-    /// <param name="architecture">The neural network architecture configuration.</param>
-    /// <param name="numFeatures">Number of input features.</param>
-    /// <param name="embeddingDimension">Embedding dimension for features.</param>
-    /// <param name="numHeads">Number of attention heads.</param>
-    /// <param name="numLayers">Number of interacting layers.</param>
-    /// <param name="numClasses">Number of output classes.</param>
-    /// <param name="dropoutRate">Dropout rate for regularization.</param>
-    /// <returns>A collection of layers forming the AutoInt network.</returns>
+    /// <param name="architecture">The network architecture, which gives the number of columns, the outputs and the task.</param>
+    /// <param name="options">The settings, or null for the paper's defaults.</param>
+    /// <returns>The layers in order.</returns>
+    /// <remarks>
+    /// Song et al. 2019, "AutoInt: Automatic Feature Interaction Learning via Self-Attentive Neural Networks".
+    /// <para><b>For Beginners:</b> A column can have a different meaning depending on the other values in its row.
+    /// AutoInt uses attention to learn which combinations of columns help predict the outcome.</para>
+    /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultAutoIntLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        int numFeatures = 50,
-        int embeddingDimension = 16,
-        int numHeads = 2,
-        int numLayers = 3,
-        int numClasses = 2,
-        double dropoutRate = 0.0,
-        IVectorActivationFunction<T>? hiddenVectorActivation = null)
+        NeuralNetworkArchitecture<T> architecture, AiDotNet.Models.Options.AutoIntOptions<T>? options = null)
     {
-        // Feature tokenization: embed each feature into its own learnable vector,
-        // producing a real [features, embedding] token sequence. AutoInt (Song et al.
-        // 2019) models feature interactions with multi-head self-attention over these
-        // per-feature embeddings — the prior single-Dense projection collapsed all
-        // features into one vector (length-1 attention, no interactions).
-        yield return new FeatureTokenizerLayer<T>(numFeatures, embeddingDimension);
+        options ??= new AiDotNet.Models.Options.AutoIntOptions<T>();
+        int columns = architecture.CalculatedInputSize;
+        options.Validate(columns);
+        // AutoInt embeds each column and learns interactions between them. Its prediction combines those
+        // interactions with the optional first-order and deep branches, all reading the same row.
+        yield return new AutoIntLayer<T>(columns, architecture.OutputSize, options.EmbeddingDimension, options.NumLayers,
+            options.NumHeads, options.AttentionDimension, options.CategoricalColumns, options.CategoricalCardinalities,
+            options.UseResidual, options.AttentionDropoutRate, options.EmbeddingDropoutRate, options.EmbeddingInitScale,
+            options.UseFirstOrderTerm, options.DeepHiddenDimensions, options.DeepDropoutRate,
+            options.UseDeepBatchNorm ? options.DeepBatchNormDecay : 0.0);
 
-        // Multi-head self-attention layers for feature interactions (residual + LN
-        // built in — keeps the attention stack trainable).
-        for (int i = 0; i < numLayers; i++)
-        {
-            yield return new TransformerEncoderLayer<T>(numHeads, embeddingDimension * 4);
-        }
-
-        // AutoInt (Song et al. 2019, Eq. 8) concatenates the interacting-layer outputs of all feature fields
-        // into one vector per row before the output layer; without it the head ran per feature token and the
-        // network returned [batch, features, outputs].
-        yield return new FlattenLayer<T>();
-
-        // MLP head (GELU readout; a ReLU head drives the output projection dead
-        // during training). Final activation is task-dependent.
-        yield return TabularHiddenDense(64, hiddenVectorActivation, new GELUActivation<T>());
-        yield return TabularHiddenDense(32, hiddenVectorActivation, new GELUActivation<T>());
-        yield return new DenseLayer<T>(numClasses, GetTabularOutputActivation(architecture));
+        // Apply the task's activation once, after summing the branches' scores.
+        var activation = GetTabularOutputActivation(architecture);
+        if (activation is not IdentityActivation<T>) yield return new ActivationLayer<T>(activation);
     }
 
     /// <summary>
@@ -17659,50 +17620,48 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default layers for an FT-Transformer (Feature Tokenizer + Transformer) model.
+    /// Creates the layers of an FT-Transformer: the feature tokenizer with its [CLS] token, the transformer blocks, and the
+    /// norm, ReLU and linear head that reads the [CLS] token.
     /// </summary>
-    /// <param name="architecture">The neural network architecture configuration.</param>
-    /// <param name="numFeatures">Number of input features.</param>
-    /// <param name="embeddingDimension">Embedding dimension for feature tokens.</param>
-    /// <param name="numHeads">Number of attention heads.</param>
-    /// <param name="numLayers">Number of transformer layers.</param>
-    /// <param name="numClasses">Number of output classes.</param>
-    /// <param name="dropoutRate">Dropout rate for regularization.</param>
-    /// <returns>A collection of layers forming the FT-Transformer network.</returns>
+    /// <param name="architecture">The network architecture, which gives the number of columns, the outputs and the task.</param>
+    /// <param name="options">The settings, or null for the authors' defaults.</param>
+    /// <returns>The layers in order.</returns>
+    /// <remarks>
+    /// Gorishniy et al. 2021, "Revisiting Deep Learning Models for Tabular Data", as in the authors'
+    /// <c>rtdl_revisiting_models</c> package.
+    /// <para><b>For Beginners:</b> Each column becomes a short list of numbers called a token. A separate token
+    /// gathers information from all the columns so the network can make a prediction for the row.</para>
+    /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultFTTransformerLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        int numFeatures = 50,
-        int embeddingDimension = 192,
-        int numHeads = 8,
-        int numLayers = 3,
-        int numClasses = 2,
-        double dropoutRate = 0.1)
+        NeuralNetworkArchitecture<T> architecture, AiDotNet.Models.Options.FTTransformerOptions<T>? options = null)
     {
-        // Feature tokenization: embed each feature into its OWN learnable vector,
-        // producing a real [features, embedding] token sequence (FT-Transformer,
-        // Gorishniy et al. 2021). Replaces the prior single-Dense projection that
-        // collapsed all features to one vector (length-1 attention, no real
-        // tokenization).
-        yield return new FeatureTokenizerLayer<T>(numFeatures, embeddingDimension);
+        options ??= new AiDotNet.Models.Options.FTTransformerOptions<T>();
+        int columns = architecture.CalculatedInputSize, width = options.EmbeddingDimension, tokens = columns + 1;
+        options.Validate(columns);
+        int compressed = options.KeyValueCompressionRatio is double ratio ? Math.Max((int)(tokens * ratio), 1) : 0;
 
-        // FT-Transformer appends a [CLS] token and predicts from its final representation (Gorishniy et
-        // al. 2021, section 3.3). The token order carries no meaning (no positional embedding), so the
-        // token is prepended and read back from the first position.
-        yield return new PrependCLSTokenLayer<T>(embeddingDimension);
+        // Embed the numeric and categorical values and put the row's [CLS] token first.
+        yield return new TabularTokenizerLayer<T>(columns, width, options.CategoricalColumns, options.CategoricalCardinalities,
+            prependClassToken: true, options.UseNumericalBias, options.UseCategoricalBias, options.EmbeddingInitScale);
 
-        // Transformer encoder blocks over the feature tokens (residual + layer norm
-        // built in — the ViT/BERT encoder block).
-        for (int i = 0; i < numLayers; i++)
+        // Attention mixes information across columns. Only the [CLS] output of the last block is needed.
+        for (int i = 0; i < options.NumLayers; i++)
         {
-            yield return new TransformerEncoderLayer<T>(numHeads, embeddingDimension * 4);
+            yield return new TabularTransformerBlockLayer<T>(width, options.NumHeads, options.FeedForwardDimension,
+                options.FeedForwardActivation, normalizeAttentionInput: i > 0 || !options.UsePreLayerNorm,
+                options.AttentionDropoutRate, options.FeedForwardDropoutRate, options.ResidualDropoutRate,
+                options.LayerNormEpsilon, compressed > 0 ? tokens : 0, compressed, options.ShareKeyValueCompression,
+                options.UsePreLayerNorm, firstTokenOnly: i == options.NumLayers - 1);
         }
 
+        // Read the [CLS] token and map it to the task's outputs through the prediction head.
         yield return new SequenceTokenSliceLayer<T>(SequenceTokenSliceLayer<T>.Position.First);
-
-        // GELU readout head (ViT/BERT-style; a ReLU + dropout head drives the output
-        // projection dead during training). Final activation is task-dependent.
-        yield return new DenseLayer<T>(embeddingDimension / 2, (IActivationFunction<T>)new GELUActivation<T>());
-        yield return new DenseLayer<T>(numClasses, GetTabularOutputActivation(architecture));
+        if (options.UsePreLayerNorm) yield return new LayerNormalizationLayer<T>(width, options.LayerNormEpsilon);
+        yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());
+        var head = new DenseLayer<T>(architecture.OutputSize, GetTabularOutputActivation(architecture),
+            new TorchDefaultInitializationStrategy<T>(), BiasMode.Always);
+        head.ResolveFromShape(new[] { width });
+        yield return head;
     }
 
     /// <summary>
