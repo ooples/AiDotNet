@@ -17256,13 +17256,14 @@ public static partial class LayerHelper<T>
             yield return new TransformerEncoderLayer<T>(numHeads, feedForwardDimension ?? (hiddenDimension * 4));
         }
 
-        // One vector per sample before the MLP. The head used to run per feature-token, so the model returned
-        // [batch, features, classes] and could not train against a [batch, classes] target. The paper (Huang et
-        // al. 2020, section 2) concatenates the contextual embeddings instead; measured here, concatenation gives
-        // the head a features x hidden fan-in (1280 at the defaults) and the first Adam steps overshoot (loss
-        // 0.45 -> 2.94 before settling), while the token mean keeps the fan-in at hidden and converges smoothly
-        // (the FT-Transformer-style per-sample readout). Pooling with a single output trains normally.
-        yield return new GlobalPoolingLayer<T>(PoolingType.Average);
+        // One vector per row for the MLP. For classes the column vectors stay side by side, as in the paper (Huang et
+        // al. 2020, section 2): their average mixes up which column a value came from. For numeric targets the average
+        // stays, because with few rows the wide vector fits the training rows and predicts new ones worse.
+        bool classTargets = architecture.TaskType is NeuralNetworkTaskType.BinaryClassification
+            or NeuralNetworkTaskType.MultiClassClassification or NeuralNetworkTaskType.MultiLabelClassification
+            or NeuralNetworkTaskType.SequenceClassification;
+        if (classTargets) yield return new FlattenLayer<T>();
+        else yield return new GlobalPoolingLayer<T>(PoolingType.Average);
 
         // MLP head (GELU projection -> output, no dropout). A ReLU projection + dropout here drove the
         // output layer into a dead/bias-only state during training; the smooth GELU keeps the head's units
