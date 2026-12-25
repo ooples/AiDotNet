@@ -73,6 +73,26 @@ public class ProphetReferenceTests
     }
 
     [Fact]
+    public void ForecastAfterLoading_StartsAtTheFirstInputTime()
+    {
+        // The first target is missing and the first gap differs, so the base cannot infer a regular time axis. Five
+        // rows with a target give a spacing of two, and the forecast begins at 99 + 6 * 2.
+        var options = new ProphetOptions<double, Matrix<double>, Vector<double>>
+        {
+            ChangepointCount = 0, YearlySeasonality = false, WeeklySeasonality = false, DailySeasonality = false,
+        };
+        var input = new Matrix<double>(new double[,] { { 99 }, { 102 }, { 104 }, { 106 }, { 108 }, { 110 } });
+        var history = new Vector<double>(new[] { double.NaN, 2.0, 4.1, 5.9, 8.1, 10.0 });
+        var model = new ProphetModel<double, Matrix<double>, Vector<double>>(options);
+        model.Train(input, history);
+        var expected = model.Predict(new Matrix<double>(new[,] { { 111.0 }, { 113.0 } }));
+
+        var restored = new ProphetModel<double, Matrix<double>, Vector<double>>(options);
+        restored.Deserialize(model.Serialize());
+        Assert.Equal(expected.ToArray(), restored.Forecast(history, 2).ToArray());
+    }
+
+    [Fact]
     public void AnomalyThreshold_BelongsToTheCurrentFit()
     {
         const int count = 42;

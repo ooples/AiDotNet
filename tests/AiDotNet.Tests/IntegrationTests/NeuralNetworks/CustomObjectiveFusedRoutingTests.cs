@@ -31,6 +31,61 @@ public class CustomObjectiveFusedRoutingTests
 {
     private const int Steps = 6;
 
+    [Theory(Timeout = 120000)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async System.Threading.Tasks.Task AStepThatIsCheckedOnTheTape_AdvancesRunningStateOnce(bool connected, bool verify)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var options = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
+        bool saved = options.EnableCompilation;
+        try
+        {
+            options.EnableCompilation = true;
+            var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+            var optimizer = NewOptimizer();
+            var input = new Tensor<float>(new[] { 1 }, new Vector<float>(new[] { 2f }));
+            var weight = new Tensor<float>(new[] { 1 }, new Vector<float>(new[] { 7f }));
+            var running = new Tensor<float>(new[] { 1 });
+            var request = new AiDotNet.Training.FusedTrainingStepRequest<float>
+            {
+                Layers = Array.Empty<ITrainableLayer<float>>(),
+                ExtraParameters = new[] { weight },
+                Input = input,
+                Target = input,
+                Forward = static x => x,
+                ComputeLoss = (prediction, _) =>
+                {
+                    running[0] += 1f;
+                    var value = engine.TensorMultiplyScalar(prediction, 0.5f);
+                    if (connected) value = engine.TensorAdd(value, engine.TensorMultiplyScalar(weight, 0f));
+                    return engine.ReduceSum(value, null);
+                },
+                StepState = () => new[] { running },
+                VerifyReplayAgreement = verify,
+                Optimizer = optimizer,
+            };
+
+            var stepper = new AiDotNet.Training.TapeTrainingStepper<float>(new object());
+            var log = AiDotNet.Training.EagerTrainingLog.Collect();
+            // The second step is the first replay, which VerifyReplayAgreement checks against the eager forward.
+            for (int step = 1; step <= 3; step++)
+            {
+                Assert.Equal(1f, stepper.Step(request));
+                Assert.True(stepper.LastStepFused, stepper.Session.LastMissReason);
+                Assert.Equal(1f, running[0]);
+            }
+            Assert.Equal(connected ? 0 : 3, log.StepsOfTrainingWithoutGradient);
+            Assert.Equal(7f, weight[0]);
+        }
+        finally
+        {
+            options.EnableCompilation = saved;
+        }
+    }
+
     public enum Objective { Arguments, CapturedTarget, CapturedScale, HostRead, HostReadOnStep3, StepNoise, StepIndices, CapturedTargetHostRead }
 
     private sealed class DeclaredHostReadLayer : ActivationLayer<float>

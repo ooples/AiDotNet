@@ -56,13 +56,13 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 
-    private static Adam Optimizer(int epochs = Epochs, double rate = Rate, bool halveEachEpoch = true, bool earlyStopping = false)
+    private static Adam Optimizer(int epochs = Epochs, double rate = Rate, bool halveEachEpoch = true, bool earlyStopping = false, bool adaptive = false)
         => new(null, new AdamOptions
         {
             InitialLearningRate = rate,
             MaxIterations = epochs,
             BatchSize = BatchSize,
-            UseAdaptiveLearningRate = false,
+            UseAdaptiveLearningRate = adaptive,
             UseEarlyStopping = earlyStopping,
             LearningRateScheduler = halveEachEpoch ? new StepLRScheduler(rate, stepSize: 1, gamma: 0.5) : null,
             SchedulerStepMode = SchedulerStepMode.StepPerEpoch,
@@ -588,12 +588,14 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         }
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task HyperparameterSearch_TunesTheModelsOwnOptimizer()
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HyperparameterSearch_TunesTheModelsOwnOptimizer(bool adaptive)
     {
         var space = new HyperparameterSearchSpace();
         space.AddContinuous("learning_rate", 1e-3, 2e-2);
-        var own = Optimizer(halveEachEpoch: false);
+        var own = Optimizer(halveEachEpoch: false, adaptive: adaptive);
         var (x, y) = Data();
 
         var result = await new Builder().ConfigureModel(Network(own))
@@ -609,7 +611,7 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         Assert.True(own.CurrentStep >= Epochs * StepsPerEpoch(false), $"{own.CurrentStep} steps after the search");
 
         // The returned network was trained as a build with the winning rate and no search trains it.
-        var direct = await new Builder().ConfigureModel(Network(Optimizer(rate: winner, halveEachEpoch: false)))
+        var direct = await new Builder().ConfigureModel(Network(Optimizer(rate: winner, halveEachEpoch: false, adaptive: adaptive)))
             .ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
         var searched = Weights(result);
         Assert.True(MaxDifference(searched, Weights(direct)) < 1e-6, "the winning rate did not train the returned network");
