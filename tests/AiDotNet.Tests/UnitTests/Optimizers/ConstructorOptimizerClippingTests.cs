@@ -1,7 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using AiDotNet.ComputerVision.Segmentation.Panoptic;
 using AiDotNet.DistributedTraining;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Forecasting.Foundation;
@@ -12,6 +15,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Engines.Optimization;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Video.Enhancement;
@@ -75,24 +79,108 @@ public sealed class ConstructorOptimizerClippingTests : IDisposable
             StreamingTrainingMode.ForceOff, networkNorm: networkNorm));
     }
 
-    [Fact]
-    public void CopiedAndClonedOptions_RememberWhetherTheNormWasAssigned()
+    /// <summary>An optimizer whose update reads the loss gets it from a streaming step, clipped or not.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StreamingStep_HandsTheOptimizerItsLoss(bool clips)
     {
-        var untouched = new FeedForwardNeuralNetworkOptions();
-        var assigned = new FeedForwardNeuralNetworkOptions { MaxGradNorm = 1.0 };
-        Assert.Equal(untouched.MaxGradNorm, assigned.MaxGradNorm);
-        Assert.False(untouched.MaxGradNormWasSet);
-        Assert.True(assigned.MaxGradNormWasSet);
-        Assert.False(Cloned(untouched).MaxGradNormWasSet);
-        Assert.True(Cloned(assigned).MaxGradNormWasSet);
+        var optimizer = new LossReadingSgd(new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
+        {
+            InitialLearningRate = LearningRate, UseAdaptiveLearningRate = false, EnableGradientClipping = clips,
+        });
+        using var network = new FeedForwardNeuralNetwork<double>(
+            new NeuralNetworkArchitecture<double>(
+                inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+                complexity: NetworkComplexity.Simple, inputSize: 3, outputSize: 1),
+            optimizer: optimizer, options: new FeedForwardNeuralNetworkOptions { Seed = 7 });
+        network.StreamingTraining = StreamingTrainingMode.ForceOn;
 
-        // A copy constructor assigns the property too.
-        Assert.False(new VoxelCNNOptions(new VoxelCNNOptions()).MaxGradNormWasSet);
-        Assert.True(new VoxelCNNOptions(new VoxelCNNOptions { MaxGradNorm = 1.0 }).MaxGradNormWasSet);
+        network.Train(new Tensor<double>(new[] { 1, 3 }, new Vector<double>(new[] { 1.0, 2.0, 3.0 })),
+            new Tensor<double>(new[] { 1, 1 }, new Vector<double>(new[] { 50.0 })));
+
+        Assert.NotEmpty(optimizer.Losses);
+        Assert.All(optimizer.Losses, loss => Assert.Equal(network.GetLastLoss(), loss));
+        Assert.True(network.GetLastLoss() > 1.0);
     }
 
-    private static FeedForwardNeuralNetworkOptions Cloned(FeedForwardNeuralNetworkOptions options)
-        => Assert.IsType<FeedForwardNeuralNetworkOptions>(AiDotNet.Models.CloneEngine.CopyConfiguration(options));
+    private sealed class LossReadingSgd : StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>
+    {
+        public LossReadingSgd(StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>> options)
+            : base(null, options)
+        {
+        }
+
+        public List<double> Losses { get; } = new();
+
+        protected override void StepCore(TapeStepContext<double> context)
+        {
+            Losses.Add(context.Loss);
+            base.StepCore(context);
+        }
+    }
+
+    /// <summary>
+    /// Every way to copy options, for every options type that has the shared norm. A copy that marks an untouched norm as
+    /// assigned would make the network clip at 1 whatever its optimizer states.
+    /// </summary>
+    [Fact]
+    public void EveryCopyOfOptions_RemembersWhetherTheNormWasAssigned()
+    {
+        var types = typeof(NeuralNetworkOptions).Assembly.GetTypes()
+            .Where(type => type is { IsClass: true, IsAbstract: false } && typeof(NeuralNetworkOptions).IsAssignableFrom(type))
+            .Where(type => type.GetGenericArguments().Length < 2)
+            .Select(type => type.IsGenericTypeDefinition ? type.MakeGenericType(typeof(double)) : type)
+            .Where(type => type.GetConstructor(Type.EmptyTypes) is not null && SharedNorm(type) is not null)
+            .ToList();
+        Assert.True(types.Count > 100, $"Only {types.Count} options types were found.");
+
+        var wrong = new List<string>();
+        foreach (var type in types)
+        {
+            var untouched = Create(type);
+            var assigned = Create(type);
+            SharedNorm(type)!.SetValue(assigned, 1.0);
+            foreach (var (way, copy) in Copies(untouched))
+                if (copy.MaxGradNormWasSet != untouched.MaxGradNormWasSet) wrong.Add($"{type.Name}, {way}, untouched");
+            // Some copy constructors drop the norm altogether, whatever it is, so this asks the ways that carry it.
+            foreach (var (way, copy) in Copies(assigned).Where(copy => copy.Way != "copy constructor"))
+                if (!copy.MaxGradNormWasSet) wrong.Add($"{type.Name}, {way}, assigned");
+        }
+
+        Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ODISE_HandsItsInnerOptions_WhetherTheNormWasAssigned(bool assigned)
+    {
+        var options = new ODISEOptions();
+        if (assigned) options.MaxGradNorm = 1.0;
+        Assert.Equal(assigned, ODISE<double>.SegmentationOptions(options).MaxGradNormWasSet);
+    }
+
+    private static NeuralNetworkOptions Create(Type type)
+        => Assert.IsAssignableFrom<NeuralNetworkOptions>(Activator.CreateInstance(type));
+
+    /// <summary>The norm that remembers its assignment; some options types declare their own instead.</summary>
+    private static PropertyInfo? SharedNorm(Type type)
+    {
+        var norm = type.GetProperties().FirstOrDefault(property => property.Name == "MaxGradNorm");
+        return norm?.DeclaringType == typeof(ModelHyperparameterOptions) || norm?.DeclaringType == typeof(NeuralNetworkDefaultOptions)
+            ? norm : null;
+    }
+
+    private static IEnumerable<(string Way, NeuralNetworkOptions Copy)> Copies(NeuralNetworkOptions source)
+    {
+        var type = source.GetType();
+        yield return ("configuration copy", (NeuralNetworkOptions)AiDotNet.Models.CloneEngine.CopyConfiguration(source));
+        if (type.GetConstructor(new[] { type }) is { } copyConstructor)
+            yield return ("copy constructor", (NeuralNetworkOptions)copyConstructor.Invoke(new object[] { source }));
+        if (type.GetMethod("Clone", Type.EmptyTypes) is { } clone && clone.Invoke(source, null) is NeuralNetworkOptions cloned)
+            yield return ("Clone", cloned);
+    }
 
     [Fact(Timeout = 120000)]
     public async Task ShardedTraining_ClipsByTheNormOfAllTheGradients()
@@ -148,7 +236,11 @@ public sealed class ConstructorOptimizerClippingTests : IDisposable
             var before = network.GetParameters().ToArray();
             network.Train(tokens, labels);
             var after = network.GetParameters().ToArray();
-            AssertClose(5.0, Math.Sqrt(before.Zip(after, (x, y) => (y - x) * (y - x)).Sum()) / LearningRate);
+            double applied = Math.Sqrt(before.Zip(after, (x, y) => (y - x) * (y - x)).Sum()) / LearningRate;
+            // Without the CRF the gradient is smaller than 5, so the optimizer leaves it as it is. The network's own clip
+            // would have cut it to 1.
+            if (useCrf) AssertClose(5.0, applied);
+            else Assert.InRange(applied, 1.5, 5.0);
         }
         finally
         {
@@ -251,6 +343,10 @@ public sealed class ConstructorOptimizerClippingTests : IDisposable
             var before = network.GetParameters().ToArray();
             network.Train(input, target);
             var after = network.GetParameters().ToArray();
+            string route = streaming == StreamingTrainingMode.ForceOn ? "memory-bounded streaming (optimizer-in-backward)"
+                : compile ? "compiled fused plan" : "eager tape";
+            Assert.True(network.LastTrainingRoute == route,
+                $"Expected '{route}', took '{network.LastTrainingRoute}' ({network.LastFusedGateMissReason}).");
 
             double squared = 0.0;
             for (int i = 0; i < before.Length; i++)

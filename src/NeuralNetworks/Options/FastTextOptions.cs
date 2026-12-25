@@ -31,6 +31,7 @@ public class FastTextOptions : EmbeddingModelOptions
         MaxNgramLength = 6;
         EmbeddingDimension = 100;
         MaxSequenceLength = 512;
+        MaxGradNorm = 1.0;
     }
 
 

@@ -28,6 +28,7 @@ public class GloVeOptions : EmbeddingModelOptions
         VocabSize = 10000;
         EmbeddingDimension = 100;
         MaxSequenceLength = 512;
+        MaxGradNorm = 1.0;
     }
 
     /// <summary>

@@ -17840,11 +17840,13 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     if (sources[i] is { } p) TensorScope.Detach(p);
                 var sourceSet = new HashSet<Tensor<T>>(sources, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
 
+                // The optimizer's step gets this step's loss, as on the clipped paths.
+                LastLoss = lossTensor.Length > 0 ? lossTensor[0] : NumOps.Zero;
                 using (TensorScope.Suspend())
                 {
                     if (streamingOptimizer is Training.IStagedClippingStreamingOptimizer<T> stagedOpt)
                     {
-                        stagedOpt.ConfigureStagedClipping(null, 0.0, 0.0, 0.0, null, null, NumOps.Zero);
+                        stagedOpt.ConfigureStagedClipping(null, 0.0, 0.0, 0.0, null, null, LastLoss);
                         stagedOpt.RegisterStepParameterOrder(sources);
                     }
                     activeStreamingOptForAbort = streamingOptimizer;
@@ -17924,7 +17926,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     _activeCheckpointSegmentFlush = null;
                 }
 
-                LastLoss = lossTensor.Length > 0 ? lossTensor[0] : NumOps.Zero;
                 using (TensorScope.Suspend())
                 {
                     streamingOptimizer.EndStep();
@@ -21842,7 +21843,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             ReportsRetainedOutputOutcome = Training.TapeTrainingStepper<T>.ReportsRetainedOutputOutcome(opt),
 
             RegularizeGradients = isDistributed ? OptimizerRegularizer(opt) : null,
-            ModelGradientClip = isDistributed && clipCustomObjective ? StepMaxGradNorm(opt) : 0.0,
+            // The reduced gradients are clipped by ClipCustomObjectiveNorm, which asks who decides and measures the norm either way.
+            ModelGradientClip = isDistributed && clipCustomObjective ? EffectiveMaxGradNormValue : 0.0,
             // An armed probe only ever ADDS questions: its tensors are differentiated, never updated.
             GradientSources = probe is not null && probe.Requested.Count > 0
                 ? parameters =>

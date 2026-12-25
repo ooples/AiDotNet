@@ -29,6 +29,7 @@ public class Word2VecOptions : EmbeddingModelOptions
         WindowSize = 5;
         MaxSequenceLength = 512;
         Type = Word2VecType.SkipGram;
+        MaxGradNorm = 1.0;
     }
 
 

@@ -447,7 +447,6 @@ public partial class Upscale4KAgent<T> : VideoSuperResolutionBase<T>, ITrainingO
                 UseAdaptiveLearningRate = false,
                 UseAdaptiveBetas = false,
                 UseAMSGrad = false,
-                EnableGradientClipping = false,
             });
         }
         var verified = PaperOptimizerFactory.VerifyHandBuilt(this, optimizer, expert.Name);

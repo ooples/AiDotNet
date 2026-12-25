@@ -158,7 +158,9 @@ public class SacActorCriticReachabilityTests
             var optimizer = new StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(null,
                 new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
                 {
-                    InitialLearningRate = 0.1, UseAdaptiveLearningRate = false, EnableGradientClipping = false
+                    InitialLearningRate = 0.1, UseAdaptiveLearningRate = false,
+                    // Stated here: a supplied optimizer that does not clip leaves the default norm out of a custom step.
+                    EnableGradientClipping = true, GradientClippingMethod = GradientClippingMethod.ByNorm, MaxGradientNorm = 1,
                 });
             TrainCustomTapeStep(external, external,
                 x => Engine.TensorAdd(Engine.TensorMultiplyScalar(LayerParameter, 3),
