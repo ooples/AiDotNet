@@ -1,5 +1,8 @@
+using System.Threading.Tasks;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 
 namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
@@ -29,6 +32,23 @@ public class GRUNeuralNetworkTests : NeuralNetworkModelTestBase<float>
     // (trainMSE ≫ 10·testMSE) still trips it.
     protected override double TrainingErrorMultiplier => 10.0;
 
+    private bool _withoutDropout;
+
     protected override INeuralNetworkModel<float> CreateNetwork()
-        => new GRUNeuralNetwork<float>();
+        => _withoutDropout
+            ? new GRUNeuralNetwork<float>(new NeuralNetworkArchitecture<float>(
+                inputType: InputType.OneDimensional,
+                taskType: NeuralNetworkTaskType.Regression,
+                inputSize: 128,
+                outputSize: 1), options: new GRUOptions { DropoutRate = 0.0 })
+            : new GRUNeuralNetwork<float>();
+
+    // The default dropout of 0.2 keeps the one-sample loss moving between about 1e-5 and 1e-1, so a first step that happens
+    // to land near the target beats step 100 in about one run in four. Without it the loss falls to about 1e-6.
+    [ScaledFact(180000)]
+    public override Task LossStrictlyDecreasesOnMemorizationTask()
+    {
+        _withoutDropout = true;
+        return base.LossStrictlyDecreasesOnMemorizationTask();
+    }
 }
