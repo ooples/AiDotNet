@@ -148,6 +148,9 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
             throw new ArgumentException(
                 $"DeepAR covariate contract violated: with CovariateSize={cov}, x must be [{n}, >={cov}] (one covariate row per series index), " +
                 $"but got [{x?.Rows ?? 0}, {x?.Columns ?? 0}].");
+        // A signed series (differences, returns, one whose trend was taken out) has windows whose 1 + mean(z) is
+        // zero or negative, which no likelihood can be scaled by.
+        _network.ScalesByMagnitude = true;
         _trainingSeries = y.Clone();
         ModelParameters = new Vector<T>(1);
         ModelParameters[0] = NumOps.FromDouble(n);
@@ -554,7 +557,7 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
 
     /// <inheritdoc />
     /// <remarks>The network's parameters are saved by the base through the registered layers; this adds the training
-    /// series and the covariate and age standardization.</remarks>
+    /// series, the covariate and age standardization, and which scale the weights were trained with.</remarks>
     protected override void SerializeCore(BinaryWriter writer)
     {
         writer.Write(_trainingSeries.Length);
@@ -567,9 +570,16 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
         }
         writer.Write(_ageMean);
         writer.Write(_ageStd);
+        writer.Write(ScaleMarker);
+        writer.Write(_network.ScalesByMagnitude ? 1 : 0);
     }
 
+    // Precedes the scale written after the age standardization ("DARS").
+    internal const int ScaleMarker = 0x44415253;
+
     /// <inheritdoc />
+    /// <remarks>A payload that does not name its scale was trained with 1 + mean(z) and keeps it, so a saved model
+    /// forecasts what it did when it was saved.</remarks>
     protected override void DeserializeCore(BinaryReader reader)
     {
         int length = reader.ReadInt32();
@@ -585,5 +595,7 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
         }
         _ageMean = reader.ReadDouble();
         _ageStd = reader.ReadDouble();
+        _network.ScalesByMagnitude = reader.BaseStream.Length - reader.BaseStream.Position >= 2 * sizeof(int)
+            && reader.ReadInt32() == ScaleMarker && reader.ReadInt32() == 1;
     }
 }
