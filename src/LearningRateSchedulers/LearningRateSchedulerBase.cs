@@ -116,6 +116,18 @@ public abstract class LearningRateSchedulerBase : ILearningRateScheduler
         };
     }
 
+    /// <summary>
+    /// A copy of <paramref name="scheduler"/> at its present position, so that stepping one leaves the other where it is.
+    /// A scheduler type from outside this library is returned as it is: whether its state can be copied is not known.
+    /// </summary>
+    internal static ILearningRateScheduler IndependentCopy(ILearningRateScheduler scheduler)
+        => scheduler is LearningRateSchedulerBase own && own.GetType().Assembly == typeof(LearningRateSchedulerBase).Assembly
+            ? own.CopyAtPosition()
+            : scheduler;
+
+    /// <summary>The copy <see cref="IndependentCopy"/> makes. A schedule that holds other schedules copies them too.</summary>
+    private protected virtual LearningRateSchedulerBase CopyAtPosition() => (LearningRateSchedulerBase)MemberwiseClone();
+
     /// <inheritdoc/>
     public virtual void LoadState(Dictionary<string, object> state)
     {

@@ -33,7 +33,7 @@ public class RelationalGCNPaperTests
     }
 
     private static RelationalGCN<double> CreateModel(
-        Tensor<double> adjacency,
+        Tensor<double>? adjacency,
         int numNodes,
         int hiddenDimension,
         int numLayers,
@@ -111,6 +111,30 @@ public class RelationalGCNPaperTests
         var actual = next.ToArray();
         for (int i = 0; i < expected.Length; i++)
             Assert.Equal(expected[i], actual[i], Tolerance);
+    }
+
+    /// <summary>
+    /// Without a graph the model draws its own. Its edges must have weight 1: with rows that already sum to 1, averaging
+    /// and adding the neighbors are the same, and <see cref="RelationalGCNOptions{T}.Aggregation"/> has no effect.
+    /// </summary>
+    [Fact]
+    public void The_default_graph_tells_mean_from_sum()
+    {
+        double[] Propagate(RelationalAggregation aggregation)
+        {
+            using var model = CreateModel(null, numNodes: 40, hiddenDimension: 1, numLayers: 1, aggregation: aggregation,
+                useBasis: false, useSelfLoop: false);
+            Fill(model.RelationalWeightTensors[0], 1, 1);
+            return model.ApplyRelationalLayer(Tensor<double>.CreateDefault(new[] { 40, 1 }, 1.0), 0).ToArray();
+        }
+
+        // Every node state is 1, so a sum counts a node's edges and a mean counts the relations that have any.
+        double[] sums = Propagate(RelationalAggregation.Sum);
+        double[] means = Propagate(RelationalAggregation.Mean);
+        Assert.All(sums, sum => Assert.Equal(Math.Round(sum), sum, Tolerance));
+        Assert.All(means, mean => Assert.Contains(new[] { 0.0, 1.0, 2.0 }, whole => Math.Abs(whole - mean) < Tolerance));
+        Assert.All(sums.Zip(means, (sum, mean) => sum - mean), gap => Assert.True(gap > -Tolerance));
+        Assert.True(sums.Max() > 2.5);
     }
 
     /// <summary>
