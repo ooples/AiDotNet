@@ -9491,7 +9491,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputSize: 32, outputSize: 9), " +
-                    "new AiDotNet.NER.Options.SpanBasedNEROptions { HiddenDimension = 32, " +
+                    "new AiDotNet.NER.Options.BiaffineNEROptions { HiddenDimension = 32, " +
                     "NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
                     "NumLabels = 9, MaxSequenceLength = 12, MaxSpanLength = 3, " +
                     "SpanEmbeddingDimension = 32, " +
