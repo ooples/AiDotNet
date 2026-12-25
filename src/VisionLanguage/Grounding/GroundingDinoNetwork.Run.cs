@@ -14,7 +14,7 @@ internal sealed partial class GroundingDinoNetwork<T>
             throw new ArgumentException("One id row and one mask row per image.", nameof(inputIds));
 
         // Text: phrase masks and positions, truncated to the head's width, through BERT and the projection.
-        var (selfMask, positions) = PhraseMasks(inputIds);
+        var (selfMask, positions) = PhraseMasks(inputIds, includeDelimiterPosition: c.EfficientEnhancer);
         int l = Math.Min(inputIds.GetLength(1), c.MaxTextLength);
         int[,] Cut(int[,] x) { var r = new int[b, l]; for (int i = 0; i < b; i++) for (int j = 0; j < l; j++) r[i, j] = x[i, j]; return r; }
         var ids = Cut(inputIds);
@@ -40,7 +40,7 @@ internal sealed partial class GroundingDinoNetwork<T>
         var starts = new int[c.Levels];
         int tokens = 0;
         for (int level = 0; level < c.Levels; level++) { starts[level] = tokens; tokens += shapes[level].Item1 * shapes[level].Item2; }
-        var levelTable = _engine.Reshape(Value(LevelEmbedding), new[] { c.Levels, c.Dim });
+        var levelTable = LevelEmbedding is null ? null : _engine.Reshape(Value(LevelEmbedding), new[] { c.Levels, c.Dim });
         var sources = new List<Tensor<T>>();
         var positionParts = new List<Tensor<T>>();
         for (int level = 0; level < c.Levels; level++)
@@ -51,11 +51,16 @@ internal sealed partial class GroundingDinoNetwork<T>
             var tableValues = new double[h * w * c.Dim];
             for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) for (int d = 0; d < c.Dim; d++) tableValues[(y * w + x) * c.Dim + d] = sine[d, y, x];
             var table = new Tensor<T>(ConversionsHelper.FromDoubles<T>(tableValues), new[] { 1, h * w, c.Dim });
-            var levelRow = _engine.Reshape(_engine.TensorSlice(levelTable, new[] { level, 0 }, new[] { 1, c.Dim }), new[] { 1, 1, c.Dim });
-            positionParts.Add(_engine.TensorBroadcastTo(_engine.TensorAdd(table, _engine.TensorBroadcastTo(levelRow, new[] { 1, h * w, c.Dim })), new[] { b, h * w, c.Dim }));
+            if (levelTable is not null)
+            {
+                var levelRow = _engine.Reshape(_engine.TensorSlice(levelTable, new[] { level, 0 }, new[] { 1, c.Dim }), new[] { 1, 1, c.Dim });
+                table = _engine.TensorAdd(table, _engine.TensorBroadcastTo(levelRow, new[] { 1, h * w, c.Dim }));
+            }
+            positionParts.Add(_engine.TensorBroadcastTo(table, new[] { b, h * w, c.Dim }));
         }
-        var vision = _engine.TensorConcatenate(sources.ToArray(), 1);                                              // [B, S, D]
-        var visionPosition = _engine.TensorConcatenate(positionParts.ToArray(), 1);
+        // [B, S, D]: every level's tokens, or the coarsest level's alone with the efficient enhancer.
+        var vision = c.EfficientEnhancer ? sources[^1] : _engine.TensorConcatenate(sources.ToArray(), 1);
+        var visionPosition = c.EfficientEnhancer ? positionParts[^1] : _engine.TensorConcatenate(positionParts.ToArray(), 1);
 
         // Encoder reference points: every token's own normalized centre, on every level.
         var referenceValues = new double[b * tokens * c.Levels * 2];
@@ -100,13 +105,24 @@ internal sealed partial class GroundingDinoNetwork<T>
             text = Rows(layer.TextNormBefore, _engine.TensorAdd(text, Attend(layer.TextAttention, tq, tq, text, textSelfBias)));
             text = Rows(layer.TextNormAfter, _engine.TensorAdd(text, Rows(layer.TextFc2, _engine.ReLU(Rows(layer.TextFc1, text)))));
             if (first) Record("enhancer0", text);
-            var attended = Sample(layer.ImageAttention, _engine.TensorAdd(vision, visionPosition), vision, encoderReference, shapes, starts);
+            var imageQuery = _engine.TensorAdd(vision, visionPosition);
+            var attended = layer.ImageAttention is not null
+                ? Sample(layer.ImageAttention, imageQuery, vision, encoderReference, shapes, starts)
+                : Attend(layer.ImageSelfAttention ?? throw new InvalidOperationException("The enhancer layer has no image attention."),
+                    imageQuery, imageQuery, vision, null);
             vision = Rows(layer.ImageNorm, _engine.TensorAdd(vision, Dropout(attended, c.Dropout)));
             var ffn = Rows(layer.ImageFc2, _engine.ReLU(Rows(layer.ImageFc1, vision)));
             vision = Rows(layer.ImageFinalNorm, _engine.TensorAdd(vision, Dropout(ffn, c.Dropout)));
             if (first) Record("deformable0", vision);
         }
 
+        if (ScaleFusion is not null)
+        {
+            var (h, w) = shapes[^1];
+            maps[^1] = _engine.Reshape(_engine.TensorPermute(vision, new[] { 0, 2, 1 }), new[] { b, c.Dim, h, w });
+            vision = _engine.TensorConcatenate(ScaleFusion.Forward(maps).Select(m => _engine.TensorPermute(
+                _engine.Reshape(m, new[] { b, c.Dim, m.Shape[2] * m.Shape[3] }), new[] { 0, 2, 1 })).ToArray(), 1);
+        }
         Record("encoder_vision", vision);
         Record("encoder_text", text);
         // Language-guided query selection (two-stage): score every encoder token against the text and keep the best.
@@ -115,28 +131,7 @@ internal sealed partial class GroundingDinoNetwork<T>
         var coordinateLogits = _engine.TensorAdd(Mlp(EncoderBoxHead, objectQuery), proposals);
         int queries = Math.Min(c.Queries, tokens);
         var maxima = _engine.ReduceMax(encoderClass, new[] { 2 }, keepDims: false, out _);
-        var selectedRowIndices = AiDotNet.Training.CompiledStepHostValue<T>.Compute(
-            "GroundingDinoQuerySelect",
-            new[] { maxima },
-            new[] { b * queries },
-            (inputs, outputIndices) =>
-            {
-                var maxValues = inputs[0].Cast<double>().ToArray();
-                var rowBuffer = new double[b * queries];
-                for (int i = 0; i < b; i++)
-                {
-                    int rowBase = i * tokens;
-                    var order = Enumerable.Range(0, tokens)
-                        .OrderByDescending(t => maxValues[rowBase + t])
-                        .ThenBy(t => t)
-                        .Take(queries)
-                        .ToArray();
-                    for (int q = 0; q < queries; q++)
-                        rowBuffer[i * queries + q] = rowBase + order[q];
-                }
-                var typedIndices = new Tensor<double>(new[] { b * queries }, new Vector<double>(rowBuffer)).Cast<T>();
-                typedIndices.AsSpan().CopyTo(outputIndices.AsWritableSpan());
-            });
+        var selectedRowIndices = SelectQueries(maxima, b, tokens, queries);
         var target = _engine.TensorBroadcastTo(_engine.Reshape(_engine.TensorSlice(_engine.Reshape(Value(QueryEmbedding), new[] { c.Queries, c.Dim }),
             new[] { 0, 0 }, new[] { queries, c.Dim }), new[] { 1, queries, c.Dim }), new[] { b, queries, c.Dim });
         // The encoder's outputs for its auxiliary loss, as the official code takes them (hs_enc and refpoint_embed_undetach):
@@ -306,5 +301,33 @@ internal sealed partial class GroundingDinoNetwork<T>
         var valid = new Tensor<T>(validValues, new[] { b, s, d });
         var query = Rows(EncoderOutputNorm, Rows(EncoderOutput, _engine.TensorMultiply(memory, valid)));
         return (query, proposals);
+    }
+
+    // The rows of the best-scored tokens of every image. It has its own method so that what a compiled training step replays
+    // holds only these sizes, not the network.
+    private static Tensor<T> SelectQueries(Tensor<T> maxima, int b, int tokens, int queries)
+    {
+        return AiDotNet.Training.CompiledStepHostValue<T>.Compute(
+            "GroundingDinoQuerySelect",
+            new[] { maxima },
+            new[] { b * queries },
+            (inputs, outputIndices) =>
+            {
+                var maxValues = inputs[0].Cast<double>().ToArray();
+                var rowBuffer = new double[b * queries];
+                for (int i = 0; i < b; i++)
+                {
+                    int rowBase = i * tokens;
+                    var order = Enumerable.Range(0, tokens)
+                        .OrderByDescending(t => maxValues[rowBase + t])
+                        .ThenBy(t => t)
+                        .Take(queries)
+                        .ToArray();
+                    for (int q = 0; q < queries; q++)
+                        rowBuffer[i * queries + q] = rowBase + order[q];
+                }
+                var typedIndices = new Tensor<double>(new[] { b * queries }, new Vector<double>(rowBuffer)).Cast<T>();
+                typedIndices.AsSpan().CopyTo(outputIndices.AsWritableSpan());
+            });
     }
 }

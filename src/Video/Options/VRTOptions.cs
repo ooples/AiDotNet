@@ -25,7 +25,6 @@ public class VRTOptions : VideoHyperparameterOptions
             throw new ArgumentNullException(nameof(other));
 
         Seed = other.Seed;
-        EncoderLayerCount = other.EncoderLayerCount;
         LearningRate = other.LearningRate;
         CharbonnierEpsilon = other.CharbonnierEpsilon;
         NumBlocks = other.NumBlocks;

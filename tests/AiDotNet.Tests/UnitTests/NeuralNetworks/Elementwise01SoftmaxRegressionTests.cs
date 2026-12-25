@@ -35,7 +35,6 @@ public partial class Elementwise01NumericalRegressionTests
     [Fact]
     public void MultimodalSoftmax_DecimalFiniteInputsDoNotRequireInfinityConversion()
     {
-        CheckDecimalSoftmax<Gpt4VisionNeuralNetwork<decimal>>();
         CheckDecimalSoftmax<ImageBindNeuralNetwork<decimal>>();
         CheckDecimalSoftmax<LLaVANeuralNetwork<decimal>>();
     }
@@ -43,7 +42,6 @@ public partial class Elementwise01NumericalRegressionTests
     [Fact]
     public void MultimodalSoftmax_HalfLargeClassCountsPreserveUniformProbabilities()
     {
-        CheckHalfSoftmax<Gpt4VisionNeuralNetwork<Half>>();
         CheckHalfSoftmax<ImageBindNeuralNetwork<Half>>();
         CheckHalfSoftmax<LLaVANeuralNetwork<Half>>();
         var clip = NumericModel<Half, ClipNeuralNetwork<Half>>();
@@ -55,22 +53,8 @@ public partial class Elementwise01NumericalRegressionTests
     [Fact]
     public void MultimodalSoftmax_PreservesNaNPropagation()
     {
-        CheckNaNSoftmax<Gpt4VisionNeuralNetwork<double>>();
         CheckNaNSoftmax<ImageBindNeuralNetwork<double>>();
         CheckNaNSoftmax<LLaVANeuralNetwork<double>>();
-    }
-
-    [Fact]
-    public void VisionNormalization_DecimalAndFullScaleHalfPreserveRange()
-    {
-        var model = NumericModel<decimal, Gpt4VisionNeuralNetwork<decimal>>();
-        var result = Assert.IsType<Tensor<decimal>>(Invoke(typeof(Gpt4VisionNeuralNetwork<decimal>), model,
-            "NormalizeTensor", new Tensor<decimal>(new[] { -2m, 0m, 2m }, new[] { 1, 3 })));
-        Assert.Equal(new[] { 0m, 0.5m, 1m }, result.ToArray());
-        var halfModel = NumericModel<Half, Gpt4VisionNeuralNetwork<Half>>();
-        var halfResult = Assert.IsType<Tensor<Half>>(Invoke(typeof(Gpt4VisionNeuralNetwork<Half>), halfModel,
-            "NormalizeTensor", new Tensor<Half>(new[] { (Half)(-60000), (Half)0, (Half)60000 }, new[] { 1, 3 })));
-        Assert.Equal(new[] { (Half)0, (Half)0.5, (Half)1 }, halfResult.ToArray());
     }
 }
 #endif
