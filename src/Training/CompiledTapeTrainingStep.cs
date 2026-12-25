@@ -1028,7 +1028,7 @@ public static partial class CompiledTapeTrainingStep<T>
                     trained[parameter] = gradient;
             request.OnGradients?.Invoke(trained);
             if (!TryPreflightOptimizer(contract, clip, updateClip: true, adoptCoefficients: adaptsItself)
-                || !TryApplyGradientsThroughConfiguredPlan(trained, contract.Groups, effectiveSchedule, config.LearningRate)) return false;
+                || !TryApplyGradientsThroughConfiguredPlan(trained, contract.Groups, effectiveSchedule, config.LearningRate, request.Optimizer)) return false;
             CurrentState.closureState?.RecordOutsidePlanStep(request.GraphBreakReason);
             if (CurrentState.closureState is { } closure)
             {
@@ -1058,11 +1058,15 @@ public static partial class CompiledTapeTrainingStep<T>
     /// the run continues as one optimizer that saw those gradients would. False when no configured plan can.
     /// </summary>
     private static bool TryApplyGradientsThroughConfiguredPlan(IReadOnlyDictionary<Tensor<T>, Tensor<T>> gradients,
-        FusedParameterGroups? groups, AiDotNet.Tensors.Engines.Compilation.LrSchedule? schedule, double learningRate)
+        FusedParameterGroups? groups, AiDotNet.Tensors.Engines.Compilation.LrSchedule? schedule, double learningRate,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
     {
         if (_configuredPlan is not AiDotNet.Tensors.Engines.Compilation.CompiledTrainingPlan<T> plan) return false;
-        SetGroupLearningRates(plan, groups, schedule, learningRate);
-        if (!plan.TryApplyGradients(gradients)) return false;
+        SetGroupLearningRates(plan, groups, schedule, learningRate, RateSetOverSchedule(optimizer));
+        var ownSchedules = SetRateOverSchedule(plan, groups, optimizer);
+        bool applied = plan.TryApplyGradients(gradients);
+        if (ownSchedules is not null) SetPlanSchedules(plan, ownSchedules);
+        if (!applied) return false;
         if (CurrentState.planOptimizerStep >= 0) CurrentState.planOptimizerStep++;
         return true;
     }
@@ -1101,14 +1105,14 @@ public static partial class CompiledTapeTrainingStep<T>
     /// schedules are read from the plan, because a checkpoint import or a new batch shape's plan can hold other instances.
     /// </summary>
     private static void SetGroupLearningRates(ICompiledTrainingPlan<T> plan, FusedParameterGroups? groups,
-        AiDotNet.Tensors.Engines.Compilation.LrSchedule? schedule, double learningRate)
+        AiDotNet.Tensors.Engines.Compilation.LrSchedule? schedule, double learningRate, double? rateOverSchedule)
     {
         if (groups is null) return;
         if (plan is not AiDotNet.Tensors.Engines.Compilation.ICompiledTrainingPlanIntrospection<T> view)
             throw new NotSupportedException("The compiled plan does not expose its parameter groups' learning rates.");
         // The plan evaluates a schedule at the number of the update it is about to make, counted from 1. An external
         // schedule ignores the number, so the plan's step (a wait for the device under loss scaling) is not read for it.
-        double rate = schedule switch
+        double rate = rateOverSchedule ?? schedule switch
         {
             null => learningRate,
             AiDotNet.Tensors.Engines.Compilation.ExternalLrSchedule external => external.LearningRate,
@@ -1124,6 +1128,38 @@ public static partial class CompiledTapeTrainingStep<T>
                 throw new InvalidOperationException("The compiled plan's parameter groups do not take their rates from the trainer.");
             own.LearningRate = rate * groups.RateFactors[group];
         }
+    }
+
+    private static double? RateSetOverSchedule(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer) =>
+        (optimizer as AiDotNet.Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.RateSetOverSchedule;
+
+    /// <summary>
+    /// Gives an ungrouped plan the rate a trainer set over its schedule, for one step. A plan evaluates a mapped schedule
+    /// itself, so it stepped at the schedule's rate where the eager step used the one that was set.
+    /// </summary>
+    /// <returns>The plan's own schedules, to put back after the step; null when the plan already reads the right rate.</returns>
+    private static AiDotNet.Tensors.Engines.Compilation.LrSchedule[]? SetRateOverSchedule(ICompiledTrainingPlan<T> plan,
+        FusedParameterGroups? groups, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
+    {
+        if (groups is not null || RateSetOverSchedule(optimizer) is not { } rate) return null;
+        if (plan is not AiDotNet.Tensors.Engines.Compilation.CompiledTrainingPlan<T> concrete)
+            throw new NotSupportedException("The compiled plan cannot take a learning rate set over its schedule.");
+        var own = concrete.LearningRateSchedules.ToArray();
+        // The optimizer keeps an external schedule at its current rate.
+        if (own.All(schedule => schedule is AiDotNet.Tensors.Engines.Compilation.ExternalLrSchedule)) return null;
+        SetPlanSchedules(concrete, AiDotNet.Tensors.Engines.Compilation.LrSchedule.Constant(rate));
+        return own;
+    }
+
+    /// <summary>Replaces an ungrouped plan's schedule; its moments and step count stay.</summary>
+    private static void SetPlanSchedules(ICompiledTrainingPlan<T> plan, params AiDotNet.Tensors.Engines.Compilation.LrSchedule[] schedules)
+    {
+        if (plan is not AiDotNet.Tensors.Engines.Compilation.CompiledTrainingPlan<T> concrete
+            || concrete.CaptureFusedOptimizerCheckpoint() is not { IsGrouped: false } state)
+            throw new NotSupportedException("The compiled plan cannot change its learning-rate schedule.");
+        // Rprop takes no learning rate.
+        if (state.OptimizerType == AiDotNet.Tensors.Engines.Compilation.OptimizerType.Rprop) return;
+        concrete.RestoreFusedOptimizerCheckpoint(state, schedules);
     }
 
     internal static bool? ConfiguredPlanTrainsLiveParameters(IEnumerable<Tensor<T>> liveParameters)
@@ -2766,12 +2802,15 @@ public static partial class CompiledTapeTrainingStep<T>
                 CompiledStepRandom<T>.RedrawFor(plan);
             }
 
+            var ownSchedules = SetRateOverSchedule(plan, requestedContract.Groups, eagerOptimizer);
+
             if (!TryConfigureMixedPrecision(plan, mixedPrecision)) return false;
 
-            SetGroupLearningRates(plan, requestedContract.Groups, lrSchedule, learningRate);
+            SetGroupLearningRates(plan, requestedContract.Groups, lrSchedule, learningRate, RateSetOverSchedule(eagerOptimizer));
 
             // Execute forward + backward + fused parameter update in one replay.
             var lossOutput = plan.Step();
+            if (ownSchedules is not null) SetPlanSchedules(plan, ownSchedules);
             // The gate is repeated here, not left to FdStep, only to keep the ToDouble/ToString
             // formatting off the hot path when diagnostics are off.
             if (s_fusedDebug)
