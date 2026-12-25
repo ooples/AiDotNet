@@ -138,6 +138,30 @@ internal static class ModelLifecycleGate
             using var copy = model.DeepCopy();
             return Difference(original, Values<T, TOutput>(copy.Predict(probe)), 0);
         });
+        await run.AttemptAsync("TrainAfterLoad", async () =>
+        {
+            if (trained.Model is not { } model) return "the result holds no model";
+            double[] fromLoaded = Array.Empty<double>(), fromCopy = Array.Empty<double>();
+            async Task<double[]> TrainAgain(IFullModel<T, TInput, TOutput> start)
+            {
+                var again = await new AiModelBuilder<T, TInput, TOutput>().ConfigureDataLoader(loader).ConfigureModel(start).BuildAsync();
+                return Values<T, TOutput>(again.Predict(probe));
+            }
+
+            string path = Path.Combine(Path.GetTempPath(), "aidotnet-lifecycle-" + Guid.NewGuid().ToString("N") + ".bin");
+            try
+            {
+                trained.SaveModel(path);
+                if (AiModelResult<T, TInput, TOutput>.LoadModel(path, _ => create()).Model is not { } loaded) return "the loaded result holds no model";
+                fromLoaded = await TrainAgain(loaded);
+                fromCopy = await TrainAgain(model.DeepCopy());
+            }
+            finally { File.Delete(path); }
+
+            if (Difference(fromCopy, fromLoaded, 0) is { } difference) return "a loaded model trains differently from a copy: " + difference;
+            return Difference(answers, Values<T, TOutput>(trained.Predict(probe)), 0) is { } changed
+                ? "training a copy changed the original: " + changed : null;
+        });
         if (singleRow is not null)
         {
             run.Attempt("OneRowAlone", () =>
