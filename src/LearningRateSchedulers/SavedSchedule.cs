@@ -24,12 +24,13 @@ internal sealed class SavedSchedule
     private readonly bool _complete;
     private readonly double[] _rates;
 
-    private SavedSchedule(string optimizerType, string typeName, string state, SchedulerStepMode stepMode, bool complete, double[] rates)
+    private SavedSchedule(string optimizerType, string typeName, string state, SchedulerStepMode stepMode, bool isCallers, bool complete, double[] rates)
     {
         OptimizerType = optimizerType;
         TypeName = typeName;
         _state = state;
         StepMode = stepMode;
+        IsCallers = isCallers;
         _complete = complete;
         _rates = rates;
     }
@@ -42,31 +43,41 @@ internal sealed class SavedSchedule
 
     public SchedulerStepMode StepMode { get; }
 
+    /// <summary>Whether a caller chose the schedule. Such a schedule is never fitted to the length of a run.</summary>
+    public bool IsCallers { get; }
+
     /// <summary>The state to rebuild the schedule from, or null when the file cannot hold the schedule.</summary>
     public string? CompleteState => _complete ? _state : null;
 
     /// <summary>A schedule known only by its name, from the settings a network's constructor was given.</summary>
     public static SavedSchedule Named(string typeName)
-        => new(string.Empty, typeName, "{}", SchedulerStepMode.StepPerBatch, complete: false, Array.Empty<double>());
+        => new(string.Empty, typeName, "{}", SchedulerStepMode.StepPerBatch, isCallers: true, complete: false, Array.Empty<double>());
 
-    public static SavedSchedule? Capture(ILearningRateScheduler? scheduler, SchedulerStepMode stepMode, Type optimizer)
+    /// <param name="scheduler">The optimizer's schedule.</param>
+    /// <param name="stepMode">When the optimizer steps it.</param>
+    /// <param name="optimizer">The optimizer's type.</param>
+    /// <param name="callersOptimizer">Whether the optimizer came with its schedule from a caller.</param>
+    public static SavedSchedule? Capture(ILearningRateScheduler? scheduler, SchedulerStepMode stepMode, Type optimizer, bool callersOptimizer)
     {
         if (scheduler is null) return null;
+        bool isCallers = callersOptimizer || CallersSchedule.Is(scheduler);
         // Saved again before it was set again: the file still says what is missing.
         if (scheduler is MissingSchedule missing)
-            return new SavedSchedule(NameOf(optimizer), missing.Saved.TypeName, missing.Saved._state, stepMode, complete: false, missing.Saved._rates);
+            return new SavedSchedule(NameOf(optimizer), missing.Saved.TypeName, missing.Saved._state, stepMode,
+                missing.Saved.IsCallers, complete: false, missing.Saved._rates);
 
         try
         {
             string state = JsonConvert.SerializeObject(LearningRateSchedulerCheckpointFactory.CaptureState(scheduler));
-            return new SavedSchedule(NameOf(optimizer), NameOf(scheduler.GetType()), state, stepMode, complete: true, Array.Empty<double>());
+            return new SavedSchedule(NameOf(optimizer), NameOf(scheduler.GetType()), state, stepMode, isCallers, complete: true,
+                Array.Empty<double>());
         }
         catch (NotSupportedException)
         {
             // Named below instead of stopping the save.
         }
 
-        return new SavedSchedule(NameOf(optimizer), NameOf(scheduler.GetType()), DescribeProgress(scheduler), stepMode,
+        return new SavedSchedule(NameOf(optimizer), NameOf(scheduler.GetType()), DescribeProgress(scheduler), stepMode, isCallers,
             complete: false, SampleRates(scheduler));
     }
 
@@ -98,6 +109,7 @@ internal sealed class SavedSchedule
         writer.Write(TypeName);
         writer.Write(_state);
         writer.Write((int)StepMode);
+        writer.Write(IsCallers);
         writer.Write(_complete);
         writer.Write(_rates.Length);
         foreach (double rate in _rates) writer.Write(rate);
@@ -110,14 +122,14 @@ internal sealed class SavedSchedule
         int stepMode = reader.ReadInt32();
         if (!Enum.IsDefined(typeof(SchedulerStepMode), stepMode))
             throw new InvalidDataException($"A saved learning-rate schedule has the invalid step mode {stepMode}.");
-        bool complete = reader.ReadBoolean();
+        bool isCallers = reader.ReadBoolean(), complete = reader.ReadBoolean();
         int count = reader.ReadInt32();
         if (count != 0 && count != SampledRates)
             throw new InvalidDataException($"A saved learning-rate schedule declares {count} rates.");
         var rates = new double[count];
         for (int i = 0; i < count; i++) rates[i] = reader.ReadDouble();
 
-        var saved = new SavedSchedule(optimizer, type, state, (SchedulerStepMode)stepMode, complete, rates);
+        var saved = new SavedSchedule(optimizer, type, state, (SchedulerStepMode)stepMode, isCallers, complete, rates);
         try
         {
             // Built once here, so that a damaged file is refused while the load can still be undone.

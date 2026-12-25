@@ -121,9 +121,13 @@ public abstract class LearningRateSchedulerBase : ILearningRateScheduler
     /// A scheduler type from outside this library is returned as it is: whether its state can be copied is not known.
     /// </summary>
     internal static ILearningRateScheduler IndependentCopy(ILearningRateScheduler scheduler)
-        => scheduler is LearningRateSchedulerBase own && own.GetType().Assembly == typeof(LearningRateSchedulerBase).Assembly
-            ? own.CopyAtPosition()
-            : scheduler;
+    {
+        if (scheduler is not LearningRateSchedulerBase own || own.GetType().Assembly != typeof(LearningRateSchedulerBase).Assembly)
+            return scheduler;
+        var copy = own.CopyAtPosition();
+        if (CallersSchedule.Is(own)) CallersSchedule.Mark(copy);
+        return copy;
+    }
 
     /// <summary>The copy <see cref="IndependentCopy"/> makes. A schedule that holds other schedules copies them too.</summary>
     private protected virtual LearningRateSchedulerBase CopyAtPosition() => (LearningRateSchedulerBase)MemberwiseClone();

@@ -54,12 +54,20 @@ public class SavedScheduleTests
             Assert.Equal(2, network.NamedOptimizers().Select(named => named.Optimizer).Distinct().Count(optimizer => optimizer.LearningRateScheduler is not null));
     }
 
-    /// <summary>An optimizer that a helper object keeps, one in a field of the class, and one per training stage, all created by the first step.</summary>
+    /// <summary>
+    /// An optimizer that a helper object keeps, one in a field of the class, one per training stage, and those with an entry
+    /// per weight, which can be created only after the weights are loaded.
+    /// </summary>
     [Theory(Timeout = 300000)]
     [InlineData("SAM21")]
     [InlineData("FishSpeech")]
     [InlineData("MaskGCT")]
-    public async Task AModelThatCreatesItsOptimizerWhenItTrains_ContinuesItsSchedule(string model)
+    [InlineData("SegNeXt")]
+    [InlineData("Mask2Former")]
+    [InlineData("Chronos")]
+    [InlineData("BasicVSR")]
+    [InlineData("M2M")]
+    public async Task AModelWithItsOwnKindOfOptimizer_ContinuesItsSchedule(string model)
     {
         await Task.Yield();
         var fixture = Type.GetType($"AiDotNet.Tests.ModelFamilyTests.Generated.{model}Tests", throwOnError: true)
@@ -82,6 +90,13 @@ public class SavedScheduleTests
         var input = Assert.IsAssignableFrom<Tensor<T>>(Call("CreateRandomTensor", Shape("EffectiveInputShape"), random));
         var target = Assert.IsAssignableFrom<Tensor<T>>(Call("CreateLossCompatibleTarget", network, Shape("ShapeCheckedOutputShape"), random));
         network.Predict(input);
+        network.Train(input, target);
+        foreach (var optimizer in network.NamedOptimizers().Select(named => named.Optimizer).Distinct())
+        {
+            if (optimizer.CurrentStep > 0 && optimizer.LearningRateScheduler is null)
+                optimizer.SetLearningRateScheduler(new CosineAnnealingLRScheduler(1e-4, 20));
+        }
+
         Compare(network, () => FromFile(network), input, target);
     }
 
@@ -104,9 +119,8 @@ public class SavedScheduleTests
             Train(network);
             Train(loaded);
             var expected = Rates(network);
-            Assert.NotEmpty(expected);
-            // At least this many: a model can take several steps on a batch.
-            Assert.All(expected, optimizer => Assert.True(optimizer.Value.Step >= Before + step, $"{optimizer.Key} is at step {optimizer.Value.Step}."));
+            // At least this many: a model can take several steps on a batch, and hold an optimizer it never steps.
+            Assert.Contains(expected.Values, schedule => schedule.Step >= Before + step);
             Assert.Equal(expected, Rates(loaded));
         }
     }
@@ -120,6 +134,26 @@ public class SavedScheduleTests
                 rates[named.Name] = (schedule.CurrentStep, named.Optimizer.GetCurrentLearningRate());
         return rates;
     }
+
+    /// <summary>A recipe's schedule may be fitted to the next run, a caller's may not, so the file says whose it was.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFile_SaysWhoseTheScheduleWas(bool callers)
+    {
+        using var network = Regression(null);
+        var schedule = new LinearWarmupScheduler(1e-3, 4, 10);
+        if (callers) CallersSchedule.Mark(schedule);
+        Optimizer(network).SetLearningRateScheduler(schedule);
+
+        using var loaded = Regression(null);
+        loaded.Deserialize(network.Serialize());
+        Assert.IsType<LinearWarmupScheduler>(Optimizer(loaded).LearningRateScheduler);
+        Assert.Equal(callers, CallersSchedule.Is(Optimizer(loaded).LearningRateScheduler));
+    }
+
+    private static GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>> Optimizer(NeuralNetworkBase<double> network)
+        => Assert.IsAssignableFrom<GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>>(network.ResolveTrainingOptimizer());
 
     [Theory]
     [InlineData(false)]
@@ -142,8 +176,7 @@ public class SavedScheduleTests
         Assert.Contains("set the schedule again", error.Message, StringComparison.Ordinal);
         Assert.Equal(weights, loaded.GetParameters().ToArray());
 
-        Assert.IsAssignableFrom<GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>>(loaded.ResolveTrainingOptimizer())
-            .SetLearningRateScheduler(new LambdaLRScheduler(1e-2, _ => 1.0));
+        Optimizer(loaded).SetLearningRateScheduler(new LambdaLRScheduler(1e-2, _ => 1.0));
         loaded.Train(input, target);
         Assert.NotEqual(weights, loaded.GetParameters().ToArray());
     }
@@ -185,8 +218,7 @@ public class SavedScheduleTests
         {
             using var loaded = Regression(AdamW(new LinearWarmupScheduler(1e-2, 4, 10)));
             loaded.Deserialize(file);
-            return Assert.IsAssignableFrom<GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>>(loaded.ResolveTrainingOptimizer())
-                .LearningRateScheduler?.CurrentStep ?? -1;
+            return Optimizer(loaded).LearningRateScheduler?.CurrentStep ?? -1;
         }
     }
 
@@ -197,8 +229,7 @@ public class SavedScheduleTests
         var target = Values(4, 1);
         using var network = new SharedDefaultNetwork();
         network.Predict(input);
-        Assert.IsAssignableFrom<GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>>(network.ResolveTrainingOptimizer())
-            .SetLearningRateScheduler(new CosineAnnealingLRScheduler(1e-3, 20));
+        Optimizer(network).SetLearningRateScheduler(new CosineAnnealingLRScheduler(1e-3, 20));
         for (int step = 0; step < 2; step++)
         {
             network.Train(input, target);

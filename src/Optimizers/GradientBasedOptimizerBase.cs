@@ -3601,7 +3601,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     internal bool AwaitsSavedSchedule { get; set; } = true;
 
     /// <summary>The schedule as a network's file holds it, or null without one.</summary>
-    internal SavedSchedule? CaptureSchedule() => SavedSchedule.Capture(_learningRateScheduler, _schedulerStepMode, GetType());
+    internal SavedSchedule? CaptureSchedule() => SavedSchedule.Capture(
+        _learningRateScheduler, _schedulerStepMode, GetType(), callersOptimizer: !_wasBuiltForANetwork);
 
     /// <summary>
     /// Continues the schedule a loaded file has for this optimizer. One the file cannot hold is recognized in the schedule
@@ -3644,6 +3645,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         }
 
         ApplyLearningRateScheduler(prepared);
+        if (saved.IsCallers) CallersSchedule.Mark(_learningRateScheduler);
         _schedulerStepMode = saved.StepMode;
         GradientOptions.SchedulerStepMode = saved.StepMode;
         RefreshPendingFusedPlanSchedules();
