@@ -77,6 +77,18 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     {
     }
 
+    /// <summary>
+    /// Restores whether a detector ignores features without spread from a file that does not say so. Detectors stopped
+    /// ignoring them when <see cref="LoadedScoringVersion"/> was added, so a file with that entry already scored as today.
+    /// </summary>
+    private protected static void RegisterSkippedConstantFeatures(
+        AiDotNet.Models.ModelStateRegistry<T> state, string name, Action<bool> restore)
+        => state.StageWhenAbsent(name, saved =>
+        {
+            bool skips = saved is null || !saved.Contains("AnomalyDetectorBase." + nameof(LoadedScoringVersion));
+            return () => restore(skips);
+        });
+
     private void RestoreFittedShapes()
     {
         // Allocating weights can draw from the restored generator. Keep its continuation unchanged.

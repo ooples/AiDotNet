@@ -292,7 +292,7 @@ public partial class XGBODDetector<T> : AnomalyDetectorBase<T>
     private protected override void RegisterEarlierState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         // Without limits training failed on a score too large to combine, so a file without them had none
-        state.ResetWhenAbsent("XGBODDetector._scoreLimits", () => _scoreLimits = null);
+        state.ResetWhenAbsent("XGBODDetector._scoreLimits", () => _scoreLimits = new Vector<T>(0));
     }
 
     /// <inheritdoc/>

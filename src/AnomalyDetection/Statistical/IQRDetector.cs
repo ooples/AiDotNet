@@ -45,7 +45,7 @@ public partial class IQRDetector<T> : AnomalyDetectorBase<T>
     /// <inheritdoc/>
     private protected override void RegisterEarlierState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
-        state.ResetWhenAbsent("IQRDetector._skipsConstantFeatures", () => _skipsConstantFeatures = true);
+        RegisterSkippedConstantFeatures(state, "IQRDetector._skipsConstantFeatures", skips => _skipsConstantFeatures = skips);
     }
 
     private protected override bool HasOwnThreshold => true;

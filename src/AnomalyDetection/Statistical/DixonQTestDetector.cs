@@ -49,7 +49,7 @@ public partial class DixonQTestDetector<T> : AnomalyDetectorBase<T>
     /// <inheritdoc/>
     private protected override void RegisterEarlierState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
-        state.ResetWhenAbsent("DixonQTestDetector._skipsConstantFeatures", () => _skipsConstantFeatures = true);
+        RegisterSkippedConstantFeatures(state, "DixonQTestDetector._skipsConstantFeatures", skips => _skipsConstantFeatures = skips);
     }
 
     // Version 1: a file of version 0 can come from a release that labelled rows by the cut-off of the test, not by the

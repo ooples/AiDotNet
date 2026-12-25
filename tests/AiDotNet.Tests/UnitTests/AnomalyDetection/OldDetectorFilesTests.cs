@@ -578,7 +578,7 @@ public class OldDetectorFilesTests
 
     /// <summary>
     /// These detectors used to ignore a feature without spread; now a row off its only value is an anomaly. A file without the
-    /// entry that says which is meant is of the earlier kind.
+    /// entry that says which is meant is of the earlier kind, unless it has the entry that came with the present scoring.
     /// </summary>
     [Theory]
     [InlineData("IQRDetector")]
@@ -611,7 +611,15 @@ public class OldDetectorFilesTests
         var bytes = System.Text.Encoding.GetEncoding("iso-8859-1");
         string file = bytes.GetString(current.Serialize());
         Assert.Contains(entry, file);
-        byte[] earlier = bytes.GetBytes(file.Replace(entry, name + "._unknownEntryOfTheFile"));
+        string withoutEntry = file.Replace(entry, name + "._unknownEntryOfTheFile");
+        const string marker = "AnomalyDetectorBase.LoadedScoringVersion";
+        Assert.Contains(marker, withoutEntry);
+        byte[] earlier = bytes.GetBytes(withoutEntry.Replace(marker, "AnomalyDetectorBase._unknownEntry1111111"));
+
+        var recent = New();
+        recent.Deserialize(bytes.GetBytes(withoutEntry));
+        Assert.Equal(scores.ToArray(), recent.ScoreAnomalies(rows).ToArray());
+        Assert.Equal(-1, recent.Predict(rows)[1]);
 
         var loaded = New();
         loaded.Fit(training);
