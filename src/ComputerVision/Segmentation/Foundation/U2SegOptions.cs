@@ -30,7 +30,6 @@ public class U2SegOptions : ModelHyperparameterOptions, AiDotNet.Models.IConfigu
             throw new ArgumentNullException(nameof(other));
 
         Seed = other.Seed;
-        EncoderLayerCount = other.EncoderLayerCount;
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         NumInstanceClasses = other.NumInstanceClasses;
