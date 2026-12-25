@@ -23,8 +23,10 @@ public class ExplainableBoostingMachineRegressionTests : RegressionModelTestBase
         "Every gain scales by k^2 and every leaf by k, so the cuts are unchanged and the fit scales; rounding can only "
         + "matter where two cuts' gains tie exactly.");
 
+    // Seeded: the default fit draws validation rows, random cuts and the order of the features, so two fits compared by an
+    // invariant would otherwise differ by their draws.
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
-        => new ExplainableBoostingMachineRegression<double>();
+        => new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions { Seed = 42 });
 
     /// <summary>
     /// Exact-answer check in place of a reference-library comparison: the reference implementation (InterpretML) is not

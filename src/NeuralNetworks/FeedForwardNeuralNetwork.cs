@@ -190,9 +190,6 @@ public partial class FeedForwardNeuralNetwork<T> : SequentialVectorModelLayoutBa
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        // Ensure the network is in inference mode
-        IsTrainingMode = false;
-
         ValidateInputShape(input, "prediction");
 
         // Fused fast path: a pure stack of dense layers with fused-eligible scalar
@@ -204,13 +201,10 @@ public partial class FeedForwardNeuralNetwork<T> : SequentialVectorModelLayoutBa
         // The fused kernels are forward-only: a forward that is being differentiated takes the per-layer path.
         if (!AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>() && TryFusedDensePredict(input, out var fused))
         {
-            IsTrainingMode = true;
             return fused;
         }
 
         var predictions = Accelerate(input, () => Forward(input));
-
-        IsTrainingMode = true;
 
         return predictions;
     }

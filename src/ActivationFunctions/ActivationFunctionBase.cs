@@ -133,6 +133,8 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     [AiDotNet.Attributes.ScalarKernel("base fallback invokes virtual scalar Activate(T) over contiguous spans")]
     public virtual Tensor<T> Activate(Tensor<T> input)
     {
+        if (OverridesOnlyVectorActivation()) return ActivateRows(input);
+
         // Use TensorAllocator.RentUninitialized — all elements are immediately overwritten below
         Tensor<T> output = TensorAllocator.RentUninitialized<T>(input._shape);
         try
@@ -227,6 +229,31 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
         var jacobian = new Matrix<T>(n, n);
         WriteDiagonal(jacobian, Derivative(Tensor<T>.FromVector(input)));
         return jacobian;
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, bool> VectorActivationOnly = new();
+
+    // Such a function's scalar overload is the identity above, so applying it per element would do nothing.
+    private bool OverridesOnlyVectorActivation()
+        => VectorActivationOnly.GetOrAdd(GetType(), static type =>
+            type.GetMethod(nameof(Activate), new[] { typeof(Vector<T>) })?.DeclaringType != typeof(ActivationFunctionBase<T>)
+            && type.GetMethod(nameof(Activate), new[] { typeof(T) })?.DeclaringType == typeof(ActivationFunctionBase<T>));
+
+    // Each row of the last axis is one vector, so the rows of a batch do not mix.
+    private Tensor<T> ActivateRows(Tensor<T> input)
+    {
+        var source = input.IsContiguous ? input : input.Contiguous();
+        int width = input.Rank == 0 ? 1 : input._shape[input.Rank - 1];
+        var output = new Tensor<T>(input._shape);
+        for (int start = 0; start < input.Length; start += width)
+        {
+            var row = Activate(new Vector<T>(source.AsSpan().Slice(start, width).ToArray()));
+            if (row.Length != width)
+                throw new InvalidOperationException($"{GetType().Name} returned {row.Length} values for a row of {width}.");
+            row.AsSpan().CopyTo(output.AsWritableSpan().Slice(start, width));
+        }
+
+        return output;
     }
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, bool> TensorDerivativeHonorsScalar = new();

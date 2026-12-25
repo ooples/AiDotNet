@@ -8,8 +8,25 @@ namespace AiDotNet.Tests.IntegrationTests.SyntheticData;
 
 internal static class SyntheticGanOptionFixture
 {
-    internal static bool Handles<T>(INeuralNetworkModel<T> model) => model is CTABGANPlusGenerator<T> or CopulaGANGenerator<T> or CausalGANGenerator<T> or PATEGANGenerator<T>
+    /// <summary>
+    /// Whether the fixture trains <paramref name="model"/>: every tabular generator. They learn a table through Fit, not a
+    /// tensor through Train, so the family's generic training step skips them and their training options looked unread.
+    /// </summary>
+    internal static bool Handles<T>(INeuralNetworkModel<T> model) => model is ISyntheticTabularGenerator<T>;
+
+    /// <summary>Whether <see cref="Observe{T}"/> knows how to read <paramref name="model"/> as it is now.</summary>
+    internal static bool Observes<T>(INeuralNetworkModel<T> model) => HasOwnProbe(model) || model is ISyntheticTabularGenerator<T> { IsFitted: true };
+
+    private static bool HasOwnProbe<T>(INeuralNetworkModel<T> model) => model is CTABGANPlusGenerator<T> or CopulaGANGenerator<T> or CausalGANGenerator<T> or PATEGANGenerator<T>
         or OCTGANGenerator<T> or DPCTGANGenerator<T>;
+
+    // The options type of every tabular generator, so a new one is covered without being listed.
+    private static readonly HashSet<Type> GeneratorOptions = new(typeof(ISyntheticTabularGenerator<>).Assembly.GetTypes()
+        .Where(type => !type.IsAbstract && type.GetInterfaces().Any(i => i.IsGenericType
+            && i.GetGenericTypeDefinition() == typeof(ISyntheticTabularGenerator<>)))
+        .SelectMany(type => type.GetConstructors()).SelectMany(constructor => constructor.GetParameters())
+        .Select(parameter => parameter.ParameterType).Where(type => typeof(ModelOptions).IsAssignableFrom(type))
+        .Select(type => type.IsGenericType ? type.GetGenericTypeDefinition() : type));
 
     internal static void PrepareOptions(ModelOptions options, string option)
     {
@@ -38,7 +55,11 @@ internal static class SyntheticGanOptionFixture
             return;
         }
         if (definition != typeof(CTABGANPlusOptions<>) && definition != typeof(CopulaGANOptions<>) && definition != typeof(CausalGANOptions<>)
-            && definition != typeof(OCTGANOptions<>) && definition != typeof(DPCTGANOptions<>)) return;
+            && definition != typeof(OCTGANOptions<>) && definition != typeof(DPCTGANOptions<>))
+        {
+            if (GeneratorOptions.Contains(definition ?? type)) PrepareSmallFit(options);
+            return;
+        }
         void Set(string name, object value) => type.GetProperty(name)?.SetValue(options, value);
         Set("EmbeddingDimension", 4);
         Set("GeneratorDimensions", new[] { 8, 8 });
@@ -55,6 +76,20 @@ internal static class SyntheticGanOptionFixture
         if (option == "MaxGradNorm") Set("MaxGradNorm", .001);
         if (option != "DiscriminatorDropout") Set("DiscriminatorDropout", 0.0);
         if (option is "ClassifierWeight" or "TargetColumnIndex") Set("TargetColumnIndex", 1);
+    }
+
+    // A short fit on the 12-row table. The control and the changed build share these values.
+    private static void PrepareSmallFit(ModelOptions options)
+    {
+        void Set(string name, object value) => options.GetType().GetProperty(name)?.SetValue(options, value);
+        Set("BatchSize", 4);
+        // TimeGAN splits its epochs over three phases: fewer than three never reach the joint adversarial one.
+        Set("Epochs", 3);
+        foreach (var epochs in new[] { "VAEEpochs", "DiffusionEpochs", "TrialEpochs" }) Set(epochs, 2);
+        Set("VGMModes", 2);
+        Set("PacSize", 1);
+        Set("SequenceLength", 4);
+        Set("AllowNonPrivateTraining", true);
     }
 
     private static object Bounds(Type options, int value) => options.GetGenericArguments()[0] == typeof(float)
@@ -106,6 +141,11 @@ internal static class SyntheticGanOptionFixture
                 break;
             case OCTGANGenerator<T> oct: oct.Fit(data, columns); break;
             case DPCTGANGenerator<T> dp: FitOrRefuse<T, NotSupportedException>(dp, data, columns, dp.Options.AllowNonPrivateTraining); break;
+            case ISyntheticTabularGenerator<T> generator:
+                // TabTransformer-Gen builds a head per column from the declared categories.
+                columns[1].Categories = new[] { "0", "1" };
+                generator.Fit(data, columns);
+                break;
         }
     }
 
@@ -120,6 +160,14 @@ internal static class SyntheticGanOptionFixture
     internal static long Observe<T>(INeuralNetworkModel<T> model)
     {
         var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        if (!HasOwnProbe(model))
+        {
+            var sampled = ((ISyntheticTabularGenerator<T>)model).Generate(4);
+            var state = new List<double>();
+            for (int r = 0; r < sampled.Rows; r++) for (int c = 0; c < sampled.Columns; c++) state.Add(ops.ToDouble(sampled[r, c]));
+            state.AddRange(model.GetParameters().Select(ops.ToDouble));
+            return TtsPaperNumerics.Fingerprint(state);
+        }
         bool fitted = model switch { CTABGANPlusGenerator<T> ctab => ctab.IsFitted, CopulaGANGenerator<T> copula => copula.IsFitted, CausalGANGenerator<T> causal => causal.IsFitted, PATEGANGenerator<T> pate => pate.IsFitted,
             OCTGANGenerator<T> oct => oct.IsFitted, DPCTGANGenerator<T> dp => dp.IsFitted, _ => false };
         if (fitted)

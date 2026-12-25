@@ -646,7 +646,7 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
     }
 
     /// <summary>The normalized rows the first layer reads, one per series and feature.</summary>
-    private Tensor<T> NormalizeRows(Tensor<T> input, out Vector<T> mean, out Vector<T> std)
+    private Tensor<T> NormalizeRows(Tensor<T> input, out Tensor<T> mean, out Tensor<T> std)
     {
         if (_numFeatures > 1)
             return NormalizeInstanceReversibly(
@@ -658,7 +658,7 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
     /// <summary>Encodes rows [batch * features, steps] into [batch * features, patches, hidden].</summary>
     private Tensor<T> Encode(Tensor<T> rows) => RunLayerSpan(rows, 0, EncoderLayerCount);
 
-    private Tensor<T> PrepareReconstructionRows(Tensor<T> values, Tensor<T>? observed, out Vector<T> mean, out Vector<T> std)
+    private Tensor<T> PrepareReconstructionRows(Tensor<T> values, Tensor<T>? observed, out Tensor<T> mean, out Tensor<T> std)
     {
         if (observed is null) values = SeparateMissing(values, out observed);
         return NormalizeObservedRows(
@@ -730,7 +730,6 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
         var scored = RowsToSeries(hidden, _numFeatures);
         if (known is not null) scored = Engine.TensorMultiply(scored, known);
 
-        var statistics = new[] { rows.Shape[0], 1 };
         var loss = LossFunction;
         var perHiddenValue = NumOps.FromDouble((double)NumPatches / hiddenPatches);
         var shape = (int[])input._shape.Clone();
@@ -739,7 +738,7 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
             new AiDotNet.Training.TrainingObjective<T>(
                 new[]
                 {
-                    normalized, new Tensor<T>(statistics, mean), new Tensor<T>(statistics, std), scored,
+                    normalized, mean, std, scored,
                     Engine.TensorMultiply(target, scored),
                 },
                 data =>

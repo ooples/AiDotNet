@@ -304,15 +304,34 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     /// the forecast back on the input's scale. The statistics belong to the caller's own call: concurrent predictions on
     /// one model each restore their forecast with their own window's mean and std.
     /// </summary>
-    private protected Tensor<T> NormalizeInstanceReversibly(Tensor<T> input, out Vector<T> mean, out Vector<T> std)
-        => NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out mean, out std);
+    private protected Tensor<T> NormalizeInstanceReversibly(Tensor<T> input, out Tensor<T> mean, out Tensor<T> std)
+        => NormalizeInstanceReversibly(input, DefaultRevInEpsilon, out mean, out std);
+
+    /// <summary><see cref="NormalizeInstanceReversibly(Tensor{T}, out Tensor{T}, out Tensor{T})"/> with the model's own variance floor.</summary>
+    /// <remarks>
+    /// The statistics are [batch, 1] tensors of the step, not copied numbers. A compiled training step runs this method
+    /// once and replays what it recorded: numbers copied out of the first batch would restore the forecast of every
+    /// later batch with the first batch's level and scale.
+    /// </remarks>
+    private protected Tensor<T> NormalizeInstanceReversibly(
+        Tensor<T> input, double epsilon, out Tensor<T> mean, out Tensor<T> std)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        int batchSize = input.Rank > 1 ? input.Shape[0] : 1;
+        if (batchSize <= 0 || input.Length < batchSize)
+            throw new ArgumentException("The input has no values to normalize.", nameof(input));
+
+        var flat = Engine.Reshape(input, new[] { batchSize, input.Length / batchSize });
+        var normalized = NormalizeAlongLastAxis(flat, epsilon, out mean, out std);
+        return Engine.Reshape(normalized, (int[])input._shape.Clone());
+    }
 
     /// <summary>
     /// RevIN reverse (Kim et al. 2022): <c>forecast * std + mean</c> with the statistics returned by the same call's
     /// <see cref="NormalizeInstanceReversibly"/>, one pair per batch row. RevIN is reversible by construction; a model
     /// that normalizes without this step forecasts in normalized space, so <c>P(a x + b) = P(x)</c>.
     /// </summary>
-    private protected Tensor<T> DenormalizeInstance(Tensor<T> forecast, Vector<T> mean, Vector<T> std)
+    private protected Tensor<T> DenormalizeInstance(Tensor<T> forecast, Tensor<T> mean, Tensor<T> std)
     {
         if (forecast is null) throw new ArgumentNullException(nameof(forecast));
         if (mean is null) throw new ArgumentNullException(nameof(mean));
@@ -322,10 +341,8 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
             throw new InvalidOperationException(
                 $"The forecast has {batch} rows but the instance normalization had {mean.Length}.");
 
-        var meanT = new Tensor<T>(new[] { batch, 1 }, mean);
-        var stdT = new Tensor<T>(new[] { batch, 1 }, std);
         var work = Engine.Reshape(forecast, new[] { batch, forecast.Length / batch });
-        var restored = Engine.TensorAdd(Engine.TensorMultiply(work, stdT), meanT);
+        var restored = Engine.TensorAdd(Engine.TensorMultiply(work, std), mean);
         return Engine.Reshape(restored, (int[])forecast._shape.Clone());
     }
 
@@ -334,7 +351,7 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     /// of <paramref name="input"/> shares one mean and one std, and the result keeps the input's shape. Restore the
     /// single-series forecast with <see cref="DenormalizeInstance"/> and the same statistics.
     /// </summary>
-    private protected Tensor<T> NormalizeSeriesReversibly(Tensor<T> input, out Vector<T> mean, out Vector<T> std)
+    private protected Tensor<T> NormalizeSeriesReversibly(Tensor<T> input, out Tensor<T> mean, out Tensor<T> std)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         var series = Engine.Reshape(input, new[] { 1, input.Length });
@@ -346,15 +363,13 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     /// target put on the scale its window was normalized to, so a model that forecasts in normalized units learns
     /// the normalized future and <see cref="DenormalizeInstance"/> maps its forecast back.
     /// </summary>
-    private protected Tensor<T> NormalizeLikeSeries(Tensor<T> values, Vector<T> mean, Vector<T> std)
+    private protected Tensor<T> NormalizeLikeSeries(Tensor<T> values, Tensor<T> mean, Tensor<T> std)
     {
         if (values is null) throw new ArgumentNullException(nameof(values));
         if (mean is null || mean.Length != 1) throw new ArgumentException("One series' mean is required.", nameof(mean));
         if (std is null || std.Length != 1) throw new ArgumentException("One series' std is required.", nameof(std));
-        var meanT = new Tensor<T>(new[] { 1, 1 }, mean);
-        var stdT = new Tensor<T>(new[] { 1, 1 }, std);
         var work = Engine.Reshape(values, new[] { 1, values.Length });
-        var normalized = Engine.TensorDivide(Engine.TensorSubtract(work, meanT), stdT);
+        var normalized = Engine.TensorDivide(Engine.TensorSubtract(work, mean), std);
         return Engine.Reshape(normalized, (int[])values._shape.Clone());
     }
 
@@ -377,9 +392,9 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     /// begins with it was silently training against a detached input.
     /// </para>
     /// <para>
-    /// The statistics are returned as <see cref="Vector{T}"/> because that is what the reverse
-    /// (denormalize) step of each model already consumes; only the forward needed to become
-    /// differentiable for gradients to reach the model's parameters.
+    /// The statistics are returned as plain numbers of this call. Do not build a training forward's reverse step from
+    /// them: a compiled training step would keep the first batch's numbers. Divide and multiply by tensors computed
+    /// with <c>Engine</c> operations in the same forward instead.
     /// </para>
     /// </remarks>
     protected Tensor<T> NormalizeInstanceOnTape(
@@ -395,7 +410,9 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         }
 
         var flat = Engine.Reshape(input, new[] { batchSize, instanceSize });
-        var normalized = NormalizeAlongLastAxis(flat, epsilon, out mean, out std);
+        var normalized = NormalizeAlongLastAxis(flat, epsilon, out var meanT, out var stdT);
+        mean = ToVectorOffTape(meanT, batchSize);
+        std = ToVectorOffTape(stdT, batchSize);
         return Engine.Reshape(normalized, (int[])input._shape.Clone());
     }
 
@@ -678,9 +695,8 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
 
     /// <summary>Normalizes each row of a [rows, cols] tensor over its columns, on the tape.</summary>
     private Tensor<T> NormalizeAlongLastAxis(
-        Tensor<T> flat, double epsilon, out Vector<T> mean, out Vector<T> std)
+        Tensor<T> flat, double epsilon, out Tensor<T> mean, out Tensor<T> std)
     {
-        int rows = flat.Shape[0];
         var reduceAxis = new[] { 1 };
 
         var meanT = Engine.ReduceMean(flat, reduceAxis, keepDims: true);          // [rows, 1]
@@ -691,8 +707,8 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         var normalized = Engine.TensorDivide(centered, stdT);
         RescaleIfOverflowed(flat, reduceAxis, epsilon, ref normalized, ref meanT, ref stdT);
 
-        mean = ToVectorOffTape(meanT, rows);
-        std = ToVectorOffTape(stdT, rows);
+        mean = meanT;
+        std = stdT;
 
         return normalized;
     }

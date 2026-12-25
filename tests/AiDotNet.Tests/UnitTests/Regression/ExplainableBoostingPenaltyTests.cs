@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.Classification.Boosting;
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -211,8 +212,9 @@ public class ExplainableBoostingPenaltyTests
         });
         model.Train(x, new Vector<double>(y));
 
+        // Not decimal places: those round both numbers, and 3.15496503 and 3.15496485 round to different fifth decimals.
         Vector<double> actual = model.Predict(x);
-        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 5);
+        for (int i = 0; i < expected.Length; i++) Assert.InRange(actual[i], expected[i] - 1e-6, expected[i] + 1e-6);
     }
 
     private static ExplainableBoostingClassifier<double> PairClassifier(int pairs, double greedyRatio, int rounds,
@@ -237,6 +239,64 @@ public class ExplainableBoostingPenaltyTests
     {
         Matrix<double> actual = PairClassifier(pairs, greedyRatio, rounds, minSamplesLeaf).PredictProbabilities(PairData().X);
         for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i, 1], 6);
+    }
+
+    [Theory]
+    [InlineData(null, 1)]
+    [InlineData(0, 0)]
+    [InlineData(2, 2)]
+    [InlineData(int.MaxValue, 3)]
+    public void ClassifierPreservesAutomaticAndExplicitInteractionCounts(int? count, int expectedPairs)
+    {
+        var options = new ExplainableBoostingClassifierOptions<double>
+        {
+            OuterBags = 1, ValidationSize = 0, EarlyStoppingRounds = 0, MaxRounds = 2,
+            SmoothingRounds = 0, InteractionSmoothingRounds = 0, Seed = 1
+        };
+        Assert.Equal(3d, options.InteractionsPerFeature);
+        Assert.Null(options.MaxInteractions);
+        // Three features at a quarter of a pair each yield one automatic pair.
+        // Asking for MaxValue explicitly must still fit all three pairs.
+        options.InteractionsPerFeature = 0.25;
+        options.MaxInteractions = count;
+        var json = Newtonsoft.Json.JsonConvert.SerializeObject(options);
+        var restored = Newtonsoft.Json.JsonConvert.DeserializeObject<ExplainableBoostingClassifierOptions<double>>(json);
+        Assert.NotNull(restored);
+        var (x, y) = PairData();
+        var labels = new Vector<double>(y.Select(v => v > 6 ? 1.0 : 0.0).ToArray());
+        foreach (var copy in new[] { options.Clone(), restored })
+        {
+            Assert.Equal(count, copy.MaxInteractions);
+            var model = new ExplainableBoostingClassifier<double>(copy);
+            model.Train(x, labels);
+            Assert.Equal(expectedPairs, model.InteractionTerms.Count);
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(int.MaxValue)]
+    [InlineData(0)]
+    [InlineData(2)]
+    public void SavedClassifierRetainsItsInteractionSettingForRetraining(int? count)
+    {
+        var (x, y) = PairData();
+        var labels = new Vector<double>(y.Select(v => v > 6 ? 1.0 : 0.0).ToArray());
+        var options = new ExplainableBoostingClassifierOptions<double>
+        {
+            InteractionsPerFeature = 0.25, OuterBags = 1, ValidationSize = 0, EarlyStoppingRounds = 0,
+            MaxRounds = 2, SmoothingRounds = 0, InteractionSmoothingRounds = 0, Seed = 1
+        };
+        options.MaxInteractions = count;
+        var model = new ExplainableBoostingClassifier<double>(options);
+        model.Train(x, labels);
+        var loaded = new ExplainableBoostingClassifier<double>();
+        loaded.Deserialize(model.Serialize());
+        var saved = Assert.IsType<ExplainableBoostingClassifierOptions<double>>(loaded.GetOptions());
+        Assert.Equal(count, saved.MaxInteractions);
+        Assert.Equal(model.PredictProbabilities(x).ToArray(), loaded.PredictProbabilities(x).ToArray());
+        loaded.Train(x, labels);
+        Assert.Equal(model.InteractionTerms.Count, loaded.InteractionTerms.Count);
     }
 
     /// <summary>The pairs were left out of saved classifiers, which then predicted without them.</summary>

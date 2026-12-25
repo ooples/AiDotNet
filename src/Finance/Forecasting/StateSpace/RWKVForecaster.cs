@@ -104,9 +104,9 @@ public partial class RWKVForecaster<T> : ForecastingModelBase<T>
     // restores the level on the output so distinct input scales produce
     // distinct forecasts.
     [Scratch]
-    private Vector<T> _revinMean = new Vector<T>(0);
+    private Tensor<T>? _revinMean;
     [Scratch]
-    private Vector<T> _revinStd = new Vector<T>(0);
+    private Tensor<T>? _revinStd;
     #endregion
 
     #region IForecastingModel Properties
@@ -420,12 +420,12 @@ public partial class RWKVForecaster<T> : ForecastingModelBase<T>
     {
         if (!_options.UseReversibleNormalization)
         {
-            _revinMean = new Vector<T>(0);
-            _revinStd = new Vector<T>(0);
+            _revinMean = null;
+            _revinStd = null;
             return input;
         }
 
-        return NormalizeInstanceOnTape(input, _options.RevInEpsilon, out _revinMean, out _revinStd);
+        return NormalizeInstanceReversibly(input, _options.RevInEpsilon, out _revinMean, out _revinStd);
     }
 
     /// <summary>
@@ -436,22 +436,10 @@ public partial class RWKVForecaster<T> : ForecastingModelBase<T>
     private Tensor<T> DenormalizeForecast(Tensor<T> forecast)
     {
         int batch = forecast.Shape.Length > 1 ? forecast.Shape[0] : 1;
-        if (_revinMean.Length != batch || forecast.Length % batch != 0)
+        if (_revinMean is null || _revinStd is null || _revinMean.Length != batch || forecast.Length % batch != 0)
             return forecast;
 
-        var meanT = new Tensor<T>(new[] { batch, 1 });
-        var stdT = new Tensor<T>(new[] { batch, 1 });
-        _revinMean.AsSpan().Slice(0, batch).CopyTo(meanT.Data.Span);
-        _revinStd.AsSpan().Slice(0, batch).CopyTo(stdT.Data.Span);
-
-        bool reshaped = forecast.Rank != 2;
-        var work = reshaped ? Engine.Reshape(forecast, new[] { batch, forecast.Length / batch }) : forecast;
-        // Implicit broadcasting: the explicit TensorBroadcast* entry points were removed in
-        // AiDotNet.Tensors 0.121.0, and [batch, n] against [batch, 1] broadcasts on its own.
-        var scaled = Engine.TensorMultiply(work, stdT);
-        var shifted = Engine.TensorAdd(scaled, meanT);
-        // Clone the shape: Reshape must not alias the source tensor's shape array.
-        return reshaped ? Engine.Reshape(shifted, (int[])forecast._shape.Clone()) : shifted;
+        return DenormalizeInstance(forecast, _revinMean, _revinStd);
     }
 
     /// <inheritdoc/>

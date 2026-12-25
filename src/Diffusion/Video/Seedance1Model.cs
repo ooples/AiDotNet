@@ -54,7 +54,7 @@ namespace AiDotNet.Diffusion.Video;
 [ModelTask(ModelTask.ImageToVideo)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Seedance 1.0: Exploring the Boundaries of Video Generation Models", "https://arxiv.org/abs/2506.09113")]
+[ResearchPaper("Seedance 1.0: Exploring the Boundaries of Video Generation Models", "https://arxiv.org/abs/2506.09113")]
 public partial class Seedance1Model<T> : VideoDiffusionModelBase<T>
 {
     /// <inheritdoc />

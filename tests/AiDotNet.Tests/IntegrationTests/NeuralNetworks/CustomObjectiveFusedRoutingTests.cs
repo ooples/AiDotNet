@@ -31,6 +31,61 @@ public class CustomObjectiveFusedRoutingTests
 {
     private const int Steps = 6;
 
+    [Theory(Timeout = 120000)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async System.Threading.Tasks.Task AStepThatIsCheckedOnTheTape_AdvancesRunningStateOnce(bool connected, bool verify)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var options = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
+        bool saved = options.EnableCompilation;
+        try
+        {
+            options.EnableCompilation = true;
+            var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+            var optimizer = NewOptimizer();
+            var input = new Tensor<float>(new[] { 1 }, new Vector<float>(new[] { 2f }));
+            var weight = new Tensor<float>(new[] { 1 }, new Vector<float>(new[] { 7f }));
+            var running = new Tensor<float>(new[] { 1 });
+            var request = new AiDotNet.Training.FusedTrainingStepRequest<float>
+            {
+                Layers = Array.Empty<ITrainableLayer<float>>(),
+                ExtraParameters = new[] { weight },
+                Input = input,
+                Target = input,
+                Forward = static x => x,
+                ComputeLoss = (prediction, _) =>
+                {
+                    running[0] += 1f;
+                    var value = engine.TensorMultiplyScalar(prediction, 0.5f);
+                    if (connected) value = engine.TensorAdd(value, engine.TensorMultiplyScalar(weight, 0f));
+                    return engine.ReduceSum(value, null);
+                },
+                StepState = () => new[] { running },
+                VerifyReplayAgreement = verify,
+                Optimizer = optimizer,
+            };
+
+            var stepper = new AiDotNet.Training.TapeTrainingStepper<float>(new object());
+            var log = AiDotNet.Training.EagerTrainingLog.Collect();
+            // The second step is the first replay, which VerifyReplayAgreement checks against the eager forward.
+            for (int step = 1; step <= 3; step++)
+            {
+                Assert.Equal(1f, stepper.Step(request));
+                Assert.True(stepper.LastStepFused, stepper.Session.LastMissReason);
+                Assert.Equal(1f, running[0]);
+            }
+            Assert.Equal(connected ? 0 : 3, log.StepsOfTrainingWithoutGradient);
+            Assert.Equal(7f, weight[0]);
+        }
+        finally
+        {
+            options.EnableCompilation = saved;
+        }
+    }
+
     public enum Objective { Arguments, CapturedTarget, CapturedScale, HostRead, HostReadOnStep3, StepNoise, StepIndices, CapturedTargetHostRead }
 
     private sealed class DeclaredHostReadLayer : ActivationLayer<float>
@@ -193,13 +248,14 @@ public class CustomObjectiveFusedRoutingTests
     /// <summary>A loss whose gradient is zero, either because it is scaled by 0 or because it never uses the prediction.</summary>
     private sealed class ZeroGradientLoss(bool reaches) : MeanSquaredErrorLoss<float>
     {
+        internal bool Reaches { get; set; } = reaches;
         internal override bool KeepsResultsBetweenCalls => false;
         internal override bool ReadsTargetOnHost => false;
 
         public override Tensor<float> ComputeTapeLoss(Tensor<float> predicted, Tensor<float> target)
         {
             var engine = AiDotNetEngine.Current;
-            return reaches
+            return Reaches
                 ? engine.TensorMultiplyScalar(base.ComputeTapeLoss(predicted, target), 0f)
                 : engine.ReduceSum(engine.TensorMultiply(target, target), null);
         }
@@ -231,6 +287,44 @@ public class CustomObjectiveFusedRoutingTests
         finally { options.EnableCompilation = saved; }
     }
 
+    /// <summary>The answer belongs to the plan: the next plan of a model can be connected when the last one was not, or not when it was.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async System.Threading.Tasks.Task AReplacedCompiledGradientsPlan_IsAskedAgainWhetherTheLossReachesAWeight(
+        bool reachesFirst, bool readsLayerStatistics)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var loss = new ZeroGradientLoss(reachesFirst);
+        var model = new ObjectiveNetwork(NewOptimizer(), loss);
+        var options = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
+        bool saved = options.EnableCompilation;
+        try
+        {
+            options.EnableCompilation = true;
+            model.Predict(Batch(0, 4, 6, 1.0));
+            foreach (bool reaches in new[] { reachesFirst, !reachesFirst })
+            {
+                // An optimizer without a fused kernel takes the compiled-gradients step; another one gets another plan.
+                model.SetBaseTrainOptimizer(readsLayerStatistics
+                    ? new ExactWriteOptimizer<float, Tensor<float>, Tensor<float>>(null,
+                        new ExactWriteOptimizerOptions<float, Tensor<float>, Tensor<float>> { UseAdaptiveLearningRate = false })
+                    : new MuonOptimizer<float, Tensor<float>, Tensor<float>>(null,
+                        new MuonOptimizerOptions<float, Tensor<float>, Tensor<float>> { UseAdaptiveLearningRate = false }));
+                loss.Reaches = reaches;
+                long before = model.CompiledGradientsStepCount;
+                var log = EagerTrainingLog.Collect();
+                for (int s = 0; s < 2; s++) model.Train(Batch(s, 4, 6, 1.0), Batch(s + 100, 4, 2, 0.5));
+
+                Assert.Equal(before + 2, model.CompiledGradientsStepCount);
+                Assert.Equal(reaches ? 0 : 2, log.StepsOfTrainingWithoutGradient);
+            }
+        }
+        finally { options.EnableCompilation = saved; }
+    }
+
     [Theory(Timeout = 120000)]
     [InlineData(true)]
     [InlineData(false)]
@@ -244,6 +338,48 @@ public class CustomObjectiveFusedRoutingTests
         for (int s = 0; s < 2; s++) model.SummedStep(Batch(s, 4, 6, 1.0), Batch(s + 100, 4, 2, 0.5), reaches);
 
         Assert.Equal(reaches ? 0 : 2, log.StepsOfTrainingWithoutGradient);
+    }
+
+    public enum SplitRoute { Compiled, Eager, ByBatchSize, Streaming, StreamingMixedPrecision }
+
+    /// <summary>Accumulated and weight-streaming steps record it as well, compiled or not.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(SplitRoute.Compiled, true)]
+    [InlineData(SplitRoute.Compiled, false)]
+    [InlineData(SplitRoute.Eager, true)]
+    [InlineData(SplitRoute.Eager, false)]
+    [InlineData(SplitRoute.ByBatchSize, true)]
+    [InlineData(SplitRoute.ByBatchSize, false)]
+    [InlineData(SplitRoute.Streaming, true)]
+    [InlineData(SplitRoute.Streaming, false)]
+    [InlineData(SplitRoute.StreamingMixedPrecision, true)]
+    [InlineData(SplitRoute.StreamingMixedPrecision, false)]
+    public async System.Threading.Tasks.Task AnAccumulatedOrStreamedStep_RecordsWhetherTheLossReachesAWeight(SplitRoute route, bool reaches)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var model = new ObjectiveNetwork(NewOptimizer(), new ZeroGradientLoss(reaches));
+        var options = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
+        bool saved = options.EnableCompilation;
+        try
+        {
+            options.EnableCompilation = route == SplitRoute.Compiled;
+            model.Predict(Batch(0, 4, 6, 1.0));
+            if (route is SplitRoute.Streaming or SplitRoute.StreamingMixedPrecision) model.StreamingTraining = StreamingTrainingMode.ForceOn;
+            if (route == SplitRoute.StreamingMixedPrecision) model.EnableMixedPrecision();
+            var log = EagerTrainingLog.Collect();
+            for (int s = 0; s < 2; s++)
+            {
+                var (x, y) = (Batch(s, 4, 6, 1.0), Batch(s + 100, 4, 2, 0.5));
+                if (route is SplitRoute.Compiled or SplitRoute.Eager)
+                    model.TrainWithTapeAccumulated(new[] { (x, y), (Batch(s + 50, 4, 6, 1.0), y) });
+                else if (route == SplitRoute.ByBatchSize) model.TrainWithGradientAccumulation(x, y, 2);
+                else model.Train(x, y);
+            }
+
+            Assert.Equal(route == SplitRoute.Compiled ? 4 : 0, model.CompiledAccumulationMicroBatches);
+            Assert.Equal(reaches ? 0 : 2, log.StepsOfTrainingWithoutGradient);
+        }
+        finally { options.EnableCompilation = saved; }
     }
 
     /// <summary>

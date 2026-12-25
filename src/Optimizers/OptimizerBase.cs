@@ -3124,8 +3124,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             // deserialize, which is a worse outcome than the stale-but-correct ones already held.
             // So the restored payload contributes its VALUES, and the live collaborators are
             // carried across - which also keeps Options and the cached fields in agreement rather
-            // than adopting half an option set.
-            options.FitnessCalculator = FitnessCalculator;
+            // than adopting half an option set. The calculator comes from the live options: an optimizer may score with
+            // another one than they name (the genetic one does), and AdoptRestoredOptions keeps that one in use.
+            options.FitnessCalculator = Options?.FitnessCalculator ?? FitnessCalculator;
             options.FitDetector = FitDetector;
             // The live cache is kept, so its ownership is the live optimizer's, not the checkpoint's.
             bool suppliedByCaller = !OwnsModelCache;
@@ -3175,7 +3176,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         // then the derived class reacts.
         if (options == null) return;
         int? restoredSeed = UsedSeed;
+        var calculatorInUse = FitnessCalculator;
         ApplyOptions(options);
+        FitnessCalculator = calculatorInUse;
         UpdateOptions(options);
         UsedSeed = restoredSeed;
         if (restoredSeed.HasValue) Random = RandomHelper.CreateSeededRandom(restoredSeed.Value);

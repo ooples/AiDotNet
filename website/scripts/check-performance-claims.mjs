@@ -44,9 +44,13 @@ function* files(dir) {
 async function tensorsReadme() {
   const i = process.argv.indexOf('--tensors-readme');
   if (i > 0 && process.argv[i + 1]) return readFileSync(process.argv[i + 1], 'utf8');
-  const response = await fetch(TENSORS_README);
-  if (!response.ok) throw new Error(`Could not fetch ${TENSORS_README}: HTTP ${response.status}`);
-  return response.text();
+  // GitHub answers 503 now and then; only a lasting failure may fail the check.
+  for (let attempt = 1; ; attempt++) {
+    const response = await fetch(TENSORS_README).catch(error => ({ ok: false, status: error.message }));
+    if (response.ok) return response.text();
+    if (attempt === 4 || response.status === 404) throw new Error(`Could not fetch ${TENSORS_README}: HTTP ${response.status}`);
+    await new Promise(resolve => setTimeout(resolve, attempt * 5000));
+  }
 }
 
 function checkBenchmarkData(readme) {

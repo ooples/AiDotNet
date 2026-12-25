@@ -170,7 +170,7 @@ public class FusedOptimizerPathCountersTests : IDisposable
 
             Assert.Equal(0, TrainingDiagnosticsConfig.FusedOptimizerHits);
             Assert.Equal(3, TrainingDiagnosticsConfig.FusedOptimizerMisses);
-            Assert.Contains("bilinear", TrainingDiagnosticsConfig.LastFusedOptimizerMissReason);
+            Assert.Contains("state space", TrainingDiagnosticsConfig.LastFusedOptimizerMissReason);
         }
         finally
         {

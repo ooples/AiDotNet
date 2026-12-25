@@ -164,7 +164,7 @@ public class Wav2Vec2PretrainingReferenceTests
         Assert.Throws<ArgumentException>(() => Create(new Wav2Vec2PretrainingOptions { MaskLength = 0 }));
         Assert.Throws<ArgumentException>(() => Create(new Wav2Vec2PretrainingOptions { LayerDrop = 1 }));
         Assert.Throws<ArgumentException>(() => new Wav2Vec2PretrainingOptions { LearningRate = 0 }.Validate());
-        Assert.Throws<ArgumentException>(() => new Wav2Vec2ModelOptions { LearningRate = double.NaN }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new Wav2Vec2ModelOptions { LearningRate = double.NaN }.Validate());
         Assert.Throws<ArgumentException>(() => new Wav2Vec2PretrainingOptions { ContrastiveTemperature = double.PositiveInfinity }.Validate());
         Assert.Throws<ArgumentException>(() => new Wav2Vec2PretrainingOptions { FeatureGradientScale = double.NaN }.Validate());
         Assert.Throws<ArgumentException>(() => new Wav2Vec2PretrainingOptions { DiversityWeight = -1 }.Validate());

@@ -19,7 +19,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from _fixture import REPO, write_or_verify
+from _fixture import REPO, float64_kept, write_or_verify
 
 FIXTURE = os.path.join(REPO, "tests", "AiDotNet.Tests", "NeuralNetworks", "ReferenceData", "tab_transformer_reference.json")
 ROWS, WIDTH, HEADS, STEPS, RATE = 9, 8, 2, 3, 1e-2
@@ -106,8 +106,10 @@ def main():
     args = parser.parse_args()
     torch.set_default_dtype(torch.float64)
     Model = load(args.source)
+    with float64_kept():  # the package calls float() on the table, which would round it to float32
+        cases = [run(case, Model) for case in CASES]
     data = {"generator": "tools/reference-data/tab_transformer_reference.py", "torch": torch.__version__, "rows": ROWS,
-            "width": WIDTH, "heads": HEADS, "rate": RATE, "cases": [run(case, Model) for case in CASES]}
+            "width": WIDTH, "heads": HEADS, "rate": RATE, "cases": cases}
     write_or_verify(FIXTURE, data, args.write, relative_tolerance=1e-9)
 
 

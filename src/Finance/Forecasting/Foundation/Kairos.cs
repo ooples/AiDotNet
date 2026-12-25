@@ -397,7 +397,7 @@ public partial class Kairos<T> : TimeSeriesFoundationModelBase<T>
         return current;
     }
 
-    private Tensor<T> PrepareNativeInput(Tensor<T> input, out bool addedBatchDim, out Vector<T> revinMean, out Vector<T> revinStd)
+    private Tensor<T> PrepareNativeInput(Tensor<T> input, out bool addedBatchDim, out Tensor<T> revinMean, out Tensor<T> revinStd)
     {
         var current = NormalizeInstanceReversibly(input, out revinMean, out revinStd);
         addedBatchDim = current.Rank == 1;

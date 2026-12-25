@@ -122,9 +122,9 @@ public partial class TimeMachine<T> : ForecastingModelBase<T>
     // input's original scale; FlattenInput collapses the input to a single
     // instance, so one (mean, std) pair suffices.
     [Scratch]
-    private Vector<T> _revinMean = new Vector<T>(0);
+    private Tensor<T>? _revinMean;
     [Scratch]
-    private Vector<T> _revinStd = new Vector<T>(0);
+    private Tensor<T>? _revinStd;
     #endregion
 
     #region IForecastingModel Properties
@@ -626,7 +626,7 @@ public partial class TimeMachine<T> : ForecastingModelBase<T>
             int features = input.Shape[2];
             var channelMajor = Engine.TensorPermute(input, new[] { 0, 2, 1 });
             var rows = Engine.Reshape(channelMajor, new[] { batch * features, context });
-            var normalizedRows = NormalizeInstanceOnTape(
+            var normalizedRows = NormalizeInstanceReversibly(
                 rows, TimeMachineRevInEpsilon, out _revinMean, out _revinStd);
             var normalizedChannelMajor = Engine.Reshape(
                 normalizedRows, new[] { batch, features, context });
@@ -635,7 +635,7 @@ public partial class TimeMachine<T> : ForecastingModelBase<T>
 
         // Custom layer stacks retain the historical single-instance convention.
         var oneRow = Engine.Reshape(input, new[] { 1, input.Length });
-        var normalized = NormalizeInstanceOnTape(
+        var normalized = NormalizeInstanceReversibly(
             oneRow, TimeMachineRevInEpsilon, out _revinMean, out _revinStd);
         return Engine.Reshape(normalized, (int[])input._shape.Clone());
     }
@@ -654,35 +654,22 @@ public partial class TimeMachine<T> : ForecastingModelBase<T>
             int horizon = forecast.Shape[1];
             int features = forecast.Shape[2];
             int rows = batch * features;
-            if (_revinMean.Length != rows || _revinStd.Length != rows)
+            if (_revinMean is null || _revinStd is null || _revinMean.Length != rows || _revinStd.Length != rows)
                 return forecast;
-
-            var channelMean = new Tensor<T>(new[] { rows, 1 });
-            var channelStd = new Tensor<T>(new[] { rows, 1 });
-            _revinMean.AsSpan().Slice(0, rows).CopyTo(channelMean.Data.Span);
-            _revinStd.AsSpan().Slice(0, rows).CopyTo(channelStd.Data.Span);
 
             var channelMajor = Engine.TensorPermute(forecast, new[] { 0, 2, 1 });
             var flat = Engine.Reshape(channelMajor, new[] { rows, horizon });
-            var channelScaled = Engine.TensorMultiply(flat, channelStd);
-            var channelShifted = Engine.TensorAdd(channelScaled, channelMean);
+            var channelScaled = Engine.TensorMultiply(flat, _revinStd);
+            var channelShifted = Engine.TensorAdd(channelScaled, _revinMean);
             var restoredChannelMajor = Engine.Reshape(channelShifted, new[] { batch, features, horizon });
             return Engine.TensorPermute(restoredChannelMajor, new[] { 0, 2, 1 });
         }
 
-        if (_revinMean.Length != 1 || _revinStd.Length != 1)
+        if (_revinMean is null || _revinStd is null || _revinMean.Length != 1 || _revinStd.Length != 1)
             return forecast;
 
-        var meanT = new Tensor<T>(new[] { 1, 1 }) ;
-        var stdT = new Tensor<T>(new[] { 1, 1 });
-        meanT.Data.Span[0] = _revinMean[0];
-        stdT.Data.Span[0] = _revinStd[0];
-
-        bool reshaped = forecast.Rank != 2;
-        var work = reshaped ? Engine.Reshape(forecast, new[] { 1, forecast.Length }) : forecast;
-        var scaled = Engine.TensorMultiply(work, stdT);
-        var shifted = Engine.TensorAdd(scaled, meanT);
-        return reshaped ? Engine.Reshape(shifted, forecast._shape) : shifted;
+        var restored = DenormalizeInstance(Engine.Reshape(forecast, new[] { 1, forecast.Length }), _revinMean, _revinStd);
+        return Engine.Reshape(restored, (int[])forecast._shape.Clone());
     }
 
     /// <summary>

@@ -111,6 +111,12 @@ public partial class PrimaryCapsuleLayer<T> : LayerBase<T>, IShapeContract
     private bool _inputWasNCHW;
 
     /// <summary>
+    /// States that the input is channels first, [.., channels, height, width]. False finds the layout from the shape, which
+    /// cannot tell when the width equals the channel count.
+    /// </summary>
+    internal bool InputIsChannelsFirst { get; set; }
+
+    /// <summary>
     /// The number of input channels.
     /// </summary>
     /// <remarks>
@@ -409,7 +415,11 @@ public partial class PrimaryCapsuleLayer<T> : LayerBase<T>, IShapeContract
                 $"PrimaryCapsuleLayer requires rank>=1 input; got rank {rank}.", nameof(input));
 
         int inputChannels;
-        if (rank <= 3)
+        if (InputIsChannelsFirst && rank >= 3)
+        {
+            inputChannels = input.Shape[rank - 3];
+        }
+        else if (rank <= 3)
         {
             // rank-1/2/3: channels is the last axis (NHWC convention,
             // matches Forward's shape4D expansion path).
@@ -489,24 +499,11 @@ public partial class PrimaryCapsuleLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     private void InitializeParameters()
     {
-        int rows = _convWeights.Shape[0];
-        int cols = _convWeights.Shape[1];
-        T scale = NumOps.Sqrt(NumOps.FromDouble(2.0 / (rows + cols)));
-
-        // Initialize weights with scaled random values using Engine
-        // operations. Critical: copy the result into the EXISTING
-        // lazy-allocated _convWeights tensor in place — replacing it
-        // would discard the AllocateLazyWeight registration that the
-        // ctor set up. Closes review-comment #1271.7Bo8.
-        var randomTensor = Tensor<T>.CreateRandom(Random, rows, cols);
-        var halfTensor = new Tensor<T>([rows, cols]);
-        halfTensor.Fill(NumOps.FromDouble(0.5));
-        var shifted = Engine.TensorSubtract(randomTensor, halfTensor);
-        var scaled = Engine.TensorMultiplyScalar(shifted, scale);
-        scaled.AsSpan().CopyTo(_convWeights.AsWritableSpan());
-
-        // Initialize bias to zero using Fill (already in place).
-        _convBias.Fill(NumOps.Zero);
+        // The authors' code draws the kernel from a truncated normal of 0.1 and scales it by 1 / capsule channels (the
+        // softmax of its single routing pass over zero logits); its biases start at 0.1.
+        InitializationStrategy ??= new Initialization.TruncatedNormalInitializationStrategy<T>(0.1 / _capsuleChannels, bias: 0.1);
+        InitializeLayerWeights(_convWeights, _convWeights.Shape[1], _convWeights.Shape[0]);
+        InitializeLayerBiases(_convBias);
 
         RegisterTrainableParameter(_convWeights, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_convBias, PersistentTensorRole.Biases);
@@ -564,7 +561,7 @@ public partial class PrimaryCapsuleLayer<T> : LayerBase<T>, IShapeContract
             // For 3D input, detect format:
             // NCHW: [C, H, W] where C == _inputChannels
             // NHWC: [H, W, C] where C == _inputChannels (last dim)
-            if (rank == 3 && input.Shape[0] == _inputChannels)
+            if (rank == 3 && (InputIsChannelsFirst || input.Shape[0] == _inputChannels))
             {
                 // NCHW format: [C, H, W] -> [1, C, H, W]
                 inputIsNCHW = true;
@@ -592,7 +589,7 @@ public partial class PrimaryCapsuleLayer<T> : LayerBase<T>, IShapeContract
             // For 4D, detect NCHW vs NHWC by checking which dim matches _inputChannels
             // NCHW: [B, C, H, W] where C == _inputChannels (dim 1)
             // NHWC: [B, H, W, C] where C == _inputChannels (dim 3)
-            if (input.Shape[1] == _inputChannels && input.Shape[3] != _inputChannels)
+            if (InputIsChannelsFirst || (input.Shape[1] == _inputChannels && input.Shape[3] != _inputChannels))
             {
                 inputIsNCHW = true;
             }
@@ -601,16 +598,14 @@ public partial class PrimaryCapsuleLayer<T> : LayerBase<T>, IShapeContract
         }
         else
         {
-            // Higher-rank: collapse leading dims into batch, assume NHWC for last 3 dims
+            // Higher-rank: collapse leading dims into batch, NHWC for the last 3 dims unless stated otherwise
             // e.g., 5D [B1, B2, H, W, C] -> [B1*B2, H, W, C]
             int flatBatch = 1;
             for (int d = 0; d < rank - 3; d++)
                 flatBatch *= input.Shape[d];
             batchSize = flatBatch;
-            int height = input.Shape[rank - 3];
-            int width = input.Shape[rank - 2];
-            int channels = input.Shape[rank - 1];
-            processInput = Engine.Reshape(input, [flatBatch, height, width, channels]);
+            inputIsNCHW = InputIsChannelsFirst;
+            processInput = Engine.Reshape(input, [flatBatch, input.Shape[rank - 3], input.Shape[rank - 2], input.Shape[rank - 1]]);
         }
 
         _inputWasNCHW = inputIsNCHW;
@@ -653,11 +648,12 @@ public partial class PrimaryCapsuleLayer<T> : LayerBase<T>, IShapeContract
         var convNHWC = Engine.TensorPermute(convNCHW, [0, 2, 3, 1]);
         var output = Engine.Reshape(convNHWC, [batchSize, outputHeight, outputWidth, _capsuleChannels, _capsuleDimension]);
 
-        // Apply activation (Squash) to each capsule vector
-        // SquashActivation expects 2D input [numCapsules, capsuleDim], so reshape and apply
+        // Treat each capsule as one row. Leave custom activations on the usual layer dispatch.
         int totalCapsules = batchSize * outputHeight * outputWidth * _capsuleChannels;
         var flatOutput = Engine.Reshape(output, [totalCapsules, _capsuleDimension]);
-        var activatedFlat = ApplyActivation(flatOutput);
+        var activatedFlat = (VectorActivation?.GetType() ?? ScalarActivation?.GetType()) == typeof(SquashActivation<T>)
+            ? DigitCapsuleLayer<T>.SquashRows(Engine, flatOutput)
+            : ApplyActivation(flatOutput);
         var squashed = Engine.Reshape(activatedFlat, [batchSize, outputHeight, outputWidth, _capsuleChannels, _capsuleDimension]);
 
         // Restore output shape to match original input rank
@@ -736,6 +732,7 @@ public partial class PrimaryCapsuleLayer<T> : LayerBase<T>, IShapeContract
         metadata["CapsuleDimension"] = _capsuleDimension.ToString();
         metadata["KernelSize"] = _kernelSize.ToString();
         metadata["Stride"] = _stride.ToString();
+        if (InputIsChannelsFirst) metadata[nameof(InputIsChannelsFirst)] = bool.TrueString;
         return metadata;
     }
 

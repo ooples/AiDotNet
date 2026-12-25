@@ -128,6 +128,7 @@ public class TensorArenaTrainingEquivalenceTests
                 Epochs = 15,
                 BatchSize = 16,
                 LearningRate = 0.001,
+                Seed = 1234,
                 // MaxTrainingTimeSeconds left 0 -> honor Epochs EXACTLY
                 // (time-bounded mode makes the epoch count wall-clock dependent).
             });

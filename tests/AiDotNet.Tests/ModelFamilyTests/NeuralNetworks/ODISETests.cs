@@ -31,6 +31,8 @@ public class ODISETests : NeuralNetworkModelTestBase<float>
     protected override int[] InputShape => [1, Channels, Height, Width];
     protected override int[] OutputShape => [1, NumClasses, Height, Width];
 
+    protected override string PartAFileCannotHold => "ODISE's textEncoder";
+
     protected override INeuralNetworkModel<float> CreateNetwork()
     {
         var arch = new NeuralNetworkArchitecture<float>(

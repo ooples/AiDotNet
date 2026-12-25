@@ -40,7 +40,7 @@ public class GraphConvolutionalCompiledBindingTests : IDisposable
     public static TheoryData<string, int, bool> Cases()
     {
         var data = new TheoryData<string, int, bool>();
-        foreach (var layer in new[] { "gcn", "gat" })
+        foreach (var layer in new[] { "gcn", "gat", "sage" })
             foreach (var batch in new[] { 1, 4 })
                 foreach (var facade in new[] { false, true })
                     data.Add(layer, batch, facade);
@@ -169,6 +169,11 @@ public class GraphConvolutionalCompiledBindingTests : IDisposable
         {
             layers.Add(new GraphConvolutionalLayer<double>(Features, 5, new ReLUActivation<double>()));
             layers.Add(new GraphConvolutionalLayer<double>(5, 4, new ReLUActivation<double>()));
+        }
+        else if (layer == "sage")
+        {
+            layers.Add(new GraphSAGELayer<double>(Features, 5, activationFunction: new ReLUActivation<double>()));
+            layers.Add(new GraphSAGELayer<double>(5, 4, normalize: false));
         }
         else
         {

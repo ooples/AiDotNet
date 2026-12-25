@@ -400,24 +400,24 @@ internal sealed class LossAttributionMeasurement
         long evaluatedTokens = 0,
         IReadOnlyList<WeightEntropySummary>? weightEntropies = null,
         IReadOnlyList<MantissaPrecisionSummary>? mantissaPrecisions = null) => new()
-    {
-        ModelName = ModelName,
-        EvaluatedTokens = evaluatedTokens,
-        ValidationNll = validationNll,
-        TrainingNll = trainingNll,
-        EvaluationSplit = EvaluationSplit,
-        Error = Error,
-        Notes = _notes.ToArray(),
-        EvaluatedSamples = EvaluatedSamples,
-        TokenNll = TokenNll,
-        LayerContributions = LayerContributions?.ToArray() ?? Array.Empty<LayerContributionEntry>(),
-        WeightEntropies = weightEntropies ?? Array.Empty<WeightEntropySummary>(),
-        WeightBitEntropies = WeightBitEntropies,
-        MantissaPrecisions = mantissaPrecisions ?? Array.Empty<MantissaPrecisionSummary>(),
-        BitPlaneSensitivities = BitPlaneSensitivities?.ToArray(),
-        TokenFrequencyBuckets = TokenFrequencyBuckets ?? Array.Empty<TokenStratificationEntry>(),
-        ContextPositionBuckets = ContextPositionBuckets ?? Array.Empty<TokenStratificationEntry>(),
-    };
+        {
+            ModelName = ModelName,
+            EvaluatedTokens = evaluatedTokens,
+            ValidationNll = validationNll,
+            TrainingNll = trainingNll,
+            EvaluationSplit = EvaluationSplit,
+            Error = Error,
+            Notes = _notes.ToArray(),
+            EvaluatedSamples = EvaluatedSamples,
+            TokenNll = TokenNll,
+            LayerContributions = LayerContributions?.ToArray() ?? Array.Empty<LayerContributionEntry>(),
+            WeightEntropies = weightEntropies ?? Array.Empty<WeightEntropySummary>(),
+            WeightBitEntropies = WeightBitEntropies,
+            MantissaPrecisions = mantissaPrecisions ?? Array.Empty<MantissaPrecisionSummary>(),
+            BitPlaneSensitivities = BitPlaneSensitivities?.ToArray(),
+            TokenFrequencyBuckets = TokenFrequencyBuckets ?? Array.Empty<TokenStratificationEntry>(),
+            ContextPositionBuckets = ContextPositionBuckets ?? Array.Empty<TokenStratificationEntry>(),
+        };
 }
 
 /// <summary>Per-layer contribution measurement: the NLL change when the layer's parameters are set to zero.</summary>

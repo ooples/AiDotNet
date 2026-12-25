@@ -103,6 +103,18 @@ public class TabTransformerNetworkPaperTests
         Assert.Equal(new[] { 1, outputs }, network.Predict(new Tensor<double>([1, 3])).Shape.ToArray());
     }
 
+    [Fact]
+    public void LayerOfAnEarlierFile_KeepsTheApproximatedGelu()
+    {
+        var metadata = new TransformerEncoderLayer<double>(2, 32, 8, exactGelu: true).GetMetadata().ToDictionary(p => p.Key, p => (object)p.Value);
+        TransformerEncoderLayer<double> Restore() => (TransformerEncoderLayer<double>)AiDotNet.Helpers.DeserializationHelper
+            .CreateLayerFromType<double>("TransformerEncoderLayer`1", new[] { 3, 8 }, new[] { 3, 8 }, metadata);
+
+        Assert.Equal(bool.TrueString, Restore().GetMetadata()["exactGelu"], ignoreCase: true);
+        metadata.Remove("exactGelu");
+        Assert.Equal(bool.FalseString, Restore().GetMetadata()["exactGelu"], ignoreCase: true);
+    }
+
     [Fact(Timeout = 60000)]
     public async Task FileOfTheEarlierVersion_KeepsItsAnswers()
     {

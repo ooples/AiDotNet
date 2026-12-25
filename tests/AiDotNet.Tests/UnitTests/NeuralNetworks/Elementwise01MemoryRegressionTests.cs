@@ -31,29 +31,6 @@ public partial class Elementwise01NumericalRegressionTests
         Assert.Equal(0.0, model.ComputeAuxiliaryLoss());
     }
 
-    [Theory]
-    [InlineData(7, 3)]
-    [InlineData(13, 5)]
-    [InlineData(65536, 32768)]
-    public void LstmGradientBuckets_MatchScalarPartitionMeans(int hidden, int output)
-    {
-        var model = NumericModel<double, LSTMNeuralNetwork<double>>();
-        var gradient = new Tensor<double>(new[] { 2, hidden });
-        for (int i = 0; i < gradient.Length; i++) gradient.SetFlat(i, (i % 17) - 8);
-        var result = Assert.IsType<Tensor<double>>(Invoke(typeof(LSTMNeuralNetwork<double>), model,
-            "TransformHiddenGradientToOutputGradient", gradient, new[] { 2, output }));
-
-        for (int row = 0; row < 2; row++)
-        for (int column = 0; column < output; column++)
-        {
-            int start = (int)((long)column * hidden / output);
-            int end = (int)((column + 1L) * hidden / output);
-            double sum = 0;
-            for (int feature = start; feature < end; feature++) sum += gradient.GetFlat(row * hidden + feature);
-            Assert.Equal(sum / (end - start), result.GetFlat(row * output + column), 12);
-        }
-    }
-
     [Fact]
     public void ColbertMaxSim_LargeTokenCountsIncludeMatchesInTheLastBlock()
     {

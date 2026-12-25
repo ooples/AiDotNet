@@ -31,6 +31,9 @@ namespace AiDotNet.Regression;
 /// - Add a neural network (handles complex patterns)
 /// - Super Learner learns to use each when appropriate
 /// </para>
+/// <para><b>Privacy:</b> a saved file contains the base models and what each of them saves. The default ones include
+/// <see cref="RandomForestRegression{T}"/>, whose split points and leaf values can be single training values. Choose other
+/// base models if the file must not contain them.</para>
 /// </remarks>
 /// <example>
 /// <code>

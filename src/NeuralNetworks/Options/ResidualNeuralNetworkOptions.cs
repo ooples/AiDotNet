@@ -9,22 +9,6 @@ public class ResidualNeuralNetworkOptions : ModelHyperparameterOptions
 {
 
     /// <summary>
-    /// Gets or sets batch size. Default: <c>32</c>.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> How many examples the model looks at before it updates itself once.</para>
-    /// </remarks>
-    public int BatchSize { get; set; } = 32;
-
-    /// <summary>
-    /// Gets or sets epochs. Default: <c>10</c>.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> How many complete passes the model makes over your training data.</para>
-    /// </remarks>
-    public int Epochs { get; set; } = 10;
-
-    /// <summary>
     /// Gets or sets how many residual blocks the default stack has. Default: <c>3</c>.
     /// </summary>
     /// <remarks>
@@ -42,7 +26,6 @@ public class ResidualNeuralNetworkOptions : ModelHyperparameterOptions
     /// </summary>
     public void Validate()
     {
-        Require(BatchSize, nameof(BatchSize));
-        Require(Epochs, nameof(Epochs));
+        Require(NumResidualBlocks, nameof(NumResidualBlocks));
     }
 }

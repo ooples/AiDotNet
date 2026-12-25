@@ -1,0 +1,144 @@
+using AiDotNet.Interfaces;
+using AiDotNet.NeuralNetworks.Layers;
+
+namespace AiDotNet.NeuralNetworks;
+
+/// <summary>
+/// Which graph a graph network runs on: the one the caller set, the one a clone or a loaded copy holds in its layers,
+/// or the fully connected graph that stands for "no graph was set".
+/// </summary>
+/// <remarks>
+/// The layers persist their adjacency. The model remembers whether the caller explicitly set a graph, because an
+/// all-ones matrix may be either the caller's fixed graph or an automatic graph that follows the next input's size.
+/// </remarks>
+internal static class GraphModelGraph<T>
+{
+    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
+
+    /// <summary>Throws unless the adjacency is [nodes, nodes], or [batch, nodes, nodes] with one graph per batch item.</summary>
+    internal static void RequireSquare(Tensor<T> adjacency, string parameterName)
+    {
+        if (adjacency is null) throw new ArgumentNullException(parameterName);
+        if (adjacency.Rank is not (2 or 3) || adjacency.Shape[adjacency.Rank - 1] != adjacency.Shape[adjacency.Rank - 2])
+        {
+            throw new ArgumentException(
+                $"The adjacency matrix must be square, [nodes, nodes] or [batch, nodes, nodes]; got [{string.Join(", ", adjacency.Shape.ToArray())}].",
+                parameterName);
+        }
+    }
+
+    /// <summary>Installs the graph on every graph layer.</summary>
+    internal static void Install(IEnumerable<ILayer<T>> layers, Tensor<T> graph)
+    {
+        foreach (var layer in layers)
+        {
+            if (layer is IGraphConvolutionLayer<T> graphLayer)
+                graphLayer.SetAdjacencyMatrix(graph);
+        }
+    }
+
+    /// <summary>The caller's graph held by the layers of a copied network, or null when they hold none.</summary>
+    internal static Tensor<T>? HeldByLayers(IEnumerable<ILayer<T>> layers, Tensor<T>? automaticGraph, bool explicitlySet)
+    {
+        foreach (var layer in layers)
+        {
+            if (layer is IGraphConvolutionLayer<T> graphLayer && graphLayer.GetAdjacencyMatrix() is { } held)
+                return !explicitlySet && (ReferenceEquals(held, automaticGraph) || IsFullyConnected(held)) ? null : held;
+        }
+
+        return null;
+    }
+
+    /// <summary>Throws when the graph the caller set does not cover the input's nodes.</summary>
+    internal static void RequireNodeCount(Tensor<T> graph, int numNodes)
+    {
+        int graphNodes = graph.Shape[graph.Rank - 1];
+        if (graphNodes != numNodes)
+        {
+            throw new ArgumentException(
+                $"The input has {numNodes} nodes but the graph set through SetAdjacencyMatrix covers {graphNodes}. "
+                + "Set the graph that belongs to this input before calling Predict or Train.");
+        }
+    }
+
+    /// <summary>
+    /// The training step of a graph network. The graph and the choice of labelled rows are data of the step, so a
+    /// compiled step replays with the current ones instead of those it was traced with.
+    /// </summary>
+    internal static AiDotNet.Training.TrainingObjective<T> Objective(
+        IReadOnlyList<ILayer<T>> layers,
+        Func<IReadOnlyList<Tensor<T>>> parameters,
+        Tensor<T> features,
+        Tensor<T> graph,
+        Tensor<T> target,
+        int[]? labelledRows,
+        Func<Tensor<T>, Tensor<T>> forward,
+        AiDotNet.LossFunctions.LossFunctionBase<T> loss)
+    {
+        // Every row in order needs no selection, whose matrix would be [nodes, nodes].
+        if (labelledRows is not null && labelledRows.Length == target.Shape[0] && labelledRows.Select((row, i) => row == i).All(same => same))
+            labelledRows = null;
+
+        var data = new List<Tensor<T>> { features, graph };
+        if (labelledRows is null)
+        {
+            data.Add(target);
+        }
+        else
+        {
+            data.Add(AiDotNetEngine.Current.TensorIndexSelect(target, new Tensor<int>(labelledRows, [labelledRows.Length]), 0));
+            data.Add(RowSelection(labelledRows, target.Shape[0]));
+        }
+
+        return new AiDotNet.Training.TrainingObjective<T>(
+            data,
+            step =>
+            {
+                using var stepGraph = GraphStepAdjacency<T>.Enter(step[1]);
+                Install(layers, step[1]);
+                var prediction = forward(step[0]);
+                if (labelledRows is not null)
+                    prediction = AiDotNetEngine.Current.TensorMatMul(step[3], prediction);
+                return loss.ComputeTapeLoss(prediction, step[2]);
+            })
+        {
+            Parameters = parameters,
+            AfterStep = () => Install(layers, graph),
+        };
+    }
+
+    /// <summary>The rows a mask selects, in order.</summary>
+    internal static int[]? LabelledRows(bool[]? mask, Tensor<T> labels)
+    {
+        if (mask is null) return null;
+        if (labels.Rank != 2 || mask.Length != labels.Shape[0])
+            throw new ArgumentException("The training mask must contain one entry per labeled node.", nameof(mask));
+        var rows = Enumerable.Range(0, mask.Length).Where(row => mask[row]).ToArray();
+        if (rows.Length == 0)
+            throw new ArgumentException("The training mask selects no nodes, so there is nothing to learn from.", nameof(mask));
+        return rows;
+    }
+
+    // [selected, nodes] with a single 1 per row: multiplying by it picks the rows with a recorded operation.
+    private static Tensor<T> RowSelection(int[] rows, int nodeCount)
+    {
+        var values = new T[checked(rows.Length * nodeCount)];
+        for (int i = 0; i < values.Length; i++) values[i] = NumOps.Zero;
+        for (int i = 0; i < rows.Length; i++) values[(i * nodeCount) + rows[i]] = NumOps.One;
+        return new Tensor<T>([rows.Length, nodeCount], new Vector<T>(values));
+    }
+
+    internal static Tensor<T> FullyConnected(int numNodes)
+    {
+        var graph = new Tensor<T>([numNodes, numNodes]);
+        graph.Fill(NumOps.One);
+        return graph;
+    }
+
+    private static bool IsFullyConnected(Tensor<T> graph)
+    {
+        if (graph.Rank != 2) return false;
+        var values = graph.ToVector().ToArray();
+        return Array.TrueForAll(values, value => NumOps.Equals(value, NumOps.One));
+    }
+}

@@ -739,7 +739,10 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
                     "GRULayer.EnsureInitialized called before _inputSize was resolved. " +
                     "OnFirstForward must run first.");
 
-            T scale = NumOps.Sqrt(NumOps.FromDouble(NumericalStabilityHelper.SafeDiv(1.0, _hiddenSize)));
+            // As torch.nn.GRU: every weight and bias uniform within 1 / sqrt(hidden size). InitializeTensor draws within
+            // half its scale.
+            double bound = 1.0 / Math.Sqrt(_hiddenSize);
+            T scale = NumOps.FromDouble(2.0 * bound);
 
             // Seed weight init from the layer's wired RandomSeed (populated from the
             // architecture seed) so construction is DETERMINISTIC across runs. The prior
@@ -759,11 +762,11 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             _Ur = InitializeTensor(_hiddenSize, _hiddenSize, scale, rng);
             _Uh = InitializeTensor(_hiddenSize, _hiddenSize, scale, rng);
 
-            _bz = AllocateLazyWeight([_hiddenSize]);
-            _br = AllocateLazyWeight([_hiddenSize]);
-            _bh = AllocateLazyWeight([CandidateBiasSize]);
             if (CellStart is { } start)
             {
+                _bz = AllocateLazyWeight([_hiddenSize]);
+                _br = AllocateLazyWeight([_hiddenSize]);
+                _bh = AllocateLazyWeight([CandidateBiasSize]);
                 var strategy = start.WithSeededRandom(rng);
                 foreach (var weight in new[] { _Wz, _Wr, _Wh, _Uz, _Ur, _Uh }) strategy.InitializeWeights(weight, weight.Shape[1], _hiddenSize);
                 strategy.InitializeBiases(_bz);
@@ -772,6 +775,14 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
                 // biases that lie on the same side of a gate may use the summed draw.
                 if (SplitCandidateBias) strategy.InitializeWeights(_bh, _hiddenSize, _hiddenSize);
                 else strategy.InitializeBiases(_bh);
+            }
+            else
+            {
+                // torch adds an input bias and a hidden bias in each gate, so the gate's one bias here starts as the sum of
+                // two draws. The candidate's bias is torch's input bias alone.
+                _bz = InitialBias(draws: 2, bound, rng);
+                _br = InitialBias(draws: 2, bound, rng);
+                _bh = InitialBias(draws: 1, bound, rng);
             }
 
             RegisterTrainableParameter(_Wz, PersistentTensorRole.Weights);
@@ -788,6 +799,17 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         }
     }
 
+
+    private Tensor<T> InitialBias(int draws, double bound, Random rng)
+    {
+        var values = new double[_hiddenSize];
+        for (int draw = 0; draw < draws; draw++)
+            for (int i = 0; i < values.Length; i++) values[i] += bound * ((2.0 * rng.NextDouble()) - 1.0);
+        // Allocated like the other weights, so a tensor scope around the first forward does not free it.
+        var bias = AllocateLazyWeight([_hiddenSize]);
+        new Tensor<double>(values, [_hiddenSize]).Cast<T>().AsSpan().CopyTo(bias.AsWritableSpan());
+        return bias;
+    }
 
     /// <summary>What the gates' weights and biases are drawn from; null keeps this layer's default. A model sets it before
     /// the first use, to the start its reference trains from.</summary>

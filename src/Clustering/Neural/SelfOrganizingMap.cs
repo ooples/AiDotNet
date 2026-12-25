@@ -45,6 +45,8 @@ namespace AiDotNet.Clustering.Neural;
 /// - Finding cluster structure
 /// - Understanding data topology
 /// </para>
+/// <para><b>Privacy:</b> the cluster centers in a saved file are the means of the training rows in each cluster. A cluster
+/// that holds a single row has that row as its center, so the file can contain training rows.</para>
 /// </remarks>
 /// <example>
 /// <code>

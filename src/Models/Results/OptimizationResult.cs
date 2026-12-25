@@ -71,6 +71,10 @@ public class OptimizationResult<T, TInput, TOutput>
     /// </remarks>
     public IFullModel<T, TInput, TOutput>? BestSolution { get; set; }
 
+    /// <summary>The network a file names as its best solution, until the network itself has been restored.</summary>
+    [Newtonsoft.Json.JsonIgnore]
+    internal AiDotNet.Serialization.SavedNetworkReference? SavedNetwork { get; set; }
+
     /// <summary>
     /// Gets or sets the intercept term of the best solution.
     /// </summary>

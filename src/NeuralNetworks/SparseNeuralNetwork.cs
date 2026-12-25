@@ -190,14 +190,10 @@ public partial class SparseNeuralNetwork<T> : VectorModelLayoutBase<T>
     /// <returns>The predicted output tensor.</returns>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        IsTrainingMode = false;
-
         TensorValidator.ValidateSampleOrBatchShape(input, Architecture.GetInputShape(),
             nameof(SparseNeuralNetwork<T>), "prediction");
 
         var predictions = Accelerate(input, () => Forward(input));
-
-        IsTrainingMode = true;
 
         return predictions;
     }

@@ -26,7 +26,7 @@ internal static class TabularOptionFixture
         return true;
     }
 
-    private static bool NeedsRows(string option) => option is "VirtualBatchSize";
+    private static bool NeedsRows(string option) => option is "VirtualBatchSize" or "DeepBatchNormDecay";
 
     // The first two columns are the categories that PrepareTable declares, with 3 and 4 values.
     private static Tensor<T> Table<T>(int columns)

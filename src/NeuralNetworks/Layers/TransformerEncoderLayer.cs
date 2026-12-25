@@ -184,6 +184,9 @@ public partial class TransformerEncoderLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// </remarks>
     private readonly int _feedForwardDim;
 
+    // Whether the feed-forward part uses the exact GELU instead of its tanh approximation.
+    private readonly bool _exactGelu;
+
     /// <summary>
     /// The self-attention mechanism for processing the input sequence.
     /// </summary>
@@ -386,10 +389,20 @@ public partial class TransformerEncoderLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// Embedding dimension (must be divisible by <paramref name="numHeads"/>),
     /// or <c>-1</c> to defer resolution to first forward.
     /// </param>
-    public TransformerEncoderLayer(
+    public TransformerEncoderLayer(int numHeads, int feedForwardDim, int embeddingSize)
+        : this(numHeads, feedForwardDim, embeddingSize, exactGelu: false)
+    {
+    }
+
+    /// <summary>
+    /// Creates the layer with the GELU its feed-forward part uses: x·Φ(x), PyTorch's default, or the tanh approximation of
+    /// it. Files saved before this was recorded use the approximation.
+    /// </summary>
+    internal TransformerEncoderLayer(
         [LayerState] int numHeads,
         [LayerState] int feedForwardDim,
-        [LayerState] int embeddingSize)
+        [LayerState] int embeddingSize,
+        [LayerState] bool exactGelu)
         : base(new[] { -1, -1, -1 }, new[] { -1, -1, -1 })
     {
         if (numHeads <= 0)
@@ -405,6 +418,7 @@ public partial class TransformerEncoderLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         _embeddingSize = embeddingSize > 0 ? embeddingSize : -1;
         _numHeads = numHeads;
         _feedForwardDim = feedForwardDim;
+        _exactGelu = exactGelu;
 
         // Sublayers constructed lazily inside EnsureInitialized once _embeddingSize is known.
 
@@ -547,7 +561,7 @@ public partial class TransformerEncoderLayer<T> : LayerBase<T>, IAuxiliaryLossLa
                 _selfAttention = new MultiHeadAttentionLayer<T>(_numHeads, _embeddingSize / _numHeads);
                 _norm1 = new LayerNormalizationLayer<T>();
                 _feedForward1 = new FeedForwardLayer<T>(_feedForwardDim,
-                    new GELUActivation<T>() as IActivationFunction<T>);
+                    _exactGelu ? new ExactGELUActivation<T>() : (IActivationFunction<T>)new GELUActivation<T>());
                 _feedForward2 = new FeedForwardLayer<T>(_embeddingSize,
                     (IActivationFunction<T>?)null);
                 _norm2 = new LayerNormalizationLayer<T>();

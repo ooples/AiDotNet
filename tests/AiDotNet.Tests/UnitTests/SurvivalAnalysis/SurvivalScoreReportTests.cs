@@ -117,8 +117,11 @@ public class SurvivalScoreReportTests
             () => unavailable.Require(MetricType.ConcordanceIndex)).Message);
 
         var reduced = optimization.WithoutTrainingData(keepForecastFeatures: false, keepForecastTarget: false);
-        Assert.DoesNotContain("SurvivalStats", JsonConvert.SerializeObject(reduced.TrainingResult, settings));
-        Assert.DoesNotContain("SurvivalStats", JsonConvert.SerializeObject(reduced.TestResult, settings));
+        Assert.Equal(0.75, Restore(reduced.TrainingResult).Require(MetricType.ConcordanceIndex));
+        var reducedUnavailable = Restore(reduced.TestResult);
+        Assert.Null(reducedUnavailable.ConcordanceIndex);
+        Assert.Contains("No comparable pairs.", Assert.Throws<InvalidOperationException>(
+            () => reducedUnavailable.Require(MetricType.ConcordanceIndex)).Message);
     }
 
     private static void AssertOrdinaryScoresDoNotApply(ErrorStats<double> errors, PredictionStats<double> predictions)

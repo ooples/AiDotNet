@@ -157,8 +157,8 @@ public class CompositeLayerLazyCtorIssue1213Tests
         Assert.True(layer.IsShapeResolved);
         Assert.Equal(6, layer.GetInputShape()[0]);
         Assert.Equal(8, layer.GetInputShape()[1]);
-        // DigitCapsule weight: inputCapsules * numClasses * inputCapsuleDimension * outputCapsuleDimension
-        Assert.Equal(6 * 10 * 8 * 4, layer.ParameterCount);
+        // Weight: inputCapsules * numClasses * inputCapsuleDimension * outputCapsuleDimension; bias: numClasses * outputCapsuleDimension
+        Assert.Equal(6 * 10 * 8 * 4 + 10 * 4, layer.ParameterCount);
     }
 
     [Fact]

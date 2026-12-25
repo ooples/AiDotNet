@@ -444,7 +444,7 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         var parts = new List<Vector<T>>();
         if (numBins == 1)
         {
-            parts.Add(edges.Length > 0 ? edges.GetSubVector(0, 1) : edges.GetSubVector(edges.Length - 1, 1));
+            parts.Add(edges.Length > 0 ? edges.GetSubVector(0, 1) : new Vector<T>(1));
         }
         else if (numBins > 1)
         {

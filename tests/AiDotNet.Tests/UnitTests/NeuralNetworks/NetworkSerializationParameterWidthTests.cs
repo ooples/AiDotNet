@@ -22,10 +22,10 @@ public class NetworkSerializationParameterWidthTests
         var parameters = source.GetParameters();
         byte[] bytes = source.Serialize();
 
-        // Layer headers, shapes and metadata are a few kilobytes; at 8 bytes per value the payload alone would exceed
-        // this bound.
-        Assert.True(bytes.Length < parameters.Length * 6L,
-            $"{bytes.Length} bytes for {parameters.Length} float parameters: they were not stored as 4-byte floats.");
+        // The same network in double holds the same description, so the two files differ by the 4 bytes per value.
+        using var wide = new FeedForwardNeuralNetwork<double>(Architecture<double>());
+        long wideBytes = wide.Serialize().Length;
+        Assert.InRange(wideBytes - bytes.Length, parameters.Length * 3.9, parameters.Length * 4.1);
 
         using var restored = new FeedForwardNeuralNetwork<float>(Architecture<float>());
         restored.Deserialize(bytes);

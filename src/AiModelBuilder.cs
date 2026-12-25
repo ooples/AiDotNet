@@ -197,6 +197,12 @@ public partial class AiModelBuilder<T, TInput, TOutput> : IAiModelBuilder<T, TIn
     private IFullModel<T, TInput, TOutput>? _model;
 
     /// <summary>
+    /// The configured model until a build or a load takes it. Only then may a file be restored into it: afterwards an
+    /// earlier result predicts with the same instance.
+    /// </summary>
+    private IFullModel<T, TInput, TOutput>? _unusedModel;
+
+    /// <summary>
     /// Gets the configured model instance for use by domain-specific partial class methods.
     /// </summary>
     internal IFullModel<T, TInput, TOutput>? ConfiguredModel => _model;

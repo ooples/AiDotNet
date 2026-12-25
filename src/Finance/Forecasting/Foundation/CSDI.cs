@@ -482,9 +482,10 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
         var conditioned = slots[5];
 
         int targetLen = target.Length;
-        // x_t = sqrt(α̅_t) * target + sqrt(1-α̅_t) * ε — all traceable.
-        var scaledTarget = Engine.TensorMultiplyScalar(target, sqrtAlphaBarT[0]);
-        var scaledNoise = Engine.TensorMultiplyScalar(epsilonTrue, sqrtOneMinusT[0]);
+        // x_t = sqrt(α̅_t) * target + sqrt(1-α̅_t) * ε. The two factors are multiplied in as tensors: read as numbers
+        // here, a compiled step would keep the first step's noise level for every later one.
+        var scaledTarget = Engine.TensorMultiply(target, sqrtAlphaBarT);
+        var scaledNoise = Engine.TensorMultiply(epsilonTrue, sqrtOneMinusT);
         var xt = Engine.TensorAdd(scaledTarget, scaledNoise);
         var xt1d = xt.Rank == 1 ? xt : Engine.Reshape(xt, new[] { targetLen });
 

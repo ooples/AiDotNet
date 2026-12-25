@@ -109,6 +109,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         var result = new AiModelResult<T, TInput, TOutput>(options);
         result.BindModelEngine(lease);
+        // A later LoadModel on this builder must not replace the weights in a result already in use.
+        _unusedModel = null;
         return result;
     }
 }

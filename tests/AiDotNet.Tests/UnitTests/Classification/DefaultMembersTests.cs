@@ -165,6 +165,8 @@ public class DefaultMembersTests
     public void One_seed_gives_one_model(string name)
     {
         var (x, y) = Board(200, 6);
+        if (name == "EasyEnsemble")   // for two classes only
+            for (int i = 0; i < y.Length; i++) y[i] = Math.Min(y[i], 4);
         IFullModel<double, Matrix<double>, Vector<double>> New() => name switch
         {
             "BalancedBagging" => new AiDotNet.Classification.ImbalancedEnsemble.BalancedBaggingClassifier<double>(),

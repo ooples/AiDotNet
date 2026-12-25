@@ -91,9 +91,9 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
     // forecast tracks the input's level. Without the reverse step, level-shifted
     // (e.g. constant) inputs collapse to an identical normalized forecast.
     [Scratch]
-    private Vector<T> _revinMean = new Vector<T>(0);
+    private Tensor<T>? _revinMean;
     [Scratch]
-    private Vector<T> _revinStd = new Vector<T>(0);
+    private Tensor<T>? _revinStd;
 
     #endregion
 
@@ -324,7 +324,7 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
         // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
         // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
         // differentiable layer in the paper, not a preprocessing step.
-        => NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out _revinMean, out _revinStd);
+        => NormalizeInstanceReversibly(input, DefaultRevInEpsilon, out _revinMean, out _revinStd);
 
     /// <summary>
     /// RevIN reverse step: restores each instance's mean/std to the forecast so it
@@ -334,23 +334,10 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
     private Tensor<T> DenormalizeForecast(Tensor<T> forecast)
     {
         int batch = forecast.Shape.Length > 1 ? forecast.Shape[0] : 1;
-        if (_revinMean.Length != batch)
+        if (_revinMean is null || _revinStd is null || _revinMean.Length != batch || forecast.Length % batch != 0)
             return forecast;
 
-        // Build per-instance scale/shift as [batch, 1] constants that broadcast
-        // over the forecast's trailing dimension. The multiply/add go through the
-        // Engine so the forecast stays on the autodiff tape (a manual element fill
-        // would detach it and starve the forecast head of gradients).
-        var meanT = new Tensor<T>(new[] { batch, 1 });
-        var stdT = new Tensor<T>(new[] { batch, 1 });
-        _revinMean.AsSpan().Slice(0, batch).CopyTo(meanT.Data.Span);
-        _revinStd.AsSpan().Slice(0, batch).CopyTo(stdT.Data.Span);
-
-        bool reshaped = forecast.Rank < 2;
-        var work = reshaped ? Engine.Reshape(forecast, new[] { batch, forecast.Length / batch }) : forecast;
-        var scaled = Engine.TensorMultiply(work, stdT);
-        var shifted = Engine.TensorAdd(scaled, meanT);
-        return reshaped ? Engine.Reshape(shifted, forecast._shape) : shifted;
+        return DenormalizeInstance(forecast, _revinMean, _revinStd);
     }
 
     /// <inheritdoc/>

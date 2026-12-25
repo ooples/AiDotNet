@@ -85,7 +85,7 @@ namespace AiDotNet.Finance.Probabilistic;
 [ModelComplexity(ModelComplexity.VeryHigh)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("ScoreGrad: Multivariate Probabilistic Time Series Forecasting with Continuous Energy-based Generative Models", "https://arxiv.org/abs/2106.10121", Year = 2021, Authors = "Tijin Yan, Hongwei Zhang, Tong Zhou, Yufeng Zhan, Yuanqing Xia")]
-public partial class ScoreGrad<T> : ForecastingModelBase<T>
+public partial class ScoreGrad<T> : ForecastingModelBase<T>, ITrainingObjectiveProvider<T>
 {
     #region Execution Mode
     private readonly bool _useNativeMode;
@@ -461,55 +461,157 @@ public partial class ScoreGrad<T> : ForecastingModelBase<T>
     }
 
     /// <summary>
-    /// Trains the ScoreGrad model using denoising score matching.
-    /// </summary>
-    /// <param name="input">Input tensor (context data).</param>
-    /// <param name="target">Target tensor (data to learn scores for).</param>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Training uses Denoising Score Matching (DSM):
-    ///
-    /// 1. Sample a noise level σ from the schedule
-    /// 2. Add Gaussian noise with variance σ² to the target
-    /// 3. The network predicts the score ∇_x log p(x|σ)
-    /// 4. Loss = ||predicted_score - true_score||² where true_score = -(x_noisy - x) / σ²
-    ///
-    /// This works because the optimal score at noise level σ is the direction
-    /// from noisy data toward clean data, scaled by 1/σ².
-    /// </para>
-    /// </remarks>
-    /// <summary>
-    /// Tape-aware training forward. Runs the existing Layers stack as a
-    /// deterministic supervised regression head so
-    /// <c>NeuralNetworkBase.TrainWithTape</c> can record the tape, compute
-    /// the user-injected loss, and step the optimizer.
+    /// The score network's output for a history, at a sample of zeros and the lowest noise level: one row of
+    /// ForecastHorizon x NumFeatures values per window.
     /// </summary>
     /// <remarks>
-    /// Same bug family as the other Finance diffusion models: custom Train
-    /// sampled a σ level, added noise to target, computed a -noise/σ² score
-    /// target, combined [context | noisyTarget | σ-embed] and fed through
-    /// <see cref="Forward"/> (raw <c>.Data.Span</c> flatten — breaks tape),
-    /// then called <c>_optimizer.UpdateParameters(Layers)</c> without
-    /// backward. Annealed Langevin dynamics with score-guided sampling stays
-    /// in <see cref="ForecastNative"/> for probabilistic inference via
-    /// <see cref="Predict"/>/<see cref="Forecast"/>.
+    /// Training does not regress this output on the target; it runs <see cref="ScoreMatchingLoss"/> through the same
+    /// layers. The input has the width the sampler feeds the network (history, sample and noise embedding). It used to
+    /// be the history alone, so the first layer was built anew, with fresh random weights, whenever training and
+    /// forecasting alternated.
     /// </remarks>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
         if (!_useNativeMode)
             throw new InvalidOperationException("Training is only supported in native mode.");
 
-        // Reshape [B, T, F] → [B, T*F] so the first DenseLayer's last-dim
-        // is deterministic. Tensor.Reshape on a leaf is tape-neutral — the
-        // layer stack records its own tape entries.
-        var x = input;
-        if (x.Rank == 3)
-            x = x.Reshape(new[] { x.Shape[0], x.Shape[1] * x.Shape[2] });
-        else if (x.Rank == 1)
-            x = x.Reshape(new[] { 1, x.Length });
-
-        foreach (var layer in Layers) x = layer.Forward(x);
-        return x;
+        int window = _sequenceLength * _numFeatures;
+        int rows = input.Length % window == 0 ? input.Length / window : input.Rank > 1 ? input.Shape[0] : 1;
+        return Score(
+            Engine.Reshape(input, new[] { rows, input.Length / rows }),
+            new Tensor<T>(new[] { rows, _forecastHorizon * _numFeatures }),
+            SigmaEmbeddings(Enumerable.Repeat(_sigmas.Length - 1, rows).ToArray()));
     }
+
+    /// <summary>The network's score of <paramref name="sample"/>, laid out per row as <see cref="CombineInputs"/> does.</summary>
+    private Tensor<T> Score(Tensor<T> context, Tensor<T> sample, Tensor<T> sigmaEmbeddings)
+    {
+        var current = Engine.TensorConcatenate(new[] { context, sample, sigmaEmbeddings }, axis: 1);
+        foreach (var layer in Layers) current = layer.Forward(current);
+        return Engine.Reshape(current, sample._shape);
+    }
+
+    /// <summary>One noise embedding row per entry of <paramref name="levels"/>, an index into the noise schedule.</summary>
+    private Tensor<T> SigmaEmbeddings(int[] levels)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return Engine.TensorStack(levels.Select(level => CreateSigmaEmbedding(_sigmas[level])).ToArray(), 0);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Denoising score matching: every row of the batch gets a random noise level sigma and noise sigma z, and the
+    /// network learns the score of the noisy target, -z / sigma, which <see cref="LangevinStep"/> then follows.
+    /// </remarks>
+    private protected override bool TryApplyInternalLearningRule(Tensor<T> input, Tensor<T> target)
+    {
+        if (!_useNativeMode)
+            throw new InvalidOperationException("Training is only supported in native mode.");
+
+        var random = TrainingRandom;
+        var levels = new int[RowsOf(input, target)];
+        for (int row = 0; row < levels.Length; row++) levels[row] = random.Next(_sigmas.Length);
+        TrainDeclaredObjective(new AiDotNet.Training.TrainingObjective<T>(
+            ScoreMatchingData(input, target, levels, random), ScoreMatchingLoss)
+        {
+            Parameters = CollectModelTrainableTensors,
+        });
+        return true;
+    }
+
+    /// <summary>
+    /// The stream training draws its noise from: one for the model's life, seeded from the configured seed when there
+    /// is one.
+    /// </summary>
+    private Random TrainingRandom => _trainingRandom ??= (_options.Seed ?? UsedSeed) is int seed
+        ? RandomHelper.CreateSeededRandom(seed)
+        : RandomHelper.CreateSecureRandom();
+
+    private Random? _trainingRandom;
+
+    /// <summary>The number of forecasts in <paramref name="target"/>, each with its window in <paramref name="input"/>.</summary>
+    private int RowsOf(Tensor<T> input, Tensor<T> target)
+    {
+        int size = _forecastHorizon * _numFeatures;
+        int rows = target.Length / size;
+        if (rows == 0 || target.Length % size != 0 || input.Length % rows != 0)
+        {
+            throw new ArgumentException(
+                $"ScoreGrad trains on {_forecastHorizon} steps x {_numFeatures} features after each window; got a target of shape "
+                + $"[{string.Join(", ", target._shape)}] for an input of shape [{string.Join(", ", input._shape)}].", nameof(target));
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// What changes from step to step, one row per window: the history, the noisy target x + sigma z, the negated noise
+    /// -z, sigma, and sigma's embedding.
+    /// </summary>
+    private IReadOnlyList<Tensor<T>> ScoreMatchingData(Tensor<T> input, Tensor<T> target, int[] levels, Random random)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        int rows = levels.Length;
+        var shape = new[] { rows, _forecastHorizon * _numFeatures };
+        var draws = new T[target.Length];
+        SeededNoiseTensors.WriteStandardNormal<T>(draws, random, 1.0, BoxMullerGuard.Floored);
+        var noise = new Tensor<T>(shape, new Vector<T>(draws));
+        var sigmas = new T[rows];
+        ConversionsHelper.FromDoubles<T>(levels.Select(level => _sigmas[level]).ToArray(), sigmas);
+        var sigma = new Tensor<T>(new[] { rows, 1 }, new Vector<T>(sigmas));
+        return new[]
+        {
+            Engine.Reshape(input.Contiguous(), new[] { rows, input.Length / rows }),
+            Engine.TensorAdd(Engine.Reshape(target.Contiguous(), shape), Engine.TensorMultiply(noise, sigma)),
+            Engine.TensorNegate(noise),
+            sigma,
+            SigmaEmbeddings(levels),
+        };
+    }
+
+    /// <summary>
+    /// The loss between sigma * score and -z. The factor sigma gives every noise level the same weight; without it the
+    /// lowest levels, whose scores are the largest, would dominate.
+    /// </summary>
+    private Tensor<T> ScoreMatchingLoss(IReadOnlyList<Tensor<T>> data)
+        => LossFunction.ComputeTapeLoss(Engine.TensorMultiply(Score(data[0], data[1], data[4]), data[3]), data[2]);
+
+    #region ITrainingObjectiveProvider
+
+    /// <inheritdoc/>
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.DiffusionDenoising;
+
+    /// <inheritdoc/>
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <summary>
+    /// The score matching loss averaged over every noise level with fixed noise, so the same parameters always give the
+    /// same value. A training step reports the loss at random levels, so two of them cannot show a trend. Changes nothing.
+    /// </summary>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        if (!_useNativeMode)
+            throw new InvalidOperationException("The training objective is only defined in native mode.");
+
+        int rows = RowsOf(input, target);
+        var random = RandomHelper.CreateSeededRandom(ObjectiveEvaluationSeed);
+        return InInferenceMode(() =>
+        {
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            var losses = new Tensor<T>[_sigmas.Length];
+            for (int level = 0; level < _sigmas.Length; level++)
+            {
+                var data = ScoreMatchingData(input, target, Enumerable.Repeat(level, rows).ToArray(), random);
+                losses[level] = Engine.Reshape(ScoreMatchingLoss(data), new[] { 1 });
+            }
+
+            return NumOps.Divide(Engine.TensorSum(Engine.TensorConcatenate(losses, 0)), NumOps.FromDouble(_sigmas.Length));
+        });
+    }
+
+    private const int ObjectiveEvaluationSeed = 20210619;
+
+    #endregion
 
     // UpdateParameters was an empty override, silently dropping every restore. The base
     // distributes the vector over the declared enumeration.
@@ -951,66 +1053,6 @@ public partial class ScoreGrad<T> : ForecastingModelBase<T>
     #endregion
 
     #region Score Matching Helpers
-
-    /// <summary>
-    /// Adds Gaussian noise to data with specified standard deviation.
-    /// </summary>
-    /// <param name="data">Clean data tensor.</param>
-    /// <param name="sigma">Noise standard deviation.</param>
-    /// <returns>Tuple of (noisy data, noise added).</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Adds Gaussian noise with variance σ² to the data.
-    /// This is the first step in denoising score matching - corrupt the data,
-    /// then learn to predict the direction back to clean data.
-    /// </para>
-    /// </remarks>
-    private (Tensor<T> noisy, Tensor<T> noise) AddNoise(Tensor<T> data, double sigma)
-    {
-        var dataVec = data.ToVector();
-        var noiseVec = new T[dataVec.Length];
-        var noisyVec = new T[dataVec.Length];
-
-        for (int i = 0; i < dataVec.Length; i++)
-        {
-            double noise = sigma * SeededNoiseTensors.NextStandardNormal(_random, BoxMullerGuard.Floored);
-            noiseVec[i] = NumOps.FromDouble(noise);
-
-            double dataVal = NumOps.ToDouble(dataVec[i]);
-            noisyVec[i] = NumOps.FromDouble(dataVal + noise);
-        }
-
-        return (new Tensor<T>(data._shape, new Vector<T>(noisyVec)),
-                new Tensor<T>(data._shape, new Vector<T>(noiseVec)));
-    }
-
-    /// <summary>
-    /// Computes the true score for denoising score matching.
-    /// </summary>
-    /// <param name="noise">The noise that was added.</param>
-    /// <param name="sigma">The noise standard deviation.</param>
-    /// <returns>True score tensor.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> The true score at noisy point x_noisy is:
-    /// score = -noise / σ² = -(x_noisy - x_clean) / σ²
-    ///
-    /// This points from the noisy data toward the clean data, which is exactly
-    /// what we want the network to learn.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ComputeTrueScore(Tensor<T> noise, double sigma)
-    {
-        var noiseVec = noise.ToVector();
-        var scoreVec = new T[noiseVec.Length];
-
-        double sigmaSq = sigma * sigma;
-        for (int i = 0; i < noiseVec.Length; i++)
-        {
-            double n = NumOps.ToDouble(noiseVec[i]);
-            scoreVec[i] = NumOps.FromDouble(-n / sigmaSq);
-        }
-
-        return new Tensor<T>(noise._shape, new Vector<T>(scoreVec));
-    }
 
     /// <summary>
     /// Creates a sinusoidal embedding for the noise level (sigma).

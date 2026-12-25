@@ -662,20 +662,14 @@ internal sealed class FusedTrainingSession<T>
             {
                 if (request.Input.Length > 0 && request.Target.Length > 0)
                 {
-                    using var noGrad = new NoGradScope<T>();
-                    using var noDraws = CompiledStepRandom<T>.SuppressDraws();
-                    var eager = request.ComputeLoss(request.Forward(request.Input), request.Target);
-                    distributedEagerReplayLoss = eager.Length > 0 ? NumOps.ToDouble(eager[0]) : 0.0;
+                    distributedEagerReplayLoss = EagerLossForCheck(request);
                 }
             }
             else
             {
             try
             {
-                using var noGrad = new NoGradScope<T>();
-                using var noDraws = CompiledStepRandom<T>.SuppressDraws();
-                var eager = request.ComputeLoss(request.Forward(request.Input), request.Target);
-                eagerLoss = eager.Length > 0 ? NumOps.ToDouble(eager[0]) : 0.0;
+                eagerLoss = EagerLossForCheck(request);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -1025,17 +1019,48 @@ internal sealed class FusedTrainingSession<T>
         return Math.Abs(eager - compiled) <= ReplayAgreementTolerance * Math.Max(Math.Abs(eager), Math.Abs(compiled));
     }
 
+    /// <summary>
+    /// Runs a forward that only checks a step and puts back the step state it advanced. The tape and the random draws can
+    /// be suppressed, but a batch norm still updates its running statistics, so the step counted its batch twice.
+    /// </summary>
+    internal static TResult WithoutAdvancingStepState<TResult>(FusedTrainingStepRequest<T> request, Func<TResult> check)
+        => WithoutAdvancingStepState(LiveStepState(request, LiveTrainedTensors(request)), check);
+
+    /// <summary>The same for a check outside a session, whose step state is the registered buffers of its layers.</summary>
+    internal static TResult WithoutAdvancingStepState<TResult>(
+        IReadOnlyList<ITrainableLayer<T>> layers, Tensor<T>[] trained, Func<TResult> check)
+        => WithoutAdvancingStepState(LiveStepState(layers, null, trained), check);
+
+    private static TResult WithoutAdvancingStepState<TResult>(Tensor<T>[] live, Func<TResult> check)
+    {
+        var before = Capture(live);
+        try
+        {
+            return check();
+        }
+        finally
+        {
+            if (before.Length > 0) RestoreTrainedTensors(before);
+        }
+    }
+
     // The eager loss of the request's step, without recording gradients, drawing per-step randomness or advancing
-    // per-step state. Null when the forward cannot run outside a tape: the traced step then goes unchecked, and the
+    // per-step state.
+    private static double EagerLossForCheck(FusedTrainingStepRequest<T> request) => WithoutAdvancingStepState(request, () =>
+    {
+        using var noGrad = new NoGradScope<T>();
+        using var noDraws = CompiledStepRandom<T>.SuppressDraws();
+        var eager = request.ComputeLoss(request.Forward(request.Input), request.Target);
+        return eager.Length > 0 ? NumOps.ToDouble(eager[0]) : 0.0;
+    });
+
+    // The eager loss for the check of the traced step. Null when the forward cannot run outside a tape: the traced step then goes unchecked, and the
     // first replay's check, which runs the same forward, declines the plan.
     private double? TryEagerLossForCheck(FusedTrainingStepRequest<T> request)
     {
         try
         {
-            using var noGrad = new NoGradScope<T>();
-            using var noDraws = CompiledStepRandom<T>.SuppressDraws();
-            var eager = request.ComputeLoss(request.Forward(request.Input), request.Target);
-            return eager.Length > 0 ? NumOps.ToDouble(eager[0]) : 0.0;
+            return EagerLossForCheck(request);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -1195,7 +1220,7 @@ internal sealed class FusedTrainingSession<T>
     // Reduced on the engine to ONE scalar, like AnySampleChanged: reading each gradient on the host downloaded the
     // whole gradient set every probed step (on a GPU MLP, most of the per-step device-to-host copies).
     // The eager tape's gradient of the request's loss, with the same random draws suppressed as the replay check.
-    private static (bool Reached, bool NonZero) EagerGradients(FusedTrainingStepRequest<T> request)
+    private static (bool Reached, bool NonZero) EagerGradients(FusedTrainingStepRequest<T> request) => WithoutAdvancingStepState(request, () =>
     {
         using var noDraws = CompiledStepRandom<T>.SuppressDraws();
         using var tape = new GradientTape<T>();
@@ -1203,7 +1228,7 @@ internal sealed class FusedTrainingSession<T>
         var parameters = ((IEnumerable<Tensor<T>>?)request.Selection ?? EnumerateLiveParameters(request)).ToArray();
         var gradients = tape.ComputeGradients(loss, parameters);
         return (parameters.Any(gradients.ContainsKey), AnyGradientNonZero(gradients.Values));
-    }
+    });
 
     // A host-resident gradient is scanned in place, and its first nonzero element answers. A device gradient is reduced
     // by the engine's sum of squares, which squares into one transient scratch buffer and returns the scalar, and the
@@ -1259,6 +1284,10 @@ internal sealed class FusedTrainingSession<T>
     // layers and their sub-layers (a batch norm's running statistics, a quantizer's EMA codebooks), less anything
     // that is trained.
     private static Tensor<T>[] LiveStepState(FusedTrainingStepRequest<T> request, Tensor<T>[] trained)
+        => LiveStepState(request.Layers, request.StepState, trained);
+
+    private static Tensor<T>[] LiveStepState(IReadOnlyList<ITrainableLayer<T>> layers,
+        Func<IReadOnlyList<Tensor<T>>>? requestState, Tensor<T>[] trained)
     {
         var seen = new HashSet<Tensor<T>>(trained, TensorReferenceComparer<Tensor<T>>.Instance);
         var state = new List<Tensor<T>>();
@@ -1268,7 +1297,7 @@ internal sealed class FusedTrainingSession<T>
                 state.Add(tensor);
         }
 
-        if (request.StepState is { } stepState)
+        if (requestState is { } stepState)
             foreach (var tensor in stepState()) Add(tensor);
         var visited = new HashSet<ILayer<T>>(TensorReferenceComparer<ILayer<T>>.Instance);
         void Walk(ILayer<T> layer)
@@ -1279,7 +1308,7 @@ internal sealed class FusedTrainingSession<T>
             foreach (var child in layer.GetSubLayers()) Walk(child);
         }
 
-        foreach (var layer in request.Layers)
+        foreach (var layer in layers)
             if (layer is ILayer<T> composite) Walk(composite);
         return state.ToArray();
     }

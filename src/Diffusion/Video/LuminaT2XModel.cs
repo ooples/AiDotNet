@@ -134,8 +134,10 @@ public partial class LuminaT2XModel<T> : LatentDiffusionModelBase<T>
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.0001,
-                BetaEnd = 0.02, BetaSchedule = BetaSchedule.Linear,
+                TrainTimesteps = 1000,
+                BetaStart = 0.0001,
+                BetaEnd = 0.02,
+                BetaSchedule = BetaSchedule.Linear,
                 PredictionType = DiffusionPredictionType.VPrediction
             },
             // Alpha-VLLM/Lumina-Next-SFT-diffusers scheduler_config.json: FlowMatchEulerDiscreteScheduler, shift 1.0
@@ -211,9 +213,11 @@ public partial class LuminaT2XModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "Lumina-T2X", Version = "1.0",
+            Name = "Lumina-T2X",
+            Version = "1.0",
             Description = "Lumina-T2X unified text-to-any generation framework",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "flag-dit-flow-matching");
         m.SetProperty("modalities", "image,video,3d,audio");

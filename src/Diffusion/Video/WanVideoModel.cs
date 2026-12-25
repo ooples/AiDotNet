@@ -411,11 +411,11 @@ public partial class WanVideoModel<T> : VideoDiffusionModelBase<T>
     /// The checkpoint's noise process (Wan-AI/Wan2.1-T2V-14B-Diffusers: flow_prediction (velocity) on flow sigmas, flow shift 3.0).
     /// </summary>
     private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
-        {
-            TrainTimesteps = 1000,
-            BetaStart = 0.0001,
-            BetaEnd = 0.02,
-            BetaSchedule = BetaSchedule.Linear,
-            PredictionType = DiffusionPredictionType.VPrediction
-        };
+    {
+        TrainTimesteps = 1000,
+        BetaStart = 0.0001,
+        BetaEnd = 0.02,
+        BetaSchedule = BetaSchedule.Linear,
+        PredictionType = DiffusionPredictionType.VPrediction
+    };
 }

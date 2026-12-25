@@ -36,6 +36,34 @@ public class MomentumOptimizerResetTests
     }
 
     /// <summary>
+    /// Reset must clear the velocity that training loops add to the flat gradient of models that aren't networks.
+    /// </summary>
+    [Fact]
+    public void Reset_ClearsFlatGradientVelocity()
+    {
+        var used = new FlatMomentumProbe();
+        var gradient = new Vector<double>(new[] { 1.0, -2.0 });
+
+        Assert.Equal(new[] { 1.0, -2.0 }, used.Momentum(gradient).ToArray());
+        Assert.Equal(new[] { 1.9, -3.8 }, used.Momentum(gradient).ToArray());
+
+        used.Reset();
+
+        var next = new Vector<double>(new[] { 0.5, 0.25 });
+        Assert.Equal(new FlatMomentumProbe().Momentum(next).ToArray(), used.Momentum(next).ToArray());
+    }
+
+    private sealed class FlatMomentumProbe : GradientDescentOptimizer<double, Matrix<double>, Vector<double>>
+    {
+        public FlatMomentumProbe()
+            : base(null, new GradientDescentOptimizerOptions<double, Matrix<double>, Vector<double>> { InitialMomentum = 0.9 })
+        {
+        }
+
+        public Vector<double> Momentum(Vector<double> gradient) => ApplyMomentum(gradient);
+    }
+
+    /// <summary>
     /// Reset must clear tape-side velocity for the same parameter object, not merely reset shared counters.
     /// </summary>
     [Fact]

@@ -104,9 +104,11 @@ internal static class PaperOptimizerFactory
     {
         if (model is null) return null;
         var defaults = TrainingDefaultsOf(model);
-        learningRateOverride ??= ConfiguredLearningRate(defaults) ?? _flowLearningRate.Value;
+        // A component's recipe (a GAN's discriminator) is not the one the model's single rate describes.
+        var (changedRate, changedDecay) = defaults is null && component.Length == 0 ? ChangedTrainingOptions(model) : (null, null);
+        learningRateOverride ??= ConfiguredLearningRate(defaults) ?? changedRate ?? _flowLearningRate.Value;
         weightDecayOverride = Valid(weightDecayOverride, nameof(weightDecayOverride), positive: false)
-            ?? ConfiguredWeightDecay(defaults);
+            ?? ConfiguredWeightDecay(defaults) ?? changedDecay;
         if (learningRateOverride is { } rate && (double.IsNaN(rate) || double.IsInfinity(rate) || rate <= 0))
             throw new ArgumentOutOfRangeException(
                 nameof(learningRateOverride), rate, "A learning-rate override must be finite and positive.");
@@ -180,13 +182,22 @@ internal static class PaperOptimizerFactory
 
     /// <summary>
     /// The options of an Adam or AdamW optimizer <paramref name="model"/> was given none for: the learning rate and weight
-    /// decay of the model's own options when it documents any, instead of the optimizer's.
+    /// decay of the model's own options when it documents any or the caller changed one, instead of the optimizer's.
     /// </summary>
     internal static TOptions DefaultOptionsFor<T, TInput, TOutput, TOptions>(
         IFullModel<T, TInput, TOutput>? model, TOptions options)
         where TOptions : GradientBasedOptimizerOptions<T, TInput, TOutput>
     {
-        if (model is null || TrainingDefaultsOf(model) is not { } defaults) return options;
+        if (model is null) return options;
+        if (TrainingDefaultsOf(model) is not { } defaults)
+        {
+            var (rate, decay) = ChangedTrainingOptions(model);
+            if (rate is { } changedRate) options.InitialLearningRate = changedRate;
+            if (decay is { } changedDecay && options is AdamWOptimizerOptions<T, TInput, TOutput> decoupled)
+                decoupled.WeightDecay = changedDecay;
+            return options;
+        }
+
         options.InitialLearningRate = LearningRateFor(model, defaults);
         if (options is AdamWOptimizerOptions<T, TInput, TOutput> adamW) adamW.WeightDecay = WeightDecayFor(model, defaults);
         return options;
@@ -210,6 +221,43 @@ internal static class PaperOptimizerFactory
 
     private static IModelTrainingDefaults? TrainingDefaultsOf<T, TInput, TOutput>(IFullModel<T, TInput, TOutput> model)
         => (model as NeuralNetworks.NeuralNetworkBase<T>)?.GetOptions() as IModelTrainingDefaults;
+
+    // The learning rate and weight decay each options type starts with; null where it has none or cannot be built bare.
+    private static readonly ConcurrentDictionary<Type, (double? LearningRate, double? WeightDecay)> _initialTrainingOptions = new();
+
+    /// <summary>
+    /// The learning rate and weight decay the caller changed on a model's own options, or null for each left as it was.
+    /// </summary>
+    /// <remarks>
+    /// Most options hold a plain number, so a value the user set can only be told from the type's default by comparing the
+    /// two. An unchanged value leaves the paper's in force. Without this the recipe silently won over both settings: the
+    /// models pass them only to the optimizer they build when their paper declares none (#3176).
+    /// </remarks>
+    private static (double? LearningRate, double? WeightDecay) ChangedTrainingOptions<T, TInput, TOutput>(
+        IFullModel<T, TInput, TOutput> model)
+    {
+        if ((model as NeuralNetworks.NeuralNetworkBase<T>)?.GetOptions() is not { } options) return (null, null);
+        var type = options.GetType();
+        var initial = _initialTrainingOptions.GetOrAdd(type, static optionsType =>
+        {
+            if (optionsType.GetConstructor(Type.EmptyTypes) is null) return (null, null);
+            object bare = Activator.CreateInstance(optionsType)!;
+            return (ReadNumber(bare, nameof(IModelTrainingDefaults.LearningRate)), ReadNumber(bare, nameof(IModelTrainingDefaults.WeightDecay)));
+        });
+
+        double? Changed(string name, double? start, bool positive)
+            => start is { } value && ReadNumber(options, name) is { } current && !current.Equals(value)
+                ? Valid(current, name, positive)
+                : null;
+
+        return (Changed(nameof(IModelTrainingDefaults.LearningRate), initial.LearningRate, positive: true),
+            Changed(nameof(IModelTrainingDefaults.WeightDecay), initial.WeightDecay, positive: false));
+    }
+
+    private static double? ReadNumber(object options, string name)
+        => options.GetType().GetProperties().FirstOrDefault(property => property.Name == name
+            && property.PropertyType == typeof(double) && property.CanRead && property.GetIndexParameters().Length == 0)
+            ?.GetValue(options) as double?;
 
     /// <summary>Checks a supplied learning rate while leaving a model-specific fallback to the caller.</summary>
     internal static double? ConfiguredLearningRate(IModelTrainingDefaults? defaults)

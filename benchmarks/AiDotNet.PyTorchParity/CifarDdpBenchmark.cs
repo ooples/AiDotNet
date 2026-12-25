@@ -88,9 +88,13 @@ internal static class CifarDdpBenchmark
                 var optimizer = new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(null,
                     new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>
                     {
-                        InitialLearningRate = fixture.LearningRate, InitialMomentum = 0,
-                        UseAdaptiveLearningRate = false, UseEarlyStopping = false, EnableGradientClipping = false,
-                        MaxIterations = 1, BatchSize = fixture.LocalBatch,
+                        InitialLearningRate = fixture.LearningRate,
+                        InitialMomentum = 0,
+                        UseAdaptiveLearningRate = false,
+                        UseEarlyStopping = false,
+                        EnableGradientClipping = false,
+                        MaxIterations = 1,
+                        BatchSize = fixture.LocalBatch,
                     });
                 var architecture = new NeuralNetworkArchitecture<float>(inputType: InputType.ThreeDimensional,
                     taskType: NeuralNetworkTaskType.MultiClassClassification, inputHeight: 32, inputWidth: 32,
@@ -115,7 +119,7 @@ internal static class CifarDdpBenchmark
                 }, batchSize: fixture.LocalBatch, prefetchCount: 1, numWorkers: 1);
                 var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model).ConfigureOptimizer(optimizer).ConfigureDataLoader(loader, new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
-                        { Seed = seed, MaxSteps = probeStep is null ? fixture.Steps : 1 })
+                    { Seed = seed, MaxSteps = probeStep is null ? fixture.Steps : 1 })
                     .ConfigureGpuAcceleration(new GpuAccelerationConfig { DeviceType = GpuDeviceType.CPU, UsageLevel = GpuUsageLevel.AlwaysCpu })
                     .ConfigureDistributedTraining(backend, DistributedStrategy.DDP);
                 if (!ready.SignalAndWait(TimeSpan.FromMinutes(2))) throw new TimeoutException("ResNet-18 rank startup timed out.");
@@ -162,8 +166,15 @@ internal static class CifarDdpBenchmark
                     output.CopyTo(logits.AsSpan(first * 10, count * 10));
                 }
                 WriteFloats(prefix + "-logits.f32", logits);
-                File.WriteAllText(prefix + ".json", JsonSerializer.Serialize(new { Rows = rows, TrainStartTicks = start,
-                    TrainEndTicks = end, TicksPerSecond = Stopwatch.Frequency, InitialSha256 = initialSha256, FinalSha256 = finalSha256 }));
+                File.WriteAllText(prefix + ".json", JsonSerializer.Serialize(new
+                {
+                    Rows = rows,
+                    TrainStartTicks = start,
+                    TrainEndTicks = end,
+                    TicksPerSecond = Stopwatch.Frequency,
+                    InitialSha256 = initialSha256,
+                    FinalSha256 = finalSha256
+                }));
             })));
         }
         finally

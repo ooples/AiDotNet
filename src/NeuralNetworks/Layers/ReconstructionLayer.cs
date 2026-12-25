@@ -233,6 +233,10 @@ public partial class ReconstructionLayer<T> : LayerBase<T>, IShapeContract
         _fc2 = new FullyConnectedLayer<T>(hidden2Dimension, hiddenActivation);
         _fc3 = new FullyConnectedLayer<T>(outputDimension, outputActivation);
 
+        // The authors' code: weights from a truncated normal of 0.1, biases 0.1.
+        foreach (var dense in new[] { _fc1, _fc2, _fc3 })
+            dense.InitializationStrategy = new Initialization.TruncatedNormalInitializationStrategy<T>(0.1, bias: 0.1);
+
         RegisterSubLayer(_fc1);
         RegisterSubLayer(_fc2);
         RegisterSubLayer(_fc3);
@@ -292,6 +296,10 @@ public partial class ReconstructionLayer<T> : LayerBase<T>, IShapeContract
         _fc1 = new FullyConnectedLayer<T>(hidden1Dimension, hiddenVectorActivation);
         _fc2 = new FullyConnectedLayer<T>(hidden2Dimension, hiddenVectorActivation);
         _fc3 = new FullyConnectedLayer<T>(outputDimension, outputVectorActivation);
+
+        // The authors' code: weights from a truncated normal of 0.1, biases 0.1.
+        foreach (var dense in new[] { _fc1, _fc2, _fc3 })
+            dense.InitializationStrategy = new Initialization.TruncatedNormalInitializationStrategy<T>(0.1, bias: 0.1);
 
         RegisterSubLayer(_fc1);
         RegisterSubLayer(_fc2);

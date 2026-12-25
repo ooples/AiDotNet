@@ -72,7 +72,7 @@ namespace AiDotNet.Diffusion.TextToImage;
 [ModelTask(ModelTask.TextToImage)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Imagen 2", "https://deepmind.google/technologies/imagen-2/")]
+[ResearchPaper("Imagen 2", "https://deepmind.google/technologies/imagen-2/")]
 public partial class Imagen2Model<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />

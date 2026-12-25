@@ -639,7 +639,11 @@ public class DeclaredObjectiveFacadeTests
                 new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
                 {
                     MaxIterations = 3, BatchSize = 4, UseEarlyStopping = false, Seed = 5,
-                });
+                })
+            {
+                // A second run of an optimizer starts over by itself; a warm start continues the last run.
+                WarmStartFromBoundModel = true,
+            };
 
             // The momentum is held by the optimizer or by the compiled plan; the steps show it in both cases.
             double[] TrainFromStart()

@@ -325,7 +325,10 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
         // position t pairs the forward state at t with the backward state at t (Schuster & Paliwal 1997; PyTorch's and
         // Keras's bidirectional RNNs, and this layer's own GPU path). Both reversals are tape-tracked flips: the old
         // SetSlice copy was not an autodiff node, so no gradient reached the input through the backward direction.
-        var backwardOutput = ReverseTime(_backwardLayer.Forward(ReverseTime(input)));
+        var backwardOutput = _backwardLayer.Forward(ReverseTime(input));
+        // A final state drops the time dimension; a GRU returns an unbatched sequence with a batch axis of one.
+        // Reversing [batch, hidden] would mix independent samples.
+        if (backwardOutput.Rank >= input.Rank) backwardOutput = ReverseTime(backwardOutput);
 
         // Merge outputs
         return MergeOutputs(forwardOutput, backwardOutput);
@@ -383,10 +386,10 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
     private Tensor<T> ReverseTime(Tensor<T> sequence)
     {
         // The time axis the wrapped layer reads (see the layout note on this class): [Time, Features] at rank 2 for every
-        // recurrent family; at rank 3 RecurrentLayer is time-major and LSTM/GRU are batch-major. A rank-1 tensor is a
-        // single step, which has no order to reverse.
+        // recurrent family; above that RecurrentLayer is time-major, and LSTM/GRU take every axis before the last two as
+        // batch. A rank-1 tensor is a single step, which has no order to reverse.
         if (sequence.Shape.Length < 2) return sequence;
-        int timeAxis = sequence.Shape.Length == 2 || _forwardLayer is RecurrentLayer<T> ? 0 : 1;
+        int timeAxis = _forwardLayer is RecurrentLayer<T> ? 0 : sequence.Shape.Length - 2;
         return Engine.TensorFlip(sequence, new[] { timeAxis });
     }
 

@@ -65,7 +65,7 @@ namespace AiDotNet.DistributedTraining;
 [ModelTask(ModelTask.Classification)]
 [ModelComplexity(ModelComplexity.VeryHigh)]
 [ResearchPaper("PyTorch FSDP: Experiences on Scaling Fully Sharded Data Parallel", "https://arxiv.org/abs/2304.11277")]
-    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 public partial class FSDPModel<T, TInput, TOutput> : ShardedModelBase<T, TInput, TOutput>
 {
     [AiDotNet.Attributes.FittedParameter]

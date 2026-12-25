@@ -1,5 +1,7 @@
 using System.Collections.Generic;
+using System.Linq;
 using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -71,6 +73,40 @@ public class AdamWLearningRateMaskTests
             () => engine.ReduceSum(second, null, keepDims: false), optimizer);
         Assert.Equal(new[] { 1.0, 1.0 }, first.ToArray());
         Assert.Equal(1.0 - Moved(0.5), second[0], 12);
+    }
+
+    [Fact]
+    public void ClonedNetwork_TrainsWithMasksOfItsOwnTensors()
+    {
+        // The masks find a parameter by the tensor itself; a clone's optimizer named the original's tensors and threw.
+        var architecture = new NeuralNetworkArchitecture<double>(AiDotNet.Enums.InputType.OneDimensional,
+            AiDotNet.Enums.NeuralNetworkTaskType.Regression, inputSize: 3, outputSize: 2);
+        var optimizer = new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(null, new AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>
+        {
+            InitialLearningRate = LearningRate, WeightDecay = 0, UseAdaptiveLearningRate = false,
+        });
+        using var network = new FeedForwardNeuralNetwork<double>(architecture, optimizer);
+        var x = new Tensor<double>(new[] { 0.5, -1.0, 2.0 }, new[] { 1, 3 });
+        var y = new Tensor<double>(new[] { 1.0, -1.0 }, new[] { 1, 2 });
+        network.Predict(x);
+        var named = network.CollectModelTrainableTensors();
+        // Only the last tensor may move.
+        var rates = new double[named.Sum(p => p.Length)];
+        for (int i = rates.Length - named[named.Count - 1].Length; i < rates.Length; i++) rates[i] = 1.0;
+        var options = (AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>)optimizer.GetOptions();
+        options.LearningRateMask = new Vector<double>(rates);
+        options.MaskParameters = named;
+        var before = named.Select(p => p.ToArray()).ToArray();
+
+        using var clone = (FeedForwardNeuralNetwork<double>)network.Clone();
+        clone.SetTrainingMode(true);
+        clone.Train(x, y);
+
+        var trained = clone.CollectModelTrainableTensors();
+        for (int i = 0; i < trained.Count - 1; i++) Assert.Equal(before[i], trained[i].ToArray());
+        Assert.NotEqual(before[before.Length - 1], trained[trained.Count - 1].ToArray());
+        Assert.Equal(before, named.Select(p => p.ToArray()).ToArray());
+        Assert.Same(named, options.MaskParameters);
     }
 
     [Fact]

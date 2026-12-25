@@ -343,12 +343,12 @@ public partial class LatteModel<T> : VideoDiffusionModelBase<T>
     /// The checkpoint's noise process (maxin-cn/Latte-1: DDIMScheduler, VP linear 0.0001 to 0.02 with epsilon prediction).
     /// </summary>
     private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
-        {
-            TrainTimesteps = 1000,
-            BetaStart = 0.0001,
-            BetaEnd = 0.02,
-            BetaSchedule = BetaSchedule.Linear,
-            PredictionType = DiffusionPredictionType.Epsilon,
-            TimestepSpacing = TimestepSpacing.Leading
-        };
+    {
+        TrainTimesteps = 1000,
+        BetaStart = 0.0001,
+        BetaEnd = 0.02,
+        BetaSchedule = BetaSchedule.Linear,
+        PredictionType = DiffusionPredictionType.Epsilon,
+        TimestepSpacing = TimestepSpacing.Leading
+    };
 }

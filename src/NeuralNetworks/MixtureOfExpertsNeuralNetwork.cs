@@ -358,16 +358,11 @@ public partial class MixtureOfExpertsNeuralNetwork<T> : VectorModelLayoutBase<T>
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        // Ensure the network is in inference mode
-        IsTrainingMode = false;
-
         // Validate input shape
         ValidateSampleOrBatchShape(input, "prediction");
 
         // Perform forward pass
         var predictions = Accelerate(input, () => Forward(input));
-
-        IsTrainingMode = true;
 
         return predictions;
     }

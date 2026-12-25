@@ -55,7 +55,7 @@ namespace AiDotNet.Diffusion.Video;
 [ModelTask(ModelTask.ImageToVideo)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("SkyReels V1", "https://github.com/SkyworkAI/SkyReels-V1")]
+[ResearchPaper("SkyReels V1", "https://github.com/SkyworkAI/SkyReels-V1")]
 public partial class SkyReelsV1Model<T> : VideoDiffusionModelBase<T>
 {
     /// <inheritdoc />
@@ -166,11 +166,11 @@ public partial class SkyReelsV1Model<T> : VideoDiffusionModelBase<T>
     /// The checkpoint's noise process (SkyReels V1, a HunyuanVideo fine-tune: FlowMatchEulerDiscreteScheduler, a rectified flow with velocity prediction).
     /// </summary>
     private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
-        {
-            TrainTimesteps = 1000,
-            BetaStart = 0.0001,
-            BetaEnd = 0.02,
-            BetaSchedule = BetaSchedule.Linear,
-            PredictionType = DiffusionPredictionType.VPrediction
-        };
+    {
+        TrainTimesteps = 1000,
+        BetaStart = 0.0001,
+        BetaEnd = 0.02,
+        BetaSchedule = BetaSchedule.Linear,
+        PredictionType = DiffusionPredictionType.VPrediction
+    };
 }

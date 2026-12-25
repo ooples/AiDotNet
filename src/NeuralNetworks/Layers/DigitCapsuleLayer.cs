@@ -64,6 +64,16 @@ public partial class DigitCapsuleLayer<T> : LayerBase<T>, IShapeContract
     private Tensor<T> _weights;
 
     /// <summary>
+    /// The bias added to each output capsule before squashing. Shape: [numClasses, outputCapsuleDimension]. The paper's
+    /// equations leave it out; the authors' code has it.
+    /// </summary>
+    [TrainableParameter(Role = PersistentTensorRole.Biases, Condition = nameof(HasBias))]
+    private Tensor<T> _biases;
+
+    /// <summary>False only for a layer saved by a release that had no capsule bias.</summary>
+    internal bool HasBias { get; } = true;
+
+    /// <summary>
     /// Gradients for the weight tensor, used during backpropagation.
     /// </summary>
     /// <remarks>
@@ -219,6 +229,21 @@ public partial class DigitCapsuleLayer<T> : LayerBase<T>, IShapeContract
         [LayerState] int numClasses,
         [LayerState] int outputCapsuleDimension,
         [LayerState] int routingIterations)
+        : this(inputCapsules, inputCapsuleDimension, numClasses, outputCapsuleDimension, routingIterations, hasBias: true)
+    {
+    }
+
+    /// <summary>
+    /// The constructor a saved layer is rebuilt with. A file without the <c>HasBias</c> key comes from a release without
+    /// the bias and gets <paramref name="hasBias"/>'s default, so it computes what that release computed.
+    /// </summary>
+    internal DigitCapsuleLayer(
+        [LayerState] int inputCapsules,
+        [LayerState] int inputCapsuleDimension,
+        [LayerState] int numClasses,
+        [LayerState] int outputCapsuleDimension,
+        [LayerState] int routingIterations,
+        [LayerState] bool hasBias = false)
         // FLATTENED output, matching ForwardTraced and OnFirstForward's ResolveShapes. This declared
         // the pre-flatten [numClasses, outputCapsuleDimension] while the forward has always returned
         // [batch, numClasses * outputCapsuleDimension] - so an EAGERLY constructed layer carried a
@@ -231,6 +256,8 @@ public partial class DigitCapsuleLayer<T> : LayerBase<T>, IShapeContract
         _outputCapsuleDimension = outputCapsuleDimension;
         _routingIterations = routingIterations;
         _weights = new Tensor<T>([inputCapsules, numClasses, inputCapsuleDimension, outputCapsuleDimension]);
+        HasBias = hasBias;
+        _biases = NewBiases();
 
         InitializeParameters();
         _isInitialized = true;
@@ -263,6 +290,7 @@ public partial class DigitCapsuleLayer<T> : LayerBase<T>, IShapeContract
         _outputCapsuleDimension = outputCapsuleDimension;
         _routingIterations = routingIterations;
         _weights = new Tensor<T>([0, 0, 0, 0]);
+        _biases = new Tensor<T>([0, 0]);
         _isInitialized = false;
     }
 
@@ -412,6 +440,7 @@ public partial class DigitCapsuleLayer<T> : LayerBase<T>, IShapeContract
                 "DigitCapsuleLayer cannot initialize until OnFirstForward has resolved the input capsule structure from input shape.");
 
         _weights = AllocateLazyWeight([_inputCapsules, _numClasses, _inputCapsuleDimension, _outputCapsuleDimension]);
+        _biases = HasBias ? AllocateLazyWeight([_numClasses, _outputCapsuleDimension]) : NewBiases();
         InitializeParameters();
         _isInitialized = true;
     }
@@ -437,26 +466,16 @@ public partial class DigitCapsuleLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     private void InitializeParameters()
     {
-        T scale = NumOps.Sqrt(NumOps.FromDouble(2.0 / ((double)_inputCapsules * _inputCapsuleDimension)));
-
-        // Calculate total elements for flat tensor initialization
-        int totalElements = _inputCapsules * _numClasses * _inputCapsuleDimension * _outputCapsuleDimension;
-
-        // Create flat random tensor [0, 1] directly as 1D, shift to [-0.5, 0.5], scale.
-        var randomTensor = Tensor<T>.CreateRandom(Random, totalElements);
-        var halfTensor = new Tensor<T>([totalElements]);
-        halfTensor.Fill(NumOps.FromDouble(0.5));
-        var shifted = Engine.TensorSubtract(randomTensor, halfTensor);
-        var scaled = Engine.TensorMultiplyScalar(shifted, scale);
-
-        // Copy into the EXISTING lazy-allocated _weights tensor in
-        // place — Reshape returns a new tensor view, so the original
-        // assignment-via-Reshape would have discarded the
-        // AllocateLazyWeight registration. Closes #1271.7BoP.
-        scaled.AsSpan().CopyTo(_weights.AsWritableSpan());
+        // The authors' code: weights from a truncated normal of 0.1, biases 0.1.
+        InitializationStrategy ??= new Initialization.TruncatedNormalInitializationStrategy<T>(0.1, bias: 0.1);
+        InitializeLayerWeights(_weights, _inputCapsules * _inputCapsuleDimension, _numClasses * _outputCapsuleDimension);
+        if (HasBias) InitializeLayerBiases(_biases);
 
         RegisterTrainableParameter(_weights, PersistentTensorRole.Weights);
+        if (HasBias) RegisterTrainableParameter(_biases, PersistentTensorRole.Biases);
     }
+
+    private Tensor<T> NewBiases() => new Tensor<T>(HasBias ? [_numClasses, _outputCapsuleDimension] : [0, 0]);
 
     /// <summary>
     /// Performs the forward pass of the digit capsule layer using dynamic routing.
@@ -575,6 +594,9 @@ public partial class DigitCapsuleLayer<T> : LayerBase<T>, IShapeContract
         var output = TensorAllocator.Rent<T>([batchSize, _numClasses, _outputCapsuleDimension]);
 
         var softmaxActivation = new SoftmaxActivation<T>();
+        var biasExpanded = HasBias
+            ? Engine.TensorBroadcastTo(Engine.Reshape(_biases, [1, _numClasses, _outputCapsuleDimension]), output._shape)
+            : null;
         for (int iteration = 0; iteration < _routingIterations; iteration++)
         {
             var routingWeights = softmaxActivation.Activate(couplings); // [B,I,C]
@@ -586,8 +608,11 @@ public partial class DigitCapsuleLayer<T> : LayerBase<T>, IShapeContract
 
             // activation - SquashActivation expects 2D [numCapsules, capsuleDim]
             // weightedSum is [B, C, outDim], reshape to [B*C, outDim] for activation
+            if (biasExpanded is not null) weightedSum = Engine.TensorAdd(weightedSum, biasExpanded);
             var flatWeightedSum = Engine.Reshape(weightedSum, [batchSize * _numClasses, _outputCapsuleDimension]);
-            var flatActivated = ApplyActivation(flatWeightedSum);
+            var flatActivated = VectorActivation?.GetType() == typeof(SquashActivation<T>)
+                ? SquashRows(Engine, flatWeightedSum)
+                : ApplyActivation(flatWeightedSum);
             var activated = Engine.Reshape(flatActivated, [batchSize, _numClasses, _outputCapsuleDimension]);
             output = activated;
 
@@ -628,6 +653,14 @@ public partial class DigitCapsuleLayer<T> : LayerBase<T>, IShapeContract
         return flattenedOutput;
     }
 
+    // Sabour et al., Eq. 1. Cancel one norm before division: s * ||s|| / (1 + ||s||²).
+    // This is zero at the origin without perturbing nonzero vectors at every routing step.
+    internal static Tensor<T> SquashRows(IEngine engine, Tensor<T> vectors)
+    {
+        var norm = engine.TensorNorm(vectors, axis: 1, keepDims: true);
+        var denominator = engine.TensorAddScalar(engine.TensorSquare(norm), MathHelper.GetNumericOperations<T>().One);
+        return engine.TensorMultiply(vectors, engine.TensorDivide(norm, denominator));
+    }
 
     /// <summary>
     /// Updates the layer's weights using the calculated gradients and the specified learning rate.
@@ -668,6 +701,7 @@ public partial class DigitCapsuleLayer<T> : LayerBase<T>, IShapeContract
         metadata["NumClasses"] = _numClasses.ToString();
         metadata["OutputCapsuleDimension"] = _outputCapsuleDimension.ToString();
         metadata["RoutingIterations"] = _routingIterations.ToString();
+        metadata["HasBias"] = HasBias.ToString();
         return metadata;
     }
 

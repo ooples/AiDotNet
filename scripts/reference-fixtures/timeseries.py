@@ -674,10 +674,9 @@ DLINEAR_KERNEL = 3
 
 
 def lookback_windows(y, lookback):
-    """The windows AiDotNet cuts from a series: row t-1 holds the lookback values before observation t (t >= 1),
-    extended to the left by repeating the first value."""
-    rows = [[y[max(0, t - lookback + j)] for j in range(lookback)] for t in range(1, len(y))]
-    return np.asarray(rows, float), np.asarray(y[1:], float)
+    """The complete windows AiDotNet cuts from a series: row t - lookback holds the lookback values before observation t."""
+    rows = [y[t - lookback:t] for t in range(lookback, len(y))]
+    return np.asarray(rows, float), np.asarray(y[lookback:], float)
 
 
 def moving_average_decomposition(windows, kernel):

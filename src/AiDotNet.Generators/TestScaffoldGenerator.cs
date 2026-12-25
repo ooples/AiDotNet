@@ -14701,6 +14701,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     && !GroundingNetworkModels.Contains(model.ClassName);
                 bool isVision = (model.Domains.Contains(1) || model.Domains.Contains(11)) // Vision=1, ThreeD=11
                     && !model.ExtendsForecastingModelBase
+                    && !model.ExtendsTextConditioningBase
                     && !isTokenConsumingVlm
                     && !isGrounding;
                 bool isAudio = model.Domains.Contains(3); // Audio=3 (enum ordinal, not Video=4)
@@ -15206,8 +15207,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // a vision backbone (VisionTS) declares the Vision domain but takes a 1-D
         // context, so it must route to the Forecasting InputShape branch, not the
         // image branch (which would emit a [3, H, W] shape its forward rejects).
+        // CLIP's and SigLIP's text conditioners declare it too, and read token ids.
         bool isVisionModel = (model.Domains.Contains(1) || model.Domains.Contains(11))
-            && !model.ExtendsForecastingModelBase;
+            && !model.ExtendsForecastingModelBase
+            && !model.ExtendsTextConditioningBase;
         bool isAudioModel = model.Domains.Contains(3); // Audio=3 (was incorrectly 4)
         if (IsTensorModelFamily(family))
         {
@@ -18574,9 +18577,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 16 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 4 };");
             }
-            else if (model.ClassName == "TabPFNNetwork")
+            else if (model.ClassName is "TabPFNNetwork" or "AutoIntNetwork" or "FTTransformerNetwork" or "GANDALFNetwork")
             {
-                // Transformer attention consumes [batch, features], not a bare feature vector.
+                // They read [rows, columns], not a bare feature vector, and refuse any column count but their own ten.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 10 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 10 };");
             }
@@ -19956,6 +19959,26 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("            target[i * classes + rng.Next(classes)] = NumOps.One;");
             sb.AppendLine("        return target;");
             sb.AppendLine("    }");
+        }
+
+        // A function or a tokenizer the caller passes in is not in the network's file: loading must name it.
+        string? unsavedPart = model.ClassName switch
+        {
+            "Bark" or "ChatGLM3TextConditioner" or "CLIPTextConditioner" or "DistilledT5TextConditioner" or "GemmaTextConditioner"
+                or "Gpt4VisionNeuralNetwork" or "Qwen2TextConditioner" or "SigLIP2TextConditioner" or "SigLIPTextConditioner"
+                or "T5TextConditioner" => "tokenizer",
+            "DeepRitzMethod" => "energyFunctional",
+            "UniversalDifferentialEquation" => "knownDynamics",
+            "VariationalPINN" => "weakFormResidual",
+            "ForwardTacotron" or "MatchaTTS" or "Piper" or "VITS" or "VITS2" or "VoiceCraft" or "YourTTS" => "options.TextPhonemizer",
+            "PointLLM" => "options.Tokenizer",
+            "WhisperModel" => "resize",
+            _ => null,
+        };
+        if (unsavedPart is not null)
+        {
+            sb.AppendLine();
+            sb.AppendLine($"    protected override string PartAFileCannotHold => \"{model.ClassName}'s {unsavedPart}\";");
         }
 
         if (model.ClassName == "WavLMSER")

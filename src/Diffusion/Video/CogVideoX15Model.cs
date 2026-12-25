@@ -164,13 +164,13 @@ public partial class CogVideoX15Model<T> : VideoDiffusionModelBase<T>
     /// The checkpoint's noise process (THUDM/CogVideoX1.5-5B: CogVideoXDDIMScheduler, VP scaled_linear 0.00085 to 0.012 with v-prediction).
     /// </summary>
     private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
-        {
-            TrainTimesteps = 1000,
-            BetaStart = 0.00085,
-            BetaEnd = 0.012,
-            BetaSchedule = BetaSchedule.ScaledLinear,
-            PredictionType = DiffusionPredictionType.VPrediction,
-            TimestepSpacing = TimestepSpacing.Trailing,
-            RescaleBetasZeroSnr = true
-        };
+    {
+        TrainTimesteps = 1000,
+        BetaStart = 0.00085,
+        BetaEnd = 0.012,
+        BetaSchedule = BetaSchedule.ScaledLinear,
+        PredictionType = DiffusionPredictionType.VPrediction,
+        TimestepSpacing = TimestepSpacing.Trailing,
+        RescaleBetasZeroSnr = true
+    };
 }

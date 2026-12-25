@@ -327,7 +327,7 @@ public class ClosureObjectiveFusedTrainingTests
     /// <paramref name="readsOn"/> picks: no plan can replay such a step.
     /// </summary>
     private static LoggedRun RunLogged(bool compile, int steps, Func<int, bool> readsOn, Func<int, int>? batchOf = null,
-        int? noiseSeed = null, Func<int, double>? clipOf = null, bool scheduledL2 = false)
+        int? noiseSeed = null, Func<int, double>? clipOf = null, bool scheduledL2 = false, double? betaAfterTwoSteps = null)
     {
         var original = TensorCodecOptions.Current;
         try
@@ -363,6 +363,8 @@ public class ClosureObjectiveFusedTrainingTests
             var planSteps = new List<int>();
             for (step = 0; step < steps; step++)
             {
+                if (step == 2 && betaAfterTwoSteps is { } beta)
+                    ((AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>)optimizer.GetOptions()).Beta1 = beta;
                 int previousPlanStep = -1;
                 bool hostRead = readsOn(step);
                 losses.Add(stepper.Step(ClosureRequest(weights, optimizer, objective, clipOf?.Invoke(step) ?? 0,
@@ -537,9 +539,28 @@ public class ClosureObjectiveFusedTrainingTests
         }
     }
 
+    [Fact]
+    public void Compiled_step_can_install_new_beta_before_a_declared_hybrid_step()
+    {
+        // The third step runs on the plan and installs the new coefficient. The fourth borrows it.
+        var control = RunLogged(true, 5, _ => false);
+        var compiled = RunLogged(true, 5, _ => false, betaAfterTwoSteps: 0.8);
+        var hybrid = RunLogged(true, 5, step => step == 3, betaAfterTwoSteps: 0.8);
+        Assert.Equal(4, hybrid.FusedSteps);
+        Assert.Equal(1, hybrid.OutsidePlanSteps);
+        Assert.NotEqual(control.Weights[0].ToArray(), compiled.Weights[0].ToArray());
+        for (int step = 0; step < 5; step++)
+        {
+            AssertSameWeights(compiled.Trajectory[step], hybrid.Trajectory[step]);
+            if (step > 0) Assert.Equal(step, hybrid.PlanSteps[step]);
+        }
+    }
+
     [Theory]
     [InlineData("learning-rate")]
     [InlineData("beta")]
+    [InlineData("beta2")]
+    [InlineData("epsilon")]
     [InlineData("l2")]
     [InlineData("scheduler")]
     [InlineData("parameter-identity")]
@@ -570,6 +591,8 @@ public class ClosureObjectiveFusedTrainingTests
                         .Invoke(optimizer, new object[] { 0.02 });
                     break;
                 case "beta": options.Beta1 = 0.8; break;
+                case "beta2": options.Beta2 = 0.99; break;
+                case "epsilon": options.Epsilon = 1e-6; break;
                 case "l2":
                     optimizer.SetRegularization(new AiDotNet.Regularization.L2Regularization<double, Tensor<double>, Tensor<double>>(
                         new RegularizationOptions { Strength = 0.1 }));

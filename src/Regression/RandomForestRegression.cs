@@ -188,7 +188,9 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
         var columns = DecisionTreeRegression<T>.ToColumns(x);
         var target = DecisionTreeRegression<T>.ToDoubles(y);
 
-        var treeTasks = Enumerable.Range(0, _options.NumberOfTrees).Select(i => ParallelProcessingHelper.Run(() =>
+        // Started a limited number at a time: with every tree queued at once a large forest held all threads of the shared
+        // pool until it was done, and other work of the same process (a web request) waited behind it.
+        var treeTasks = Enumerable.Range(0, _options.NumberOfTrees).Select(i => new Func<DecisionTreeRegression<T>>(() =>
         {
             var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(seeds[i]));
             tree.TrainOnColumns(columns, target, bootstrapSamples[i]);
@@ -196,7 +198,8 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
             return tree;
         }));
 
-        _trees = await ParallelProcessingHelper.ProcessTasksInParallel(treeTasks).ConfigureAwait(false);
+        _trees = await ParallelProcessingHelper.ProcessTasksInParallel(
+            treeTasks, Math.Max(1, AiDotNet.Tensors.Helpers.CpuParallelSettings.MaxDegreeOfParallelism)).ConfigureAwait(false);
 
         RecordColumnSpreads(columns);
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);

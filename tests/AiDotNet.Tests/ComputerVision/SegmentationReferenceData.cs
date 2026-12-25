@@ -24,9 +24,13 @@ internal sealed class SegmentationReferenceData
     internal static SegmentationReferenceData Load(string name)
     {
         string relative = Path.Combine("ComputerVision", "ReferenceData", name);
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "tests", "AiDotNet.Tests", relative))) dir = dir.Parent;
-        string path = Path.Combine(dir?.FullName ?? throw new FileNotFoundException(name), "tests", "AiDotNet.Tests", relative);
+        string path = Path.Combine(AppContext.BaseDirectory, relative);
+        if (!File.Exists(path))
+        {
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "tests", "AiDotNet.Tests", relative))) dir = dir.Parent;
+            path = Path.Combine(dir?.FullName ?? throw new FileNotFoundException(name), "tests", "AiDotNet.Tests", relative);
+        }
         return new SegmentationReferenceData(JsonDocument.Parse(File.ReadAllText(path)).RootElement);
     }
 

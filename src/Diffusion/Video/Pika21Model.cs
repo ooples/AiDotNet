@@ -54,7 +54,7 @@ namespace AiDotNet.Diffusion.Video;
 [ModelTask(ModelTask.ImageToVideo)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Pika 2.1", "https://pika.art")]
+[ResearchPaper("Pika 2.1", "https://pika.art")]
 public partial class Pika21Model<T> : VideoDiffusionModelBase<T>
 {
     /// <inheritdoc />

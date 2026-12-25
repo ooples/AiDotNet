@@ -102,6 +102,10 @@ public class ForecastBatchRowIndependenceTests
     }
 
     [Fact]
+    public void LagLlama_RefusesNegativeLags()
+        => Assert.ThrowsAny<ArgumentException>(() => new LagLlama<double>(Arch(), new LagLlamaOptions<double> { LagIndices = new[] { 1, -1 } }));
+
+    [Fact]
     public void LagLlama_BatchedForecast_EqualsEachSeriesAlone() => AssertBatchEqualsRowsAlone(new LagLlama<double>(Arch(),
         new LagLlamaOptions<double>
         {

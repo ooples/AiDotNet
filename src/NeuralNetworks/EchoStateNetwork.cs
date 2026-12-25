@@ -29,16 +29,22 @@ namespace AiDotNet.NeuralNetworks;
 /// because the ripples in the reservoir naturally capture patterns over time without needing
 /// complex training procedures.
 /// </para>
+/// <para>
+/// Input is one sequence, [time, features], or a batch, [batch, time, features]; the output has one row per time step.
+/// Every sequence starts from an empty reservoir. Training is one ridge regression of the targets on the reservoir
+/// states, over everything <c>Train</c> has seen since the last <see cref="FinalizeTraining"/>, so one pass over the
+/// data is enough; more passes only weaken the regularization.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
-/// var input = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 100, 1 });
-/// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-/// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
-/// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
-///     .ConfigureModel(new EchoStateNetwork&lt;float&gt;())
-///     .Build(trainX, trainY);
-/// var output = result.Predict(input);
+/// // One series of 500 steps with 1 value each; the target is the next value of every step.
+/// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
+///     inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1);
+/// var network = new EchoStateNetwork&lt;double&gt;(architecture, reservoirSize: 100,
+///     reservoirScalarActivation: new TanhActivation&lt;double&gt;());
+/// network.Train(series, nextValues);          // [500, 1] and [500, 1]
+/// var predictions = network.Predict(series);  // [500, 1]
 /// </code>
 /// </example>
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
@@ -130,27 +136,8 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
     private T _sparsity;
 
     /// <summary>
-    /// Gets or sets the current state of the reservoir.
+    /// Always zero. Saved files hold this buffer, so it stays for files of earlier releases to load.
     /// </summary>
-    /// <value>A vector representing the activation values of all neurons in the reservoir.</value>
-    /// <remarks>
-    /// <para>
-    /// The reservoir state represents the current activation values of all neurons in the reservoir.
-    /// This state is updated with each new input and carries the network's memory of past inputs.
-    /// The reservoir state is what gives ESNs their ability to process sequential data effectively.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is the current pattern of ripples in the pool.
-    /// 
-    /// The ReservoirState:
-    /// - Represents the current activity of all neurons in the reservoir
-    /// - Changes with each new input, but also preserves traces of past inputs
-    /// - Acts as the network's "memory" of what it has seen before
-    /// - Is what allows the network to process sequences and time-dependent patterns
-    /// 
-    /// This dynamic memory is central to how the Echo State Network works -
-    /// it's what allows the network to "remember" past inputs when processing new ones.
-    /// </para>
-    /// </remarks>
     [AiDotNet.Attributes.Buffer]
     private Vector<T> _reservoirState;
 
@@ -355,15 +342,6 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
     private Matrix<T> _reservoirWeights;
 
     /// <summary>
-    /// Cached transposes of the fixed reservoir matrices. ESN input and reservoir weights never train,
-    /// so rebuilding these matrices on every settling iteration only creates avoidable work and GC churn.
-    /// </summary>
-    [Scratch]
-    private Matrix<T>? _inputWeightsTransposed;
-    [Scratch]
-    private Matrix<T>? _reservoirWeightsTransposed;
-
-    /// <summary>
     /// The weight matrix for reservoir-to-output connections.
     /// </summary>
     [AiDotNet.Attributes.TrainableParameter]
@@ -386,11 +364,6 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
     /// </summary>
     [AiDotNet.Attributes.Buffer]
     private Vector<T> _currentState;
-
-    /// <summary>
-    /// Indicates whether the network is being trained.
-    /// </summary>
-    private bool _isTraining = false;
 
     /// <summary>
     /// Leaking rate for controlling the update speed of reservoir neurons.
@@ -418,18 +391,6 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
     /// Output dimension size.
     /// </summary>
     private int _outputSize;
-
-    /// <summary>
-    /// Collected states during training for regression.
-    /// </summary>
-    [Scratch]
-    private List<Vector<T>> _collectedStates;
-
-    /// <summary>
-    /// Collected targets during training for regression.
-    /// </summary>
-    [Scratch]
-    private List<Vector<T>> _collectedTargets;
 
     /// <summary>
     /// Warmup period for discarding initial transient reservoir states during training.
@@ -502,12 +463,11 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
         _reservoirSize = reservoirSize;
         _spectralRadius = NumOps.FromDouble(options.SpectralRadius);
         _sparsity = NumOps.FromDouble(options.Sparsity);
-        _inputSize = architecture.InputSize;
+        _inputSize = architecture.GetInputShape()[^1];
         _outputSize = architecture.OutputSize;
         _leakingRate = NumOps.FromDouble(options.LeakingRate);
         _regularization = NumOps.FromDouble(options.Regularization);
         _warmupPeriod = options.WarmupPeriod;
-        _isTraining = false;
         _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
 
         // Initialize the reservoir state and other vectors/matrices
@@ -524,10 +484,6 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
         _reservoirOutputVectorActivation = reservoirOutputVectorActivation;
         _reservoirVectorActivation = reservoirVectorActivation;
         _outputVectorActivation = outputVectorActivation;
-
-        // Initialize collections for training
-        _collectedStates = new List<Vector<T>>();
-        _collectedTargets = new List<Vector<T>>();
 
         // Initialize weights with random values
         InitializeWeights();
@@ -584,12 +540,11 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
         _reservoirSize = reservoirSize;
         _spectralRadius = NumOps.FromDouble(options.SpectralRadius);
         _sparsity = NumOps.FromDouble(options.Sparsity);
-        _inputSize = architecture.InputSize;
+        _inputSize = architecture.GetInputShape()[^1];
         _outputSize = architecture.OutputSize;
         _leakingRate = NumOps.FromDouble(options.LeakingRate);
         _regularization = NumOps.FromDouble(options.Regularization);
         _warmupPeriod = options.WarmupPeriod;
-        _isTraining = false;
         _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
 
         // Initialize the reservoir state and other vectors/matrices
@@ -606,10 +561,6 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
         _reservoirOutputScalarActivation = reservoirOutputScalarActivation;
         _reservoirScalarActivation = reservoirScalarActivation;
         _outputScalarActivation = outputScalarActivation;
-
-        // Initialize collections for training
-        _collectedStates = new List<Vector<T>>();
-        _collectedTargets = new List<Vector<T>>();
 
         // Initialize weights with random values
         InitializeWeights();
@@ -677,22 +628,6 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
         {
             _outputBias[i] = NumOps.Zero;
         }
-
-        // Initialize collection lists for training
-        _collectedStates = new List<Vector<T>>();
-        _collectedTargets = new List<Vector<T>>();
-
-        RefreshReservoirWeightCaches();
-    }
-
-    /// <summary>
-    /// Rebuilds derived matrix layouts after the fixed reservoir weights are initialized or restored.
-    /// </summary>
-    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_inputWeightsTransposed), nameof(_reservoirWeightsTransposed))]
-    private void RefreshReservoirWeightCaches()
-    {
-        _inputWeightsTransposed = Engine.MatrixTranspose(_inputWeights);
-        _reservoirWeightsTransposed = Engine.MatrixTranspose(_reservoirWeights);
     }
 
     /// <summary>
@@ -728,181 +663,48 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
         return Engine.MatrixMultiplyScalar(matrix, NumOps.FromDouble(targetRadius / currentRadius));
     }
 
-    /// <summary>
-    /// Updates the reservoir state based on the input.
-    /// </summary>
-    /// <param name="input">The input vector.</param>
-    private void UpdateReservoirState(Vector<T> input)
-    {
-        // The fixed weight layouts are transposed once during initialization/deserialization rather than
-        // once per settling step. A single prediction may need all 200 steps.
-        if (_inputWeightsTransposed is null || _reservoirWeightsTransposed is null)
-            RefreshReservoirWeightCaches();
-        Vector<T> inputContribution = Engine.MatrixVectorMultiply(_inputWeightsTransposed, input);
+    // The sums X'X and X'Y of the states (with a constant 1) and targets seen in this training run, in double: forming
+    // X'X squares the condition number.
+    // They are saved, so a loaded or cloned model continues the run.
+    // Absent until a run has seen samples; the readout works without them.
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
+    private double[]? _stateProducts;
 
-        Vector<T> reservoirContribution = Engine.MatrixVectorMultiply(_reservoirWeightsTransposed, _currentState);
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
+    private double[]? _targetProducts;
 
-        // Vectorized sum: input_contribution + reservoir_contribution + bias
-        Vector<T> preActivation = Engine.Add(Engine.Add(inputContribution, reservoirContribution), _reservoirBias);
-
-        // Apply activation function
-        Vector<T> activated;
-        if (_reservoirScalarActivation != null)
-        {
-            // Scalar activation must be applied element-wise
-            activated = new Vector<T>(_reservoirSize);
-            for (int i = 0; i < _reservoirSize; i++)
-            {
-                activated[i] = _reservoirScalarActivation.Activate(preActivation[i]);
-            }
-        }
-        else if (_reservoirVectorActivation != null)
-        {
-            // Use vectorized activation
-            activated = _reservoirVectorActivation.Activate(preActivation);
-        }
-        else
-        {
-            // Default to vectorized tanh using Engine
-            activated = Engine.Tanh(preActivation);
-        }
-
-        // Apply leaking rate (vectorized)
-        Vector<T> newState;
-        if (MathHelper.AlmostEqual(_leakingRate, NumOps.One))
-        {
-            // No leaking
-            newState = activated;
-        }
-        else
-        {
-            // Vectorized leaky integration: (1-a)*previous_state + a*new_state
-            T oneMinusAlpha = NumOps.Subtract(NumOps.One, _leakingRate);
-            var previousScaled = Engine.Multiply(_currentState, oneMinusAlpha);
-            var activatedScaled = Engine.Multiply(activated, _leakingRate);
-            newState = Engine.Add(previousScaled, activatedScaled);
-        }
-
-        // Update the current state
-        _currentState = newState;
-    }
+    // True for a model of release 0.237.1 or earlier, whose readout was fitted on a state that had settled on one input.
+    private bool _readoutUsesSettledState;
 
     /// <summary>
-    /// Resets the reservoir and drives the (static) input until the reservoir settles onto its
-    /// input-driven fixed point, leaving the result in <see cref="_currentState"/>.
-    /// </summary>
-    /// <remarks>
-    /// This is the SINGLE canonical state-derivation procedure shared by both <see cref="Train"/>
-    /// and <see cref="Predict"/>. ESN ridge-regression (Jaeger 2001 §3.4) is only correct when the
-    /// state the readout is fitted on is the same state inference reproduces for that input. The
-    /// previous implementation broke this: <see cref="Train"/> drove the reservoir CONTINUOUSLY
-    /// across calls (collecting the full transient trajectory x₁…x_N) while <see cref="Predict"/>
-    /// reset and took a single step (x₁). Because x₁ is only one of N collected constraints, more
-    /// training diluted its weight in the fitted readout, so the readout fit x₁ ever more loosely
-    /// and Predict's loss ROSE with more iterations — the MoreData_ShouldNotDegrade failure.
-    /// Deriving the state by reset + settle-to-fixed-point in BOTH paths makes the collected state a
-    /// deterministic function of the input alone (x*), so the readout is fitted on and evaluated at
-    /// exactly the same state and repeated training monotonically refines the same fit. The echo
-    /// state property (spectral radius &lt; 1) guarantees convergence; <c>_warmupPeriod</c> (when
-    /// set) forces a minimum settle so the recurrent reservoir contributes, and the cap bounds cost.
-    /// </remarks>
-    private void SettleReservoirState(Vector<T> input)
-    {
-        _currentState.AsWritableSpan().Fill(NumOps.Zero);
-
-        const int maxSettleSteps = 200;
-        int minSteps = Math.Max(1, _warmupPeriod);
-        T convergenceTol = NumOps.FromDouble(1e-6);
-
-        for (int step = 0; step < maxSettleSteps; step++)
-        {
-            Vector<T> previousState = _currentState.Clone();
-            UpdateReservoirState(input);
-
-            if (step + 1 < minSteps) continue;
-
-            // The largest |change| (from zero, so NaN changes are never taken)
-            var delta = Engine.TensorAbs(Engine.TensorSubtract(
-                Tensor<T>.FromVector(_currentState), Tensor<T>.FromVector(previousState)));
-            var zeros = new Tensor<T>(new[] { _reservoirSize });
-            T maxDelta = _reservoirSize == 0
-                ? NumOps.Zero
-                : Engine.TensorMaxValue(Engine.TensorWhere(Engine.TensorIsNan(delta), zeros, delta));
-            if (NumOps.LessThan(maxDelta, convergenceTol)) break;
-        }
-    }
-
-    /// <summary>
-    /// Computes the output based on the current reservoir state.
-    /// </summary>
-    /// <returns>The output vector.</returns>
-    private Vector<T> ComputeOutput()
-    {
-        // Vectorized output: transpose(output_weights) * reservoir_state + output_bias.
-        // _outputWeights is [reservoirSize, outputSize], so state-as-row @ W gives [1, outputSize]
-        // directly -- the same product the MatrixTranspose + MatrixVectorMultiply pair computed,
-        // without materialising the transpose. It is a tensor because the readout is this model's
-        // only trainable parameter block and the base restores by writing through declared tensors.
-        var stateRow = new Tensor<T>([1, _reservoirSize], _currentState);
-        var linearRow = Engine.TensorMatMul(stateRow, _outputWeights);
-        Vector<T> linearOutput = new Vector<T>(_outputSize);
-        linearRow.AsSpan().Slice(0, _outputSize).CopyTo(linearOutput.AsWritableSpan());
-        Vector<T> preActivation = Engine.Add(linearOutput, _outputBias);
-
-        // Apply output activation if specified
-        Vector<T> output;
-        if (_outputScalarActivation != null)
-        {
-            // Scalar activation must be applied element-wise
-            output = new Vector<T>(_outputSize);
-            for (int i = 0; i < _outputSize; i++)
-            {
-                output[i] = _outputScalarActivation.Activate(preActivation[i]);
-            }
-        }
-        else if (_outputVectorActivation != null)
-        {
-            // Use vectorized activation
-            output = _outputVectorActivation.Activate(preActivation);
-        }
-        else
-        {
-            // No activation, linear output
-            output = preActivation;
-        }
-
-        return output;
-    }
-
-    /// <summary>
-    /// Resets the reservoir state to zeros.
+    /// Clears the state that <see cref="PredictSequence"/> carries from one call to the next.
     /// </summary>
     public void ResetReservoirState()
     {
-        _currentState.AsWritableSpan().Slice(0, _reservoirSize).Fill(NumOps.Zero);
+        _currentState = new Vector<T>(_reservoirSize);
     }
 
     /// <summary>
-    /// Sets the leaking rate for the reservoir.
+    /// Sets how much of the new activation enters the state at each step; 1 replaces the state.
     /// </summary>
-    /// <param name="leakingRate">The leaking rate (between 0 and 1).</param>
+    /// <param name="leakingRate">A value above 0 and at most 1.</param>
     public void SetLeakingRate(double leakingRate)
     {
-        if (leakingRate < 0 || leakingRate > 1)
+        if (!(leakingRate > 0 && leakingRate <= 1))
         {
-            throw new ArgumentOutOfRangeException(nameof(leakingRate), "Leaking rate must be between 0 and 1.");
+            throw new ArgumentOutOfRangeException(nameof(leakingRate), "Leaking rate must be above 0 and at most 1.");
         }
 
         _leakingRate = NumOps.FromDouble(leakingRate);
     }
 
     /// <summary>
-    /// Sets the regularization parameter for ridge regression.
+    /// Sets the ridge regularization strength of the readout.
     /// </summary>
-    /// <param name="regularization">The regularization parameter.</param>
+    /// <param name="regularization">A value of 0 or more.</param>
     public void SetRegularization(double regularization)
     {
-        if (regularization < 0)
+        if (!(regularization >= 0))
         {
             throw new ArgumentOutOfRangeException(nameof(regularization), "Regularization must be non-negative.");
         }
@@ -911,9 +713,9 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
     }
 
     /// <summary>
-    /// Sets the warmup period for discarding initial transient reservoir states.
+    /// Sets how many steps at the start of every training sequence are left out of the readout's fit.
     /// </summary>
-    /// <param name="warmupPeriod">The warmup period.</param>
+    /// <param name="warmupPeriod">The number of steps, 0 or more.</param>
     public void SetWarmupPeriod(int warmupPeriod)
     {
         if (warmupPeriod < 0)
@@ -924,588 +726,177 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
         _warmupPeriod = warmupPeriod;
     }
 
-    /// <summary>
-    /// Initializes the layers of the Echo State Network based on the architecture.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method sets up the layers of the Echo State Network. If custom layers are provided in the architecture,
-    /// those layers are used. Otherwise, default layers are created based on the architecture's specifications and
-    /// the ESN's parameters. A typical ESN consists of an input layer, a reservoir layer, and an output layer.
-    /// </para>
-    /// <para><b>For Beginners:</b> This builds the structure of the Echo State Network.
-    /// 
-    /// When initializing the layers:
-    /// - If you've specified your own custom layers, the network will use those
-    /// - If not, the network will create a standard set of layers suitable for an ESN:
-    ///   1. An input layer that receives external data
-    ///   2. A reservoir layer with random, fixed connections
-    ///   3. An output layer that learns to interpret the reservoir state
-    /// 
-    /// The method creates these layers with the appropriate sizes and connections
-    /// based on the parameters you specified when creating the network.
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc />
+    /// <remarks>The network computes from its own fixed matrices and readout, not from a layer chain.</remarks>
     protected override void InitializeLayers()
     {
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
+        if (Architecture.Layers is { Count: > 0 })
         {
-            // Use the layers provided by the user
-            Layers.AddRange(Architecture.Layers);
-            ValidateCustomLayersWithOwnershipRollback(Layers);
-        }
-        else
-        {
-            // Use default layer configuration if no layers are provided
-            int inputSize = Architecture.GetInputShape()[0];
-            int outputSize = Architecture.OutputSize;
-
-            Layers.AddRange(LayerHelper<T>.CreateDefaultESNLayers(
-                inputSize: inputSize,
-                outputSize: outputSize,
-                reservoirSize: _reservoirSize,
-                spectralRadius: NumOps.ToDouble(_spectralRadius),
-                sparsity: NumOps.ToDouble(_sparsity)
-            ));
+            throw new NotSupportedException(
+                "An echo state network builds its own reservoir and readout and does not run custom layers. " +
+                "Leave the architecture's layers empty, or use a NeuralNetwork with a ReservoirLayer.");
         }
     }
 
-    /// <summary>
-    /// Validates that the custom layers form a valid Echo State Network structure.
-    /// </summary>
-    /// <param name="layers">The list of layers to validate.</param>
-    /// <exception cref="InvalidOperationException">
-    /// Thrown when the layer configuration does not meet the requirements for an Echo State Network.
-    /// </exception>
-    /// <remarks>
-    /// <para>
-    /// This method checks that the provided layers form a valid Echo State Network structure. An ESN must have
-    /// at least 3 layers: an input layer, a reservoir layer, and an output layer. The reservoir layer must be
-    /// a ReservoirLayer and cannot be the first or last layer in the network. This ensures that the network
-    /// has the proper structure to function as an Echo State Network.
-    /// </para>
-    /// <para><b>For Beginners:</b> This makes sure your network has the right structure to work as an ESN.
-    /// 
-    /// The validation checks:
-    /// - That you have at least 3 layers (input, reservoir, output)
-    /// - That one layer is a special ReservoirLayer
-    /// - That the ReservoirLayer isn't the first or last layer
-    /// - That various other structural requirements are met
-    /// 
-    /// This is like making sure all the necessary parts of your water pool are present
-    /// and properly arranged before filling it with water.
-    /// </para>
-    /// </remarks>
-    protected override void ValidateCustomLayers(List<ILayer<T>> layers)
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
-        base.ValidateCustomLayers(layers);
-
-        if (layers.Count < 3)
+        base.RegisterState(state);
+        // Earlier releases did not save the sums, so their files start a new run.
+        state.ResetWhenAbsent("EchoStateNetwork._stateProducts", () => _stateProducts = null);
+        state.ResetWhenAbsent("EchoStateNetwork._targetProducts", () => _targetProducts = null);
+        state.DeclareLayoutVersion("EchoStateNetwork.Readout", 1, saved =>
         {
-            throw new InvalidOperationException("Echo State Network must have at least 3 layers: input, reservoir, and output.");
-        }
-
-        // ESN-specific validation
-        bool hasInputLayer = false;
-        bool hasReservoirLayer = false;
-        bool hasOutputLayer = false;
-
-        for (int i = 0; i < layers.Count; i++)
-        {
-            var layer = layers[i];
-
-            if (layer is ReservoirLayer<T>)
-            {
-                if (hasReservoirLayer)
-                {
-                    throw new InvalidOperationException("Echo State Network should have only one Reservoir Layer.");
-                }
-                hasReservoirLayer = true;
-            }
-            else if (layer is DenseLayer<T>)
-            {
-                if (i == 0)
-                {
-                    hasInputLayer = true;
-                }
-                else if (!hasOutputLayer)
-                {
-                    hasOutputLayer = true;
-                }
-            }
-        }
-
-        if (!hasInputLayer)
-        {
-            throw new InvalidOperationException("Echo State Network must start with an input layer (DenseLayer).");
-        }
-
-        if (!hasReservoirLayer)
-        {
-            throw new InvalidOperationException("Echo State Network must contain a Reservoir Layer.");
-        }
-
-        if (!hasOutputLayer)
-        {
-            throw new InvalidOperationException("Echo State Network must contain an output layer (DenseLayer).");
-        }
-
-        // Ensure the reservoir layer is not the first or last layer
-        int reservoirIndex = layers.FindIndex(l => l is ReservoirLayer<T>);
-        if (reservoirIndex == 0 || reservoirIndex == layers.Count - 1)
-        {
-            throw new InvalidOperationException("The Reservoir Layer cannot be the first or last layer in the network.");
-        }
+            if (saved == 0) _readoutUsesSettledState = true;
+        });
     }
 
-    // UpdateParameters restated a fold the base now derives from generated component registration.
-    // Removed under AIDN082.
-    /// <summary>
-    /// Makes a prediction using the Echo State Network.
-    /// </summary>
-    /// <param name="input">The input tensor to process.</param>
-    /// <returns>The output tensor after processing.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method processes the input through the Echo State Network to make a prediction.
-    /// It first flattens the input to a vector, then updates the reservoir state based on
-    /// this input, and finally computes the output based on the updated reservoir state.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is how the ESN processes new information and makes predictions.
-    /// 
-    /// The prediction process works like this:
-    /// 1. The input is prepared and flattened to a vector
-    /// 2. The reservoir state is updated based on the input
-    /// 3. The output is computed from the current reservoir state
-    /// 
-    /// The key difference from traditional neural networks is that the ESN's internal connections
-    /// (the reservoir) aren't trained - only the output connections are adjusted during training.
-    /// </para>
-    /// </remarks>
-    /// <inheritdoc/>
+    /// <inheritdoc />
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        // Earlier releases saved a layer chain next to the matrices; nothing read it.
+        if (Layers.Count > 0) ClearLayers();
+    }
+
+    /// <inheritdoc />
     public override bool SupportsTraining => true;
 
     /// <inheritdoc />
+    /// <remarks>One output row per time step. Each sequence starts from an empty reservoir.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-
-        // Extract input as vector
-        Vector<T> inputVector = input.ToVector();
-
-        // Check if input size matches expected size
-        if (inputVector.Length != _inputSize)
-        {
-            throw new ArgumentException($"Input vector length ({inputVector.Length}) does not match expected input size ({_inputSize}).");
-        }
-
-        // Derive the reservoir state via the SAME reset+settle procedure Train collects on, so the
-        // readout is evaluated on exactly the state it was fitted on (see SettleReservoirState).
-        SettleReservoirState(inputVector);
-
-        // Compute output
-        Vector<T> outputVector = ComputeOutput();
-
-        // Create and return output tensor
-        return new Tensor<T>(new[] { 1, _outputSize }, outputVector);
+        var (sequences, batch, steps) = ToSequences(input);
+        return ShapeOutput(Readout(States(sequences, batch, steps)), input, batch, steps, _outputSize);
     }
 
-    /// <summary>
-    /// Reports this network's two real computation stages: the settled reservoir state and the
-    /// linear readout.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// NEITHER BASE STRATEGY CAN SEE AN ECHO STATE NETWORK. An ESN computes with raw
-    /// <see cref="Matrix{T}"/> / <see cref="Vector{T}"/> algebra -- <c>_inputWeights</c>,
-    /// <c>_reservoirWeights</c>, <c>_outputWeights</c> -- and holds no <c>ILayer</c> instances at
-    /// all. So <see cref="Layers"/> is empty and the sequential fold reports nothing, and because no
-    /// <c>LayerBase.Forward</c> is ever invoked the observer fallback records nothing either. The
-    /// base returned an empty dictionary, which it documents as a failure to answer rather than an
-    /// answer of "no activations".
-    /// </para>
-    /// <para>
-    /// Overriding is the established route for exactly this shape: SwinTransformer does the same to
-    /// surface its <c>ExtractFeatures</c> stages. Both stages here come from the real forward path
-    /// (<c>SettleReservoirState</c> then <c>ComputeOutput</c>, the same pair
-    /// <see cref="PredictCore"/> runs), so the reported activations are what the model actually
-    /// computes, not a reconstruction.
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc />
     public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
     {
-        Vector<T> inputVector = input.ToVector();
-        if (inputVector.Length != _inputSize)
-        {
-            throw new ArgumentException(
-                $"Input vector length ({inputVector.Length}) does not match expected input size ({_inputSize}).",
-                nameof(input));
-        }
-
-        // The managed path deliberately: the intermediate reservoir state is the point of this method,
-        // and a layer-chain forward only yields the final output.
-        SettleReservoirState(inputVector);
-
-        // CLONE, do not alias. Tensor<T>(shape, vector) wraps the vector it is handed, and
-        // SettleReservoirState zeroes _currentState IN PLACE on its next call -- so a previously
-        // returned "Reservoir" tensor would silently change underneath a caller that kept it, which
-        // is exactly what an activation snapshot must not do. ComputeOutput already returns a fresh
-        // vector, so only the reservoir state needs copying.
-        var reservoirState = new Tensor<T>([1, _reservoirSize], _currentState.Clone());
-        var readout = new Tensor<T>([1, _outputSize], ComputeOutput());
-
+        var (sequences, batch, steps) = ToSequences(input);
+        var states = States(sequences, batch, steps);
         return new Dictionary<string, Tensor<T>>
         {
-            ["Reservoir"] = reservoirState,
-            ["Readout"] = readout,
+            ["Reservoir"] = ShapeOutput(states, input, batch, steps, _reservoirSize),
+            ["Readout"] = ShapeOutput(Readout(states), input, batch, steps, _outputSize),
         };
     }
 
     /// <summary>
-    /// Processes a sequence of inputs through the Echo State Network.
+    /// Predicts one sequence given in parts, carrying the reservoir's state from part to part.
     /// </summary>
-    /// <param name="inputSequence">The sequence of input tensors.</param>
-    /// <param name="resetState">Whether to reset the reservoir state before processing.</param>
-    /// <returns>The sequence of output tensors.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method processes a sequence of inputs through the Echo State Network, maintaining the
-    /// reservoir state between time steps. This is particularly useful for time series prediction
-    /// and sequence processing tasks.
-    /// </para>
-    /// <para><b>For Beginners:</b> This processes a sequence of inputs one after another.
-    /// 
-    /// When processing a sequence:
-    /// 1. The reservoir state can be reset (optional) to start fresh
-    /// 2. Each input in the sequence is processed in order
-    /// 3. The state of the reservoir carries information between steps
-    /// 4. A sequence of outputs is produced corresponding to each input
-    /// 
-    /// This maintains the "memory" of the network across the sequence, making ESNs
-    /// particularly good for time series and sequential data.
-    /// </para>
-    /// </remarks>
+    /// <param name="inputSequence">The parts in order, each one step or [time, features].</param>
+    /// <param name="resetState">Whether to start from an empty reservoir instead of where the last call ended.</param>
+    /// <returns>The predictions for each part.</returns>
     public List<Tensor<T>> PredictSequence(List<Tensor<T>> inputSequence, bool resetState = true)
     {
-        if (resetState)
+        if (inputSequence is null) throw new ArgumentNullException(nameof(inputSequence));
+        if (_readoutUsesSettledState)
         {
-            ResetReservoirState();
+            throw new NotSupportedException(
+                "This model was saved by release 0.237.1 or earlier, whose readout does not follow a sequence. Train it again.");
         }
 
-        List<Tensor<T>> outputs = new List<Tensor<T>>();
+        if (resetState) ResetReservoirState();
 
+        var outputs = new List<Tensor<T>>(inputSequence.Count);
         foreach (var input in inputSequence)
         {
-            outputs.Add(Predict(input));
+            var (sequences, batch, steps) = ToSequences(input);
+            if (batch != 1)
+                throw new ArgumentException("Each part must belong to one sequence, not to a batch.", nameof(inputSequence));
+
+            var states = RunReservoir(sequences, 1, steps, new Tensor<T>(new[] { 1, _reservoirSize }, _currentState.Clone()));
+            _currentState = new Vector<T>(states.AsSpan().Slice((steps - 1) * _reservoirSize, _reservoirSize).ToArray());
+            outputs.Add(ShapeOutput(Readout(states), input, 1, steps, _outputSize));
         }
 
         return outputs;
     }
 
-    /// <summary>
-    /// Trains the Echo State Network on a single batch of data.
-    /// </summary>
-    /// <param name="input">The input tensor for training.</param>
-    /// <param name="expectedOutput">The expected output tensor for the given input.</param>
-    /// <remarks>
-    /// <para>
-    /// This method trains the Echo State Network on a single batch of data. For ESNs, training
-    /// is different from traditional neural networks. Instead of using backpropagation to update
-    /// all weights, only the output weights are trained, typically using ridge regression.
-    /// During the training phase, the method collects reservoir states and corresponding target
-    /// outputs to be used in the regression.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is how the ESN learns from examples.
-    /// 
-    /// The training process works like this:
-    /// 1. If this is the first training call, start collecting reservoir states and targets
-    /// 2. Update the reservoir state based on the input
-    /// 3. Collect the current reservoir state and the expected output
-    /// 4. When training is complete, solve for the optimal output weights using ridge regression
-    /// 
-    /// Unlike traditional neural networks where all weights are adjusted gradually,
-    /// ESNs learn by mathematically solving for the optimal output weights in one step.
-    /// </para>
-    /// </remarks>
-    /// <summary>
-    /// This model has no parameter gradients: it is trained by ridge regression on the linear readout,
-    /// not by gradient descent.
-    /// </summary>
-    /// <remarks>
-    /// Saying so explicitly is the honest answer, and the one the gradient-accessor contract asks
-    /// for -- populate the surface from the tape, or state that it cannot be populated. Returning
-    /// zeros here would claim every parameter had a vanishing gradient, which is a different and
-    /// false statement. Jaeger 2001: the reservoir is fixed and only the readout W_out is fitted, in closed form.
-    /// </remarks>
-    /// <exception cref="NotSupportedException">Always, by design.</exception>
+    /// <inheritdoc />
     public override Vector<T> GetParameterGradients() =>
         throw new NotSupportedException(
             $"{nameof(EchoStateNetwork<T>)} is trained by ridge regression on the linear readout, not gradient "
             + "descent, so it has no parameter gradients to report.");
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Jaeger 2001: run the fixed reservoir over the sequence, drop the first steps, and regress the targets on the
+    /// states. The states of every call since the last <see cref="FinalizeTraining"/> count.
+    /// </remarks>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
     {
-        // ESN training per Jaeger 2001 "The 'echo state' approach" §3.4 /
-        // Lukoševičius 2012 §4: the reservoir is FIXED random; the only
-        // trainable weights are the linear readout W_out, which is solved
-        // via ridge regression
-        //     W_out = (X X^T + λI)^{-1} X Y^T
-        // where X stacks reservoir states and Y stacks targets across the
-        // training sequence. The previous implementation did per-call SGD
-        // with lr=0.01 on the readout, which diverged under reservoir
-        // feedback (the recurrent state evolves between iterations, so SGD
-        // chased a moving target and loss grew rather than shrank — that
-        // tripped Training_ShouldReduceLoss). We restore paper fidelity by
-        // accumulating (state, target) pairs and re-solving ridge
-        // regression on every call so the readout converges to the
-        // closed-form optimum after each step.
-        if (!_isTraining)
+        var (sequences, batch, steps) = ToSequences(input);
+        int rows = batch * steps;
+        if (expectedOutput.Length != rows * _outputSize)
         {
-            _isTraining = true;
-            _collectedStates.Clear();
-            _collectedTargets.Clear();
+            throw new ArgumentException(
+                $"Expected one target of {_outputSize} value(s) for each of the {rows} time step(s), got [{string.Join(", ", expectedOutput._shape)}].",
+                nameof(expectedOutput));
         }
 
-        Vector<T> inputVector = input.ToVector();
-        Vector<T> targetVector = expectedOutput.ToVector();
-
-        if (inputVector.Length != _inputSize)
+        int kept = steps - _warmupPeriod;
+        if (kept < 1)
         {
-            throw new ArgumentException($"Input vector length ({inputVector.Length}) does not match expected input size ({_inputSize}).");
-        }
-        if (targetVector.Length != _outputSize)
-        {
-            throw new ArgumentException($"Target vector length ({targetVector.Length}) does not match expected output size ({_outputSize}).");
+            throw new ArgumentException(
+                $"The sequence has {steps} time step(s) and the warm-up drops the first {_warmupPeriod}, so nothing is left to train on. " +
+                $"Pass a longer sequence, [time, {_inputSize}], or a smaller {nameof(EchoStateNetworkOptions.WarmupPeriod)}.",
+                nameof(input));
         }
 
-        // Derive this sample's reservoir state with the SAME reset+settle procedure Predict uses
-        // (see SettleReservoirState). Resetting per sample makes the collected state a deterministic
-        // function of the input — the exact state inference reproduces — instead of the continuous,
-        // accumulation-order-dependent trajectory the previous implementation collected (which
-        // Predict never reproduced, so loss grew with more training). The settle discards the
-        // initial transient per Lukoševičius 2012 §6.4.
-        SettleReservoirState(inputVector);
-        _collectedStates.Add(_currentState.Clone());
-        _collectedTargets.Add(targetVector.Clone());
+        RidgeReadout.RequireFinite(input, nameof(input));
 
-        // Resolve the readout from all collected samples so far. This is
-        // the same closed-form solve <see cref="FinalizeTraining"/> runs
-        // at the end; we just don't clear the collection so further
-        // Train() calls keep accumulating samples and re-solving against
-        // the growing dataset.
-        SolveReadoutRidgeRegression();
+        // Fit a fresh sequence readout without changing a loaded settled-state model if validation or solving fails.
+        var allStates = RunReservoir(sequences, batch, steps, new Tensor<T>(new[] { batch, _reservoirSize }));
+        var states = DropWarmup(allStates, batch, steps, _reservoirSize);
+        var targets = DropWarmup(expectedOutput, batch, steps, _outputSize);
+        RidgeReadout.RequireFinite(targets, nameof(expectedOutput));
 
-        // Report the post-solve training loss. ESN Train() is a closed-form
-        // readout solve rather than a gradient step, so callers expect the
-        // public loss to describe the fitted readout after this sample has
-        // joined the regression set.
-        Vector<T> prediction = ComputeOutput();
-        LastLoss = _lossFunction.CalculateLoss(prediction, targetVector);
+        // Each row is the state followed by a constant 1 for the bias.
+        var wideStates = ReservoirOutput(states).Cast<double>();
+        RidgeReadout.RequireFinite(wideStates, nameof(input));
+        var ones = new Tensor<double>(new[] { batch * kept, 1 });
+        ones.Fill(1.0);
+        var design = Engine.TensorConcatenate(new[] { wideStates, ones }, axis: 1);
+        var transposed = Engine.TensorTranspose(design);
+        var stateProducts = Engine.TensorMatMul(transposed, design);
+        var targetProducts = Engine.TensorMatMul(transposed, BeforeOutputActivation(targets.Cast<double>()));
 
+        if (!_readoutUsesSettledState)
+        {
+            stateProducts = RidgeReadout.Add(Engine, Products(_stateProducts, _reservoirSize + 1), stateProducts);
+            targetProducts = RidgeReadout.Add(Engine, Products(_targetProducts, _outputSize), targetProducts);
+        }
+        SolveReadout(stateProducts, targetProducts);
+        _readoutUsesSettledState = false;
+        _stateProducts = stateProducts.ToArray();
+        _targetProducts = targetProducts.ToArray();
+
+        LastLoss = _lossFunction.CalculateLoss(Readout(states).ToVector(), targets.ToVector());
         return true;
     }
 
-    /// <summary>
-    /// Solves the closed-form ridge regression for <see cref="_outputWeights"/>
-    /// (and <see cref="_outputBias"/>) given the currently collected
-    /// reservoir states and targets. Extracted so both <see cref="Train"/>
-    /// and <see cref="FinalizeTraining"/> share the same paper-faithful
-    /// solver and can't drift apart.
-    /// </summary>
-    private void SolveReadoutRidgeRegression()
-    {
-        int numSamples = _collectedStates.Count;
-        if (numSamples == 0) return;
-
-        int readoutFeatureCount = _reservoirSize + 1; // reservoir state plus bias feature
-
-        // Ridge regression per Jaeger 2001 §3.4 / Lukoševičius 2012 §6.2, PRIMAL normal-equation
-        // form  W = (XᵀX + λI)⁻¹ XᵀY, accumulated and solved in DOUBLE precision regardless of T.
-        //
-        // Two reasons for the primal form + double solve:
-        //  • Primal inverts the (readoutFeatureCount × readoutFeatureCount) normal matrix XᵀX + λI
-        //    (size fixed by the reservoir, NOT the sample count). With state derived by reset+settle
-        //    (SettleReservoirState), repeated identical inputs add IDENTICAL rows; the dual Gram
-        //    X Xᵀ + λI (numSamples²) then becomes rank-deficient and grows with every Train call,
-        //    producing garbage readouts. XᵀX + λI is positive definite for any λ > 0 regardless of
-        //    duplicate rows (λI lifts the null space).
-        //  • Forming the normal matrix squares the condition number, and with many duplicate
-        //    fixed-point rows the conditioning reaches ~‖x*‖²·N/λ ≈ 1e8 — beyond float's ~7 digits,
-        //    which made the readout explode (memorization loss 1e-5 → 2.4). Accumulating and solving
-        //    in double gives ~15 digits, comfortably covering that range; the result is cast back
-        //    to T. The constant bias feature is solved jointly (standard ESN readout design matrix).
-        int n = readoutFeatureCount;
-        double lambda = Convert.ToDouble(_regularization);
-        double[,] a = new double[n, n];        // XᵀX + λI
-        double[,] b = new double[n, _outputSize]; // XᵀY
-
-        for (int s = 0; s < numSamples; s++)
-        {
-            var state = _collectedStates[s];
-            var tgt = _collectedTargets[s];
-            // Build the augmented feature row x̃ = [state…, 1] in double.
-            for (int i = 0; i < n; i++)
-            {
-                double xi = i < _reservoirSize ? Convert.ToDouble(state[i]) : 1.0;
-                for (int j = i; j < n; j++)
-                {
-                    double xj = j < _reservoirSize ? Convert.ToDouble(state[j]) : 1.0;
-                    a[i, j] += xi * xj;
-                }
-                for (int j = 0; j < _outputSize; j++)
-                    b[i, j] += xi * Convert.ToDouble(tgt[j]);
-            }
-        }
-        // Mirror the symmetric upper triangle into the lower, then add λ to the diagonal.
-        for (int i = 0; i < n; i++)
-        {
-            for (int j = i + 1; j < n; j++)
-                a[j, i] = a[i, j];
-            a[i, i] += lambda;
-        }
-
-        double[,]? weights = SolveLinearSystemDouble(a, b); // (n × outputSize)
-        if (weights is null) return; // singular/degenerate — keep the previous readout
-
-        // Safety net: a degenerate solve can still surface NaN/Inf. Keep the previous readout
-        // rather than poisoning the model.
-        for (int i = 0; i < n; i++)
-            for (int j = 0; j < _outputSize; j++)
-                if (double.IsNaN(weights[i, j]) || double.IsInfinity(weights[i, j]))
-                    return;
-
-        for (int i = 0; i < _reservoirSize; i++)
-            for (int j = 0; j < _outputSize; j++)
-                _outputWeights[i, j] = NumOps.FromDouble(weights[i, j]);
-
-        for (int j = 0; j < _outputSize; j++)
-            _outputBias[j] = NumOps.FromDouble(weights[_reservoirSize, j]);
-    }
+    // One row per reservoir unit, and one for the bias.
+    private Tensor<double>? Products(double[]? values, int columns)
+        => values is null ? null : new Tensor<double>(values, [_reservoirSize + 1, columns]);
 
     /// <summary>
-    /// Solves the symmetric positive-definite system <c>A · W = B</c> in double precision via
-    /// Gauss-Jordan elimination with partial pivoting, returning <c>W</c> (or <c>null</c> if A is
-    /// singular). Used by the ESN ridge readout solve so the conditioning of the (squared) normal
-    /// matrix is handled at full double precision even when the model's numeric type T is float.
+    /// Ends a training run: the readout stays, and the next <c>Train</c> call starts a new fit.
     /// </summary>
-    private static double[,]? SolveLinearSystemDouble(double[,] a, double[,] b)
-    {
-        int n = a.GetLength(0);
-        int m = b.GetLength(1);
-
-        // Augment [A | B] and run Gauss-Jordan with partial pivoting.
-        double[,] aug = new double[n, n + m];
-        for (int i = 0; i < n; i++)
-        {
-            for (int j = 0; j < n; j++) aug[i, j] = a[i, j];
-            for (int j = 0; j < m; j++) aug[i, n + j] = b[i, j];
-        }
-
-        for (int col = 0; col < n; col++)
-        {
-            int pivotRow = col;
-            double maxAbs = Math.Abs(aug[col, col]);
-            for (int r = col + 1; r < n; r++)
-            {
-                double v = Math.Abs(aug[r, col]);
-                if (v > maxAbs) { maxAbs = v; pivotRow = r; }
-            }
-            if (maxAbs < 1e-300) return null; // singular
-
-            if (pivotRow != col)
-                for (int j = 0; j < n + m; j++)
-                    (aug[col, j], aug[pivotRow, j]) = (aug[pivotRow, j], aug[col, j]);
-
-            double pivot = aug[col, col];
-            for (int j = 0; j < n + m; j++) aug[col, j] /= pivot;
-
-            for (int r = 0; r < n; r++)
-            {
-                if (r == col) continue;
-                double factor = aug[r, col];
-                if (factor == 0.0) continue;
-                for (int j = 0; j < n + m; j++)
-                    aug[r, j] -= factor * aug[col, j];
-            }
-        }
-
-        double[,] result = new double[n, m];
-        for (int i = 0; i < n; i++)
-            for (int j = 0; j < m; j++)
-                result[i, j] = aug[i, n + j];
-        return result;
-    }
-
-    /// <summary>
-    /// Finalizes training by computing the optimal output weights.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method finalizes the training of the Echo State Network by computing the optimal
-    /// output weights using ridge regression. It solves the equation (X^T X + ?I)^(-1) X^T Y,
-    /// where X is the matrix of collected reservoir states, Y is the matrix of target outputs,
-    /// and ? is the regularization parameter.
-    /// </para>
-    /// <para><b>For Beginners:</b> This completes the training by solving for the best output weights.
-    /// 
-    /// After collecting all training examples:
-    /// 1. We create matrices from all collected states and targets
-    /// 2. We solve a mathematical equation (ridge regression) to find the weights
-    /// 3. These weights will minimize the error between predictions and targets
-    /// 4. The regularization parameter helps prevent overfitting
-    /// 
-    /// This one-shot learning approach is more efficient than the iterative
-    /// approach used in traditional neural networks.
-    /// </para>
-    /// </remarks>
+    /// <exception cref="InvalidOperationException">Nothing was trained since the last call.</exception>
     public void FinalizeTraining()
     {
-        if (!_isTraining || _collectedStates.Count == 0)
+        if (_stateProducts is null)
         {
             throw new InvalidOperationException("No training data collected. Call Train first.");
         }
 
-        // Delegate to the shared dual-form ridge solver. The previous body
-        // here inlined the primal form `(X^T X + λI)^{-1} X^T Y`, which
-        // can numerically explode when reservoir states are nearly
-        // collinear (a regime feedback drives toward over long sequences
-        // — same failure mode that caused per-call Train SGD to diverge).
-        // The shared helper uses the dual form `X^T (X X^T + λI)^{-1} Y`
-        // (Jaeger 2001 §3.4 / Lukoševičius 2012 §6.2) which stays
-        // well-conditioned for any λ > 0; without this delegation a caller
-        // running incremental Train() followed by FinalizeTraining() would
-        // overwrite the stable readout with the numerically weaker path
-        // this PR was introduced to remove.
-        SolveReadoutRidgeRegression();
-
-        // Reset training state
-        _isTraining = false;
-        _collectedStates.Clear();
-        _collectedTargets.Clear();
+        _stateProducts = null;
+        _targetProducts = null;
     }
 
-    /// <summary>
-    /// Gets metadata about the Echo State Network model.
-    /// </summary>
-    /// <returns>A ModelMetaData object containing information about the model.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method returns metadata about the Echo State Network, including its model type,
-    /// reservoir size, spectral radius, sparsity, and other configuration parameters.
-    /// This information is useful for model management and serialization.
-    /// </para>
-    /// <para><b>For Beginners:</b> This provides a summary of your ESN's configuration.
-    /// 
-    /// The metadata includes:
-    /// - The type of model (Echo State Network)
-    /// - Details about reservoir size and connectivity
-    /// - Information about activation functions
-    /// - Serialized data that can be used to save and reload the model
-    /// 
-    /// This information is useful for tracking different model configurations
-    /// and for saving/loading models for later use.
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
         return new ModelMetadata<T>
@@ -1517,165 +908,176 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
                 { "Sparsity", NumOps.ToDouble(_sparsity) },
                 { "InputSize", _inputSize },
                 { "OutputSize", _outputSize },
-                { "LeakingRate", Convert.ToDouble(_leakingRate) },
-                { "Regularization", Convert.ToDouble(_regularization) },
+                { "LeakingRate", NumOps.ToDouble(_leakingRate) },
+                { "Regularization", NumOps.ToDouble(_regularization) },
                 { "WarmupPeriod", _warmupPeriod }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
     }
 
-    /// <summary>
-    /// Serializes Echo State Network-specific data to a binary writer.
-    /// </summary>
-    /// <param name="writer">The BinaryWriter to write the data to.</param>
-    /// <remarks>
-    /// <para>
-    /// This method writes the specific parameters and state of the Echo State Network to a binary stream.
-    /// It includes the reservoir size, spectral radius, sparsity, weight matrices, activation functions,
-    /// and other configuration parameters.
-    /// </para>
-    /// <para><b>For Beginners:</b> This saves the special configuration and current state of your ESN.
-    /// 
-    /// It's like taking a snapshot of the network that includes:
-    /// - Its structural configuration (reservoir size, connectivity, etc.)
-    /// - The weight matrices that determine how signals flow
-    /// - The activation functions that process signals
-    /// - The current state of the reservoir
-    /// 
-    /// This allows you to save the network and reload it later exactly as it was.
-    /// </para>
-    /// </remarks>
-
-
-    /// <summary>
-    /// Serializes a matrix to a binary writer.
-    /// </summary>
-    /// <param name="writer">The binary writer.</param>
-    /// <param name="matrix">The matrix to serialize.</param>
-    /// <summary>
-    /// Writes a 2-D tensor in EXACTLY the layout <see cref="SerializeMatrix"/> uses (rows, then
-    /// columns, then row-major doubles), so a checkpoint written before the readout became a
-    /// tensor still reads back correctly.
-    /// </summary>
-    private void SerializeTensor2D(BinaryWriter writer, Tensor<T> tensor)
+    // [features] is one step, [time, features] one sequence, [batch, time, features] several.
+    private (Tensor<T> Sequences, int Batch, int Steps) ToSequences(Tensor<T> input)
     {
-        writer.Write(tensor.Shape[0]);
-        writer.Write(tensor.Shape[1]);
-
-        foreach (var value in tensor.AsSpan().Slice(0, tensor.Shape[0] * tensor.Shape[1]))
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (input.Rank < 1 || input.Rank > 3 || input.Length == 0 || input.Shape[input.Rank - 1] != _inputSize)
         {
-            writer.Write(Convert.ToDouble(value));
+            throw new ArgumentException(
+                $"Expected [time, {_inputSize}] or [batch, time, {_inputSize}], got [{string.Join(", ", input._shape)}].", nameof(input));
         }
+
+        int batch = input.Rank == 3 ? input.Shape[0] : 1;
+        int steps = input.Rank == 1 ? 1 : input.Shape[input.Rank - 2];
+        return (Engine.Reshape(input, new[] { batch * steps, _inputSize }), batch, steps);
     }
 
-    /// <summary>Reads a 2-D tensor written by <see cref="SerializeTensor2D"/>.</summary>
-    private Tensor<T> DeserializeTensor2D(BinaryReader reader)
+    private Tensor<T> ShapeOutput(Tensor<T> rows, Tensor<T> input, int batch, int steps, int width)
+        => input.Rank == 3 ? Engine.Reshape(rows, new[] { batch, steps, width }) : rows;
+
+    // The reservoir's state after every step, [batch * time, reservoir].
+    private Tensor<T> States(Tensor<T> sequences, int batch, int steps)
     {
-        int rows = reader.ReadInt32();
-        int columns = reader.ReadInt32();
-
-        var tensor = new Tensor<T>([rows, columns]);
-
-        for (int i = 0; i < rows; i++)
+        if (!_readoutUsesSettledState)
+            return RunReservoir(sequences, batch, steps, new Tensor<T>(new[] { batch, _reservoirSize }));
+        if (batch * steps != 1)
         {
-            for (int j = 0; j < columns; j++)
-            {
-                tensor[i, j] = NumOps.FromDouble(reader.ReadDouble());
-            }
+            throw new NotSupportedException(
+                "This model was saved by release 0.237.1 or earlier, whose readout takes one input at a time. " +
+                "Pass a single step, or train the model again to use sequences.");
         }
 
-        return tensor;
+        return SettledState(sequences);
     }
 
-    private void SerializeMatrix(BinaryWriter writer, Matrix<T> matrix)
+    private Tensor<T> RunReservoir(Tensor<T> sequences, int batch, int steps, Tensor<T> state)
     {
-        writer.Write(matrix.Rows);
-        writer.Write(matrix.Columns);
-
-        foreach (var value in matrix.AsSpan().Slice(0, matrix.Rows * matrix.Columns))
+        var drive = Drive(sequences);
+        var weights = Tensor<T>.FromMatrix(_reservoirWeights);
+        var states = new Tensor<T>(new[] { batch * steps, _reservoirSize });
+        int width = _reservoirSize;
+        for (int t = 0; t < steps; t++)
         {
-            writer.Write(Convert.ToDouble(value));
+            var now = new Tensor<T>(new[] { batch, width });
+            for (int b = 0; b < batch; b++)
+                drive.AsSpan().Slice((b * steps + t) * width, width).CopyTo(now.AsWritableSpan().Slice(b * width, width));
+
+            state = Step(state, now, weights);
+
+            for (int b = 0; b < batch; b++)
+                state.AsSpan().Slice(b * width, width).CopyTo(states.AsWritableSpan().Slice((b * steps + t) * width, width));
         }
+
+        return states;
     }
 
-    /// <summary>
-    /// Serializes a vector to a binary writer.
-    /// </summary>
-    /// <param name="writer">The binary writer.</param>
-    /// <param name="vector">The vector to serialize.</param>
-    private void SerializeVector(BinaryWriter writer, Vector<T> vector)
+    // What the input and the bias add to every step: f_in(u W_in) + b.
+    private Tensor<T> Drive(Tensor<T> sequences)
     {
-        writer.Write(vector.Length);
-
-        foreach (var value in vector.AsSpan())
-        {
-            writer.Write(Convert.ToDouble(value));
-        }
+        var drive = Engine.TensorMatMul(sequences, Tensor<T>.FromMatrix(_inputWeights));
+        drive = Activate(drive, _reservoirInputScalarActivation, _reservoirInputVectorActivation);
+        return AddBias(drive, _reservoirBias);
     }
 
-    /// <summary>
-    /// Deserializes Echo State Network-specific data from a binary reader.
-    /// </summary>
-    /// <param name="reader">The BinaryReader to read the data from.</param>
-    /// <remarks>
-    /// <para>
-    /// This method reads the specific parameters and state of the Echo State Network from a binary stream.
-    /// It reconstructs the reservoir size, spectral radius, sparsity, weight matrices, activation functions,
-    /// and other configuration parameters from the serialized data.
-    /// </para>
-    /// <para><b>For Beginners:</b> This rebuilds the ESN from saved data.
-    /// 
-    /// It's like restoring the network from a snapshot, including:
-    /// - Its structural configuration (reservoir size, connectivity, etc.)
-    /// - The weight matrices that determine how signals flow
-    /// - The activation functions that process signals
-    /// - The state of the reservoir at the time it was saved
-    /// 
-    /// This allows you to continue using the network exactly where you left off.
-    /// </para>
-    /// </remarks>
-
-
-    /// <summary>
-    /// Deserializes a matrix from a binary reader.
-    /// </summary>
-    /// <param name="reader">The binary reader.</param>
-    /// <returns>The deserialized matrix.</returns>
-    private Matrix<T> DeserializeMatrix(BinaryReader reader)
+    // Broadcast the same row across every batch and, for sequence inputs, every time step.
+    private Tensor<T> AddBias(Tensor<T> values, Vector<T> bias)
     {
-        int rows = reader.ReadInt32();
-        int columns = reader.ReadInt32();
-
-        Matrix<T> matrix = new Matrix<T>(rows, columns);
-
-        for (int i = 0; i < rows; i++)
-        {
-            for (int j = 0; j < columns; j++)
-            {
-                matrix[i, j] = NumOps.FromDouble(reader.ReadDouble());
-            }
-        }
-
-        return matrix;
+        var row = new Tensor<T>(new[] { 1, bias.Length }, bias);
+        return Engine.TensorAdd(values, Engine.TensorBroadcastTo(row, values._shape));
     }
 
-    /// <summary>
-    /// Deserializes a vector from a binary reader.
-    /// </summary>
-    /// <param name="reader">The binary reader.</param>
-    /// <returns>The deserialized vector.</returns>
-    private Vector<T> DeserializeVector(BinaryReader reader)
+    // x(t) = (1 - a) x(t-1) + a f(drive + x(t-1) W)
+    private Tensor<T> Step(Tensor<T> state, Tensor<T> drive, Tensor<T> weights)
     {
-        int length = reader.ReadInt32();
+        var total = Engine.TensorAdd(drive, Engine.TensorMatMul(state, weights));
+        var activated = _reservoirScalarActivation is null && _reservoirVectorActivation is null
+            ? Engine.TensorTanh(total)
+            : Activate(total, _reservoirScalarActivation, _reservoirVectorActivation);
+        if (MathHelper.AlmostEqual(_leakingRate, NumOps.One)) return activated;
 
-        Vector<T> vector = new Vector<T>(length);
+        return Engine.TensorAdd(
+            Engine.TensorMultiplyScalar(state, NumOps.Subtract(NumOps.One, _leakingRate)),
+            Engine.TensorMultiplyScalar(activated, _leakingRate));
+    }
 
-        for (int i = 0; i < length; i++)
+    // The state earlier releases fitted their readout on: one input repeated until the state stops moving.
+    private Tensor<T> SettledState(Tensor<T> input)
+    {
+        const int maxSteps = 200;
+        // Released readouts were fitted without the input projection activation.
+        var drive = AddBias(Engine.TensorMatMul(input, Tensor<T>.FromMatrix(_inputWeights)), _reservoirBias);
+        var weights = Tensor<T>.FromMatrix(_reservoirWeights);
+        var state = new Tensor<T>(new[] { 1, _reservoirSize });
+        T tolerance = NumOps.FromDouble(1e-6);
+        for (int step = 1; step <= maxSteps; step++)
         {
-            vector[i] = NumOps.FromDouble(reader.ReadDouble());
+            var next = Step(state, drive, weights);
+            T moved = Engine.TensorMaxValue(Engine.TensorAbs(Engine.TensorSubtract(next, state)));
+            state = next;
+            if (step >= _warmupPeriod && NumOps.LessThan(moved, tolerance)) break;
         }
 
-        return vector;
+        return state;
+    }
+
+    private Tensor<T> ReservoirOutput(Tensor<T> states)
+        => Activate(states, _reservoirOutputScalarActivation, _reservoirOutputVectorActivation);
+
+    private Tensor<T> Readout(Tensor<T> states)
+    {
+        // Earlier releases fitted W_out directly on the settled state.
+        var features = _readoutUsesSettledState ? states : ReservoirOutput(states);
+        var linear = AddBias(Engine.TensorMatMul(features, _outputWeights), _outputBias);
+        return Activate(linear, _outputScalarActivation, _outputVectorActivation);
+    }
+
+    private static Tensor<T> Activate(Tensor<T> values, IActivationFunction<T>? scalar, IVectorActivationFunction<T>? vector)
+        => scalar is not null ? scalar.Activate(values) : vector is not null ? vector.Activate(values) : values;
+
+    // The readout is fitted linearly, so the targets are taken back through the output activation first (Jaeger 2001).
+    private Tensor<double> BeforeOutputActivation(Tensor<double> targets)
+    {
+        object? activation = (object?)_outputScalarActivation ?? _outputVectorActivation;
+        if (activation is null or IdentityActivation<T>) return targets;
+
+        bool tanh = activation is TanhActivation<T>;
+        if (!tanh && activation is not SigmoidActivation<T>)
+        {
+            throw new NotSupportedException(
+                $"The readout is solved in closed form, which needs an output activation that can be inverted: identity, tanh or sigmoid, not {activation.GetType().Name}.");
+        }
+
+        double lowest = tanh ? -1.0 : 0.0;
+        if (!(Engine.TensorMinValue(targets) > lowest && Engine.TensorMaxValue(targets) < 1.0))
+        {
+            throw new ArgumentException(
+                $"Targets must lie strictly between {lowest} and 1 with this output activation: it never reaches those values.");
+        }
+
+        // atanh(y) = log((1 + y) / (1 - y)) / 2 and logit(y) = log(y / (1 - y)).
+        var odds = Engine.TensorDivide(Engine.TensorSubtractScalar(targets, lowest), Engine.ScalarMinusTensor(1.0, targets));
+        var log = Engine.TensorLog(odds);
+        return tanh ? Engine.TensorMultiplyScalar(log, 0.5) : log;
+    }
+
+    private Tensor<T> DropWarmup(Tensor<T> values, int batch, int steps, int width)
+    {
+        int kept = steps - _warmupPeriod;
+        var result = new Tensor<T>(new[] { batch * kept, width });
+        for (int b = 0; b < batch; b++)
+        {
+            values.AsSpan().Slice((b * steps + _warmupPeriod) * width, kept * width)
+                .CopyTo(result.AsWritableSpan().Slice(b * kept * width, kept * width));
+        }
+
+        return result;
+    }
+
+    // W = (X'X + lambda I)^-1 X'Y, with the bias as the last row of W.
+    private void SolveReadout(Tensor<double> stateProducts, Tensor<double> targetProducts)
+    {
+        var solution = RidgeReadout.Solve(
+            Engine, stateProducts, targetProducts, NumOps.ToDouble(_regularization), nameof(EchoStateNetworkOptions.Regularization)).Cast<T>();
+        solution.AsSpan().Slice(0, _reservoirSize * _outputSize).CopyTo(_outputWeights.AsWritableSpan());
+        solution.AsSpan().Slice(_reservoirSize * _outputSize, _outputSize).CopyTo(_outputBias.AsWritableSpan());
     }
 }

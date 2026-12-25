@@ -167,16 +167,26 @@ public abstract partial class NeuralNetworkBase<T>
                 foreach (var kvp in accumulated) Engine.TensorMultiplyScalarInPlace(kvp.Value, invTotal);
         }
 
+        var sample = microBatches[microBatches.Count - 1];
+        bool reaches = accumulated is { Count: > 0 };
+        if (reaches && accumulated is not null)
+        {
+            _accumulationReachesAWeight = PlanReachesAWeight(_accumulationReachesAWeight, accumulated.Values, selectedParameters,
+                () => ComputeAccumulationMicroBatchObjective(sample.Input, sample.Target, loss).LossTensor);
+            reaches = _accumulationReachesAWeight == true;
+        }
+
         if (_distributedCoordinator is { } coord)
         {
             // A rank with no valid targets still participates in the global loss and gradient reductions.
             CompleteDistributedAccumulatedUpdate(coord, microBatches, loss, finalTarget, selectedParameters, optimizer,
                 state.LocalTotalTokens, mean,
                 () => accumulated ?? new Dictionary<Tensor<T>, Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance),
-                restoreFp32Masters: null, gradientsPersist: false);
+                restoreFp32Masters: null, gradientsPersist: false, lossReachesAWeight: reaches);
             return true;
         }
 
+        Training.EagerTrainingLog.RecordGradients(reaches);
         if (accumulated is null) return true;
         bool skipUpdate = mpCtx is not null && UnscaleAndCheckMixedPrecisionGradients(mpCtx, selectedParameters, accumulated);
         T meanLoss = NumOps.FromDouble(mean);
@@ -194,6 +204,9 @@ public abstract partial class NeuralNetworkBase<T>
                 parameterBuffer: null));
         return true;
     }
+
+    // Null until a compiled accumulated step has shown whether the loss reaches a weight.
+    private bool? _accumulationReachesAWeight;
 
     // Set once a compiled accumulation step has failed; later steps run eagerly instead of recompiling every step.
     private string? _compiledAccumulationFailure;
@@ -281,5 +294,6 @@ public abstract partial class NeuralNetworkBase<T>
         foreach (var entry in _accumulationPlans.Values) entry.Dispose();
         _accumulationPlans.Clear();
         _accumulationPlanParameters = parameters;
+        _accumulationReachesAWeight = null;
     }
 }

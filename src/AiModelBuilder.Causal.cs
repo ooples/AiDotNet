@@ -71,6 +71,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (treatment is null) throw new ArgumentNullException(nameof(treatment));
         if (outcome is null) throw new ArgumentNullException(nameof(outcome));
         ThrowIfStreamingTrainingConfigured("a causal Build(covariates, treatment, outcome)");
+        _unusedModel = null;
 
         if (_model is null)
         {

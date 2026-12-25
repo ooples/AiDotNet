@@ -57,7 +57,8 @@ public partial class GandalfGFLULayer<T> : LayerBase<T>, IShapeContract
     private readonly bool _learnSparsity;
 
     private readonly Tensor<T>[] _maskLogits;            // per-stage [numFeatures] feature-mask logits M[d]
-    private readonly Tensor<T>? _sparsity;               // [numStages] t-softmax sparsities t (used as relu(t))
+    // Not readonly: loading and cloning can't rebind a readonly field, so a copy would keep its own random sparsities.
+    private Tensor<T>? _sparsity;                        // [numStages] t-softmax sparsities t (used as relu(t))
     [Buffer]
     private readonly Tensor<T>? _fixedSparsity;          // the same, when training leaves them alone
     private readonly DenseLayer<T>[] _inTransform;       // per-stage W_in: 2*numFeatures -> 2*numFeatures (z, r)

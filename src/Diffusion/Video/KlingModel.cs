@@ -94,7 +94,7 @@ namespace AiDotNet.Diffusion.Video;
 [ModelTask(ModelTask.ImageToVideo)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Kling: A Text-to-Video Generation Model", "https://kling.kuaishou.com")]
+[ResearchPaper("Kling: A Text-to-Video Generation Model", "https://kling.kuaishou.com")]
 public partial class KlingModel<T> : VideoDiffusionModelBase<T>
 {
     /// <inheritdoc />

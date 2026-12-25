@@ -105,6 +105,7 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
                 _declaredStateRegistered = true;
                 RegisterGeneratedState(_declaredState);
                 RegisterState(_declaredState);
+                _declaredState.DeclareConstruction(this);
             }
             return _declaredState;
         }
@@ -547,9 +548,9 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
         }
 
         _parameterRegistry.WriteParameterTopologies(writer);
-        DeclaredState.WriteAll(writer);
         writer.Flush();
-        return stream.ToArray();
+        // The block ends with a marker, so a loader can find how the agent was constructed before it has an agent.
+        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, stream.ToArray());
     }
 
     /// <summary>
