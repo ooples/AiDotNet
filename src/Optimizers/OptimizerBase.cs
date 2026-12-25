@@ -2400,6 +2400,25 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         _epochProgressCallback = callback;
     }
 
+    // For an optimizer whose loop runs elsewhere: tells the observer about an epoch while it can still stop the run, and
+    // returns false when it asks to. RecordObservedEpoch adds that epoch to the history afterwards.
+    private protected bool ObserveEpoch(int epoch, T fitness)
+        => _epochProgressCallback is not { } callback || callback(epoch, fitness);
+
+    private protected void RecordObservedEpoch(int epoch, OptimizationStepData<T, TInput, TOutput> stepData)
+    {
+        var callback = _epochProgressCallback;
+        _epochProgressCallback = null;
+        try
+        {
+            UpdateIterationHistoryAndCheckEarlyStopping(epoch, stepData);
+        }
+        finally
+        {
+            _epochProgressCallback = callback;
+        }
+    }
+
     /// <summary>
     /// Determines whether the optimization process should stop early based on the recent history of fitness scores.
     /// </summary>

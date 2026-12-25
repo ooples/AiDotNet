@@ -90,7 +90,13 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
 
             _geneticAlgorithm = new StandardGeneticAlgorithm<T, TInput, TOutput>(
                 modelFactory,
-                fitnessCalculator ?? new MeanSquaredErrorFitnessCalculator<T, TInput, TOutput> { IsDefault = true });
+                // The evolution is what fits the parameters, so by default it is scored on the training rows. Scored on the
+                // validation rows it never saw the training rows, and the validation score was one it had been fitted to.
+                fitnessCalculator ?? new MeanSquaredErrorFitnessCalculator<T, TInput, TOutput>(DataSetType.Training) { IsDefault = true });
+
+            var parameters = _geneticAlgorithm.GetGeneticParameters();
+            parameters.CrossoverOperator = "Blend";
+            _geneticAlgorithm.ConfigureGeneticParameters(parameters);
         }
         else
         {
@@ -172,7 +178,9 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
             inputData.XTrain,
             inputData.YTrain,
             inputData.XValidation,
-            inputData.YValidation);
+            inputData.YValidation,
+            // Lets an observer (a training callback, a cancelled build) stop the evolution after any generation.
+            stats => !ObserveEpoch(stats.Generation - 1, stats.BestFitness));
 
         // Convert the result to optimization result format
         var bestIndividual = _geneticAlgorithm.GetBestIndividual();
@@ -188,7 +196,7 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
         FitnessList.AddRange(evolutionStats.FitnessHistory);
         for (int i = 0; i < evolutionStats.Generation; i++)
         {
-            UpdateIterationHistoryAndCheckEarlyStopping(i, bestStepData);
+            RecordObservedEpoch(i, bestStepData);
         }
 
         return CreateOptimizationResult(bestStepData, inputData);

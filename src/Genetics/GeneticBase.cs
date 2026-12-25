@@ -303,6 +303,38 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
 
             return offspring;
         });
+
+        AddCrossoverOperator("Blend", BlendCrossover);
+    }
+
+    // Blend crossover (BLX-0.5) for real-valued genes: each gene of a child is drawn from the interval its parents span,
+    // widened by half its length on both sides. Swapping genes can only recombine values that exist already.
+    private ICollection<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>> BlendCrossover(
+        ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>> parent1,
+        ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>> parent2,
+        double rate)
+    {
+        var child1 = parent1.Clone() as ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>> ?? parent1;
+        var child2 = parent2.Clone() as ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>> ?? parent2;
+        var offspring = new List<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>> { child1, child2 };
+        if (Random.NextDouble() > rate) return offspring;
+
+        var genes1 = parent1.GetGenes().ToList();
+        var genes2 = parent2.GetGenes().ToList();
+        int shared = Math.Min(genes1.Count, genes2.Count);
+        for (int i = 0; i < shared; i++)
+        {
+            double a = NumOps.ToDouble(genes1[i].Value);
+            double b = NumOps.ToDouble(genes2[i].Value);
+            double low = Math.Min(a, b);
+            double length = Math.Max(a, b) - low;
+            genes1[i] = new ModelParameterGene<T>(genes1[i].Index, NumOps.FromDouble(low + length * (2.0 * Random.NextDouble() - 0.5)));
+            genes2[i] = new ModelParameterGene<T>(genes2[i].Index, NumOps.FromDouble(low + length * (2.0 * Random.NextDouble() - 0.5)));
+        }
+
+        child1.SetGenes(genes1);
+        child2.SetGenes(genes2);
+        return offspring;
     }
 
     /// <summary>
@@ -481,11 +513,15 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
         var predictionType = input.PredictionTypeOverride
             ?? PredictionTypeInference.InferFromTargets<T, TOutput>(inputData.YTrain);
 
-        var trainingSet = CalculateDataSetStatsForGenetics(
-            model, inputData.XTrain, inputData.YTrain, predictionType);
+        // A calculator built on the base class reads one set only, so the other one is not predicted and scored.
+        var scored = (FitnessCalculator as FitnessCalculatorBase<T, TInput, TOutput>)?.PreferredDataSetType;
+        var trainingSet = scored is null or DataSetType.Training
+            ? CalculateDataSetStatsForGenetics(model, inputData.XTrain, inputData.YTrain, predictionType)
+            : new DataSetStats<T, TInput, TOutput>();
 
         DataSetStats<T, TInput, TOutput>? validationSet = null;
-        if (inputData.XValidation != null && InputHelper<T, TInput>.GetInputSize(inputData.XValidation) > 0)
+        if (scored is null or DataSetType.Validation
+            && inputData.XValidation != null && InputHelper<T, TInput>.GetInputSize(inputData.XValidation) > 0)
         {
             validationSet = CalculateDataSetStatsForGenetics(
                 model, inputData.XValidation, inputData.YValidation, predictionType);
