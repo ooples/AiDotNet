@@ -30,7 +30,8 @@ public class MomentScheduleTests
             });
         var optimizer = Assert.IsType<AdamWOptimizer<double, Tensor<double>, Tensor<double>>>(
             PaperOptimizerFactory.CreateFor<double, Tensor<double>, Tensor<double>>(model));
-        int epochs = optimizer.GetOptions().MaxIterations;
+        const int epochs = 20;
+        optimizer.BeginTrainingRun(steps: 3 * epochs, epochs);
 
         for (int batch = 0; batch < 3 * epochs; batch++) optimizer.OnBatchEnd();
         Assert.Equal(1e-4, optimizer.GetCurrentLearningRate(), 12);

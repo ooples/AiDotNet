@@ -22,6 +22,11 @@ internal interface IOwnTrainingSetup<T> : IFullModel<T, Tensor<T>, Tensor<T>>
     /// <summary>The loss of the last <c>Train</c> call.</summary>
     T GetLastLoss();
 
+    /// <summary>Tells the optimizers how long the coming run is, so that a paper's learning-rate schedule spans it.</summary>
+    /// <param name="steps">The <c>Train</c> calls that step the optimizer, or 0 when that is not known.</param>
+    /// <param name="epochs">The epochs.</param>
+    void BeginTrainingRun(long steps, long epochs);
+
     /// <summary>Ends an epoch, so learning-rate schedules that step per epoch advance.</summary>
     /// <param name="epochLoss">The epoch's loss, for a schedule that follows a metric.</param>
     void EndTrainingEpoch(T epochLoss);

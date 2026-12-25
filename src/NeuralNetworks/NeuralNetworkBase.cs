@@ -23131,14 +23131,35 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 optimizer.OnEpochEnd(metric);
             }
         }
+    }
 
-        static object? Unwrap(object? optimizer)
+    private static object? Unwrap(object? optimizer)
+    {
+        while (optimizer is AiDotNet.DistributedTraining.IShardedOptimizer<T, Tensor<T>, Tensor<T>> sharded)
+            optimizer = sharded.WrappedOptimizer;
+        return optimizer;
+    }
+
+    /// <summary>
+    /// Fits the paper's learning-rate schedule of every optimizer of this network to a run of a loop that calls
+    /// <see cref="Train(Tensor{T}, Tensor{T})"/> itself. Call it before the first step.
+    /// </summary>
+    /// <param name="steps">The <c>Train</c> calls the run will make, each counted as one step of every optimizer.</param>
+    /// <param name="epochs">The epochs.</param>
+    internal void BeginTrainingRun(long steps, long epochs)
+    {
+        var begun = NewReferenceSet();
+        Begin(ActiveStepOptimizer ?? ResolveTrainingOptimizer());
+        VisitOwnedOptimizers(Begin, network => { }, NewReferenceSet(), NewReferenceSet());
+
+        void Begin(object? owned)
         {
-            while (optimizer is AiDotNet.DistributedTraining.IShardedOptimizer<T, Tensor<T>, Tensor<T>> sharded)
-                optimizer = sharded.WrappedOptimizer;
-            return optimizer;
+            if (Unwrap(owned) is GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer && begun.Add(optimizer))
+                optimizer.BeginTrainingRun(steps, epochs);
         }
     }
+
+    void IOwnTrainingSetup<T>.BeginTrainingRun(long steps, long epochs) => BeginTrainingRun(steps, epochs);
 
     // An optimizer configured for the base training step (in the model's constructor, or by an owner such as a GAN)
     // is the model's choice as much as one its Train override passes.

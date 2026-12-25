@@ -1899,6 +1899,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
         _fitTrainingSetExamples = batcher.DataSize;
         _fitTrainingInput = inputData.XTrain is { } xTrain ? new WeakReference<object>(xTrain) : null;
+        if (epoch == 0) BeginTrainingRun((long)batcher.NumBatches * GradientOptions.MaxIterations, GradientOptions.MaxIterations);
         return batcher;
     }
 
@@ -3588,6 +3589,49 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         GradientOptions.LearningRateScheduler = scheduler;
         SetLearningRate(scheduler?.CurrentLearningRate ?? GradientOptions.InitialLearningRate);
         RefreshPendingFusedPlanSchedules();
+    }
+
+    /// <summary>
+    /// The paper recipe's schedule for a run of a given length, in the unit the schedule steps in (batches, or epochs when
+    /// it steps per epoch); null when the schedule is the caller's own.
+    /// </summary>
+    internal Func<int, ILearningRateScheduler?>? ScheduleForRun { get; set; }
+
+    /// <summary>
+    /// Fits the paper recipe's schedule to a training run, before its first step: warmup and decay span the steps already
+    /// taken and the ones this run adds.
+    /// </summary>
+    /// <param name="steps">The optimizer steps the run will take, or 0 when that is not known.</param>
+    /// <param name="epochs">The epochs the run will take.</param>
+    /// <remarks>
+    /// A resumed run passes the steps it has left, so it continues the schedule it was started with. Training a model
+    /// again continues at the step it had reached, on the longer schedule. A schedule the caller configured stays as it is.
+    /// </remarks>
+    internal void BeginTrainingRun(long steps, long epochs)
+    {
+        if (ScheduleForRun is null || _learningRateScheduler is not LearningRateSchedulerBase current) return;
+        long added = _schedulerStepMode == SchedulerStepMode.StepPerEpoch ? epochs : steps;
+        if (added <= 0) return;
+
+        int position = current.CurrentStep;
+        if (ScheduleForRun((int)Math.Min(int.MaxValue, position + added)) is not { } fitted) return;
+        if (fitted.GetType() != current.GetType() && ScheduleForRun(0)?.GetType() != current.GetType())
+            return; // A loaded state brought a schedule of its own, which the recipe's must not replace.
+
+        for (int step = 0; step < position; step++) fitted.Step();
+        if (fitted.GetType() == current.GetType()
+            && JsonConvert.SerializeObject(fitted.GetState()) == JsonConvert.SerializeObject(current.GetState()))
+            return;
+
+        // A compiled plan holds the schedule it was made with. Its moments and step count go to the next one.
+        if (_fusedStateLink is { } link)
+        {
+            CarryLiveFusedStateToNextPlan();
+            link.Release();
+            _fusedStateLink = null;
+        }
+
+        SetLearningRateScheduler(fitted);
     }
 
     private const int FusedOptimizerStateMagic = 0x54504F41;
