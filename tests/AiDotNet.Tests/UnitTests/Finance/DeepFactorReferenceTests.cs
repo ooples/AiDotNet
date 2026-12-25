@@ -510,21 +510,31 @@ public class DeepFactorReferenceTests
         var y = new Tensor<double>(new[] { 12, 4 },
             new Vector<double>(Enumerable.Range(0, 48).Select(i => 2.0 + Math.Cos(0.5 * i)).ToArray()));
 
-        async Task<double[]> Train(int epochs, int batchSize)
+        // The weights after every epoch. The result holds those of the epoch with the best validation score, so it can be the
+        // same after one epoch and after two.
+        async Task<double[][]> Train(int epochs, int batchSize)
         {
+            var model = new DeepFactor<double>(Architecture(1, 4), new DeepFactorOptions<double>
+            {
+                LookbackWindow = 8, ForecastHorizon = 4, NumFactors = 2, FactorHiddenDimension = 6, Epochs = epochs, BatchSize = batchSize, Seed = 5,
+            });
+            var weights = new System.Collections.Generic.List<double[]>();
             var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
-                .ConfigureModel(new DeepFactor<double>(Architecture(1, 4), new DeepFactorOptions<double>
-                {
-                    LookbackWindow = 8, ForecastHorizon = 4, NumFactors = 2, FactorHiddenDimension = 6, Epochs = epochs, BatchSize = batchSize, Seed = 5,
-                }))
+                .ConfigureModel(model)
                 .ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(x, y))
+                .ConfigureTrainingCallback(_ => { weights.Add(model.GetParameters().ToArray()); return true; })
                 .BuildAsync();
-            return Assert.IsType<DeepFactor<double>>(result.Model).GetParameters().ToArray();
+            Assert.Equal(epochs, weights.Count);
+            int returned = result.ReturnedEpoch ?? 0;
+            Assert.InRange(returned, 1, epochs);
+            Assert.Equal(weights[returned - 1], Assert.IsType<DeepFactor<double>>(result.Model).GetParameters().ToArray());
+            return weights.ToArray();
         }
 
-        double[] control = await Train(2, 4);
+        double[][] control = await Train(2, 4);
         Assert.Equal(control, await Train(2, 4));
-        Assert.NotEqual(control, await Train(1, 4));
-        Assert.NotEqual(control, await Train(2, 2));
+        Assert.NotEqual(control[0], control[1]);
+        Assert.Equal(control[0], Assert.Single(await Train(1, 4)));
+        Assert.NotEqual(control[0], (await Train(2, 2))[0]);
     }
 }
