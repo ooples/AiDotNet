@@ -95,6 +95,19 @@ public class ConfiguredTrainingOptionsTests
     }
 
     [Fact]
+    public void StableVideoSR_GivesItsRateToTheDiffusionCoreItBuilds()
+    {
+        using var model = new AiDotNet.Video.Enhancement.StableVideoSR<double>(new NeuralNetworkArchitecture<double>(
+                InputType.FourDimensional, NeuralNetworkTaskType.Regression, inputFrames: 4, inputDepth: 3, inputHeight: 8, inputWidth: 8,
+                outputSize: 4),
+            new AiDotNet.Video.Options.StableVideoSROptions { LearningRate = 0.02 });
+        var core = Assert.IsType<AiDotNet.Diffusion.SuperResolution.UpscaleAVideoModel<double>>(
+            typeof(AiDotNet.Video.Enhancement.StableVideoSR<double>)
+                .GetField("_diffusionCore", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(model));
+        Assert.Equal(0.02, Assert.IsAssignableFrom<DiffusionModelOptions<double>>(core.GetOptions()).LearningRate, 12);
+    }
+
+    [Fact]
     public void SuppliedOptimizer_KeepsItsOwnRate()
     {
         using var model = new DGCNN<double>(new DGCNNOptions { LearningRate = 0.02 });

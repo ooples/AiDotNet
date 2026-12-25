@@ -2645,6 +2645,7 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Video.Enhancement.StableVideoSR`1::EnableFlowGuidedPropagation", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Enhancement.StableVideoSR`1::GuidanceScale", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Enhancement.StableVideoSR`1::LatentScaleFactor", OptionSensitivityOutcome.NoValidPerturbation },
+            { "AiDotNet.Video.Enhancement.StableVideoSR`1::LearningRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Enhancement.StableVideoSR`1::MaximumNoiseLevel", OptionSensitivityOutcome.NoValidPerturbation },
             { "AiDotNet.Video.Enhancement.StableVideoSR`1::NumFeatures", OptionSensitivityOutcome.NoValidPerturbation },
             { "AiDotNet.Video.Enhancement.StableVideoSR`1::NumTemporalModules", OptionSensitivityOutcome.NoValidPerturbation },

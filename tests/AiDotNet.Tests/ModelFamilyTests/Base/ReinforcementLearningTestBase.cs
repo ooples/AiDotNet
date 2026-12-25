@@ -1528,6 +1528,8 @@ public abstract class ReinforcementLearningTestBase<T>
     /// </summary>
     private static IFullModel<T, Vector<T>, Vector<T>> ForOption(IFullModel<T, Vector<T>, Vector<T>> model, string option)
     {
+        if (model is AiDotNet.Finance.Trading.Agents.FinancialSACAgent<T> sac && option == "TargetUpdateFrequency")
+            return WithSacOptions(sac);
         if (model is not AiDotNet.Finance.Trading.Agents.FinRLAgent<T> finRl
             || option is not ("EpsilonStart" or "EpsilonEnd" or "EpsilonDecay" or "WarmupSteps" or "ReplayBufferSize" or "TargetUpdateFrequency"))
             return model;
@@ -1538,6 +1540,27 @@ public abstract class ReinforcementLearningTestBase<T>
         finRl.Dispose();
         return new AiDotNet.Finance.Trading.Agents.FinRLAgent<T>(architecture.CloneForModelConstruction(), options,
             AiDotNet.Finance.Trading.Agents.FinRLAlgorithm.DQN);
+    }
+
+    /// <summary>
+    /// SAC takes its target interval from its own options type. The fixture passes the shared one, whose interval of
+    /// 1000 is DQN's.
+    /// </summary>
+    private static IFullModel<T, Vector<T>, Vector<T>> WithSacOptions(AiDotNet.Finance.Trading.Agents.FinancialSACAgent<T> sac)
+    {
+        AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T> Architecture(string field)
+            => ((AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>)typeof(AiDotNet.Finance.Trading.Agents.FinancialSACAgent<T>)
+                .GetField(field, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .GetValue(sac)!).CloneForModelConstruction();
+        var shared = (AiDotNet.Models.Options.TradingAgentOptions<T>)sac.GetOptions();
+        var own = new AiDotNet.Models.Options.FinancialSACAgentOptions<T>();
+        foreach (var property in typeof(AiDotNet.Models.Options.TradingAgentOptions<T>).GetProperties())
+            if (property.CanRead && property.CanWrite && property.Name != nameof(own.TargetUpdateFrequency))
+                property.SetValue(own, property.GetValue(shared));
+        var rebuilt = new AiDotNet.Finance.Trading.Agents.FinancialSACAgent<T>(
+            Architecture("_actorArchitecture"), Architecture("_criticArchitecture"), own);
+        sac.Dispose();
+        return rebuilt;
     }
 
     /// <summary>
