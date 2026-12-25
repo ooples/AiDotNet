@@ -107,6 +107,49 @@ public class RecipeScheduleRunLengthTests
         Assert.Equal(1.0 / Math.Sqrt(512.0 * 4000.0), peak, 12);
     }
 
+    /// <summary>
+    /// A recipe that states a peak rate instead of a model dimension follows the same curve scaled to that peak: linear
+    /// warmup, then inverse square root decay. Without a known length the rate warms up and holds the peak.
+    /// </summary>
+    [Theory]
+    [InlineData(0, 10)]
+    [InlineData(324, 32)]
+    [InlineData(8000, 4000)]
+    public void Noam_WithAStatedPeakRate_NeedsNoDimension(int run, int warmup)
+    {
+        const double peak = 1e-4;
+        var model = new NoamPeakProbe();
+        var optimizer = Assert.IsAssignableFrom<GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>>(
+            PaperOptimizerFactory.CreateFor<double, Tensor<double>, Tensor<double>>(model));
+        Assert.NotNull(optimizer.LearningRateScheduler);
+        Assert.Empty(Assert.Single(PaperOptimizerFactory.ReportsFor(model)).Unhonoured);
+        optimizer.BeginTrainingRun(run, epochs: 1);
+
+        for (int step = 0; step < Math.Max(run, 100); step++)
+        {
+            double t = step + 1.0;
+            double rate = optimizer.GetCurrentLearningRate();
+            if (run > 0) Assert.Equal(peak * Math.Min(t / warmup, Math.Sqrt(warmup / t)), rate, 15);
+            else if (step >= warmup) Assert.Equal(peak, rate, 15);
+            else Assert.InRange(rate, peak / warmup * 0.999, peak);
+            optimizer.OnBatchEnd();
+        }
+    }
+
+    /// <summary>With neither a dimension nor a rate the peak is unknown: the report says so and the rate still warms up.</summary>
+    [Fact]
+    public void Noam_WithoutDimensionOrRate_IsReportedAndWarmsUp()
+    {
+        var model = new NoamProbe();
+        var optimizer = Assert.IsAssignableFrom<GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>>(
+            PaperOptimizerFactory.CreateFor<double, Tensor<double>, Tensor<double>>(model));
+
+        Assert.Contains(Assert.Single(PaperOptimizerFactory.ReportsFor(model)).Unhonoured, note => note.Contains("Noam"));
+        double first = optimizer.GetCurrentLearningRate();
+        for (int step = 0; step < 20; step++) optimizer.OnBatchEnd();
+        Assert.InRange(first, 1e-12, optimizer.GetCurrentLearningRate() / 2);
+    }
+
     /// <summary>A step count the model's settings state is kept, and so is a schedule that came with a loaded state.</summary>
     [Fact]
     public void AStatedLengthOrALoadedSchedule_IsKept()
@@ -221,6 +264,13 @@ public class RecipeScheduleRunLengthTests
     private sealed class NoamProbe : NeuralNetwork<double>
     {
         public NoamProbe() : base(Architecture()) { }
+    }
+
+    [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-4, Schedule = LearningRateSchedulerType.Noam, WarmupSteps = 4000,
+                    Source = "Synthetic fixture")]
+    private sealed class NoamPeakProbe : NeuralNetwork<double>
+    {
+        public NoamPeakProbe() : base(Architecture()) { }
     }
 
     [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-3, MinLearningRate = 1e-5,
