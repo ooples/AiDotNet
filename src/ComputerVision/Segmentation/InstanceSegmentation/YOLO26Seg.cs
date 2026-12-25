@@ -124,6 +124,9 @@ public partial class YOLO26Seg<T> : Common.InstanceSegmentationBase<T>
     /// <summary>Loads an ultralytics state dict (<c>SegmentationModel.state_dict()</c> names) into the native network.</summary>
     internal void LoadTorchWeights(TorchTensorSource source) => Runtime.LoadTorchWeights(source);
 
+    /// <summary>Ultralytics 8.4.257, engine/trainer.py, optimizer_step: clip_grad_norm_(max_norm=10.0).</summary>
+    private protected override double PaperGradientClipNorm => 10.0;
+
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input) => _useNativeMode ? Forward(input) : PredictOnnx(input);
 

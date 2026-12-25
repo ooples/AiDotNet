@@ -91,6 +91,10 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
     /// <remarks>Read from the layer list, so it follows a deserialized or cloned model.</remarks>
     internal PointTransformerV3Encoder<T>? Encoder => _useNativeMode && Layers.Count > 0 ? Layers[0] as PointTransformerV3Encoder<T> : null;
 
+    /// <summary>Pointcept 77f87ab, configs/concerto/pretrain-concerto-v1m1-0-base.py and the base model's segmentation
+    /// configurations: clip_grad = 3.0.</summary>
+    private protected override double PaperGradientClipNorm => 3.0;
+
     /// <inheritdoc />
     /// <remarks>
     /// Voxels, serialized orders, attention patches and pooling cells follow from the coordinates and this step's
@@ -237,7 +241,8 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
             this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
-                InitialLearningRate = _options.LearningRate
+                InitialLearningRate = _options.LearningRate,
+                MaxGradientNorm = PaperGradientClipNorm,
             });
 
         var teacher = new Vector<T>(GetParameters().ToArray());

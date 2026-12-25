@@ -69,6 +69,10 @@ namespace AiDotNet.ReinforcementLearning.Agents.MADDPG;
                         + "update rate, not an optimizer setting.")]
 public partial class MADDPGAgent<T> : DeepReinforcementLearningAgentBase<T>
 {
+    /// <summary>Every actor and critic step clips at this norm: openai/maddpg 3ceefa0, maddpg/trainer/maddpg.py,
+    /// grad_norm_clipping=0.5 in p_train and q_train. The paper does not mention it.</summary>
+    private const double MaxGradientNorm = 0.5;
+
 
     /// <inheritdoc />
     /// <remarks>Actors, then critics, then TARGET actors, in the order the hand-written concatenation walked them. Including the target actors is unusual -- most agents treat a target as a derived copy and leave it out -- but it is what this agent serialized, and changing membership would change the vector length and invalidate its checkpoints.</remarks>
@@ -181,7 +185,7 @@ public partial class MADDPGAgent<T> : DeepReinforcementLearningAgentBase<T>
         };
 
         return new NeuralNetwork<T>(architecture,
-            optimizer: _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(_options.ActorLearningRate),
+            optimizer: _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(_options.ActorLearningRate, MaxGradientNorm),
             lossFunction: _options.LossFunction);
     }
 
@@ -217,7 +221,7 @@ public partial class MADDPGAgent<T> : DeepReinforcementLearningAgentBase<T>
         };
 
         return new NeuralNetwork<T>(architecture,
-            optimizer: _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(_options.CriticLearningRate),
+            optimizer: _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(_options.CriticLearningRate, MaxGradientNorm),
             lossFunction: _options.LossFunction);
     }
 
