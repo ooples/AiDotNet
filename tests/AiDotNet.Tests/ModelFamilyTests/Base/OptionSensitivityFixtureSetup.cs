@@ -1525,6 +1525,27 @@ internal static class OptionSensitivityFixtureSetup
             var logits = pointLlm.GenerateFrom3D(input, "What is this?");
             return OptionSensitivityHarness.Combine(fingerprint, OptionSensitivityHarness.Fingerprint(logits.Select(ops.ToDouble).Append(logits.Shape[0])));
         }
+        if (network is AiDotNet.TextToSpeech.VarianceAdaptorTtsModelBase<T> adaptorModel && option == "DurationScale")
+        {
+            // An untrained predictor gives every token less than half a frame, which rounds to none at any scale. Raising its
+            // last bias, the adaptor's last parameter when it has no pitch or energy branch, gives each token a few frames.
+            var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+            var adaptor = adaptorModel.VarianceAdaptor;
+            var original = adaptor.GetParameters();
+            var raised = original.Clone();
+            raised[raised.Length - 1] = ops.Add(raised[raised.Length - 1], ops.FromDouble(1.5));
+            adaptor.SetParameters(raised);
+            try
+            {
+                var spoken = network.Predict(input);
+                return OptionSensitivityHarness.Combine(fingerprint,
+                    OptionSensitivityHarness.Fingerprint(spoken.Select(ops.ToDouble).Append(spoken.Length)));
+            }
+            finally
+            {
+                adaptor.SetParameters(original);
+            }
+        }
         if (network is AiDotNet.VisionLanguage.VisualChatModelBase<T> chat && option == "MaxGenerationLength")
         {
             // Predict scores an answer's first token. MaxGenerationLength bounds a written answer, which goes on past an
