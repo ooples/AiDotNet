@@ -114,8 +114,8 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
     // Training state.
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainingSeries = Vector<T>.Empty();
-    private T _normMean;
-    private T _normStd;
+    private double _normMean;
+    private double _normStd = 1.0;
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
 
@@ -128,8 +128,6 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
         Options = _options;
         _random = RandomHelper.CreateSeededRandom(SeedOr(42));
         _hiddenSize = _options.HiddenSize;
-        _normMean = NumOps.Zero;
-        _normStd = NumOps.One;
         _optimizer = optimizer;
 
         ValidateOptions();
@@ -311,7 +309,7 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
                     _training = false;
                 }
 
-                epochLossSum += Convert.ToDouble(lossValue) * b;
+                epochLossSum += NumOps.ToDouble(lossValue) * b;
                 epochCount += b;
             }
 
@@ -449,12 +447,11 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
         return Denormalized(outBHQ.Contiguous().ToVector().GetSubVector(0, outDim));
     }
 
-    // Both directions use the statistics as they are stored, so what rounding them to T moved cancels.
     private Vector<T> Normalized(double[] values)
-        => TimeSeriesEngineOps<T>.StandardizeInDouble(values, NumOps.ToDouble(_normMean), NumOps.ToDouble(_normStd));
+        => TimeSeriesEngineOps<T>.StandardizeInDouble(values, _normMean, _normStd);
 
     private double[] Denormalized(Vector<T> values)
-        => TimeSeriesEngineOps<T>.DestandardizeInDouble(values, NumOps.ToDouble(_normStd), NumOps.ToDouble(_normMean));
+        => TimeSeriesEngineOps<T>.DestandardizeInDouble(values, _normStd, _normMean);
 
     // Point forecast = the median (closest-to-0.5) quantile's H-step forecast.
     private double[] ForwardEngine(double[] input)
@@ -619,11 +616,11 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
     // ── Helpers ───────────────────────────────────────────────────────────────────
     private void ComputeNormStats(double[] y)
     {
-        // The mean and variance in double, rounded once: in Half the sum of squared deviations passes 65504 long
+        // The mean and variance in double: in Half the sum of squared deviations passes 65504 long
         // before the std does, and the infinite std scaled every target to 0.
         var (mean, variance) = TensorReductionHelper.MeanAndPopulationVarianceAsDouble(Engine, new Tensor<double>(new[] { y.Length }, new Vector<double>(y)));
-        _normMean = NumOps.FromDouble(mean);
-        _normStd = NumOps.FromDouble(Math.Max(Math.Sqrt(variance), 1e-8));
+        _normMean = mean;
+        _normStd = Math.Max(Math.Sqrt(variance), 1e-8);
     }
 
     private Tensor<T> CreateRandomTensor(int[] shape, double stddev)
@@ -669,8 +666,8 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
         for (int i = 0; i < _trainingSeries.Length; i++)
             writer.Write(NumOps.ToDouble(_trainingSeries[i]));
 
-        writer.Write(NumOps.ToDouble(_normMean));
-        writer.Write(NumOps.ToDouble(_normStd));
+        writer.Write(_normMean);
+        writer.Write(_normStd);
     }
 
     /// <inheritdoc />
@@ -689,8 +686,8 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
         for (int i = 0; i < seriesLen; i++)
             _trainingSeries[i] = NumOps.FromDouble(reader.ReadDouble());
 
-        _normMean = NumOps.FromDouble(reader.ReadDouble());
-        _normStd = NumOps.FromDouble(reader.ReadDouble());
+        _normMean = reader.ReadDouble();
+        _normStd = reader.ReadDouble();
 
         if (!legacyCarriesWeights) return;
 

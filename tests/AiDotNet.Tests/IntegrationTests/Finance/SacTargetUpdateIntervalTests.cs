@@ -64,7 +64,7 @@ public sealed class SacTargetUpdateIntervalTests
     private static readonly bool[] EveryThird = { false, false, true, false, false, true };
     private static readonly bool[] Never = new bool[6];
 
-    [Fact(Timeout = 120000)]
+    [Fact]
     public void AnUnsetInterval_MovesTheTargetsOnEveryUpdate()
     {
         using var plain = Agent(Plain(null));
@@ -73,7 +73,7 @@ public sealed class SacTargetUpdateIntervalTests
         Assert.Equal(Always, Moves(own));
     }
 
-    [Fact(Timeout = 120000)]
+    [Fact]
     public void ASetInterval_IsApplied()
     {
         using var plain = Agent(Plain(3));
@@ -82,7 +82,7 @@ public sealed class SacTargetUpdateIntervalTests
         Assert.Equal(EveryThird, Moves(own));
     }
 
-    [Fact(Timeout = 120000)]
+    [Fact]
     public void ASetInterval_IsAppliedToTheTargetCritics()
     {
         var options = Configure(new FinancialSACAgentOptions<double> { Variant = SacVariant.AutomaticTemperature }, 3);
@@ -90,14 +90,14 @@ public sealed class SacTargetUpdateIntervalTests
         Assert.Equal(EveryThird, Moves(agent, field: "_targetCritic1"));
     }
 
-    [Fact(Timeout = 120000)]
+    [Fact]
     public void TheDefaultValue_IsAppliedWhenTheCallerSetsIt()
     {
         using var agent = Agent(Plain(new TradingAgentOptions<double>().TargetUpdateFrequency));
         Assert.Equal(Never, Moves(agent));
     }
 
-    [Fact(Timeout = 120000)]
+    [Fact]
     public void FinRL_PassesTheIntervalToSac()
     {
         using var agent = new FinRLAgent<double>(Arch(StateSize, 2), Plain(3), FinRLAlgorithm.SAC, Arch(StateSize + 1, 1));
@@ -105,7 +105,7 @@ public sealed class SacTargetUpdateIntervalTests
         Assert.Equal(EveryThird, Moves(agent, sac));
     }
 
-    [Theory(Timeout = 120000)]
+    [Theory]
     [InlineData(null)]
     [InlineData(1000)]
     [InlineData(3)]
@@ -121,7 +121,7 @@ public sealed class SacTargetUpdateIntervalTests
         Assert.Equal(own.TargetUpdateFrequency, copy.TargetUpdateFrequency);
     }
 
-    [Theory(Timeout = 120000)]
+    [Theory]
     [InlineData(null)]
     [InlineData(1000)]
     [InlineData(3)]

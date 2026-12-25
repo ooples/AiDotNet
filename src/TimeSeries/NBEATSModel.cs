@@ -100,9 +100,9 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainingSeries = Vector<T>.Empty();
 
-    // Normalization statistics computed during training
-    private T _normMean = MathHelper.GetNumericOperations<T>().Zero;
-    private T _normStd = MathHelper.GetNumericOperations<T>().One;
+    // Normalization statistics computed during training, in double: a rounded mean would shift every value.
+    private double _normMean;
+    private double _normStd = 1.0;
 
     // Per-epoch average training loss (normalized MSE) recorded during the
     // most recent TrainCore run. Populated by BOTH the eager tape path and
@@ -347,8 +347,8 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
     {
         var (mean, variance) = TensorReductionHelper.MeanAndPopulationVarianceAsDouble(Engine, new Tensor<double>(new[] { y.Length }, new Vector<double>(y)));
         double std = Math.Sqrt(variance);
-        _normMean = NumOps.FromDouble(mean);
-        _normStd = std <= 1e-10 ? NumOps.One : NumOps.FromDouble(std);
+        _normMean = mean;
+        _normStd = std <= 1e-10 ? 1.0 : std;
     }
 
     /// <summary>
@@ -631,7 +631,7 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
             int targetIdx;
             if (firstCol >= 0)
             {
-                double asDouble = Convert.ToDouble(input[i, firstCol]);
+                double asDouble = NumOps.ToDouble(input[i, firstCol]);
                 targetIdx = asDouble >= 0 && asDouble < int.MaxValue
                     ? (int)asDouble
                     : i;
@@ -815,12 +815,11 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
         return Denormalized(aggregatedForecast);
     }
 
-    // Both directions use the statistics as they are stored, so what rounding them to T moved cancels.
     private Vector<T> Normalized(double[] values)
-        => TimeSeriesEngineOps<T>.StandardizeInDouble(values, NumOps.ToDouble(_normMean), NumOps.ToDouble(_normStd));
+        => TimeSeriesEngineOps<T>.StandardizeInDouble(values, _normMean, _normStd);
 
     private double[] Denormalized(Vector<T> values)
-        => TimeSeriesEngineOps<T>.DestandardizeInDouble(values, NumOps.ToDouble(_normStd), NumOps.ToDouble(_normMean));
+        => TimeSeriesEngineOps<T>.DestandardizeInDouble(values, _normStd, _normMean);
 
     /// <summary>
     /// Serializes model-specific data to the binary writer.

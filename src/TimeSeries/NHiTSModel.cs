@@ -101,8 +101,8 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
     // Normalization statistics computed during training (zero-mean / unit-variance
     // of the training series). Applied to inputs before the network and inverted on
     // the network output so gradient flow stays well-scaled — mirrors NBEATSModel.
-    private T _normMean = MathHelper.GetNumericOperations<T>().Zero;
-    private T _normStd = MathHelper.GetNumericOperations<T>().One;
+    private double _normMean;
+    private double _normStd = 1.0;
 
     // The lookback and horizon the stacks were built for. The options object stays caller-owned and mutable, so
     // training, input preparation and output indexing read these construction-time values rather than the options:
@@ -233,8 +233,8 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
     {
         var (mean, variance) = TensorReductionHelper.MeanAndPopulationVarianceAsDouble(Engine, y.AsTensor());
         double std = Math.Sqrt(variance);
-        _normMean = NumOps.FromDouble(mean);
-        _normStd = std <= 1e-10 ? NumOps.One : NumOps.FromDouble(std);
+        _normMean = mean;
+        _normStd = std <= 1e-10 ? 1.0 : std;
     }
 
     /// <summary>
@@ -577,12 +577,11 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
         return Denormalized(outNorm.Contiguous().ToVector());
     }
 
-    // Both directions use the statistics as they are stored, so what rounding them to T moved cancels.
     private Vector<T> Normalized(double[] values)
-        => TimeSeriesEngineOps<T>.StandardizeInDouble(values, NumOps.ToDouble(_normMean), NumOps.ToDouble(_normStd));
+        => TimeSeriesEngineOps<T>.StandardizeInDouble(values, _normMean, _normStd);
 
     private double[] Denormalized(Vector<T> values)
-        => TimeSeriesEngineOps<T>.DestandardizeInDouble(values, NumOps.ToDouble(_normStd), NumOps.ToDouble(_normMean));
+        => TimeSeriesEngineOps<T>.DestandardizeInDouble(values, _normStd, _normMean);
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
