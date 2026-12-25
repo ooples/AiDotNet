@@ -1461,6 +1461,13 @@ public abstract class ReinforcementLearningTestBase<T>
                     && prioritized.PropertyType == typeof(bool))
                     prioritized.SetValue(options, true);
 
+                // Uniform sampling is only used without prioritized replay, which Rainbow has on by default.
+                if (option == "SampleWithReplacement") options.GetType().GetProperty("UsePrioritizedReplay")?.SetValue(options, false);
+
+                // Noisy networks replace epsilon-greedy exploration (Fortunato et al. 2018), and Rainbow has them on by default.
+                if (option.StartsWith("Epsilon", StringComparison.Ordinal))
+                    options.GetType().GetProperty("UseNoisyNetworks")?.SetValue(options, false);
+
                 // TRPO's backtracking shrinks the step only after the full natural-gradient step is rejected, and on
                 // this two-state bandit the full step clears the default 0.1 accept ratio at once. Requiring 90% of
                 // the linear prediction rejects the full step, so line search runs and the shrink factor sets the
@@ -1480,6 +1487,8 @@ public abstract class ReinforcementLearningTestBase<T>
                 // The EpsilonEnd probe also speeds up the decay, so its control must too and no other probe may reuse it.
                 : option == "EpsilonEnd" ? "rl-epsilon-floor"
                 : option is "EpsilonDecay" or "EpsilonDecayType" ? "rl-epsilon-schedule"
+                : option.StartsWith("Epsilon", StringComparison.Ordinal) ? "rl-epsilon-greedy"
+                : option == "SampleWithReplacement" ? "rl-uniform-replay"
                 : option == "TargetUpdateTau" ? "rl-target-update"
                 : option == "RandomWarmupActions" ? "rl-random-warmup"
                 : option == "SaveReplayBuffer" ? "rl-saved-buffer"
