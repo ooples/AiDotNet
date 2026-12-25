@@ -65,6 +65,23 @@ public class BuildCancellationTests
     }
 
     [Fact]
+    public void ACancelledRefitLeavesNoHalfTrainedModel()
+    {
+        var x = Rows(60, 3);
+        var model = new CURE<double>();
+        model.Train(x);
+
+        using var source = new CancellationTokenSource();
+        source.Cancel();
+        using (BuildCancellation.Enter(source.Token)) AssertCancelled(() => model.Train(Rows(80, 3)), source.Token);
+        Assert.False(model.IsTrained);
+        Assert.Throws<InvalidOperationException>(() => model.Predict(x));
+
+        model.Train(x);
+        Assert.Equal(x.Rows, model.Predict(x).Length);
+    }
+
+    [Fact]
     public void TheTokenOfAnOuterScopeComesBack()
     {
         using var outer = new CancellationTokenSource();

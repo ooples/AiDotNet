@@ -133,11 +133,16 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     /// <summary>The models of 0.236.1 and earlier sat on the leaves; this version keeps them in leaf order.</summary>
     private protected override void RestoreEarlierVersion()
     {
-        // Files from after 0.236.1 can lack the header too, but have the models in leaf order: they need no change.
-        if (_leafModels.Count > 0) return;
-
         var leaves = new Dictionary<DecisionTreeNode<T>, int>();
         NumberLeaves(Root, leaves);
+        // Files from after 0.236.1 can lack the header too, but have the models in leaf order: they need no change.
+        if (_leafModels.Count > 0)
+        {
+            if (_leafModels.Count != leaves.Count || _leafModels.Any(model => model.Length != FeatureImportances.Length + 1))
+                throw new System.IO.InvalidDataException("The saved leaf models do not match the tree's leaves or features.");
+            return;
+        }
+
         _leafModels = leaves.OrderBy(leaf => leaf.Value).Select(leaf =>
         {
             var model = new T[FeatureImportances.Length + 1];

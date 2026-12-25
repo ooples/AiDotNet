@@ -182,12 +182,23 @@ public class MaskedOptimizerCloneTests
 
     private static void CheckRefused<T>(object fixture, Type family)
     {
-        using var network = Trained<T>(fixture, family, out _, out _);
+        using var network = Trained<T>(fixture, family, out var input, out _);
         var masked = Assert.Single(Masked(network));
         masked.LearningRateMask = new Vector<T>(Assert.IsType<Vector<T>>(masked.LearningRateMask).Length);
-        var error = Assert.Throws<InvalidOperationException>(() => Load(network));
-        Assert.Contains("Mask", error.Message, StringComparison.Ordinal);
-        Assert.Contains("which a file cannot hold", error.Message, StringComparison.Ordinal);
+        byte[] saved = network.Serialize();
+        using var file = new System.IO.MemoryStream(saved, writable: false);
+        using var loaded = Assert.IsAssignableFrom<NeuralNetworkBase<T>>(AiDotNet.Helpers.ModelTypeRegistry.CreateInstance<T>(network.GetType(), file));
+        loaded.Predict(input);
+        var before = loaded.GetParameters().ToArray();
+        Assert.NotEqual(network.GetParameters().ToArray(), before);
+        // A refused file changes nothing, and trying it again does not get it accepted.
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => loaded.Deserialize(saved));
+            Assert.Contains("Mask", error.Message, StringComparison.Ordinal);
+            Assert.Contains("which a file cannot hold", error.Message, StringComparison.Ordinal);
+            Assert.Equal(before, loaded.GetParameters().ToArray());
+        }
     }
 
     private static NeuralNetworkBase<T> Trained<T>(object fixture, Type family, out Tensor<T> input, out Tensor<T> target)

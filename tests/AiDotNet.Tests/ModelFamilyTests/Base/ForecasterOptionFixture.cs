@@ -153,7 +153,11 @@ internal static class ForecasterOptionFixture
             var optimizer = TrainingLoop(network);
             if (optimizer.CurrentStep > 0) return true;
             if (optimizer.GetOptions() is GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> settings)
+            {
                 settings.UseTrainingLossAsFitness = true;
+                settings.Seed ??= 1337; // It shuffles the windows, which must not differ between the probe's runs.
+            }
+
             var (inputs, targets) = TrainingWindows(looped);
             optimizer.Optimize(new AiDotNet.Models.Inputs.OptimizationInputData<T, Tensor<T>, Tensor<T>>
             {

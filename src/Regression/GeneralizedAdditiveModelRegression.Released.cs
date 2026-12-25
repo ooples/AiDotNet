@@ -29,12 +29,14 @@ public partial class GeneralizedAdditiveModel<T>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        // A released file has none of these; an earlier fit of this instance must not supply them.
+        // A file can lack these; an earlier fit or file of this instance must not supply them.
         state.ResetWhenAbsent("GeneralizedAdditiveModel._lowest", () => _lowest = new Vector<T>(0));
         state.ResetWhenAbsent("GeneralizedAdditiveModel._highest", () => _highest = new Vector<T>(0));
         state.ResetWhenAbsent("GeneralizedAdditiveModel._effectSpreads", () => _effectSpreads = new Vector<T>(0));
         state.ResetWhenAbsent("GeneralizedAdditiveModel._activeFeatures", () => _activeFeatures = null);
         state.ResetWhenAbsent("GeneralizedAdditiveModel._inputFeatures", () => _inputFeatures = 0);
+        state.ResetWhenAbsent("GeneralizedAdditiveModel._trainingKnots", () => _trainingKnots = null);
+        state.ResetWhenAbsent("GeneralizedAdditiveModel._basisScales", () => _basisScales = new Vector<T>(0));
     }
 
     private void ClearReleasedModel()

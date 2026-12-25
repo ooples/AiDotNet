@@ -865,10 +865,12 @@ public partial class ClonePlanGenerator : IIncrementalGenerator
 
     /// <summary>
     /// Whether a constructor forwards to another one with options it creates itself, as in
-    /// <c>: this(new FooOptions { Width = width })</c>.
+    /// <c>: this(new FooOptions { Width = width })</c>, or to one that does.
     /// </summary>
-    private static bool ForwardsNewOptions(INamedTypeSymbol type, IMethodSymbol constructor)
+    private static bool ForwardsNewOptions(INamedTypeSymbol type, IMethodSymbol constructor, int depth = 0)
     {
+        // Constructors that call each other in a circle do not compile, but the generator sees them while someone types.
+        if (depth > type.InstanceConstructors.Length) return false;
         foreach (var syntaxReference in constructor.DeclaringSyntaxReferences)
         {
             if (syntaxReference.GetSyntax() is not ConstructorDeclarationSyntax declaration
@@ -893,6 +895,8 @@ public partial class ClonePlanGenerator : IIncrementalGenerator
                     if (current.Name == "ModelOptions") return true;
                 }
             }
+
+            if (ForwardsNewOptions(type, target, depth + 1)) return true;
         }
 
         return false;

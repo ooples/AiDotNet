@@ -408,6 +408,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
             try
             {
                 AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
+                RestoreEarlierVersion();
             }
             catch
             {
@@ -418,7 +419,6 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
             // Those versions had the soft-tree settings but predicted with hard splits whatever they were.
             _trainedSpreads = null;
             ChangeSoftOptions(new SoftTreeSettings(false, 1.0, scaled: false, default, columns: null));
-            RestoreEarlierVersion();
             return;
         }
 

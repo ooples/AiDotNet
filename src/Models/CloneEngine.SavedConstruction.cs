@@ -727,15 +727,16 @@ public static partial class CloneEngine
     /// </summary>
     /// <param name="model">The loaded network.</param>
     /// <param name="createOptimizer">Returns the optimizer the network trains with, creating its default if there is none.</param>
+    /// <param name="onUndo">Takes what puts a replaced schedule back, for a load that is rejected after all.</param>
     /// <remarks>
     /// The masks belong to the network's tensors, which loading can replace, so an optimizer the network creates on first
-    /// use is not created before.
+    /// use is not created before. The comparison stays due until <see cref="AcceptMaskedOptimizers"/>, so a file that was
+    /// refused is refused again.
     /// </remarks>
     /// <exception cref="InvalidOperationException">The network was saved with an optimizer other than its own.</exception>
-    internal static void RestoreMaskedOptimizers(object model, Func<object?> createOptimizer)
+    internal static void RestoreMaskedOptimizers(object model, Func<object?> createOptimizer, Action<Action> onUndo)
     {
         if (!s_awaitingWeights.TryGetValue(model, out var waiting)) return;
-        s_awaitingWeights.Remove(model);
         foreach (var part in waiting)
         {
             TryReadMember(model.GetType(), part.Member, model, out object? optimizer);
@@ -747,13 +748,16 @@ public static partial class CloneEngine
                 throw NotHeld(part.Path, part.Saved.TypeName.Split(',')[0]);
             }
 
-            RestoreSchedule(part, optimizer);
+            RestoreSchedule(part, optimizer, onUndo);
         }
     }
 
+    /// <summary>Ends the wait that <see cref="RestoreMaskedOptimizers"/> served, once the whole load has succeeded.</summary>
+    internal static void AcceptMaskedOptimizers(object model) => s_awaitingWeights.Remove(model);
+
     private const string ScheduleSetting = "LearningRateScheduler";
 
-    private static void RestoreSchedule(MaskedOptimizer part, object optimizer)
+    private static void RestoreSchedule(MaskedOptimizer part, object optimizer, Action<Action> onUndo)
     {
         var settings = (SavedReference?)part.Saved.Properties[0].Value;
         var saved = settings?.Properties.Where(property => property.Key == ScheduleSetting).ToList();
@@ -763,6 +767,8 @@ public static partial class CloneEngine
         object? schedule = Restore(saved[0].Value, own.PropertyType, $"{part.Path}'s options.{ScheduleSetting}");
         var install = optimizer.GetType().GetMethod("Set" + ScheduleSetting, BindingFlags.Instance | BindingFlags.NonPublic)
             ?? throw NotHeld($"{part.Path}'s options.{ScheduleSetting}", own.PropertyType.Name);
+        object? replaced = own.GetValue(options);
+        onUndo(() => install.Invoke(optimizer, new[] { replaced }));
         install.Invoke(optimizer, new[] { ReferenceEquals(schedule, Type.Missing) ? null : schedule });
     }
 

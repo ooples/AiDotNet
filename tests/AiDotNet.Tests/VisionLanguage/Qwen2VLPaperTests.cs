@@ -44,6 +44,21 @@ public sealed class Qwen2VLPaperTests : IDisposable
         Pretrained = source, Tokenizer = tokenizer,
     };
 
+    /// <summary>In the reference the merger's hidden width equals its input. Another one must reach both of its layers.</summary>
+    [Fact(Timeout = 600000)]
+    public async Task TheMergersHiddenWidth_IsItsOwnSetting()
+    {
+        await Task.Yield();
+        using var usual = Create(Small());
+        var options = Small();
+        options.ProjectionDim = 128;
+        using var wide = Create(options);
+        var image = _reference.Image(0);
+        Assert.Equal(usual.Predict(image).Shape.ToArray(), wide.Predict(image).Shape.ToArray());
+        // Per hidden unit: 16 * 2 * 2 inputs, a bias and one weight to each of the decoder's 24 channels.
+        Assert.Equal((128 - 64) * (64 + 1 + 24), wide.ParameterCount - usual.ParameterCount);
+    }
+
     private static StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>> Sgd() => new(null,
         new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.1, MaxIterations = 1, BatchSize = 2 });
 

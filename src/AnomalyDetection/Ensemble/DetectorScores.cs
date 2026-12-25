@@ -14,6 +14,17 @@ internal static class DetectorScores
     // of them no more. The number also exists in half precision.
     private const double BeyondTraining = 1e4;
 
+    // What replaces a score too large to combine: this many times the detector's largest other training score.
+    private const double LimitFactor = 10.0;
+
+    // The same for a detector whose other training scores are all 0.
+    private const double LimitWithoutOtherScores = 1.0;
+
+    // A type that reaches further than this can hold the sum of the squares of a million scores of WideRangeShare times the
+    // square root of its largest value.
+    private const double WideRange = 1e12;
+    private const double WideRangeShare = 1e-3;
+
     private static IEngine Engine => AiDotNetEngine.Current;
 
     /// <summary>Infinity becomes the largest finite value; NaN stays.</summary>
@@ -27,8 +38,8 @@ internal static class DetectorScores
     }
 
     /// <summary>
-    /// For the training scores [rows, detectors], what replaces a score too large to combine: ten times the detector's largest
-    /// other score (1 if that is 0), so it stays a clear outlier next to them. 0 for a detector without such a score.
+    /// For the training scores [rows, detectors], what replaces a score too large to combine: <see cref="LimitFactor"/> times the
+    /// detector's largest other score (<see cref="LimitWithoutOtherScores"/> if that is 0), so it stays a clear outlier next to them. 0 for a detector without such a score.
     /// </summary>
     internal static Vector<T> Limits<T>(Tensor<T> training)
     {
@@ -42,7 +53,7 @@ internal static class DetectorScores
         var limits = new double[largest.Length];
         for (int d = 0; d < limits.Length; d++)
         {
-            if (has[d] > 0.0) limits[d] = largest[d] > 0.0 ? Math.Min(10.0 * largest[d], most) : 1.0;
+            if (has[d] > 0.0) limits[d] = largest[d] > 0.0 ? Math.Min(LimitFactor * largest[d], most) : LimitWithoutOtherScores;
         }
 
         return RowDistances.ToVector<T>(limits);
@@ -79,6 +90,6 @@ internal static class DetectorScores
     {
         var numOps = MathHelper.GetNumericOperations<T>();
         double largest = numOps.ToDouble(numOps.MaxValue);
-        return largest > 1e12 ? Math.Sqrt(largest) * 1e-3 : largest / 2;
+        return largest > WideRange ? Math.Sqrt(largest) * WideRangeShare : largest / 2;
     }
 }

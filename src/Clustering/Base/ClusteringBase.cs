@@ -178,10 +178,12 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
 
     /// <summary>
     /// Stores a private copy of the training rows as <see cref="TrainingDataRef"/>: a caller that edits its matrix after
-    /// training must not change which rows count as training rows in <see cref="PredictKeepingTrainingLabels"/>.
+    /// training must not change which rows count as training rows in <see cref="PredictKeepingTrainingLabels"/>. The new
+    /// rows do not fit the labels and clusters of an earlier fit, so the model is untrained until this fit ends.
     /// </summary>
     private protected void RetainLabelledTrainingRows(Matrix<T> x)
     {
+        IsTrained = false;
         TrainingDataRef = x.Clone();
         _movedRows = null;
     }
@@ -934,14 +936,13 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         var closest = ClusteringTensorOps.NearestRowIndices(x, training);
         var difference = Engine.TensorAbs(Engine.TensorSubtract(
             ClusteringTensorOps.ToTensor(x), ClusteringTensorOps.ToTensor(ClusteringTensorOps.SelectRows(training, closest))));
-        var largestDifference = Engine.ReduceMax(difference, new[] { 1 }, false).ToVector();
-        var sameRow = ClusteringTensorOps.LessThanFlags(largestDifference, NumericTolerance.Of<T>(1e-12));
+        double[] largestDifference = HostDoubles.Of(Engine.ReduceMax(difference, new[] { 1 }, false).ToVector());
 
         var fitted = ClusteringTensorOps.ToIntArray(Labels);
         var assigned = new int[x.Rows];
         for (int i = 0; i < assigned.Length; i++)
         {
-            assigned[i] = sameRow[i] ? fitted[closest[i]] : byRule[i];
+            assigned[i] = largestDifference[i] == 0.0 ? fitted[closest[i]] : byRule[i];
         }
 
         return ClusteringTensorOps.FromIntArray<T>(assigned);

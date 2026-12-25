@@ -206,6 +206,43 @@ public class ClusteringPredictReferenceTests
     }
 
     /// <summary>
+    /// 1.0 is within reach of the core point 0 and belongs to the cluster expanded first. The row beside it is not, so it
+    /// belongs to the other one: rows that differ in the eleventh digit are different rows, in memory and in a file.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task DBSCAN_RowsThatDifferInTheEleventhDigit_KeepTheirOwnClusters()
+    {
+        await Task.Yield();
+        var data = new Matrix<double>(new[,]
+        {
+            { -0.8 }, { -0.8 }, { -0.8 }, { -0.8 }, { 0 }, { 1.8 }, { 2.6 }, { 2.6 }, { 2.6 }, { 2.6 }, { 1.0 }, { 1.0000000001 },
+        });
+        DBSCAN<double> New() => new(new DBSCANOptions<double> { Epsilon = 1, MinPoints = 5, AutoEpsilon = false });
+        var model = New();
+        var fitted = Fit(model, data);
+        Assert.NotEqual(fitted[10], fitted[11]);
+        var reopened = New();
+        reopened.Deserialize(model.Serialize());
+        Assert.Equal(fitted, ToInts(model.Predict(data)));
+        Assert.Equal(fitted, ToInts(reopened.Predict(data)));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task BisectingKMeans_WithMoreClustersThanRows_GivesTheSameAnswersAfterReopening()
+    {
+        await Task.Yield();
+        var data = new Matrix<double>(new[,] { { 0.0, 1.0 }, { 4.0, 5.0 }, { 9.0, 2.0 } });
+        BisectingKMeans<double> New() => new(new BisectingKMeansOptions<double> { NumClusters = 5 });
+        var model = New();
+        Assert.Equal(new[] { 0, 1, 2 }, Fit(model, data));
+        Assert.Equal(3, model.NumClusters);
+        var reopened = New();
+        reopened.Deserialize(model.Serialize());
+        Assert.Equal(new[] { 0, 1, 2 }, ToInts(reopened.Predict(data)));
+        Assert.Equal(new[] { 1 }, ToInts(reopened.Predict(new Matrix<double>(new[,] { { 4.5, 5.5 } }))));
+    }
+
+    /// <summary>
     /// With Epsilon 1 and MinPoints 4 only 0.8 and 2.6 are core points. The row between them is within reach of both and
     /// nearer to 2.6, but the cluster of 0.8 is expanded first, so that it belongs to that one, as in scikit-learn.
     /// </summary>

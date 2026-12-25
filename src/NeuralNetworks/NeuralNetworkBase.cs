@@ -487,14 +487,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         ApplyInferenceModeToLayersBuiltWhilePredicting();
     }
 
-    // Set while Predict runs in inference mode.
-    private bool _predicting;
+    // How many calls of Predict run in inference mode now. Calls on several threads can overlap and end in any order.
+    private int _activePredictions;
 
     // A new layer starts in training mode. Layers built during a prediction missed Predict's switch to inference mode, so
     // the first prediction used the training forward (active dropout, another rounding) and later ones did not.
     private void ApplyInferenceModeToLayersBuiltWhilePredicting()
     {
-        if (!_predicting) return;
+        if (System.Threading.Volatile.Read(ref _activePredictions) == 0) return;
         foreach (var layer in _layers) layer.SetTrainingMode(false);
         foreach (var layer in GetExtraTrainableLayers()) layer?.SetTrainingMode(false);
     }
@@ -8237,8 +8237,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             ? TensorScope.Begin()
             : null;
         IDisposable? noGrad = differentiable ? null : new NoGradScope<T>();
-        bool priorPredicting = _predicting;
-        _predicting = true;
+        System.Threading.Interlocked.Increment(ref _activePredictions);
         try
         {
             var engine = !differentiable && !GraphCaptureCompatibility.IsActive ? Engine : null;
@@ -8246,7 +8245,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
         finally
         {
-            _predicting = priorPredicting;
+            System.Threading.Interlocked.Decrement(ref _activePredictions);
             try
             {
                 _deferLazyShapeResolutionToForward = true;
@@ -25050,6 +25049,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             rollback.ConfigurationRestoreStarted = true;
             OnMutableConstructorConfigurationRestored();
             InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+            if (trainedBefore is not null)
+            {
+                var loaded = TrainedTensorLists();
+                rollback.Add(() => RenameMasks(OptimizersWithNamedMasks(), PairTensors(loaded, trainedBefore)));
+                RenameMasks(maskedOptimizers, PairTensors(trainedBefore, loaded));
+            }
+
+            // An optimizer with an entry per weight can be created only now that the network has its final tensors.
+            AiDotNet.Models.CloneEngine.RestoreMaskedOptimizers(this, ResolveTrainingOptimizer, rollback.Add);
+            OnDeserialized();
         }
         catch (Exception rejection)
         {
@@ -25060,18 +25069,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
 
         rebuild?.Finish(true);
-        if (trainedBefore is not null)
-        {
-            var loaded = PairTensors(trainedBefore, TrainedTensorLists());
-            foreach (var options in maskedOptimizers)
-            {
-                if (options.MaskParameters is { } named && Renamed(named, loaded) is { } renamed) options.MaskParameters = renamed;
-            }
-        }
+        AiDotNet.Models.CloneEngine.AcceptMaskedOptimizers(this);
+    }
 
-        OnDeserialized();
-        // An optimizer with an entry per weight can be created only now that the network has its final tensors.
-        AiDotNet.Models.CloneEngine.RestoreMaskedOptimizers(this, ResolveTrainingOptimizer);
+    private static void RenameMasks(
+        IEnumerable<AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>> optimizers, Dictionary<Tensor<T>, Tensor<T>> counterparts)
+    {
+        foreach (var options in optimizers)
+        {
+            if (options.MaskParameters is { } named && Renamed(named, counterparts) is { } renamed) options.MaskParameters = renamed;
+        }
     }
 
     /// <summary>The options of this network's own optimizers whose masks name the tensors they describe.</summary>

@@ -377,6 +377,19 @@ public class GeneralizedAdditiveModelPaperTests
     [InlineData(2)]
     public void ReleasedModels_RequireMatchingScalesAndCannotChangeFeatures(int scaleCount)
     {
+        var model = new GeneralizedAdditiveModel<double>();
+        model.Deserialize(ReleasedKnots(scaleCount));
+        var row = new Matrix<double>(new double[,] { { 1.0 } });
+        if (scaleCount == 1)
+            Assert.Throws<InvalidDataException>(() => model.Predict(row));
+        else
+            Assert.Equal(scaleCount == 0 ? 3.0 : 1.5, model.Predict(row)[0], 10);
+        Assert.Throws<InvalidOperationException>(() => model.SetActiveFeatureIndices(Array.Empty<int>()));
+    }
+
+    /// <summary>A file of one feature with one knot at 0, as the releases up to 0.237.1 wrote it.</summary>
+    private static byte[] ReleasedKnots(int scaleCount)
+    {
         var state = new ModelStateRegistry<double>();
         state.Declare("GeneralizedAdditiveModel._coefficients", () => new Vector<double>(new[] { 1.0, 2.0 }), _ => { });
         state.Declare("GeneralizedAdditiveModel._basisScales", () => new Vector<double>(Enumerable.Repeat(2.0, scaleCount).ToArray()), _ => { });
@@ -390,14 +403,7 @@ public class GeneralizedAdditiveModelPaperTests
             ["DeclaredState"] = Convert.ToBase64String(stream.ToArray()),
         };
         var data = new JObject { ["ModelData"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(inner.ToString())) };
-        var model = new GeneralizedAdditiveModel<double>();
-        model.Deserialize(Encoding.UTF8.GetBytes(data.ToString()));
-        var row = new Matrix<double>(new double[,] { { 1.0 } });
-        if (scaleCount == 1)
-            Assert.Throws<InvalidDataException>(() => model.Predict(row));
-        else
-            Assert.Equal(scaleCount == 0 ? 3.0 : 1.5, model.Predict(row)[0], 10);
-        Assert.Throws<InvalidOperationException>(() => model.SetActiveFeatureIndices(Array.Empty<int>()));
+        return Encoding.UTF8.GetBytes(data.ToString());
     }
 
     /// <summary>
@@ -429,8 +435,12 @@ public class GeneralizedAdditiveModelPaperTests
         loaded.Deserialize(Encoding.UTF8.GetBytes(data.ToString()));
         var again = New();
         again.Deserialize(loaded.Serialize());
+        // The knots of the file it had before do not belong to this one.
+        var reused = New();
+        reused.Deserialize(ReleasedKnots(scaleCount: 2));
+        reused.Deserialize(Encoding.UTF8.GetBytes(data.ToString()));
         var rows = new Matrix<double>(new double[,] { { 1.5, 2.0 }, { 0.0, -3.0 }, { 2.25, -1.5 } });
-        foreach (var model in new[] { loaded, again })
+        foreach (var model in new[] { loaded, again, reused })
         {
             Close(new[] { 10 + 3 - 1.5, 10 + 1 + 0, 10 + 5 + 0.75 }, model.Predict(rows).ToArray(), 1e-12, "predictions");
             var importance = Assert.IsType<Vector<double>>(model.GetModelMetadata().AdditionalInfo["FeatureImportance"]);

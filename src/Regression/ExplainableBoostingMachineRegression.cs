@@ -159,6 +159,10 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// <inheritdoc/>
     private protected override void RestoreEarlierVersion()
     {
+        if (_interactionPairs.Length != 2L * _interactionMatrices.Count
+            || _interactionPairs.Any(feature => feature < 0 || feature >= _numFeatures))
+            throw new System.IO.InvalidDataException("The saved interaction pairs do not match their matrices or the model's features.");
+
         // MaxInteractionBins was the number of pairs, not the bins per feature in a pair.
         int pairs = _options.MaxInteractionBins;
         _options.MaxInteractionBins = new ExplainableBoostingMachineOptions().MaxInteractionBins;

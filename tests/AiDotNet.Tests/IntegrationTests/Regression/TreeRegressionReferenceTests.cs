@@ -535,7 +535,16 @@ public class TreeRegressionReferenceTests
         var again = new M5ModelTree<double>();
         again.Deserialize(loaded.Serialize());
         AssertClose(line, again.Predict(x), 1e-6, "saved again");
+
+        // Models of another width are refused, and the loaded one keeps what it had.
+        SetField(trained, "_leafModels", new List<Vector<double>> { new(new[] { 1.0 }) });
+        Assert.Throws<InvalidDataException>(() => loaded.Deserialize(WithoutHeader(trained.Serialize())));
+        AssertClose(line, loaded.Predict(x), 1e-6, "after a refused file");
     }
+
+    private static void SetField(object model, string name, object value)
+        => (model.GetType().GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException($"{name} is missing.")).SetValue(model, value);
 
     /// <summary>A file without a header can hold the pairs already. Only one that lacks them cannot predict.</summary>
     [Fact]
@@ -567,6 +576,11 @@ public class TreeRegressionReferenceTests
             Assert.Equal(expected, model.Predict(x).ToArray());
             Assert.Single(model.InteractionTerms);
         }
+
+        // A matrix without its pair of features is refused, and the loaded model keeps what it had.
+        SetField(trained, "_interactionPairs", Array.Empty<int>());
+        Assert.Throws<InvalidDataException>(() => loaded.Deserialize(WithoutHeader(trained.Serialize())));
+        Assert.Equal(expected, loaded.Predict(x).ToArray());
 
         // The pairs of an earlier model must not stand in for those a file lacks.
         loaded.Deserialize(Unzip(Reference.Value.Released["ExplainableBoostingMachineRegression/pairs"].File));
