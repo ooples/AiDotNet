@@ -314,6 +314,9 @@ public partial class NaturalSpeech2<T> : TtsModelBase<T>, IEndToEndTts<T>
         voice.ReferenceCodecTokens is { } tokens ? Latent(CodesOf(tokens, nameof(voice))) : Latent(Encode(voice.ReferenceAudio!));
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is the phone ids (<see cref="TextToPhonemes"/>); the result is the waveform at
     /// <see cref="TtsModelOptions.SampleRate"/> in <see cref="TtsModelBase{T}.Voice"/>'s voice.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

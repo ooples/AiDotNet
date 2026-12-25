@@ -226,6 +226,9 @@ public partial class Moshi<T> : TtsModelBase<T>, ICodecTts<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is Helium token ids; the result is the speech App. C's TTS makes of their text.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
