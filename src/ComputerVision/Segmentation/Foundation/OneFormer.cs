@@ -587,14 +587,6 @@ internal sealed class OneFormerNetwork<T>
     private readonly List<LayerBase<T>> _classLayers = new();
     private readonly LayerNormalizationLayer<T> _classNorm;
 
-    /// <summary>Builds the network on a given backbone (reference tests feed fixed features);
-    /// <see cref="Common.Mask2FormerNetworkConfiguration.Backbone"/> is not read.</summary>
-    public OneFormerNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration,
-        Common.IMultiScaleBackbone<T> backbone)
-        : this(engine, layers, configuration, Tensors.Helpers.RandomHelper.CreateSeededRandom(0), backbone)
-    {
-    }
-
     public OneFormerNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration, Random random,
         Common.IMultiScaleBackbone<T>? suppliedBackbone = null)
     {

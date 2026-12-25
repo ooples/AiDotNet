@@ -8036,6 +8036,11 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         writer.Write(0); writer.Write(0); writer.Write(0); writer.Write(0); writer.Write(0);
     }
 
+    /// <summary>Rejects incompatible saved shapes before any slots or child layers are rebound.</summary>
+    internal virtual void ValidateParameterLayout(ParameterLayoutNode layout)
+    {
+    }
+
     /// <summary>
     /// Materializes this layer so its parameter slots match the shapes recorded by
     /// <see cref="WriteParameterLayout"/>, then leaves the values to <see cref="SetParameters"/>.
@@ -8047,6 +8052,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// </remarks>
     internal void ApplyParameterLayout(ParameterLayoutNode layout)
     {
+        ValidateParameterLayout(layout);
         EnsureMaterializedForParameterSurface();
 
         // A restore is a VALUE boundary, so it needs storage, not merely a known shape.
@@ -12052,13 +12058,23 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// </summary>
     protected void InitializeLayerWeights(Tensor<T> tensor, int fanIn, int fanOut)
     {
+        var used = InitializeLayerWeightsCore(tensor, fanIn, fanOut);
+        // The bias that follows may depend on the weight just drawn (PyTorch's bound uses its fan-in), which only the seeded
+        // copy knows; the configured strategy would start the bias at zero.
+        _seededBiasStrategy = RandomSeed.HasValue && InitializationStrategy is { IsLazy: false } configured
+            && !ReferenceEquals(used, configured) ? used : null;
+    }
+
+    /// <summary>Returns the strategy that drew the weights so a paired bias can use its fan-in and RNG state.</summary>
+    private protected IInitializationStrategy<T> InitializeLayerWeightsCore(Tensor<T> tensor, int fanIn, int fanOut)
+    {
         // An interface-only strategy owns its initialization semantics. Without a reseeding
         // contract, substituting Xavier would silently discard custom fills and failure behavior.
         if (InitializationStrategy is { IsLazy: false } custom
             && custom is not Initialization.InitializationStrategyBase<T>)
         {
             custom.InitializeWeights(tensor, fanIn, fanOut);
-            return;
+            return custom;
         }
 
         // Closes #1383, #1539: when this layer has a RandomSeed pinned (set by
@@ -12083,7 +12099,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             && (configured.LoadFromExternal || configured is not Initialization.InitializationStrategyBase<T>))
         {
             configured.InitializeWeights(tensor, fanIn, fanOut);
-            return;
+            return configured;
         }
 
         if (RandomSeed.HasValue)
@@ -12111,10 +12127,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                     ? sb.WithSeededRandom(rng)
                     : new Initialization.EagerInitializationStrategy<T>(rng);
             seeded.InitializeWeights(tensor, fanIn, fanOut);
-            // The bias that follows may depend on the weight just drawn (PyTorch's bound uses its fan-in), which only this
-            // copy knows; the configured strategy would start the bias at zero.
-            _seededBiasStrategy = InitializationStrategy is null || InitializationStrategy.IsLazy ? null : seeded;
-            return;
+            return seeded;
         }
 
         // No pinned seed: use the configured non-lazy strategy as-is (its own
@@ -12122,10 +12135,11 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         if (InitializationStrategy is not null && !InitializationStrategy.IsLazy)
         {
             InitializationStrategy.InitializeWeights(tensor, fanIn, fanOut);
-            return;
+            return InitializationStrategy;
         }
 
         DefaultStrategy.Value.InitializeWeights(tensor, fanIn, fanOut);
+        return DefaultStrategy.Value;
     }
 
     /// <summary>

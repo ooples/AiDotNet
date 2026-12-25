@@ -503,6 +503,82 @@ public sealed class ModelStateRegistryTests
         Assert.Throws<ArgumentException>(() => reader.RequiredInPayload("undeclared"));
     }
 
+    [Fact]
+    public void ChildList_WithAnUnreadableMember_LeavesTheListAsItWas()
+    {
+        var first = new NumberModel { Value = 7 };
+        var second = new NumberModel { Value = 8 };
+        var children = new List<IModelSerializer> { first, second };
+        using var payload = WriteChildren(new OtherNumberModel { Value = 1 }, new OtherNumberModel { Value = OtherNumberModel.Unreadable });
+
+        Assert.Throws<InvalidDataException>(() => ReadChildren(payload, children));
+
+        Assert.Equal(new IModelSerializer[] { first, second }, children);
+        Assert.Equal(7, first.Value);
+        Assert.Equal(8, second.Value);
+    }
+
+    [Fact]
+    public void ChildList_WithMembersOfAnotherType_ReplacesThemAndLeavesTheOldOnesUsable()
+    {
+        var kept = new NumberModel { Value = 7 };
+        var replaced = new NumberModel { Value = 8 };
+        var children = new List<IModelSerializer> { kept, replaced, new NumberModel() };
+        using var payload = WriteChildren(new NumberModel { Value = 1 }, new OtherNumberModel { Value = 2 });
+
+        ReadChildren(payload, children);
+
+        Assert.Equal(2, children.Count);
+        Assert.Same(kept, children[0]);
+        Assert.Equal(1, kept.Value);
+        Assert.Equal(2, Assert.IsType<OtherNumberModel>(children[1]).Value);
+        Assert.False(replaced.Disposed);
+        Assert.Equal(8, replaced.Value);
+    }
+
+    private static MemoryStream WriteChildren(params IModelSerializer[] children)
+    {
+        var registry = new ModelStateRegistry<double>();
+        registry.DeclareChildList("children", () => children.ToList());
+        return Write(registry);
+    }
+
+    private static void ReadChildren(MemoryStream payload, List<IModelSerializer> children)
+    {
+        var registry = new ModelStateRegistry<double>();
+        registry.DeclareChildList("children", () => children);
+        using var reader = new BinaryReader(payload, System.Text.Encoding.UTF8, leaveOpen: true);
+        registry.ReadAll(reader);
+    }
+
+    private class NumberModel : IModelSerializer, IDisposable
+    {
+        public int Value { get; set; }
+
+        public bool Disposed { get; private set; }
+
+        public byte[] Serialize() => BitConverter.GetBytes(Value);
+
+        public virtual void Deserialize(byte[] data) => Value = BitConverter.ToInt32(data, 0);
+
+        public void SaveModel(string filePath) => throw new NotSupportedException();
+
+        public void LoadModel(string filePath) => throw new NotSupportedException();
+
+        public void Dispose() => Disposed = true;
+    }
+
+    private sealed class OtherNumberModel : NumberModel
+    {
+        public const int Unreadable = -1;
+
+        public override void Deserialize(byte[] data)
+        {
+            base.Deserialize(data);
+            if (Value == Unreadable) throw new InvalidDataException("This member cannot be read.");
+        }
+    }
+
     private static MemoryStream Write(ModelStateRegistry<double> registry)
     {
         var stream = new MemoryStream();
