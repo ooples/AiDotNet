@@ -23,12 +23,13 @@ internal sealed record Mars5NarConfiguration(int TextVocab, int Classes = 1025, 
 internal sealed class Mars5SinePositions<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dim;
 
     public Mars5SinePositions(IEngine engine, List<LayerBase<T>> layers, int dim)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = dim;
         Alpha = IndexTtsOps.Values(layers, new[] { 1.0 });
     }
@@ -71,12 +72,13 @@ internal sealed class Mars5SinePositions<T>
 internal sealed class Mars5SwiGluLayer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dim, _heads;
 
     public Mars5SwiGluLayer(IEngine engine, List<LayerBase<T>> layers, Random random, int dim, int heads, int ff, bool decoder)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = dim;
         _heads = heads;
         Norm1 = IndexTtsOps.LayerNorm(layers, dim, Mars5Ops.LayerNormEpsilon);
@@ -232,11 +234,12 @@ internal static class Mars5Ops
 /// </summary>
 internal sealed class Mars5CodecLm<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public Mars5CodecLm(IEngine engine, List<LayerBase<T>> layers, Mars5ArConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Dim % c.Codebooks != 0) throw new ArgumentException("The width must divide by the codebooks (ChunkedEmbedding).", nameof(configuration));
@@ -380,11 +383,12 @@ internal sealed class Mars5CodecLm<T>
 internal sealed class Mars5ResidualTransformer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public Mars5ResidualTransformer(IEngine engine, List<LayerBase<T>> layers, Mars5NarConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Dim % c.Codebooks != 0) throw new ArgumentException("The width must divide by the codebooks (ChunkedEmbedding).", nameof(configuration));

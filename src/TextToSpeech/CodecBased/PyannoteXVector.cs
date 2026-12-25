@@ -197,11 +197,12 @@ internal sealed class PyannoteXVector<T>
     private static readonly int[] TdnnChannels = { 512, 512, 512, 512, 1500 };
     private static readonly int[] TdnnKernels = { 5, 3, 3, 1, 1 };
     private static readonly int[] TdnnDilations = { 1, 2, 3, 1, 1 };
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public PyannoteXVector(IEngine engine, List<LayerBase<T>> layers, int dimension = 512)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Dimension = dimension;
         WaveNorm = Own(layers, new InstanceNormalizationLayer<T>(1));
         Sinc = Own(layers, new ParamSincFilterbankLayer<T>(80, 251, 10));

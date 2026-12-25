@@ -89,12 +89,13 @@ internal static class UniAudioOps<T>
 /// <summary>The release's pre-LayerNorm Whisper block: Q/V/out have biases, K does not, followed by a 4x GELU MLP.</summary>
 internal sealed class UniAudioTransformerBlock<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dim, _heads;
 
     internal UniAudioTransformerBlock(IEngine engine, List<LayerBase<T>> owner, int dim, int heads, int feedForward)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = dim;
         _heads = heads;
         var identity = new IdentityActivation<T>() as IActivationFunction<T>;
@@ -175,7 +176,8 @@ internal sealed class UniAudioTransformer<T>
 /// <summary>UniAudio's two-scale causal LM: inter-frame global patches and an intra-frame local autoregressive decoder.</summary>
 internal sealed class UniAudioMultiScaleTransformer<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly UniAudioOptions _options;
     private readonly EmbeddingLayer<T> _globalEmbedding, _localEmbedding;
     private readonly LearnedPositionalEmbeddingLayer<T> _globalPosition, _localPosition;
@@ -185,7 +187,7 @@ internal sealed class UniAudioMultiScaleTransformer<T>
 
     internal UniAudioMultiScaleTransformer(IEngine engine, List<LayerBase<T>> owner, UniAudioOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         int patchDim = options.LLMDim / options.NumCodebooks;
         var identity = new IdentityActivation<T>() as IActivationFunction<T>;
@@ -361,7 +363,8 @@ internal sealed class UniAudioMultiScaleTransformer<T>
 /// <summary>The 16 kHz non-causal SEANet codec, selecting three trained RVQ stages at 1.5 kbps.</summary>
 internal sealed class UniAudioCodec<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly UniAudioOptions _options;
     private readonly SeanetEncoder<T> _encoder;
     private readonly SeanetDecoder<T> _decoder;
@@ -369,7 +372,7 @@ internal sealed class UniAudioCodec<T>
 
     internal UniAudioCodec(IEngine engine, List<LayerBase<T>> owner, UniAudioOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         var config = new SeanetConfig
         {
