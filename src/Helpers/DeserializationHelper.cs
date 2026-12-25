@@ -780,13 +780,7 @@ public static class DeserializationHelper
                 tnNumFeatures, tnDecisionDim, tnAttentionDim, tnNumSteps, tnNumShared,
                 tnNumStep, tnRelax, tnVbs, tnMomentum, tnEpsilon
             });
-            if (instance is TabNetEncoderLayer<T> tabNetEncoder &&
-                (additionalParams is null ||
-                 !additionalParams.TryGetValue(TabNetEncoderLayer<T>.StepNormalizationKey, out var stepNormalization) ||
-                 stepNormalization?.ToString() != "Separate"))
-            {
-                tabNetEncoder.ShareStepNormalization();
-            }
+            ShareTabNetStepNormalization(instance as ILayer<T>, additionalParams);
         }
         else if (genericDef == typeof(NeuralNetworks.Layers.DuelingCombinationLayer<>))
         {
@@ -4937,6 +4931,16 @@ public static class DeserializationHelper
             layer.ConfigureQueryPreAttentionScalar(scalar);
     }
 
+    /// <summary>Gives a TabNet encoder from a file without a normalization per step the layout that file was saved with.</summary>
+    private static void ShareTabNetStepNormalization<T>(ILayer<T>? layer, Dictionary<string, object>? additionalParams)
+    {
+        if (layer is TabNetEncoderLayer<T> encoder
+            && (additionalParams is null
+                || !additionalParams.TryGetValue(TabNetEncoderLayer<T>.StepNormalizationKey, out var normalization)
+                || normalization?.ToString() != "Separate"))
+            encoder.ShareStepNormalization();
+    }
+
     /// <summary>
     /// Restores behavior selected after construction for every generated layer factory.
     /// </summary>
@@ -4949,6 +4953,7 @@ public static class DeserializationHelper
         ILayer<T> layer,
         Dictionary<string, object>? additionalParams)
     {
+        ShareTabNetStepNormalization(layer, additionalParams);
         RestoreAttentionSinkFreeGate(layer, additionalParams);
 
         if (layer is NeuralNetworks.Layers.GroupedQueryAttentionLayer<T> groupedQuery)
