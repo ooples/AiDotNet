@@ -8142,8 +8142,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     }
 
     /// <inheritdoc />
-    public virtual Tensor<T> Predict(Tensor<T> input)
-        => PredictionBatchRows(input) is int rows ? PredictInBatches(input, rows) : PredictFunnel(input, differentiable: false);
+    public virtual Tensor<T> Predict(Tensor<T> input) => PredictFunnel(input, differentiable: false);
 
     /// <summary>
     /// Runs the same inference forward as <see cref="Predict(Tensor{T})"/> (evaluation mode: dropout off, batch
@@ -8643,7 +8642,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (batchSize < 1) batchSize = 1;
-        using var chosen = new ChosenBatchSize(this);
 
         // A rank-0 / unbatched-leading tensor has no meaningful axis-0
         // chunking semantics — fall through to plain Predict and let the
@@ -8795,7 +8793,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (consume is null) throw new ArgumentNullException(nameof(consume));
         if (batchSize < 1) batchSize = 1;
-        using var chosen = new ChosenBatchSize(this);
 
         int expectedUnbatchedRank = GetExpectedUnbatchedInputRank();
         bool appearsUnbatched = IsOneSample(input)
@@ -9406,7 +9403,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             {
                 if (leadingAxisIsBatch)
                     (mbIn, mbTgt) = NormalizeBatchDim(mbIn, mbTgt);
-                NoteTrainedBatch(mbIn);
                 var pair = PrepareTrainingPair(mbIn, mbTgt, _trainingPairDraws++);
                 mbIn = pair.Input;
                 mbTgt = pair.Target ?? throw new InvalidOperationException(
@@ -18960,7 +18956,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // trained on the raw page, and Donut fed a rank-3 page into a patch embedding that indexes NCHW.
         // A model whose ForwardForTraining or PredictCore owns its input convention gets the input unchanged.
         var pair = PrepareTrainingPair(input, expected, _trainingPairDraws++);
-        NoteTrainedBatch(pair.Input);
         input = pair.Input;
         expected = pair.Target ?? throw new InvalidOperationException(
             $"{GetType().Name}.{nameof(PrepareTrainingPair)} returned no target for a training step.");
