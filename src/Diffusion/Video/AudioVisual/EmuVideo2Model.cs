@@ -54,7 +54,7 @@ namespace AiDotNet.Diffusion.Video.AudioVisual;
 [ModelTask(ModelTask.ImageToVideo)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Emu Video", "https://arxiv.org/abs/2311.10709")]
+[ResearchPaper("Emu Video", "https://arxiv.org/abs/2311.10709")]
 public partial class EmuVideo2Model<T> : VideoDiffusionModelBase<T>
 {
     /// <inheritdoc />

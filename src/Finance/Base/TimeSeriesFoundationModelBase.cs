@@ -447,7 +447,7 @@ public abstract class TimeSeriesFoundationModelBase<T> : ForecastingModelBase<T>
     /// <remarks>The statistics are constants for the gradient, as in the published imputation code. A row with nothing
     /// observed has mean 0.</remarks>
     private protected Tensor<T> NormalizeObservedRows(
-        Tensor<T> rows, Tensor<T>? observed, out Vector<T> mean, out Vector<T> std)
+        Tensor<T> rows, Tensor<T>? observed, out Tensor<T> mean, out Tensor<T> std)
     {
         if (observed is null) return NormalizeInstanceReversibly(rows, out mean, out std);
 
@@ -464,8 +464,8 @@ public abstract class TimeSeriesFoundationModelBase<T> : ForecastingModelBase<T>
             stdT = Engine.TensorSqrt(Engine.TensorAddScalar(variance, NumOps.FromDouble(DefaultRevInEpsilon)));
         }
 
-        mean = new Vector<T>(meanT.ToArray());
-        std = new Vector<T>(stdT.ToArray());
+        mean = meanT;
+        std = stdT;
         return Engine.TensorDivide(Engine.TensorMultiply(Engine.TensorSubtract(rows, meanT), observed), stdT);
     }
 

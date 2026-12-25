@@ -2,6 +2,7 @@ using AiDotNet.Enums;
 using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.NeuralNetworks.Layers.SSM;
 
@@ -63,10 +64,6 @@ namespace AiDotNet.NeuralNetworks.Layers.SSM;
 [AutoParameters]
 public partial class S4Layer<T> : LayerBase<T>, IShapeContract
 {
-    // Taylor degree of the zero-order-hold matrix exponential once the argument is scaled to norm <= 1/2:
-    // the truncation error is below 0.5^13 / 13! ~ 2e-14, under double precision.
-    private const int ExponentialTaylorDegree = 12;
-
     private readonly int _sequenceLength;
     private readonly int _modelDimension;
     private readonly int _stateDimension;
@@ -432,7 +429,7 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
 
         // Causal convolution y_t = sum_{j <= t} K_j u_{t-j}.
         var u = Engine.TensorPermute(Engine.Reshape(input, [batch, seqLen, _modelDimension]), [0, 2, 1]); // [B, H, L]
-        var y = CausalConvolution(u, Engine.Reshape(kernel, [1, _modelDimension, seqLen]));
+        var y = CausalConvolution(u, kernel);
         y = Engine.TensorAdd(y, Engine.TensorMultiply(u, Engine.Reshape(_skip, [1, _modelDimension, 1])));
         y = Engine.TensorPermute(y, [0, 2, 1]);                                                         // [B, L, H]
 
@@ -451,13 +448,34 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         return Engine.Reshape(output, (int[])input._shape.Clone());
     }
 
-    // Convolution over the last axis as a product of spectra. Zero-padding both sides to a power of two of at least 2L - 1
-    // keeps the circular convolution of the transform from wrapping into the first L outputs.
-    private Tensor<T> CausalConvolution(Tensor<T> signal, Tensor<T> kernel)
+    // The CPU shortcuts materialize arrays. A tape may later request higher-order derivatives, which
+    // need the full dependence of each gradient on the other inputs in the engine operations.
+    private bool UsesCpuOperations => Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive
+        && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null;
+
+    // Zero-padding both sides to a power of two of at least 2L - 1 keeps the circular convolution of the transform from
+    // wrapping into the first L outputs.
+    private static int TransformSize(int length)
     {
-        int length = signal.Shape[2];
         int size = 2;
         while (size < 2 * length - 1) size *= 2;
+        return size;
+    }
+
+    /// <summary>
+    /// Convolves the signal [B, H, L] with the kernel [H, L] over the last axis, each output reading no later input.
+    /// </summary>
+    internal Tensor<T> CausalConvolution(Tensor<T> signal, Tensor<T> kernel)
+        => UsesCpuOperations
+            ? S4CpuOperations.CausalConvolution(Engine, signal, kernel, TransformSize(signal.Shape[2]))
+            : CausalConvolutionWithEngine(signal, kernel);
+
+    /// <summary>
+    /// <see cref="CausalConvolution"/> through batched engine operations.
+    /// </summary>
+    internal Tensor<T> CausalConvolutionWithEngine(Tensor<T> signal, Tensor<T> kernel)
+    {
+        int length = signal.Shape[2], size = TransformSize(length);
         int bins = size / 2 + 1;
 
         (Tensor<T> Real, Tensor<T> Imaginary) Spectrum(Tensor<T> x)
@@ -468,7 +486,7 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         }
 
         var (signalReal, signalImaginary) = Spectrum(signal);
-        var (kernelReal, kernelImaginary) = Spectrum(kernel);
+        var (kernelReal, kernelImaginary) = Spectrum(Engine.Reshape(kernel, [1, _modelDimension, length]));
         var real = Engine.TensorSubtract(Engine.TensorMultiply(signalReal, kernelReal),
             Engine.TensorMultiply(signalImaginary, kernelImaginary));
         var imaginary = Engine.TensorAdd(Engine.TensorMultiply(signalReal, kernelImaginary),
@@ -485,6 +503,16 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
     internal Tensor<T> ComputeKernel(int length)
     {
         if (length <= 0) throw new ArgumentOutOfRangeException(nameof(length));
+        return UsesCpuOperations
+            ? S4CpuOperations.Compute(_normalA, _lowRankP, _inputMatrix, _outputMatrix, _logStep, _discretizationMethod, length)
+            : ComputeKernelWithEngine(length);
+    }
+
+    /// <summary>
+    /// <see cref="ComputeKernel"/> through batched engine operations.
+    /// </summary>
+    internal Tensor<T> ComputeKernelWithEngine(int length)
+    {
         int h = _modelDimension, n = _stateDimension;
 
         var a = _normalA;
@@ -526,11 +554,6 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
 
     private Tensor<T> BatchedIdentity(int n)
         => Engine.TensorBroadcastTo(Engine.Reshape(Engine.TensorEye<T>(n), [1, n, n]), [_modelDimension, n, n]);
-
-    /// <inheritdoc/>
-    internal override string? CompiledTrainingGraphBreakReason => _discretizationMethod == S4Discretization.Bilinear
-        ? "S4's bilinear discretization solves a linear system of trained parameters, which a compiled plan would keep from the trace"
-        : null;
 
     // Bilinear (Tustin): A' = (I - dt/2 A)^-1 (I + dt/2 A), B' = dt (I - dt/2 A)^-1 B.
     private (Tensor<T> A, Tensor<T> B) DiscretizeBilinear(Tensor<T> a, Tensor<T> b, Tensor<T> step)
@@ -595,7 +618,7 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         var identity = Engine.TensorBroadcastTo(Engine.Reshape(Engine.TensorEye<T>(m), [1, m, m]), [matrix.Shape[0], m, m]);
         var result = identity;
         var term = identity;
-        for (int k = 1; k <= ExponentialTaylorDegree; k++)
+        for (int k = 1; k <= S4CpuOperations.ExponentialTaylorDegree; k++)
         {
             term = Engine.TensorMultiplyScalar(Engine.BatchMatMul(term, scaled), NumOps.FromDouble(1.0 / k));
             result = Engine.TensorAdd(result, term);
@@ -604,6 +627,19 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         for (int s = 0; s < squarings; s++) result = Engine.BatchMatMul(result, result);
         return result;
     }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// A plan cannot replay the kernel. The bilinear rule solves a linear system, which runs outside the trace, so the plan
+    /// would read an operand that was never computed and train on NaN. The zero-order hold chooses its number of squarings
+    /// from the parameters' values on the host. This is temporary: the bilinear rule can compile once a plan can record and
+    /// differentiate <c>Linalg.Solve</c>, the zero-order hold once its number of squarings is chosen in a traceable way.
+    /// </remarks>
+    internal override string? CompiledTrainingGraphBreakReason =>
+        "S4Layer discretizes its state space on the host, which a compiled plan cannot replay.";
+
+    /// <inheritdoc/>
+    internal override string? CompiledInferenceGraphBreakReason => CompiledTrainingGraphBreakReason;
 
     /// <inheritdoc/>
     internal override IReadOnlyList<(int Offset, int Length, double MaxLearningRate)>? OwnParameterMaxLearningRates

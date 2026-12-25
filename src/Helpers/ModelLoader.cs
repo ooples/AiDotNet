@@ -107,7 +107,12 @@ public static class ModelLoader
             ModelPersistenceGuard.EnforceBeforeLoad();
         }
 
-        var instance = ModelTypeRegistry.CreateInstance<T>(openGenericType);
+        IModelSerializer instance;
+        using (var saved = new PayloadWindowStream(file, info.HeaderLength, info.PayloadLength))
+        {
+            instance = ModelTypeRegistry.CreateInstance<T>(openGenericType, saved);
+        }
+
         // Chosen from the instance the registered factory returned, not from the registered type: a factory may
         // hand back a byte-only serializer (or a subclass that overrides Deserialize(byte[])), and that instance
         // receives the payload as one array, under the same scopes and without running the factory or gate again.
@@ -164,8 +169,13 @@ public static class ModelLoader
         return model;
     }
 
+    /// <summary>
+    /// <see cref="LoadFromBytes{T}(byte[], string, byte[])"/> that also returns the saved scaling of an agent's observations,
+    /// and restores into <paramref name="into"/> when that is a model of the saved type. An agent saved with its options is
+    /// built from those instead.
+    /// </summary>
     internal static IModelSerializer LoadWithPreprocessing<T>(
-        byte[] data, string? licenseKey, byte[]? decryptionToken, out string? observationPipeline)
+        byte[] data, string? licenseKey, byte[]? decryptionToken, out string? observationPipeline, IModelSerializer? into = null)
     {
         observationPipeline = null;
         if (data is null)
@@ -245,7 +255,20 @@ public static class ModelLoader
         var restored = info.IsEncrypted
             ? ReinforcementLearning.Training.NormalizedAgentArtifact<T>.Unpack(openGenericType, ref payload, out observationPipeline)
             : null;
-        var model = restored ?? ModelTypeRegistry.CreateInstance<T>(openGenericType);
+        IModelSerializer model;
+        if (restored is not null)
+        {
+            model = restored;
+        }
+        else if (into is not null && IsSameModel(into.GetType(), openGenericType))
+        {
+            model = into;
+        }
+        else
+        {
+            using var saved = new MemoryStream(payload, writable: false);
+            model = ModelTypeRegistry.CreateInstance<T>(openGenericType, saved);
+        }
 
         // The persistence check already ran. The registry created the deserialization target,
         // so a network restores its saved architecture along with its fitted layers.
@@ -492,4 +515,7 @@ public static class ModelLoader
 
         return true;
     }
+
+    private static bool IsSameModel(Type supplied, Type saved)
+        => supplied == saved || (supplied.IsGenericType && supplied.GetGenericTypeDefinition() == saved);
 }

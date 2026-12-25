@@ -780,13 +780,7 @@ public static class DeserializationHelper
                 tnNumFeatures, tnDecisionDim, tnAttentionDim, tnNumSteps, tnNumShared,
                 tnNumStep, tnRelax, tnVbs, tnMomentum, tnEpsilon
             });
-            if (instance is TabNetEncoderLayer<T> tabNetEncoder &&
-                (additionalParams is null ||
-                 !additionalParams.TryGetValue(TabNetEncoderLayer<T>.StepNormalizationKey, out var stepNormalization) ||
-                 stepNormalization?.ToString() != "Separate"))
-            {
-                tabNetEncoder.ShareStepNormalization();
-            }
+            ShareTabNetStepNormalization(instance as ILayer<T>, additionalParams);
         }
         else if (genericDef == typeof(NeuralNetworks.Layers.DuelingCombinationLayer<>))
         {
@@ -1274,12 +1268,8 @@ public static class DeserializationHelper
                 ?? TryGetInt(additionalParams, "FeedForwardDimension")
                 ?? embeddingSize * 4;
 
-            var ctor = type.GetConstructor(new Type[] { typeof(int), typeof(int) });
-            if (ctor is null)
-            {
-                throw new MissingLayerCtorException("Cannot find TransformerEncoderLayer constructor with (int, int).");
-            }
-            instance = ctor.Invoke(new object[] { numHeads, feedForwardDim });
+            instance = new TransformerEncoderLayer<T>(
+                numHeads, feedForwardDim, embeddingSize: -1, exactGelu: TryGetBool(additionalParams, "exactGelu") ?? false);
 
             // Pre-resolve and allocate sublayer weights from the saved inputShape so
             // SetParameters can populate them. We need full ResolveFromShape (not just
@@ -3415,22 +3405,7 @@ public static class DeserializationHelper
             }
             instance = ctorH.Invoke(argsH);
 
-            // Zamba2's shared transformer block is added after construction; restore it before the parameters load.
-            int? sharedHeads = TryGetInt(additionalParams, "SharedAttentionHeads");
-            if (sharedHeads.HasValue)
-            {
-                var enable = type.GetMethod("EnableSharedAttention",
-                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-                    ?? throw new InvalidOperationException("HybridBlockScheduler.EnableSharedAttention not found.");
-                enable.Invoke(instance, new object[]
-                {
-                    sharedHeads.Value,
-                    TryGetInt(additionalParams, "SharedAttentionAdapterRank")
-                        ?? throw new InvalidOperationException("Missing 'SharedAttentionAdapterRank' metadata."),
-                    TryGetInt(additionalParams, "SharedAttentionFfnDimension")
-                        ?? throw new InvalidOperationException("Missing 'SharedAttentionFfnDimension' metadata."),
-                });
-            }
+            RestoreSharedAttention((NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>)instance, additionalParams);
         }
         else if (genericDef.Name == "HeterogeneousGraphLayer`1")
         {
@@ -4937,6 +4912,45 @@ public static class DeserializationHelper
             layer.ConfigureQueryPreAttentionScalar(scalar);
     }
 
+    /// <summary>Gives a TabNet encoder from a file without a normalization per step the layout that file was saved with.</summary>
+    private static void ShareTabNetStepNormalization<T>(ILayer<T>? layer, Dictionary<string, object>? additionalParams)
+    {
+        if (layer is not TabNetEncoderLayer<T> encoder) return;
+
+        const string key = TabNetEncoderLayer<T>.StepNormalizationKey;
+        object? normalization = null;
+        additionalParams?.TryGetValue(key, out normalization);
+        switch (normalization?.ToString())
+        {
+            case "Separate":
+                break;
+            case null: // A file from before the key: all its steps shared one normalization.
+            case "Shared":
+                encoder.ShareStepNormalization();
+                break;
+            default:
+                throw new InvalidOperationException(
+                    $"TabNetEncoderLayer metadata has an unknown {key} '{normalization}'; expected 'Separate' or 'Shared'.");
+        }
+    }
+
+    /// <summary>
+    /// Adds the shared transformer block of a Zamba2 schedule, which is enabled after construction, so its tensors
+    /// exist before the saved parameters load.
+    /// </summary>
+    private static void RestoreSharedAttention<T>(
+        NeuralNetworks.Layers.SSM.HybridBlockScheduler<T> scheduler,
+        Dictionary<string, object>? additionalParams)
+    {
+        if (TryGetInt(additionalParams, "SharedAttentionHeads") is not int heads) return;
+        scheduler.EnableSharedAttention(
+            heads,
+            TryGetInt(additionalParams, "SharedAttentionAdapterRank")
+                ?? throw new InvalidOperationException("Missing 'SharedAttentionAdapterRank' metadata."),
+            TryGetInt(additionalParams, "SharedAttentionFfnDimension")
+                ?? throw new InvalidOperationException("Missing 'SharedAttentionFfnDimension' metadata."));
+    }
+
     /// <summary>
     /// Restores behavior selected after construction for every generated layer factory.
     /// </summary>
@@ -4949,7 +4963,11 @@ public static class DeserializationHelper
         ILayer<T> layer,
         Dictionary<string, object>? additionalParams)
     {
+        ShareTabNetStepNormalization(layer, additionalParams);
         RestoreAttentionSinkFreeGate(layer, additionalParams);
+
+        if (layer is NeuralNetworks.Layers.SSM.HybridBlockScheduler<T> scheduler)
+            RestoreSharedAttention(scheduler, additionalParams);
 
         if (layer is NeuralNetworks.Layers.GroupedQueryAttentionLayer<T> groupedQuery)
             RestoreQueryPreAttentionScalar(groupedQuery, additionalParams);
@@ -4971,6 +4989,14 @@ public static class DeserializationHelper
         if (layer is MultiHeadAttentionLayer<T> attention)
         {
             RestoreMultiHeadAttentionConfiguration(attention, additionalParams);
+            return;
+        }
+
+        // Older checkpoints omit the layout and keep finding it from the shape.
+        if (layer is PrimaryCapsuleLayer<T> primaryCapsules)
+        {
+            primaryCapsules.InputIsChannelsFirst =
+                TryGetBool(additionalParams, nameof(PrimaryCapsuleLayer<T>.InputIsChannelsFirst)) ?? false;
             return;
         }
 
