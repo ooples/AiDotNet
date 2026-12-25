@@ -16385,16 +16385,18 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             var objective = objectives[i];
             Guard.NotNull(objective);
-            var owner = objective.Network;
             // A custom parameter provider is only valid after the objective's forward.
             // Never force a lazy initialization or claim read-only networks outside the step.
-            if (owner is null || objective.Parameters is not null || owner.HasUninitializedParameters)
-                continue;
-
-            var parameters = owner.CollectModelTrainableTensors();
-            for (int p = 0; p < parameters.Count; p++)
-                if (parameters[p].HasPendingCopyOnWritePeer)
-                    parameters[p].EnsureOwnedForDeviceWrite();
+            if (objective.Parameters is not null) continue;
+            if (objective.TrainedNetworks is { } networks)
+            {
+                foreach (var network in networks)
+                    if (!network.HasUninitializedParameters) network.OwnTrainableWeights();
+            }
+            else if (objective.Network is { HasUninitializedParameters: false } owner)
+            {
+                owner.OwnTrainableWeights();
+            }
         }
     }
 
@@ -16513,7 +16515,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             },
             static (loss, _) => loss,
             objective.Optimizer,
-            objective.Parameters,
+            objective.TrainedParameters,
             sessionPerOptimizer: true,
             eagerReason: objective.EagerReason);
     }

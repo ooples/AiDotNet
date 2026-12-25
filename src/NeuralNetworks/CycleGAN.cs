@@ -254,7 +254,7 @@ public partial class CycleGAN<T> : ImageTranslationModelLayoutBase<T>
                 Network = GeneratorAtoB,
                 Settings = $"{_options.AdversarialLoss} {_options.IdentityWeight > 0.0}",
                 Optimizer = _generatorOptimizer,
-                Parameters = () => Both(GeneratorAtoB, GeneratorBtoA),
+                TrainedNetworks = new[] { GeneratorAtoB, GeneratorBtoA },
                 OnLoss = loss => { _lastGeneratorLoss = loss; LastLoss = loss; },
             },
             new TrainingObjective<T>(new[] { a, shownA, b, shownB }, data => Engine.TensorAdd(
@@ -264,14 +264,11 @@ public partial class CycleGAN<T> : ImageTranslationModelLayoutBase<T>
                 Network = DiscriminatorA,
                 Settings = _options.AdversarialLoss.ToString(),
                 Optimizer = _discriminatorOptimizer,
-                Parameters = () => Both(DiscriminatorA, DiscriminatorB),
+                TrainedNetworks = new[] { DiscriminatorA, DiscriminatorB },
                 OnLoss = loss => _lastDiscriminatorLoss = loss,
             },
         };
     }
-
-    private static List<Tensor<T>> Both(NeuralNetworkBase<T> first, NeuralNetworkBase<T> second)
-        => first.CollectModelTrainableTensors().Concat(second.CollectModelTrainableTensors()).ToList();
 
     private static Tensor<T> Weight(double value) => TrainingObjective<T>.Weight(MathHelper.GetNumericOperations<T>().FromDouble(value));
 
