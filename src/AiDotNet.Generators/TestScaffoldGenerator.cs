@@ -19970,7 +19970,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             "DeepRitzMethod" => "energyFunctional",
             "UniversalDifferentialEquation" => "knownDynamics",
             "VariationalPINN" => "weakFormResidual",
-            "VoiceCraft" => "options.TextPhonemizer",
+            "ForwardTacotron" or "MatchaTTS" or "Piper" or "VITS" or "VITS2" or "VoiceCraft" or "YourTTS" => "options.TextPhonemizer",
+            "PointLLM" => "options.Tokenizer",
+            "WhisperModel" => "resize",
             _ => null,
         };
         if (unsavedPart is not null)

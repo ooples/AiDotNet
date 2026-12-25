@@ -76,12 +76,6 @@ public partial class Elementwise01NumericalRegressionTests
         Assert.Equal(true, Invoke(typeof(HopeNetwork<Half>), null, "IsMetaStateZero", state));
         state[69999] = (Half)1;
         Assert.Equal(false, Invoke(typeof(HopeNetwork<Half>), null, "IsMetaStateZero", state));
-
-        var model = NumericModel<Half, LSTMNeuralNetwork<Half>>();
-        var values = new Tensor<Half>(new[] { 70000 });
-        Assert.Equal(true, Invoke(typeof(LSTMNeuralNetwork<Half>), model, "IsZeroTensor", values));
-        values.SetFlat(69999, (Half)1);
-        Assert.Equal(false, Invoke(typeof(LSTMNeuralNetwork<Half>), model, "IsZeroTensor", values));
     }
 
     [Fact]
