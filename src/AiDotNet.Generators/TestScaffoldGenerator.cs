@@ -16959,6 +16959,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine();
                 sb.AppendLine("    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<double> CreateRandomTargetTensor(int[] shape, System.Random rng)");
                 sb.AppendLine("    {");
+                // AlignTTS aligns every token with at least one frame; its untrained durations can give fewer frames.
+                if (model.ClassName == "AlignTTS")
+                    sb.AppendLine("        if (shape[shape.Length - 2] < InputShape[0]) { shape = (int[])shape.Clone(); shape[shape.Length - 2] = InputShape[0]; }");
                 sb.AppendLine("        var tensor = new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(shape);");
                 sb.AppendLine("        for (int i = 0; i < tensor.Length; i++)");
                 sb.AppendLine($"            tensor[i] = {(useFloat ? "(float)" : string.Empty)}rng.NextDouble();");
