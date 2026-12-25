@@ -148,6 +148,7 @@ public static partial class CloneEngine
                 foreach (var entry in optionPlan.Entries)
                     pending.Add((entry, entry.Property.GetValue(sourceOptions)));
                 Assign(sourceOptions.GetType(), destinationOptions, pending);
+                CopyMaxGradNormOrigin(sourceOptions, destinationOptions);
             }
         }
     }
