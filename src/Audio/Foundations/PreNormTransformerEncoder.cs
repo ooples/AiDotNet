@@ -17,7 +17,8 @@ namespace AiDotNet.Audio.Foundations;
 internal sealed class PreNormTransformerEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Layer(LayerNormalizationLayer<T> AttentionNorm, DenseLayer<T> Query, DenseLayer<T> Key,
         DenseLayer<T> Value, DenseLayer<T> Output, LayerNormalizationLayer<T> FeedForwardNorm, DenseLayer<T> Intermediate,
@@ -34,7 +35,7 @@ internal sealed class PreNormTransformerEncoder<T>
     public PreNormTransformerEncoder(IEngine engine, List<LayerBase<T>> layers, int width, int count, int heads, int feedForward,
         int positionalKernel = 128, int positionalGroups = 16)
     {
-        _engine = engine ?? throw new ArgumentNullException(nameof(engine));
+        _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         if (width % heads != 0) throw new ArgumentException($"The width {width} must divide into {heads} heads.");
         if (width % positionalGroups != 0) throw new ArgumentException($"The width {width} must divide into {positionalGroups} positional groups.");
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>

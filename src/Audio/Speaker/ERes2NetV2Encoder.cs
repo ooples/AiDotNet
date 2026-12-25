@@ -19,7 +19,8 @@ namespace AiDotNet.Audio.Speaker;
 internal sealed class ERes2NetV2Encoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _channels, _baseWidth, _scale, _expansion;
     private readonly int[] _blocks;
     private readonly Dictionary<string, Tensor<T>> _weights = new(StringComparer.Ordinal);
@@ -46,7 +47,7 @@ internal sealed class ERes2NetV2Encoder<T>
     internal ERes2NetV2Encoder(IEngine engine, AiDotNet.ModelLoading.TorchTensorSource read, int channels = 64, int baseWidth = 24, int scale = 4,
         int expansion = 4, int[]? blocks = null, Random? initialization = null)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _initialization = initialization;
         _channels = channels;
         _baseWidth = baseWidth;

@@ -490,15 +490,10 @@ public class Bucket3_QualityOfLifeTests : ConfigureMethodTestBase
     }
 
     /// <summary>
-    /// ConfigureModelRegistry with temp directory. <strong>Currently fails:</strong>
-    /// <c>BuildAsync</c> calls <c>ModelRegistry.CreateModelVersion</c> on a model name
-    /// that was never registered with <c>RegisterModel</c> first. The registry path
-    /// throws <c>ArgumentException: Model '...' not found in registry</c>. This is
-    /// an upstream API contract bug — either <c>BuildAsync</c> must call
-    /// <c>RegisterModel</c> first, or <c>ModelRegistry.CreateModelVersion</c>
-    /// should upsert. Filed as test-discovered bug.
+    /// ConfigureModelRegistry with temp directory: <c>BuildAsync</c> must register the model name before it
+    /// creates a version of it, which the registry refuses for an unknown name.
     /// </summary>
-    [Fact(Skip = "Upstream bug discovered by this test: AiModelBuilder.BuildAsync calls ModelRegistry.CreateModelVersion without first calling RegisterModel — throws ArgumentException. Needs upstream fix in AiModelBuilder.BuildSupervisedInternalAsync.")]
+    [Fact(Timeout = 60_000)]
     [Trait("category", "integration-configure-method")]
     public async Task ConfigureModelRegistry_TempDir_ProducesNonDegenerateOutput()
     {

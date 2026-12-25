@@ -170,6 +170,11 @@ public partial class DiffSeg<T> : Common.SemanticSegmentationBase<T>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
+        // The saved options carry single values, not lists. Files of earlier releases keep the thresholds of the instance.
+        state.DeclareDoubleVector("DiffSeg.KlThresholds",
+            () => _options is null ? null : new Vector<double>(_options.KlThresholds),
+            value => { if (value is not null && _options is not null) _options.KlThresholds = value.ToArray(); });
+        state.ResetWhenAbsent("DiffSeg.KlThresholds", () => { });
         state.DeclareDoubleVector("DiffSegNetwork.NullPrompt",
             () => _network is null ? null : new Vector<double>(_network.NullPrompt.Cast<double>().ToArray()),
             value =>

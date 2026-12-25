@@ -21,14 +21,15 @@ namespace AiDotNet.ComputerVision.Segmentation.Common;
 /// </remarks>
 internal sealed class BiAttentionFusionBlock<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _embed;
     private readonly int _heads;
 
     public BiAttentionFusionBlock(IEngine engine, List<LayerBase<T>> layers, int visualDim, int textDim, int embedDim, int heads)
     {
         if (embedDim % heads != 0) throw new ArgumentException("The fusion heads must divide the fusion width.", nameof(heads));
-        _engine = engine;
+        _constructionEngine = engine;
         _embed = embedDim;
         _heads = heads;
         VisualDim = visualDim;
@@ -229,11 +230,12 @@ internal sealed class PromptTokens<T>
 /// </summary>
 internal sealed class PromptRetrievalHead<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public PromptRetrievalHead(IEngine engine, List<ILayer<T>> layers, int dim, int textDim)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Dim = dim;
         TextDim = textDim;
         TextProjection = new DenseLayer<T>(dim);

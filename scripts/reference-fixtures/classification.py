@@ -278,14 +278,9 @@ def fit_predict(spec: Spec, expr: str, data, seed=None) -> Fitted:
                 proba = np.column_stack([p[:, 1] for p in proba])
             return Fitted(proba.argmax(axis=1), proba)
         if spec.adapter == "ordinal_ridge":
-            # Immediate-threshold ordinal ridge: ridge regression on the ordered labels, thresholds at the midpoints
-            # between consecutive class means of the fitted training values, and the class is the number of
-            # thresholds a prediction exceeds.
+            # The nearest grade to a ridge regression on the grades 0..K-1: mord's OrdinalRidge.predict.
             est.fit(Xtr, ytr)
-            fitted = est.predict(Xtr)
-            means = np.array([fitted[ytr == c].mean() for c in range(data["classes"])])
-            thresholds = (means[:-1] + means[1:]) / 2
-            labels = (est.predict(Xte)[:, None] > thresholds[None, :]).sum(axis=1)
+            labels = np.clip(np.round(est.predict(Xte)), 0, data["classes"] - 1).astype(int)
             return Fitted(labels, None)
     raise ValueError(spec.adapter)
 
@@ -620,8 +615,8 @@ spec(fixture="OrdinalRidgeRegression", aidotnet_type=T("Ordinal", "OrdinalRidgeR
      alternatives=["sklearn.linear_model.Ridge(alpha=1.0, solver='cholesky')",
                    "sklearn.linear_model.Ridge(alpha=1.0, solver='svd')"],
      alternatives_reason="Cholesky and SVD solve the same ridge system.",
-     no_probabilities="Immediate-threshold ordinal ridge regression defines no class probabilities in its "
-                      "reference (Frank & Hall's thresholded regression); labels are compared.")
+     no_probabilities="A ridge regression with borders between the grades defines no class probabilities; labels "
+                      "are compared.")
 
 # Semi-supervised
 spec(fixture="LabelPropagation", aidotnet_type=T("SemiSupervised", "LabelPropagation"),

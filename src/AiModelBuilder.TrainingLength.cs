@@ -92,7 +92,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _restoreTrainingLength = () =>
             {
                 options.ConfiguredMaxIterations = null;
-                // Restoring the best epoch gives the optimizer new options, saved while this length applied.
+                // A model restored from its saved form has new optimizer options, saved while this length applied.
                 if (trained?.GetOptions() is { } current) current.ConfiguredMaxIterations = null;
             };
             return recipe.Epochs > 0 ? null : recipe.TrainingSteps;
@@ -122,6 +122,39 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     private static long StepsPerEpoch(long samples, int batchSize)
         => samples <= 0 ? 0 : (samples + Math.Max(1, batchSize) - 1) / Math.Max(1, batchSize);
+
+    private Action? _restoreFitnessCalculator;
+
+    /// <summary>
+    /// Makes the optimizer score with the calculator given to <see cref="ConfigureFitnessCalculator"/>, which wins over
+    /// the one on its options, until the build ends.
+    /// </summary>
+    private void ApplyConfiguredFitnessCalculator(IOptimizer<T, TInput, TOutput> optimizer)
+    {
+        if (_trainingCore.FitnessCalculator is not { } calculator) return;
+        if (UnwrapOptimizer(optimizer) is not { } scoring)
+        {
+            ReportUnusedFitnessCalculator($"{optimizer.GetType().Name} scores models by a rule of its own");
+            return;
+        }
+
+        _restoreFitnessCalculator?.Invoke();
+        _restoreFitnessCalculator = scoring.UseFitnessCalculator(calculator);
+    }
+
+    private static OptimizerBase<T, TInput, TOutput>? UnwrapOptimizer(IOptimizer<T, TInput, TOutput>? optimizer)
+    {
+        while (optimizer is DistributedTraining.IShardedOptimizer<T, TInput, TOutput> sharded) optimizer = sharded.WrappedOptimizer;
+        return optimizer as OptimizerBase<T, TInput, TOutput>;
+    }
+
+    /// <summary>Says that a configured fitness calculator does not decide the best epoch, and what does.</summary>
+    private void ReportUnusedFitnessCalculator(string rule, OptimizationAlgorithmOptions<T, TInput, TOutput>? options = null)
+    {
+        var calculator = _trainingCore.FitnessCalculator ?? (options ?? _optimizer?.GetOptions())?.FitnessCalculator;
+        if (calculator is not null && calculator is not FitnessCalculators.DefaultFitnessCalculator<T, TInput, TOutput>)
+            _trainingNotices.Add($"The configured {calculator.GetType().Name.Split('`')[0]} was not used: {rule}.");
+    }
 
     /// <summary>
     /// Why the weights of the best epoch cannot be returned for the configured build, or null when they can.
@@ -182,20 +215,24 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _evaluationData = evaluationData;
             _epochBridge = epochBridge;
             _validationLoss = validationLoss;
+            if (validationLoss is not null)
+                builder.ReportUnusedFitnessCalculator("this training compares its epochs by the loss on the held-out data", optimizer?.GetOptions());
             _lastEpochReason = _optimizer is null
                 ? "its optimizer does not score epochs."
                 : builder.NoBestEpochReason(
                     _optimizer.GetOptions(),
                     validationLoss is not null || evaluationData is not null && HasRows(evaluationData.XValidation));
-            _bestEpoch = _lastEpochReason is null ? new BestEpoch() : null;
+            _bestEpoch = _lastEpochReason is null ? new BestEpoch(model) : null;
         }
 
         /// <summary>Ends an epoch.</summary>
         /// <param name="epoch">The epoch, counted from 0.</param>
-        /// <param name="meanLoss">The mean of the epoch's batch losses.</param>
-        /// <param name="reportedLoss">The loss for callbacks and the monitor, read only when there are any.</param>
+        /// <param name="meanLoss">
+        /// The mean of the epoch's batch losses, also what callbacks and the monitor get: a pass over the training data only
+        /// to report a number would cost a good part of another epoch.
+        /// </param>
         /// <returns>Whether training goes on.</returns>
-        public bool EndEpoch(int epoch, T meanLoss, Func<T> reportedLoss)
+        public bool EndEpoch(int epoch, T meanLoss)
         {
             _lastEpoch = epoch + 1;
             _trainee.EndTrainingEpoch(meanLoss);
@@ -203,7 +240,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // The optimizer's own loop does not run here, so its scoring and early stopping are applied before a
             // callback can end the run on an epoch that was never compared.
             bool stop = _optimizer is not null && _trainee.HasValidationScore && Score(_optimizer, epoch);
-            return (_epochBridge is null || _epochBridge.OnEpoch(epoch, reportedLoss())) && !stop;
+            return (_epochBridge is null || _epochBridge.OnEpoch(epoch, meanLoss)) && !stop;
         }
 
         private bool Score(OptimizerBase<T, TInput, TOutput> optimizer, int epoch)
@@ -212,14 +249,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 if (_bestEpoch is null && !optimizer.GetOptions().UseEarlyStopping) return false;
                 T loss = _validationLoss();
-                _bestEpoch?.Offer(
-                    _lastEpoch, MathHelper.GetNumericOperations<T>().ToDouble(loss), () => SnapshotModelState(_model));
+                _bestEpoch?.Offer(_lastEpoch, MathHelper.GetNumericOperations<T>().ToDouble(loss), _model);
                 return OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(optimizer, epoch, () => loss);
             }
 
             return _evaluationData is not null && optimizer.RecordEpochAndCheckEarlyStopping(
                 epoch, _model, _evaluationData,
-                _bestEpoch is null ? null : () => _bestEpoch.Keep(_lastEpoch, () => SnapshotModelState(_model)));
+                _bestEpoch is null ? null : () => _bestEpoch.Keep(_lastEpoch, _model));
         }
 
         /// <summary>Leaves the model in the state of the epoch the build returns, and reports which one that is.</summary>
@@ -227,7 +263,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             if (_bestEpoch is { Epoch: > 0 })
             {
-                _bestEpoch.Restore(_model, _lastEpoch);
+                _bestEpoch.Restore(_lastEpoch);
                 _builder._returnedEpoch = _bestEpoch.Epoch;
             }
             else if (_lastEpoch > 0)
@@ -241,32 +277,156 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private sealed class BestEpoch
     {
         private double _loss = double.PositiveInfinity;
-        private byte[]? _state;
+        private ModelStateCopy _state;
+
+        /// <param name="model">The model about to be trained.</param>
+        /// <exception cref="InvalidOperationException">The model's state could not be put back after training.</exception>
+        public BestEpoch(IFullModel<T, TInput, TOutput> model)
+        {
+            ModelStateCopy.EnsureRestorable(model);
+            _state = new ModelStateCopy(model);
+        }
 
         /// <summary>The best epoch, counted from 1, or 0 when no epoch had a finite score.</summary>
         public int Epoch { get; private set; }
 
         /// <summary>Keeps the state when <paramref name="loss"/> is the lowest so far.</summary>
-        public void Offer(int epoch, double loss, Func<byte[]> snapshot)
+        /// <param name="epoch">The epoch, counted from 1.</param>
+        /// <param name="loss">Its validation loss.</param>
+        /// <param name="model">The model as the epoch left it.</param>
+        /// <param name="averaged">The averaged weights the loss was measured with, or null for the model's own.</param>
+        public void Offer(int epoch, double loss, IFullModel<T, TInput, TOutput> model, VisionLanguage.EmaTeacher<T>? averaged = null)
         {
             if (double.IsNaN(loss) || double.IsInfinity(loss) || loss >= _loss) return;
-            Keep(epoch, snapshot);
+            Keep(epoch, model, averaged);
             _loss = loss;
         }
 
         /// <summary>Keeps the state of an epoch the caller found to be the best so far.</summary>
-        public void Keep(int epoch, Func<byte[]> snapshot)
+        public void Keep(int epoch, IFullModel<T, TInput, TOutput> model, VisionLanguage.EmaTeacher<T>? averaged = null)
         {
-            // The whole serialized state, not only the parameters: running statistics change in training too.
-            _state = snapshot();
+            if (!ReferenceEquals(_state.Model, model)) _state = new ModelStateCopy(model);
+            if (averaged is null)
+            {
+                _state.Capture();
+            }
+            else
+            {
+                averaged.Run(() =>
+                {
+                    _state.Capture();
+                    return true;
+                });
+            }
+
             Epoch = epoch;
         }
 
         /// <summary>Puts the best epoch's state back unless the model still holds it.</summary>
-        public void Restore(IFullModel<T, TInput, TOutput> model, int lastEpoch)
+        public void Restore(int lastEpoch)
         {
-            if (_state is not null && Epoch != lastEpoch) RestoreModelState(model, _state);
-            _state = null;
+            if (Epoch > 0 && Epoch != lastEpoch) _state.Restore();
+            _state = new ModelStateCopy(_state.Model);
+        }
+    }
+
+    /// <summary>
+    /// One copy of a model's whole state: not only the parameters, because running statistics change in training too.
+    /// </summary>
+    /// <remarks>
+    /// A network's weights and buffers are written back into the live network, which rebuilds nothing. Any other model
+    /// goes through its own saved form, inside an internal persistence scope: a copy for the best epoch is not a user
+    /// save, so it does not need the ModelSave capability.
+    /// </remarks>
+    private sealed class ModelStateCopy
+    {
+        private readonly AiDotNet.Training.TrainedStateCopy<T>? _network;
+        private byte[]? _saved;
+
+        public ModelStateCopy(IFullModel<T, TInput, TOutput> model)
+        {
+            Model = model;
+            if (model is NeuralNetworks.NeuralNetworkBase<T> network) _network = new AiDotNet.Training.TrainedStateCopy<T>(network);
+        }
+
+        public IFullModel<T, TInput, TOutput> Model { get; }
+
+        /// <summary>Keeps the model's current state in place of the one kept before.</summary>
+        public void Capture()
+        {
+            if (_network is not null)
+            {
+                _network.Capture();
+                return;
+            }
+
+            _saved = null;
+            _saved = Save(Model);
+        }
+
+        /// <summary>Puts the kept state back into the model.</summary>
+        public void Restore()
+        {
+            if (_network is not null)
+            {
+                _network.Restore();
+                return;
+            }
+
+            Load(Model, _saved ?? throw new InvalidOperationException("No state of the model was kept."));
+        }
+
+        /// <summary>Finds, before training, a model whose state could not be put back afterwards.</summary>
+        /// <remarks>
+        /// A model that is no network is tried on a copy, so the one to be trained stays as it is. Only a refusal counts:
+        /// a model that cannot be saved or copied until it is trained says so with other errors.
+        /// </remarks>
+        /// <exception cref="InvalidOperationException">Such a part exists; the message names it and the ways out.</exception>
+        public static void EnsureRestorable(IFullModel<T, TInput, TOutput> model)
+        {
+            if (model is NeuralNetworks.NeuralNetworkBase<T> network)
+            {
+                AiDotNet.Training.TrainedStateCopy<T>.EnsureRestorable(network);
+                return;
+            }
+
+            // Building the copy must not use up the seeds of layers the model has yet to draw.
+            var scope = NeuralNetworks.Layers.LayerInitializationSeedScope.CaptureScope();
+            IFullModel<T, TInput, TOutput>? copy = null;
+            try
+            {
+                copy = model.DeepCopy();
+                Load(copy, Save(copy));
+            }
+            catch (Exception ex) when (ex is NotSupportedException or NotImplementedException)
+            {
+                throw AiDotNet.Training.TrainedStateCopy<T>.NotRestorable($"the state of {ModelName(model)}", ex);
+            }
+            catch (Exception ex)
+            {
+                Trace.TraceInformation($"[AiDotNet] {ModelName(model)} could not be tried before training: {ex.Message}");
+            }
+            finally
+            {
+                NeuralNetworks.Layers.LayerInitializationSeedScope.RestoreScope(scope);
+                if (!ReferenceEquals(copy, model)) (copy as IDisposable)?.Dispose();
+            }
+        }
+
+        private static byte[] Save(IFullModel<T, TInput, TOutput> model)
+        {
+            using (ModelPersistenceGuard.InternalOperation())
+            {
+                return model.Serialize();
+            }
+        }
+
+        private static void Load(IFullModel<T, TInput, TOutput> model, byte[] state)
+        {
+            using (ModelPersistenceGuard.InternalOperation())
+            {
+                model.Deserialize(state);
+            }
         }
     }
 }

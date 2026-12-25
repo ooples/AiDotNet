@@ -65,12 +65,21 @@ namespace AiDotNet.Regression;
 public partial class SuperLearner<T> : NonLinearRegressionBase<T>
 {
     /// <summary>
-    /// Initializes a new instance with a default base model.
+    /// Initializes a new instance with three different kinds of base models: ridge regression, a random forest and
+    /// histogram gradient boosting.
     /// </summary>
     public SuperLearner()
-        : this(new IFullModel<T, Matrix<T>, Vector<T>>[] { new AiDotNet.Regression.RidgeRegression<T>() })
+        : this(new IFullModel<T, Matrix<T>, Vector<T>>[]
+        {
+            new RidgeRegression<T>(), new RandomForestRegression<T>(), new HistGradientBoostingRegression<T>()
+        })
     {
+        _defaultModels = true;
     }
+
+    // True when the base models are this model's own, which then follow its seed.
+    [Scratch]
+    private readonly bool _defaultModels;
 
     /// <summary>
     /// Base models in the library.
@@ -174,6 +183,8 @@ public partial class SuperLearner<T> : NonLinearRegressionBase<T>
                 + $"or Lasso, as scikit-learn's StackingRegressor with passthrough=True); {_options.MetaLearnerType} "
                 + "combines the base models with weights that sum to one and has no coefficient for a raw feature.");
         }
+
+        if (_defaultModels) AiDotNet.Classification.Meta.DefaultMembers.PassSeed<T>(_baseModels, _options.Seed);
 
         // Generate cross-validation fold indices
         var foldIndices = GenerateFoldIndices(y);

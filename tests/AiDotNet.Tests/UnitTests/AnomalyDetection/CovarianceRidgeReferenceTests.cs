@@ -1,3 +1,4 @@
+using AiDotNet.AnomalyDetection.Linear;
 using AiDotNet.AnomalyDetection.Probabilistic;
 using AiDotNet.AnomalyDetection.Statistical;
 using AiDotNet.LinearAlgebra;
@@ -12,7 +13,7 @@ namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
 /// 1e-6 * I ridge to the covariance before inverting it. On UCI Seeds (210 x 7, ReferenceData/seeds.csv) the
 /// smallest covariance eigenvalue is 3.0e-5, so the ridge moved ChiSquare's squared Mahalanobis distances by up to
 /// 2.7% (row 53) and EllipticEnvelope's distances by up to 5.6% (row 112). scikit-learn's EmpiricalCovariance,
-/// MinCovDet and EllipticEnvelope add no ridge; a singular covariance now throws instead of being patched.
+/// MinCovDet and EllipticEnvelope add no ridge; a singular covariance is never patched with one.
 /// EllipticEnvelope's scikit-learn parity (it is MinCovDet) is checked in EllipticEnvelopeDetectorReferenceTests.
 /// </summary>
 public class CovarianceRidgeReferenceTests
@@ -93,6 +94,32 @@ public class CovarianceRidgeReferenceTests
         var x = new Matrix<double>(data);
         Assert.Contains("singular", Assert.Throws<InvalidOperationException>(() => new ChiSquareDetector<double>().Fit(x)).Message);
         Assert.Contains("singular", Assert.Throws<InvalidOperationException>(() => new BayesianDetector<double>().Fit(x)).Message);
+    }
+
+    /// <summary>
+    /// The third column is 0 in three of four rows, so the half of the rows that the estimate picks can have no spread in it.
+    /// scikit-learn's MinCovDet then takes the pseudo-inverse, and the far row is still found.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task RobustCovariance_MostlyConstantColumn_FitsAndFindsTheFarRow()
+    {
+        await Task.Yield();
+        var data = new double[41, 3];
+        for (int i = 0; i < 40; i++)
+        {
+            data[i, 0] = Math.Sin(1.7 * i);
+            data[i, 1] = Math.Cos(2.9 * i);
+            data[i, 2] = i % 4 == 0 ? 1 + (0.1 * (i % 3)) : 0;
+        }
+
+        (data[40, 0], data[40, 1], data[40, 2]) = (12.0, -9.0, 0.0);
+        var x = new Matrix<double>(data);
+        var detector = new EllipticEnvelopeDetector<double>();
+        detector.Fit(x);
+        var scores = detector.ScoreAnomalies(x).ToArray();
+        Assert.All(scores, score => Assert.False(double.IsNaN(score) || double.IsInfinity(score)));
+        Assert.Equal(40, Array.IndexOf(scores, scores.Max()));
+        Assert.Equal(-1.0, detector.Predict(x)[40]);
     }
 
     private static Matrix<double> QueryMatrix()

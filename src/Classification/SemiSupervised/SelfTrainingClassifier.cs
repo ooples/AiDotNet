@@ -89,11 +89,33 @@ public partial class SelfTrainingClassifier<T> : SemiSupervisedClassifierBase<T>
     private SelectionCriterion _selectionCriterion;
 
     /// <summary>
-    /// Initializes a new instance with default settings using Gaussian Naive Bayes as the base classifier.
+    /// Initializes a new instance with default settings using a random forest as the base classifier.
     /// </summary>
     public SelfTrainingClassifier()
-        : this(new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>())
+        : this(AiDotNet.Classification.Meta.DefaultMembers.Forest<T>(null))
     {
+        _defaultMember = true;
+    }
+
+    // True when the base classifier is this model's own, which then follows its seed.
+    [Scratch]
+    private readonly bool _defaultMember;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The base classifier is saved with its type. Earlier files hold its state alone, in an entry that is still read:
+    /// a model that chooses its own base classifier chose Gaussian naive Bayes when those were written.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ReadOnlyFromLegacyPayloads("SelfTrainingClassifier._baseClassifier");
+        state.DeclareChild<IClassifier<T>>(
+            "SelfTrainingClassifier.BaseModel", () => _baseClassifier, model => { if (model is not null) _baseClassifier = model; });
+        state.ResetWhenAbsent("SelfTrainingClassifier.BaseModel", () =>
+        {
+            if (_defaultMember) _baseClassifier = new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>();
+        });
     }
 
     /// <summary>
@@ -225,6 +247,8 @@ public partial class SelfTrainingClassifier<T> : SemiSupervisedClassifierBase<T>
     /// </remarks>
     protected override void TrainSemiSupervisedCore(Matrix<T> labeledX, Vector<T> labeledY, Matrix<T> unlabeledX)
     {
+        if (_defaultMember) AiDotNet.Classification.Meta.DefaultMembers.PassSeed<T>(new[] { _baseClassifier }, Options.Seed);
+
         // The growing training set: the labeled data plus every pseudo-labeled row added so far.
         var engine = AiDotNetEngine.Current;
         var unlabeled = Tensor<T>.FromMatrix(unlabeledX);
@@ -450,6 +474,7 @@ public partial class SelfTrainingClassifier<T> : SemiSupervisedClassifierBase<T>
     /// </summary>
     protected override void TrainSupervisedCore(Matrix<T> x, Vector<T> y)
     {
+        if (_defaultMember) AiDotNet.Classification.Meta.DefaultMembers.PassSeed<T>(new[] { _baseClassifier }, Options.Seed);
         _baseClassifier.Train(x, y);
     }
 
@@ -466,7 +491,8 @@ public partial class SelfTrainingClassifier<T> : SemiSupervisedClassifierBase<T>
     /// </summary>
     private Vector<T> PackParameters()
     {
-        return ((IParameterizable<T, Matrix<T>, Vector<T>>)_baseClassifier).GetParameters();
+        // Trees, forests and other classifiers without a parameter vector have none to give.
+        return _baseClassifier is IParameterizable<T, Matrix<T>, Vector<T>> model ? model.GetParameters() : new Vector<T>(0);
     }
 
     /// <summary>
@@ -475,7 +501,9 @@ public partial class SelfTrainingClassifier<T> : SemiSupervisedClassifierBase<T>
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
         var newClassifier = new SelfTrainingClassifier<T>(
-            (IClassifier<T>)((IParameterizable<T, Matrix<T>, Vector<T>>)_baseClassifier).WithParameters(parameters),
+            _baseClassifier is IParameterizable<T, Matrix<T>, Vector<T>> model
+                ? (IClassifier<T>)model.WithParameters(parameters)
+                : throw NotSupported("a parameter vector"),
             _confidenceThreshold,
             _maxIterations,
             _maxSamplesPerIteration,
@@ -496,7 +524,10 @@ public partial class SelfTrainingClassifier<T> : SemiSupervisedClassifierBase<T>
     /// </summary>
     private void UnpackParameters(Vector<T> parameters)
     {
-        ((IParameterizable<T, Matrix<T>, Vector<T>>)_baseClassifier).SetParameters(parameters);
+        if (_baseClassifier is IParameterizable<T, Matrix<T>, Vector<T>> model)
+            model.SetParameters(parameters);
+        else if (parameters.Length > 0)
+            throw NotSupported("a parameter vector");
     }
 
     /// <summary>
@@ -504,7 +535,7 @@ public partial class SelfTrainingClassifier<T> : SemiSupervisedClassifierBase<T>
     /// </summary>
     public Vector<T> ComputeGradients(Matrix<T> input, Vector<T> target, ILossFunction<T>? lossFunction = null)
     {
-        return ((IGradientComputable<T, Matrix<T>, Vector<T>>)_baseClassifier).ComputeGradients(input, target, lossFunction ?? DefaultLossFunction);
+        return (_baseClassifier as IGradientComputable<T, Matrix<T>, Vector<T>> ?? throw NotSupported("gradients")).ComputeGradients(input, target, lossFunction ?? DefaultLossFunction);
     }
 
     /// <summary>
@@ -512,6 +543,9 @@ public partial class SelfTrainingClassifier<T> : SemiSupervisedClassifierBase<T>
     /// </summary>
     public void ApplyGradients(Vector<T> gradients, T learningRate)
     {
-        ((IGradientComputable<T, Matrix<T>, Vector<T>>)_baseClassifier).ApplyGradients(gradients, learningRate);
+        (_baseClassifier as IGradientComputable<T, Matrix<T>, Vector<T>> ?? throw NotSupported("gradients")).ApplyGradients(gradients, learningRate);
     }
+
+    private NotSupportedException NotSupported(string what)
+        => new($"The base classifier {_baseClassifier.GetType().Name} does not support {what}. Pass one that does, such as GaussianNaiveBayes.");
 }

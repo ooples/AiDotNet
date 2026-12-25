@@ -59,6 +59,8 @@ public partial class StandardGeneticAlgorithm<T, TInput, TOutput> :
             // Get model parameters - if insufficient (untrained model), determine correct dimensions
             var parameters = InterfaceGuard.Parameterizable(model).GetParameters();
 
+            bool hasOwnParameters = parameters.Length > 0;
+
             // Check if model is untrained by comparing parameter count to input dimensions
             // Different model types have different parameter requirements:
             // - VectorModel: parameters = features only (no intercept)
@@ -81,6 +83,7 @@ public partial class StandardGeneticAlgorithm<T, TInput, TOutput> :
                     int interceptCount = parameters.Length;
                     int expectedParameterCount = inputDimensions + interceptCount;
                     parameters = new Vector<T>((int)(expectedParameterCount));
+                    hasOwnParameters = false;
                 }
             }
             else if (parameters.Length == 0)
@@ -90,8 +93,13 @@ public partial class StandardGeneticAlgorithm<T, TInput, TOutput> :
                 parameters = new Vector<T>(1);
             }
 
-            // Initialize parameters based on the initialization method
-            InitializeParameters(parameters, model, initializationMethod);
+            // The first individual keeps the parameters of a model that has them, so the search starts no worse than the
+            // model it was given. The others are initialized based on the initialization method.
+            if (i > 0 || !hasOwnParameters)
+            {
+                InitializeParameters(parameters, model, initializationMethod);
+            }
+
             model = InterfaceGuard.Parameterizable(model).WithParameters(parameters);
 
             // Convert model to a ModelIndividual

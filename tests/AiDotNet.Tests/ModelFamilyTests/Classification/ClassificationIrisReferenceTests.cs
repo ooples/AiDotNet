@@ -65,7 +65,7 @@ public class ClassificationIrisReferenceTests
     {
         await Task.Yield();
         var reference = (JObject)Fixture.Value["OneVsRestClassifier"]!;
-        var model = new OneVsRestClassifier<double>();
+        var model = new OneVsRestClassifier<double>(() => new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<double>());
         model.Train(Matrix("trainX"), new Vector<double>(Doubles(Fixture.Value["trainY"]!)));
         var testX = Matrix("testX");
 

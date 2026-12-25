@@ -17,13 +17,14 @@ namespace AiDotNet.Audio.Speaker;
 internal sealed class WeSpeakerResNet<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly KaldiFbank<T> _fbank;
 
     public WeSpeakerResNet(IEngine engine, List<LayerBase<T>> layers, int[]? blocks = null, int channels = 32, int melBins = 80,
         int embedding = 256, double waveScale = 32768.0)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         blocks ??= new[] { 3, 4, 6, 3 };
         if (blocks.Length != 4) throw new ArgumentException("A WeSpeaker ResNet has four stages.", nameof(blocks));
         if (melBins % 8 != 0) throw new ArgumentException("The stages halve the mel axis three times; use a multiple of 8.", nameof(melBins));

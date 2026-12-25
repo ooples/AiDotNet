@@ -1,4 +1,5 @@
 using AiDotNet.Audio.Foundations;
+using AiDotNet.Audio.SpeechRecognition;
 using AiDotNet.Interfaces;
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Models;
@@ -41,8 +42,8 @@ public class WarmupNeverStartsAtZeroTests
         return property?.GetValue(options) as ILearningRateScheduler;
     }
 
-    private static Wav2Vec2<double> Model()
-        => new(new NeuralNetworkArchitecture<double>(inputFeatures: 1, outputSize: 32));
+    private static Wav2Vec2Model<double> Model()
+        => new(new NeuralNetworkArchitecture<double>(inputFeatures: 1, outputSize: 32), new AiDotNet.Models.Options.Wav2Vec2ModelOptions { HiddenDim = 16, NumTransformerLayers = 1, NumHeads = 2, FfDim = 32, FeatureEncoderDim = 8, Pretraining = new() });
 
     [Fact]
     public void ADeclaredWarmupHasAPositiveRateOnItsFirstStep()

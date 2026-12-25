@@ -13,7 +13,8 @@ namespace AiDotNet.VisionLanguage.Grounding;
 internal sealed class CrossScaleFusion<T>
 {
     private const int BlocksPerStage = 3;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers;
     private readonly int _dim;
     private readonly List<ConvNorm> _lateral = new(), _downsample = new();
@@ -27,7 +28,7 @@ internal sealed class CrossScaleFusion<T>
     public CrossScaleFusion(IEngine engine, List<LayerBase<T>> layers, int dim, int levels)
     {
         if (levels < 2) throw new ArgumentOutOfRangeException(nameof(levels), "Cross-scale fusion needs at least two feature levels.");
-        _engine = engine;
+        _constructionEngine = engine;
         _layers = layers;
         _dim = dim;
         for (int i = 0; i < levels - 1; i++)
