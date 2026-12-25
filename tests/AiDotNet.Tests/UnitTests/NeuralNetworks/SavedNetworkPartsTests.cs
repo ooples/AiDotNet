@@ -77,7 +77,7 @@ public class SavedNetworkPartsTests
         {
             result.SaveModel(path);
             // Earlier releases described the network itself where its type is named now.
-            var file = JObject.Parse(Encoding.UTF8.GetString(CompressionHelper.DecompressIfNeeded(File.ReadAllBytes(path))));
+            var file = JObject.Parse(System.Text.Encoding.UTF8.GetString(CompressionHelper.DecompressIfNeeded(File.ReadAllBytes(path))));
             var best = Assert.IsType<JObject>(file.SelectToken("OptimizationResult.BestSolution"));
             Assert.Contains("SavedNetworkReference", best["$type"]?.ToString() ?? string.Empty, StringComparison.Ordinal);
             best.Replace(new JObject { ["$type"] = $"{type.FullName}, {type.Assembly.GetName().Name}", ["SupportsTraining"] = true });
