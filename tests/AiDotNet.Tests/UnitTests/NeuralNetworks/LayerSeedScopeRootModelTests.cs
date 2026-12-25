@@ -138,6 +138,10 @@ public class LayerSeedScopeRootModelTests
         // The base resets and then invokes the builder: armed. A base that invokes it first is caught.
         Assert.Null(analysis.FirstLayerBeforeScopeReset(typeof(HandsBuilderToArmedBase).GetConstructors().Single()));
         Assert.Equal("DenseLayer`1", analysis.FirstLayerBeforeScopeReset(typeof(HandsBuilderToUnarmedBase).GetConstructors().Single()));
+
+        // So is a base that lets a helper invoke it first, and an object on the way to the base that invokes it.
+        Assert.Equal("DenseLayer`1", analysis.FirstLayerBeforeScopeReset(typeof(HandsBuilderToHelperFirstBase).GetConstructors().Single()));
+        Assert.Equal("DenseLayer`1", analysis.FirstLayerBeforeScopeReset(typeof(HandsBuilderToEagerObject).GetConstructors().Single()));
     }
 
     [Fact]
@@ -298,6 +302,43 @@ public class LayerSeedScopeRootModelTests
     private sealed class HandsBuilderToArmedBase : InvokesAfterReset
     {
         public HandsBuilderToArmedBase(int width) : base(() => new DenseLayer<double>(width)) { }
+    }
+
+    private abstract class LetsAHelperInvokeBeforeReset
+    {
+        protected LetsAHelperInvokeBeforeReset(Func<object> build)
+        {
+            Run(build);
+            LayerInitializationSeedScope.ResetForModelConstruction(1);
+            _ = build();
+        }
+
+        private static void Run(Func<object> build) => _ = build();
+    }
+
+    private sealed class HandsBuilderToHelperFirstBase : LetsAHelperInvokeBeforeReset
+    {
+        public HandsBuilderToHelperFirstBase(int width) : base(() => new DenseLayer<double>(width)) { }
+    }
+
+    private sealed class Eager
+    {
+        public Eager(Func<object> build) => _ = build();
+    }
+
+    private abstract class TakesAnObjectAndABuilder
+    {
+        protected TakesAnObjectAndABuilder(Eager eager, Func<object> build)
+        {
+            _ = eager;
+            LayerInitializationSeedScope.ResetForModelConstruction(1);
+            _ = build();
+        }
+    }
+
+    private sealed class HandsBuilderToEagerObject : TakesAnObjectAndABuilder
+    {
+        public HandsBuilderToEagerObject(int width) : base(new Eager(() => new DenseLayer<double>(width)), () => new object()) { }
     }
 
     private abstract class InvokesBeforeReset

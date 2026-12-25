@@ -321,7 +321,7 @@ internal sealed class SeedScopeAnalysis
     }
 
     // Whether the delegate loaded at index goes to a base(...) or this(...) constructor that invokes its delegates, and
-    // only once the scope is armed. The next call that is not a constructor of the delegate itself takes it.
+    // only once the scope is armed. The next call or new object that is not a delegate takes it.
     private bool HandedToArmedBaseConstructor(MethodBase method, Instruction[] code, int index, Type root)
     {
         if (!method.IsConstructor) return false;
@@ -329,6 +329,12 @@ internal sealed class SeedScopeAnalysis
         {
             var op = code[i].OpCode;
             if (op == OpCodes.Callvirt) return false;
+            if (op == OpCodes.Newobj)
+            {
+                if (Resolve(method, code[i].Token)?.DeclaringType is { } created && typeof(Delegate).IsAssignableFrom(created)) continue;
+                return false;
+            }
+
             if (op != OpCodes.Call) continue;
             return Resolve(method, code[i].Token) is { IsConstructor: true, DeclaringType: { } declaring } callee
                 && callee.Module == _module && InChain(root, declaring) && InvokesDelegatesOnlyArmed(callee);
@@ -341,7 +347,31 @@ internal sealed class SeedScopeAnalysis
     {
         var armed = ArmedAt(method, entryArmed: false);
         var invocations = DelegateInvocations(method);
-        return invocations.Count > 0 && invocations.All(i => armed[i]);
+        return invocations.Count > 0 && invocations.All(i => armed[i])
+            && DelegateHandovers(method).All(call => armed[call.Index] || !MayInvokeDelegate(call.Callee, new HashSet<(Module, int)>()));
+    }
+
+    // The calls that pass a delegate on, other than to a delegate or its constructor
+    private IEnumerable<(int Index, MethodBase Callee)> DelegateHandovers(MethodBase method)
+    {
+        var code = BodyOf(method).Code;
+        for (int i = 0; i < code.Length; i++)
+        {
+            var op = code[i].OpCode;
+            if (op != OpCodes.Call && op != OpCodes.Callvirt && op != OpCodes.Newobj) continue;
+            if (Resolve(method, code[i].Token) is not { DeclaringType: { } declaring } callee
+                || typeof(Delegate).IsAssignableFrom(declaring)) continue;
+            if (callee.GetParameters().Any(p => typeof(Delegate).IsAssignableFrom(p.ParameterType))) yield return (i, callee);
+        }
+    }
+
+    // Whether a method that is given a delegate may invoke it: one outside this assembly may
+    private bool MayInvokeDelegate(MethodBase method, HashSet<(Module, int)> seen)
+    {
+        if (method.Module != _module) return true;
+        if (!seen.Add(Key(method))) return false;
+        return method.IsAbstract || DelegateInvocations(method).Count > 0
+            || DelegateHandovers(method).Any(call => MayInvokeDelegate(call.Callee, seen));
     }
 
     private List<int> DelegateInvocations(MethodBase method)

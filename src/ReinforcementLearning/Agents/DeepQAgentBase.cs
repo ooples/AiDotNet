@@ -127,6 +127,7 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
     /// <inheritdoc/>
     public override Vector<T> SelectAction(Vector<T> state, bool training = true)
     {
+        RequireStateLength(state);
         int actions = _qOptions.ActionSize;
         if (DrawsWarmupAction(training) || (training && Random.NextDouble() < RandomActionProbability))
             return RLTensorOps.OneHot<T>(actions, Random.Next(actions));
@@ -144,10 +145,15 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
     /// that length instead of failing.</remarks>
     private protected Tensor<T> StateRow(Vector<T> state)
     {
+        RequireStateLength(state);
+        return Tensor<T>.FromVector(state, [1, state.Length]);
+    }
+
+    private void RequireStateLength(Vector<T> state)
+    {
         Guard.NotNull(state);
         if (state.Length != _qOptions.StateSize)
             throw new ArgumentException($"The state has {state.Length} values but the agent was built for {_qOptions.StateSize}.", nameof(state));
-        return Tensor<T>.FromVector(state, [1, state.Length]);
     }
 
     /// <summary>The action values used to act during training.</summary>

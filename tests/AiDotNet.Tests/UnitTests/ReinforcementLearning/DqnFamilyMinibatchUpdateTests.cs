@@ -461,4 +461,20 @@ public class DqnFamilyMinibatchUpdateTests
             for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 10);
         }
     }
+
+    /// <summary>A random action must not hide a state of the wrong width: warming up, exploring, and greedy.</summary>
+    [Theory]
+    [InlineData(1000, 1.0, true)]
+    [InlineData(0, 1.0, true)]
+    [InlineData(0, 0.0, false)]
+    public void SelectAction_RefusesAStateOfAnotherWidth(int warmup, double epsilon, bool training)
+    {
+        using var agent = new DQNAgent<double>(new DQNOptions<double>
+        {
+            StateSize = StateSize, ActionSize = ActionSize, HiddenLayers = new List<int> { 4 }, Seed = 1,
+            WarmupSteps = warmup, EpsilonStart = epsilon, EpsilonEnd = epsilon,
+        });
+        Assert.Equal(ActionSize, agent.SelectAction(State(0.3, 0), training).Length);
+        Assert.Contains("built for 3", Assert.Throws<ArgumentException>(() => agent.SelectAction(new Vector<double>(StateSize + 1), training)).Message);
+    }
 }
