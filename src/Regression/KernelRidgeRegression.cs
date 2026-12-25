@@ -218,6 +218,7 @@ public partial class KernelRidgeRegression<T> : NonLinearRegressionBase<T>
         }
 
         // Solve (K + λI)a = y_centered
+        BuildCancellation.ThrowIfRequested();
         _dualCoefficients = MatrixSolutionHelper.SolveLinearSystem(_gramMatrix, yCentered, Options.DecompositionType);
 
         // Store X as support vectors for prediction

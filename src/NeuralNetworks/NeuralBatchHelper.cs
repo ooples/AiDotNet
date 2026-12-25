@@ -356,6 +356,7 @@ internal static class NeuralBatchHelper
             int start = chunkIdx * batchSize;
             int end = System.Math.Min(start + batchSize, n);
             var xChunk = xTensor.Slice(axis: 0, start: start, end: end).Contiguous();
+            BuildCancellation.ThrowIfRequested();
             var yChunk = yTensor.Slice(axis: 0, start: start, end: end).Contiguous();
             nn.Train(xChunk, yChunk);
         }

@@ -148,6 +148,7 @@ public partial class DecisionTreeRegression<T>
 
     private DecisionTreeNode<T> BuildNode(TreeFit fit, int start, int count, int depth)
     {
+        BuildCancellation.ThrowIfRequested();
         var rows = new ReadOnlySpan<int>(fit.Rows, start, count);
         var totals = Measure(fit, rows);
         int minLeaf = Math.Max(1, _options.MinSamplesLeaf);

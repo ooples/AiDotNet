@@ -259,6 +259,7 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
         double baseNoise = Options.NoiseLevel;
         for (int attempt = 0; attempt <= maxRetries; attempt++)
         {
+            BuildCancellation.ThrowIfRequested();
             try
             {
                 return MatrixSolutionHelper.SolveLinearSystem(K, y, preferredType);
@@ -455,6 +456,7 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
     /// </summary>
     private (double value, double[] gradient) NegativeLogLikelihoodAndGradient(Matrix<T> x, Vector<T> y, double[] theta)
     {
+        BuildCancellation.ThrowIfRequested();
         double lengthScale = Math.Exp(theta[0]);
         double signalVariance = Math.Exp(theta[1]);
         Matrix<T> K = ComputeKernelMatrix(x, lengthScale, signalVariance);
@@ -464,6 +466,7 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
         try
         {
             double logLikelihood = ComputeLogLikelihood(K, y);
+            BuildCancellation.ThrowIfRequested();
             (double gradLengthScale, double gradSignalVariance) = ComputeGradients(x, y, K, lengthScale, signalVariance);
             return (-logLikelihood, new[] { -gradLengthScale * lengthScale, -gradSignalVariance * signalVariance });
         }

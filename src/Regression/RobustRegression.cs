@@ -176,6 +176,7 @@ public partial class RobustRegression<T> : RegressionBase<T>
         var design = Options.UseIntercept ? x.AddConstantColumn(NumOps.One) : x;
         for (int iter = 0; iter < _options.MaxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             Vector<T> residuals = y.Subtract(Predict(x));
             T scale = NormalizedMedianAbsoluteDeviation(residuals);
             if (IsZero(scale))
