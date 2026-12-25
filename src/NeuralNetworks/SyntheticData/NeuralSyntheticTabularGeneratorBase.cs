@@ -29,6 +29,22 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
     {
     }
 
+    /// <summary>
+    /// Whether a generator that was not fitted must build its layers again for rows of <paramref name="width"/> features.
+    /// </summary>
+    /// <param name="builtWidth">The number of features the layers are for.</param>
+    /// <param name="width">The number of features of the input.</param>
+    /// <exception cref="Exceptions.TensorShapeMismatchException">
+    /// The layers are for another width and their weights are in use: building again would replace them with random ones.
+    /// </exception>
+    private protected bool MustBuildForWidth(int builtWidth, int width)
+    {
+        if (width <= 0 || width == builtWidth) return false;
+        if (!Layers.Any(layer => layer is Layers.LayerBase<T> { WeightsInUse: true })) return true;
+        throw new Exceptions.TensorShapeMismatchException(
+            new[] { builtWidth }, new[] { width }, GetType().Name, "input features of a generator whose weights are in use");
+    }
+
     /// <inheritdoc />
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
         => inputRank switch
