@@ -16101,7 +16101,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     // the many models whose He/Xavier init is already well-conditioned; turn it on to harden
     // training of init-sensitive models (it normalizes each layer's output variance to ~1 on the
     // first batch, removing poorly-conditioned random draws).
+    // Also true for weights that are no fresh draw: loaded or already trained ones, and copies of them, are never
+    // rescaled. A copy of an untrained network stays eligible, because the builder's search trains such copies.
     private bool _lsuvInitDone;
+
+    /// <summary>Tells the network that its weights came from a checkpoint, so no initialization may touch them.</summary>
+    internal void KeepWeightsAsLoaded() => _lsuvInitDone = true;
 
     /// <summary>
     /// Enables LSUV data-dependent init (see <see cref="ApplyLsuvInitOnce"/>). Opt-in: default-off,
@@ -16121,7 +16126,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// converge in a bounded step budget (the order-dependent-init flakiness). Calibrating to unit
     /// per-layer output variance removes that tail. Self-limiting: a healthy layer already sits at
     /// ~unit variance so its scale factor is ~1 and it is left untouched (the &lt;5% guard below),
-    /// so well-conditioned models are unaffected. Opt out via <c>AIDOTNET_LSUV_INIT=0</c>.
+    /// so well-conditioned models are unaffected. Off unless <c>AIDOTNET_LSUV_INIT=1</c>, and only for
+    /// newly drawn weights: a loaded or already trained network, or a copy of one, keeps its weights as they are.
     /// </summary>
     private void ApplyLsuvInitOnce(Tensor<T> input)
     {
@@ -16862,7 +16868,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // inits fail to converge in a bounded step budget. Self-limiting: a well-conditioned
         // layer already has ~unit variance, so its scale factor is ~1 (≈ no-op) — only the
         // poorly-scaled draws are corrected, bounding the behavioural change for healthy models.
-        // Opt out with AIDOTNET_LSUV_INIT=0.
+        // Off by default; AIDOTNET_LSUV_INIT=1 turns it on.
         ApplyLsuvInitOnce(input);
 
         // G8 (#1624) — gradient micro-batch accumulation. For a large model with a batch big enough to
@@ -23409,7 +23415,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// about to begin, so a subsequent OOM is rethrown rather than retried from partially-mutated state.
     /// See <see cref="_trainMutationStarted"/>.
     /// </summary>
-    protected void MarkTrainMutationStarted() => _trainMutationStarted = true;
+    protected void MarkTrainMutationStarted()
+    {
+        _trainMutationStarted = true;
+        _lsuvInitDone = true;
+    }
 
     /// <summary>
     /// Whether any layer reachable from this model performs cross-batch normalization (a BatchNorm layer),
@@ -25100,6 +25110,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
 
         OnDeserialized();
+        _lsuvInitDone = true;
         _savedSchedules = null;
         // An optimizer with an entry per weight can be created only now that the network has its final tensors.
         AiDotNet.Models.CloneEngine.RestoreMaskedOptimizers(this, ResolveTrainingOptimizer);
@@ -26637,7 +26648,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (copy is NeuralNetworkBase<T> maskedCopy)
             GiveCopyItsOwnMaskedOptimizers(maskedCopy);
         if (copy is NeuralNetworkBase<T> scheduledCopy)
+        {
+            scheduledCopy._lsuvInitDone = _lsuvInitDone;
             GiveCopyTheSavedSchedules(scheduledCopy);
+        }
 
         return copy;
     }

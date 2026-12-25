@@ -108,6 +108,60 @@ public sealed class LsuvInitTests : IDisposable
         Assert.InRange(postVar, 0.05, 20.0);
     }
 
+    [Theory]
+    [InlineData("loaded")]
+    [InlineData("imported")]
+    [InlineData("trained")]
+    [InlineData("copied after loading")]
+    [InlineData("copied after training")]
+    public void Lsuv_NeverRescalesWeightsThatAreNoFreshDraw(string origin)
+    {
+        var source = new TwoLayerNet();
+        var input = CalibrationBatch();
+        _ = source.Predict(input);
+        ScaleAllWeights(source, 50f); // Far from unit variance, so a rescale would show.
+
+        var net = source;
+        if (origin.EndsWith("training", StringComparison.Ordinal) || origin == "trained")
+        {
+            net.Train(input, new Tensor<float>([16, 4])); // With the calibration still off.
+        }
+        else if (origin == "imported")
+        {
+            net.KeepWeightsAsLoaded(); // What the checkpoint loader calls once it has written the weights.
+        }
+        else
+        {
+            net = new TwoLayerNet();
+            net.Deserialize(source.Serialize());
+        }
+
+        if (origin.StartsWith("copied", StringComparison.Ordinal))
+            net = Assert.IsType<TwoLayerNet>(net.DeepCopy());
+
+        net.SetTrainingMode(false);
+        var before = net.GetParameters().ToArray();
+        NeuralNetworkBase<float>.LsuvInitEnabled = true;
+        net.ApplyLsuvInitForTest(input);
+        Assert.Equal(before, net.GetParameters().ToArray());
+    }
+
+    [Fact]
+    public void Lsuv_StillCalibratesACopyOfAnUntrainedNetwork()
+    {
+        var source = new TwoLayerNet();
+        var input = CalibrationBatch();
+        _ = source.Predict(input);
+        ScaleAllWeights(source, 50f);
+        var copy = Assert.IsType<TwoLayerNet>(source.DeepCopy());
+
+        double preVar = OutputVariance(copy.Predict(input));
+        NeuralNetworkBase<float>.LsuvInitEnabled = true;
+        copy.ApplyLsuvInitForTest(input);
+
+        Assert.True(OutputVariance(copy.Predict(input)) < preVar * 0.05);
+    }
+
     [Fact]
     public void Lsuv_Disabled_IsNoOp_LeavesBadScaleUntouched()
     {

@@ -135,7 +135,9 @@ public static class PretrainedLoader<T>
         // The tensor source is only needed during construction (Build copies every weight into the
         // model's own tensors), so it is safe to dispose immediately afterwards.
         using var weights = ShardedSafetensorsSource.Open(directory, verifiedFiles, packageWeights);
-        return (factory(config, weights), config);
+        var model = factory(config, weights);
+        model.KeepWeightsAsLoaded();
+        return (model, config);
     }
 
     /// <summary>
@@ -175,7 +177,9 @@ public static class PretrainedLoader<T>
             throw new NotSupportedException(
                 $"GGUF architecture '{gguf.Config.ModelType}' is not supported. Registered architectures: " +
                 $"{string.Join(", ", PretrainedArchitectures<T>.RegisteredNames)}.");
-        return factory(gguf.Config, gguf);
+        var model = factory(gguf.Config, gguf);
+        model.KeepWeightsAsLoaded();
+        return model;
     }
 
     /// <summary>
