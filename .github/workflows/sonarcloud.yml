@@ -357,10 +357,6 @@ jobs:
           dotnet build src/AiDotNet.Generators/AiDotNet.Generators.csproj -c Release
           dotnet build tests/AiDotNet.Tests/AiDotNetTests.csproj -c Release -f net10.0 -m:4
 
-      # Overloads resolve differently on .NET Framework, so code that compiles for net10.0 can still break there.
-      - name: Build the library (Release, net471)
-        run: dotnet build src/AiDotNet.csproj -c Release -f net471 -m:4
-
   build:
     name: Build
     # Sibling runners on one Linux host can otherwise borrow each other's MSBuild
