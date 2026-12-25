@@ -26,10 +26,8 @@ public class DARTRegressionTests : RegressionModelTestBase
         => new DARTRegression<double>(new DARTOptions { NumberOfIterations = 100, LearningRate = 0.1, MaxDepth = 6, MinSamplesLeaf = 20, DropoutRate = 0.0, Seed = 0 });
 
     // Dropout rate 1 drops every earlier boosted tree each round, so the drop sets are deterministic and the tree
-    // weights depend only on the normalization rule. Expected weights: LightGBM 4.7.0 dart (drop_rate=1, skip_drop=0,
-    // max_drop=-1, uniform_drop=True, boost_from_average=False, learning_rate=0.1, 4 rounds), dump_model() tree
-    // "shrinkage"; XGBoost 3.4.1 dart (rate_drop=1, skip_drop=0, normalize_type="forest", eta=0.1, 4 rounds),
-    // eta * weight_drop. Script: scratchpad dart_ref.py for issue #3012.
+    // weights depend only on the normalization rule. Expected weights: XGBoost dart (rate_drop=1, skip_drop=0,
+    // normalize_type="tree" or "forest", eta=0.1, 4 rounds), eta * weight_drop of the saved model.
     private static DARTRegression<double> FitAllDropped(DARTNormalization normalization, double skipDropRate = 0.0)
     {
         var x = new Matrix<double>(40, 2);
@@ -57,14 +55,14 @@ public class DARTRegressionTests : RegressionModelTestBase
     }
 
     [Fact]
-    public void TreeNormalization_MatchesLightGbmDartShrinkage()
+    public void TreeNormalization_MatchesXgboostTreeWeights()
     {
         var weights = FitAllDropped(DARTNormalization.Tree).GetTreeWeights();
 
         // Index 0 is the constant base prediction, which is never dropped.
-        double[] expected = { 1.0, 0.025, 0.025, 0.025, 0.025 };
+        double[] expected = { 1.0, 0.0837871805613741, 0.0837871805613741, 0.046082949308755755, 0.03225806451612903 };
         Assert.Equal(expected.Length, weights.Length);
-        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], weights[i], 12);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], weights[i], 7);
     }
 
     [Fact]

@@ -30,7 +30,7 @@ namespace AiDotNet.Models.Options;
 /// <code>
 /// var options = new TabMOptions&lt;double&gt;
 /// {
-///     NumEnsembleMembers = 4,
+///     NumEnsembleMembers = 32,
 ///     HiddenDimensions = [256, 256],
 ///     DropoutRate = 0.1
 /// };
@@ -46,7 +46,7 @@ public class TabMOptions<T> : RiskModelOptions<T>
     /// <summary>
     /// Gets or sets the number of ensemble members.
     /// </summary>
-    /// <value>The number of ensemble members, defaulting to 4.</value>
+    /// <value>The number of ensemble members, defaulting to 32 as in the paper.</value>
     /// <remarks>
     /// <para>
     /// More members generally improve performance but add computation.
@@ -54,15 +54,14 @@ public class TabMOptions<T> : RiskModelOptions<T>
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> This controls how many "models" are combined:
-    /// - 2-4 members: Good starting point, minimal overhead
-    /// - 4-8 members: Usually optimal for most tasks
-    /// - 8+ members: Diminishing returns, more computation
+    /// - 8 members: faster, often close to the full accuracy
+    /// - 32 members: the paper's setting
     ///
     /// Unlike traditional ensembles, you can use more members with TabM
     /// because the parameter overhead is so small.
     /// </para>
     /// </remarks>
-    public int NumEnsembleMembers { get; set; } = 4;
+    public int NumEnsembleMembers { get; set; } = 32;
 
     /// <summary>
     /// Gets or sets the hidden layer dimensions.
@@ -98,30 +97,16 @@ public class TabMOptions<T> : RiskModelOptions<T>
     public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>
-    /// Gets or sets whether to use layer normalization.
+    /// Gets or sets how much uniform noise is added to the starting scalings of the members.
     /// </summary>
-    /// <value>True to use layer normalization; false otherwise. Defaults to true.</value>
+    /// <value>The half width of the noise, defaulting to 0: the scalings then start as in the paper.</value>
     /// <remarks>
     /// <para>
-    /// Layer normalization helps stabilize training and often improves performance.
+    /// <b>For Beginners:</b> In the paper the members differ at the start through random signs in the first layer, and
+    /// every other scaling starts at 1. A value above 0 makes the members differ more from the start.
     /// </para>
     /// </remarks>
-    public bool UseLayerNorm { get; set; } = true;
-
-    /// <summary>
-    /// Gets or sets the initialization scale for rank vectors.
-    /// </summary>
-    /// <value>The rank initialization scale, defaulting to 0.5.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This controls how different the ensemble members are initially:
-    /// - Lower values (0.1-0.3): Members start more similar
-    /// - Higher values (0.5-1.0): Members start more diverse
-    ///
-    /// The default 0.5 provides good diversity while maintaining stability.
-    /// </para>
-    /// </remarks>
-    public double RankInitScale { get; set; } = 0.5;
+    public double RankInitScale { get; set; }
 
     /// <summary>
     /// Gets or sets whether to use bias in the ensemble layers.
@@ -130,25 +115,9 @@ public class TabMOptions<T> : RiskModelOptions<T>
     public bool UseBias { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets whether to average ensemble predictions or concatenate.
-    /// </summary>
-    /// <value>True to average predictions; false to concatenate then project. Defaults to true.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> How to combine predictions from ensemble members:
-    /// - Average (true): Simple average of all member predictions
-    /// - Concatenate (false): Concatenate and learn a combination
-    ///
-    /// Averaging is simpler and usually works well. Concatenation gives
-    /// more flexibility but adds parameters.
-    /// </para>
-    /// </remarks>
-    public bool AverageEnsemble { get; set; } = true;
-
-    /// <summary>
     /// Gets or sets whether to use numerical feature embeddings.
     /// </summary>
-    /// <value>True to embed numerical features; false to use them directly. Defaults to true.</value>
+    /// <value>True to embed numerical features; false to use them directly, as the paper's plain TabM does. Defaults to false.</value>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> Feature embeddings can help the model learn better
@@ -158,7 +127,7 @@ public class TabMOptions<T> : RiskModelOptions<T>
     /// Without: Features are used directly (faster but sometimes worse)
     /// </para>
     /// </remarks>
-    public bool UseFeatureEmbeddings { get; set; } = true;
+    public bool UseFeatureEmbeddings { get; set; }
 
     /// <summary>
     /// Gets or sets the embedding dimension for feature embeddings.
@@ -169,8 +138,8 @@ public class TabMOptions<T> : RiskModelOptions<T>
     /// <summary>
     /// Gets or sets the weight decay (L2 regularization) coefficient.
     /// </summary>
-    /// <value>The weight decay, defaulting to 1e-5.</value>
-    public double WeightDecay { get; set; } = 1e-5;
+    /// <value>The weight decay, defaulting to 0.01.</value>
+    public double WeightDecay { get; set; } = 0.01;
 
     /// <summary>
     /// Creates a copy of the options.
@@ -183,10 +152,8 @@ public class TabMOptions<T> : RiskModelOptions<T>
             NumEnsembleMembers = NumEnsembleMembers,
             HiddenDimensions = HiddenDimensions.ToArray(),
             DropoutRate = DropoutRate,
-            UseLayerNorm = UseLayerNorm,
             RankInitScale = RankInitScale,
             UseBias = UseBias,
-            AverageEnsemble = AverageEnsemble,
             UseFeatureEmbeddings = UseFeatureEmbeddings,
             FeatureEmbeddingDimension = FeatureEmbeddingDimension,
             WeightDecay = WeightDecay,

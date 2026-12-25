@@ -83,6 +83,23 @@ public class FewShotHeadTests
         AssertRelabelPermutesColumns(learner);
     }
 
+    [Theory]
+    [Trait("category", "unit")]
+    [InlineData("CL2N", "cosine")]
+    [InlineData("L2", "euclidean")]
+    [InlineData("None", "euclidean")]
+    public void SimpleShot_trains_on_raw_features(string normalization, string metric)
+    {
+        // The normalization and the metric belong to answering a task, so they do not change the training loss. numpy, for
+        // the embedding x / 2: cross-entropy of -||q - c||^2 to the class means. Through CL2N and the cosine it was 0.573.
+        var model = new TensorEmbeddingModel(3, 3, tapeGradients: true);
+        model.SetParameters(new Vector<double>(new double[] { .5, 0, 0, 0, .5, 0, 0, 0, .5, 0, 0, 0 }));
+        var learner = new SimpleShotAlgorithm<double, Matrix<double>, Tensor<double>>(
+            new SimpleShotOptions<double, Matrix<double>, Tensor<double>>(model) { NormalizationType = normalization, DistanceMetric = metric });
+        double loss = learner.MetaTrain(new TaskBatch<double, Matrix<double>, Tensor<double>>(new[] { Task(Labels) }));
+        Assert.Equal(0.030503375833795893, loss, 9);
+    }
+
     [Fact]
     [Trait("category", "unit")]
     public void R2D2_scores_are_the_ridge_regression_closed_form()

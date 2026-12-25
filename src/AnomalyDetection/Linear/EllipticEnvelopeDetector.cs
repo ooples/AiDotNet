@@ -162,7 +162,7 @@ public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
                 new[] { engine.TensorSubtract(directions, engine.TensorMatMul(intercept, offset)), intercept }, 1);
         }
 
-        var reducedPrecision = AnomalyTensorOps.InvertCovariance(reducedCovariance, nameof(EllipticEnvelopeDetector<T>));
+        var reducedPrecision = AnomalyTensorOps.PseudoInvertCovariance(reducedCovariance);
         var precision = engine.TensorMatMul(engine.TensorMatMul(directions, reducedPrecision), engine.TensorTranspose(directions));
         var location = Tensor<T>.CreateZeros(new[] { d });
         if (!_assumeCentered)
@@ -184,7 +184,7 @@ public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
         var data = AnomalyTensorOps.ToTensor(X);
         var (location, covariance) = MinimumCovarianceDeterminant.Estimate(
             data, _supportFraction, starts, nameof(EllipticEnvelopeDetector<T>), _assumeCentered);
-        Commit(data, location, AnomalyTensorOps.InvertCovariance(covariance, nameof(EllipticEnvelopeDetector<T>)));
+        Commit(data, location, AnomalyTensorOps.PseudoInvertCovariance(covariance));
     }
 
     // Sets the threshold and stores the estimate. Everything that can fail happens before this, so a failed refit
