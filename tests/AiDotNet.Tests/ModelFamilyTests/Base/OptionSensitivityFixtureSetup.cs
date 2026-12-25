@@ -3097,7 +3097,9 @@ internal static class OptionSensitivityFixtureSetup
 
     /// <summary>
     /// Empties the fields that hold the model's optimizer and loss, so a copy rebuilt from it leaves both to its own
-    /// constructor. A field whose type a constructor requires stays, because the copy could not be built without it.
+    /// constructor. A field whose type every constructor requires stays, because the copy could not be built without it.
+    /// A model may also have a constructor that requires the value (AudioFlamingo2's with a text conditioner): the copy
+    /// then uses the one that does not.
     /// </summary>
     /// <returns>Whether any field was emptied.</returns>
     internal static bool UseConstructorDefaults(object model)
@@ -3113,7 +3115,7 @@ internal static class OptionSensitivityFixtureSetup
                     || !(field.FieldType.Name.StartsWith("IGradientBasedOptimizer", StringComparison.Ordinal)
                         || field.FieldType.Name.StartsWith("ILossFunction", StringComparison.Ordinal))) continue;
                 var accepting = parameters.Where(parameter => parameter.ParameterType == field.FieldType).ToArray();
-                if (accepting.Length == 0 || accepting.Any(parameter => !parameter.IsOptional)) continue;
+                if (!accepting.Any(parameter => parameter.IsOptional)) continue;
                 if (field.GetValue(model) is null) continue;
                 field.SetValue(model, null);
                 emptied = true;
