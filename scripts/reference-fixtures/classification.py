@@ -278,13 +278,23 @@ def fit_predict(spec: Spec, expr: str, data, seed=None) -> Fitted:
                 proba = np.column_stack([p[:, 1] for p in proba])
             return Fitted(proba.argmax(axis=1), proba)
         if spec.adapter == "ordinal_ridge":
-            # Immediate-threshold ordinal ridge: ridge regression on the ordered labels, thresholds at the midpoints
-            # between consecutive class means of the fitted training values, and the class is the number of
-            # thresholds a prediction exceeds.
+            # Ridge regression on the ordered labels. The two borders between the three grades are those with the fewest
+            # training errors, found by trying every ordered pair of places between neighbouring predictions; of
+            # equally good pairs, the lowest upper and then the lowest lower border. A border lies midway between its
+            # neighbours, or one grade outside all predictions.
+            assert data["classes"] == 3
             est.fit(Xtr, ytr)
-            fitted = est.predict(Xtr)
-            means = np.array([fitted[ytr == c].mean() for c in range(data["classes"])])
-            thresholds = (means[:-1] + means[1:]) / 2
+            order = np.argsort(est.predict(Xtr), kind="stable")
+            fitted, grades = est.predict(Xtr)[order], ytr[order]
+            n = len(fitted)
+            wrong = [np.concatenate([[0], np.cumsum(grades != c)]) for c in range(3)]
+            places = [k for k in range(n + 1) if k in (0, n) or fitted[k] > fitted[k - 1]]
+            _, upper, lower = min(
+                (wrong[0][i] + wrong[1][j] - wrong[1][i] + wrong[2][n] - wrong[2][j], j, i)
+                for j in places for i in places if i <= j)
+            thresholds = np.array([
+                fitted[0] - 1 if k == 0 else fitted[-1] + 1 if k == n else (fitted[k - 1] + fitted[k]) / 2
+                for k in (lower, upper)])
             labels = (est.predict(Xte)[:, None] > thresholds[None, :]).sum(axis=1)
             return Fitted(labels, None)
     raise ValueError(spec.adapter)
@@ -620,8 +630,8 @@ spec(fixture="OrdinalRidgeRegression", aidotnet_type=T("Ordinal", "OrdinalRidgeR
      alternatives=["sklearn.linear_model.Ridge(alpha=1.0, solver='cholesky')",
                    "sklearn.linear_model.Ridge(alpha=1.0, solver='svd')"],
      alternatives_reason="Cholesky and SVD solve the same ridge system.",
-     no_probabilities="Immediate-threshold ordinal ridge regression defines no class probabilities in its "
-                      "reference (Frank & Hall's thresholded regression); labels are compared.")
+     no_probabilities="A ridge regression with borders between the grades defines no class probabilities; labels "
+                      "are compared.")
 
 # Semi-supervised
 spec(fixture="LabelPropagation", aidotnet_type=T("SemiSupervised", "LabelPropagation"),
