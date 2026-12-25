@@ -2190,10 +2190,10 @@ internal static class OptionSensitivityFixtureSetup
     {
         TinyTextTable.Reconcile(options, option);
         // Qwen2-VL's rotary sections add up to half the width of a head.
-        if (options is AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions qwen && option is "DecoderDim" or "DecoderNumHeads"
-            && qwen.DecoderNumHeads > 0)
+        if (options is AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions qwen && option is "DecoderDim" or "NumHeads"
+            && qwen.NumHeads > 0)
         {
-            int half = qwen.DecoderDim / qwen.DecoderNumHeads / 2, side = half / 4;
+            int half = qwen.DecoderDim / qwen.NumHeads / 2, side = half / 4;
             qwen.RotarySections = [half - 2 * side, side, side];
         }
         // Every label has a name.

@@ -42,7 +42,6 @@ public class LLaVANeXTOptions : InstructionTunedVLMOptions
         SystemPrompt = other.SystemPrompt;
         VisionNumHeads = other.VisionNumHeads;
         VisionFfnDim = other.VisionFfnDim;
-        DecoderNumHeads = other.DecoderNumHeads;
         DecoderNumKeyValueHeads = other.DecoderNumKeyValueHeads;
         DecoderFfnDim = other.DecoderFfnDim;
         RoPETheta = other.RoPETheta;
@@ -82,10 +81,7 @@ public class LLaVANeXTOptions : InstructionTunedVLMOptions
     /// <summary>The feed-forward width of the vision tower.</summary>
     public int VisionFfnDim { get; set; } = 4096;
 
-    /// <summary>The query heads of the language model.</summary>
-    public int DecoderNumHeads { get; set; } = 32;
-
-    /// <summary>The key and value heads of the language model.</summary>
+    /// <summary>The key and value heads of the language model; <see cref="GenerativeVLMOptions.NumHeads"/> are its query heads.</summary>
     public int DecoderNumKeyValueHeads { get; set; } = 8;
 
     /// <summary>The feed-forward width of the language model.</summary>

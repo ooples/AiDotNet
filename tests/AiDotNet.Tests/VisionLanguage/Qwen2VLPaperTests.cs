@@ -39,7 +39,7 @@ public sealed class Qwen2VLPaperTests : IDisposable
     private static Qwen2VLOptions Small(PretrainedSource? source = null, ITokenizer? tokenizer = null) => new()
     {
         VisionDim = 16, ProjectionDim = 64, VisionNumHeads = 2, VisionFfnDim = 32, NumVisionLayers = 2, PatchSize = 4, MinPixels = 256, MaxPixels = 1600,
-        DecoderDim = 24, DecoderNumHeads = 2, DecoderNumKeyValueHeads = 1, DecoderFfnDim = 20, NumDecoderLayers = 2,
+        DecoderDim = 24, NumHeads = 2, DecoderNumKeyValueHeads = 1, DecoderFfnDim = 20, NumDecoderLayers = 2,
         RoPETheta = 500, RotarySections = new[] { 2, 2, 2 }, VocabSize = 104, MaxSequenceLength = 1024, MaxGenerationLength = 8,
         Pretrained = source, Tokenizer = tokenizer,
     };
@@ -267,7 +267,7 @@ public sealed class Qwen2VLPaperTests : IDisposable
             change(options);
             Assert.ThrowsAny<ArgumentException>(() => Create(options));
         }
-        Refused(o => o.NumHeads = 4);
+        Refused(o => o.NumHeads = 5);
         Refused(o => o.ImageSize = 448);
         Refused(o => o.MaxPixels = 100);
         Refused(o => o.VisionNumHeads = 3);

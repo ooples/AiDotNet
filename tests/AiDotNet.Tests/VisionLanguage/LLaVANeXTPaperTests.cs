@@ -35,7 +35,7 @@ public sealed class LLaVANeXTPaperTests : IDisposable
     private static LLaVANeXTOptions Small(PretrainedSource? source = null, ITokenizer? tokenizer = null) => new()
     {
         ImageSize = 28, PatchSize = 7, VisionDim = 8, VisionNumHeads = 2, VisionFfnDim = 16, NumVisionLayers = 3,
-        ProjectionDim = 12, DecoderDim = 12, DecoderNumHeads = 6, DecoderNumKeyValueHeads = 2, DecoderFfnDim = 20, NumDecoderLayers = 2,
+        ProjectionDim = 12, DecoderDim = 12, NumHeads = 6, DecoderNumKeyValueHeads = 2, DecoderFfnDim = 20, NumDecoderLayers = 2,
         RoPETheta = 500, VocabSize = 100, MaxSequenceLength = 1024, MaxGenerationLength = 8,
         ImageGridPinpoints = new[] { new[] { 28, 56 }, new[] { 56, 28 }, new[] { 56, 56 }, new[] { 84, 28 }, new[] { 28, 84 } },
         Pretrained = source, Tokenizer = tokenizer,
@@ -232,7 +232,7 @@ public sealed class LLaVANeXTPaperTests : IDisposable
             change(options);
             Assert.ThrowsAny<ArgumentException>(() => Create(options));
         }
-        Refused(o => o.NumHeads = 4);
+        Refused(o => o.NumHeads = 5);
         Refused(o => o.PatchSize = 5);
         Refused(o => o.ImageGridPinpoints = new[] { new[] { 30, 56 } });
         Refused(o => o.DropoutRate = 1);

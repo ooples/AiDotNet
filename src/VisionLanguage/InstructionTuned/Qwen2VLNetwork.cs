@@ -52,7 +52,7 @@ internal sealed class Qwen2VLNetwork<T> : ILayerAliasOwner<T>
         _merger2 = Dense(options.DecoderDim);
         Llm = new LlamaNetwork<T>(engine, layers, new LlamaConfiguration
         {
-            VocabSize = options.VocabSize, Hidden = options.DecoderDim, Layers = options.NumDecoderLayers, Heads = options.DecoderNumHeads,
+            VocabSize = options.VocabSize, Hidden = options.DecoderDim, Layers = options.NumDecoderLayers, Heads = options.NumHeads,
             KeyValueHeads = options.DecoderNumKeyValueHeads, Intermediate = options.DecoderFfnDim, RopeTheta = options.RoPETheta,
             RmsEpsilon = 1e-6, AttentionBias = true, AttentionDropout = options.DropoutRate, RotarySections = options.RotarySections,
             TieWordEmbeddings = options.TieWordEmbeddings,

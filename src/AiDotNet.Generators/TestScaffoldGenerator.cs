@@ -12274,7 +12274,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
                     "inputHeight: 28, inputWidth: 56, inputDepth: 3, outputSize: 32), " +
                     "new AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions { PatchSize = 7, VisionDim = 16, ProjectionDim = 64, VisionNumHeads = 2, " +
-                    "VisionFfnDim = 32, NumVisionLayers = 2, DecoderDim = 32, DecoderNumHeads = 4, DecoderNumKeyValueHeads = 2, " +
+                    "VisionFfnDim = 32, NumVisionLayers = 2, DecoderDim = 32, NumHeads = 4, DecoderNumKeyValueHeads = 2, " +
                     "DecoderFfnDim = 64, NumDecoderLayers = 2, RotarySections = new[] { 2, 1, 1 }, VocabSize = 32, " +
                     "MaxSequenceLength = 256, MinPixels = 196, MaxPixels = 1568 }) { TrainOnFirstTokenScores = true }";
             }
@@ -12287,7 +12287,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputHeight: 28, inputWidth: 56, inputDepth: 3, outputSize: 32), " +
                     "new AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions { ImageSize = 28, PatchSize = 7, VisionDim = 16, " +
                     "VisionNumHeads = 2, VisionFfnDim = 32, NumVisionLayers = 2, ProjectionDim = 32, DecoderDim = 32, " +
-                    "DecoderNumHeads = 4, DecoderNumKeyValueHeads = 2, DecoderFfnDim = 64, NumDecoderLayers = 2, " +
+                    "NumHeads = 4, DecoderNumKeyValueHeads = 2, DecoderFfnDim = 64, NumDecoderLayers = 2, " +
                     "VocabSize = 32, MaxSequenceLength = 256, ImageGridPinpoints = new[] { new[] { 28, 56 }, new[] { 56, 28 } } }) { TrainOnFirstTokenScores = true }";
             }
             else if (model.ClassName == "VideoLLaMA2" && model.TypeParameterCount == 1)

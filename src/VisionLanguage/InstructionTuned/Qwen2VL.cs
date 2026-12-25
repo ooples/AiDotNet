@@ -208,7 +208,7 @@ public partial class Qwen2VL<T> : VisualChatModelBase<T>, IVisualEncoder<T>
         string text = config["text_config"] is Newtonsoft.Json.Linq.JObject ? "text_config." : string.Empty;
         var rope = (config.SelectToken(text + "rope_scaling") ?? config.SelectToken(text + "rope_parameters")) as Newtonsoft.Json.Linq.JObject;
         RequireConfig(config, source,
-            (text + "num_attention_heads", _options.DecoderNumHeads, nameof(Qwen2VLOptions.DecoderNumHeads)),
+            (text + "num_attention_heads", _options.NumHeads, nameof(Qwen2VLOptions.NumHeads)),
             (text + "num_key_value_heads", _options.DecoderNumKeyValueHeads, nameof(Qwen2VLOptions.DecoderNumKeyValueHeads)),
             (text + "num_hidden_layers", _options.NumDecoderLayers, nameof(Qwen2VLOptions.NumDecoderLayers)),
             (text + "rope_theta", _options.RoPETheta, nameof(Qwen2VLOptions.RoPETheta)),
@@ -238,6 +238,7 @@ public partial class Qwen2VL<T> : VisualChatModelBase<T>, IVisualEncoder<T>
         Positive(options.PatchSize, nameof(options.PatchSize));
         Positive(options.ProjectionDim, nameof(options.ProjectionDim));
         Positive(options.VocabSize, nameof(options.VocabSize));
+        Positive(options.NumHeads, nameof(options.NumHeads));
         Positive(options.MaxSequenceLength, nameof(options.MaxSequenceLength));
         Positive(options.MaxGenerationLength, nameof(options.MaxGenerationLength));
         Positive(options.MaxVisualTokens, nameof(options.MaxVisualTokens));
@@ -260,8 +261,6 @@ public partial class Qwen2VL<T> : VisualChatModelBase<T>, IVisualEncoder<T>
         if (options.ImageMean is not { Length: 3 } || options.ImageStd is not { Length: 3 } || options.ImageStd.Any(v => !(v > 0)))
             throw new ArgumentException("ImageMean and ImageStd need three values, and ImageStd positive ones.", nameof(options));
         var defaults = new Qwen2VLOptions();
-        if (options.NumHeads != defaults.NumHeads)
-            throw new ArgumentException($"NumHeads is not used by Qwen2-VL: set {nameof(options.VisionNumHeads)} and {nameof(options.DecoderNumHeads)}.", nameof(options));
         if (options.ImageSize != defaults.ImageSize)
             throw new ArgumentException($"ImageSize is not used by Qwen2-VL, which reads images at their own size: set {nameof(options.MinPixels)} and {nameof(options.MaxPixels)}.", nameof(options));
         if (options.ArchitectureType != defaults.ArchitectureType || options.InstructionArchitectureType != defaults.InstructionArchitectureType)
