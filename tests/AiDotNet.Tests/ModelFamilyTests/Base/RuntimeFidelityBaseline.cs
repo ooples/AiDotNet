@@ -355,7 +355,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.ComputerVision.Segmentation.Diffusion.DiffCutSegmentation`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2Segmentation`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation`1::DropRate", OptionSensitivityOutcome.NoValidPerturbation },
-            { "AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Efficient.EdgeSAM`1::DropRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Efficient.EdgeSAM`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Efficient.EfficientSAM`1::DropRate", OptionSensitivityOutcome.NoValidPerturbation },
