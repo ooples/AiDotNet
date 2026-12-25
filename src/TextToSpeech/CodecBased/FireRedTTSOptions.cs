@@ -384,10 +384,6 @@ public class FireRedTTSOptions : ModelOptions
     /// start token would fail in the flow). An untrained model needs it.</summary>
     public bool ConstrainToSemanticTokens { get; set; }
 
-    /// <summary>The release's <c>text_split</c> drops a last piece of 15 characters or more; false (the default) keeps
-    /// it.</summary>
-    public bool ReleaseTextSplit { get; set; }
-
     /// <summary>The seed of the sampled tokens and the flow's noise.</summary>
     public int SamplingSeed { get; set; } = 1234;
 

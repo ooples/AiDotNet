@@ -6,4 +6,4 @@ torch==2.14.1
 torchvision==0.29.1
 psutil>=5.9
 numpy==2.5.4
-transformers==5.24.1
+transformers==5.25.0

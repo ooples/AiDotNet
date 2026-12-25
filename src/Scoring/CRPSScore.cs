@@ -79,7 +79,7 @@ public class CRPSScore<T> : ScoringRuleBase<T>
 
         double z = (y - mu) / sigma;
         double phi = StandardNormalPdf(z);
-        double Phi = StandardNormalCdf(z);
+        double Phi = StatisticalSpecialFunctions.NormalCdf(z);
 
         // CRPS = σ * [z * (2Φ(z) - 1) + 2φ(z) - 1/√π]
         double crps = sigma * (z * (2 * Phi - 1) + 2 * phi - 1 / Math.Sqrt(Math.PI));
@@ -157,7 +157,7 @@ public class CRPSScore<T> : ScoringRuleBase<T>
 
         double z = (y - mu) / sigma;
         double phi = StandardNormalPdf(z);
-        double Phi = StandardNormalCdf(z);
+        double Phi = StatisticalSpecialFunctions.NormalCdf(z);
 
         // d(CRPS)/d(μ) = -(2Φ(z) - 1)
         double gradMean = -(2 * Phi - 1);
@@ -216,32 +216,5 @@ public class CRPSScore<T> : ScoringRuleBase<T>
     private static double StandardNormalPdf(double z)
     {
         return Math.Exp(-0.5 * z * z) / Math.Sqrt(2 * Math.PI);
-    }
-
-    private static double StandardNormalCdf(double z)
-    {
-        return 0.5 * (1 + Erf(z / Math.Sqrt(2)));
-    }
-
-    private static double Erf(double x)
-    {
-        double sign = x < 0 ? -1.0 : 1.0;
-        x = Math.Abs(x);
-
-        const double a1 = 0.254829592;
-        const double a2 = -0.284496736;
-        const double a3 = 1.421413741;
-        const double a4 = -1.453152027;
-        const double a5 = 1.061405429;
-        const double p = 0.3275911;
-
-        double t = 1.0 / (1.0 + p * x);
-        double t2 = t * t;
-        double t3 = t2 * t;
-        double t4 = t3 * t;
-        double t5 = t4 * t;
-
-        double y = 1.0 - (a1 * t + a2 * t2 + a3 * t3 + a4 * t4 + a5 * t5) * Math.Exp(-x * x);
-        return sign * y;
     }
 }
