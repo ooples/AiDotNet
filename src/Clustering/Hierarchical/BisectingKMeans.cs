@@ -40,8 +40,8 @@ namespace AiDotNet.Clustering.Hierarchical;
 /// - Each split is a small K-Means problem, so it's efficient
 /// </para>
 /// <para><b>Privacy:</b> a saved file leaves the training rows out unless
-/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Without them, a loaded model labels a training row by its
-/// rule for new rows, which may differ from the row's label in <see cref="ClusteringBase{T}.Labels"/>. The center of a cluster with one row is that row.</para>
+/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Of a row that the rule for
+/// new rows would move to another cluster, the file has a hash, which tells whether a guessed row was a training row. The center of a cluster with one row is that row.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -314,28 +314,25 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
     /// <summary>Inertia as the double stored on hierarchy nodes (0 when unknown).</summary>
     private double InertiaValue(T? inertia) => inertia is T value ? NumOps.ToDouble(value) : 0;
 
+    /// <inheritdoc/>
+    private protected override Func<Matrix<T>, int[]>? RuleForNewRows
+    {
+        get
+        {
+            // Without a tree every training row is its own cluster (NumClusters >= rows)
+            var nearest = NearestCenterRule(_distanceMetric);
+            return nearest is null || _treeLeft is null ? nearest : WalkBisectionTree;
+        }
+    }
+
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
         ValidatePredictInput(x);
 
-        if (ClusterCenters is null || NumClusters == 0)
-        {
-            return new Vector<T>(x.Rows);
-        }
-
-        if (_treeLeft is null)
-        {
-            // Every training row is its own cluster (NumClusters >= rows): no bisection was made
-            var centers = ClusterCenters.Rows == NumClusters
-                ? ClusterCenters
-                : ClusterCenters.GetSubMatrix(0, 0, NumClusters, ClusterCenters.Columns);
-            return PredictKeepingTrainingLabels(x, _distanceMetric, centers);
-        }
-
         // Training rows keep their labels; any other row walks the bisection tree
-        return PredictKeepingTrainingLabels(x, WalkBisectionTree);
+        return RuleForNewRows is { } rule ? PredictKeepingTrainingLabels(x, rule) : new Vector<T>(x.Rows);
     }
 
     private int SelectClusterToBisect(List<ClusterInfo> clusterInfos)
