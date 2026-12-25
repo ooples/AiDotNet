@@ -513,6 +513,8 @@ public abstract class ReinforcementLearningTestBase<T>
         // 2017, Algorithm 1). PPO's paper default of 2048 exceeds the whole step budget, so its parameters never moved;
         // a 16-step rollout gives dozens of full updates, as the option-sensitivity probe already uses.
         bool loweredRollout = TryLowerInt(options, "StepsPerUpdate", 16);
+        // CQL only imitates its data for the first 40,000 updates (Kumar et al. 2020), whatever the rewards say.
+        TryLowerInt(options, "BehaviorCloningSteps", 2);
 
         // Off-policy agents read their options once, when they are built; afterwards they change through this call.
         if (model is AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T> offPolicy
@@ -1450,6 +1452,9 @@ public abstract class ReinforcementLearningTestBase<T>
                 // An update every fourth step hides a warm-up that ends anywhere between two of them.
                 if (option == "WarmupSteps") TryLowerInt(options, "TrainFrequency", 1);
 
+                // The action gap is what CQL's learned multiplier aims at (Kumar et al. 2020, Eq. 30), which is off by default.
+                if (option == "CQLTargetActionGap") options.GetType().GetProperty("CQLLagrange")?.SetValue(options, true);
+
                 // The priority settings belong to prioritized replay (Schaul et al. 2016), which is off by default.
                 if (option.StartsWith("Priority", StringComparison.Ordinal)
                     && options.GetType().GetProperty("UsePrioritizedReplay") is { CanWrite: true } prioritized
@@ -1478,6 +1483,7 @@ public abstract class ReinforcementLearningTestBase<T>
                 : option == "TargetUpdateTau" ? "rl-target-update"
                 : option == "RandomWarmupActions" ? "rl-random-warmup"
                 : option == "SaveReplayBuffer" ? "rl-saved-buffer"
+                : option == "CQLTargetActionGap" ? "rl-lagrange"
                 : option.StartsWith("Priority", StringComparison.Ordinal) ? "rl-prioritized"
                 : "rl-default");
         OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe);
