@@ -225,7 +225,7 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
     /// when the series has no spread).
     /// </summary>
     /// <remarks>
-    /// Both are taken in double and rounded once: in Half the sum of squared deviations of 40 values near 200 passes
+    /// Both are taken and kept in double: in Half the sum of squared deviations of 40 values near 200 passes
     /// 65504, so the standard deviation was infinite and every standardized target 0.
     /// </remarks>
     /// <param name="y">The training series.</param>

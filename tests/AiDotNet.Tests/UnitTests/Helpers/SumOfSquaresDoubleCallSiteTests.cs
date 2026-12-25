@@ -1477,6 +1477,7 @@ public sealed class ForecasterHalfPrecisionTests
                 LookbackWindow = Lookback, ForecastHorizon = Horizon, HiddenSize = 8, DecoderOutputDim = 4, TemporalDecoderHiddenSize = 4,
                 DropoutRate = 0, Epochs = 1,
             },
+            "NHiTS" => new NHiTSOptions<T> { LookbackWindow = Lookback, ForecastHorizon = Horizon, HiddenLayerSize = 8, Epochs = 1 },
             "TCN" => new TimeSeriesRegressionOptions<T>(),
             _ => throw new ArgumentOutOfRangeException(nameof(model), model, "Unknown model."),
         };
@@ -1490,6 +1491,7 @@ public sealed class ForecasterHalfPrecisionTests
             TemporalFusionTransformerOptions<T> o => new TemporalFusionTransformer<T>(o),
             DeepAROptions<T> o => new DeepARModel<T>(o),
             NBEATSModelOptions<T> o => new NBEATSModel<T>(o),
+            NHiTSOptions<T> o => new NHiTSModel<T>(o),
             DLinearOptions<T> o => new DLinearModel<T>(o),
             NLinearOptions<T> o => new NLinearModel<T>(o),
             TiDEOptions<T> o => new TiDEModel<T>(o),
@@ -1570,8 +1572,9 @@ public sealed class ForecasterHalfPrecisionTests
         double[] expected = exact.Forecast(new Vector<double>(Array.ConvertAll(series, value => (double)value)), 2).ToArray();
         Half[] actual = half.Forecast(new Vector<Half>(series), 2).ToArray();
         // Autoformer normalizes what is left of its embedding (0.86) once the moving average is taken out (0.04), and so
-        // enlarges its rounding: in double, changing every embedding value by one rounding of Half (2^-11 of it) moves
-        // the output by up to 0.059 standard deviations of 979, which is 58. With 16 for rounding the result, 74.
+        // enlarges its rounding. Measured in double alone: changing every embedding value by one rounding of Half (2^-11
+        // of it, either sign) moves the forecast by 15.8 in the median and 57.9 at most of 1,000 draws. With 16 for
+        // rounding the result, that is 74. TheStatistics_AreThoseOfDouble checks what this limit is too wide for.
         AssertClose(name, expected, actual, name == "Autoformer" ? 74 : 20);
     }
 
@@ -1608,6 +1611,65 @@ public sealed class ForecasterHalfPrecisionTests
         Half[] actual = half.Forecast(new Vector<Half>(series), 2).ToArray();
 
         AssertClose(name, expected, actual);
+    }
+
+    /// <summary>
+    /// What a Half model takes out of the series and puts back (level, scale and trend) is what the double model uses,
+    /// to double's own rounding. Chronos has nothing to compare: it stores no statistics.
+    /// </summary>
+    [Theory]
+    [InlineData("DeepANT", "_scaleMin", "_scaleRange")]
+    [InlineData("Autoformer", "_scaleMean", "_scaleStd")]
+    [InlineData("Informer", "_scaleMean", "_scaleStd")]
+    [InlineData("TemporalFusionTransformer", "_normMean", "_normStd")]
+    [InlineData("NBEATS", "_normMean", "_normStd")]
+    [InlineData("NHiTS", "_normMean", "_normStd")]
+    [InlineData("DLinear", "_xMean", "_xStd", "_yMean", "_yStd")]
+    [InlineData("NLinear", "_xMean", "_xStd", "_yMean", "_yStd")]
+    [InlineData("TiDE", "_windowMeans", "_windowStds", "_targetMean", "_targetStd")]
+    [InlineData("TCN", "_mean", "_deviation")]
+    [InlineData("DeepAR", "_ageMean", "_ageStd")]
+    public void TheStatistics_AreThoseOfDouble(string name, params string[] fields)
+    {
+        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        Half[] series = Enumerable.Range(0, Length).Select(t => (Half)(1000 + 600.0 * t + 12 * Math.Sin(t))).ToArray();
+        var exact = Create<double>(name);
+        exact.Train(Times<double>(Length, i => i), new Vector<double>(Array.ConvertAll(series, value => (double)value)));
+        var half = Create<Half>(name);
+        half.Train(Times(Length, i => (Half)i), new Vector<Half>(series));
+
+        foreach (string field in fields)
+        {
+            object expected = exact.GetType().GetField(field, hidden)!.GetValue(exact)!;
+            object actual = half.GetType().GetField(field, hidden)!.GetValue(half)!;
+            AssertSame(expected as double[] ?? new[] { (double)expected }, actual as double[] ?? new[] { (double)actual });
+        }
+
+        double[] Trend<T>(TimeSeriesModelBase<T> model)
+        {
+            var offset = typeof(TimeSeriesModelBase<T>).GetMethod("TrendOffsetAt", hidden)!;
+            return Enumerable.Range(0, Length + Horizon).Select(t => (double)offset.Invoke(model, new object[] { t })!).ToArray();
+        }
+
+        double[] trend = Trend(exact);
+        AssertSame(trend, Trend(half));
+        if (name != "DeepAR") return;
+
+        // DeepAR scales each window by its own level.
+        var window = new Tensor<double>(Enumerable.Range(0, Lookback).Select(t => (double)series[t] - trend[t]).ToArray(), new[] { 1, Lookback });
+        double[] Scales(object model)
+        {
+            object network = model.GetType().GetField("_network", hidden)!.GetValue(model)!;
+            return ((Tensor<double>)network.GetType().GetMethod("WindowScales", hidden)!.Invoke(network, new object[] { window })!).ToArray();
+        }
+
+        AssertSame(Scales(exact), Scales(half));
+    }
+
+    private static void AssertSame(double[] expected, double[] actual)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++) Assert.InRange(actual[i], expected[i] - 1e-12 * Math.Abs(expected[i]), expected[i] + 1e-12 * Math.Abs(expected[i]));
     }
 
     [Fact]
