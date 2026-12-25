@@ -1621,7 +1621,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         if (model is NeuralNetworkBase<T> configuredNetwork
             && this is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> tapeOptimizer)
         {
-            configuredNetwork.AdoptConfiguredOptimizer(tapeOptimizer);
+            configuredNetwork.AdoptConfiguredOptimizer(tapeOptimizer, builtForNetwork: true);
         }
 
         GradientOptions = options;

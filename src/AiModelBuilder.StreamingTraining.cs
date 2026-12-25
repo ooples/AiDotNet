@@ -2131,7 +2131,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // anomaly guard) reduces it; only when neither does is an extra reduction needed, and only with
         // MonitorGradNorm. A step taken by a fused compiled plan reports the norm the plan's own clip computed, which
         // stays on the device until read, so only with MonitorGradNorm.
-        bool networkClips = network is not null && network.EffectiveMaxGradNormValue > 0.0;
+        bool networkClips = network is not null
+            && (_optimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> stepOptimizer
+                ? network.StepMaxGradNorm(stepOptimizer)
+                : network.EffectiveMaxGradNormValue) > 0.0;
         if (monitorGradNorm && !networkClips && gradientOptimizer is not null && !gradientOptimizer.ComputeGradientNormEveryStep)
         {
             gradientOptimizer.ComputeGradientNormEveryStep = true;
