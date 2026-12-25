@@ -307,7 +307,7 @@ public class DetrReferenceTests
         Assert.Contains("NumClasses = 91", (await Assert.ThrowsAsync<InvalidDataException>(() => coco80.LoadPretrainedWeightsAsync())).Message);
 
         using var fewer = new DETR<float>(new ObjectDetectionOptions<float> { NumClasses = 91, WeightsUrl = file, Detr = new DetrOptions { Queries = 50 } });
-        Assert.Contains("'query_embed.weight' is [100, 256]", (await Assert.ThrowsAsync<InvalidDataException>(() => fewer.LoadPretrainedWeightsAsync())).Message);
+        Assert.Contains("'model.query_embed.weight' is [100, 256]", (await Assert.ThrowsAsync<InvalidDataException>(() => fewer.LoadPretrainedWeightsAsync())).Message);
     }
 
     [Fact]
