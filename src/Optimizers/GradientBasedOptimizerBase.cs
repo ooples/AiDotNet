@@ -1562,6 +1562,80 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// </summary>
     public ILearningRateScheduler? LearningRateScheduler => _learningRateScheduler;
 
+    // Built by the network it trains, as opposed to one a caller made and handed over.
+    private readonly bool _wasBuiltForANetwork;
+
+    /// <summary>
+    /// Whether a loaded file may still name this optimizer's schedule: until its first step, or until its schedule is set.
+    /// </summary>
+    internal bool AwaitsSavedSchedule { get; set; } = true;
+
+    /// <summary>The schedule as a network's file holds it, or null without one.</summary>
+    internal SavedSchedule? CaptureSchedule() => SavedSchedule.Capture(
+        _learningRateScheduler, _schedulerStepMode, GetType(), callersOptimizer: !_wasBuiltForANetwork);
+
+    /// <summary>
+    /// Continues the schedule a loaded file has for this optimizer. One the file cannot hold is recognized in the schedule
+    /// the network made again, or else the first training step says that it has to be set.
+    /// </summary>
+    /// <param name="saved">The saved schedule.</param>
+    /// <param name="path">The optimizer in the network, for the message.</param>
+    internal void ContinueSavedSchedule(SavedSchedule saved, string path)
+    {
+        PreparedScheduler prepared;
+        bool callersOwn = !_wasBuiltForANetwork && _learningRateScheduler is not MissingSchedule;
+        if (!saved.WasHeldBy(GetType()))
+        {
+            // The rates belong to another optimizer, which this file does not hold either.
+            if (callersOwn) return;
+            prepared = new PreparedScheduler(new MissingSchedule(saved, path), pendingState: null);
+        }
+        else if (saved.CompleteState is { } state)
+        {
+            prepared = PrepareLearningRateScheduler(saved.TypeName, state);
+        }
+        else if (_learningRateScheduler is { } own && saved.IsRecognizedIn(own))
+        {
+            try
+            {
+                own.LoadState(saved.ReadState());
+                prepared = new PreparedScheduler(own, pendingState: null);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // A caller's schedule that cannot take its own state back: the network is loaded and still predicts.
+                prepared = new PreparedScheduler(new MissingSchedule(saved, path), pendingState: null);
+            }
+        }
+        else
+        {
+            // A network built in code with a schedule has it set again.
+            if (callersOwn && _learningRateScheduler is not null) return;
+            prepared = new PreparedScheduler(new MissingSchedule(saved, path), pendingState: null);
+        }
+
+        ApplyLearningRateScheduler(prepared);
+        if (saved.IsCallers) CallersSchedule.Mark(_learningRateScheduler);
+        _schedulerStepMode = saved.StepMode;
+        GradientOptions.SchedulerStepMode = saved.StepMode;
+        RefreshPendingFusedPlanSchedules();
+    }
+
+    /// <summary>
+    /// Before a training step: takes the schedule of a loaded file if this is the first, and refuses to train on without a
+    /// schedule that the file could not hold.
+    /// </summary>
+    internal void BeginSavedSchedule()
+    {
+        if (AwaitsSavedSchedule)
+        {
+            SteppedNetwork?.BeginSavedSchedule(this);
+            AwaitsSavedSchedule = false;
+        }
+
+        if (_learningRateScheduler is MissingSchedule missing) throw missing.Refusal();
+    }
+
     /// <summary>
     /// Resolves this optimizer's attached LR scheduler (if any) into a fused-side
     /// <see cref="Tensors.Engines.Compilation.LrSchedule"/> for
@@ -3590,80 +3664,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         GradientOptions.LearningRateScheduler = scheduler;
         SetLearningRate(scheduler?.CurrentLearningRate ?? GradientOptions.InitialLearningRate);
         RefreshPendingFusedPlanSchedules();
-    }
-
-    // Built by the network it trains, as opposed to one a caller made and handed over.
-    private readonly bool _wasBuiltForANetwork;
-
-    /// <summary>
-    /// Whether a loaded file may still name this optimizer's schedule: until its first step, or until its schedule is set.
-    /// </summary>
-    internal bool AwaitsSavedSchedule { get; set; } = true;
-
-    /// <summary>The schedule as a network's file holds it, or null without one.</summary>
-    internal SavedSchedule? CaptureSchedule() => SavedSchedule.Capture(
-        _learningRateScheduler, _schedulerStepMode, GetType(), callersOptimizer: !_wasBuiltForANetwork);
-
-    /// <summary>
-    /// Continues the schedule a loaded file has for this optimizer. One the file cannot hold is recognized in the schedule
-    /// the network made again, or else the first training step says that it has to be set.
-    /// </summary>
-    /// <param name="saved">The saved schedule.</param>
-    /// <param name="path">The optimizer in the network, for the message.</param>
-    internal void ContinueSavedSchedule(SavedSchedule saved, string path)
-    {
-        PreparedScheduler prepared;
-        bool callersOwn = !_wasBuiltForANetwork && _learningRateScheduler is not MissingSchedule;
-        if (!saved.WasHeldBy(GetType()))
-        {
-            // The rates belong to another optimizer, which this file does not hold either.
-            if (callersOwn) return;
-            prepared = new PreparedScheduler(new MissingSchedule(saved, path), pendingState: null);
-        }
-        else if (saved.CompleteState is { } state)
-        {
-            prepared = PrepareLearningRateScheduler(saved.TypeName, state);
-        }
-        else if (_learningRateScheduler is { } own && saved.IsRecognizedIn(own))
-        {
-            try
-            {
-                own.LoadState(saved.ReadState());
-                prepared = new PreparedScheduler(own, pendingState: null);
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                // A caller's schedule that cannot take its own state back: the network is loaded and still predicts.
-                prepared = new PreparedScheduler(new MissingSchedule(saved, path), pendingState: null);
-            }
-        }
-        else
-        {
-            // A network built in code with a schedule has it set again.
-            if (callersOwn && _learningRateScheduler is not null) return;
-            prepared = new PreparedScheduler(new MissingSchedule(saved, path), pendingState: null);
-        }
-
-        ApplyLearningRateScheduler(prepared);
-        if (saved.IsCallers) CallersSchedule.Mark(_learningRateScheduler);
-        _schedulerStepMode = saved.StepMode;
-        GradientOptions.SchedulerStepMode = saved.StepMode;
-        RefreshPendingFusedPlanSchedules();
-    }
-
-    /// <summary>
-    /// Before a training step: takes the schedule of a loaded file if this is the first, and refuses to train on without a
-    /// schedule that the file could not hold.
-    /// </summary>
-    internal void BeginSavedSchedule()
-    {
-        if (AwaitsSavedSchedule)
-        {
-            SteppedNetwork?.BeginSavedSchedule(this);
-            AwaitsSavedSchedule = false;
-        }
-
-        if (_learningRateScheduler is MissingSchedule missing) throw missing.Refusal();
     }
 
     private const int FusedOptimizerStateMagic = 0x54504F41;
