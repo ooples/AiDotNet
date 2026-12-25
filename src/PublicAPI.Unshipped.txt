@@ -18531,6 +18531,19 @@ AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationStrategy<T>
 AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationStrategy<T>.Options.get -> AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions!
 override AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationStrategy<T>.ComputeLossTensor(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? trueLabelsBatch = null, AiDotNet.Tensors.LinearAlgebra.Tensor<int>? trueLabelIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationStrategy<T>.ComputeLoss(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? trueLabelsBatch = null) -> T
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL25Options.PixelShuffleFactor.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL25Options.PixelShuffleFactor.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL2Options.PixelShuffleFactor.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL2Options.PixelShuffleFactor.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL3Options.PixelShuffleFactor.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL3Options.PixelShuffleFactor.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.NVLMOptions.CrossAttentionDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.NVLMOptions.CrossAttentionDim.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.DiffusionSteps.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.DiffusionSteps.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.ImageTokenCount.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.ImageTokenCount.set -> void
+override AiDotNet.VisionLanguage.VisionLanguageModelBase<T>.DeserializeNetworkSpecificData(System.IO.BinaryReader! reader) -> void
 override AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationStrategy<T>.ComputeGradient(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? trueLabelsBatch = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 override AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationStrategy<T>.SupportsTensorExecution.get -> bool
 override AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationStrategy<T>.SupportsCompiledTrainingPlan.get -> bool

@@ -25067,6 +25067,58 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// The standard reader rewinds the payload when validation succeeds.</summary>
     private protected virtual void ValidateCheckpointBeforeRestore(Stream source) { }
 
+    /// <summary>A layer as a saved model describes it: its type's name without the namespace, and its shapes.</summary>
+    private protected sealed record SavedLayer(string TypeName, int[] InputShape, int[] OutputShape);
+
+    /// <summary>
+    /// Reads the layer descriptions of a saved model. It creates no layer, skips the parameter values and changes nothing.
+    /// </summary>
+    /// <param name="payload">The saved model, which starts at position 0.</param>
+    /// <returns>The layers, and how many of the first ones the architecture supplied (-1 if unknown).</returns>
+    private protected (int ArchitectureLayers, IReadOnlyList<SavedLayer> Layers) ReadSavedLayers(Stream payload)
+    {
+        SavedNetworkHeader.ReadPrefix(payload);
+        using var reader = new BinaryReader(payload, System.Text.Encoding.UTF8, leaveOpen: true);
+        var (encoding, architectureLayers, count) = SavedNetworkHeader.ReadDescriptor(Architecture, reader, adopt: false);
+        int valueWidth = ParameterWidth(encoding);
+
+        int[] ReadShape()
+        {
+            var shape = new int[reader.ReadInt32()];
+            for (int i = 0; i < shape.Length; i++) shape[i] = reader.ReadInt32();
+            return shape;
+        }
+        void SkipValues(int width)
+        {
+            int values = reader.ReadInt32();
+            if (values > 0) payload.Seek((long)values * width, SeekOrigin.Current);
+        }
+
+        var layers = new List<SavedLayer>();
+        for (int i = 0; i < count; i++)
+        {
+            string type = reader.ReadString();
+            layers.Add(new SavedLayer(type.Substring(type.LastIndexOf('.') + 1), ReadShape(), ReadShape()));
+            for (int entries = reader.ReadInt32(); entries > 0; entries--)
+            {
+                _ = reader.ReadString();
+                _ = reader.ReadString();
+            }
+            if (reader.ReadBoolean()) _ = AiDotNet.NeuralNetworks.Layers.ParameterLayoutNode.Read(reader);
+            SkipValues(valueWidth);
+            SkipValues(valueWidth); // The extra parameters.
+            for (int buffers = reader.ReadInt32(); buffers > 0; buffers--)
+            {
+                _ = reader.ReadString();
+                int rank = reader.ReadInt32();
+                if (rank < 0) continue;
+                payload.Seek((long)rank * sizeof(int), SeekOrigin.Current);
+                SkipValues(sizeof(double)); // Buffers are always saved as doubles.
+            }
+        }
+        return (architectureLayers, layers);
+    }
+
     /// <summary>
     /// Internal, non-virtual, no-guard deserialization used by trusted
     /// framework call sites such as <see cref="DeepCopy"/>. Users cannot

@@ -10746,8 +10746,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
                     "new AiDotNet.VisionLanguage.Unified.ShowOOptions { ImageSize = 32, OutputImageSize = 32, " +
                     "VisionDim = 32, DecoderDim = 32, NumVisionLayers = 1, NumDecoderLayers = 2, " +
-                    "NumHeads = 2, VocabSize = 64, NumVisualTokens = 64, ImageTokenCount = 4, " +
-                    "DiffusionSteps = 2, MaxSequenceLength = 16, MaxGenerationLength = 8, DropoutRate = 0.0 })";
+                    "NumHeads = 2, VocabSize = 64, NumVisualTokens = 64, " +
+                    "MaxSequenceLength = 16, MaxGenerationLength = 8, DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "ShowO2" && model.TypeParameterCount == 1)
             {
@@ -13239,7 +13239,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 // InternVL2's production defaults are the published 3200/4096-wide,
                 // 48+32-layer, 448px model. The generated batch-consistency test exhausted
-                // its CI runner. Keep the dynamic-resolution/pixel-shuffle/decoder topology,
+                // its CI runner. Keep the vision/connector/decoder layout,
                 // but instantiate it through the public options at scaffold scale after FP32.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
@@ -13248,7 +13248,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.VisionLanguage.InstructionTuned.InternVL2Options { VisionDim = 32, " +
                     "DecoderDim = 32, ProjectionDim = 32, NumVisionLayers = 1, NumDecoderLayers = 1, " +
                     "NumHeads = 2, ImageSize = 32, MaxVisualTokens = 4, VocabSize = 64, " +
-                    "MaxSequenceLength = 8, MaxGenerationLength = 8, PixelShuffleFactor = 2, " +
+                    "MaxSequenceLength = 8, MaxGenerationLength = 8, " +
                     "EnableDynamicResolution = true, DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "InternVL25"
