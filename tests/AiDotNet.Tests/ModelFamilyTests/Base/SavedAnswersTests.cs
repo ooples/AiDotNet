@@ -1,0 +1,202 @@
+using System.Reflection;
+using AiDotNet.Classification.MultiLabel;
+using AiDotNet.Configuration;
+using AiDotNet.Inference;
+using AiDotNet.Interfaces;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.ModelFamilyTests.Base;
+
+/// <summary>What a trained network answers after it was loaded or copied, compared with its own answers.</summary>
+internal interface ISavedAnswersFixture
+{
+    /// <summary>Trains the fixture's network and returns what is wrong with a loaded and a copied one, or null.</summary>
+    Task<string?> CompareSavedAnswersAsync();
+}
+
+public abstract partial class NeuralNetworkModelTestBase<T> : ISavedAnswersFixture
+{
+    async Task<string?> ISavedAnswersFixture.CompareSavedAnswersAsync()
+    {
+        await InitializeAsync();
+        try
+        {
+            using var created = CreateNetwork();
+            if (created is not NeuralNetworkBase<T> network) return "The fixture's model is not a NeuralNetworkBase.";
+            var rng = ModelTestHelpers.CreateSeededRandom();
+            var input = CreateRandomTensor(EffectiveInputShape, rng);
+            var probes = new[] { input, CreateRandomTensor(EffectiveInputShape, rng), CreateRandomTensor(EffectiveInputShape, rng) };
+            if (!TrainingInvariantsNotApplicable(created))
+            {
+                var target = CreateLossCompatibleTarget(created, ShapeCheckedOutputShape, rng);
+                int iterations = ResolveConformanceTrainingIterations(created, TrainingIterations);
+                for (int i = 0; i < iterations; i++) TrainOn(created, input, target);
+            }
+
+            double[] Answers(NeuralNetworkBase<T> model, bool compiled)
+            {
+                model.SetTrainingMode(false);
+                var predictor = compiled ? new CompiledNeuralPredictor<T>(model, JitCompilationConfig.Default) : null;
+                return probes.SelectMany(probe => (predictor is null ? model.Predict(probe) : predictor.Predict(new[] { probe })[0])
+                    .ToArray().Select(value => ConvertToDouble(value))).ToArray();
+            }
+
+            var plain = Answers(network, compiled: false);
+            var problems = new List<string>();
+            void Compare(string what, Func<double[]> answers)
+            {
+                try
+                {
+                    if (SavedAnswersTests.Difference(plain, answers()) is { } difference) problems.Add($"{what}: {difference}");
+                }
+                // Every exception is an answer this model failed to give; the test lists it with the others.
+                catch (Exception error) { problems.Add($"{what}: {error.GetType().Name}: {error.Message}"); }
+            }
+
+            string path = Path.Combine(Path.GetTempPath(), "aidotnet-answers-" + Guid.NewGuid().ToString("N") + ".bin");
+            try
+            {
+                Compare("asked again", () => Answers(network, compiled: false));
+                using (var copy = (NeuralNetworkBase<T>)network.DeepCopy())
+                {
+                    Compare("copied", () => Answers(copy, compiled: false));
+                    Compare("copied, compiled", () => Answers(copy, compiled: true));
+                }
+
+                network.SaveModel(path);
+                using (var loaded = (NeuralNetworkBase<T>)CreateNetwork())
+                {
+                    Compare("loaded", () =>
+                    {
+                        loaded.LoadModel(path);
+                        return Answers(loaded, compiled: false);
+                    });
+                    Compare("loaded, compiled", () => Answers(loaded, compiled: true));
+                }
+
+                Compare("after saving", () => Answers(network, compiled: false));
+                Compare("compiled", () => Answers(network, compiled: true));
+                Compare("after compiling", () => Answers(network, compiled: false));
+            }
+            catch (Exception error) { problems.Add($"{error.GetType().Name}: {error.Message}"); }
+            finally { File.Delete(path); }
+
+            return problems.Count == 0 ? null : string.Join(Environment.NewLine, problems);
+        }
+        finally
+        {
+            await DisposeAsync();
+        }
+    }
+}
+
+/// <summary>
+/// Every tabular network, tabular data generator and multi-label classifier must answer the same after it was saved and loaded, or copied.
+/// </summary>
+public class SavedAnswersTests
+{
+    private static readonly string[] Families = { "AiDotNet.NeuralNetworks.Tabular", "AiDotNet.NeuralNetworks.SyntheticData" };
+
+    // Networks of other families that once gave other answers after loading.
+    private static readonly string[] Others = { "HTMNetwork", "SegNeXt", "MemFlow", "Zamba2LanguageModel" };
+
+    private static bool IsNetwork(Type type)
+    {
+        for (var current = type.BaseType; current is not null; current = current.BaseType)
+            if (current.IsGenericType && current.GetGenericTypeDefinition() == typeof(NeuralNetworkBase<>)) return true;
+        return false;
+    }
+
+    public static IEnumerable<object[]> Models()
+        => typeof(NeuralNetworkBase<>).Assembly.GetTypes()
+            .Where(type => type is { IsAbstract: false, IsPublic: true, IsGenericTypeDefinition: true } && IsNetwork(type))
+            .Select(type => (Name: type.Name.Split('`')[0], type.Namespace))
+            .Where(model => Families.Contains(model.Namespace) || Others.Contains(model.Name))
+            .Select(model => model.Name).Distinct().OrderBy(name => name, StringComparer.Ordinal)
+            .Select(name => new object[] { name });
+
+    [ScaledSkippableTheory(BaseTimeoutMilliseconds = 300000)]
+    [MemberData(nameof(Models))]
+    public async Task LoadedAndCopiedModel_AnswersLikeTheOriginal(string model)
+    {
+        await Task.Yield();
+        var fixtures = typeof(SavedAnswersTests).Assembly.GetTypes()
+            .Where(type => !type.IsAbstract && type.Name == model + "Tests" && typeof(ISavedAnswersFixture).IsAssignableFrom(type)).ToList();
+        Assert.True(fixtures.Count > 0, $"{model} has no model family fixture, so nothing checks what it answers after loading.");
+        foreach (var fixture in fixtures)
+        {
+            string? problem = await ((ISavedAnswersFixture)Activator.CreateInstance(fixture)!).CompareSavedAnswersAsync();
+            Assert.True(problem is null, $"{fixture.FullName}:{Environment.NewLine}{problem}");
+        }
+    }
+
+    public static IEnumerable<object[]> MultiLabelClassifiers()
+        => typeof(MultiLabelClassifierBase<>).Assembly.GetTypes()
+            .Where(type => type is { IsAbstract: false, IsPublic: true, IsGenericTypeDefinition: true }
+                && type.BaseType is { IsGenericType: true } parent && parent.GetGenericTypeDefinition() == typeof(MultiLabelClassifierBase<>))
+            .Select(type => type.Name).OrderBy(name => name, StringComparer.Ordinal).Select(name => new object[] { name });
+
+    [Theory]
+    [MemberData(nameof(MultiLabelClassifiers))]
+    public void LoadedAndCopiedMultiLabelClassifier_AnswersLikeTheOriginal(string name)
+    {
+        var type = typeof(MultiLabelClassifierBase<>).Assembly.GetType("AiDotNet.Classification.MultiLabel." + name, throwOnError: true)!
+            .MakeGenericType(typeof(double));
+        var constructor = type.GetConstructors().OrderBy(c => c.GetParameters().Count(p => !p.HasDefaultValue)).First();
+        MultiLabelClassifierBase<double> Create() => (MultiLabelClassifierBase<double>)constructor.Invoke(
+            BindingFlags.OptionalParamBinding, null, constructor.GetParameters().Select(_ => Type.Missing).ToArray(), null);
+
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        var x = new Matrix<double>(60, 4);
+        var y = new Matrix<double>(60, 3);
+        for (int row = 0; row < x.Rows; row++)
+        {
+            for (int column = 0; column < x.Columns; column++) x[row, column] = rng.NextDouble() * 2 - 1;
+            for (int label = 0; label < y.Columns; label++) y[row, label] = x[row, label] + 0.3 * x[row, 3] > 0 ? 1 : 0;
+        }
+
+        double[] Answers(MultiLabelClassifierBase<double> model)
+        {
+            var answers = model.PredictMultiLabelProbabilities(x);
+            return Enumerable.Range(0, answers.Rows).SelectMany(row => Enumerable.Range(0, answers.Columns).Select(label => answers[row, label])).ToArray();
+        }
+
+        using var trained = Create();
+        // AiModelBuilder reads the parameters of a model before it trains it.
+        _ = trained.ParameterLayout;
+        trained.Train(x, y);
+        var expected = Answers(trained);
+        using var copy = (MultiLabelClassifierBase<double>)trained.DeepCopy();
+        Assert.Null(Difference(expected, Answers(copy)));
+        using var loaded = Create();
+        loaded.Deserialize(trained.Serialize());
+        Assert.Null(Difference(expected, Answers(loaded)));
+        Assert.Equal(trained.GetParameters().ToArray(), loaded.GetParameters().ToArray());
+    }
+
+    /// <summary>Describes how two lists of answers differ by more than the last digits of a float, or returns null.</summary>
+    internal static string? Difference(double[] expected, double[] actual)
+    {
+        if (expected.Length == 0) return "the model gave no answers";
+        if (expected.Length != actual.Length) return $"{expected.Length} answers against {actual.Length}";
+        double scale = expected.Max(value => Math.Abs(value));
+        int count = 0, worst = 0;
+        double largest = 0;
+        for (int i = 0; i < expected.Length; i++)
+        {
+            if (expected[i].Equals(actual[i])) continue;
+            double gap = Math.Abs(expected[i] - actual[i]);
+            if (gap <= 1e-5 * scale) continue;
+            count++;
+            if (double.IsNaN(gap)) gap = double.PositiveInfinity;
+            if (gap <= largest) continue;
+            largest = gap;
+            worst = i;
+        }
+
+        return count == 0 ? null
+            : FormattableString.Invariant($"{count} of {expected.Length} answers differ, by up to {largest:E2} (answer {worst}: {expected[worst]:R} against {actual[worst]:R})");
+    }
+}

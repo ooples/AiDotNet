@@ -24694,6 +24694,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <summary>The network payload followed by its declared-state trailer.</summary>
     private void WriteSerializedPayload(Stream destination)
     {
+        using var file = AiDotNet.Models.CloneEngine.SavingToFile();
         WriteNetworkPayloadUnchecked(destination);
         AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, destination);
     }
@@ -25033,6 +25034,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             DeserializeInternalUnchecked(source, rollback, rebuild?.Prepare);
             _ = ModelStateEnvelope.ReadOwned(DeclaredState, source, restoreAfterParameters: true);
+            if (AiDotNet.Models.CloneEngine.LoadNestedWeights(this, source, undo => rollback.Add(() =>
+                {
+                    undo();
+                    OnNestedWeightsLoaded();
+                })))
+                OnNestedWeightsLoaded();
             rollback.ConfigurationRestoreStarted = true;
             OnMutableConstructorConfigurationRestored();
             InvalidateWeightCachesAfterSuccessfulWeightUpdate();

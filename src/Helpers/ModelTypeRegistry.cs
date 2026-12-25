@@ -262,9 +262,7 @@ internal static class ModelTypeRegistry
             return CreateInstance<T>(openGenericType);
         }
 
-        using var buffer = new MemoryStream(record);
-        using var reader = new BinaryReader(buffer);
-        return (IModelSerializer?)AiDotNet.Models.CloneEngine.ReadConstruction(reader, type) ?? CreateInstance<T>(openGenericType);
+        return (IModelSerializer?)AiDotNet.Models.CloneEngine.BuildFromFile(record, type) ?? CreateInstance<T>(openGenericType);
     }
 
     /// <summary>

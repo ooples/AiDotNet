@@ -303,6 +303,13 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
         _encoderLayerEnd = layers.IndexOf(_network.MaskFeatures) + 1;
     }
 
+    /// <inheritdoc/>
+    private protected override void OnNestedWeightsLoaded()
+    {
+        base.OnNestedWeightsLoaded();
+        if (_network is not null && _textEncoder is not null) _network.EncodeVocabulary(_textEncoder, _options.ClassNames);
+    }
+
     /// <inheritdoc />
     protected override void ResolveLazyLayerShapes()
     {
