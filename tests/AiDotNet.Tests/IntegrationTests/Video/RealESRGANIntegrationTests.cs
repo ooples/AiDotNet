@@ -3,6 +3,7 @@ using AiDotNet.Video.Options;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Optimizers;
 using AiDotNet.Video;
 using Xunit;
 using System.Threading.Tasks;
@@ -241,6 +242,163 @@ public class RealESRGANIntegrationTests
         Assert.All(losses, l => Assert.True(l >= 0));
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task TrainStep_ChangesTheWeightsOfBothNetworks()
+    {
+        var model = CreateTinyModel();
+        var (input, target) = CreateTinyPair(1);
+        model.Predict(input);
+        model.TrainStep(input, target);
+        var generator = GeneratorWeights(model);
+        var discriminator = DiscriminatorWeights(model);
+
+        model.Train(input, target);
+
+        AssertMostlyChanged(generator, GeneratorWeights(model));
+        AssertMostlyChanged(discriminator, DiscriminatorWeights(model));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TrainStep_EachOptimizerStepsOnlyItsOwnNetwork(bool freezeGenerator)
+    {
+        // A supplied optimizer with a zero learning rate freezes its network, so any change there would come from the
+        // other network's update.
+        var frozen = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(
+            null, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.0 });
+        var model = CreateTinyModel(
+            generatorOptimizer: freezeGenerator ? frozen : null,
+            discriminatorOptimizer: freezeGenerator ? null : frozen);
+        var (input, target) = CreateTinyPair(1);
+        model.TrainStep(input, target);
+        var generator = GeneratorWeights(model);
+        var discriminator = DiscriminatorWeights(model);
+
+        for (int i = 0; i < 3; i++) model.TrainStep(input, target);
+
+        if (freezeGenerator)
+        {
+            Assert.Equal(generator, GeneratorWeights(model));
+            AssertMostlyChanged(discriminator, DiscriminatorWeights(model));
+        }
+        else
+        {
+            AssertMostlyChanged(generator, GeneratorWeights(model));
+            Assert.Equal(discriminator, DiscriminatorWeights(model));
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task TrainStep_OneOptimizerForBothNetworks_KeepsItsMoments()
+    {
+        AdamOptimizer<double, Tensor<double>, Tensor<double>> Adam() => new(
+            null, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-3 });
+        var shared = Adam();
+        var one = CreateTinyModel(generatorOptimizer: shared, discriminatorOptimizer: shared);
+        var two = CreateTinyModel(generatorOptimizer: Adam(), discriminatorOptimizer: Adam());
+        var (input, target) = CreateTinyPair(1);
+        one.Predict(input);
+        two.Predict(input);
+        one.Discriminator?.Forward(target);
+        two.Discriminator?.Forward(target);
+        two.SetParameters(one.GetParameters());
+
+        for (int i = 0; i < 8; i++)
+        {
+            var (sharedDiscriminator, sharedGenerator) = one.TrainStep(input, target);
+            var (discriminator, generator) = two.TrainStep(input, target);
+            Assert.Equal(discriminator, sharedDiscriminator, 6);
+            Assert.Equal(generator, sharedGenerator, 6);
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task TrainStep_WithZeroLambdas_LeavesTheGeneratorUnchanged()
+    {
+        var model = CreateTinyModel(new RealESRGANOptions { L1Lambda = 0.0, GanLambda = 0.0 });
+        var (input, target) = CreateTinyPair(1);
+        model.TrainStep(input, target);
+        var generator = GeneratorWeights(model);
+        var discriminator = DiscriminatorWeights(model);
+
+        model.TrainStep(input, target);
+
+        Assert.Equal(0.0, model.LastGeneratorLoss);
+        Assert.Equal(generator, GeneratorWeights(model));
+        AssertMostlyChanged(discriminator, DiscriminatorWeights(model));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task TrainStep_ReducesTheL1DistanceToAFixedTarget()
+    {
+        var model = CreateTinyModel();
+        var (input, target) = CreateTinyPair(1);
+        double before = MeanAbsoluteError(model.Predict(input), target);
+
+        for (int i = 0; i < 30; i++) model.TrainStep(input, target);
+
+        double after = MeanAbsoluteError(model.Predict(input), target);
+        Assert.True(after < 0.8 * before, $"L1 went from {before} to {after}.");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TrainStep_OnABatchOfTwo_TrainsAndKeepsPerItemOutputs(bool asFrames)
+    {
+        var model = CreateTinyModel();
+        var (input, target) = CreateTinyPair(2);
+        if (asFrames)
+        {
+            input = input.Reshape(new[] { 1, 2, 3, 16, 16 });
+            target = target.Reshape(new[] { 1, 2, 3, 32, 32 });
+        }
+
+        model.TrainStep(input, target);
+        var generator = GeneratorWeights(model);
+        model.TrainStep(input, target);
+        AssertMostlyChanged(generator, GeneratorWeights(model));
+
+        var output = model.Predict(input);
+        Assert.Equal(target.Shape.ToArray(), output.Shape.ToArray());
+        var both = output.ToVector().ToArray();
+        var pixels = input.ToVector().ToArray();
+        for (int item = 0; item < 2; item++)
+        {
+            var single = new Tensor<double>(new[] { 3, 16, 16 },
+                new Vector<double>(pixels.Skip(item * 768).Take(768).ToArray()));
+            var expected = model.Predict(single).ToVector().ToArray();
+            for (int i = 0; i < expected.Length; i++)
+                Assert.Equal(expected[i], both[item * expected.Length + i], 10);
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task TrainedModel_SerializedCopy_KeepsBothNetworks()
+    {
+        var model = CreateTinyModel();
+        var (input, target) = CreateTinyPair(1);
+        for (int i = 0; i < 2; i++) model.TrainStep(input, target);
+        var expected = model.Predict(input).ToVector().ToArray();
+        var generator = GeneratorWeights(model);
+        var discriminator = DiscriminatorWeights(model);
+
+        var loaded = CreateTinyModel();
+        loaded.Deserialize(model.Serialize());
+
+        Assert.Equal(expected, loaded.Predict(input).ToVector().ToArray());
+        Assert.Equal(generator, GeneratorWeights(loaded));
+        Assert.Equal(discriminator, DiscriminatorWeights(loaded));
+
+        // The loaded copy trains on, and leaves the original alone.
+        loaded.TrainStep(input, target);
+        AssertMostlyChanged(generator, GeneratorWeights(loaded));
+        AssertMostlyChanged(discriminator, DiscriminatorWeights(loaded));
+        Assert.Equal(generator, GeneratorWeights(model));
+        Assert.Equal(discriminator, DiscriminatorWeights(model));
+    }
+
     #endregion
 
     #region Upscale Tests
@@ -375,6 +533,46 @@ public class RealESRGANIntegrationTests
     #endregion
 
     #region Helper Methods
+
+    private static RealESRGAN<double> CreateTinyModel(
+        RealESRGANOptions? options = null,
+        AiDotNet.Interfaces.IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>? generatorOptimizer = null,
+        AiDotNet.Interfaces.IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>? discriminatorOptimizer = null)
+    {
+        options ??= new RealESRGANOptions();
+        options.ScaleFactor = 2;
+        options.NumRRDBBlocks = 1;
+        options.NumFeatures = 8;
+        return new RealESRGAN<double>(CreateArchitecture(16, 16, 3), CreateArchitecture(32, 32, 3),
+            InputType.ThreeDimensional, options, generatorOptimizer, discriminatorOptimizer);
+    }
+
+    // 32 x 32 targets: on 16 x 16 the discriminator's innermost feature map is one pixel, and the kernel entries that
+    // only ever see its padding have no gradient.
+    private static (Tensor<double> Input, Tensor<double> Target) CreateTinyPair(int batch)
+        => (CreateRandomTensor(new[] { batch, 3, 16, 16 }), CreateRandomTensor(new[] { batch, 3, 32, 32 }));
+
+    private static double[] GeneratorWeights(RealESRGAN<double> model)
+        => (model.Generator ?? throw new InvalidOperationException("No generator.")).GetParameters().ToArray();
+
+    private static double[] DiscriminatorWeights(RealESRGAN<double> model)
+        => (model.Discriminator ?? throw new InvalidOperationException("No discriminator.")).GetParameters().ToArray();
+
+    private static void AssertMostlyChanged(double[] before, double[] after)
+    {
+        Assert.Equal(before.Length, after.Length);
+        int changed = 0;
+        for (int i = 0; i < before.Length; i++)
+        {
+            Assert.False(double.IsNaN(after[i]) || double.IsInfinity(after[i]));
+            if (before[i] != after[i]) changed++;
+        }
+
+        Assert.True(changed > 0.9 * before.Length, $"{changed} of {before.Length} weights changed.");
+    }
+
+    private static double MeanAbsoluteError(Tensor<double> output, Tensor<double> target)
+        => output.ToVector().ToArray().Zip(target.ToVector().ToArray(), (a, b) => Math.Abs(a - b)).Average();
 
     private static NeuralNetworkArchitecture<double> CreateArchitecture(int height, int width, int depth)
     {

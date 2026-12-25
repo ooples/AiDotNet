@@ -4,9 +4,12 @@ using AiDotNet.Enums;
 using AiDotNet.Exceptions;
 using AiDotNet.Helpers;
 using AiDotNet.LossFunctions;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Training;
 using AiDotNet.Video.Options;
 using Microsoft.ML.OnnxRuntime;
 using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
@@ -75,6 +78,11 @@ namespace AiDotNet.Video;
     "https://arxiv.org/abs/2107.10833",
     Year = 2021,
     Authors = "Xintao Wang, Liangbin Xie, Chao Dong, Ying Shan")]
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-4, Beta2 = 0.99, ReferenceBatchSize = 48, Component = "generator",
+                Source = "Wang et al. 2021, Training details; options/train_realesrgan_x4plus.yml: generator Adam lr 1e-4, "
+                        + "betas (0.9, 0.99), batch 48, 400k iterations, no schedule.")]
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-4, Beta2 = 0.99, ReferenceBatchSize = 48, Component = "discriminator",
+                Source = "options/train_realesrgan_x4plus.yml: discriminator Adam lr 1e-4, betas (0.9, 0.99).")]
 public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>
 {
     private readonly RealESRGANOptions _options;
@@ -432,10 +440,12 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>
             numChannels: 64,
             numBlocks: 4);
 
-        // Initialize optimizers with Real-ESRGAN paper settings (Adam with beta2=0.99)
-        // Note: The optimizers need to work with ILayer<T>, so we use wrapper interfaces
         _generatorOptimizer = generatorOptimizer;
         _discriminatorOptimizer = discriminatorOptimizer;
+        _generatorStepOptimizer = generatorOptimizer
+            ?? PaperOptimizerFactory.VerifyHandBuilt(this, CreatePaperAdam(), "generator");
+        _discriminatorStepOptimizer = discriminatorOptimizer
+            ?? PaperOptimizerFactory.VerifyHandBuilt(this, CreatePaperAdam(), "discriminator");
 
         InitializeLayers();
     }
@@ -557,48 +567,103 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>
         if (highResTargets is null)
             throw new ArgumentNullException(nameof(highResTargets));
 
-        int batchSize = lowResImages.Shape[0];
+        Train(lowResImages, highResTargets);
 
-        // ----- Train Discriminator -----
+        return (_lastDiscriminatorLoss, _lastGeneratorLoss);
+    }
 
-        // Generate super-resolved images (using helper for batch handling)
-        Tensor<T> generatedImages = ProcessThroughGenerator(lowResImages);
+    // Kept apart from the constructor's arguments: a clone is built from those, and must not share these moments.
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _generatorStepOptimizer;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _discriminatorStepOptimizer;
 
-        // Get discriminator outputs for real and fake images (using helper for batch handling)
-        Tensor<T> realOutput = ProcessThroughDiscriminator(highResTargets);
-        Tensor<T> fakeOutput = ProcessThroughDiscriminator(generatedImages);
+    // One optimizer for both networks (the same instance passed twice, or one configured on the model): its compiled
+    // plan covers one network, so alternating would rebuild it and restart the moments on every step.
+    private string? SharedOptimizerReason()
+        => ConfiguredStepOptimizer is not null || ReferenceEquals(_generatorStepOptimizer, _discriminatorStepOptimizer)
+            ? "one optimizer steps both the generator and the discriminator"
+            : null;
 
-        // Calculate discriminator loss
-        var realESRGANLoss = _realESRGANLoss ?? throw new InvalidOperationException("RealESRGAN loss not initialized.");
-        T discriminatorLoss = realESRGANLoss.CalculateDiscriminatorLoss(
-            realOutput.ToVector(), fakeOutput.ToVector());
-        _lastDiscriminatorLoss = discriminatorLoss;
+    private AdamOptimizer<T, Tensor<T>, Tensor<T>> CreatePaperAdam()
+        => new(this, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        {
+            InitialLearningRate = 1e-4,
+            Beta1 = 0.9,
+            Beta2 = 0.99,
+            Epsilon = 1e-8,
+            UseAdaptiveLearningRate = false,
+            UseAdaptiveBetas = false,
+            UseAMSGrad = false,
+            // The reference training does not clip.
+            EnableGradientClipping = false,
+        });
 
-        // Backpropagate discriminator
+    // The discriminator scores the target as real and the generator's detached output as fake.
+    private TrainingObjective<T> DiscriminatorObjective(Tensor<T> lowRes, Tensor<T> highRes)
+        => new(
+            () =>
+            {
+                using var _ = new NoGradScope<T>();
+                var fake = ProcessThroughGenerator(lowRes);
+                return new[] { AsImages(MatchTarget(highRes, fake)), AsImages(fake) };
+            },
+            data => Engine.TensorAdd(
+                VanillaGanLoss(DiscriminatorRequired.Forward(data[0]), targetIsReal: true),
+                VanillaGanLoss(DiscriminatorRequired.Forward(data[1]), targetIsReal: false)))
+        {
+            Optimizer = _discriminatorStepOptimizer,
+            EagerReason = SharedOptimizerReason(),
+            Parameters = () => ParametersOf(DiscriminatorRequired),
+        };
 
-        // ----- Train Generator -----
+    // The gradient passes through the discriminator, but only the generator's parameters step.
+    private TrainingObjective<T> GeneratorObjective(Tensor<T> lowRes, Tensor<T> highRes)
+        => new(
+            new[] { lowRes, highRes },
+            data =>
+            {
+                var output = ProcessThroughGenerator(data[0]);
+                var loss = (_realESRGANLoss ?? throw new InvalidOperationException("RealESRGAN loss not initialized."))
+                    .ComputeTapeLoss(output, MatchTarget(data[1], output));
+                var adversarial = VanillaGanLoss(DiscriminatorRequired.Forward(AsImages(output)), targetIsReal: true);
+                return Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(adversarial, NumOps.FromDouble(_ganLambda)));
+            })
+        {
+            Optimizer = _generatorStepOptimizer,
+            EagerReason = SharedOptimizerReason(),
+            Parameters = () => ParametersOf(GeneratorRequired),
+        };
 
-        // Generate new images for generator training (using helper for batch handling)
-        Tensor<T> newGeneratedImages = ProcessThroughGenerator(lowResImages);
+    private static IReadOnlyList<Tensor<T>> ParametersOf(ILayer<T> network)
+        => TapeTrainingStep<T>.CollectParameters(new[] { network }, structureVersion: -1);
 
-        // Get discriminator output for new generated images (using helper for batch handling)
-        Tensor<T> newFakeOutput = ProcessThroughDiscriminator(newGeneratedImages);
+    // Binary cross-entropy on the discriminator's logits: softplus(-x) for real, softplus(x) for fake, which stays
+    // finite where log(sigmoid(x)) does not.
+    private Tensor<T> VanillaGanLoss(Tensor<T> logits, bool targetIsReal)
+    {
+        var softplus = Engine.Softplus(targetIsReal ? Engine.TensorNegate(logits) : logits);
+        return Engine.ReduceMean(softplus, Enumerable.Range(0, softplus.Rank).ToArray(), keepDims: false);
+    }
 
-        // Calculate generator loss (reconstruction + GAN)
-        T generatorLoss = realESRGANLoss.CalculateCombinedLoss(
-            newGeneratedImages.ToVector(),
-            highResTargets.ToVector(),
-            newFakeOutput.ToVector());
-        _lastGeneratorLoss = generatorLoss;
+    // The target in the output's shape; the two may differ in leading dimensions of size 1.
+    private Tensor<T> MatchTarget(Tensor<T> target, Tensor<T> output)
+    {
+        if (target.Rank < 2 || target.Length != output.Length
+            || target.Shape[target.Rank - 2] != output.Shape[output.Rank - 2]
+            || target.Shape[target.Rank - 1] != output.Shape[output.Rank - 1])
+        {
+            throw new TensorShapeMismatchException(
+                $"Shape mismatch in RealESRGAN: the target [{string.Join(", ", target._shape)}] does not match " +
+                $"the upscaled output [{string.Join(", ", output._shape)}].");
+        }
 
-        // Backpropagate generator
+        return Engine.Reshape(target, output._shape);
+    }
 
-        // Track losses for monitoring
-        _generatorLosses.Add(generatorLoss);
-        if (_generatorLosses.Count > 100)
-            _generatorLosses.RemoveAt(0);
-
-        return (discriminatorLoss, generatorLoss);
+    // [..., C, H, W] as a batch of images [N, C, H, W].
+    private Tensor<T> AsImages(Tensor<T> frames)
+    {
+        int c = frames.Shape[frames.Rank - 3], h = frames.Shape[frames.Rank - 2], w = frames.Shape[frames.Rank - 1];
+        return Engine.Reshape(frames, new[] { frames.Length / (c * h * w), c, h, w });
     }
 
     #endregion
@@ -679,7 +744,14 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>
     /// <inheritdoc/>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
     {
-        TrainStep(input, expectedOutput);
+        ThrowIfNativeModeUnavailable();
+
+        _lastDiscriminatorLoss = TrainDeclaredObjective(DiscriminatorObjective(input, expectedOutput));
+        _lastGeneratorLoss = TrainDeclaredObjective(GeneratorObjective(input, expectedOutput));
+
+        _generatorLosses.Add(_lastGeneratorLoss);
+        if (_generatorLosses.Count > 100)
+            _generatorLosses.RemoveAt(0);
 
         return true;
     }
@@ -705,196 +777,32 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>
     /// </summary>
     /// <remarks>
     /// <para>
-    /// This method handles any-rank tensors by processing batch elements individually
-    /// if needed. The generator expects [C,H,W] but users may pass [B,C,H,W] or higher-rank tensors.
+    /// The generator takes [C,H,W] and [B,C,H,W]. Higher ranks run with their leading dimensions folded into the
+    /// batch, and [H,W] runs as a single-channel image.
     /// </para>
     /// </remarks>
     private Tensor<T> ProcessThroughGenerator(Tensor<T> input)
     {
         ThrowIfNativeModeUnavailable();
-        var expectedShape = GeneratorRequired.GetInputShape();
-
-        // Check if input matches expected shape exactly (no batch dimension)
-        if (input.Rank == expectedShape.Length && ShapesMatch(input._shape, expectedShape))
+        int rank = input.Rank;
+        int expectedChannels = GeneratorRequired.GetInputShape()[0];
+        int channels = rank >= 3 ? input.Shape[rank - 3] : 1;
+        if (rank < 2 || channels != expectedChannels)
         {
+            throw new TensorShapeMismatchException(
+                $"Shape mismatch in RealESRGAN: expected [..., {expectedChannels}, height, width], " +
+                $"but got [{string.Join(", ", input._shape)}].");
+        }
+
+        if (rank is 3 or 4)
             return GeneratorRequired.Forward(input);
-        }
+        if (rank == 2)
+            return GeneratorRequired.Forward(Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1] }));
 
-        // Handle batched input: input has more dimensions than expected
-        if (input.Rank > expectedShape.Length)
-        {
-            // Extract batch dimensions (everything before the spatial dims)
-            int batchDims = input.Rank - expectedShape.Length;
-            int batchSize = 1;
-            for (int i = 0; i < batchDims; i++)
-            {
-                batchSize *= input.Shape[i];
-            }
-
-            // Validate spatial dimensions match
-            var spatialShape = input._shape.Skip(batchDims).ToArray();
-            if (!ShapesMatch(spatialShape, expectedShape))
-            {
-                throw new TensorShapeMismatchException(
-                    $"Shape mismatch in RealESRGAN: Expected spatial dimensions [{string.Join(", ", expectedShape)}], " +
-                    $"but got [{string.Join(", ", spatialShape)}].");
-            }
-
-            // Process each batch element and combine results
-            var outputs = new List<Tensor<T>>();
-            int elementsPerBatch = spatialShape.Aggregate(1, (a, b) => a * b);
-
-            for (int b = 0; b < batchSize; b++)
-            {
-                // Extract single element
-                var elementData = new T[elementsPerBatch];
-                Array.Copy(input.Data.ToArray(), b * elementsPerBatch, elementData, 0, elementsPerBatch);
-                var element = new Tensor<T>(spatialShape, new Vector<T>(elementData));
-
-                // Process through generator
-                var output = GeneratorRequired.Forward(element);
-                outputs.Add(output);
-            }
-
-            // Combine outputs back into batched tensor
-            var outputShape = new int[batchDims + outputs[0].Rank];
-            Array.Copy(input._shape, 0, outputShape, 0, batchDims);
-            Array.Copy(outputs[0]._shape, 0, outputShape, batchDims, outputs[0].Rank);
-
-            var combinedData = new T[batchSize * outputs[0].Length];
-            for (int b = 0; b < batchSize; b++)
-            {
-                Array.Copy(outputs[b].Data.ToArray(), 0, combinedData, b * outputs[0].Length, outputs[0].Length);
-            }
-
-            return new Tensor<T>(outputShape, new Vector<T>(combinedData));
-        }
-
-        // Input has fewer dimensions than expected - expand dimensions if possible
-        if (input.Rank < expectedShape.Length)
-        {
-            // Calculate how many dimensions to add at the front
-            int dimsToAdd = expectedShape.Length - input.Rank;
-
-            // Validate trailing dimensions match. Wildcard -1 in
-            // expectedShape (lazy generator spatial dims) accepts any
-            // concrete value — see ShapesMatch for the same rationale.
-            for (int i = 0; i < input.Rank; i++)
-            {
-                int expected = expectedShape[dimsToAdd + i];
-                if (expected != -1 && input.Shape[i] != expected)
-                {
-                    throw new TensorShapeMismatchException(
-                        $"Shape mismatch in RealESRGAN: Cannot expand [{string.Join(", ", input._shape)}] " +
-                        $"to match [{string.Join(", ", expectedShape)}].");
-                }
-            }
-
-            // Expand input shape by adding dimensions of size 1 at the front.
-            // For wildcard entries in expectedShape that the input doesn't
-            // cover (i.e. trailing positions filled with input.Shape[i]),
-            // we keep the input's concrete value; for the leading positions
-            // we DEFAULT wildcard -1 to 1 (the only sensible promotion is
-            // a batch / channel dim of 1).
-            var expandedShape = new int[expectedShape.Length];
-            for (int i = 0; i < dimsToAdd; i++)
-            {
-                expandedShape[i] = expectedShape[i] == -1 ? 1 : expectedShape[i];
-            }
-            for (int i = 0; i < input.Rank; i++)
-            {
-                expandedShape[dimsToAdd + i] = input.Shape[i];
-            }
-
-            // Reshape the tensor (reuse the data from input)
-            var expandedInput = new Tensor<T>(expandedShape, new Vector<T>(input.Data.ToArray()));
-            return GeneratorRequired.Forward(expandedInput);
-        }
-
-        return GeneratorRequired.Forward(input);
-    }
-
-    /// <summary>
-    /// Processes a tensor that may have a batch dimension through the discriminator.
-    /// </summary>
-    private Tensor<T> ProcessThroughDiscriminator(Tensor<T> input)
-    {
-        ThrowIfNativeModeUnavailable();
-        var expectedShape = DiscriminatorRequired.GetInputShape();
-
-        // Check if input matches expected shape exactly (no batch dimension)
-        if (input.Rank == expectedShape.Length && ShapesMatch(input._shape, expectedShape))
-        {
-            return DiscriminatorRequired.Forward(input);
-        }
-
-        // Handle batched input
-        if (input.Rank > expectedShape.Length)
-        {
-            int batchDims = input.Rank - expectedShape.Length;
-            int batchSize = 1;
-            for (int i = 0; i < batchDims; i++)
-            {
-                batchSize *= input.Shape[i];
-            }
-
-            var spatialShape = input._shape.Skip(batchDims).ToArray();
-            if (!ShapesMatch(spatialShape, expectedShape))
-            {
-                throw new TensorShapeMismatchException(
-                    $"Shape mismatch in RealESRGAN discriminator: Expected spatial dimensions [{string.Join(", ", expectedShape)}], " +
-                    $"but got [{string.Join(", ", spatialShape)}].");
-            }
-
-            var outputs = new List<Tensor<T>>();
-            int elementsPerBatch = spatialShape.Aggregate(1, (a, b) => a * b);
-
-            for (int b = 0; b < batchSize; b++)
-            {
-                var elementData = new T[elementsPerBatch];
-                Array.Copy(input.Data.ToArray(), b * elementsPerBatch, elementData, 0, elementsPerBatch);
-                var element = new Tensor<T>(spatialShape, new Vector<T>(elementData));
-                var output = DiscriminatorRequired.Forward(element);
-                outputs.Add(output);
-            }
-
-            var outputShape = new int[batchDims + outputs[0].Rank];
-            Array.Copy(input._shape, 0, outputShape, 0, batchDims);
-            Array.Copy(outputs[0]._shape, 0, outputShape, batchDims, outputs[0].Rank);
-
-            var combinedData = new T[batchSize * outputs[0].Length];
-            for (int b = 0; b < batchSize; b++)
-            {
-                Array.Copy(outputs[b].Data.ToArray(), 0, combinedData, b * outputs[0].Length, outputs[0].Length);
-            }
-
-            return new Tensor<T>(outputShape, new Vector<T>(combinedData));
-        }
-
-        return DiscriminatorRequired.Forward(input);
-    }
-
-    /// <summary>
-    /// Checks if two shapes match.
-    /// </summary>
-    private static bool ShapesMatch(int[] shape1, int[] shape2)
-    {
-        if (shape1.Length != shape2.Length) return false;
-        for (int i = 0; i < shape1.Length; i++)
-        {
-            // Treat -1 in EITHER shape as a wildcard. The RRDBNet generator
-            // is a fully-convolutional model whose spatial input dimensions
-            // are lazy (kernel weights only depend on input channels, not on
-            // H/W), so GeneratorRequired.GetInputShape() reports [C, -1, -1]
-            // until the first real forward resolves it. Concrete inputs
-            // arrive with real H/W and should be accepted for any H/W since
-            // conv layers don't care. Prior strict equality treated -1 as a
-            // sentinel to be compared literally, which rejected every
-            // concrete-shape input against a lazy-shape generator.
-            if (shape1[i] == -1 || shape2[i] == -1) continue;
-            if (shape1[i] != shape2[i]) return false;
-        }
-        return true;
+        // Engine reshapes, not array copies: the gradient has to flow back through them.
+        var output = GeneratorRequired.Forward(AsImages(input));
+        var outputShape = input._shape.Take(rank - 3).Concat(output._shape.Skip(1)).ToArray();
+        return Engine.Reshape(output, outputShape);
     }
 
     /// <summary>
