@@ -28,6 +28,8 @@ public partial class GeneralizedAdditiveModel<T>
         state.ResetWhenAbsent("GeneralizedAdditiveModel._lowest", () => _lowest = new Vector<T>(0));
         state.ResetWhenAbsent("GeneralizedAdditiveModel._highest", () => _highest = new Vector<T>(0));
         state.ResetWhenAbsent("GeneralizedAdditiveModel._effectSpreads", () => _effectSpreads = new Vector<T>(0));
+        state.ResetWhenAbsent("GeneralizedAdditiveModel._activeFeatures", () => _activeFeatures = null);
+        state.ResetWhenAbsent("GeneralizedAdditiveModel._inputFeatures", () => _inputFeatures = 0);
     }
 
     private void ClearReleasedModel()

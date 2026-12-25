@@ -8,6 +8,7 @@ using Newtonsoft.Json.Linq;
 using System.Linq;
 using System.Text.Json;
 using AiDotNet.Enums;
+using AiDotNet.Extensions;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using AiDotNet.Regularization;
@@ -142,6 +143,68 @@ public class GeneralizedAdditiveModelPaperTests
         model.SetActiveFeatureIndices(new[] { 1 });
         Assert.Equal(new[] { 1 }, model.GetActiveFeatureIndices().ToArray());
         Close(effect.Select(v => v + model.Intercept).ToArray(), model.Predict(x).ToArray(), 1e-12, "one feature");
+    }
+
+    // A selection made before training used to be forgotten, and the model trained on every feature.
+    [Fact]
+    public void ASelection_LastsThroughTrainingSavingAndTrainingAgain()
+    {
+        var (x, y) = Data("Normal");
+        var cut = x.GetColumns(new[] { 1 });
+        var reference = new GeneralizedAdditiveModel<double>();
+        reference.Train(cut, y);
+        double[] expected = reference.Predict(cut).ToArray();
+        // The other column is never read.
+        var unread = x.Clone();
+        for (int i = 0; i < unread.Rows; i++) unread[i, 0] = double.NaN;
+
+        foreach (var data in new[] { x, cut })
+        {
+            var model = new GeneralizedAdditiveModel<double>();
+            model.SetActiveFeatureIndices(new[] { 1 });
+            Assert.Equal(new[] { 1 }, model.GetActiveFeatureIndices().ToArray());
+            model.Train(data, y);
+            var loaded = new GeneralizedAdditiveModel<double>();
+            loaded.Train(x, y);
+            loaded.Deserialize(model.Serialize());
+            var again = (GeneralizedAdditiveModel<double>)model.Clone();
+            again.Train(x, y);
+            foreach (var selected in new[] { model, loaded, again })
+            {
+                Assert.Equal(expected, selected.Predict(cut).ToArray());
+                Assert.Equal(expected, selected.Predict(unread).ToArray());
+                Assert.Equal(reference.PredictMeanInterval(cut).Lower.ToArray(), selected.PredictMeanInterval(x).Lower.ToArray());
+                Assert.Equal(new[] { 1 }, selected.GetActiveFeatureIndices().ToArray());
+                Assert.False(selected.IsFeatureUsed(0));
+                Assert.All(selected.PartialEffect(0, x.GetColumn(0)).ToArray(), effect => Assert.Equal(0.0, effect));
+            }
+        }
+    }
+
+    [Fact]
+    public void ANewSelection_NarrowsTheFitOrDiscardsIt()
+    {
+        var (x, y) = Data("Normal");
+        var model = new GeneralizedAdditiveModel<double>();
+        model.Train(x, y);
+        model.SetActiveFeatureIndices(new[] { 1 });
+        double[] narrowed = model.Predict(x).ToArray();
+        var loaded = new GeneralizedAdditiveModel<double>();
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(narrowed, loaded.Predict(x).ToArray());
+
+        // The dropped feature adds nothing to the interval or the importances any more.
+        var moved = x.Clone();
+        for (int i = 0; i < moved.Rows; i++) moved[i, 0] = x[0, 0];
+        Assert.Equal(model.PredictMeanInterval(x).Upper.ToArray(), model.PredictMeanInterval(moved).Upper.ToArray());
+        Assert.Equal(0.0, model.GetFeatureImportance().Values.First());
+
+        // Its effect is gone, so it can only come back by training.
+        model.SetActiveFeatureIndices(new[] { 0 });
+        Assert.Throws<InvalidOperationException>(() => model.Predict(x));
+        model.Train(x, y);
+        Assert.Equal(new[] { 0 }, model.GetActiveFeatureIndices().ToArray());
+        Assert.Throws<ArgumentException>(() => model.SetActiveFeatureIndices(Array.Empty<int>()));
     }
 
     [Fact]
