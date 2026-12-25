@@ -947,6 +947,7 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
         // Generate spikes: where membrane potential >= threshold
         // Threshold calibrated for typical input magnitudes from Dense layers
         _spikes = Engine.TensorGreaterThan(_membranePotential, NumOps.Subtract(_threshold, NumOps.FromDouble(0.0001)));
+        var spikes = WithSurrogateGradient(_spikes, Engine.TensorSubtractScalar(_membranePotential, _threshold));
 
         // Reset membrane potential where spikes occurred
         var resetMask = Engine.TensorSubtract(_cachedOnes, _spikes);
@@ -958,7 +959,7 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
             Engine.TensorMultiply(_refractoryCountdown, resetMask),
             refractorySet);
 
-        return _spikes;
+        return spikes;
     }
 
     /// <summary>
@@ -1012,6 +1013,7 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
 
         // Generate spikes where membrane potential >= 1.0
         _spikes = Engine.TensorGreaterThan(_membranePotential, NumOps.Subtract(_threshold, NumOps.FromDouble(0.0001)));
+        var spikes = WithSurrogateGradient(_spikes, Engine.TensorSubtractScalar(_membranePotential, _threshold));
 
         // Reset membrane potential where spikes occurred
         var resetMask = Engine.TensorSubtract(_cachedOnes, _spikes);
@@ -1023,7 +1025,7 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
             Engine.TensorMultiply(_refractoryCountdown, resetMask),
             refractorySet);
 
-        return _spikes;
+        return spikes;
     }
 
     /// <summary>
@@ -1063,6 +1065,7 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
         //   v' = v + 0.04 v^2 + 5 v + 140 - u + I,   u' = u + a (b v - u)   (both from the old v, u)
         //   spike where v' >= 30: v' <- c, u' <- u' + d.
         // The state was written element by element (off the gradient tape), so it stays off the tape.
+        Tensor<T> marginWithoutInput;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
             var shape = _membranePotential._shape;
@@ -1091,9 +1094,12 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
             _membranePotential = Engine.TensorWhere(spikes, reset, vNext);
             _recoveryVariable = Engine.TensorWhere(spikes, Engine.TensorAddScalar(uNext, _d), uNext);
             _spikes = spikes;
+            marginWithoutInput = Engine.Reshape(
+                Engine.TensorSubtract(Engine.TensorSubtract(vNext, thirty), input), current._shape);
         }
 
-        return _spikes;
+        // The potential is linear in the input current of its own step, which is what the weights are trained through.
+        return WithSurrogateGradient(_spikes, Engine.TensorAdd(current, marginWithoutInput));
     }
 
     /// <summary>
@@ -1197,7 +1203,7 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
         _adaptationVariable = Engine.TensorWhere(spikeCondition, wSpiked, wNew);
         _spikes = Engine.TensorWhere(spikeCondition, spikesOne, spikesZero);
 
-        return _spikes;
+        return WithSurrogateGradient(_spikes, vNew);
     }
 
     /// <summary>
@@ -1370,7 +1376,20 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
         _mGate = mNew.Reshape(_mGate._shape);
         _hGate = hNew.Reshape(_hGate._shape);
 
-        return _spikes;
+        return WithSurrogateGradient(_spikes, vNew);
+    }
+
+    /// <summary>
+    /// The spikes, unchanged in value, with the gradient of a fast sigmoid of how far each potential is above its spike
+    /// threshold (Zenke and Ganguli 2018, SuperSpike). A comparison has no gradient, so without this no weight of the
+    /// layer, or of any layer before it, was trained. Its tails fall off quadratically, so potentials far below the
+    /// threshold (the models in millivolts rest tens of units below it) still get one.
+    /// </summary>
+    private Tensor<T> WithSurrogateGradient(Tensor<T> spikes, Tensor<T> margin)
+    {
+        var soft = Engine.TensorDivide(margin, Engine.TensorAddScalar(Engine.TensorAbs(margin), NumOps.One));
+        // The difference is exactly zero, so the spikes stay exactly 0 or 1.
+        return Engine.TensorAdd(Engine.StopGradient(spikes), Engine.TensorSubtract(soft, Engine.StopGradient(soft)));
     }
 
     /// <summary>
