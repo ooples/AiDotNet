@@ -287,7 +287,7 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
         int n = input.Rows;
         var distributions = new IParametricDistribution<T>[n];
 
-        await Task.Run(() =>
+        await ParallelProcessingHelper.Run(() =>
         {
             for (int i = 0; i < n; i++)
             {

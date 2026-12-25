@@ -124,7 +124,8 @@ internal sealed class Lfm2Cache<T>
 internal sealed class Lfm2Network<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     /// <summary>A projection and its LoRA branch: down projection A, up projection B, and dropout on its input.</summary>
     internal sealed record Projection(BiasFreeLinearLayer<T> Weight, BiasFreeLinearLayer<T>? Bias, BiasFreeLinearLayer<T>? LoraA,
@@ -154,7 +155,7 @@ internal sealed class Lfm2Network<T>
 
     public Lfm2Network(IEngine engine, List<LayerBase<T>> layers, Lfm2Configuration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Hidden % c.Heads != 0 || c.Heads % c.KeyValueHeads != 0)

@@ -190,6 +190,69 @@ public class TabularBackboneReferenceIssue3046Tests
     }
 
     [Fact]
+    public void TabNetEncoder_InferenceMatchesTrainingOnceTheAveragesSettle()
+    {
+        // Every step normalizes its own input, so on one repeated batch the running averages reach that batch's statistics
+        // and inference repeats the training output (up to the n / (n - 1) variance of torch's BatchNorm1d). One
+        // normalization for all steps averages over differently masked inputs and never gets there.
+        var layer = new TabNetEncoderLayer<double>(6, 8, 8, 3, virtualBatchSize: 128, momentum: 0.5);
+        var x = Sine(new[] { 128, 6 }, 1.0, 0.4);
+        layer.SetTrainingMode(true);
+        double[] trained = [];
+        for (int i = 0; i < 60; i++) trained = layer.Forward(x).ToArray();
+        layer.SetTrainingMode(false);
+        var inferred = layer.Forward(x).ToArray();
+
+        double difference = trained.Zip(inferred, (a, b) => Math.Abs(a - b)).Sum();
+        Assert.True(difference < 0.05 * trained.Sum(Math.Abs), $"difference {difference} of {trained.Sum(Math.Abs)}");
+    }
+
+    [Fact]
+    public void TabNetEncoder_StepsShareWeightsAndNotNormalization()
+    {
+        var layer = new TabNetEncoderLayer<double>(6, 8, 8, 3);
+        var first = (FeatureTransformerLayer<double>)Field(layer, "_initialFeatureTransformer");
+
+        foreach (FeatureTransformerLayer<double> step in (Array)Field(layer, "_stepFeatureTransformers"))
+        {
+            Assert.Same(first.SharedFCLayers[0], step.SharedFCLayers[0]);
+            Assert.NotSame(first.SharedBNLayers[0], step.SharedBNLayers[0]);
+        }
+    }
+
+    [Fact]
+    public void TabNetEncoder_FileWithoutStepNormalizationKeepsItsLayout()
+    {
+        var current = new TabNetEncoderLayer<double>(6, 8, 8, 3);
+        var metadata = current.GetMetadata().ToDictionary(p => p.Key, p => (object)p.Value);
+        var restored = AiDotNet.Helpers.DeserializationHelper.CreateLayerFromType<double>(
+            "TabNetEncoderLayer`1", new[] { 6 }, new[] { 8 }, metadata);
+        Assert.Equal(current.ParameterCount, restored.ParameterCount);
+
+        metadata.Remove(TabNetEncoderLayer<double>.StepNormalizationKey);
+        var older = (TabNetEncoderLayer<double>)AiDotNet.Helpers.DeserializationHelper.CreateLayerFromType<double>(
+            "TabNetEncoderLayer`1", new[] { 6 }, new[] { 8 }, metadata);
+
+        // Three steps with two shared blocks each had no gamma and beta of width 2 * (8 + 8) of their own.
+        Assert.Equal(current.ParameterCount - 3 * 2 * 2 * 32, older.ParameterCount);
+        Assert.Equal("Shared", older.GetMetadata()[TabNetEncoderLayer<double>.StepNormalizationKey]);
+    }
+
+    [Fact]
+    public void TabNetRegression_ParametersIncludeTheSharedWeights()
+    {
+        var model = new TabNetRegression<double>(4, 1);
+        model.Predict(Sine(new[] { 3, 4 }, 1.0, 0.2));
+        var values = SineVector(checked((int)model.ParameterCount), 0.1, 0.3);
+
+        model.SetParameters(values);
+
+        Assert.Equal(values.ToArray(), model.GetParameters().ToArray());
+        var shared = ((List<FullyConnectedLayer<double>>)Field(model, "_sharedFCLayers"))[0].GetParameters().ToArray();
+        Assert.Equal(values.ToArray().Skip(2 * 4).Take(shared.Length), shared);
+    }
+
+    [Fact]
     public void TabM_SetParameters_RoundTripsTheHead()
     {
         var model = new TabMRegression<double>(6, 1);

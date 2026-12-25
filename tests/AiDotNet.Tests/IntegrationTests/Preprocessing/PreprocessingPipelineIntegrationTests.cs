@@ -953,9 +953,17 @@ public class PreprocessingPipelineIntegrationTests
         Assert.Equal(original.Count, clone.Count);
         Assert.Equal(original.Steps[0].Name, clone.Steps[0].Name);
         Assert.Equal(original.Steps[1].Name, clone.Steps[1].Name);
-        // Note: Clone is shallow, so transformer instances are the same
-        Assert.Same(original.GetStep("standard"), clone.GetStep("standard"));
-        Assert.Same(original.GetStep("minmax"), clone.GetStep("minmax"));
+        // The clone has transformers of its own, so fitting it on other rows leaves the original unchanged.
+        Assert.IsType<StandardScaler<double>>(clone.GetStep("standard"));
+        Assert.IsType<MinMaxScaler<double>>(clone.GetStep("minmax"));
+        Assert.NotSame(original.GetStep("standard"), clone.GetStep("standard"));
+        Assert.NotSame(original.GetStep("minmax"), clone.GetStep("minmax"));
+
+        var data = CreateTestMatrix(new double[,] { { 1, 10 }, { 2, 20 }, { 4, 30 } });
+        original.Fit(data);
+        var before = original.Transform(data);
+        clone.Fit(CreateTestMatrix(new double[,] { { -100, 5 }, { 0, 7 }, { 300, 90 } }));
+        AssertMatrixEqual(before, original.Transform(data));
     }
 
     [Fact(Timeout = 120000)]

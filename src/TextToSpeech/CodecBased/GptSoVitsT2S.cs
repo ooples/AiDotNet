@@ -36,7 +36,8 @@ internal sealed record GptSoVitsSampling(int TopK = 15, double TopP = 1.0, doubl
 internal sealed class GptSoVitsT2S<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly float[] _positions;
     private const int PositionRows = 4000;
 
@@ -45,7 +46,7 @@ internal sealed class GptSoVitsT2S<T>
 
     public GptSoVitsT2S(IEngine engine, List<LayerBase<T>> layers, GptSoVitsT2SConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         int d = c.Hidden;

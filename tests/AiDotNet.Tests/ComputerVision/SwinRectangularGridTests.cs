@@ -100,4 +100,29 @@ public class SwinRectangularGridTests
         Assert.Equal(new[] { 1, 24, 2 }, y.Shape.ToArray());
         Assert.ThrowsAny<ArgumentException>(() => new SwinPatchMergingLayer<double>(1).Forward(x));
     }
+
+    [Fact]
+    public void Merge_OddGrid_PadsWithZerosLikeTheReference()
+    {
+        // Mask2Former's D2SwinTransformer PatchMerging pads an odd side with one zero row/column
+        // (F.pad(x, (0, 0, 0, W % 2, 0, H % 2))): a 3 x 5 map merges like the zero-padded 4 x 6 map, to 2 x 3 tokens.
+        var odd = new SwinPatchMergingLayer<double>(2, 3, 5);
+        var even = new SwinPatchMergingLayer<double>(2, 4, 6);
+        odd.SetTrainingMode(false);
+        even.SetTrainingMode(false);
+        var x = new Tensor<double>(new[] { 1, 15, 2 }, new Vector<double>(Enumerable.Range(0, 30).Select(i => Math.Sin(0.7 * i + 0.3)).ToArray()));
+        var padded = new Tensor<double>(new[] { 1, 24, 2 });
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 5; c++)
+                for (int d = 0; d < 2; d++)
+                    padded[0, r * 6 + c, d] = x[0, r * 5 + c, d];
+
+        var y = odd.Forward(x);
+        even.Forward(padded);
+        even.SetParameters(odd.GetParameters());
+        var expected = even.Forward(padded);
+
+        Assert.Equal(new[] { 1, 6, 4 }, y.Shape.ToArray());
+        Assert.Equal(expected.ToArray(), y.ToArray());
+    }
 }

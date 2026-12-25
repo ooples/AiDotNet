@@ -87,7 +87,8 @@ public partial class CSM<T>
         Validation.Guard.NotNull(sample);
         var codes = SampleCodes(sample);
         if (codes.GetLength(0) == 0) throw new ArgumentException("The recording has no frames.", nameof(sample));
-        var frames = TextFrames(sample.Text ?? TextOf(sample.Tokens), sample.SpeakerId ?? 0);
+        int speaker = sample.SpeakerId ?? 0;
+        var frames = sample.Text is not null ? TextFrames(sample.Text, speaker) : TextFrames(Rounded(sample.Tokens), speaker);
         int firstAudio = frames.Count, audioFrames = codes.GetLength(0);
         frames.AddRange(AudioFrames(codes));
         if (frames.Count > _options.MaxSequenceLength)

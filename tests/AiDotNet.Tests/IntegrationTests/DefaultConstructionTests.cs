@@ -48,6 +48,30 @@ public class DefaultConstructionTests
         _output = output;
     }
 
+    // Published text encoders: they take a tokenizer, or the pretrained source that has one. Both are optional
+    // parameters, because either is enough.
+    private static readonly Type[] NeedsTokenizerOrPretrainedSource =
+    {
+        typeof(AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<>),
+        typeof(AiDotNet.Diffusion.Conditioning.DistilledT5TextConditioner<>),
+        typeof(AiDotNet.Diffusion.Conditioning.SigLIP2TextConditioner<>),
+        typeof(AiDotNet.Diffusion.Conditioning.SigLIPTextConditioner<>),
+        typeof(AiDotNet.Diffusion.Conditioning.T5TextConditioner<>),
+    };
+
+    [Fact]
+    public void TextEncodersWithoutATokenizer_SayWhatToPass()
+    {
+        foreach (var type in NeedsTokenizerOrPretrainedSource.Select(t => t.MakeGenericType(typeof(double))))
+        {
+            var ctor = type.GetConstructors().Single(c => c.GetParameters().All(p => p.HasDefaultValue));
+            var thrown = Assert.Throws<TargetInvocationException>(() => ctor.Invoke(new object?[ctor.GetParameters().Length]));
+            var refusal = Assert.IsType<ArgumentNullException>(thrown.InnerException);
+            Assert.Equal("tokenizer", refusal.ParamName);
+            Assert.Contains("Pretrained", refusal.Message);
+        }
+    }
+
     /// <summary>
     /// Gets all concrete generic types that have a parameterless constructor or
     /// all-optional-parameter constructor, from the AiDotNet assembly.
@@ -110,7 +134,9 @@ public class DefaultConstructionTests
     [Fact(Timeout = 120000)]
     public async Task AllDefaultConstructableModels_ShouldConstructWithoutException()
     {
-        var types = GetDefaultConstructableModelTypes().ToList();
+        // A text encoder without a tokenizer cannot read text; the test below checks that it says so.
+        var types = GetDefaultConstructableModelTypes()
+            .Where(t => !NeedsTokenizerOrPretrainedSource.Contains(t.GetGenericTypeDefinition())).ToList();
         var failures = new List<(string TypeName, string Error)>();
         var timeouts = new List<string>();
         var undrained = new List<string>();
@@ -173,7 +199,7 @@ public class DefaultConstructionTests
 
                 if (task.Exception is not null)
                 {
-                    var innerEx = task.Exception.InnerException ?? task.Exception;
+                    var innerEx = task.Exception.GetBaseException();
                     failures.Add((typeName,
                         $"{innerEx.GetType().Name}: {innerEx.Message}"));
                     continue;
@@ -181,15 +207,12 @@ public class DefaultConstructionTests
 
                 successes++;
             }
-            catch (TargetInvocationException tie) when (tie.InnerException is not null)
-            {
-                failures.Add((typeName,
-                    $"{tie.InnerException.GetType().Name}: {tie.InnerException.Message}"));
-            }
             catch (Exception ex)
             {
+                // Task.Wait wraps the constructor's exception twice; the innermost one says what is wrong.
+                var innerEx = ex.GetBaseException();
                 failures.Add((typeName,
-                    $"{ex.GetType().Name}: {ex.Message}"));
+                    $"{innerEx.GetType().Name}: {innerEx.Message}"));
             }
         }
 

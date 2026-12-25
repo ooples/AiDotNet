@@ -10,7 +10,8 @@ namespace AiDotNet.TextToSpeech.VoiceCloning;
 /// No speaker, style or language condition enters this branch.</summary>
 internal sealed class OpenVoiceIpaPrior<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _vocabulary, _hidden, _latent, _filter, _heads, _kernel;
     private readonly TiedEmbeddingLayer<T> _embedding;
     private readonly RelativePositionTransformerBlock<T>[] _blocks;
@@ -23,7 +24,7 @@ internal sealed class OpenVoiceIpaPrior<T>
     {
         if (vocabulary <= 0 || hidden <= 0 || latent <= 0 || filter <= 0 || heads <= 0 || hidden % heads != 0 || layers <= 0)
             throw new ArgumentException("Invalid OpenVoice IPA-prior dimensions.");
-        _engine = engine; _vocabulary = vocabulary; _hidden = hidden; _latent = latent; _filter = filter; _heads = heads; _kernel = kernel;
+        _constructionEngine = engine; _vocabulary = vocabulary; _hidden = hidden; _latent = latent; _filter = filter; _heads = heads; _kernel = kernel;
         _embedding = new TiedEmbeddingLayer<T>(vocabulary, hidden); _layers.Add(_embedding);
         _blocks = new RelativePositionTransformerBlock<T>[layers];
         for (int i = 0; i < layers; i++)

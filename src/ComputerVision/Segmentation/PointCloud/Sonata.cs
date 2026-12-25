@@ -638,7 +638,7 @@ public partial class Sonata<T> : Common.SemanticSegmentationBase<T>
     {
         if (_teacher is not null) return;
         var o = _options;
-        int seed = o.Seed ?? RandomHelper.CreateSecureRandom().Next();
+        int seed = o.Seed ?? UsedSeed ?? RandomHelper.CreateSecureRandom().Next();
         _viewRandom = RandomHelper.CreateSeededRandom(seed);
         // Sonata teacher_custom: drop_path=0. Same architecture, values copied from the student.
         _teacher = CreateEncoder(0.0, seed, student.Curves);

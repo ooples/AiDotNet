@@ -44,11 +44,12 @@ internal sealed record GlammConfiguration
 internal sealed class GlammNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public GlammNetwork(IEngine engine, List<LayerBase<T>> layers, GlammConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Region.Embed != c.Clip.Hidden || c.Region.OutDims != c.Llm.Hidden)

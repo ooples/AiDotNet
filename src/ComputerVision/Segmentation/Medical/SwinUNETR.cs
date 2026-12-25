@@ -143,6 +143,7 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
     {
         // The model keeps a validated copy of the caller's options and reports that copy.
         _options = options; Options = _options;
+        AiDotNet.Models.CloneEngine.KeepAsBuilt(_options);
         // Swin UNETR defaults to 96x96 crops, not the base's 512x512, so the fallback stays here.
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 96;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 96;
@@ -210,6 +211,7 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
     {
         // The model keeps a validated copy of the caller's options and reports that copy.
         _options = options; Options = _options;
+        AiDotNet.Models.CloneEngine.KeepAsBuilt(_options);
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 96;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 96;
         _modelSize = _options.ModelSize;

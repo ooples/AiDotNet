@@ -44,7 +44,8 @@ internal sealed class ViMUNetNetwork<T> : ILayerAliasOwner<T>
     private const int InitialFeatures = 64;
     private static readonly int[] Widths = { InitialFeatures * 8, InitialFeatures * 4, InitialFeatures * 2, InitialFeatures };
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly DeconvolutionBlock[] _deconvolutions;
     private readonly ConvolutionBlock _base;
     private readonly Upsampler[] _samplers;
@@ -68,7 +69,7 @@ internal sealed class ViMUNetNetwork<T> : ILayerAliasOwner<T>
         if (encoder.PatchSize != 16)
             throw new ArgumentException("The decoder upsamples the patch grid 16 times, so the patches are 16 pixels.", nameof(encoder));
         if (outputChannels <= 0) throw new ArgumentOutOfRangeException(nameof(outputChannels));
-        _engine = engine;
+        _constructionEngine = engine;
         Encoder = new VimNetwork<T>(engine, layers, encoder);
 
         LayerBase<T> Own(LayerBase<T> layer)

@@ -11,11 +11,12 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 /// </summary>
 internal sealed class SeedTTSDiffusionBlock<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal SeedTTSDiffusionBlock(IEngine engine, List<LayerBase<T>> layers, int width, int heads)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Attention = new MultiHeadAttentionLayer<T>(heads, width / heads, activationFunction: new IdentityActivation<T>());
         Norm1 = new LayerNormalizationLayer<T>(width);
         FeedForwardIn = new DenseLayer<T>(width * 4, new IdentityActivation<T>() as IActivationFunction<T>);

@@ -67,7 +67,8 @@ internal sealed class OMGLLaVANetwork<T>
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private static readonly double[] ClipMean = { 0.48145466, 0.4578275, 0.40821073 };
     private static readonly double[] ClipStd = { 0.26862954, 0.26130258, 0.27577711 };
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     /// <summary>The image tokens and the cached perception of a batch.</summary>
     internal sealed record Perception(Tensor<T> PixelTokens, Tensor<T> QueryTokens, bool[,] ValidQueries, Tensor<T> MaskFeatures,
@@ -75,7 +76,7 @@ internal sealed class OMGLLaVANetwork<T>
 
     public OMGLLaVANetwork(IEngine engine, List<LayerBase<T>> layers, OMGLLaVAConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.ImageSize % (32 * c.PixelShuffle) != 0) throw new ArgumentException("The image side must divide by 32 times the pixel-shuffle factor.");

@@ -90,7 +90,8 @@ def load(root):
     return frontend, lexicon, g2p
 
 
-def resources(root, lexicon):
+def readings():
+    # The release import installs pypinyin-dict's phrases before we freeze its first readings.
     from pypinyin import Style
     from pypinyin.constants import PHRASES_DICT, PINYIN_DICT
     from pypinyin.converter import UltimateConverter
@@ -106,6 +107,11 @@ def resources(root, lexicon):
     files[OUT + "emotivoice_pinyin_chars.tsv.gz"] = gz("\n".join(chars) + "\n")
     phrases = [f"{phrase}\t{reading(phrase)}" for phrase in sorted(PHRASES_DICT)]
     files[OUT + "emotivoice_pinyin_phrases.tsv.gz"] = gz("\n".join(phrases) + "\n")
+    return files
+
+
+def resources(root, lexicon):
+    files = {}
     files[OUT + "emotivoice_lexicon.tsv.gz"] = gz("".join(f"{w}\t{' '.join(p)}\n" for w, p in lexicon.items()))
     for name, source in (("emotivoice_tokens.txt.gz", "tokenlist"), ("emotivoice_speakers.txt.gz", "speaker2")):
         with open(os.path.join(root, "data", "youdao", "text", source), encoding="utf-8") as handle:
@@ -128,7 +134,8 @@ def main():
     check_versions()
     root = os.path.abspath(args.emotivoice)
     frontend, lexicon, g2p = load(root)
-    files = resources(root, lexicon)
+    files = readings()
+    files.update(resources(root, lexicon))
     data = run(frontend, lexicon, g2p)
     if args.write:
         for relative, blob in files.items():

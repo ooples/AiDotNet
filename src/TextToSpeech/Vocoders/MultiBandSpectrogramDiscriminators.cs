@@ -16,7 +16,8 @@ internal sealed class MultiBandSpectrogramDiscriminators<T>
     private const double Slope = 0.1;
     private static readonly double[] BandEdges = { 0.0, 0.1, 0.25, 0.5, 0.75, 1.0 };
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly List<(CenteredComplexStft<T> Stft, int[] Edges, List<List<Conv2DLayer<T>>> Stacks, Conv2DLayer<T> Post)> _discriminators = new();
 
@@ -24,7 +25,7 @@ internal sealed class MultiBandSpectrogramDiscriminators<T>
     {
         if (fftSizes.Length != hopSizes.Length || fftSizes.Length != windowSizes.Length)
             throw new ArgumentException("Every resolution needs an FFT size, a hop and a window.");
-        _engine = engine;
+        _constructionEngine = engine;
         Conv2DLayer<T> Conv(int input, int output, int width, int stride)
         {
             var layer = new Conv2DLayer<T>(input, output, 3, width, 1, stride, 1, width / 2, true, ConvolutionNormalization.Weight);

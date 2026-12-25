@@ -119,6 +119,7 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
     private double _stepExposedCommMilliseconds;
     private bool _stepMetadataRecorded;
     private bool _backwardStepBegun;
+    private bool _aGradientReachedAWeight;
     private bool _disposed;
 
     /// <summary>
@@ -395,6 +396,19 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         flag.AsWritableSpan()[0] = local ? NumOps.One : NumOps.Zero;
         Backend.AllReduce(flag, ReductionOperation.Min);
         return NumOps.GreaterThan(flag.AsSpan()[0], NumOps.Zero);
+    }
+
+    /// <summary>Whether a gradient has reached a weight on some rank so far. Every rank holds the same answer.</summary>
+    internal bool AGradientReachedAWeight => _aGradientReachedAWeight;
+
+    /// <summary>
+    /// Agrees over every rank on whether a gradient has reached a weight, and records it for the build. It exchanges one
+    /// element per step, and only until some rank has reached a weight: normally the first step.
+    /// </summary>
+    internal void RecordWhetherAWeightWasReached(bool reachedHere)
+    {
+        _aGradientReachedAWeight = _aGradientReachedAWeight || !AllRanks(!reachedHere);
+        Training.EagerTrainingLog.RecordGradients(_aGradientReachedAWeight);
     }
 
     /// <summary>
@@ -857,6 +871,7 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
     /// <param name="maxGradNorm">Maximum global L2 gradient norm (<c>&lt;= 0</c> disables model-level norm clipping).</param>
     /// <param name="executeFullParameterStep">Callback executing the full-parameter optimizer update on DDP (preserving GPU-resident optimizer paths).</param>
     /// <param name="invalidateLayerCaches">Optional callback invalidating cached layer views after parameter <c>AllGather</c>.</param>
+    /// <param name="lossReachesAWeight">Whether this rank's loss reaches a weight; null when <paramref name="gradients"/> tells, which a compiled plan's zero-filled gradients do not.</param>
     /// <returns><c>true</c> if the optimizer step executed; <c>false</c> if mixed-precision gradient overflow was detected and the step was skipped.</returns>
     /// <exception cref="ObjectDisposedException">Thrown if this coordinator has been disposed.</exception>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="trainableParameters"/> or <paramref name="gradients"/> is null.</exception>
@@ -870,7 +885,8 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         Action<IReadOnlyList<Tensor<T>>, Dictionary<Tensor<T>, Tensor<T>>>? regularizeGradients,
         double maxGradNorm,
         Action<TapeStepContext<T>>? executeFullParameterStep,
-        Action? invalidateLayerCaches = null)
+        Action? invalidateLayerCaches = null,
+        bool? lossReachesAWeight = null)
     {
         ThrowIfDisposed();
         if (trainableParameters is null)
@@ -905,9 +921,12 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         }
 
         // (a) Flush & synchronize GradientBucketReducer (AllReduce for DDP/ZeRO1, ReduceScatter for ZeRO2/FSDP).
+        bool reachedHere = lossReachesAWeight ?? gradients.Count > 0;
         reducer.FlushAndSynchronize(gradients, out Vector<T>? reducedLocalShard);
         _stepCommMilliseconds += reducer.LastTotalCollectiveMilliseconds;
         _stepExposedCommMilliseconds += reducer.LastExposedWaitMilliseconds;
+
+        RecordWhetherAWeightWasReached(reachedHere);
 
         var uniqueParams = GetOrDeduplicateParameters(trainableParameters, out int totalElements);
         int worldSize = Math.Max(1, WorldSize);

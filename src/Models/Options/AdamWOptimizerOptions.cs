@@ -179,17 +179,7 @@ public class AdamWOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerO
         {
             if (value is not null)
             {
-                var multipliers = ConversionsHelper.ToDoubles<T>(value.AsSpan());
-                for (int i = 0; i < multipliers.Length; i++)
-                {
-                    double multiplier = multipliers[i];
-                    if (double.IsNaN(multiplier) || double.IsInfinity(multiplier) || multiplier < 0.0 || multiplier > 1.0)
-                    {
-                        throw new ArgumentOutOfRangeException(
-                            nameof(value),
-                            $"Weight-decay mask entry {i} must be finite and in [0, 1]; got {multiplier}.");
-                    }
-                }
+                RequireMultipliers(value, 1.0, "Weight-decay mask", "finite and in [0, 1]");
             }
 
             _weightDecayMask = value;
@@ -197,6 +187,25 @@ public class AdamWOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerO
     }
 
     private Vector<T>? _weightDecayMask;
+
+    // A mask has one entry per scalar parameter, so it is read a block at a time: a double[] of the whole mask would be a
+    // second, twice-as-wide copy of a model-sized vector.
+    private static void RequireMultipliers(Vector<T> value, double largest, string mask, string requirement)
+    {
+        const int blockLength = 4096;
+        var entries = value.AsSpan();
+        var block = new double[Math.Min(blockLength, entries.Length)];
+        for (int start = 0; start < entries.Length; start += block.Length)
+        {
+            int count = Math.Min(block.Length, entries.Length - start);
+            AiDotNet.Helpers.ConversionsHelper.ToDoubles(entries.Slice(start, count), block.AsSpan(0, count));
+            for (int i = 0; i < count; i++)
+            {
+                if (!(block[i] >= 0.0 && block[i] <= largest))
+                    throw new ArgumentOutOfRangeException(nameof(value), $"{mask} entry {start + i} must be {requirement}; got {block[i]}.");
+            }
+        }
+    }
 
     /// <summary>
     /// Gets or sets a per-parameter multiplier of the learning rate, or <c>null</c> to step every parameter at the same
@@ -221,17 +230,7 @@ public class AdamWOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerO
         {
             if (value is not null)
             {
-                var multipliers = ConversionsHelper.ToDoubles<T>(value.AsSpan());
-                for (int i = 0; i < multipliers.Length; i++)
-                {
-                    double multiplier = multipliers[i];
-                    if (double.IsNaN(multiplier) || double.IsInfinity(multiplier) || multiplier < 0.0)
-                    {
-                        throw new ArgumentOutOfRangeException(
-                            nameof(value),
-                            $"Learning-rate mask entry {i} must be finite and non-negative; got {multiplier}.");
-                    }
-                }
+                RequireMultipliers(value, double.MaxValue, "Learning-rate mask", "finite and non-negative");
             }
 
             _learningRateMask = value;

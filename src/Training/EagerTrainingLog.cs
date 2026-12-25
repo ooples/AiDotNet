@@ -40,6 +40,8 @@ internal sealed class EagerTrainingLog
     private readonly EagerTrainingLog? _outer;
     private readonly List<string> _reasons = new();
     private int _steps;
+    private int _stepsWithoutGradient;
+    private bool _anyGradient;
 
     private EagerTrainingLog(EagerTrainingLog? outer) => _outer = outer;
 
@@ -53,6 +55,27 @@ internal sealed class EagerTrainingLog
     internal string? Reason
     {
         get { lock (_gate) return _reasons.Count == 0 ? null : string.Join("; ", _reasons); }
+    }
+
+    /// <summary>
+    /// How many steps ran, when none of them gave any weight a gradient: the training changed nothing. 0 otherwise.
+    /// </summary>
+    internal int StepsOfTrainingWithoutGradient
+    {
+        get { lock (_gate) return _anyGradient || _stepsWithoutGradient < _steps ? 0 : _stepsWithoutGradient; }
+    }
+
+    /// <summary>Records whether a training step, eager or compiled, gave any weight a gradient.</summary>
+    internal static void RecordGradients(bool any)
+    {
+        for (var log = s_current.Value; log is not null; log = log._outer)
+        {
+            lock (log._gate)
+            {
+                if (any) log._anyGradient = true;
+                else log._stepsWithoutGradient++;
+            }
+        }
     }
 
     /// <summary>

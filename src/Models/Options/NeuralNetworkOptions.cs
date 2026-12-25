@@ -49,5 +49,6 @@ public class NeuralNetworkOptions : ModelOptions
     [AiDotNet.Attributes.OptionBehaviourExempt("Upscale-A-Video's native graph is its own latent diffusion model (U-Net, VAE and propagation modules), not a layer list; its custom-layer path runs the supplied layers in sequence, so no layer index marks an encoder end.", ModelType = typeof(AiDotNet.Video.Enhancement.StableVideoSR<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("A diffusion text encoder has no decoder, so no layer index marks where the encoder ends; its depth is TextConditionerOptions.NumLayers.", ModelType = typeof(AiDotNet.Diffusion.Conditioning.TextConditioningBase<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("A network for tables ends in a prediction head, not a decoder; its custom-layer path runs the supplied layers in sequence, so no layer index marks an encoder end.", ModelType = typeof(AiDotNet.NeuralNetworks.Tabular.TabularNeuralNetworkBase<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("Whisper's native network has its checkpoint's encoder and decoder; the option splits layers the caller supplies. Covered by WhisperModelPaperTests.", ModelType = typeof(AiDotNet.Audio.Whisper.WhisperModel<>))]
     public int? EncoderLayerCount { get; set; }
 }

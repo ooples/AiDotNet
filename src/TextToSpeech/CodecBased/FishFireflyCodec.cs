@@ -21,7 +21,8 @@ internal sealed record FishFireflyConfiguration(int SampleRate, int FftSize, int
 internal sealed class FishFireflyCodec<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Random _random;
     private readonly double[,] _melBasis;      // [bins, mels]
 
@@ -32,7 +33,7 @@ internal sealed class FishFireflyCodec<T>
 
     public FishFireflyCodec(IEngine engine, List<LayerBase<T>> layers, FishFireflyConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _random = random;
         Configuration = configuration;
         var c = configuration;

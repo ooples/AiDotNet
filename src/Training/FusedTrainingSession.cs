@@ -247,6 +247,9 @@ internal sealed class FusedTrainingSession<T>
     private bool _replayAgreementVerified;
     private object? _objectiveKey;
     private bool _zeroGradientCrossChecked;
+
+    // False once the eager tape has shown that the loss of the current plan reaches none of the trained weights.
+    private bool _lossReachesWeights = true;
     private System.Runtime.CompilerServices.StrongBox<Tensor<T>?>? _reusableDeferredLoss;
     // The state before the trace step of a plan whose replay is still to be checked, and that step's eager redo: on a
     // disagreeing replay both fused updates are undone and the trace step re-runs eagerly. Dropped once the replay
@@ -328,6 +331,7 @@ internal sealed class FusedTrainingSession<T>
         _stepsSincePersistenceCheck = 0;
         _replayAgreementVerified = false;
         _zeroGradientCrossChecked = false;
+        _lossReachesWeights = true;
         _pendingTrace = null;
     }
 
@@ -348,6 +352,7 @@ internal sealed class FusedTrainingSession<T>
         _stepsSincePersistenceCheck = 0;
         _replayAgreementVerified = false;
         _zeroGradientCrossChecked = false;
+        _lossReachesWeights = true;
         _pendingTrace = null;
         LastMissReason = null;
         LastFallbackException = null;
@@ -637,7 +642,7 @@ internal sealed class FusedTrainingSession<T>
         {
             // Only the numeric check reads whether the gradients were nonzero (a reduction per gradient on the device).
             gradientsObserved = true;
-            gradientNonZero = AnyGradientNonZero(gradients);
+            gradientNonZero = AnyGradientNonZero(gradients.Values);
             request.OnGradients?.Invoke(gradients);
         }
 
@@ -892,10 +897,12 @@ internal sealed class FusedTrainingSession<T>
             // point and wrong for a plan whose trace lost the path from the loss to the parameters: such a plan stepped
             // a VAE forever without moving a weight. Once per plan, ask the eager tape. The plan moved nothing, so
             // dropping it here loses no update; this step then runs on the eager tape.
-            if (!persisted && !detached && !skippedUpdate && gradientsObserved && !gradientNonZero && !_zeroGradientCrossChecked)
+            // Weight decay can move the weights without a gradient; then only whether the loss reaches them is noted.
+            if (!detached && !skippedUpdate && gradientsObserved && !gradientNonZero && !_zeroGradientCrossChecked)
             {
                 _zeroGradientCrossChecked = true;
-                if (EagerGradientNonZero(request))
+                (_lossReachesWeights, bool eagerNonZero) = EagerGradients(request);
+                if (!persisted && eagerNonZero)
                 {
                     string reason = "fused compiled step produced an all-zero gradient where the eager tape's is not "
                         + "zero; the plan is decoupled from the loss, so training continues on the eager tape";
@@ -963,6 +970,8 @@ internal sealed class FusedTrainingSession<T>
         // counter exists to answer "did the fused path engage at all?" after a run (#1930), and the network's own
         // hit event fires only at PerStep, so FusedOptimizerHits stayed 0 through any number of fused steps.
         AiDotNet.Configuration.TrainingDiagnosticsConfig.RecordFusedOptimizerPath(hit: true, reason: null);
+        // The ranks of a distributed step agree on this in SynchronizeUnscaleClipAndStep.
+        if (!isDistributed) EagerTrainingLog.RecordGradients(_lossReachesWeights);
         return FusedStepOutcome.Stepped;
     }
 
@@ -1186,13 +1195,14 @@ internal sealed class FusedTrainingSession<T>
     // Reduced on the engine to ONE scalar, like AnySampleChanged: reading each gradient on the host downloaded the
     // whole gradient set every probed step (on a GPU MLP, most of the per-step device-to-host copies).
     // The eager tape's gradient of the request's loss, with the same random draws suppressed as the replay check.
-    private static bool EagerGradientNonZero(FusedTrainingStepRequest<T> request)
+    private static (bool Reached, bool NonZero) EagerGradients(FusedTrainingStepRequest<T> request)
     {
         using var noDraws = CompiledStepRandom<T>.SuppressDraws();
         using var tape = new GradientTape<T>();
         var loss = request.ComputeLoss(request.Forward(request.Input), request.Target);
         var parameters = ((IEnumerable<Tensor<T>>?)request.Selection ?? EnumerateLiveParameters(request)).ToArray();
-        return AnyGradientNonZero(tape.ComputeGradients(loss, parameters));
+        var gradients = tape.ComputeGradients(loss, parameters);
+        return (parameters.Any(gradients.ContainsKey), AnyGradientNonZero(gradients.Values));
     }
 
     // A host-resident gradient is scanned in place, and its first nonzero element answers. A device gradient is reduced
@@ -1200,11 +1210,11 @@ internal sealed class FusedTrainingSession<T>
     // first nonzero one answers - usually the first gradient, so one readback. Squaring every gradient with
     // TensorMultiply kept a gradient-sized product per parameter alive until its finalizer ran: 36 MB on the GPU
     // ResNet-50 at its peak, about 30 MB on a 7.2M-parameter N-BEATS. A small gradient also squared to zero in float.
-    private static bool AnyGradientNonZero(IReadOnlyDictionary<Tensor<T>, Tensor<T>> gradients)
+    internal static bool AnyGradientNonZero(IEnumerable<Tensor<T>?> gradients)
     {
         var engine = AiDotNetEngine.Current;
         using var noGrad = new NoGradScope<T>();
-        foreach (var gradient in gradients.Values)
+        foreach (var gradient in gradients)
         {
             if (gradient is null || gradient.Length == 0) continue;
             if (gradient is not SparseTensor<T> && !gradient.HasPendingGpuData && gradient.TryGetGpuBuffer() is null)

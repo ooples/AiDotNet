@@ -365,6 +365,7 @@ public partial class StyleGAN<T> : ImageGeneratorModelLayoutBase<T>
         Tensor<T> realImages,
         Tensor<T> latentCodes)
     {
+        OwnTrainableWeights();
         MappingNetwork.SetTrainingMode(true);
         SynthesisNetwork.SetTrainingMode(true);
         Discriminator.SetTrainingMode(true);

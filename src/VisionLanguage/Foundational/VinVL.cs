@@ -110,7 +110,7 @@ public partial class VinVL<T> : VisionLanguageModelBase<T>, IVisionLanguageFusio
         VinVLOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null
     )
-        : base(architecture, new CrossEntropyWithLogitsLoss<T>())
+        : base(architecture, new CrossEntropyWithLogitsLoss<T>(), maxGradNorm: 10)
     {
         _options = options ?? new VinVLOptions();
         Options = _options;
@@ -125,6 +125,8 @@ public partial class VinVL<T> : VisionLanguageModelBase<T>, IVisionLanguageFusio
                 {
                     InitialLearningRate = _options.LearningRate,
                     WeightDecay = _options.WeightDecay,
+                    // The official OSCAR+ pre-training command clips at a norm of 10.
+                    MaxGradientNorm = 10,
                 }));
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
