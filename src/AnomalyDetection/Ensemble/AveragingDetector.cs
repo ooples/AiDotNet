@@ -105,7 +105,7 @@ public partial class AveragingDetector<T> : AnomalyDetectorBase<T>
             detector.Fit(X);
 
             // Compute training scores to establish min/max for normalization
-            var scores = detector.ScoreAnomalies(X);
+            var scores = DetectorScores.Finite(detector.ScoreAnomalies(X));
             _trainingScoreRanges.Add(AnomalyTensorOps.MinMaxIgnoringNaN(scores));
         }
 
@@ -139,7 +139,7 @@ public partial class AveragingDetector<T> : AnomalyDetectorBase<T>
 
         for (int d = 0; d < baseDetectors.Count; d++)
         {
-            var scores = baseDetectors[d].ScoreAnomalies(X);
+            var scores = DetectorScores.Finite(baseDetectors[d].ScoreAnomalies(X));
             var (trainMin, trainMax) = trainingRanges[d];
             var normalizedScores = NormalizeScores(scores, trainMin, trainMax);
             allScores.Add(normalizedScores);

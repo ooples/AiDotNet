@@ -122,7 +122,7 @@ public partial class SUODDetector<T> : AnomalyDetectorBase<T>
             randomSeed: _randomSeed);
         lof.Fit(processedData);
         _baseDetectors.Add(lof);
-        AddTrainingRange(lof.ScoreAnomalies(processedData));
+        AddTrainingRange(DetectorScores.Finite(lof.ScoreAnomalies(processedData)));
 
         // Detector 2: k-NN
         var knn = new DistanceBased.KNNDetector<T>(
@@ -131,7 +131,7 @@ public partial class SUODDetector<T> : AnomalyDetectorBase<T>
             randomSeed: _randomSeed + 1);
         knn.Fit(processedData);
         _baseDetectors.Add(knn);
-        AddTrainingRange(knn.ScoreAnomalies(processedData));
+        AddTrainingRange(DetectorScores.Finite(knn.ScoreAnomalies(processedData)));
 
         // Detector 3: Isolation Forest
         var iforest = new TreeBased.IsolationForest<T>(
@@ -174,7 +174,7 @@ public partial class SUODDetector<T> : AnomalyDetectorBase<T>
 
         for (int d = 0; d < baseDetectors.Count; d++)
         {
-            var scores = baseDetectors[d].ScoreAnomalies(processedData);
+            var scores = DetectorScores.Finite(baseDetectors[d].ScoreAnomalies(processedData));
             var (trainMin, trainMax) = trainingRanges[d];
             var normalizedScores = NormalizeScores(scores, trainMin, trainMax);
             allScores.Add(normalizedScores);

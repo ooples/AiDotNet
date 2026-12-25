@@ -197,7 +197,9 @@ public partial class LSCPDetector<T> : AnomalyDetectorBase<T>
         }
 
         var trainRaw = engine.TensorStack(detScores.Select(s => s.AsTensor()).ToArray(), 1);
-        var testRaw = engine.TensorStack(testScores, 1);
+        var limits = DetectorScores.Limits(trainRaw);
+        trainRaw = DetectorScores.Bound(trainRaw, limits, out _);
+        var testRaw = DetectorScores.Bound(engine.TensorStack(testScores, 1), limits, out var beyond);
         var (std, mean) = engine.TensorStdMean(trainRaw, new[] { 0 }, 0, false);
         var scale = engine.TensorWhere(engine.TensorEquals(std, NumOps.Zero), Tensor<T>.CreateOnes(new[] { _nEstimators }), std);
         var trainNorm = AnomalyTensorOps.DivideRow(AnomalyTensorOps.SubtractRow(trainRaw, mean), scale);
@@ -221,7 +223,8 @@ public partial class LSCPDetector<T> : AnomalyDetectorBase<T>
             blockScores.Add(CombineBlock(LocalRegionsBlock(queryBlock, reference, featureSets), trainNorm, pseudo, testBlock));
         }
 
-        return (blockScores.Count == 1 ? blockScores[0] : engine.TensorConcatenate(blockScores.ToArray(), 0)).ToVector();
+        var combined = blockScores.Count == 1 ? blockScores[0] : engine.TensorConcatenate(blockScores.ToArray(), 0);
+        return DetectorScores.Raise(combined, beyond).ToVector();
     }
 
     // Upper bound on the elements of one [rows, n] block of local-region tensors.

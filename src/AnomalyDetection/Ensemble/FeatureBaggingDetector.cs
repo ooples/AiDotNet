@@ -189,12 +189,12 @@ public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
 
         if (_combination == CombinationMethod.Average)
         {
-            return Engine.TensorDivideScalar(Engine.ReduceSum(stacked, new[] { 0 }, false), nEst).ToVector();
+            return DetectorScores.Finite(Engine.TensorDivideScalar(Engine.ReduceSum(stacked, new[] { 0 }, false), nEst).ToVector());
         }
 
         // Maximum: a NaN score never wins the comparison, so it counts as MinValue.
         var comparable = Engine.TensorMaskedFill(stacked, Engine.TensorIsNan(stacked), NumOps.MinValue);
-        return Engine.ReduceMax(comparable, new[] { 0 }, false).ToVector();
+        return DetectorScores.Finite(Engine.ReduceMax(comparable, new[] { 0 }, false).ToVector());
     }
 
     private int[] GenerateFeatureSubset(int totalFeatures, int subsetSize, int seed)
