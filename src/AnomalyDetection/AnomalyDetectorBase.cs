@@ -217,13 +217,15 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
             LoadedScoringVersion = version;
         }
 
-        bool isOld = LoadedScoringVersion < ScoringVersion;
+        // Reading the file replaces the property by the one saved in it.
+        int fileVersion = LoadedScoringVersion;
+        bool isOld = fileVersion < ScoringVersion;
         _skipsParameters = replaced is not null || (isOld && ReadsOldFilesByName);
         try
         {
             base.Deserialize(data!);
             if (replaced is not null) AdoptReplacedFile();
-            else if (isOld) AdoptOldFile(LoadedScoringVersion);
+            else if (isOld) AdoptOldFile(fileVersion);
         }
         finally
         {

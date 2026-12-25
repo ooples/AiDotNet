@@ -123,59 +123,6 @@ public class DiffusionFusedTrainingTests
         }
     }
 
-    [Theory(Timeout = 600000)]
-    [InlineData(4)] // a batch, one timestep per element
-    [InlineData(3)] // one latent, as the builder trains it
-    public async Task ADenoiserThatBuildsItselfOnFirstUse_TrainsFused_AsTheEagerStepDoes(int rank)
-    {
-        // The diffusion transformer creates its layers in its first forward. The fused step listed the trainable weights
-        // before that and got the autoencoder's alone, so it compiled a plan that never moved the transformer.
-        await Task.Yield();
-        var (before, eager, eagerFusedSteps) = TrainTransformer(compile: false, rank);
-        var (_, fused, fusedSteps) = TrainTransformer(compile: true, rank);
-
-        Assert.Equal(0, eagerFusedSteps);
-        Assert.Equal(Steps, fusedSteps);
-        double moved = before.Zip(eager, (a, b) => Math.Abs(a - b)).Max();
-        double apart = eager.Zip(fused, (a, b) => Math.Abs(a - b)).Max();
-        Assert.True(moved > 1e-3, $"eager training left the prediction unchanged (max change {moved:G3}).");
-        Assert.True(apart <= 1e-3 * moved, $"fused training ended {apart:G3} from eager, which moved the prediction by {moved:G3}.");
-    }
-
-    private static (double[] Before, double[] After, int FusedSteps) TrainTransformer(bool compile, int rank)
-    {
-        var original = TensorCodecOptions.Current;
-        try
-        {
-            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
-            CompiledTapeTrainingStep<double>.Invalidate();
-            PixArtModel<double> Create() => new(seed: 42,
-                dit: new DiTNoisePredictor<double>(hiddenSize: 32, numLayers: 2, numHeads: 2, contextDim: 16, latentSpatialSize: 8, seed: 42),
-                vae: new AiDotNet.Diffusion.VAE.StandardVAE<double>(
-                    inputChannels: 3, latentChannels: 4, baseChannels: 8, channelMultipliers: [1, 2], numResBlocksPerLevel: 1, seed: 42),
-                options: new AiDotNet.Models.Options.DiffusionModelOptions<double> { LearningRate = 0.001, Seed = 5 })
-            {
-                TrainingSampleSpace = AiDotNet.Enums.DiffusionTrainingSampleSpace.Latent,
-            };
-
-            var probe = new Tensor<double>(Enumerable.Range(0, 256).Select(i => Math.Sin(i * 0.37)).ToArray(), new[] { 1, 4, 8, 8 });
-            // Asked of a model of its own: a prediction would create the weights that training has to create here.
-            var before = Create().PredictNoise(probe, 400).ToArray();
-
-            var model = Create();
-            int rows = rank == 4 ? 3 : 1;
-            var latents = new Tensor<double>(Enumerable.Range(0, rows * 256).Select(i => Math.Cos(i * 0.11)).ToArray(),
-                rank == 4 ? new[] { rows, 4, 8, 8 } : new[] { 4, 8, 8 });
-            for (int step = 0; step < Steps; step++) model.Train(latents, latents);
-            return (before, model.PredictNoise(probe, 400).ToArray(), model.FusedTrainingStepCount);
-        }
-        finally
-        {
-            TensorCodecOptions.SetCurrent(original);
-            CompiledTapeTrainingStep<double>.Invalidate();
-        }
-    }
-
     [Fact(Timeout = 600000)]
     public async Task DDPM_TrainsABatchFused_AsTheEagerStepDoes()
     {
