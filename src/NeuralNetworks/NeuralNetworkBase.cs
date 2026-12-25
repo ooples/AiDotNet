@@ -8834,6 +8834,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         _trainMutationStarted = false;
         using var __reentrancyGuard = AcquireTrainSentinel();
 
+        OnSplitTrainingStepStarting(microBatches);
         if (rankInvariant)
             RunWithOptimizerStepHooks(() => TrainRankInvariantStep(microBatches, ResolveAccumulatedOptimizer(learningRate, optimizer)));
         else
@@ -10635,7 +10636,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (reuseHooks)
             TrainWithGradientAccumulationStep(input, target, batchSize);
         else
+        {
+            OnSplitTrainingStepStarting(new[] { (input, target) });
             RunWithOptimizerStepHooks(() => TrainWithGradientAccumulationStep(input, target, batchSize));
+        }
     }
 
     private void TrainWithGradientAccumulationStep(Tensor<T> input, Tensor<T> target, int batchSize)
@@ -13475,7 +13479,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// on for its own duration turned it on for every model running CONCURRENTLY: xUnit runs test
     /// classes in parallel, so while AcceleratedInferenceTests held it on, another class training a
     /// model routed through the auto-compiled inference path and did not learn.
-    /// FTTransformerClassifierTests.Train_ReducesCrossEntropy then reported cross-entropy pinned at
+    /// An FT-Transformer training test then reported cross-entropy pinned at
     /// 1.0986 -- ln(3), the uniform three-class prediction -- with no training having happened. It
     /// passed alone every time and failed two to three runs in six of the full suite, and was
     /// written off as an unexplained flake for a long time.
@@ -16565,6 +16569,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <param name="input">The training input.</param>
     /// <param name="target">The training target.</param>
     protected virtual void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
+    {
+    }
+
+    /// <summary>
+    /// Runs before a step whose gradient is added up over parts of the batch, outside
+    /// <see cref="Train(Tensor{T}, Tensor{T})"/>. <see cref="OnTrainingStepStarting"/> doesn't run for such a step, so a model
+    /// that needs the whole batch before the first part overrides this too.
+    /// </summary>
+    /// <param name="parts">The parts of the batch, in order. A part can be empty when training is distributed.</param>
+    private protected virtual void OnSplitTrainingStepStarting(IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> parts)
     {
     }
 
