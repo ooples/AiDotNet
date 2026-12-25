@@ -130,6 +130,7 @@ public class CrossValidationResult<T, TInput, TOutput>
     /// Gets the statistics of the concordance index over the folds that allow it.
     /// </summary>
     /// <value>Null for models other than survival models, and when no fold allows this score.</value>
+    [JsonIgnore] // the constructor computes it from the folds
     public BasicStats<T>? ConcordanceIndexStats { get; }
 
     /// <summary>
