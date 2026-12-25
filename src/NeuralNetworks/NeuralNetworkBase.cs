@@ -25472,6 +25472,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             if (parametersVector != null)
             {
                 layer.SetParameters(parametersVector);
+                if (parameterLayout is not null && layer is AiDotNet.NeuralNetworks.Layers.LayerBase<T> restoredValues)
+                    restoredValues.CompleteParameterRestore(parameterLayout);
             }
 
             if (extraParametersVector != null && layer is AiDotNet.NeuralNetworks.Layers.ILayerSerializationExtras<T> extrasLayer)

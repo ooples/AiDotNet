@@ -43,6 +43,15 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 [ResearchPaper("Exploratory Data Analysis", "https://doi.org/10.1002/bimj.4710230408")]
 public partial class PercentileDetector<T> : AnomalyDetectorBase<T>
 {
+    // True for a detector from a file of a version that ignored features without spread. It keeps scoring that way.
+    private bool _skipsConstantFeatures;
+
+    /// <inheritdoc/>
+    private protected override void RegisterEarlierState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        RegisterSkippedConstantFeatures(state, "PercentileDetector._skipsConstantFeatures", skips => _skipsConstantFeatures = skips);
+    }
+
     private protected override bool HasOwnThreshold => true;
 
     // The score is the distance outside the two percentiles, so any positive score is an anomaly.
@@ -116,6 +125,7 @@ public partial class PercentileDetector<T> : AnomalyDetectorBase<T>
         _highThresholds = high.ToVector();
         _ranges = engine.TensorSubtract(high, low).ToVector();
 
+        _skipsConstantFeatures = false;
         // Calculate scores for training data to set threshold
         var trainingScores = ScoreAnomaliesInternal(X);
         SetThresholdFromContamination(trainingScores);
@@ -145,6 +155,7 @@ public partial class PercentileDetector<T> : AnomalyDetectorBase<T>
 
         // Distance below the low percentile or above the high percentile, relative to the range;
         // the point's score is the largest across features
-        return AnomalyTensorOps.MaxOutsideBand(X, lowThresholds.AsTensor(), highThresholds.AsTensor(), ranges.AsTensor());
+        return AnomalyTensorOps.MaxOutsideBand(X, lowThresholds.AsTensor(), highThresholds.AsTensor(), ranges.AsTensor(),
+            _skipsConstantFeatures);
     }
 }

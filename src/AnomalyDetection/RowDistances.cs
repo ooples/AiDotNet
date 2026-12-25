@@ -90,6 +90,11 @@ internal sealed class RowDistances
         return new Query(values, Whiten(values, data.Rows), data.Rows);
     }
 
+    /// <summary>Whether the other object was fitted on the same rows in the same order.</summary>
+    public bool HasSameRows(RowDistances other)
+        => _metric == other._metric && (_whitening is null) == (other._whitening is null) && Count == other.Count && Columns == other.Columns
+            && _values.AsSpan().SequenceEqual(other._values);
+
     /// <summary>The distance between two fitted rows.</summary>
     public double Between(int a, int b)
         => NeighborSearch.Distance(_metric, _rows, a * Columns, _rows, b * Columns, Columns);

@@ -400,6 +400,84 @@ public class GeneralizedAdditiveModelPaperTests
         Assert.Throws<InvalidOperationException>(() => model.SetActiveFeatureIndices(Array.Empty<int>()));
     }
 
+    /// <summary>
+    /// A file between those releases and today holds the splines' ranges, but Degree + 1 more splines per feature. Of degree 1
+    /// they are hats on evenly spaced knots, so a value between two knots gets the line between their coefficients.
+    /// </summary>
+    [Fact]
+    public void EarlierSplines_PredictAsTheyDid()
+    {
+        var state = new ModelStateRegistry<double>();
+        state.Declare("GeneralizedAdditiveModel._coefficients",
+            () => new Vector<double>(new[] { 10.0, 1.0, 2.0, 4.0, 8.0, 0.0, 1.0, 0.0, -3.0 }), _ => { });
+        state.Declare("GeneralizedAdditiveModel._lowest", () => new Vector<double>(new[] { 0.0, -3.0 }), _ => { });
+        state.Declare("GeneralizedAdditiveModel._highest", () => new Vector<double>(new[] { 3.0, 3.0 }), _ => { });
+        // Every version saved the settings, so a model made with other ones can load the file.
+        state.DeclareOptions("GeneralizedAdditiveModel._options",
+            () => new GeneralizedAdditiveModelOptions<double> { Degree = 1, NumSplines = 2 });
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true)) state.WriteAll(writer);
+        var inner = new JObject
+        {
+            ["Coefficients"] = new JArray(2.0, -0.4), ["Intercept"] = 10.0,
+            ["RegularizationOptions"] = JObject.FromObject(new RegularizationOptions()),
+            ["DeclaredState"] = Convert.ToBase64String(stream.ToArray()),
+        };
+        var data = new JObject { ["ModelData"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(inner.ToString())) };
+        GeneralizedAdditiveModel<double> New() => new();
+        var loaded = New();
+        loaded.Deserialize(Encoding.UTF8.GetBytes(data.ToString()));
+        var again = New();
+        again.Deserialize(loaded.Serialize());
+        var rows = new Matrix<double>(new double[,] { { 1.5, 2.0 }, { 0.0, -3.0 }, { 2.25, -1.5 } });
+        foreach (var model in new[] { loaded, again })
+        {
+            Close(new[] { 10 + 3 - 1.5, 10 + 1 + 0, 10 + 5 + 0.75 }, model.Predict(rows).ToArray(), 1e-12, "predictions");
+            var importance = Assert.IsType<Vector<double>>(model.GetModelMetadata().AdditionalInfo["FeatureImportance"]);
+            Close(new[] { 15.0, 4.0 }, importance.ToArray(), 1e-12, "importance");
+            Assert.Throws<InvalidOperationException>(() => model.PartialEffect(0, new Vector<double>(new[] { 1.0 })));
+        }
+    }
+
+    [Fact]
+    public void ASavedModel_PredictsWithItsOwnSplines_InAModelWithOtherSettings()
+    {
+        var (x, y) = Data("Normal");
+        // Both settings give the same number of columns to a file of the earlier layout.
+        var model = new GeneralizedAdditiveModel<double>(new() { Degree = 1, NumSplines = 4 });
+        model.Train(x, y);
+        foreach (var loaded in new[] { new GeneralizedAdditiveModel<double>(), new(new() { Degree = 2, NumSplines = 3 }) })
+        {
+            loaded.Deserialize(model.Serialize());
+            Assert.Equal(model.Predict(x).ToArray(), loaded.Predict(x).ToArray());
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AFileWithUnequalRangeCounts_IsReportedAsDamaged(bool earlierLayout)
+    {
+        var state = new ModelStateRegistry<double>();
+        if (earlierLayout) state.Declare("GeneralizedAdditiveModel._coefficients", () => new Vector<double>(9), _ => { });
+        state.Declare("GeneralizedAdditiveModel._lowest", () => new Vector<double>(new[] { 0.0, -3.0 }), _ => { });
+        state.Declare("GeneralizedAdditiveModel._highest", () => new Vector<double>(new[] { 3.0 }), _ => { });
+        state.DeclareOptions("GeneralizedAdditiveModel._options",
+            () => new GeneralizedAdditiveModelOptions<double> { Degree = 1, NumSplines = 2 });
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true)) state.WriteAll(writer);
+        var inner = new JObject
+        {
+            ["Coefficients"] = new JArray(1.0, 1.0, 1.0, 1.0), ["Intercept"] = 0.0,
+            ["RegularizationOptions"] = JObject.FromObject(new RegularizationOptions()),
+            ["DeclaredState"] = Convert.ToBase64String(stream.ToArray()),
+        };
+        var data = new JObject { ["ModelData"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(inner.ToString())) };
+        var model = new GeneralizedAdditiveModel<double>();
+        model.Deserialize(Encoding.UTF8.GetBytes(data.ToString()));
+        Assert.Throws<InvalidDataException>(() => model.Predict(new Matrix<double>(new double[,] { { 1.0, 1.0 } })));
+    }
+
     [Fact]
     public void SettingsThatCannotWork_AreRefused()
     {

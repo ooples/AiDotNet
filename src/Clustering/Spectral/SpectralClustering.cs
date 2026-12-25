@@ -35,8 +35,8 @@ namespace AiDotNet.Clustering.Spectral;
 /// - You care about connectivity, not just distance
 /// </para>
 /// <para><b>Privacy:</b> a saved file leaves the training rows out unless
-/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Without them, a loaded model labels a training row by its
-/// rule for new rows, which may differ from the row's label in <see cref="ClusteringBase{T}.Labels"/>. The center of a cluster with one row is that row. The affinity
+/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Of a row that the rule for
+/// new rows would move to another cluster, the file has a hash, which tells whether a guessed row was a training row. The center of a cluster with one row is that row. The affinity
 /// matrix and the embedding are left out too, since rows can be worked out from distances.</para>
 /// </remarks>
 /// <example>
@@ -344,21 +344,15 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
         ClusterCenters = ClusteringTensorOps.ClusterMeans(x, Labels, NumClusters, out _);
     }
 
+    /// <inheritdoc/>
+    private protected override Func<Matrix<T>, int[]>? RuleForNewRows => NearestCenterRule(_options.DistanceMetric);
+
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
 
-        if (ClusterCenters is null || NumClusters == 0)
-        {
-            return new Vector<T>(x.Rows);
-        }
-
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-        var centers = ClusterCenters.Rows == NumClusters
-            ? ClusterCenters
-            : ClusterCenters.GetSubMatrix(0, 0, NumClusters, ClusterCenters.Columns);
-        return PredictKeepingTrainingLabels(x, metric, centers);
+        return RuleForNewRows is { } rule ? PredictKeepingTrainingLabels(x, rule) : new Vector<T>(x.Rows);
     }
 
     /// <inheritdoc />

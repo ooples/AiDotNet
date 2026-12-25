@@ -596,12 +596,16 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
 
     /// <summary>The values of all splines of all features, row by row.</summary>
     private double[] Design(Matrix<T> x, double[] lowest, double[] highest)
+        => Design(x, lowest, highest, _options.NumSplines);
+
+    private double[] Design(Matrix<T> x, double[] lowest, double[] highest, int splines)
     {
+        if (highest.Length != lowest.Length)
+            throw new InvalidDataException("The saved GAM has a different number of lower and upper range ends.");
         double[] values = Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
         if (values.Any(value => double.IsNaN(value) || double.IsInfinity(value)))
             throw new ArgumentException("Feature values must be finite.", nameof(x));
         int features = x.Columns;
-        int splines = _options.NumSplines;
         var design = new double[x.Rows * features * splines];
         for (int i = 0; i < x.Rows; i++)
         {
@@ -619,14 +623,18 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     {
         RequireTrained();
         input = InputFeatureSelection.Cut(input, _activeFeatures, InputFeatures);
-        if (input.Columns != _lowest.Length)
-        {
-            throw new ArgumentException(
-                $"The model was trained on {_lowest.Length} features, but the input has {input.Columns}.", nameof(input));
-        }
-
+        RequireColumns(input, _lowest.Length);
         double[] design = Design(input, _lowest.AsTensor().Cast<double>().ToArray(), _highest.AsTensor().Cast<double>().ToArray());
         return ToMatrix(design, input.Rows, input.Columns * _options.NumSplines);
+    }
+
+    private static void RequireColumns(Matrix<T> input, int expected)
+    {
+        if (input.Columns != expected)
+        {
+            throw new ArgumentException(
+                $"The model was trained on {expected} features, but the input has {input.Columns}.", nameof(input));
+        }
     }
 
     private void RequireTrained()
@@ -634,7 +642,7 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
         if (IsReleasedModel)
         {
             throw new InvalidOperationException(
-                "The model was saved by release 0.237.1 or earlier, which kept only what its predictions need. Train it again.");
+                "The model was saved by an earlier version, which kept only what its predictions need. Train it again.");
         }
 
         if (_lowest.Length == 0) throw new InvalidOperationException("GeneralizedAdditiveModel must be trained before it is used.");

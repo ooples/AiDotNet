@@ -39,8 +39,8 @@ namespace AiDotNet.Clustering.Partitioning;
 /// - Works well with any similarity measure
 /// </para>
 /// <para><b>Privacy:</b> a saved file leaves the training rows out unless
-/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Without them, a loaded model labels a training row by its
-/// rule for new rows, which may differ from the row's label in <see cref="ClusteringBase{T}.Labels"/>. The
+/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Of a row that the rule for
+/// new rows would move to another cluster, the file has a hash, which tells whether a guessed row was a training row. The
 /// exemplars, which are training rows, stay in the file. The similarity matrix is left out.</para>
 /// </remarks>
 /// <example>
@@ -305,18 +305,16 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
         return assigned;
     }
 
+    /// <inheritdoc/>
+    private protected override Func<Matrix<T>, int[]>? RuleForNewRows => _exemplarIndices is { Length: > 0 } ? AssignToNearestExemplar : null;
+
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
 
-        if (_exemplarIndices is null || _exemplarIndices.Length == 0)
-        {
-            return new Vector<T>(x.Rows);
-        }
-
         // Training rows keep their labels; any other row joins its most similar exemplar
-        return PredictKeepingTrainingLabels(x, AssignToNearestExemplar);
+        return RuleForNewRows is { } rule ? PredictKeepingTrainingLabels(x, rule) : new Vector<T>(x.Rows);
     }
 
     /// <summary>

@@ -1,4 +1,5 @@
 using System.Text;
+using AiDotNet.Clustering.DistanceMetrics;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Enums;
@@ -69,6 +70,67 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
             $"{nameof(ClusteringBase<T>)}.{nameof(TrainingDataRef)}",
             () => WritesTrainingRows || PredictsFromTrainingRows ? TrainingDataRef : null,
             rows => TrainingDataRef = rows);
+        state.Declare(MovedRowsState, () => _movedRows ?? FindMovedRows(), moved => _movedRows = moved);
+        state.ResetWhenAbsent(MovedRowsState, () => _movedRows = null);
+    }
+
+    private const string MovedRowsState = "ClusteringBase.MovedRows";
+    private const int MovedRowBlock = 1024;
+
+    // For a model from a file without training rows: the rows that its rule would put into another cluster than the fit did,
+    // each as the two halves of its digest and its fitted label. Null while the training rows are here.
+    [AiDotNet.Attributes.Scratch]
+    private int[]? _movedRows;
+
+    /// <summary>
+    /// The rule for rows the model has not seen, for a model that predicts through <see cref="PredictKeepingTrainingLabels"/>
+    /// and saves no training rows. Null for every other model, and while there are no clusters.
+    /// </summary>
+    private protected virtual Func<Matrix<T>, int[]>? RuleForNewRows => null;
+
+    // A file that leaves the training rows out must still give them their fitted labels.
+    private int[]? FindMovedRows()
+    {
+        if (WritesTrainingRows || PredictsFromTrainingRows || RuleForNewRows is not { } rule
+            || Labels is null || TrainingDataRef is not { } training || training.Rows != Labels.Length)
+        {
+            return null;
+        }
+
+        var fitted = ClusteringTensorOps.ToIntArray(Labels);
+        var known = new HashSet<(int, int)>();
+        var moved = new List<int>();
+        for (int from = 0; from < training.Rows; from += MovedRowBlock)
+        {
+            var block = training.GetSubMatrix(from, 0, Math.Min(MovedRowBlock, training.Rows - from), training.Columns);
+            var byRule = rule(block);
+            var digests = RowDigests.Of(block);
+            for (int i = 0; i < digests.Length; i++)
+            {
+                // Of equal rows the first one counts, as in PredictKeepingTrainingLabels.
+                if (known.Add(digests[i]) && byRule[i] != fitted[from + i])
+                {
+                    moved.AddRange(new[] { digests[i].High, digests[i].Low, fitted[from + i] });
+                }
+            }
+        }
+
+        return moved.ToArray();
+    }
+
+    private Vector<T> PutMovedRowsBack(Matrix<T> x, int[] assigned, int[] moved)
+    {
+        if (moved.Length > 0)
+        {
+            var labels = Enumerable.Range(0, moved.Length / 3).ToDictionary(i => (moved[3 * i], moved[3 * i + 1]), i => moved[3 * i + 2]);
+            var digests = RowDigests.Of(x);
+            for (int i = 0; i < assigned.Length; i++)
+            {
+                if (labels.TryGetValue(digests[i], out int label)) assigned[i] = label;
+            }
+        }
+
+        return ClusteringTensorOps.FromIntArray<T>(assigned);
     }
 
     /// <summary>
@@ -118,7 +180,11 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     /// Stores a private copy of the training rows as <see cref="TrainingDataRef"/>: a caller that edits its matrix after
     /// training must not change which rows count as training rows in <see cref="PredictKeepingTrainingLabels"/>.
     /// </summary>
-    private protected void RetainLabelledTrainingRows(Matrix<T> x) => TrainingDataRef = x.Clone();
+    private protected void RetainLabelledTrainingRows(Matrix<T> x)
+    {
+        TrainingDataRef = x.Clone();
+        _movedRows = null;
+    }
 
     /// <summary>
     /// Gets the clustering options.
@@ -825,17 +891,18 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     }
     #endregion
 
-    /// <summary>
-    /// Assigns each row of <paramref name="x"/> to a cluster: a row equal to a training row gets that row's fitted
-    /// label, any other row the nearest of <paramref name="centers"/>.
-    /// </summary>
+    /// <summary>The nearest of the cluster centers, or null when there are none.</summary>
     /// <remarks>
     /// For clusterings whose partition is not a nearest-center partition (hierarchical, spectral), reassigning the
     /// training rows to the nearest center would change the fitted partition (issues #2801 and #2802), so
     /// predicting the training data returns the labels the fit produced, as scikit-learn's <c>fit_predict</c> does.
     /// </remarks>
-    private protected Vector<T> PredictKeepingTrainingLabels(Matrix<T> x, IDistanceMetric<T> metric, Matrix<T> centers)
-        => PredictKeepingTrainingLabels(x, rows => ClusteringTensorOps.NearestCenters(metric, rows, centers));
+    private protected Func<Matrix<T>, int[]>? NearestCenterRule(IDistanceMetric<T>? metric)
+    {
+        if (ClusterCenters is not { } all || NumClusters == 0) return null;
+        var centers = all.Rows == NumClusters ? all : all.GetSubMatrix(0, 0, NumClusters, all.Columns);
+        return rows => ClusteringTensorOps.NearestCenters(metric ?? new EuclideanDistance<T>(), rows, centers);
+    }
 
     /// <summary>
     /// Assigns each row of <paramref name="x"/> to a cluster: a row equal to a training row (as stored by
@@ -846,11 +913,14 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     /// Density, representative-point and consensus clusterings label their training rows through the fit itself (the
     /// order of expansion, the merge history, the co-association votes), which no rule for a single new point
     /// reproduces exactly; Predict on the training rows must still return the fitted Labels (issue #2825), as
-    /// scikit-learn's <c>predict(X)</c> equals <c>labels_</c>.
+    /// scikit-learn's <c>predict(X)</c> equals <c>labels_</c>. A model from a file without the training rows knows the few
+    /// rows its rule would move by their digests, and so gives the same answers.
     /// </remarks>
     private protected Vector<T> PredictKeepingTrainingLabels(Matrix<T> x, Func<Matrix<T>, int[]> assignNew)
     {
         var byRule = assignNew(x);
+        if (_movedRows is { } moved) return PutMovedRowsBack(x, byRule, moved);
+
         var training = TrainingDataRef;
         if (Labels is null || training is null || training.Rows != Labels.Length || training.Columns != x.Columns
             || training.Rows == 0 || x.Rows == 0)

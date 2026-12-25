@@ -69,7 +69,25 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
             // checked in Deserialize before anything is restored, so restoring it installs nothing.
             state.DeclareInt32(ScoringVersionStateName, () => ScoringVersion, _ => { });
         }
+        RegisterEarlierState(state);
     }
+
+    /// <summary>Declares what a file of an earlier version lacks, so that loading one can restore how that version worked.</summary>
+    private protected virtual void RegisterEarlierState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+    }
+
+    /// <summary>
+    /// Restores whether a detector ignores features without spread from a file that does not say so. Detectors stopped
+    /// ignoring them when <see cref="LoadedScoringVersion"/> was added, so a file with that entry already scored as today.
+    /// </summary>
+    private protected static void RegisterSkippedConstantFeatures(
+        AiDotNet.Models.ModelStateRegistry<T> state, string name, Action<bool> restore)
+        => state.StageWhenAbsent(name, saved =>
+        {
+            bool skips = saved is null || !saved.Contains("AnomalyDetectorBase." + nameof(LoadedScoringVersion));
+            return () => restore(skips);
+        });
 
     private void RestoreFittedShapes()
     {
