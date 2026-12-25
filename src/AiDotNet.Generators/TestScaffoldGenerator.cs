@@ -8467,7 +8467,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Foundation.U2SegOptions { " +
-                    "NumClasses = 4, ArchitectureOverride = new AiDotNet.ComputerVision.Segmentation.Foundation.U2SegConfiguration { " +
+                    "NumClasses = 4, NumInstanceClasses = 0, ArchitectureOverride = new AiDotNet.ComputerVision.Segmentation.Foundation.U2SegConfiguration { " +
                     "Backbone = AiDotNet.ComputerVision.Segmentation.Common.MultiScaleBackboneConfiguration.ResNet(new[] { 2, 2, 2, 2 }, bottleneck: false), " +
                     "FpnDim = 16, SemanticDim = 8, Groups = 4, SemanticClasses = 4, InstanceClasses = 0 } })";
             }
@@ -12273,7 +12273,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
                     "inputHeight: 28, inputWidth: 56, inputDepth: 3, outputSize: 32), " +
-                    "new AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions { PatchSize = 7, VisionDim = 16, VisionNumHeads = 2, " +
+                    "new AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions { PatchSize = 7, VisionDim = 16, ProjectionDim = 64, VisionNumHeads = 2, " +
                     "VisionFfnDim = 32, NumVisionLayers = 2, DecoderDim = 32, DecoderNumHeads = 4, DecoderNumKeyValueHeads = 2, " +
                     "DecoderFfnDim = 64, NumDecoderLayers = 2, RotarySections = new[] { 2, 1, 1 }, VocabSize = 32, " +
                     "MaxSequenceLength = 256, MinPixels = 196, MaxPixels = 1568 }) { TrainOnFirstTokenScores = true }";

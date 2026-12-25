@@ -237,5 +237,11 @@ public sealed class LLaVANeXTPaperTests : IDisposable
         Refused(o => o.ImageGridPinpoints = new[] { new[] { 30, 56 } });
         Refused(o => o.DropoutRate = 1);
         Assert.Throws<FileNotFoundException>(() => model.Answer(new[] { _reference.Image(0) }, "What is this?"));
+
+        // A prompt longer than the context is refused in scoring and training, as it is in answering.
+        var small = Small();
+        small.MaxSequenceLength = 4;
+        using var narrow = Create(small);
+        Assert.Contains("exceeds the context of 4", Assert.Throws<ArgumentException>(() => narrow.Predict(_reference.Image(0))).Message);
     }
 }

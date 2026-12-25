@@ -159,7 +159,7 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>, IPredictionT
 
     private U2SegConfiguration Configuration()
         => _options.ArchitectureOverride is { } custom
-            ? custom with { SemanticClasses = _numClasses }
+            ? custom with { SemanticClasses = _numClasses, InstanceClasses = _options.NumInstanceClasses }
             : PaperConfiguration(_numClasses, _channels) with { InstanceClasses = _options.NumInstanceClasses };
 
     /// <inheritdoc />

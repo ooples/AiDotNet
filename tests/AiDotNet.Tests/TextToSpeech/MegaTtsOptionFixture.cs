@@ -12,7 +12,8 @@ internal static class MegaTtsOptionFixture
 
     internal static bool HandlesVocoder(string option) => option is "HopSize" or "VocoderRates";
     internal static bool HandlesAcoustic(string option) =>
-        option is "DropoutRate" or "LearningRate" or "WeightDecay" or "TrainingSeed" or "WordDurationWeight";
+        option is "DropoutRate" or "LearningRate" or "WeightDecay" or "TrainingSeed" or "WordDurationWeight"
+            or "CodeUsageDecay";
     internal static bool HandlesLanguageModels(string option) => option is "DurationHeads" or "LmHeads";
 
     internal static void Prepare(ModelOptions options, string option)
@@ -107,7 +108,10 @@ internal static class MegaTtsOptionFixture
     {
         SelectStage(model, languageModels);
         var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
-        return OptionSensitivityHarness.Fingerprint(new[] { ops.ToDouble(model.EvaluateTrainingObjective(Sample(model))) });
+        double objective = ops.ToDouble(model.EvaluateTrainingObjective(Sample(model)));
+        // How often each prosody code was used so far decides how far the next step moves it.
+        var usage = !languageModels && model is MegaTTS2<T> second ? second.Network.Quantizer.Usage : Array.Empty<double>();
+        return OptionSensitivityHarness.Fingerprint(usage.Append(objective));
     }
 
     internal static void Train<T>(TtsModelBase<T> model, bool languageModels, int steps)

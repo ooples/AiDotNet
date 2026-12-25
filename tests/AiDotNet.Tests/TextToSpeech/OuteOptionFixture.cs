@@ -9,7 +9,7 @@ namespace AiDotNet.Tests.TextToSpeech;
 /// <summary>Exercises native OuteTTS components which waveform-only minimum-length probes bypass.</summary>
 internal static class OuteOptionFixture
 {
-    internal static bool Handles(string option) => option is "DropoutRate" or "RopeHighFrequencyFactor"
+    internal static bool Handles(string option) => option is "DropoutRate" or "RopeTheta" or "RopeScalingFactor" or "RopeHighFrequencyFactor"
         or "RopeLowFrequencyFactor" or "RopeOriginalMaxPositions" or "Chunked" or "ChunkMinWords"
         or "ChunkMaxWords" or "MaxSpeakerSeconds" or "AlignerTemperatures";
 

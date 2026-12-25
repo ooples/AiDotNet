@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using AiDotNet.Finance.Forecasting.Foundation;
+using AiDotNet.Finance.Forecasting.Neural;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Optimizers;
@@ -26,12 +27,17 @@ internal static class ForecasterOptionFixture
             || network is TimeGPT<T> && option is "FineTuningSteps" or "FineTuningLearningRate"
             || network is MOMENT<T> && option == "MaskRatio"
             || network is TimesFM<T> && option == "MaxContextLength"
+            || ReadsTrainingLoop(network, option)
                 ? "forecaster-" + option
                 : string.Empty;
 
     private static bool IsPretraining<T>(INeuralNetworkModel<T> network, string option)
         => network is Timer<T> or SimMTM<T> or TimeMAE<T> && option == "MaskRatio"
             || network is SimMTM<T> && option == "SimilarityTemperature";
+
+    /// <summary>The option acts in the loop over epochs and batches, which the standard probe's single steps never enter.</summary>
+    private static bool ReadsTrainingLoop<T>(INeuralNetworkModel<T> network, string option)
+        => network is TCN<T> && option is "Epochs" or "BatchSize";
 
     /// <summary>The probe needs the model's own scheduled optimizer, not the one the test fixture passes in.</summary>
     internal static bool UsesPaperSchedule<T>(INeuralNetworkModel<T> network, string option)
@@ -57,6 +63,12 @@ internal static class ForecasterOptionFixture
             Set("ContextLength", 16);
             Set("NumFeatures", 4);
             Set("PatchLength", 4);
+        }
+        // Two epochs of the four windows, two at a time.
+        if (type == "TCNOptions`1" && option is "Epochs" or "BatchSize")
+        {
+            Set("Epochs", 2);
+            Set("BatchSize", 2);
         }
         // The limit matters once it is below the context.
         if (type == "TimesFMOptions`1" && option == "MaxContextLength")
@@ -94,6 +106,14 @@ internal static class ForecasterOptionFixture
             return Fingerprint(network.Predict(ImputationWindow<T>()));
         }
 
+        if (network is TCN<T> looped && ReadsTrainingLoop(network, option))
+        {
+            // The loop can hand back an earlier epoch's weights, so the steps it took are observed beside the forecast.
+            network.SetTrainingMode(false);
+            return OptionSensitivityHarness.Combine(Fingerprint(network.Predict(TrainingWindows(looped).Inputs)),
+                TrainingLoop(network).CurrentStep);
+        }
+
         if (!IsPretraining(network, option)) return null;
         network.SetTrainingMode(false);
         return network switch
@@ -126,6 +146,22 @@ internal static class ForecasterOptionFixture
             return true;
         }
 
+        if (network is TCN<T> looped && ReadsTrainingLoop(network, option))
+        {
+            // The model's own optimizer runs the loop, as it does when the builder trains the model. The standard probe
+            // calls this once per training step; one run is enough.
+            var optimizer = TrainingLoop(network);
+            if (optimizer.CurrentStep > 0) return true;
+            if (optimizer.GetOptions() is GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> settings)
+                settings.UseTrainingLossAsFitness = true;
+            var (inputs, targets) = TrainingWindows(looped);
+            optimizer.Optimize(new AiDotNet.Models.Inputs.OptimizationInputData<T, Tensor<T>, Tensor<T>>
+            {
+                XTrain = inputs, YTrain = targets, XValidation = inputs, YValidation = targets, XTest = inputs, YTest = targets,
+            });
+            return true;
+        }
+
         if (network is not Timer<T> || option != "LearningRateDecay") return false;
         network.SetTrainingMode(false);
         var target = new Tensor<T>(network.Predict(input).Shape.ToArray());
@@ -133,11 +169,25 @@ internal static class ForecasterOptionFixture
         network.SetTrainingMode(true);
         network.Train(input, target);
         network.SetTrainingMode(false);
-        var optimizer = typeof(Timer<T>).GetField("_optimizer", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(network)
+        var timerOptimizer = typeof(Timer<T>).GetField("_optimizer", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(network)
             as GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>
             ?? throw new InvalidOperationException("Timer has no gradient-based optimizer.");
-        optimizer.OnEpochEnd();
+        timerOptimizer.OnEpochEnd();
         return true;
+    }
+
+    private static GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> TrainingLoop<T>(INeuralNetworkModel<T> network)
+        => network is IOwnTrainingSetup<T> setup && setup.ResolveTrainingOptimizer() is GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer
+            ? optimizer
+            : throw new InvalidOperationException($"{network.GetType().Name} has no gradient-based optimizer of its own.");
+
+    /// <summary>Four windows of one series, with the steps that follow each.</summary>
+    private static (Tensor<T> Inputs, Tensor<T> Targets) TrainingWindows<T>(TCN<T> model)
+    {
+        const int windows = 4;
+        var options = (TCNOptions<T>)model.GetOptions();
+        int past = options.LookbackWindow, future = options.ForecastHorizon, features = model.NumFeatures;
+        return (Series<T>(windows * past * features).Reshape(new[] { windows, past, features }), Series<T>(windows * future).Reshape(new[] { windows, future }));
     }
 
     private static Tensor<T> ImputationWindow<T>() => Series<T>(64).Reshape(new[] { 1, 16, 4 });

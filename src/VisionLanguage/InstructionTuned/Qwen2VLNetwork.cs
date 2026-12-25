@@ -36,7 +36,7 @@ internal sealed class Qwen2VLNetwork<T> : ILayerAliasOwner<T>
     {
         _constructionEngine = engine;
         _options = options;
-        int width = options.VisionDim, merged = width * options.SpatialMergeSize * options.SpatialMergeSize;
+        int width = options.VisionDim;
         TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T>
         {
             layers.Add(layer);
@@ -48,7 +48,7 @@ internal sealed class Qwen2VLNetwork<T> : ILayerAliasOwner<T>
         for (int i = 0; i < options.NumVisionLayers; i++)
             _blocks.Add(new Block(Norm(), Dense(3 * width), Dense(width), Norm(), Dense(options.VisionFfnDim), Dense(width)));
         _mergerNorm = Norm();
-        _merger1 = Dense(merged);
+        _merger1 = Dense(options.ProjectionDim);
         _merger2 = Dense(options.DecoderDim);
         Llm = new LlamaNetwork<T>(engine, layers, new LlamaConfiguration
         {
@@ -215,8 +215,8 @@ internal sealed class Qwen2VLNetwork<T> : ILayerAliasOwner<T>
             Dense(block.Fc2, name + "mlp.fc2", _options.VisionFfnDim, width);
         }
         Norm(_mergerNorm, "merger.ln_q");
-        Dense(_merger1, "merger.mlp.0", merged, merged);
-        Dense(_merger2, "merger.mlp.2", merged, _options.DecoderDim);
+        Dense(_merger1, "merger.mlp.0", merged, _options.ProjectionDim);
+        Dense(_merger2, "merger.mlp.2", _options.ProjectionDim, _options.DecoderDim);
     }
 
     /// <summary>Draws the weights as the official classes do: normal with deviation 0.02, zero biases, unit norms.</summary>

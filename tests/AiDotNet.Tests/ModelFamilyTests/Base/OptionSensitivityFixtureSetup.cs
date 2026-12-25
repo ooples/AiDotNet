@@ -913,7 +913,7 @@ internal static class OptionSensitivityFixtureSetup
             return AiDotNet.Tests.Video.Upscale4KOptionFixture.Observe(agent);
         if (network is AiDotNet.TextToSpeech.TtsModelBase<T> reader && option is "TextCleaner" or "UsePronunciationDictionary")
             // These shape the ids a text becomes; Predict(Tensor) already receives ids.
-            return OptionSensitivityHarness.Fingerprint(reader.TextToTokens("Dr. Smith's  caf\u00e9 has 2 rooms")
+            return OptionSensitivityHarness.Fingerprint(reader.TextToTokens("Dr. Smith's  cafe has 2 rooms")
                 .Select(AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble));
         if (network is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech<T> naturalFrontend && option == "AddBlank")
             // This is the actual text preprocessing path; Predict(Tensor) already receives phoneme IDs.
@@ -1525,6 +1525,36 @@ internal static class OptionSensitivityFixtureSetup
             var logits = pointLlm.GenerateFrom3D(input, "What is this?");
             return OptionSensitivityHarness.Combine(fingerprint, OptionSensitivityHarness.Fingerprint(logits.Select(ops.ToDouble).Append(logits.Shape[0])));
         }
+        if (network is AiDotNet.TextToSpeech.VarianceAdaptorTtsModelBase<T> adaptorModel && option == "DurationScale")
+        {
+            // An untrained predictor gives every token less than half a frame, which rounds to none at any scale. Raising its
+            // last bias, the adaptor's last parameter when it has no pitch or energy branch, gives each token a few frames.
+            var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+            var adaptor = adaptorModel.VarianceAdaptor;
+            var original = adaptor.GetParameters();
+            var raised = original.Clone();
+            raised[raised.Length - 1] = ops.Add(raised[raised.Length - 1], ops.FromDouble(1.5));
+            adaptor.SetParameters(raised);
+            try
+            {
+                var spoken = network.Predict(input);
+                return OptionSensitivityHarness.Combine(fingerprint,
+                    OptionSensitivityHarness.Fingerprint(spoken.Select(ops.ToDouble).Append(spoken.Length)));
+            }
+            finally
+            {
+                adaptor.SetParameters(original);
+            }
+        }
+        if (network is AiDotNet.VisionLanguage.VisualChatModelBase<T> chat && option == "MaxGenerationLength")
+        {
+            // Predict scores an answer's first token. MaxGenerationLength bounds a written answer, which goes on past an
+            // early end token here so that the bound decides its length.
+            var answer = chat.AnswerAlternatives(new[] { input }, "What is this?", 1,
+                new AiDotNet.NeuralNetworks.Generation.TextGenerationOptions { MinNewTokens = 2 })[0];
+            return OptionSensitivityHarness.Combine(fingerprint,
+                OptionSensitivityHarness.Fingerprint(new[] { (double)answer.TokenCount, answer.LogProbability }));
+        }
         if (network is not AiDotNet.VisionLanguage.Grounding.GLaMM<T> glamm || option != "RegionGroupNormGroups")
         {
             uncustomizedFallback = option.Length == 0 || SameObservationInput(network, input, ObservationInput(network, input, option));
@@ -1687,6 +1717,8 @@ internal static class OptionSensitivityFixtureSetup
         : ForecasterOptionFixture.UsesPaperSchedule(network, option) ? ForecasterOptionFixture.TrainingSteps(network, option, steps)
         // The generated ChronosBolt has two warmup steps. Its endpoint first affects an update during decay.
         : network is AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T> && option == "EndLearningRate" ? Math.Max(steps, 4)
+        // The vocabulary then holds a tokenizer, which the fixture's target of first-token scores does not fit.
+        : network is AiDotNet.VisionLanguage.VisualChatModelBase<T> && option == "MaxGenerationLength" ? 0
         : network is AiDotNet.TextToSpeech.MultiModal.Moshi<T> && MoshiOptionFixture.IsSampling(option) ? 0
         : network is AiDotNet.TextToSpeech.CodecBased.Vevo<T> && VevoOptionFixture.IsSampling(option) ? 0
         : network is AiDotNet.TextToSpeech.CodecBased.Llasa<T> && option == "IncludePromptAudio" ? 0
@@ -2157,6 +2189,16 @@ internal static class OptionSensitivityFixtureSetup
     internal static void Reconcile(AiDotNet.Models.Options.ModelOptions options, string option)
     {
         TinyTextTable.Reconcile(options, option);
+        // Qwen2-VL's rotary sections add up to half the width of a head.
+        if (options is AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions qwen && option is "DecoderDim" or "DecoderNumHeads"
+            && qwen.DecoderNumHeads > 0)
+        {
+            int half = qwen.DecoderDim / qwen.DecoderNumHeads / 2, side = half / 4;
+            qwen.RotarySections = [half - 2 * side, side, side];
+        }
+        // Every label has a name.
+        if (options is AiDotNet.NER.Options.SpanBasedNEROptions spans && option == "NumLabels")
+            spans.LabelNames = Enumerable.Range(0, spans.NumLabels).Select(i => i == 0 ? "O" : "B-" + i).ToArray();
         if (options is AiDotNet.TextToSpeech.Latest.MegaTTSOptions or AiDotNet.TextToSpeech.Latest.MegaTTS2Options)
             MegaTtsOptionFixture.Reconcile(options, option);
         if (options is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech2Options naturalSpeech2)
@@ -2239,6 +2281,35 @@ internal static class OptionSensitivityFixtureSetup
             // The deep part and its batch norm are off by default.
             SetOption(options, "DeepHiddenDimensions", new[] { 8 });
             SetOption(options, "UseDeepBatchNorm", true);
+        }
+    }
+
+    /// <summary>Gives a visual chat model a tokenizer, a vocabulary that holds it, and a short answer to write.</summary>
+    private static void PrepareVisualAnswer(AiDotNet.Models.Options.ModelOptions options)
+    {
+        const int characters = 95; // CharacterPieces adds the printable characters to the whole pieces.
+        if (options is AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions llava)
+        {
+            var pieces = new[] { "<unk>", "<s>", "</s>", "<image>", "\n" };
+            llava.Tokenizer = new AiDotNet.Tests.VisionLanguage.VisualChatReference.CharacterPieces(pieces, "</s>");
+            llava.VocabSize = pieces.Length + characters;
+            llava.MaxGenerationLength = 2;
+        }
+        else if (options is AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions qwen)
+        {
+            var pieces = new[] { "<unk>", "<|im_start|>", "<|im_end|>", "<|endoftext|>", "<|vision_start|>", "<|vision_end|>", "<|image_pad|>", "\n" };
+            qwen.Tokenizer = new AiDotNet.Tests.VisionLanguage.VisualChatReference.CharacterPieces(pieces, "<|im_end|>");
+            qwen.VocabSize = pieces.Length + characters;
+            qwen.MaxGenerationLength = 2;
+        }
+        else if (options is AiDotNet.VisionLanguage.Document.GOTOCR2Options got)
+        {
+            var pieces = new[] { "<|endoftext|>", "<|im_start|>", "<|im_end|>", "<img>", "</img>", "<imgpad>", "\n" };
+            got.Tokenizer = new AiDotNet.Tests.VisionLanguage.VisualChatReference.CharacterPieces(pieces, "<|im_end|>",
+                "<|im_start|>", "<img>", "</img>", "<imgpad>");
+            got.VocabSize = pieces.Length + characters;
+            got.MaxSequenceLength = 1024;
+            got.MaxGenerationLength = 2;
         }
     }
 
@@ -2879,6 +2950,42 @@ internal static class OptionSensitivityFixtureSetup
             dgcnn.UseDropout = true;
             dgcnn.DropoutRate = 0.5;
         }
+        if (options is AiDotNet.Models.Options.PointNetPlusPlusOptions pointNet && option is "DropoutRate" or "UseDropout")
+        {
+            pointNet.UseDropout = true;
+            pointNet.DropoutRate = 0.5;
+        }
+        // The fixture's image needs 52 tokens at the first resolution and 26 at the second, so the limit starts at 52.
+        if (options is AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions tiled && option == "MaxVisualTokens")
+            tiled.MaxVisualTokens = 52;
+        if (option == "MaxGenerationLength") PrepareVisualAnswer(options);
+        // The fixture's image has 1568 pixels: it is only enlarged when more are asked for.
+        if (options is AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions qwenPixels && option == "MinPixels")
+        {
+            qwenPixels.MinPixels = 3136;
+            qwenPixels.MaxPixels = 12544;
+        }
+        // The compact U2Seg leaves the cascade mask head out; the head reads 256-channel levels.
+        if (options is AiDotNet.ComputerVision.Segmentation.Foundation.U2SegOptions { ArchitectureOverride: { } compact } u2seg
+            && option == "NumInstanceClasses")
+        {
+            u2seg.NumInstanceClasses = 2;
+            u2seg.ArchitectureOverride = compact with { FpnDim = 256 };
+        }
+        if (options is AiDotNet.NER.Options.SpanBasedNEROptions spans)
+        {
+            // The compact sentence has fewer than 100 spans without an entity, and training takes fewer than 100 steps.
+            if (option is "UseNegativeSampling" or "NegativeSpansPerSentence")
+            {
+                spans.UseNegativeSampling = option == "NegativeSpansPerSentence";
+                spans.NegativeSpansPerSentence = 4;
+            }
+            if (option == "DecayRate") spans.DecayFrequency = 1;
+        }
+        // Text needs one embedding row per symbol of the published table; compact fixtures have rows for numeric inputs.
+        if (options is AiDotNet.TextToSpeech.TtsModelOptions speech && option is "TextCleaner" or "UsePronunciationDictionary"
+            && Activator.CreateInstance(speech.GetType()) is AiDotNet.TextToSpeech.TtsModelOptions published)
+            speech.VocabSize = published.VocabSize;
         if (options is AiDotNet.VisionLanguage.ThreeD.PointLLMOptions pointLlm && option == "VocabSize")
             pointLlm.Tokenizer = null; // It fixes the vocabulary size, and the network can be built without it.
         if (options is AiDotNet.VisionLanguage.Grounding.GLaMMOptions glamm && option == "TokenizerPieces")
@@ -3135,6 +3242,14 @@ internal static class OptionSensitivityFixtureSetup
             {
                 SpeakerId = 0, LanguageId = 0,
             };
+
+        // The factory loads the tokenizer after construction, and a model rebuilt from its options has none. Qwen3's is
+        // built into OuteTTS; its Llama release needs one.
+        if (network is AiDotNet.TextToSpeech.CodecBased.OrpheusTTS<T> orpheus) SmallLlamaTokenizer.Load(orpheus);
+        if (network is AiDotNet.TextToSpeech.CodecBased.Llasa<T> llasa) SmallLlamaTokenizer.Load(llasa);
+        if (network is AiDotNet.TextToSpeech.Latest.OuteTTS<T> oute && oute.GetOptions() is AiDotNet.TextToSpeech.Latest.OuteTTSOptions
+            { Backbone: not AiDotNet.TextToSpeech.Latest.OuteTTSBackbone.Qwen3_0_6B })
+            SmallLlamaTokenizer.Load(oute);
 
         if (network is AiDotNet.TextToSpeech.CodecBased.GPTSoVITS<T> gptSoVits)
             GptSoVitsFixture.Prepare(gptSoVits);
