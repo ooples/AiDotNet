@@ -18766,11 +18766,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // The model's clip is one global norm over the step's whole trained set, eager and fused alike (torch's
         // clip_grad_norm_ over the joint parameter list): a step that also trains another network's parameters (a
         // CycleGAN generator step trains both generators) clips them together rather than only the hosting network's.
-        // It is absent when the model's layers own none of the trained parameters (VoxtLM trains model-owned
-        // language-model layers).
-        double effectiveModelClip = EffectiveMaxGradNormValue;
-        if (!clipCustomObjective || effectiveModelClip <= 0.0 || double.IsPositiveInfinity(CustomObjectiveClipNorm(effectiveModelClip)))
-            effectiveModelClip = 0.0;
+        // It is absent when the step's optimizer decides about clipping.
+        double effectiveModelClip = clipCustomObjective && !OptimizerDecidesCustomObjectiveClip(resolvedOptimizer)
+            ? Math.Max(EffectiveMaxGradNormValue, 0.0) : 0.0;
 
         // The network's layers ride along so the compiled step's own lazy-init forward runs them in inference mode
         // (with none, that forward ran in training mode and a BatchNorm updated its running statistics an extra
@@ -20171,16 +20169,30 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         if (UsesElementWiseGradientClipping || maxNorm <= 0.0 || double.IsNaN(maxNorm) || double.IsInfinity(maxNorm))
             return false;
-        ApplyGradientClipping(gradients,
-            _customStepDepth == 0 ? maxNorm : CustomObjectiveClipNorm(maxNorm), trainableParameters);
+        ApplyGradientClipping(gradients, maxNorm, trainableParameters);
         return true;
     }
 
     /// <summary>
-    /// The model's own clip norm for a custom objective. A model whose recipe clips in its optimizer returns infinity: the
-    /// norm is then measured, and only the optimizer clips.
+    /// Whether <paramref name="optimizer"/> alone decides how a custom objective's gradients are clipped: it was supplied
+    /// (by the model's recipe or the caller) and does not clip, or clips more loosely than the network's default norm,
+    /// which would otherwise override it. Every custom-objective step asks this: compiled, eager, summed and distributed.
     /// </summary>
-    private protected virtual double CustomObjectiveClipNorm(double maxNorm) => maxNorm;
+    /// <remarks>
+    /// Clipping the model states itself always applies: a <c>MaxGradNorm</c> other than the default,
+    /// <see cref="GradientClippingGroups"/>, or clipping by element. So does the default norm when the network steps with
+    /// the optimizer it created for itself. An optimizer that clips at the default norm or tighter gives the same update
+    /// with or without the network's clip.
+    /// </remarks>
+    private bool OptimizerDecidesCustomObjectiveClip(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+    {
+        if (ScopedMaxGradNormOverrideValue is not null || EffectiveMaxGradNormValue != DefaultMaxGradNorm
+            || UsesElementWiseGradientClipping || HasCustomGradientClippingGroups())
+            return false;
+        if (ReferenceEquals(optimizer, _baseTrainOptimizer) && !BaseTrainOptimizerTakesPrecedence) return false;
+        return optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> supplied
+            && !(supplied.TapeStepGradientClipNorm is > 0.0 and <= DefaultMaxGradNorm);
+    }
 
     private void ApplyGradientClipping(
         Dictionary<Tensor<T>, Tensor<T>> grads, double maxNorm,
@@ -21803,7 +21815,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 else
                 {
                     Training.TapeTrainingStepper<T>.RegularizeAndClip(opt, context.Parameters, context.Gradients,
-                        OptimizerRegularizer(opt), clipCustomObjective ? ClipCustomObjectiveGradients : null);
+                        OptimizerRegularizer(opt), clipCustomObjective ? g => ClipCustomObjectiveGradients(g, opt) : null);
                 }
                 MarkTrainMutationStarted();
                 opt.Step(context);
@@ -21816,12 +21828,13 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             recomputeLoss,
             hooks, objectiveTerms);
 
-        T lossValue = WithReducedCustomObjectiveClip(clipCustomObjective, TakeStep);
+        T lossValue = WithReducedCustomObjectiveClip(clipCustomObjective, opt, TakeStep);
         LastLoss = lossValue;
         return lossValue;
     }
 
-    private T WithReducedCustomObjectiveClip(bool enabled, Func<T> takeStep)
+    private T WithReducedCustomObjectiveClip(
+        bool enabled, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer, Func<T> takeStep)
     {
         if (!enabled || _distributedCoordinator is not { } coordinator) return takeStep();
 
@@ -21830,7 +21843,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var previousClip = coordinator.ReducedGradientClip;
         try
         {
-            coordinator.ReducedGradientClip = ClipCustomObjectiveNorm;
+            // A compiled step's request carries no model clip when its optimizer decides, so it never asks with one.
+            coordinator.ReducedGradientClip = (parameters, gradients, maxNorm) =>
+                ClipCustomObjectiveNorm(parameters, gradients, maxNorm, optimizer);
             return takeStep();
         }
         finally
@@ -21867,13 +21882,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     /// <remarks>This path used to skip clipping, so a model trained through its own objective (FastSpeech 2, AlignTTS,
     /// AdaSpeech) took unclipped steps that every other entry point would have clipped.</remarks>
-    private void ClipCustomObjectiveGradients(Dictionary<Tensor<T>, Tensor<T>> grads)
+    private void ClipCustomObjectiveGradients(
+        Dictionary<Tensor<T>, Tensor<T>> grads, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
     {
         if (grads.Count == 0) return;
         double maxGradNorm = EffectiveMaxGradNormValue;
         if (maxGradNorm > 0.0)
         {
-            ClipCustomObjectiveNorm(CollectModelTrainableTensors(), grads, maxGradNorm);
+            ClipCustomObjectiveNorm(CollectModelTrainableTensors(), grads, maxGradNorm, optimizer);
             PublishParameterGradients(grads);
         }
         double clipValue = GradientValueClip;
@@ -21893,13 +21909,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     }
 
     private bool ClipCustomObjectiveNorm(
-        IReadOnlyList<Tensor<T>> trainableParams, Dictionary<Tensor<T>, Tensor<T>> grads, double maxGradNorm)
+        IReadOnlyList<Tensor<T>> trainableParams, Dictionary<Tensor<T>, Tensor<T>> grads, double maxGradNorm,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
     {
         if (maxGradNorm <= 0 || double.IsNaN(maxGradNorm) || double.IsInfinity(maxGradNorm)) return false;
         var groups = GradientClippingGroups(trainableParams);
         if (groups is null)
         {
-            ApplyGradientClipping(grads, CustomObjectiveClipNorm(maxGradNorm), trainableParams);
+            // An infinite norm measures the gradients and checks them for NaN without scaling them.
+            bool optimizerDecides = optimizer is not null && OptimizerDecidesCustomObjectiveClip(optimizer);
+            ApplyGradientClipping(grads, optimizerDecides ? double.PositiveInfinity : maxGradNorm, trainableParams);
         }
         else
         {
@@ -22067,7 +22086,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         T lossValue;
         try
         {
-            lossValue = WithReducedCustomObjectiveClip(clipCustomObjective, () => TrainCustomTapeStep(
+            lossValue = WithReducedCustomObjectiveClip(clipCustomObjective, optimizer: null, () => TrainCustomTapeStep(
                 input, expected, _ => Objective(), static (loss, _) => loss,
                 optimizer, parameterProvider: null, sessionPerOptimizer: true,
                 verifyReplayAgreement: false, warmupKey: objectiveKey,

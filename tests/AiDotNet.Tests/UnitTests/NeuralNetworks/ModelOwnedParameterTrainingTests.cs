@@ -32,6 +32,7 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 public class ModelGradientClipScopeTests
 {
     private const double MaxNorm = 0.5;
+    private const double DefaultNorm = 1.0;
     private const double LearningRate = 0.25;
     private const int Rows = 4;
 
@@ -77,12 +78,16 @@ public class ModelGradientClipScopeTests
             CompiledTapeTrainingStep<float>.ResetFusedStepCount();
             using var network = path.StartsWith("outside", StringComparison.Ordinal)
                 ? new OutsideParameterNetwork(maxNorm) : new SharedParameterNetwork(maxNorm);
-            network.SetBaseTrainOptimizer(new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(null,
+            var optimizer = new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(null,
                 new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>
                 {
                     InitialLearningRate = LearningRate, UseAdaptiveLearningRate = false,
                     EnableGradientClipping = optimizerNorm > 0, MaxGradientNorm = optimizerNorm > 0 ? optimizerNorm : 1.0,
-                }));
+                });
+            // A recipe hands its optimizer to the step, as the text-to-speech models do.
+            if (path.Contains("recipe")) network.Recipe = optimizer;
+            else network.SetBaseTrainOptimizer(optimizer);
+            network.SumsTerms = path.Contains("summed");
             network.StreamingTraining = path.StartsWith("streaming", StringComparison.Ordinal)
                 ? StreamingTrainingMode.ForceOn : StreamingTrainingMode.ForceOff;
             if (path == "streaming, two passes") network.StreamingGradientClipMode = StreamingGradientClipMode.ExactTwoPassCheckpointed;
@@ -155,23 +160,33 @@ public class ModelGradientClipScopeTests
     }
 
     /// <summary>
-    /// A custom objective whose model leaves the clip to its optimizer is clipped by it alone, on every path: the
-    /// model's tighter limit does not override the one its recipe gives the optimizer. The step still reports its norm.
+    /// A custom objective whose recipe supplies the optimizer is clipped as that optimizer says, on every path: the
+    /// network's default norm of 1 neither overrides a looser limit nor clips for an optimizer that does not. The step
+    /// still reports its norm.
     /// </summary>
     [Theory(Timeout = 60000)]
-    [InlineData("outside, custom, eager")]
-    [InlineData("outside, custom, compiled")]
-    [InlineData("outside, custom, distributed")]
-    public async Task ACustomObjectiveWithoutTrainedLayers_IsClippedByItsOptimizerOnly(string path)
+    [InlineData("outside, recipe, custom, eager", 1.25)]
+    [InlineData("outside, recipe, custom, compiled", 1.25)]
+    [InlineData("outside, recipe, custom, distributed", 1.25)]
+    [InlineData("outside, recipe, custom, summed", 1.25)]
+    [InlineData("outside, recipe, custom, eager", 0.0)]
+    [InlineData("outside, recipe, custom, compiled", 0.0)]
+    [InlineData("outside, recipe, custom, distributed", 0.0)]
+    [InlineData("outside, recipe, custom, summed", 0.0)]
+    [InlineData("recipe, custom, eager", 0.0)]
+    [InlineData("recipe, custom, compiled", 0.0)]
+    public async Task ACustomObjectiveWithARecipeOptimizer_IsClippedByThatOptimizerOnly(string path, double recipeNorm)
     {
         await Task.Yield();
-        const double optimizerNorm = 2 * MaxNorm;
-        var unclipped = Step("outside, custom, eager", maxNorm: 1e9);
+        var unclipped = Step(path.StartsWith("outside", StringComparison.Ordinal) ? "outside, custom, eager" : "custom, eager", maxNorm: 1e9);
         double norm = Norm(unclipped) / LearningRate;
-        Assert.True(norm > 2 * optimizerNorm, $"The gradient norm {norm:G6} is too small to test the clip.");
+        Assert.True(norm > 1.2 * Math.Max(recipeNorm, 1.0), $"The gradient norm {norm:G6} is too small to test the clip.");
+        double optimizerNorm = recipeNorm > 0 ? recipeNorm : norm;
+        bool reportsNorm = recipeNorm > 0 || !path.EndsWith("compiled", StringComparison.Ordinal);
+        Action<SharedParameterNetwork>? inspect = reportsNorm ? AssertReportsNorm : null;
 
         var clipped = path.EndsWith("distributed", StringComparison.Ordinal)
-            ? await DistributedStep(path, MaxNorm, optimizerNorm, AssertReportsNorm) : Step(path, MaxNorm, optimizerNorm, AssertReportsNorm);
+            ? await DistributedStep(path, DefaultNorm, recipeNorm, inspect) : Step(path, DefaultNorm, recipeNorm, inspect);
 
         void AssertReportsNorm(SharedParameterNetwork network)
         {
@@ -252,8 +267,22 @@ public class ModelGradientClipScopeTests
 
         protected IReadOnlyList<Tensor<float>> Outside => _head.GetTrainableParameters().Append(_offset).ToList();
 
-        public void TrainOwnObjective(Tensor<float> input, Tensor<float> target) => TrainWithCustomObjective(
-            input, target, (x, y) => new MeanSquaredErrorLoss<float>().ComputeTapeLoss(PoisonsGradient ? Poisoned(Run(x)) : Run(x), y));
+        public IGradientBasedOptimizer<float, Tensor<float>, Tensor<float>>? Recipe { get; set; }
+
+        public bool SumsTerms { get; set; }
+
+        public void TrainOwnObjective(Tensor<float> input, Tensor<float> target)
+        {
+            if (SumsTerms)
+            {
+                Tensor<float> Half() => Engine.TensorMultiplyScalar(Objective(input, target), 0.5f);
+                TrainWithSummedCustomObjectives(input, target, new Func<Tensor<float>>[] { Half, Half }, Recipe);
+            }
+            else TrainWithCustomObjective(input, target, Objective, Recipe);
+        }
+
+        private Tensor<float> Objective(Tensor<float> x, Tensor<float> y)
+            => new MeanSquaredErrorLoss<float>().ComputeTapeLoss(PoisonsGradient ? Poisoned(Run(x)) : Run(x), y);
 
         public bool PoisonsGradient { get; set; }
 
@@ -296,8 +325,6 @@ public class ModelGradientClipScopeTests
     [TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
     private sealed class OutsideParameterNetwork : SharedParameterNetwork
     {
-        private protected override double CustomObjectiveClipNorm(double maxNorm) => double.PositiveInfinity;
-
         private readonly double _norm;
 
         public OutsideParameterNetwork(double maxNorm) : base(maxNorm) => _norm = maxNorm;

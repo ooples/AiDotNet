@@ -287,10 +287,6 @@ public partial class VoxtLM<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>
         => _network is not null;
 
     /// <inheritdoc />
-    // The recipe's optimizer clips (MaxGradientNorm).
-    private protected override double CustomObjectiveClipNorm(double maxNorm) => double.PositiveInfinity;
-
-    /// <inheritdoc />
     /// <remarks>The language model trains; the speech tokenizer (HuBERT and its k-means) is fixed.</remarks>
     protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> parameters)
     {
