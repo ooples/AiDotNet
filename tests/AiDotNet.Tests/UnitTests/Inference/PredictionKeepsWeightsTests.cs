@@ -78,17 +78,19 @@ public class PredictionKeepsWeightsTests
     [Fact]
     public void LayerThatDrawsNewWeightsForAnotherWidth_GetsItsOwnBack()
     {
-        using var network = new FeedForwardNeuralNetwork<float>(new NeuralNetworkArchitecture<float>(
+        using var network = new TakesAnyWidth(new NeuralNetworkArchitecture<float>(
             InputType.OneDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Simple, inputSize: 4, outputSize: 1,
             layers: new() { new RedrawsForEveryWidth() }));
         network.SetTrainingMode(false);
         var input = Input<float>(1, 4);
         var expected = network.Predict(input).ToArray();
+        int draws = RedrawsForEveryWidth.Draws;
         var weights = Weights(network);
 
         var predictor = new CompiledNeuralPredictor<float>(network, JitCompilationConfig.Default);
         for (int i = 0; i < 3; i++) AssertClose(expected, predictor.Predict([input])[0].ToArray());
 
+        Assert.True(RedrawsForEveryWidth.Draws > draws, "The tracer tried no other width, so this test shows nothing.");
         Assert.Equal(weights, Weights(network));
         Assert.Equal(expected, network.Predict(input).ToArray());
     }
@@ -253,6 +255,12 @@ public class PredictionKeepsWeightsTests
         }
     }
 
+    // A plain feed-forward network refuses another width before its layers see it.
+    private sealed class TakesAnyWidth(NeuralNetworkArchitecture<float> architecture) : FeedForwardNeuralNetwork<float>(architecture)
+    {
+        protected override Tensor<float> PredictCore(Tensor<float> input) => Layers[0].Forward(input);
+    }
+
     // A layer as someone could write it outside the library: it builds itself again for every new width.
     [TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
     [TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
@@ -264,6 +272,8 @@ public class PredictionKeepsWeightsTests
             new OutputAxisContract(TensorAxis.Features, AxisRelation.Fixed(1)),
         ];
 
+        internal static int Draws { get; private set; }
+
         private readonly Random _random = new(7);
         private Tensor<float> _weights = new(new[] { 0, 1 });
 
@@ -273,6 +283,7 @@ public class PredictionKeepsWeightsTests
 
         private void Draw(int width)
         {
+            Draws++;
             if (_weights.Length > 0) UnregisterTrainableParameter(_weights);
             _weights = new Tensor<float>(new[] { width, 1 },
                 new Vector<float>(Enumerable.Range(0, width).Select(_ => (float)_random.NextDouble()).ToArray()));
