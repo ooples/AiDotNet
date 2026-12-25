@@ -2189,6 +2189,13 @@ internal static class OptionSensitivityFixtureSetup
     internal static void Reconcile(AiDotNet.Models.Options.ModelOptions options, string option)
     {
         TinyTextTable.Reconcile(options, option);
+        // Qwen2-VL's rotary sections add up to half the width of a head.
+        if (options is AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions qwen && option is "DecoderDim" or "DecoderNumHeads"
+            && qwen.DecoderNumHeads > 0)
+        {
+            int half = qwen.DecoderDim / qwen.DecoderNumHeads / 2, side = half / 4;
+            qwen.RotarySections = [half - 2 * side, side, side];
+        }
         // Every label has a name.
         if (options is AiDotNet.NER.Options.SpanBasedNEROptions spans && option == "NumLabels")
             spans.LabelNames = Enumerable.Range(0, spans.NumLabels).Select(i => i == 0 ? "O" : "B-" + i).ToArray();
@@ -2952,6 +2959,12 @@ internal static class OptionSensitivityFixtureSetup
         if (options is AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions tiled && option == "MaxVisualTokens")
             tiled.MaxVisualTokens = 52;
         if (option == "MaxGenerationLength") PrepareVisualAnswer(options);
+        // The fixture's image has 1568 pixels: it is only enlarged when more are asked for.
+        if (options is AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions qwenPixels && option == "MinPixels")
+        {
+            qwenPixels.MinPixels = 3136;
+            qwenPixels.MaxPixels = 12544;
+        }
         // The compact U2Seg leaves the cascade mask head out; the head reads 256-channel levels.
         if (options is AiDotNet.ComputerVision.Segmentation.Foundation.U2SegOptions { ArchitectureOverride: { } compact } u2seg
             && option == "NumInstanceClasses")
