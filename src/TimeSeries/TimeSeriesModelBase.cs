@@ -1405,8 +1405,8 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     /// <paramref name="window"/> values before its target. A matrix of windows is returned as it is. A one-column
     /// input cannot be a window of more than one value: it is a time index (the public supervised calling
     /// convention), and the windows are then cut from the series itself, less its fitted trend, row <c>t</c>
-    /// holding the values before observation <c>t</c> (extended to the left by repeating the first, as prediction
-    /// extends a short history).
+    /// holding the values before observation <c>t</c>. A series shorter than two windows also trains on windows
+    /// extended to the left by repeating the first value, as prediction extends a short history.
     /// </summary>
     /// <remarks>
     /// Without this the model regressed the series on its time index padded with zeros and was then asked to
@@ -1425,8 +1425,12 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         Vector<T> kept = ArimaEstimation.ToVector<T>(RemoveFittedTrend(ArimaEstimation.ToDoubles(y)));
         T[] values = kept.ToArray();
         var rows = new List<Vector<T>>(y.Length - 1);
-        for (int t = 1; t < y.Length; t++) rows.Add(LookbackWindow(values, t, window));
-        return (Matrix<T>.FromRowVectors(rows), kept.GetSubVector(1, y.Length - 1));
+        // A window that reaches back before the series is mostly one repeated value, not a past the series ever had. On
+        // 100 observations a quarter of a 24-value window's rows were such, and the fit to them flattened the forecast.
+        // As in the reference pipelines, only complete windows are rows, unless too few of them determine the weights.
+        int first = y.Length / 2 >= window ? window : 1;
+        for (int t = first; t < y.Length; t++) rows.Add(LookbackWindow(values, t, window));
+        return (Matrix<T>.FromRowVectors(rows), kept.GetSubVector(first, y.Length - first));
     }
 
     /// <summary>
