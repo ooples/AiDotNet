@@ -2633,7 +2633,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.TextToSpeech.FlowDiffusion.F5TTS`1::SampleRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT`1::HopSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT`1::MaxTextLength", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTS`1::FftSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTS`1::HopSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTS`1::InterChannels", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTS`1::MaxMelLength", OptionSensitivityOutcome.Insensitive },
