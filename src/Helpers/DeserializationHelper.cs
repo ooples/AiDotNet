@@ -780,13 +780,7 @@ public static class DeserializationHelper
                 tnNumFeatures, tnDecisionDim, tnAttentionDim, tnNumSteps, tnNumShared,
                 tnNumStep, tnRelax, tnVbs, tnMomentum, tnEpsilon
             });
-            if (instance is TabNetEncoderLayer<T> tabNetEncoder &&
-                (additionalParams is null ||
-                 !additionalParams.TryGetValue(TabNetEncoderLayer<T>.StepNormalizationKey, out var stepNormalization) ||
-                 stepNormalization?.ToString() != "Separate"))
-            {
-                tabNetEncoder.ShareStepNormalization();
-            }
+            RestoreStepNormalization((TabNetEncoderLayer<T>)instance!, additionalParams);
         }
         else if (genericDef == typeof(NeuralNetworks.Layers.DuelingCombinationLayer<>))
         {
@@ -4933,6 +4927,17 @@ public static class DeserializationHelper
             layer.ConfigureQueryPreAttentionScalar(scalar);
     }
 
+    // A file without the key is from when all steps shared one normalization.
+    private static void RestoreStepNormalization<T>(TabNetEncoderLayer<T> layer, Dictionary<string, object>? additionalParams)
+    {
+        if (additionalParams is null
+            || !additionalParams.TryGetValue(TabNetEncoderLayer<T>.StepNormalizationKey, out var stepNormalization)
+            || stepNormalization?.ToString() != "Separate")
+        {
+            layer.ShareStepNormalization();
+        }
+    }
+
     /// <summary>
     /// Restores behavior selected after construction for every generated layer factory.
     /// </summary>
@@ -4946,6 +4951,9 @@ public static class DeserializationHelper
         Dictionary<string, object>? additionalParams)
     {
         RestoreAttentionSinkFreeGate(layer, additionalParams);
+
+        if (layer is TabNetEncoderLayer<T> tabNetEncoder)
+            RestoreStepNormalization(tabNetEncoder, additionalParams);
 
         if (layer is NeuralNetworks.Layers.GroupedQueryAttentionLayer<T> groupedQuery)
             RestoreQueryPreAttentionScalar(groupedQuery, additionalParams);
