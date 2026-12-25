@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using System.Reflection;
+using AiDotNet.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Training;
 using Xunit;
@@ -13,7 +16,15 @@ namespace AiDotNet.Tests.UnitTests.Training;
 public class FusedTrainingSessionProbeTests
 {
     private static bool AnyGradientNonZero(params Tensor<float>[] gradients)
-        => FusedTrainingSession<float>.AnyGradientNonZero(gradients);
+    {
+        var method = typeof(FusedTrainingSession<float>).GetMethod(
+            "AnyGradientNonZero", BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+        var map = new Dictionary<Tensor<float>, Tensor<float>>(TensorReferenceComparer<Tensor<float>>.Instance);
+        foreach (var gradient in gradients) map[new Tensor<float>(new[] { 1 })] = gradient;
+        var result = method?.Invoke(null, new object[] { map });
+        return result is bool reached && reached;
+    }
 
     private static Tensor<float> Filled(int length, int at, float value)
     {
@@ -39,7 +50,7 @@ public class FusedTrainingSessionProbeTests
     public void TheProbe_DoesNotCopyTheGradients()
     {
         var large = Filled(1 << 20, (1 << 20) - 1, 0.5f);
-        AnyGradientNonZero(large); // warm the JIT
+        AnyGradientNonZero(large); // warm the reflection and JIT
 #if NET5_0_OR_GREATER
         long before = GC.GetAllocatedBytesForCurrentThread();
         Assert.True(AnyGradientNonZero(large));
