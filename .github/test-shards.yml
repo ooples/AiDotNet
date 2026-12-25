@@ -1875,6 +1875,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.Pix2StructOptionControlTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.OptimizerOptionControlTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.ConfiguredTrainingOptionsTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.DefaultOptimizerRateTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.RuntimeFidelityBaselineTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.SavedTrainingExamplesTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.LossCompatibleTargetProjectionTests.|

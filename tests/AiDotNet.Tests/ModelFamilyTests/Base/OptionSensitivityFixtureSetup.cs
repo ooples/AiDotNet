@@ -2703,6 +2703,9 @@ internal static class OptionSensitivityFixtureSetup
                 if (option == "MaxGenerationLength") llavaNextOptions.MaxGenerationLength = 8;
             }
         }
+        // During the warmup the decay of a step (rate times decay) is below single precision.
+        if (options is AiDotNet.VisionLanguage.Foundational.UNITEROptions uniter && option == "WeightDecay")
+            uniter.WarmupSteps = 0;
         // The fixture trains without dropout, which leaves its rate nothing to act on.
         if (options is AiDotNet.Models.Options.PointNetPlusPlusOptions pointNet && option == "DropoutRate")
             pointNet.UseDropout = true;

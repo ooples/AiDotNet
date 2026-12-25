@@ -14,6 +14,62 @@ using Xunit;
 
 namespace AiDotNet.Tests.ModelFamilyTests.Base;
 
+/// <summary>
+/// Whichever Adam the network picks, the default optimizer trains at the options' rate: the one the user set, else the
+/// model's own. A model without one trains at the optimizer's default.
+/// </summary>
+[Collection(nameof(DefaultOptimizerRateTests))]
+public class DefaultOptimizerRateTests
+{
+    [Theory]
+    [InlineData(null)]
+    [InlineData("AIDOTNET_BF16_ADAM")]
+    [InlineData("AIDOTNET_ADAM8BIT")]
+    public void EveryAdam_TakesTheUsersRateThenTheModelsThenItsOwn(string? forced)
+    {
+        string?[] names = { "AIDOTNET_BF16_ADAM", "AIDOTNET_ADAM8BIT" };
+        var before = names.Select(name => Environment.GetEnvironmentVariable(name!)).ToArray();
+        try
+        {
+            foreach (var name in names) Environment.SetEnvironmentVariable(name!, name == forced ? "1" : "0");
+
+            AssertRate(0.02, new NeRF<double>(options: new NeRFOptions { LearningRate = 0.02 }), forced);
+            AssertRate(5e-4, new NeRF<double>(), forced);
+            AssertRate(forced is null
+                    ? new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>().InitialLearningRate
+                    : new Adam8BitOptimizerOptions<double, Tensor<double>, Tensor<double>>().InitialLearningRate,
+                new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+                    NeuralNetworkTaskType.Regression, inputSize: 4, outputSize: 1)), forced);
+        }
+        finally
+        {
+            for (int i = 0; i < names.Length; i++) Environment.SetEnvironmentVariable(names[i]!, before[i]);
+        }
+    }
+
+    private static void AssertRate(double expected, IOwnTrainingSetup<double> model, string? forced)
+    {
+        using var _ = model as IDisposable;
+        var optimizer = model.ResolveTrainingOptimizer();
+        var options = Assert.IsAssignableFrom<GradientBasedOptimizerOptions<double, Tensor<double>, Tensor<double>>>(optimizer.GetOptions());
+        Assert.Equal(expected, options.InitialLearningRate, 12);
+        if (forced is null)
+        {
+            Assert.IsType<AdamOptimizer<double, Tensor<double>, Tensor<double>>>(optimizer);
+            return;
+        }
+        Assert.IsType<Adam8BitOptimizer<double, Tensor<double>, Tensor<double>>>(optimizer);
+        Assert.Equal(forced == "AIDOTNET_BF16_ADAM",
+            Assert.IsType<Adam8BitOptimizerOptions<double, Tensor<double>, Tensor<double>>>(options).UseBFloat16MomentStorage);
+    }
+}
+
+/// <summary>The environment variables that select the optimizer apply to the whole process.</summary>
+[CollectionDefinition(nameof(DefaultOptimizerRateTests), DisableParallelization = true)]
+public class DefaultOptimizerRateCollection
+{
+}
+
 /// <summary>A learning rate or weight decay in a model's options is the one its default optimizer trains with (#3176).</summary>
 public class ConfiguredTrainingOptionsTests
 {
