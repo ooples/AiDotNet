@@ -251,7 +251,7 @@ public partial class Molmo<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "Molmo";
-        m.AdditionalInfo["InstructionType"] = _options.InstructionArchitectureType.ToString();
+        m.AdditionalInfo["InstructionType"] = nameof(AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType.MLPProjection);
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         m.AdditionalInfo["Pointing"] = _options.EnablePointing.ToString();
         return m;

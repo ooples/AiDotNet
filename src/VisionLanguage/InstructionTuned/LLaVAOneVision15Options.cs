@@ -24,14 +24,12 @@ public class LLaVAOneVision15Options : InstructionTunedVLMOptions
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
-        ArchitectureType = other.ArchitectureType;
         ImageMean = other.ImageMean;
         ImageStd = other.ImageStd;
         ModelPath = other.ModelPath;
         OnnxOptions = other.OnnxOptions;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
-        InstructionArchitectureType = other.InstructionArchitectureType;
         ProjectionDim = other.ProjectionDim;
         LanguageModelName = other.LanguageModelName;
         MaxVisualTokens = other.MaxVisualTokens;
@@ -43,7 +41,6 @@ public class LLaVAOneVision15Options : InstructionTunedVLMOptions
     /// <summary>Initializes a new instance with default values.</summary>
     public LLaVAOneVision15Options()
     {
-        InstructionArchitectureType = InstructionTunedArchitectureType.MLPProjection;
         VisionDim = 1152;
         DecoderDim = 3584;
         ProjectionDim = 3584;

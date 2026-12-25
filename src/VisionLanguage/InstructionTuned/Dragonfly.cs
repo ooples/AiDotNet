@@ -254,7 +254,7 @@ public partial class Dragonfly<T> : VisionLanguageModelBase<T>, IInstructionTune
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "Dragonfly";
-        m.AdditionalInfo["InstructionType"] = _options.InstructionArchitectureType.ToString();
+        m.AdditionalInfo["InstructionType"] = nameof(AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType.MLPProjection);
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         m.AdditionalInfo["MultiResolution"] = _options.EnableMultiResolution.ToString();
         return m;

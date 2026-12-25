@@ -24,7 +24,6 @@ public class BLIP3Options : GenerativeVLMOptions
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
-        ArchitectureType = other.ArchitectureType;
         ImageMean = other.ImageMean;
         ImageStd = other.ImageStd;
         ModelPath = other.ModelPath;
@@ -41,7 +40,6 @@ public class BLIP3Options : GenerativeVLMOptions
     /// <summary>Initializes a new instance with default values.</summary>
     public BLIP3Options()
     {
-        ArchitectureType = GenerativeArchitectureType.QFormerBridge;
         VisionDim = 1408;
         DecoderDim = 4096;
         NumVisionLayers = 39;

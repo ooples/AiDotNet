@@ -240,7 +240,7 @@ public partial class VILAU<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "VILA-U";
-        m.AdditionalInfo["InstructionType"] = _options.InstructionArchitectureType.ToString();
+        m.AdditionalInfo["InstructionType"] = nameof(AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType.MLPProjection);
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         m.AdditionalInfo["Generation"] = _options.EnableGeneration.ToString();
         return m;

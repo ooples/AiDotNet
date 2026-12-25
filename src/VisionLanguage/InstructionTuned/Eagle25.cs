@@ -237,7 +237,7 @@ public partial class Eagle25<T> : VisionLanguageModelBase<T>, IInstructionTunedV
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "Eagle-2.5";
-        m.AdditionalInfo["InstructionType"] = _options.InstructionArchitectureType.ToString();
+        m.AdditionalInfo["InstructionType"] = nameof(AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType.MLPProjection);
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         m.AdditionalInfo["MaxVideoFrames"] = _options.MaxVideoFrames.ToString();
         m.AdditionalInfo["LongContext"] = _options.EnableLongContext.ToString();

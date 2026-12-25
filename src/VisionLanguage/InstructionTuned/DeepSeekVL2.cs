@@ -269,7 +269,7 @@ public partial class DeepSeekVL2<T> : VisionLanguageModelBase<T>, IInstructionTu
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "DeepSeek-VL2";
-        m.AdditionalInfo["InstructionType"] = _options.InstructionArchitectureType.ToString();
+        m.AdditionalInfo["InstructionType"] = nameof(AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType.MLPProjection);
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         m.AdditionalInfo["NumExperts"] = _options.NumExperts.ToString();
         m.AdditionalInfo["NumActiveExperts"] = _options.NumActiveExperts.ToString();

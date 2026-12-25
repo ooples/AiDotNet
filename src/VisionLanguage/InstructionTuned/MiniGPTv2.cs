@@ -285,7 +285,7 @@ public partial class MiniGPTv2<T> : VisionLanguageModelBase<T>, IInstructionTune
                 _options.NumVisionLayers + _options.NumQFormerLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "MiniGPT-v2";
-        m.AdditionalInfo["InstructionType"] = _options.InstructionArchitectureType.ToString();
+        m.AdditionalInfo["InstructionType"] = nameof(AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType.QFormerProjection);
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         return m;
     }

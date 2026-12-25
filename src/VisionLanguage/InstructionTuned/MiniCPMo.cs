@@ -238,7 +238,7 @@ public partial class MiniCPMo<T> : VisionLanguageModelBase<T>, IInstructionTuned
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "MiniCPM-o";
-        m.AdditionalInfo["InstructionType"] = _options.InstructionArchitectureType.ToString();
+        m.AdditionalInfo["InstructionType"] = nameof(AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType.MLPProjection);
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         m.AdditionalInfo["Speech"] = _options.EnableSpeech.ToString();
         m.AdditionalInfo["Realtime"] = _options.EnableRealtime.ToString();

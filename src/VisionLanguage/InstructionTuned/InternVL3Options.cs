@@ -25,14 +25,12 @@ public class InternVL3Options : InstructionTunedVLMOptions
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
-        ArchitectureType = other.ArchitectureType;
         ImageMean = other.ImageMean.ToArray();
         ImageStd = other.ImageStd.ToArray();
         ModelPath = other.ModelPath;
         OnnxOptions = new OnnxModelOptions(other.OnnxOptions);
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
-        InstructionArchitectureType = other.InstructionArchitectureType;
         ProjectionDim = other.ProjectionDim;
         LanguageModelName = other.LanguageModelName;
         MaxVisualTokens = other.MaxVisualTokens;
@@ -43,7 +41,6 @@ public class InternVL3Options : InstructionTunedVLMOptions
     /// <summary>Initializes a new instance with default values.</summary>
     public InternVL3Options()
     {
-        InstructionArchitectureType = InstructionTunedArchitectureType.MLPProjection;
         VisionDim = 3200;
         DecoderDim = 8192;
         ProjectionDim = 8192;

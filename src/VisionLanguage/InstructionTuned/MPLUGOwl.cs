@@ -272,7 +272,7 @@ public partial class MPLUGOwl<T> : VisionLanguageModelBase<T>, IInstructionTuned
                 _options.NumVisionLayers + _options.NumAbstractorLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "mPLUG-Owl";
-        m.AdditionalInfo["InstructionType"] = _options.InstructionArchitectureType.ToString();
+        m.AdditionalInfo["InstructionType"] = nameof(AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType.VisualAbstractor);
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         return m;
     }

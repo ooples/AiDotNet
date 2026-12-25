@@ -240,7 +240,7 @@ public partial class Fuyu<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
             Complexity = _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "Fuyu";
-        m.AdditionalInfo["InstructionType"] = _options.InstructionArchitectureType.ToString();
+        m.AdditionalInfo["InstructionType"] = nameof(AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType.DirectPatch);
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         m.AdditionalInfo["PatchSize"] = _options.PatchSize.ToString();
         return m;

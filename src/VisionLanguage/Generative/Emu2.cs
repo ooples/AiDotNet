@@ -254,7 +254,7 @@ public partial class Emu2<T> : VisionLanguageModelBase<T>, IGenerativeVisionLang
                 _options.NumVisionLayers + _options.NumDecoderLayers + _options.NumRegressionLayers,
         };
         m.AdditionalInfo["Architecture"] = "Emu2";
-        m.AdditionalInfo["GenerativeType"] = _options.ArchitectureType.ToString();
+        m.AdditionalInfo["GenerativeType"] = nameof(AiDotNet.VisionLanguage.Encoders.GenerativeArchitectureType.UnifiedGeneration);
         return m;
     }
 

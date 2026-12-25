@@ -24,14 +24,12 @@ public class FuyuOptions : InstructionTunedVLMOptions
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
-        ArchitectureType = other.ArchitectureType;
         ImageMean = other.ImageMean;
         ImageStd = other.ImageStd;
         ModelPath = other.ModelPath;
         OnnxOptions = other.OnnxOptions;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
-        InstructionArchitectureType = other.InstructionArchitectureType;
         ProjectionDim = other.ProjectionDim;
         LanguageModelName = other.LanguageModelName;
         MaxVisualTokens = other.MaxVisualTokens;
@@ -42,7 +40,6 @@ public class FuyuOptions : InstructionTunedVLMOptions
     /// <summary>Initializes a new instance with default values.</summary>
     public FuyuOptions()
     {
-        InstructionArchitectureType = InstructionTunedArchitectureType.DirectPatch;
         VisionDim = 4096;
         DecoderDim = 4096;
         ProjectionDim = 4096;

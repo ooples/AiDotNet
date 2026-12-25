@@ -268,7 +268,7 @@ public partial class Qwen3VL<T> : VisionLanguageModelBase<T>, IInstructionTunedV
                 _options.NumVisionLayers + _options.NumResamplerLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "Qwen3-VL";
-        m.AdditionalInfo["InstructionType"] = _options.InstructionArchitectureType.ToString();
+        m.AdditionalInfo["InstructionType"] = nameof(AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType.CrossAttentionResampler);
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         return m;
     }

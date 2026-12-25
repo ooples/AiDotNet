@@ -239,7 +239,7 @@ public partial class Aria<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "Aria";
-        m.AdditionalInfo["InstructionType"] = _options.InstructionArchitectureType.ToString();
+        m.AdditionalInfo["InstructionType"] = nameof(AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType.MLPProjection);
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         m.AdditionalInfo["NumExperts"] = _options.NumExperts.ToString();
         m.AdditionalInfo["NumActiveExperts"] = _options.NumActiveExperts.ToString();

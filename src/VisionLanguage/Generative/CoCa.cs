@@ -236,7 +236,7 @@ public partial class CoCa<T> : VisionLanguageModelBase<T>, IGenerativeVisionLang
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "CoCa";
-        m.AdditionalInfo["GenerativeType"] = _options.ArchitectureType.ToString();
+        m.AdditionalInfo["GenerativeType"] = nameof(AiDotNet.VisionLanguage.Encoders.GenerativeArchitectureType.EncoderDecoder);
         return m;
     }
 
