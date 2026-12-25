@@ -352,6 +352,11 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
     /// <inheritdoc />
     public override void Train(Matrix<T> X, Vector<T> y)
     {
+        if (X.Rows != y.Length)
+        {
+            throw new ArgumentException($"Feature rows ({X.Rows}) must match target count ({y.Length}).", nameof(y));
+        }
+
         // This method previously fitted ORDINARY LEAST SQUARES and returned immediately —
         // `_useOLS = true` was set unconditionally, making the entire perceptron training path
         // below unreachable. A caller asking for a multilayer perceptron received a linear
@@ -407,6 +412,7 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
             InitializeNetwork();
         }
 
+        var flat = FlatGradients(X, y);
         for (int epoch = 0; epoch < _options.MaxEpochs; epoch++)
         {
             var batchLosses = new List<T>();
@@ -414,11 +420,11 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
             // Mini-batch gradient descent
             for (int i = 0; i < numSamples; i += _options.BatchSize)
             {
+                BuildCancellation.ThrowIfRequested();
                 int batchSize = Math.Min(_options.BatchSize, numSamples - i);
-                Matrix<T> batchX = X.GetRowRange(i, batchSize);
-                Vector<T> batchY = y.GetSubVector(i, batchSize);
-
-                (T batchLoss, List<Matrix<T>> weightGradients, List<Vector<T>> biasGradients) = ComputeGradients(batchX, batchY);
+                (T batchLoss, List<Matrix<T>> weightGradients, List<Vector<T>> biasGradients) = flat is null
+                    ? ComputeGradients(X.GetRowRange(i, batchSize), y.GetSubVector(i, batchSize))
+                    : ComputeGradientsFlat(flat, i, batchSize);
                 UpdateParameters(weightGradients, biasGradients, batchSize);
 
                 batchLosses.Add(batchLoss);
@@ -440,6 +446,35 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
                 break;
             }
         }
+    }
+
+    // The usual network (rectified or linear layers, one output, squared error, in double) needs no tensors and no tape.
+    private PerceptronGradients? FlatGradients(Matrix<T> x, Vector<T> y)
+    {
+        object? hidden = (object?)_options.HiddenVectorActivation ?? _options.HiddenActivation;
+        object? output = (object?)_options.OutputVectorActivation ?? _options.OutputActivation;
+        bool Rectified(object? activation) => activation?.GetType() == typeof(ReLUActivation<T>);
+        bool Known(object? activation) => activation is null || Rectified(activation) || activation.GetType() == typeof(IdentityActivation<T>);
+        if (typeof(T) != typeof(double) || x.Rows == 0 || x.Columns == 0 || _weights[_weights.Count - 1].Rows != 1 || !Known(hidden) || !Known(output)
+            || (_options.LossFunction is not null && _options.LossFunction.GetType() != typeof(MeanSquaredErrorLoss<T>))
+            || AiDotNetEngine.Current is DirectGpuTensorEngine)
+        {
+            return null;
+        }
+
+        return new PerceptronGradients(
+            Tensor<T>.FromMatrix(x).Contiguous().Cast<double>().ToArray(), Tensor<T>.FromVector(y).Contiguous().Cast<double>().ToArray(),
+            Rectified(hidden), Rectified(output), _options.LossFunction is null ? 1 : 2);
+    }
+
+    private (T loss, List<Matrix<T>> weightGradients, List<Vector<T>> biasGradients) ComputeGradientsFlat(
+        PerceptronGradients flat, int start, int rows)
+    {
+        var weightGradients = _weights.ConvertAll(weight => new Matrix<T>(weight.Rows, weight.Columns));
+        var biasGradients = _biases.ConvertAll(bias => new Vector<T>(bias.Length));
+        double loss = flat.Compute(start, rows, (List<Matrix<double>>)(object)_weights, (List<Vector<double>>)(object)_biases,
+            (List<Matrix<double>>)(object)weightGradients, (List<Vector<double>>)(object)biasGradients);
+        return (NumOps.FromDouble(loss), weightGradients, biasGradients);
     }
 
     /// <summary>

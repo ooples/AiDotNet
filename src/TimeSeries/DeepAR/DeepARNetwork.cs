@@ -138,6 +138,16 @@ internal sealed class DeepARNetwork<T>
 
     // ------------------------------------------------------------------ scale
 
+    /// <summary>
+    /// Whether <see cref="DeepARScaleHandling.PaperMean"/> averages magnitudes, ν = 1 + mean(|z|). That is the paper's
+    /// 1 + mean(z) wherever its assumption of non-negative data holds, and at least 1 for every other window, where the
+    /// paper's scale nears zero or is negative. Off, the scale is 1 + mean(z), which weights trained with it need.
+    /// </summary>
+    public bool ScalesByMagnitude { get; set; }
+
+    private bool AveragesMagnitudes => Configuration.Scaling == DeepARScaleHandling.MeanAbsolute ||
+        (Configuration.Scaling == DeepARScaleHandling.PaperMean && ScalesByMagnitude);
+
     /// <summary>The scale ν of each series from its conditioning range <c>[B, t₀]</c> (§3.3).</summary>
     public double[] Scale(double[,] conditioning)
     {
@@ -147,7 +157,7 @@ internal sealed class DeepARNetwork<T>
         {
             double sum = 0;
             for (int t = 0; t < length; t++)
-                sum += Configuration.Scaling == DeepARScaleHandling.MeanAbsolute ? Math.Abs(conditioning[b, t]) : conditioning[b, t];
+                sum += AveragesMagnitudes ? Math.Abs(conditioning[b, t]) : conditioning[b, t];
             double mean = length > 0 ? sum / length : 0;
             scale[b] = Configuration.Scaling switch
             {
@@ -171,7 +181,9 @@ internal sealed class DeepARNetwork<T>
         switch (Configuration.Scaling)
         {
             case DeepARScaleHandling.PaperMean:
-                scale = _engine.TensorAddScalar(_engine.ReduceMean(conditioning, new[] { 1 }, keepDims: true), NumOps.One);
+                scale = _engine.TensorAddScalar(_engine.ReduceMean(
+                    AveragesMagnitudes ? _engine.TensorAbs(conditioning) : conditioning, new[] { 1 }, keepDims: true), NumOps.One);
+                if (AveragesMagnitudes) return scale; // at least 1
                 break;
             case DeepARScaleHandling.MeanAbsolute:
                 return _engine.TensorMax(_engine.ReduceMean(_engine.TensorAbs(conditioning), new[] { 1 }, keepDims: true), NumOps.FromDouble(1e-10));
