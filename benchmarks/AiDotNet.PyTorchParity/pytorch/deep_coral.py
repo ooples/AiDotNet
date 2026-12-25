@@ -85,25 +85,13 @@ class DeepCoral(nn.Module):
             for layer in (self.hidden, self.output):
                 layer.weight.copy_(glorot(layer.in_features, layer.out_features, self.rng).T)
                 layer.bias.zero_()
-        # Before training there is nothing to standardize with, so an untrained model takes its input as it is.
-        self.mean, self.deviation = 0.0, 1.0
 
     def prepare_domains(self, rows, device):
         if rows < CLASSES:
             raise ValueError("Deep CORAL needs all 31 classes in each batch")
-        source, target = domain(rows).to(device), domain(rows, target=True).to(device)
-        # The classifier standardizes every column over both domains and keeps the two numbers for later inputs.
-        # A column with one value everywhere is only centered.
-        both = torch.cat([source, target])
-        self.mean = both.mean(0)
-        deviation = both.std(0, unbiased=False)
-        constant = (both.amax(0) == both.amin(0)) | (deviation == 0)
-        self.deviation = torch.where(constant, torch.ones_like(deviation), deviation)
-        self.source, self.target = self.standardize(source), self.standardize(target)
+        self.source = domain(rows).to(device)
+        self.target = domain(rows, target=True).to(device)
         self.labels = (torch.arange(rows) % CLASSES).to(device)
-
-    def standardize(self, x):
-        return (x - self.mean) / self.deviation
 
     def prepare_optimizer(self, fused):
         rows, device = len(self.labels), self.labels.device
@@ -133,7 +121,7 @@ class DeepCoral(nn.Module):
         return self.output(F.relu(self.hidden(x)))
 
     def forward(self, x):
-        return self.logits(self.standardize(x.to(self.hidden.weight.device))).softmax(1).cpu()
+        return self.logits(x.to(self.hidden.weight.device)).softmax(1).cpu()
 
     def training_loss(self, source, labels, target):
         source_logits, target_logits = self.logits(source), self.logits(target)
