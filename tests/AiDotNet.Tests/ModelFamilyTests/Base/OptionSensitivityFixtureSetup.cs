@@ -92,6 +92,13 @@ internal static class OptionSensitivityFixtureSetup
         => ForecasterOptionFixture.ControlGroup(network, option) is { Length: > 0 } forecaster ? forecaster
             : UsesT5Tokenization(network, option) ? "t5-tokenization"
             : option == CustomLayerRole ? "custom-layer-role"
+            // Prepared, trained or observed in a way of their own, and so is their control.
+            : network is AiDotNet.NeuralNetworks.Pix2Pix<T> && option is "ResidualBlocks" or "ResidualPadding" or "ConstantRateEpochs"
+                or "DecayEpochs" or "ImageHeight" or "ImageWidth" ? "pix2pix-" + option
+            : network is AiDotNet.PhysicsInformed.PINNs.MultiScalePINN<T>
+                && option is "NumCollocationPointsPerScale" or "ManualScaleWeights" or "CouplingWeight" ? "multiscale-solve"
+            : network is AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformer<T>
+                && option is "NumQueries" or "NumLearnableQueries" or "ModelSize" ? "mqformer-published"
             : network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> && DevaOptionFixture.Handles(option) ? "deva-video-" + option
             : TtsMelOptionFixture.Handles(network, option) ? "tts-mel-" + option
             : network is AiDotNet.TextToSpeech.Classic.ProDiff<T> && option == "CosineScheduleOffset" ? "prodiff-cosine"
@@ -2273,6 +2280,10 @@ internal static class OptionSensitivityFixtureSetup
     internal static void PrepareOptions(AiDotNet.Models.Options.ModelOptions options, string option)
     {
         ForecasterOptionFixture.PrepareOptions(options, option);
+        // The published architecture reads these; the fixture's compact one replaces it.
+        if (options is AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformerOptions mixedQuery
+            && option is nameof(mixedQuery.NumQueries) or nameof(mixedQuery.NumLearnableQueries) or nameof(mixedQuery.ModelSize))
+            mixedQuery.ArchitectureOverride = null;
         if (options is AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions translation)
         {
             // These two describe the ResNet generator, and the epoch counts act once an epoch has ended.

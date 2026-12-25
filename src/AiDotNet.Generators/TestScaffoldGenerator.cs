@@ -8501,9 +8501,18 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // keeps the R50 backbone (MQ-Former's paper default is Swin-B), 128x128 inputs, four classes and
                 // eight selected queries (four learnable for MQ-Former) instead of 300 / 900, the same rung as
                 // Mask2Former above. Paper defaults remain the options' defaults.
+                // MQ-Former is narrower and shallower too (ResNet-18, width 64, two encoder and three decoder layers).
+                // At the published size a test takes one to three optimizer steps, fewer than the paper's ten warmup
+                // steps, and the loss swings for about 25 (measured: 264.8 untrained, 269.8 after one step, 302.6 after
+                // five, 227.9 after 45). The compact network takes six and falls from 124.9 to 120.1.
                 string ns = "AiDotNet.ComputerVision.Segmentation.Foundation";
                 string extra = model.ClassName == "MixedQueryTransformer"
-                    ? ", NumLearnableQueries = 4, ModelSize = AiDotNet.Enums.MixedQueryTransformerModelSize.R50"
+                    ? ", NumLearnableQueries = 4, ModelSize = AiDotNet.Enums.MixedQueryTransformerModelSize.R50, "
+                        + "ArchitectureOverride = AiDotNet.ComputerVision.Segmentation.Common.MaskDinoNetworkConfiguration.MaskDino("
+                        + "AiDotNet.ComputerVision.Segmentation.Common.MultiScaleBackboneConfiguration.ResNet(new[] { 2, 2, 2, 2 }, bottleneck: false), 4, 8, 4, decoderLayers: 3) with { "
+                        + "DecoderFeedForward = 256, Pixel = new AiDotNet.ComputerVision.Segmentation.Common.Mask2FormerNetworkConfiguration { "
+                        + "Backbone = AiDotNet.ComputerVision.Segmentation.Common.MultiScaleBackboneConfiguration.ResNet(new[] { 2, 2, 2, 2 }, bottleneck: false), "
+                        + "Dim = 64, EncoderLayers = 2, EncoderFeedForward = 256, ExtraLevels = 1, Classes = 4 } }"
                     : "";
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
