@@ -69,15 +69,15 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
     // the dense encoder and restores its scale after decoding. This supervised
     // Matrix/Vector adaptation keeps equivalent training-set statistics so raw
     // time indices and large target offsets do not destabilize the MLP.
-    // Not readonly: a readonly tensor is not saved as named state.
+    // In double: a mean rounded to T would shift every normalized value.
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
-    private Tensor<T> _inputMeans;
+    private double[] _windowMeans;
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
-    private Tensor<T> _inputStds;
+    private double[] _windowStds;
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
-    private T _targetMean;
+    private double _targetMean;
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
-    private T _targetStd;
+    private double _targetStd = 1.0;
 
     public TiDEModel(TiDEOptions<T>? options = null)
         : base(options ??= new TiDEOptions<T>())
@@ -100,10 +100,8 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
         _p = _options.DecoderOutputDim;
         _ht = _options.TemporalDecoderHiddenSize;
 
-        _inputMeans = new Tensor<T>(new[] { _l });
-        _inputStds = Tensor<T>.FromVector(Engine.Fill(_l, NumOps.One));
-        _targetMean = NumOps.Zero;
-        _targetStd = NumOps.One;
+        _windowMeans = new double[_l];
+        _windowStds = Ones(_l);
 
         // torch.nn.Linear's default initialization (Darts builds every layer with it): weight and bias both
         // U(-1/sqrt(fan_in), 1/sqrt(fan_in)).
@@ -279,12 +277,25 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
         return grads;
     }
 
-    // Scaled in double and rounded to T once, with the statistics as they are stored.
+    private static double[] Ones(int length) => Enumerable.Repeat(1.0, length).ToArray();
+
+    /// <summary>Also reads the input statistics of files that hold them as tensors.</summary>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        const string means = "TiDEModel._inputMeans", stds = "TiDEModel._inputStds";
+        state.Declare(means, () => Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(_windowMeans)), saved => _windowMeans = saved is null ? _windowMeans : ArimaEstimation.ToDoubles(saved.ToVector()));
+        state.ReadOnlyFromLegacyPayloads(means);
+        state.Declare(stds, () => Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(_windowStds)), saved => _windowStds = saved is null ? _windowStds : ArimaEstimation.ToDoubles(saved.ToVector()));
+        state.ReadOnlyFromLegacyPayloads(stds);
+    }
+
+    // Scaled in double and rounded to T once.
     private Tensor<T> NormalizeWindow(Tensor<double> x)
     {
         int batch = x.Shape[0];
-        var means = Engine.TensorBroadcastTo(_inputMeans.Cast<double>().Reshape(new[] { 1, _l }), new[] { batch, _l });
-        var stds = Engine.TensorBroadcastTo(_inputStds.Cast<double>().Reshape(new[] { 1, _l }), new[] { batch, _l });
+        var means = Engine.TensorBroadcastTo(new Tensor<double>(_windowMeans, new[] { 1, _l }), new[] { batch, _l });
+        var stds = Engine.TensorBroadcastTo(new Tensor<double>(_windowStds, new[] { 1, _l }), new[] { batch, _l });
         return Engine.TensorDivide(Engine.TensorSubtract(x, means), stds).Cast<T>();
     }
 
@@ -304,8 +315,8 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
     {
         int n = w.Shape[0];
 
-        Engine.TensorFill(_inputMeans, NumOps.Zero);
-        Engine.TensorFill(_inputStds, NumOps.One);
+        _windowMeans = new double[_l];
+        _windowStds = Ones(_l);
         if (n > 0)
         {
             var means = Engine.ReduceMean(w, new[] { 0 }, keepDims: false);
@@ -313,12 +324,12 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
                 w, Engine.TensorBroadcastTo(means.Reshape(new[] { 1, _l }), new[] { n, _l }));
             var variances = Engine.ReduceSum(Engine.TensorMultiply(centered, centered), new[] { 0 }, keepDims: false);
             var stds = Engine.TensorSqrt(Engine.TensorDivideScalar(variances, (double)n));
-            Engine.TensorCopyInPlace(_inputMeans, means.Cast<T>());
-            Engine.TensorCopyInPlace(_inputStds, GuardStd(stds).Cast<T>());
+            _windowMeans = means.Contiguous().ToArray();
+            _windowStds = GuardStd(stds).Contiguous().ToArray();
         }
 
         // Non-finite targets are EXCLUDED from the statistics, matching NLinearModel.FitScalers.
-        // Window already clamps non-finite inputs, so _inputMeans and _inputStds were protected;
+        // Window already clamps non-finite inputs, so _windowMeans and _windowStds were protected;
         // the target path was not. A single NaN label made _targetMean NaN, and while _targetStd
         // rescues _targetStd back to 1.0, nothing rescued the mean -- every normalized target,
         // every error and every gradient then went NaN, training completed without an exception,
@@ -337,10 +348,10 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
             targetStd = Math.Sqrt(Engine.TensorSum(Engine.TensorMultiply(centered, centered)) / finiteTargets);
         }
 
-        _targetMean = NumOps.FromDouble(targetMean);
+        _targetMean = targetMean;
         _targetStd = targetStd > 1e-8 && !double.IsNaN(targetStd) && !double.IsInfinity(targetStd)
-            ? NumOps.FromDouble(targetStd)
-            : NumOps.One;
+            ? targetStd
+            : 1.0;
     }
 
     /// <inheritdoc />
@@ -364,7 +375,7 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
         // alone would not keep a NaN label out of the gradient.
         var finite = AiDotNet.Helpers.TensorFiniteness.FiniteMask(Engine, targets).Cast<T>().Reshape(new[] { n });
         var values = Engine.TensorDivideScalar(
-            Engine.TensorSubtractScalar(AiDotNet.Helpers.NanToNumHelper.Apply(Engine, targets, 0.0, 0.0, 0.0), NumOps.ToDouble(_targetMean)), NumOps.ToDouble(_targetStd)).Cast<T>().Reshape(new[] { n });
+            Engine.TensorSubtractScalar(AiDotNet.Helpers.NanToNumHelper.Apply(Engine, targets, 0.0, 0.0, 0.0), _targetMean), _targetStd).Cast<T>().Reshape(new[] { n });
         var stepTargets = new Tensor<T>[_horizon];
         var stepMasks = new Tensor<T>[_horizon];
         for (int k = 0; k < _horizon; k++)
@@ -495,7 +506,7 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
         var xv = NormalizeWindow(Window(Tensor<double>.FromVector(new Vector<double>(input), new[] { 1, input.Length })));
         var (normalized, _) = Forward(xv, training: false);
         return TimeSeriesEngineOps<T>.DestandardizeInDouble(
-            normalized.Contiguous().ToVector(), NumOps.ToDouble(_targetStd), NumOps.ToDouble(_targetMean));
+            normalized.Contiguous().ToVector(), _targetStd, _targetMean);
     }
 
     /// <inheritdoc />

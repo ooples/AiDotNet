@@ -1443,11 +1443,11 @@ public sealed class ForecasterHalfPrecisionTests
         }
     }
 
-    private static TimeSeriesModelBase<T> Create<T>(string model, int deepAREpochs = 1)
+    private static TimeSeriesModelBase<T> Create<T>(string model, int learningEpochs = 1)
     {
         TimeSeriesRegressionOptions<T> options = model switch
         {
-            "DeepANT" => new DeepANTOptions<T> { WindowSize = 2 * Lookback, Filters = 4, HiddenUnits = 4, DropoutRate = 0, Epochs = 1 },
+            "DeepANT" => new DeepANTOptions<T> { WindowSize = 2 * Lookback, Filters = 4, HiddenUnits = 4, DropoutRate = 0, Epochs = learningEpochs },
             "Autoformer" => new AutoformerOptions<T>
             {
                 LookbackWindow = Lookback, ForecastHorizon = Horizon, LabelLength = 4, EmbeddingDim = 8, FeedForwardDim = 8, NumEncoderLayers = 1,
@@ -1464,7 +1464,7 @@ public sealed class ForecasterHalfPrecisionTests
             },
             "DeepAR" => new DeepAROptions<T>
             {
-                LookbackWindow = Lookback, ForecastHorizon = Horizon, HiddenSize = 8, NumLayers = 1, DropoutRate = 0, NumSamples = 20, Epochs = deepAREpochs, LearningRate = 0.01,
+                LookbackWindow = Lookback, ForecastHorizon = Horizon, HiddenSize = 8, NumLayers = 1, DropoutRate = 0, NumSamples = 20, Epochs = learningEpochs, LearningRate = 0.01,
             },
             "NBEATS" => new NBEATSModelOptions<T>
             {
@@ -1552,8 +1552,8 @@ public sealed class ForecasterHalfPrecisionTests
     {
         // About 71,700 is left of the first value once the slope of about 693 is taken out.
         Half[] series = Enumerable.Range(0, 90).Select(t => (Half)(t == 0 ? 10000 : 500 + 700 * t)).ToArray();
-        // The other models add the fitted level and trend to what their network says. DeepAR's network has to learn the
-        // level itself, as a multiple of the window's scale, and one epoch is not enough for that.
+        // DeepAR's network has to learn the level itself, as a multiple of the window's scale, and DeepANT's its place
+        // between the smallest and the largest value. After one epoch both miss the range in double as well.
         const int epochs = 150;
         var half = Create<Half>(name, epochs);
         half.Train(Times(90, i => (Half)i), new Vector<Half>(series));
@@ -1569,7 +1569,25 @@ public sealed class ForecasterHalfPrecisionTests
 
         double[] expected = exact.Forecast(new Vector<double>(Array.ConvertAll(series, value => (double)value)), 2).ToArray();
         Half[] actual = half.Forecast(new Vector<Half>(series), 2).ToArray();
-        AssertClose(name, expected, actual);
+        // Without its trend the series has a standard deviation of about 980 and spans about 9,500.
+        AssertClose(name, expected, actual, name == "DeepANT" ? 9500 : 980);
+    }
+
+    /// <summary>
+    /// Trained apart from the same seed, for the one epoch in which rounding has not yet steered the two trainings to
+    /// different weights: after many epochs even float ends hundreds away from double on this series.
+    /// </summary>
+    [Fact]
+    public void DeepAR_LearnsInHalfWhatItLearnsInDouble()
+    {
+        Half[] series = Enumerable.Range(0, 90).Select(t => (Half)(t == 0 ? 10000 : 500 + 700 * t)).ToArray();
+        var exactSeries = new Vector<double>(Array.ConvertAll(series, value => (double)value));
+        var half = Create<Half>("DeepAR");
+        half.Train(Times(90, i => (Half)i), new Vector<Half>(series));
+        var exact = Create<double>("DeepAR");
+        exact.Train(Times<double>(90, i => i), exactSeries);
+
+        AssertClose("DeepAR", exact.Forecast(exactSeries, 2).ToArray(), half.Forecast(new Vector<Half>(series), 2).ToArray());
     }
 
     [Theory]
@@ -1590,11 +1608,34 @@ public sealed class ForecasterHalfPrecisionTests
         AssertClose(name, expected, actual);
     }
 
-    private static void AssertClose(string name, double[] expected, Half[] actual)
+    /// <summary>Files written while TiDE kept its statistics as tensors open with the same answers.</summary>
+    [Fact]
+    public void TiDE_ReadsStatisticsSavedAsTensors()
     {
-        // Half of Half's step, and what the network's own arithmetic adds. DeepAR divides by the level instead of taking
-        // it out, so its network works with steps of about a thousandth of the level.
-        double tolerance = name == "DeepAR" ? 200 : 20;
+        var series = new Vector<double>(Enumerable.Range(0, Length).Select(t => 50 + 5 * Math.Sin(t)).ToArray());
+        var model = Create<double>("TiDE");
+        model.Train(Times<double>(Length, i => i), series);
+        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        object state = typeof(TimeSeriesModelBase<double>).GetProperty("DeclaredState", hidden)!.GetValue(model)!;
+        var entries = ((System.Collections.IEnumerable)state.GetType().GetField("_entries", hidden)!.GetValue(state)!).Cast<object>()
+            .Where(entry => ((string)entry.GetType().GetField("Name")!.GetValue(entry)!)
+                is "TiDEModel._inputMeans" or "TiDEModel._inputStds" or "TiDEModel._windowMeans" or "TiDEModel._windowStds").ToArray();
+        Assert.Equal(4, entries.Length);
+        var readOnly = entries[0].GetType().GetField("ReadOnly")!;
+        foreach (object entry in entries) readOnly.SetValue(entry, !(bool)readOnly.GetValue(entry)!);
+        byte[] earlier = model.Serialize();
+
+        var restored = Create<double>("TiDE");
+        restored.Deserialize(earlier);
+        Assert.Equal(model.Forecast(series, 3).ToArray(), restored.Forecast(series, 3).ToArray());
+    }
+
+    private static void AssertClose(string name, double[] expected, Half[] actual, double spread = 200)
+    {
+        // Half of Half's step of 32, and what the network's own arithmetic adds. DeepAR divides by the level instead of taking
+        // it out, so one rounding in its network (2^-11 of the value) is up to 32 here, and 200 is about six of them.
+        // The others take the level out: 16 for the result, and a hundredth of what they divide by for the network.
+        double tolerance = name == "DeepAR" ? 200 : 16 + 0.01 * spread;
         for (int h = 0; h < expected.Length; h++) Assert.InRange((double)actual[h], expected[h] - tolerance, expected[h] + tolerance);
     }
 }
