@@ -1569,8 +1569,10 @@ public sealed class ForecasterHalfPrecisionTests
 
         double[] expected = exact.Forecast(new Vector<double>(Array.ConvertAll(series, value => (double)value)), 2).ToArray();
         Half[] actual = half.Forecast(new Vector<Half>(series), 2).ToArray();
-        // Without its trend the series has a standard deviation of about 980 and spans about 9,500.
-        AssertClose(name, expected, actual, name == "DeepANT" ? 9500 : 980);
+        // Autoformer normalizes what is left of its embedding (0.86) once the moving average is taken out (0.04), and so
+        // enlarges its rounding: in double, changing every embedding value by one rounding of Half (2^-11 of it) moves
+        // the output by up to 0.059 standard deviations of 979, which is 58. With 16 for rounding the result, 74.
+        AssertClose(name, expected, actual, name == "Autoformer" ? 74 : 20);
     }
 
     /// <summary>
@@ -1630,12 +1632,11 @@ public sealed class ForecasterHalfPrecisionTests
         Assert.Equal(model.Forecast(series, 3).ToArray(), restored.Forecast(series, 3).ToArray());
     }
 
-    private static void AssertClose(string name, double[] expected, Half[] actual, double spread = 200)
+    private static void AssertClose(string name, double[] expected, Half[] actual, double limit = 20)
     {
         // Half of Half's step of 32, and what the network's own arithmetic adds. DeepAR divides by the level instead of taking
         // it out, so one rounding in its network (2^-11 of the value) is up to 32 here, and 200 is about six of them.
-        // The others take the level out: 16 for the result, and a hundredth of what they divide by for the network.
-        double tolerance = name == "DeepAR" ? 200 : 16 + 0.01 * spread;
+        double tolerance = name == "DeepAR" ? 200 : limit;
         for (int h = 0; h < expected.Length; h++) Assert.InRange((double)actual[h], expected[h] - tolerance, expected[h] + tolerance);
     }
 }
