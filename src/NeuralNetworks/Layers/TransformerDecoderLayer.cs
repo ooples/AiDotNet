@@ -559,8 +559,8 @@ public partial class TransformerDecoderLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             // Each child's input width is declared on its field with [SubLayerInput]; the base
             // decides whether the caller wants shapes or weights. The hand-written resolve this
             // replaces sent the LayerNorms a SPECULATIVE shapes-only call, which LayerNorm rightly
-            // ignores, so a decoder that no forward reached kept its norms unsized: Gpt4Vision's
-            // image-only path left 12 gamma/beta chunks that its clone's deserialize then
+            // ignores, so a decoder that no forward reached kept its norms unsized: one image-only
+            // path left 12 gamma/beta chunks that its clone's deserialize then
             // materialized (55 chunks against 67). The feed-forward projection still takes
             // _feedForwardDim, the width of the expansion that feeds it.
             BringUpDeclaredSubLayers();
