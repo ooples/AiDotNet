@@ -531,8 +531,10 @@ public class DeepFactorReferenceTests
         Assert.Equal(control.Losses, repeated.Losses);
 
         var oneEpoch = await Train(1, 4);
-        Assert.Equal(2, control.Losses.Count);
-        Assert.Equal(control.Losses[0], Assert.Single(oneEpoch.Losses));
+        // The chosen epochs are trained once more, on all rows.
+        Assert.Equal(2 + control.Returned, control.Losses.Count);
+        Assert.Equal(2, oneEpoch.Losses.Count);
+        Assert.Equal(control.Losses[0], oneEpoch.Losses[0]);
         Assert.Equal(1, oneEpoch.Returned);
 
         // The builder returns the epoch with the best validation score, so two epochs end in the parameters of one
@@ -541,7 +543,7 @@ public class DeepFactorReferenceTests
         Assert.Equal(control.Returned == 1, control.Parameters.SequenceEqual(oneEpoch.Parameters));
 
         var smallBatches = await Train(2, 2);
-        Assert.Equal(2, smallBatches.Losses.Count);
+        Assert.Equal(2 + smallBatches.Returned, smallBatches.Losses.Count);
         Assert.NotEqual(control.Losses[0], smallBatches.Losses[0]);
         Assert.NotEqual(control.Parameters, smallBatches.Parameters);
     }

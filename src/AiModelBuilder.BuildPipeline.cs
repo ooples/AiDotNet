@@ -142,9 +142,27 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return OnEpoch(epoch, totalEpochs, NoLoss(), null, reason);
         }
 
+        private int _firstFitEpochs;
+        private int _finalFitEpochs;
+
+        /// <summary>
+        /// Counts the epochs from here on after those already reported: the model starts over on all rows, for
+        /// <paramref name="epochs"/> epochs, or 0 when the model knows how many.
+        /// </summary>
+        public void StartFinalFit(int epochs)
+        {
+            _firstFitEpochs = EpochsObserved > 0 ? LastEpoch + 1 : 0;
+            _finalFitEpochs = epochs;
+            // A criterion compares the losses of one fit.
+            _owner._stoppingLossHistory.Clear();
+        }
+
         private bool OnEpoch(
             int epoch, int totalEpochs, T epochLoss, IReadOnlyDictionary<string, T>? extraMetrics, string? noLossReason)
         {
+            epoch += _firstFitEpochs;
+            if (_finalFitEpochs > 0) totalEpochs = _firstFitEpochs + _finalFitEpochs;
+            else if (_firstFitEpochs > 0 && totalEpochs > 0) totalEpochs += _firstFitEpochs;
             LastEpoch = epoch;
             LastLoss = epochLoss;
             EpochsObserved++;
@@ -5545,7 +5563,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         EpochProgressBridge? epochBridge = null,
         IOptimizer<T, TInput, TOutput>? resolvedOptimizer = null,
         OptimizationInputData<T, TInput, TOutput>? evaluationData = null,
-        long? maxSteps = null)
+        long? maxSteps = null,
+        bool finalFit = false)
     {
         var effectiveOpt = (resolvedOptimizer ?? _optimizer) as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>;
         if (effectiveOpt is not null
@@ -5575,7 +5594,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // The batches come from xTrain: a model whose objective is defined over the whole training set (GloVe's
         // corpus counts, Hopfield's Hebbian sums) reads it there, so its fit does not depend on the batch size.
         using var trainingSetScope = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(rows, new object(), xTrain);
-        var run = new DirectTrainingRun(this, model, neuralNetwork, resolvedOptimizer, evaluationData, epochBridge);
+        var run = new DirectTrainingRun(this, model, neuralNetwork, resolvedOptimizer, evaluationData, epochBridge, finalFit: finalFit);
         for (int epoch = 0; epoch < epochs && !(iterations >= maxSteps); epoch++)
         {
             if (varianceReductionOptimizer is { VarianceReductionConfigured: true }
@@ -7237,6 +7256,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         bool earlyStopTriggered = false;
         string? stopReason = null;
         string? ownStopReason = null;
+        string? firstFitStopReason = null;
+        NetworkFinalFit? networkFinalFit = null;
         if (UnwrapOptimizer(finalOptimizer) is { } stoppingOptimizer) stoppingOptimizer.EarlyStopReason = null;
         // The non-streaming monitor session is normally closed (with final metrics) far below; if the
         // dispatch throws we never reach that, so track completion and close the session in the finally.
@@ -7462,6 +7483,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     });
                 }
 
+                var ownSeries = _model is ISyntheticTabularGenerator<T> ? null : model as TimeSeries.TimeSeriesModelBase<T>;
+                var allSeriesRows = ownSeries is null ? null : RowsForFinalFit(model, preparedX, preparedY, directX);
+                var firstFitTime = System.Diagnostics.Stopwatch.StartNew();
+                if (ownSeries is not null && allSeriesRows is { } seriesRows
+                    && ModelForFirstFit(ownSeries, seriesRows, directY, yTest) is IFullModel<T, TInput, TOutput> firstFitModel)
+                {
+                    model = firstFitModel;
+                }
+
                 // Models on this path run their own epoch loop inside Train(), so the facade cannot see
                 // their epochs. Hand the bridge to any model that can report them, so
                 // ConfigureTrainingCallback/ConfigureTrainingMonitor observe real per-epoch progress and
@@ -7473,16 +7503,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 if (epochReporter is not null && epochBridge is not null)
                 {
                     previousEpochCallback = epochReporter.TrainingEpochCallback;
-                    // Forward the reporter's own epoch budget (progress.TotalEpochs) so the reported total reflects
-                    // the model's configured epochs, not the optimizer's unrelated MaxIterations.
-                    // A callback the caller put on the model keeps its say.
-                    epochReporter.TrainingEpochCallback = progress =>
-                    {
-                        bool wanted = previousEpochCallback is null || previousEpochCallback(progress);
-                        bool keepGoing = epochBridge.OnEpoch(progress.Epoch, progress.TotalEpochs, progress.Loss);
-                        if (!wanted) epochBridge.RecordModelStop(progress.Epoch);
-                        return keepGoing && wanted;
-                    };
+                    epochReporter.TrainingEpochCallback = Bridged(previousEpochCallback, epochBridge);
                     bridgedEpochCallback = true;
                 }
 
@@ -7568,6 +7589,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // otherwise fall back to the training partition so the result is always well-formed.
                 var directTestResult = BuildDirectBranchDatasetResult(model, XTest, yTest, inputSize)
                     ?? directTrainingResult;
+
+                if (ownSeries is not null && allSeriesRows is { } finalRows
+                    && model is TimeSeries.TimeSeriesModelBase<T> firstSeries)
+                {
+                    firstFitStopReason = firstSeries.TrainingStopReason;
+                    if (FitSeriesOnAllRows(
+                        ownSeries, firstSeries, finalRows, fullRowData, firstFitTime.Elapsed, epochBridge, cancellationToken)
+                        is IFullModel<T, TInput, TOutput> finalModel)
+                    {
+                        model = finalModel;
+                    }
+
+                    firstFitStopReason ??= ownSeries.TrainingStopReason;
+                }
 
                 optimizationResult = new OptimizationResult<T, TInput, TOutput>
                 {
@@ -7673,6 +7708,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     hyperparameterAwareModel.ApplyOptimizerHyperparameters(configuredOptimizerOptions);
                 }
+
+                networkFinalFit = PrepareNetworkFinalFit(
+                    model, finalOptimizer, preparedX, preparedY, XTrain, hasRowData: trainRowData is not null);
 
                 // #1834 IMAGE-SPACE branch: if the caller registered an image loader AND the model
                 // implements IImageTrainable, drive training via TrainOnImageBatch per iteration.
@@ -7799,8 +7837,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             // Stops that no callback, monitor or token asked for: the model or the optimizer ended the run itself.
             ownStopReason = model is TimeSeries.TimeSeriesModelBase<T> series
-                ? series.TrainingStopReason
+                ? firstFitStopReason ?? series.TrainingStopReason
                 : (trainingOptimizer as OptimizerBase<T, TInput, TOutput>)?.EarlyStopReason;
+
+            if (networkFinalFit is not null)
+            {
+                FitNetworkOnAllRows(
+                    networkFinalFit, model, finalOptimizer, optimizationResult, optimizationInputData,
+                    ShouldUseDirectSupervisedNeuralTraining(model), epochBridge, cancellationToken);
+            }
 
             trainingDispatchCompleted = true;
         }

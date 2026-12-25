@@ -190,6 +190,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         private readonly EpochProgressBridge? _epochBridge;
         private readonly string? _lastEpochReason;
         private readonly BestEpoch? _bestEpoch;
+        private readonly bool _finalFit;
         private int _lastEpoch;
 
         /// <param name="builder">The builder whose result reports the run.</param>
@@ -202,6 +203,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         /// The loss on held-out data, lower being better, for data the fitness calculator cannot score, such as the
         /// held-out nodes of one graph. It replaces <paramref name="evaluationData"/>.
         /// </param>
+        /// <param name="finalFit">Whether the epochs were chosen before, so that the last one is the wanted one.</param>
         public DirectTrainingRun(
             AiModelBuilder<T, TInput, TOutput> builder,
             IFullModel<T, TInput, TOutput> model,
@@ -209,8 +211,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             IOptimizer<T, TInput, TOutput>? optimizer,
             OptimizationInputData<T, TInput, TOutput>? evaluationData,
             EpochProgressBridge? epochBridge,
-            Func<T>? validationLoss = null)
+            Func<T>? validationLoss = null,
+            bool finalFit = false)
         {
+            _finalFit = finalFit;
             _builder = builder;
             _model = model;
             _trainee = trainee;
@@ -269,7 +273,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 _bestEpoch.Restore(_lastEpoch);
                 _builder._returnedEpoch = _bestEpoch.Epoch;
             }
-            else if (_lastEpoch > 0)
+            else if (_lastEpoch > 0 && !_finalFit)
             {
                 _builder.ReportLastEpoch(_lastEpoch, _lastEpochReason ?? "no epoch had a finite validation score.");
             }
