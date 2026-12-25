@@ -15,6 +15,8 @@ using AiDotNet.SpeechRecognition.Foundation;
 using AiDotNet.SpeechRecognition.Robust;
 using AiDotNet.TextToSpeech.Vocoders;
 using AiDotNet.VisionLanguage.Editing;
+using AiDotNet.VisionLanguage.Grounding;
+using AiDotNet.VisionLanguage.ThreeD;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Engines;
@@ -195,6 +197,28 @@ public class OwnedHelperEngineLeaseTests
                 var queries = new SmartEditQueryTransformer<double>(engine, owned, 3, 8, 1, 2, 6, 0.0);
                 return () => queries.Forward(Wave(1, 4, 6)).ToArray();
             }
+            case "EfficientVitNetwork":
+            {
+                var network = new EfficientVitNetwork<double>(engine, owned, new EfficientVitConfiguration
+                {
+                    Widths = new[] { 4, 4, 4, 8, 8 }, Depths = new[] { 1, 1, 1, 1, 1 }, HeadDim = 4,
+                }) { Training = false };
+                return () => network.Forward(Wave(1, 3, 32, 32)).SelectMany(map => map.ToArray()).ToArray();
+            }
+            case "CrossScaleFusion":
+            {
+                var fusion = new CrossScaleFusion<double>(engine, owned, 8, 2);
+                foreach (var layer in owned) layer.SetTrainingMode(false);
+                return () => fusion.Forward(new[] { Wave(1, 8, 8, 8), Wave(1, 8, 4, 4) }).SelectMany(map => map.ToArray()).ToArray();
+            }
+            case "PointBertEncoder":
+            {
+                var encoder = new PointBertEncoder<double>(engine, owned, new PointBertConfiguration
+                {
+                    Groups = 4, GroupSize = 4, GroupDim = 8, Hidden = 8, Layers = 1, Heads = 2,
+                });
+                return () => encoder.Forward(Wave(1, 16, 6)).ToArray();
+            }
             default:
                 throw new ArgumentOutOfRangeException(nameof(helper), helper, "Unknown helper.");
         }
@@ -222,6 +246,9 @@ public class OwnedHelperEngineLeaseTests
     [InlineData("WhisperLayerBackend")]
     [InlineData("BiAttentionFusionBlock")]
     [InlineData("SmartEditQueryTransformer")]
+    [InlineData("EfficientVitNetwork")]
+    [InlineData("CrossScaleFusion")]
+    [InlineData("PointBertEncoder")]
     public void HelperFollowsTheLeaseAndReturnsToItsOwnEngine(string helper)
     {
         var supplied = new CountingEngine();
