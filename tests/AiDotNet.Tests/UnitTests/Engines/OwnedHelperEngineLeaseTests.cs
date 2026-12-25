@@ -45,6 +45,12 @@ public class OwnedHelperEngineLeaseTests
             return base.TensorMatMul(a, b);
         }
 
+        public override Tensor<T> TensorAdd<T>(Tensor<T> a, Tensor<T> b)
+        {
+            Interlocked.Increment(ref _calls);
+            return base.TensorAdd(a, b);
+        }
+
         public override Tensor<T> TensorMultiply<T>(Tensor<T> a, Tensor<T> b)
         {
             Interlocked.Increment(ref _calls);
@@ -80,7 +86,9 @@ public class OwnedHelperEngineLeaseTests
         {
             case "HiFiGanDiscriminators":
             {
-                var network = new HiFiGanDiscriminators<double>(engine, new[] { 2, 3 }, 1, widthDivisor: 128, initialization: random);
+                // Spectral normalization advances its power iteration on every pass, so two passes would differ on one engine.
+                var network = new HiFiGanDiscriminators<double>(engine, new[] { 2, 3 }, 1, widthDivisor: 128, spectralFirstScale: false,
+                    initialization: random);
                 return () => network.Forward(Wave(256)).SelectMany(r => r.Score.ToArray()).ToArray();
             }
             case "DifferentiableMel":
