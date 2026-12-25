@@ -40,9 +40,12 @@ public class TimeSeriesReferenceCoverageTests
         }
     }
 
+    // ForecasterTimeSeriesView is left out: it hands a table to a neural forecaster and estimates nothing itself. Its
+    // scaling, windows and saved files are checked in ForecasterTimeSeriesViewTests.
     private static List<Type> Models() => LoadableTypes(typeof(TimeSeriesModelBase<>).Assembly)
         .Where(t => t.IsClass && !t.IsAbstract && DerivesFrom(t, typeof(TimeSeriesModelBase<>)))
         .Select(Definition)
+        .Where(t => t != typeof(AiDotNet.Finance.Base.ForecasterTimeSeriesView<>))
         .Distinct()
         .OrderBy(t => t.FullName, StringComparer.Ordinal)
         .ToList();

@@ -350,7 +350,8 @@ public sealed class ClassicTtsTextReferenceTests
         var table = Table(new[] { "a", "v", "ó", "ô", "o" });
         Assert.Equal(new[] { 0, 1, 2 }, ModelText.Vits(table, "AVÓ", x => x, preserveAccents: true));
         Assert.Equal(new[] { 0, 1, 3 }, ModelText.Vits(table, "avô", x => x, preserveAccents: true));
-        Assert.Equal(new[] { 0, 1, 4 }, ModelText.Vits(table, "avô", x => x));
+        // Without the accents the text needs ASCII letters, which this version does not write for other scripts.
+        Assert.Throws<NotSupportedException>(() => ModelText.Vits(table, "avô", x => x));
     }
 
     [Fact]
@@ -375,27 +376,5 @@ public sealed class ClassicTtsTextReferenceTests
         Assert.Throws<ArgumentException>("symbols", () => new Tacotron<double>(Architecture(), path, new TacotronOptions { TextSymbols = empty }));
         Assert.Throws<ArgumentException>("symbols", () => new Tacotron2<double>(Architecture(), path, new Tacotron2Options { TextSymbols = empty }));
         Assert.Throws<ArgumentException>("symbols", () => new TransformerTTS<double>(Architecture(), path, new TransformerTTSOptions { TextSymbols = empty }));
-    }
-}
-
-/// <summary>Symbol tables for test models whose text embedding is smaller than the official one.</summary>
-internal static class TinyTextTable
-{
-    private const string Characters = " abcdefghijklmnopqrstuvwxyz.,!?'";
-
-    /// <summary>A table of <paramref name="count"/> symbols: the space, letters and punctuation, then symbols no text has.</summary>
-    internal static string[] Letters(int count) => Enumerable.Range(0, count)
-        .Select(i => i < Characters.Length ? Characters[i].ToString() : $"<{i}>").ToArray();
-
-    /// <summary>Keeps a test's own table as long as its embedding, and the embedding as long as the blank needs.</summary>
-    internal static void Reconcile(object options, string option)
-    {
-        if (options is not AiDotNet.TextToSpeech.TtsModelOptions tts) return;
-        var symbols = options.GetType().GetProperty("TextSymbols");
-        if (option == "VocabSize" && tts.VocabSize > 0 && symbols?.GetValue(options) is string[] table && table.Length != tts.VocabSize)
-            symbols.SetValue(options, Letters(tts.VocabSize));
-        if (option == "AddBlank" && options is AiDotNet.TextToSpeech.Classic.GlowTTSOptions or AiDotNet.TextToSpeech.Classic.GradTTSOptions
-            or AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions)
-            tts.VocabSize += options.GetType().GetProperty(option)?.GetValue(options) is true ? 1 : -1;
     }
 }

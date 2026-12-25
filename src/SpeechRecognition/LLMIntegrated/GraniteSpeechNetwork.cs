@@ -46,7 +46,8 @@ internal sealed class GraniteSpeechNetwork<T>
     private const int FftSize = 512, WindowLength = 400, HopLength = 160;
     // granite-3.3's tokenizer with the release's <|audio|> (id 49159).
     private static readonly Lazy<ByteLevelBpeTokenizer> GraniteText = new(LoadTokenizer);
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly double[,] _melBank;
 
     internal sealed record FeedForward(LayerNormalizationLayer<T> Norm, DenseLayer<T> Up, DenseLayer<T> Down);
@@ -64,7 +65,7 @@ internal sealed class GraniteSpeechNetwork<T>
 
     public GraniteSpeechNetwork(IEngine engine, GraniteSpeechConfiguration configuration, List<LayerBase<T>> layers, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         var c = configuration;
         if (c.ContextSize <= 0 || c.ContextSize > c.MaxRelativePosition)
             throw new ArgumentException("The attention block must be positive and within the relative positions.", nameof(configuration));

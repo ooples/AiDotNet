@@ -30,13 +30,14 @@ internal static class DacOps
 /// </summary>
 internal sealed class DacResidualUnit<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SnakeLayer<T> _snake1, _snake2;
     private readonly NormedConv1DLayer<T> _conv1, _conv2;
 
     public DacResidualUnit(IEngine engine, int dim, int dilation, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _snake1 = new SnakeLayer<T>(dim);
         owner.Add(_snake1);
         _conv1 = DacOps.Conv<T>(dim, dim, 7, 1, dilation, 3 * dilation, false, owner);
@@ -156,14 +157,15 @@ internal sealed class DacEncoder<T>
 /// </summary>
 internal sealed class DacDecoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly NormedConv1DLayer<T> _first, _last;
     private readonly List<(SnakeLayer<T> Snake, NormedConv1DLayer<T> Up, DacResidualUnit<T>[] Units)> _blocks = new();
     private readonly SnakeLayer<T> _snake;
 
     public DacDecoder(IEngine engine, int latent, int channels, int[] rates, List<LayerBase<T>> owner, bool exactStrideLengths = false)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _first = DacOps.Conv<T>(latent, channels, 7, 1, 1, 3, false, owner);
         int output = channels;
         for (int i = 0; i < rates.Length; i++)
@@ -221,7 +223,8 @@ internal sealed class DacDecoder<T>
 internal sealed class DacBandDiscriminator<T>
 {
     private const double Slope = 0.1;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _window, _hop;
     private readonly AiDotNet.TextToSpeech.Vocoders.CenteredComplexStft<T> _stft;
     private readonly (int From, int To)[] _bands;
@@ -230,7 +233,7 @@ internal sealed class DacBandDiscriminator<T>
 
     public DacBandDiscriminator(IEngine engine, int window, double[] bandEdges, int channels, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _window = window;
         _hop = window / 4;
         _stft = new AiDotNet.TextToSpeech.Vocoders.CenteredComplexStft<T>(engine, window, _hop, window);

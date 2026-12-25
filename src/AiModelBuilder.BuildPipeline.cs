@@ -926,8 +926,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw;
         }
         bool stopsEarly = validatedKd.UseEarlyStopping && optimizer.GetOptions()?.UseEarlyStopping != false;
+        ReportUnusedFitnessCalculator("Distillation compares its epochs by the distillation loss on the held-out rows", optimizer.GetOptions());
         string? lastEpochReason = NoBestEpochReason(optimizer.GetOptions(), heldOut is not null && fullStudent is not null);
-        var bestEpoch = lastEpochReason is null ? new BestEpoch() : null;
+        var bestEpoch = lastEpochReason is null && fullStudent is not null ? new BestEpoch(fullStudent) : null;
         int trainedEpoch = 0;
         bool validates = heldOut is not null && (stopsEarly || epochBridge is not null || bestEpoch is not null);
         bool reportEpochLoss = validatedKd.OnEpochComplete is not null || epochBridge is not null || (stopsEarly && !validates);
@@ -1178,9 +1179,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         : epochLoss;
                     if (fullStudent is not null)
                     {
-                        bestEpoch?.Offer(firstEpoch + epoch + 1, numOps.ToDouble(monitoredLoss), () => weightAverage is null
-                            ? SnapshotModelState(fullStudent)
-                            : weightAverage.Run(() => SnapshotModelState(fullStudent)));
+                        bestEpoch?.Offer(firstEpoch + epoch + 1, numOps.ToDouble(monitoredLoss), fullStudent, weightAverage);
                     }
 
                     validatedKd.OnEpochComplete?.Invoke(firstEpoch + epoch, epochLoss);
@@ -1223,7 +1222,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         if (bestEpoch is { Epoch: > 0 } && fullStudent is not null)
         {
-            bestEpoch.Restore(fullStudent, trainedEpoch);
+            bestEpoch.Restore(trainedEpoch);
             _returnedEpoch = bestEpoch.Epoch;
         }
         else if (trainedEpoch > 0 && (stopRequested || generation + 1 == generations))
@@ -2894,7 +2893,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var draft = CreateFoldOptimizer(model, configured);
         ApplyTrialHyperparameters(draft.GetOptions(), values);
         var searched = ReferenceEquals(draft, configured) ? configured : CreateFoldOptimizer(model, draft);
-        searched.Reset();
+        if (searched is OptimizerBase<T, TInput, TOutput> restarted) restarted.RestartWithItsOptions();
+        else searched.Reset();
         searched.SetModel(model);
         if (!ReferenceEquals(searched, configured) && searched is OptimizerBase<T, TInput, TOutput> own
             && configured is OptimizerBase<T, TInput, TOutput> { DataParallel: { } processes })
@@ -3724,8 +3724,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 streamingOptions.MaxSteps = recipeSteps;
             }
 
+            ReportUnusedFitnessCalculator("Streaming training compares its epochs by the loss on the validation loader", optimizerOptions);
             string? lastEpochReason = NoBestEpochReason(optimizerOptions, streamingOptions?.ValidationLoader is not null);
-            var bestEpoch = lastEpochReason is null ? new BestEpoch() : null;
+            var bestEpoch = lastEpochReason is null ? new BestEpoch(_model) : null;
             int gradientAccumulationSteps = Math.Max(1, streamingOptions?.GradientAccumulationSteps ?? 1);
             bool rankInvariant = streamingOptions?.RankInvariantGradients == true;
             if (distCoordinator is not null && !distCoordinator.RanksAgree(rankInvariant ? 1 : 0))
@@ -4939,7 +4940,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     if (streamingOptions is { ValidationLoader: not null })
                     {
                         // Each generation of born-again distillation trains a new student, so only its own epochs compete.
-                        if (bestEpoch is not null && epoch % generationEpochs == 0) bestEpoch = new BestEpoch();
+                        if (bestEpoch is not null && epoch % generationEpochs == 0 && _model is { } generation)
+                            bestEpoch = new BestEpoch(generation);
                         if (lastValidatedStep != globalStep)
                         {
                             lastValidatedStep = globalStep;
@@ -4950,11 +4952,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                         if (bestEpoch is not null && lastValidationLoss is { } epochScore && _model is { } trained)
                         {
-                            var averaged = _studentWeightAverage;
-                            bestEpoch.Offer(trainedEpoch, numOps.ToDouble(AverageAcrossRanks(distBackend, epochScore)),
-                                () => averaged is null
-                                    ? SnapshotModelState(trained)
-                                    : averaged.Run(() => SnapshotModelState(trained)));
+                            bestEpoch.Offer(
+                                trainedEpoch, numOps.ToDouble(AverageAcrossRanks(distBackend, epochScore)), trained, _studentWeightAverage);
                         }
                     }
 
@@ -5084,7 +5083,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             if (bestEpoch is { Epoch: > 0 })
             {
-                bestEpoch.Restore(_model, trainedEpoch);
+                bestEpoch.Restore(trainedEpoch);
                 _returnedEpoch = bestEpoch.Epoch;
             }
             else if (trainedEpoch > 0)
@@ -5303,6 +5302,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         //   Optimize loop does not;
         // - for a network with LoRA adapters or weights sized on its first forward, which an optimizer's Optimize loop
         //   cannot start from: the loop steps the configured gradient optimizer through Train.
+        // - for an architecture with caller-defined layers. The optimizer's initial snapshot deep-copies the
+        //   architecture, but a custom layer can own shared tensors without a constructor that can rebuild them.
+        //   The direct loop checks restorability before training and restores the live tensors in place.
         // A configured gradient optimizer without those settings runs its own Optimize loop instead: mini-batches,
         // schedule, early stopping and best-epoch selection.
         if (typeof(TInput) != typeof(Tensor<T>) || typeof(TOutput) != typeof(Tensor<T>)
@@ -5312,8 +5314,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         if (!_trainsWithModelOptimizer
-            && (model is not NeuralNetworks.NeuralNetworkBase<T>
+            && (model is not NeuralNetworks.NeuralNetworkBase<T> network
                 || (_mixedPrecisionConfig is null && _memoryConfig is null && _loraConfiguration is null
+                    && !network.Architecture.Layers.Exists(static layer =>
+                        NeuralNetworks.Layers.LayerCloning.IsDeclaredOutsideAiDotNet(layer.GetType()))
                     && CanInitializeParameters(model))))
         {
             return false;
@@ -5429,6 +5433,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private void ReleaseModelOptimizer()
     {
         ReleaseTrainingLength();
+        _restoreFitnessCalculator?.Invoke();
+        _restoreFitnessCalculator = null;
         if (!_trainsWithModelOptimizer) return;
         _restoreModelOptimizer?.Invoke();
         _restoreModelOptimizer = null;
@@ -5570,9 +5576,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             T meanLoss = numOps.Divide(lossSum, numOps.FromDouble(Math.Max(1, batches)));
-            bool stop = !run.EndEpoch(epoch, meanLoss, () => neuralNetwork.HasValidationScore
-                    ? ComputeMeanSquaredError(neuralNetwork.Predict(xTrain), yTrain, numOps)
-                    : meanLoss);
+            bool stop = !run.EndEpoch(epoch, meanLoss);
             if (processes?.Any(stop) ?? stop)
             {
                 break;
@@ -5598,31 +5602,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             shared.NetworkStep(network, x, y, effectiveOpt);
         }
-    }
-
-    /// <summary>
-    /// Computes the mean squared error between a prediction tensor and a target tensor over their
-    /// overlapping flattened elements. Used to surface a real per-epoch loss to the training
-    /// callback/monitor seam on the direct supervised neural training path.
-    /// </summary>
-    private static T ComputeMeanSquaredError(Tensor<T> predictions, Tensor<T> targets, INumericOperations<T> numOps)
-    {
-        var predSpan = predictions.Data.Span;
-        var targetSpan = targets.Data.Span;
-        int count = Math.Min(predSpan.Length, targetSpan.Length);
-        if (count == 0)
-        {
-            return numOps.Zero;
-        }
-
-        T sum = numOps.Zero;
-        for (int i = 0; i < count; i++)
-        {
-            T diff = numOps.Subtract(predSpan[i], targetSpan[i]);
-            sum = numOps.Add(sum, numOps.Multiply(diff, diff));
-        }
-
-        return numOps.Divide(sum, numOps.FromDouble(count));
     }
 
     /// <summary>Gathers the given leading-batch rows into a new tensor.</summary>
@@ -5949,16 +5928,23 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <param name="dataX">The partition's input features.</param>
     /// <param name="dataY">The partition's target values.</param>
     /// <param name="featureCount">The number of input features, used for the error and prediction statistics.</param>
-    /// <returns>The populated dataset result, or <c>null</c> if the partition is empty or its predictions and targets differ in number.</returns>
+    /// <returns>The populated dataset result, or <c>null</c> if the partition is empty, its inputs are training-only,
+    /// or its predictions and targets differ in number.</returns>
     private OptimizationResult<T, TInput, TOutput>.DatasetResult? BuildDirectBranchDatasetResult(
         IFullModel<T, TInput, TOutput> model, TInput dataX, TOutput dataY, int featureCount)
     {
-        if (!HasRows(dataX))
+        if (!HasRows(dataX) || model is ITrainingInputContract { TrainsOnPredictInputs: false })
         {
             return null;
         }
 
-        var predictions = model.Predict(dataX);
+        if (model is ITrainingInputContract { TrainsOnPredictInputs: false })
+        {
+            ReportMissing("The error statistics of the trained model", "its training samples are not inputs it predicts from");
+            return null;
+        }
+
+        var predictions = NeuralNetworks.NeuralBatchHelper.PredictMaybeBatched(model, dataX);
         if (SurvivalStats.TryScore(model, dataX, dataY, predictions) is { } survivalSet)
         {
             return SurvivalDatasetResult(survivalSet);
@@ -6426,6 +6412,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             StepsPerEpoch((long)(InputHelper<T, TInput>.GetBatchSize(x) * 0.7), ResolveConfiguredDirectBatchSize(32)),
             lengthSetElsewhere: _federatedLearningOptions is not null);
 
+        ApplyConfiguredFitnessCalculator(optimizer);
+
         // Wire ConfigureCaching through to the optimizer's in-training caches (gradient + model-eval).
         // ConfigureCaching stored a CacheConfig on the builder but nothing consumed it, so the bounded
         // gradient/model caches always ran at their built-in defaults. Apply the user's capacity /
@@ -6676,6 +6664,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
             else
             {
+                // One row leaves nothing to validate or test on, and a direct fit through it would be reported as trained.
+                if (fitsInTrain && preparedX is Matrix<T> { Rows: 1 })
+                    throw new InvalidOperationException(
+                        "The data has only 1 sample, which cannot be split into training and test data. Provide at least 2 samples, "
+                        + "or call Train on the model itself to fit it without an evaluation.");
+
                 // Family-aware DEFAULT: forecast-horizon models get a purged/embargoed chronological split
                 // (gap sized from the horizon so labels never straddle a boundary); i.i.d. families get the
                 // shuffled stratified split (embargo is a no-op when shuffling).
@@ -7040,24 +7034,24 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         // Train with current hyperparameters
                         RequireOptimizerTrainsObjective(trialOptimizer, trialModel, XTrain, yTrain);
 #pragma warning disable CS8604 // XVal/yVal/XTest/yTest assigned by DataSplitter.Split
+                        var trialData = OptimizerHelper<T, TInput, TOutput>.CreateOptimizationInputData(
+                            XTrain, yTrain, XVal, yVal, XTest, yTest);
+#pragma warning restore CS8604
                         OptimizationResult<T, TInput, TOutput> trialResult;
                         // Zero-alloc training scope (#1804): reuse Engine-op scratch across the trial's steps.
                         using (var __trainArena = AiDotNet.Tensors.Helpers.TensorArena.Create())
                         {
-                            trialResult = trialOptimizer.Optimize(
-                                OptimizerHelper<T, TInput, TOutput>.CreateOptimizationInputData(
-                                    XTrain, yTrain, XVal, yVal, XTest, yTest));
+                            trialResult = trialOptimizer.Optimize(trialData);
                         }
-#pragma warning restore CS8604
 
-                        // Survival trials use 1 minus concordance. Score also handles searches that maximize.
-                        if ((trialResult.ValidationResult.SurvivalStats?.ConcordanceIndex is not null
-                            ? trialResult.ValidationResult.SurvivalStats
-                            : trialResult.TrainingResult.SurvivalStats) is { } survivalScores)
+                        // Only a score for the returned model is comparable across trials.
+                        if (UnwrapOptimizer(trialOptimizer) is { } scoring
+                            && scoring.TryGetRunError(trialResult, out var trialError, trialData))
                         {
-                            return Score(numOps.FromDouble(survivalScores.Loss));
+                            return Score(trialError);
                         }
 
+                        // The validation error, or the training error without validation rows. Neither is a failed trial.
                         return Score(TrialError(trialResult, XVal, yVal, XTrain, yTrain, convertedX.Columns));
                     }
                     finally
@@ -7119,15 +7113,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
                 }
 
-                // The final training uses the winning values. The configured optimizer gets them too, because the rest of
-                // the build reads its options.
+                // The configured optimizer itself does the final training with the winning values, as it does without a
+                // search. A copy would leave it, and a network that owns it, without the steps and moments of that training.
                 if (bestHyperparameters is not null)
                 {
                     ApplyTrialHyperparameters(finalOptimizer.GetOptions(), bestHyperparameters);
                     finalOptimizer = CreateSearchedOptimizer(finalOptimizer, model, bestHyperparameters);
                     // Direct steps, batch sizing and checkpoints must all see the same live optimizer.
                     // Leave the adopted optimizer's restore callback in place for ReleaseModelOptimizer.
-                    _optimizer = finalOptimizer;
+                    // An optimizer the build chose itself is not kept: the next build would take it for the caller's.
+                    if (ReferenceEquals(_optimizer, optimizer)) _optimizer = finalOptimizer;
                     if (_trainsWithModelOptimizer && !ReferenceEquals(optimizer, finalOptimizer)
                         && model is NeuralNetworks.NeuralNetworkBase<T> winningNetwork
                         && finalOptimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> winningOptimizer)

@@ -51,14 +51,15 @@ internal static class Seanet
 /// </summary>
 internal sealed class StreamableConv1d<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _kernel, _stride, _dilation;
     private readonly bool _causal, _reflect;
 
     public StreamableConv1d(IEngine engine, int input, int output, int kernel, int stride, int dilation, bool causal, bool reflect,
         ConvolutionNormalization normalization, List<LayerBase<T>> owner, int groups = 1, bool bias = true, bool timeGroupNorm = false)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _kernel = kernel;
         _stride = stride;
         _dilation = dilation;
@@ -105,7 +106,8 @@ internal sealed class StreamableConv1d<T>
 /// </summary>
 internal sealed class StreamableConvTranspose1d<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _kernel, _stride;
     private readonly bool _causal;
     private readonly double _trimRightRatio;
@@ -113,7 +115,7 @@ internal sealed class StreamableConvTranspose1d<T>
     public StreamableConvTranspose1d(IEngine engine, int input, int output, int kernel, int stride, bool causal, double trimRightRatio,
         ConvolutionNormalization normalization, List<LayerBase<T>> owner, bool timeGroupNorm = false)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _kernel = kernel;
         _stride = stride;
         _causal = causal;
@@ -159,7 +161,8 @@ internal sealed class StreamableConvTranspose1d<T>
 /// </summary>
 internal sealed class SeanetLstm<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<(LSTMCellLayer<T> Forward, LSTMCellLayer<T>? Backward)> _layers = new();
     private readonly int _dim;
 
@@ -167,7 +170,7 @@ internal sealed class SeanetLstm<T>
     public SeanetLstm(IEngine engine, int dim, int layers, bool bidirectional, List<LayerBase<T>> owner, bool halfWidth = false)
     {
         if (halfWidth && (!bidirectional || dim % 2 != 0)) throw new ArgumentException("A half-width LSTM is bidirectional over an even width.", nameof(halfWidth));
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = dim;
         _bidirectional = bidirectional;
         _halfWidth = halfWidth;
@@ -259,14 +262,15 @@ internal sealed class SeanetConfig
 /// </summary>
 internal sealed class SeanetResnetBlock<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly double _alpha;
     private readonly StreamableConv1d<T>[] _block;
     private readonly StreamableConv1d<T>? _shortcut;
 
     public SeanetResnetBlock(IEngine engine, SeanetConfig c, int dim, int dilation, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _alpha = c.EluAlpha;
         int hidden = dim / c.Compress;
         _block = new[]
@@ -311,7 +315,8 @@ internal static class SeanetOps
 /// </summary>
 internal sealed class SeanetEncoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SeanetConfig _c;
     private readonly StreamableConv1d<T> _first;
     private readonly List<(List<SeanetResnetBlock<T>> Blocks, StreamableConv1d<T> Down)> _stages = new();
@@ -320,7 +325,7 @@ internal sealed class SeanetEncoder<T>
 
     public SeanetEncoder(IEngine engine, SeanetConfig c, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = c;
         int mult = 1;
         _first = new StreamableConv1d<T>(engine, c.Channels, mult * c.Filters, c.KernelSize, 1, 1, c.Causal, c.Reflect, c.Normalization, owner, timeGroupNorm: c.TimeGroupNorm);
@@ -383,7 +388,8 @@ internal sealed class SeanetEncoder<T>
 /// </summary>
 internal sealed class SeanetDecoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SeanetConfig _c;
     private readonly StreamableConv1d<T> _first;
     private readonly SeanetLstm<T>? _lstm;
@@ -392,7 +398,7 @@ internal sealed class SeanetDecoder<T>
 
     public SeanetDecoder(IEngine engine, SeanetConfig c, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = c;
         int mult = 1 << c.Ratios.Length;
         _first = new StreamableConv1d<T>(engine, c.Dimension, mult * c.Filters, c.KernelSize, 1, 1, c.Causal, c.Reflect, c.Normalization, owner, timeGroupNorm: c.TimeGroupNorm);

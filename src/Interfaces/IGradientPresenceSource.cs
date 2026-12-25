@@ -12,3 +12,13 @@ internal interface IGradientPresenceSource
     /// </summary>
     IReadOnlyList<(int Length, bool HasGradient)>? LastGradientRuns { get; }
 }
+
+/// <summary>
+/// A model that can tell whether its last gradient call reached any weight at all. A gradient vector of zeros does not
+/// tell: the loss may not depend on the weights, or the model may be at a minimum.
+/// </summary>
+internal interface IGradientReachSource
+{
+    /// <summary>Null when the last call did not record it.</summary>
+    bool? LastGradientReachedAWeight { get; }
+}

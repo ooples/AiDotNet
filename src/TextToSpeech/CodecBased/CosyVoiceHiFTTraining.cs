@@ -17,7 +17,8 @@ internal sealed class CosyVoiceHiFTDiscriminators<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private const double Slope = 0.1;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _spectrogramChannels;
     private readonly HiFiGanDiscriminators<T> _periods;
     private readonly List<SpectrogramDiscriminator> _spectrograms = new();
@@ -26,7 +27,7 @@ internal sealed class CosyVoiceHiFTDiscriminators<T>
     public CosyVoiceHiFTDiscriminators(IEngine engine, int[]? periods = null, (int Fft, int Hop, int Window)[]? resolutions = null,
         int[]? periodChannels = null, int spectrogramChannels = 32)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _spectrogramChannels = Math.Max(1, spectrogramChannels);
         _periods = new HiFiGanDiscriminators<T>(engine, periods ?? new[] { 2, 3, 5, 7, 11 }, scales: 0, useScaleDiscriminator: false,
             periodChannels: periodChannels);
@@ -160,13 +161,14 @@ internal sealed class CosyVoiceHiFTDiscriminators<T>
 internal sealed class CosyVoiceHiFTLosses<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly DifferentiableMel<T> _mel;
 
     public CosyVoiceHiFTLosses(IEngine engine, int sampleRate, double melWeight = 45, double featureWeight = 2.0,
         double tprWeight = 1.0, double tprTau = 0.04, int melFft = 1024, int melHop = 256, int melWindow = 1024, int melBins = 80)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         // matcha's mel_spectrogram(n_fft 1024, 80 mels, hop 256, window 1024, fmin 0, fmax None = sr / 2, center False).
         _mel = new DifferentiableMel<T>(engine, sampleRate, melFft, melHop, melWindow, melBins, 0, sampleRate / 2.0);
         MelWeight = melWeight;

@@ -23,13 +23,14 @@ internal sealed class FireRedAsrLlmNetwork<T> : ILayerAliasOwner<T>
     // Qwen2-7B-Instruct's tokenizer with the release's added <speech> token (id 151646).
     private static readonly Lazy<QwenTokenizer> QwenText = new(() => QwenTokenizer.Qwen2(new[] { SpeechToken }));
     private const string SpeechToken = "<speech>";
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _llmWidth, _vocabulary;
 
     public FireRedAsrLlmNetwork(IEngine engine, ConformerAsrConfiguration encoder, int downsampleRate, LlamaConfiguration llm,
         List<LayerBase<T>> layers, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         if (downsampleRate < 1) throw new ArgumentOutOfRangeException(nameof(downsampleRate), "The adapter splices at least one frame.");
         DownsampleRate = downsampleRate;
         _llmWidth = llm.Hidden;

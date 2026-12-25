@@ -57,10 +57,7 @@
       ]
     },
     "lists": {
-      "proven": false,
-      "missing": [
-        "OptionsFidelityBaselines.cs: 1 for ClassifierOptions`1"
-      ]
+      "proven": true
     },
     "start": {
       "proven": false,

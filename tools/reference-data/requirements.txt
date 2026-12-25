@@ -15,6 +15,9 @@ tqdm==4.70.1
 torchaudio==2.11.0+cpu
 # CRAFT's VGG16-BN backbone (craft_reference.py): torchvision's release for torch 2.14.1.
 torchvision==0.29.1+cpu
+# GroundingDINO 1.5 Edge (grounding_dino_15_edge_reference.py) loads its backbone through timm.
+# VisionTransformer used by vision_tower_reference.py.
+timm==1.0.32
 # ChatTTS (chattts_reference.py): vector-quantize-pytorch as of ChatTTS's release (May 2024); later releases change FSQ.
 vector-quantize-pytorch==1.14.24
 einx==0.4.3

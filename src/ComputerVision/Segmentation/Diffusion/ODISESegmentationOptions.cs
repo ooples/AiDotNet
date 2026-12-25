@@ -26,7 +26,6 @@ public class ODISESegmentationOptions : SegmentationModelOptions
             throw new ArgumentNullException(nameof(other));
 
         Seed = other.Seed;
-        EncoderLayerCount = other.EncoderLayerCount;
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
@@ -138,6 +137,8 @@ public class ODISESegmentationOptions : SegmentationModelOptions
     public void Validate()
     {
         ValidateSegmentationCore();
+        if (double.IsNaN(MaxGradNorm) || double.IsInfinity(MaxGradNorm))
+            throw new ArgumentOutOfRangeException(nameof(MaxGradNorm), "MaxGradNorm must be finite.");
         if (DropRate != 0)
             throw new ArgumentException("ODISE applies no dropout: DropRate must be 0.", nameof(DropRate));
         if (ImageSize <= 0 || VaeBaseChannels <= 0 || UNetBaseChannels <= 0 || UNetAttentionHeads <= 0 || ContextDimension <= 0

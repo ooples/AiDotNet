@@ -89,7 +89,7 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     /// <summary>
     /// Random number generator for creating diverse decision trees.
     /// </summary>
-    private Random _random = null!;
+    private Random _random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
 
     /// <summary>
     /// Gets the number of decision trees in the ensemble.
@@ -289,7 +289,7 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
             return Engine.Divide(result0, sumWeights);
         }
 
-        var tasks = _ensemble.Select(treeWeight => Task.Run(() => treeWeight.Tree.Predict(input)));
+        var tasks = _ensemble.Select(treeWeight => ParallelProcessingHelper.Run(() => treeWeight.Tree.Predict(input)));
         var predictions = await ParallelProcessingHelper.ProcessTasksInParallel(tasks).ConfigureAwait(false);
 
         // Drucker's AdaBoost.R2 predicts the WEIGHTED MEDIAN of the regressors, weights log(1/beta): the smallest
@@ -494,7 +494,7 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     {
         var totalWeight = Engine.Sum(new Vector<T>(_ensemble.Select(e => e.Weight)));
 
-        var tasks = _ensemble.Select(treeWeight => Task.Run(() =>
+        var tasks = _ensemble.Select(treeWeight => ParallelProcessingHelper.Run(() =>
         {
             var (tree, weight) = treeWeight;
             var treeImportances = new Vector<T>(Enumerable.Range(0, numFeatures).Select(i => tree.GetFeatureImportance(i)));

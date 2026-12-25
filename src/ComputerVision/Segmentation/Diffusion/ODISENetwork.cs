@@ -172,7 +172,8 @@ internal sealed class ODISENetwork<T>
     private static readonly double[] ClipMean = { 0.48145466, 0.4578275, 0.40821073 };
     private static readonly double[] ClipStd = { 0.26862954, 0.26130258, 0.27577711 };
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly double _signalScale;
     private readonly double _noiseScale;
     private readonly List<(int Channels, int Stride)> _taps;
@@ -192,7 +193,7 @@ internal sealed class ODISENetwork<T>
         Random? trainingRandom = null)
     {
         Validate(configuration);
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Decoder.Backbone.Channels.Any(ch => ch != c.ProjectionDim))

@@ -156,52 +156,68 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
         _trees.Add(new DARTTree(NumOps.Zero) { IsConstant = true, ConstantValue = meanY });
         _treeWeights.Add(NumOps.One);
 
+        // The features by column with every column's rows in ascending order, sorted once for all trees, and what is
+        // left of the targets after the weighted answers of all trees so far.
+        var data = new TrainingColumns(DecisionTreeRegression<T>.ToColumns(x));
+        var residuals = DecisionTreeRegression<T>.ToDoubles(engine.Subtract(y, engine.Fill(n, meanY)));
+
         for (int iter = 0; iter < _options.NumberOfIterations; iter++)
         {
-            // Dropout: select trees to keep
-            var (droppedIndices, keptIndices) = SelectDroppedTrees(iter);
-
-            // Compute predictions from kept trees only
-            var droppedPredictions = ComputePartialPredictions(x, keptIndices, gates: null);
-
-            // Compute residuals (negative gradient for MSE)
-            var residuals = engine.Subtract(y, droppedPredictions);
+            // Dropout: the new tree is fitted to the residuals (negative gradient for MSE) without the dropped trees.
+            var droppedIndices = SelectDroppedTrees(iter);
+            foreach (int t in droppedIndices)
+            {
+                AddTreeAnswers(residuals, x, t, 1.0);
+            }
 
             // Sample features and data points
             var featureIndices = SampleFeatures();
             var sampleIndices = SampleData(n);
 
             // Fit new tree to residuals
-            var newTree = FitTree(x, residuals, sampleIndices, featureIndices, 0);
+            var newTree = FitTree(new TreeRows(data, sampleIndices, featureIndices), residuals, 0, sampleIndices.Length, 0);
 
-            // Normalize as the DART paper (Rashmi and Gilad-Bachrach 2015, section 2) and LightGBM do for Tree:
-            // the new tree approximates the k dropped trees together, so it gets lr / (k + 1) and every dropped tree
-            // is scaled by k / (k + 1). Forest follows XGBoost's normalize_type = "forest": the new tree gets
-            // lr / (1 + lr) and every dropped tree is scaled by 1 / (1 + lr). A round that drops nothing is plain
-            // boosting: the new tree gets lr.
+            // Normalize as XGBoost does. The new tree approximates what the k dropped trees gave together, but only the
+            // fraction lr of it is added, so Tree gives the new tree lr / (k + lr) and scales every dropped tree by
+            // k / (k + lr): the ensemble then keeps its size. The DART paper (Rashmi and Gilad-Bachrach 2015) has no
+            // learning rate; its 1 / (k + 1) and k / (k + 1) are this rule at lr = 1. Forest treats the dropped trees
+            // as one: lr / (1 + lr) and 1 / (1 + lr). A round that drops nothing is plain boosting: the new tree gets lr.
             int k = droppedIndices.Length;
             double lr = _options.LearningRate;
             double newWeight = lr;
             if (k > 0)
             {
-                if (_options.Normalization == DARTNormalization.Tree)
-                {
-                    ScaleTreeWeights(droppedIndices, NumOps.FromDouble(k / (k + 1.0)));
-                    newWeight = lr / (k + 1.0);
-                }
-                else
-                {
-                    ScaleTreeWeights(droppedIndices, NumOps.FromDouble(1.0 / (1.0 + lr)));
-                    newWeight = lr / (1.0 + lr);
-                }
+                double dropped = _options.Normalization == DARTNormalization.Forest ? 1.0 : k;
+                ScaleTreeWeights(droppedIndices, NumOps.FromDouble(dropped / (dropped + lr)));
+                newWeight = lr / (dropped + lr);
             }
 
             _trees.Add(newTree);
             _treeWeights.Add(NumOps.FromDouble(newWeight));
+
+            foreach (int t in droppedIndices)
+            {
+                AddTreeAnswers(residuals, x, t, -1.0);
+            }
+
+            AddTreeAnswers(residuals, x, _trees.Count - 1, -1.0);
         }
 
         RecordColumnSpreads(DecisionTreeRegression<T>.ToColumns(x));
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
+    }
+
+    // Adds sign times tree t's weighted answer for every training row to the values.
+    private void AddTreeAnswers(double[] values, Matrix<T> x, int t, double sign)
+    {
+        var tree = _trees[t];
+        double weight = sign * NumOps.ToDouble(_treeWeights[t]);
+        var answers = DecisionTreeRegression<T>.ToDoubles(
+            new Vector<T>(Enumerable.Range(0, values.Length).Select(i => PredictTree(tree, x, i, gates: null))));
+        for (int i = 0; i < values.Length; i++)
+        {
+            values[i] += weight * answers[i];
+        }
     }
 
     /// <summary>
@@ -226,7 +242,7 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <inheritdoc/>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
-        return await Task.Run(() => Predict(input)).ConfigureAwait(false);
+        return await ParallelProcessingHelper.Run(() => Predict(input)).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -270,44 +286,35 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// tree is dropped independently with its drop probability, unless the whole round skips dropout, which happens
     /// with probability <see cref="DARTOptions.SkipDropRate"/> (XGBoost and LightGBM skip_drop).
     /// </remarks>
-    private (int[] dropped, int[] kept) SelectDroppedTrees(int iteration)
+    private int[] SelectDroppedTrees(int iteration)
     {
-        var dropped = new List<int>();
-        var kept = new List<int> { 0 };
-
         if (iteration < _options.SkipDropoutIterations || _trees.Count <= 1)
         {
-            return ([], Enumerable.Range(0, _trees.Count).ToArray());
+            return [];
         }
 
         if (_options.SkipDropRate > 0 && _random.NextDouble() < _options.SkipDropRate)
         {
-            return ([], Enumerable.Range(0, _trees.Count).ToArray());
+            return [];
         }
 
+        var dropped = new List<int>();
         for (int t = 1; t < _trees.Count; t++)
         {
             double dropProb = GetDropProbability(t);
-
             if (_random.NextDouble() < dropProb)
             {
                 dropped.Add(t);
-            }
-            else
-            {
-                kept.Add(t);
             }
         }
 
         // OneDrop: ensure at least one boosted tree is dropped
         if (_options.OneDrop && dropped.Count == 0)
         {
-            int dropIdx = 1 + _random.Next(_trees.Count - 1);
-            dropped.Add(dropIdx);
-            kept.Remove(dropIdx);
+            dropped.Add(1 + _random.Next(_trees.Count - 1));
         }
 
-        return ([.. dropped], [.. kept]);
+        return [.. dropped];
     }
 
     /// <summary>
@@ -387,170 +394,211 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
     }
 
     /// <summary>
-    /// Fits a decision tree to the data.
+    /// Fits a decision tree to the rows at positions start to start + count - 1.
     /// </summary>
-    private DARTTree FitTree(Matrix<T> xData, Vector<T> y, int[] sampleIndices, int[] featureIndices, int depth)
+    private DARTTree FitTree(TreeRows rows, double[] y, int start, int count, int depth)
     {
-        // Check stopping conditions
-        if (depth >= _options.MaxDepth || sampleIndices.Length < _options.MinSamplesLeaf * 2)
+        double sum = 0.0;
+        for (int i = start; i < start + count; i++)
         {
-            return CreateLeaf(y, sampleIndices);
+            sum += y[rows.Rows[i]];
+        }
+
+        // Check stopping conditions
+        if (depth >= _options.MaxDepth || count < _options.MinSamplesLeaf * 2)
+        {
+            return CreateLeaf(sum, count);
         }
 
         // Find best split
-        var (bestFeature, bestThreshold, bestGain) = FindBestSplit(xData, y, sampleIndices, featureIndices);
-
-        T minGain = NumOps.FromDouble(_options.MinSplitGain);
-        if (bestFeature < 0 || NumOps.LessThan(bestGain, minGain))
+        var (feature, midpoint, gain) = FindBestSplit(rows, y, start, count, sum);
+        if (feature < 0 || gain < _options.MinSplitGain)
         {
-            return CreateLeaf(y, sampleIndices);
+            return CreateLeaf(sum, count);
         }
 
-        // Split data
-        var (leftIndices, rightIndices) = SplitData(xData, sampleIndices, bestFeature, bestThreshold);
-
-        if (leftIndices.Length < _options.MinSamplesLeaf || rightIndices.Length < _options.MinSamplesLeaf)
+        // Split with the threshold as the tree stores it, so training and prediction send a row the same way.
+        T threshold = NumOps.FromDouble(midpoint);
+        int leftCount = rows.CountLeft(feature, NumOps.ToDouble(threshold), start, count);
+        if (leftCount < Math.Max(1, _options.MinSamplesLeaf) || count - leftCount < Math.Max(1, _options.MinSamplesLeaf))
         {
-            return CreateLeaf(y, sampleIndices);
+            return CreateLeaf(sum, count);
         }
 
-        // Recursively build subtrees
-        var leftChild = FitTree(xData, y, leftIndices, featureIndices, depth + 1);
-        var rightChild = FitTree(xData, y, rightIndices, featureIndices, depth + 1);
+        rows.Partition(start, count, leftCount);
+        var leftChild = FitTree(rows, y, start, leftCount, depth + 1);
+        var rightChild = FitTree(rows, y, start + leftCount, count - leftCount, depth + 1);
 
         return new DARTTree(NumOps.Zero)
         {
             IsLeaf = false,
-            SplitFeature = bestFeature,
-            SplitThreshold = bestThreshold,
+            SplitFeature = feature,
+            SplitThreshold = threshold,
             Left = leftChild,
             Right = rightChild
         };
     }
 
     /// <summary>
-    /// Creates a leaf node.
+    /// Creates a leaf node: the mean of its rows, shrunk by the L2 regularization.
     /// </summary>
-    private DARTTree CreateLeaf(Vector<T> y, int[] indices)
+    private DARTTree CreateLeaf(double sum, int count)
     {
-        T sum = indices.Length == 0
-            ? NumOps.Zero
-            : AiDotNetEngine.Current.Sum(RegressionEngineOps.Gather(y, indices));
-
-        T mean;
-        // Apply L2 regularization
-        if (_options.L2Regularization > 0)
-        {
-            mean = NumOps.Divide(sum, NumOps.FromDouble(indices.Length + _options.L2Regularization));
-        }
-        else
-        {
-            mean = NumOps.Divide(sum, NumOps.FromDouble(indices.Length));
-        }
-
+        double l2 = _options.L2Regularization > 0 ? _options.L2Regularization : 0.0;
         return new DARTTree(NumOps.Zero)
         {
             IsLeaf = true,
-            LeafValue = mean
+            LeafValue = NumOps.FromDouble(sum / (count + l2))
         };
     }
 
     /// <summary>
-    /// Finds the best split for a node.
+    /// Finds the split with the largest drop in squared error; the first one wins a tie. The threshold is the midpoint
+    /// of the two values around the split. Feature -1 when no split is allowed.
     /// </summary>
-    private (int feature, T threshold, T gain) FindBestSplit(
-        Matrix<T> xData, Vector<T> y, int[] indices, int[] featureIndices)
+    private (int Feature, double Threshold, double Gain) FindBestSplit(TreeRows rows, double[] y, int start, int count, double sum)
     {
-        var engine = AiDotNetEngine.Current;
-        int count = indices.Length;
-        if (count < 2)
+        int bestFeature = -1;
+        double bestThreshold = 0.0;
+        double bestGain = double.NegativeInfinity;
+        int minLeaf = Math.Max(1, _options.MinSamplesLeaf);
+        double parent = sum * sum / count;
+        for (int f = 0; f < rows.Features.Length; f++)
         {
-            return (-1, NumOps.Zero, NumOps.MinValue);
-        }
-
-        T epsilon = NumOps.FromDouble(1e-10);
-
-        // Compute current node's MSE
-        var nodeY = RegressionEngineOps.Gather(y, indices);
-        T totalSum = engine.Sum(nodeY);
-        T totalSumSq = engine.DotProduct(nodeY, nodeY);
-        T nT = NumOps.FromDouble(count);
-        T totalMse = NumOps.Subtract(totalSumSq, NumOps.Divide(NumOps.Multiply(totalSum, totalSum), nT));
-
-        // Split position s (1..count-1) puts the first s sorted samples left.
-        int splits = count - 1;
-        var allowed = new bool[splits];
-        for (int s = 1; s <= splits; s++)
-        {
-            // Skip if below minimum samples
-            allowed[s - 1] = s >= _options.MinSamplesLeaf && count - s >= _options.MinSamplesLeaf;
-        }
-
-        var leftN = engine.TensorCumSum(Tensor<T>.FromVector(engine.Fill(splits, NumOps.One)), 0).ToVector();
-        var rightN = engine.Subtract(engine.Fill(splits, nT), leftN);
-
-        var candidateFeatures = new List<int>();
-        var candidateGains = new List<T>();
-        var candidateThresholds = new List<T>();
-        foreach (int f in featureIndices)
-        {
-            // Sort indices by feature value
-            var nodeFeature = RegressionEngineOps.Gather(engine.GetColumn(xData, f), indices);
-            var order = RegressionEngineOps.StableAscendingOrder(nodeFeature);
-            var sortedFeature = RegressionEngineOps.Gather(nodeFeature, order);
-            var sortedY = RegressionEngineOps.Gather(nodeY, order);
-
-            var leftSum = RegressionEngineOps.SplitPrefixSums(sortedY);
-            var leftSumSq = RegressionEngineOps.SplitPrefixSums(engine.Multiply(sortedY, sortedY));
-            var rightSum = engine.Subtract(engine.Fill(splits, totalSum), leftSum);
-            var rightSumSq = engine.Subtract(engine.Fill(splits, totalSumSq), leftSumSq);
-
-            var leftMse = engine.Subtract(leftSumSq, engine.Divide(engine.Multiply(leftSum, leftSum), leftN));
-            var rightMse = engine.Subtract(rightSumSq, engine.Divide(engine.Multiply(rightSum, rightSum), rightN));
-            var gains = engine.Subtract(engine.Fill(splits, totalMse), engine.Add(leftMse, rightMse));
-
-            // Skip if same feature value as next point (|x[s] - x[s-1]| < epsilon)
-            var gaps = engine.Abs(engine.Subtract(RegressionEngineOps2.Slice(sortedFeature, 1, splits), sortedFeature.GetSubVector(0, splits)));
-            var distinct = engine.ScalarMinusTensor(NumOps.One, engine.TensorLessThan(Tensor<T>.FromVector(gaps), epsilon));
-
-            var (index, gain, threshold) = RegressionEngineOps.BestSortedSplit(gains, distinct, allowed, sortedFeature);
-            if (index >= 0)
+            var values = rows.Columns[rows.Features[f]];
+            var order = rows.Orders[f];
+            double leftSum = 0.0;
+            for (int left = 1; left <= count - minLeaf; left++)
             {
-                candidateFeatures.Add(f);
-                candidateGains.Add(gain);
-                candidateThresholds.Add(threshold);
+                int row = order[start + left - 1];
+                leftSum += y[row];
+                if (left < minLeaf)
+                {
+                    continue;
+                }
+
+                // No split between two equal values, nor next to a missing one.
+                double value = values[row];
+                double next = values[order[start + left]];
+                if (!(Math.Abs(next - value) >= 1e-10))
+                {
+                    continue;
+                }
+
+                double rightSum = sum - leftSum;
+                double gain = leftSum * leftSum / left + rightSum * rightSum / (count - left) - parent;
+                if (gain > bestGain)
+                {
+                    bestGain = gain;
+                    bestFeature = rows.Features[f];
+                    bestThreshold = (value + next) / 2.0;
+                }
             }
         }
 
-        if (candidateFeatures.Count == 0)
-        {
-            return (-1, NumOps.Zero, NumOps.MinValue);
-        }
-
-        // The first feature with the largest gain wins (strictly-greater sweep order).
-        int best = RegressionEngineOps.ArgMaxFirst(candidateGains);
-        return (candidateFeatures[best], candidateThresholds[best], candidateGains[best]);
+        return (bestFeature, bestThreshold, bestGain);
     }
 
     /// <summary>
-    /// Splits data based on a feature and threshold.
+    /// The training features by column, with the rows of every column in ascending order of its values (missing first).
     /// </summary>
-    private (int[] left, int[] right) SplitData(Matrix<T> xData, int[] indices, int feature, T threshold)
+    private sealed class TrainingColumns
     {
-        if (indices.Length == 0)
+        public TrainingColumns(double[][] columns)
         {
-            return ([], []);
+            Columns = columns;
+            Orders = new int[columns.Length][];
+            for (int f = 0; f < columns.Length; f++)
+            {
+                var values = columns[f];
+                Orders[f] = Enumerable.Range(0, values.Length).OrderBy(i => values[i]).ToArray();
+            }
         }
 
-        // Left keeps everything that is not greater than the threshold (NaN included).
-        var engine = AiDotNetEngine.Current;
-        var values = RegressionEngineOps.Gather(engine.GetColumn(xData, feature), indices);
-        var rightMask = engine.TensorGreaterThan(Tensor<T>.FromVector(values), threshold);
-        var leftMask = engine.ScalarMinusTensor(NumOps.One, rightMask);
-        var left = RegressionEngineOps.NonzeroIndices(leftMask);
-        var right = RegressionEngineOps.NonzeroIndices(rightMask);
+        public double[][] Columns { get; }
 
-        return (left.Select(position => indices[position]).ToArray(), right.Select(position => indices[position]).ToArray());
+        public int[][] Orders { get; }
+    }
+
+    /// <summary>
+    /// The rows of one tree while it grows. A node owns the same range of positions in the row list and in every
+    /// feature's sorted list, so a split moves rows but never sorts again.
+    /// </summary>
+    private sealed class TreeRows
+    {
+        private readonly bool[] _goesRight;
+        private readonly int[] _scratch;
+
+        public TreeRows(TrainingColumns data, int[] sample, int[] features)
+        {
+            Columns = data.Columns;
+            Features = features;
+            Rows = (int[])sample.Clone();
+            _scratch = new int[sample.Length];
+
+            int total = data.Orders.Length == 0 ? 0 : data.Orders[0].Length;
+            _goesRight = new bool[total];
+            var sampled = new bool[total];
+            foreach (int row in sample)
+            {
+                sampled[row] = true;
+            }
+
+            Orders = new int[features.Length][];
+            for (int f = 0; f < features.Length; f++)
+            {
+                var all = data.Orders[features[f]];
+                Orders[f] = sample.Length == total ? (int[])all.Clone() : Array.FindAll(all, row => sampled[row]);
+            }
+        }
+
+        public double[][] Columns { get; }
+
+        public int[] Features { get; }
+
+        public int[] Rows { get; }
+
+        public int[][] Orders { get; }
+
+        /// <summary>Marks the side of every row of a node and counts the left ones: everything not above the threshold.</summary>
+        public int CountLeft(int feature, double threshold, int start, int count)
+        {
+            var values = Columns[feature];
+            int left = 0;
+            for (int i = start; i < start + count; i++)
+            {
+                int row = Rows[i];
+                bool right = values[row] > threshold;
+                _goesRight[row] = right;
+                if (!right) left++;
+            }
+
+            return left;
+        }
+
+        /// <summary>Moves a node's left rows before its right rows in every list, both in their old order.</summary>
+        public void Partition(int start, int count, int leftCount)
+        {
+            Partition(Rows, start, count, leftCount);
+            foreach (var order in Orders)
+            {
+                Partition(order, start, count, leftCount);
+            }
+        }
+
+        private void Partition(int[] list, int start, int count, int leftCount)
+        {
+            int left = start;
+            int right = 0;
+            for (int i = start; i < start + count; i++)
+            {
+                int row = list[i];
+                if (_goesRight[row]) _scratch[right++] = row;
+                else list[left++] = row;
+            }
+
+            Array.Copy(_scratch, 0, list, start + leftCount, right);
+        }
     }
 
     /// <summary>

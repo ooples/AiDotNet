@@ -59,13 +59,8 @@ public class StartupModel
     /// that allocates KV memory in fixed-size blocks. Only takes effect when
     /// <see cref="EnableTextGeneration"/> is <c>true</c>.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This is the industry-standard high-throughput serving default, so it is <c>true</c> out of the
-    /// box — paged KV cache is wired transparently with no configuration required. Set to <c>false</c>
-    /// only to force the traditional contiguous KV cache (e.g. for debugging or memory-tiny models).
-    /// </para>
-    /// </remarks>
+    /// <remarks>Incremental text generation requires a paged cache. Startup rejects <c>false</c>
+    /// when <see cref="EnableTextGeneration"/> is enabled.</remarks>
     public bool EnablePagedKvCache { get; set; } = true;
 
     /// <summary>
@@ -74,5 +69,19 @@ public class StartupModel
     /// blocks reduce internal fragmentation, larger blocks reduce block-table overhead.
     /// </summary>
     public int PagedKvCacheBlockSize { get; set; } = 16;
+
+    /// <summary>
+    /// Gets or sets an optional tokenizer source (a local directory/file such as <c>tokenizer.json</c>
+    /// under the model directory, or a HuggingFace model id). When set, a tokenizer is loaded and
+    /// registered for this model at startup so it can be served via the OpenAI- and Anthropic-compatible
+    /// endpoints (<c>/v1/chat/completions</c>, <c>/v1/completions</c>, <c>/v1/messages</c>).
+    /// </summary>
+    public string? TokenizerPath { get; set; }
+
+    /// <summary>
+    /// Overrides tokenizer template detection for the OpenAI and Anthropic chat endpoints.
+    /// Use <c>chatml</c>, <c>llama3</c> or <c>legacy</c>. Unsupported templates fail startup.
+    /// </summary>
+    public string? ChatTemplate { get; set; }
 }
 

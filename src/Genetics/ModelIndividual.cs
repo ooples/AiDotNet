@@ -64,9 +64,13 @@ public class ModelIndividual<T, TInput, TOutput, TGene> :
 {
     private List<TGene> _genes = new List<TGene>();
     private T _fitness;
-    private IFullModel<T, TInput, TOutput> _innerModel;
+    private IFullModel<T, TInput, TOutput>? _innerModel;
     private readonly Func<ICollection<TGene>, IFullModel<T, TInput, TOutput>> _modelFactory;
     private static readonly INumericOperations<T> _numOps = MathHelper.GetNumericOperations<T>();
+
+    // Built from the genes when it is first used: selection, crossover and mutation copy individuals many times, and most
+    // of those copies are never asked for a prediction.
+    private IFullModel<T, TInput, TOutput> InnerModel => _innerModel ??= _modelFactory(_genes);
 
     /// <summary>
     /// Creates a new model individual with the specified genes and model factory.
@@ -79,7 +83,6 @@ public class ModelIndividual<T, TInput, TOutput, TGene> :
     {
         _genes = [.. genes];
         _modelFactory = modelFactory;
-        _innerModel = _modelFactory(_genes);
         _fitness = _numOps.Zero;
     }
 
@@ -119,8 +122,7 @@ public class ModelIndividual<T, TInput, TOutput, TGene> :
     public void SetGenes(ICollection<TGene> genes)
     {
         _genes = [.. genes];
-        // Recreate the model with the new genes
-        _innerModel = _modelFactory(_genes);
+        _innerModel = null;
     }
 
     /// <summary>
@@ -180,7 +182,7 @@ public class ModelIndividual<T, TInput, TOutput, TGene> :
     /// <returns>The predicted output.</returns>
     public TOutput Predict(TInput input)
     {
-        return _innerModel.Predict(input);
+        return InnerModel.Predict(input);
     }
 
     /// <summary>
@@ -189,7 +191,7 @@ public class ModelIndividual<T, TInput, TOutput, TGene> :
     /// <returns>The model metadata.</returns>
     public ModelMetadata<T> GetMetaData()
     {
-        return _innerModel.GetModelMetadata();
+        return InnerModel.GetModelMetadata();
     }
 
     /// <summary>
@@ -198,7 +200,7 @@ public class ModelIndividual<T, TInput, TOutput, TGene> :
     /// <returns>The model parameters as a vector.</returns>
     public Vector<T> GetParameters()
     {
-        return InterfaceGuard.Parameterizable(_innerModel).GetParameters();
+        return InterfaceGuard.Parameterizable(InnerModel).GetParameters();
     }
 
     /// <summary>
@@ -207,7 +209,7 @@ public class ModelIndividual<T, TInput, TOutput, TGene> :
     /// <param name="parameters">The new parameters.</param>
     public void UpdateParameters(Vector<T> parameters)
     {
-        _innerModel = InterfaceGuard.Parameterizable(_innerModel).WithParameters(parameters);
+        _innerModel = InterfaceGuard.Parameterizable(InnerModel).WithParameters(parameters);
     }
 
     /// <summary>
@@ -217,7 +219,7 @@ public class ModelIndividual<T, TInput, TOutput, TGene> :
     /// <returns>A new model with the specified parameters.</returns>
     public IFullModel<T, TInput, TOutput> WithParameters(Vector<T> parameters)
     {
-        var newModel = InterfaceGuard.Parameterizable(_innerModel).WithParameters(parameters);
+        var newModel = InterfaceGuard.Parameterizable(InnerModel).WithParameters(parameters);
 
         return new ModelIndividual<T, TInput, TOutput, TGene>(
             newModel,
@@ -234,7 +236,7 @@ public class ModelIndividual<T, TInput, TOutput, TGene> :
         ModelPersistenceGuard.EnforceBeforeSerialize();
         using (ModelPersistenceGuard.InternalOperation())
         {
-            return _innerModel.Serialize();
+            return InnerModel.Serialize();
         }
     }
 
@@ -247,47 +249,47 @@ public class ModelIndividual<T, TInput, TOutput, TGene> :
         ModelPersistenceGuard.EnforceBeforeDeserialize();
         using (ModelPersistenceGuard.InternalOperation())
         {
-            _innerModel.Deserialize(data);
+            InnerModel.Deserialize(data);
         }
     }
 
     /// <inheritdoc />
     public void Train(TInput input, TOutput expectedOutput)
     {
-        _innerModel.Train(input, expectedOutput);
+        InnerModel.Train(input, expectedOutput);
     }
 
     /// <inheritdoc />
     public ModelMetadata<T> GetModelMetadata()
     {
-        return _innerModel.GetModelMetadata();
+        return InnerModel.GetModelMetadata();
     }
 
     public IEnumerable<int> GetActiveFeatureIndices()
     {
-        return InterfaceGuard.FeatureAware(_innerModel).GetActiveFeatureIndices();
+        return InterfaceGuard.FeatureAware(InnerModel).GetActiveFeatureIndices();
     }
 
     /// <inheritdoc />
     public virtual Dictionary<string, T> GetFeatureImportance()
     {
-        return _innerModel.GetFeatureImportance();
+        return InnerModel.GetFeatureImportance();
     }
 
     public virtual void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
     {
-        InterfaceGuard.FeatureAware(_innerModel).SetActiveFeatureIndices(featureIndices);
+        InterfaceGuard.FeatureAware(InnerModel).SetActiveFeatureIndices(featureIndices);
     }
 
     public bool IsFeatureUsed(int featureIndex)
     {
-        return InterfaceGuard.FeatureAware(_innerModel).IsFeatureUsed(featureIndex);
+        return InterfaceGuard.FeatureAware(InnerModel).IsFeatureUsed(featureIndex);
     }
 
     /// <inheritdoc />
     public IFullModel<T, TInput, TOutput> DeepCopy()
     {
-        var copiedInner = _innerModel.DeepCopy();
+        var copiedInner = InnerModel.DeepCopy();
         // Deep copy genes where possible
         var clonedGenes = new List<TGene>(_genes.Count);
         foreach (var gene in _genes)
@@ -306,7 +308,7 @@ public class ModelIndividual<T, TInput, TOutput, TGene> :
 
     IFullModel<T, TInput, TOutput> ICloneable<IFullModel<T, TInput, TOutput>>.Clone()
     {
-        var cloned = _innerModel.Clone();
+        var cloned = InnerModel.Clone();
         // Deep copy genes where possible
         var clonedGenes = new List<TGene>(_genes.Count);
         foreach (var gene in _genes)
@@ -326,14 +328,14 @@ public class ModelIndividual<T, TInput, TOutput, TGene> :
     /// <inheritdoc />
     public virtual void SetParameters(Vector<T> parameters)
     {
-        _innerModel = InterfaceGuard.Parameterizable(_innerModel).WithParameters(parameters);
+        _innerModel = InterfaceGuard.Parameterizable(InnerModel).WithParameters(parameters);
         _parameterCountCache = null; // invalidate cache
     }
 
     private int? _parameterCountCache;
     /// <inheritdoc />
     public virtual long ParameterCount
-        => _parameterCountCache ??= InterfaceGuard.Parameterizable(_innerModel).GetParameters()?.Length ?? 0;
+        => _parameterCountCache ??= InterfaceGuard.Parameterizable(InnerModel).GetParameters()?.Length ?? 0;
 
     /// <inheritdoc/>
     public virtual bool SupportsParameterInitialization => ParameterCount > 0;
@@ -385,14 +387,14 @@ public class ModelIndividual<T, TInput, TOutput, TGene> :
     /// <summary>
     /// Gets the default loss function for gradient computation by delegating to the inner model.
     /// </summary>
-    public ILossFunction<T> DefaultLossFunction => _innerModel.DefaultLossFunction;
+    public ILossFunction<T> DefaultLossFunction => InnerModel.DefaultLossFunction;
 
     /// <summary>
     /// Computes gradients by delegating to the inner model.
     /// </summary>
     public Vector<T> ComputeGradients(TInput input, TOutput target, ILossFunction<T>? lossFunction = null)
     {
-        return InterfaceGuard.GradientComputable(_innerModel).ComputeGradients(input, target, lossFunction);
+        return InterfaceGuard.GradientComputable(InnerModel).ComputeGradients(input, target, lossFunction);
     }
 
     /// <summary>
@@ -400,7 +402,7 @@ public class ModelIndividual<T, TInput, TOutput, TGene> :
     /// </summary>
     public void ApplyGradients(Vector<T> gradients, T learningRate)
     {
-        InterfaceGuard.GradientComputable(_innerModel).ApplyGradients(gradients, learningRate);
+        InterfaceGuard.GradientComputable(InnerModel).ApplyGradients(gradients, learningRate);
     }
 
     /// <summary>
@@ -408,7 +410,7 @@ public class ModelIndividual<T, TInput, TOutput, TGene> :
     /// </summary>
     public void SaveState(Stream stream)
     {
-        _innerModel.SaveState(stream);
+        InnerModel.SaveState(stream);
     }
 
     /// <summary>
@@ -416,7 +418,7 @@ public class ModelIndividual<T, TInput, TOutput, TGene> :
     /// </summary>
     public void LoadState(Stream stream)
     {
-        _innerModel.LoadState(stream);
+        InnerModel.LoadState(stream);
     }
 
 

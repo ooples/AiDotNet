@@ -10,12 +10,13 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TextToSpeech;
 using AiDotNet.TextToSpeech.CodecBased;
+using AiDotNet.Tokenization.Algorithms;
 using Xunit;
 
 namespace AiDotNet.Tests.TextToSpeech;
 
 /// <summary>
-/// Orpheus against its release: Llama 3 / Orpheus tokenization (tools/reference-data/llama3_tokenizer_resources.py), the
+/// Orpheus against its release: Llama 3 / Orpheus tokenization (tools/reference-data/orpheus_tokenizer_reference.py), the
 /// notebook's training sequences, the package's prompts and streaming windows (tools/reference-data/orpheus_reference.py),
 /// and a tiny model's synthesis and training step.
 /// </summary>
@@ -34,38 +35,102 @@ public class OrpheusTTSModelTests
 
     private static string? Voice(JsonElement e) => e.GetProperty("voice").ValueKind == JsonValueKind.Null ? null : e.GetProperty("voice").GetString();
 
+    // canopylabs/orpheus-3b-0.1-ft's tokenizer.json, where AIDOTNET_TOKENIZER_DIR has it as orpheus/tokenizer.json.
+    private static ByteLevelBpeTokenizer ReleaseTokenizer()
+    {
+        var path = SmallLlamaTokenizer.ReleaseFile("orpheus/tokenizer.json");
+        Skip.If(path is null, "Set AIDOTNET_TOKENIZER_DIR to a directory containing orpheus/tokenizer.json.");
+        return ByteLevelBpeTokenizer.FromJson(File.ReadAllText(path!));
+    }
+
     [Fact(Timeout = 120000)]
+    public async Task PromptAndTrainingSequence_WrapTheText()
+    {
+        await Task.Yield();
+        var tokenizer = SmallLlamaTokenizer.OrpheusTokenizer;
+        var text = tokenizer.Encode("tara: Hello there.");
+        var human = new[] { OrpheusTokens.StartOfHuman, 128000 }.Concat(text)
+            .Concat(new[] { OrpheusTokens.EndOfText, OrpheusTokens.EndOfHuman, OrpheusTokens.StartOfAi, OrpheusTokens.StartOfSpeech }).ToArray();
+        Assert.Equal(new[] { 128000 }.Concat(human), OrpheusTokens.Prompt(tokenizer, "Hello there.", "tara"));
+        Assert.Equal(new[] { 128000 }.Concat(human), OrpheusTokens.Prompt(text));
+        var frame = new[] { 1, 2, 3, 4, 5, 6, 7 };
+        Assert.Equal(human.Concat(frame.Select((code, slot) => 128266 + 4096 * slot + code)).Concat(new[] { OrpheusTokens.EndOfSpeech, OrpheusTokens.EndOfAi }),
+            OrpheusTokens.TrainingSequence(tokenizer, "Hello there.", "tara", new[] { frame }));
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task WithoutATokenizer_TextGivesAClearError_AndTokenIdsWorkWithoutAVoice()
+    {
+        await Task.Yield();
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1) { RandomSeed = 3 };
+        using var voiced = new OrpheusTTS<double>(architecture, TinyOptions());
+        var tokenizer = SmallLlamaTokenizer.OrpheusTokenizer;
+        var ids = tokenizer.Encode("Hello there.");
+        var input = new Tensor<double>(new[] { ids.Length }, new Vector<double>(ids.Select(id => (double)id).ToArray()));
+        foreach (var act in new Action[] { () => voiced.Synthesize("Hello."), () => voiced.Predict(input) })
+        {
+            string message = Assert.Throws<InvalidOperationException>(act).Message;
+            Assert.Contains("LoadTokenizer", message);
+            Assert.Contains("tokenizer.json of canopylabs/orpheus-3b-0.1-ft", message);
+        }
+        var options = TinyOptions();
+        options.Voice = null;
+        using var model = new OrpheusTTS<double>(architecture, options);
+        var audio = model.Predict(input).ToArray();
+        Assert.NotEmpty(audio);
+        Assert.Equal(CreateModel(options).Synthesize("Hello there.").ToArray(), audio);
+        Assert.Throws<InvalidDataException>(() => model.LoadTokenizer(SmallLlamaTokenizer.CsmPath));
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task LoadedTokenizer_IsClonedAndSavedWithTheModel()
+    {
+        await Task.Yield();
+        using var model = CreateModel();
+        var expected = model.Synthesize("Hello there.").ToArray();
+        using var clone = Assert.IsType<OrpheusTTS<double>>(model.Clone());
+        Assert.Equal(expected, clone.Synthesize("Hello there.").ToArray());
+        using var restored = new OrpheusTTS<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+            inputSize: 1, outputSize: 1), TinyOptions());
+        restored.Deserialize(model.Serialize());
+        Assert.Equal(expected, restored.Synthesize("Hello there.").ToArray());
+    }
+
+    [SkippableFact(Timeout = 120000)]
     public async Task Tokenizer_MatchesOrpheus()
     {
         await Task.Yield();
+        var tokenizer = ReleaseTokenizer();
         foreach (var c in Load("llama3_tokenizer_reference.json").GetProperty("cases").EnumerateArray())
         {
             var text = c.GetProperty("text").GetString() ?? "";
-            var actual = new[] { 128000 }.Concat(OrpheusTokens.Tokenizer.Encode(text)).ToArray();
+            var actual = new[] { 128000 }.Concat(tokenizer.Encode(text)).ToArray();
             Assert.Equal(Ints(c.GetProperty("ids")), actual);
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [SkippableFact(Timeout = 120000)]
     public async Task TrainingSequences_MatchTheNotebook()
     {
         await Task.Yield();
+        var tokenizer = ReleaseTokenizer();
         foreach (var c in Load("orpheus_reference.json").GetProperty("training").EnumerateArray())
         {
             var codes = c.GetProperty("codes").EnumerateArray().Select(Ints).ToArray();
             var frames = OrpheusTokens.RemoveDuplicateFrames(OrpheusTokens.Frames(codes));
             Assert.True(frames.Count < codes[0].Length, "the case should drop a repeated frame");
-            var ids = OrpheusTokens.TrainingSequence(OrpheusTokens.Tokenizer, c.GetProperty("text").GetString() ?? "", Voice(c), frames);
+            var ids = OrpheusTokens.TrainingSequence(tokenizer, c.GetProperty("text").GetString() ?? "", Voice(c), frames);
             Assert.Equal(Ints(c.GetProperty("ids")), ids);
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [SkippableFact(Timeout = 120000)]
     public async Task Prompts_MatchThePackage()
     {
         await Task.Yield();
+        var tokenizer = ReleaseTokenizer();
         foreach (var c in Load("orpheus_reference.json").GetProperty("prompts").EnumerateArray())
-            Assert.Equal(Ints(c.GetProperty("ids")), OrpheusTokens.Prompt(OrpheusTokens.Tokenizer, c.GetProperty("text").GetString() ?? "", Voice(c)));
+            Assert.Equal(Ints(c.GetProperty("ids")), OrpheusTokens.Prompt(tokenizer, c.GetProperty("text").GetString() ?? "", Voice(c)));
     }
 
     [Fact(Timeout = 120000)]
@@ -107,10 +172,10 @@ public class OrpheusTTSModelTests
         ConstrainToAudioTokens = true, CodecEncoderDim = 2, CodecDecoderDim = 32, CodecCodebookDim = 2, LearningRate = 1e-3,
     };
 
-    private static OrpheusTTS<double> CreateModel(OrpheusTTSOptions? options = null) => new(
+    private static OrpheusTTS<double> CreateModel(OrpheusTTSOptions? options = null) => SmallLlamaTokenizer.Load(new OrpheusTTS<double>(
         new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1)
         { RandomSeed = 3 },
-        options ?? TinyOptions());
+        options ?? TinyOptions()));
 
     private static Tensor<double> Recording(int n) =>
         new(new[] { n }, new Vector<double>(Enumerable.Range(0, n).Select(i => 0.3 * Math.Sin(0.02 * i) + 0.1 * Math.Sin(0.11 * i)).ToArray()));

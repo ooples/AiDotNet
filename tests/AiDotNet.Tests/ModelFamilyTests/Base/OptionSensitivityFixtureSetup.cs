@@ -13,7 +13,7 @@ internal static class OptionSensitivityFixtureSetup
         "DurationMode" or "DurationSteps" or "DurationGuidance" or "DurationHeads";
 
     private static bool IsMaskGctSamplingOption(string option) => option is
-        "TextToSemanticSteps" or "TextToSemanticTemperature" or "SemanticToAcousticTemperature" or "SamplingSeed";
+        "TextToSemanticSteps" or "TextToSemanticTemperature" or "SemanticToAcousticTemperature" or "SemanticToAcousticSteps" or "SamplingSeed";
 
     internal static (int[] Semantic, int[,]? Acoustic) MaskGctSampling<T>(
         AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> mask, bool includeAcoustic)
@@ -91,6 +91,7 @@ internal static class OptionSensitivityFixtureSetup
     internal static string ControlGroup<T>(INeuralNetworkModel<T> network, string option)
         => ForecasterOptionFixture.ControlGroup(network, option) is { Length: > 0 } forecaster ? forecaster
             : UsesT5Tokenization(network, option) ? "t5-tokenization"
+            : option == CustomLayerRole ? "custom-layer-role"
             : network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> && DevaOptionFixture.Handles(option) ? "deva-video-" + option
             : TtsMelOptionFixture.Handles(network, option) ? "tts-mel-" + option
             : network is AiDotNet.TextToSpeech.Classic.ProDiff<T> && option == "CosineScheduleOffset" ? "prodiff-cosine"
@@ -196,10 +197,11 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.Audio.Generation.AudioLM<T> && option is "SemanticCropSeconds" or "CoarseCropSeconds" or "FineCropSeconds" ? "audiolm-stage-crop"
             : network is AiDotNet.Audio.Generation.AudioLM<T> && option is "SemanticTemperature" or "CoarseTemperature" or "FineTemperature" or "Seed" ? "audiolm-code-sampling"
             : network is AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T> && option == "EndLearningRate" ? "chronos-bolt-decay"
-            : network is AiDotNet.TextToSpeech.CodecBased.FishSpeechBase<T> && option == "ContextLength" ? "fish-history"
+            : network is AiDotNet.TextToSpeech.CodecBased.FishSpeechV15<T> && option == "ContextLength" ? "fish-history"
             : network is AiDotNet.TextToSpeech.CodecBased.FishSpeechBase<T> && IsFishScheduleOption(option) ? "fish-training-schedule"
             : network is AiDotNet.Audio.Effects.DAC<T> && option == "QuantizerDropout" ? "dac-quantizer-dropout"
             : network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> && option == "SemanticToAcousticTemperature" ? "maskgct-acoustic-temperature"
+            : network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> && option == "SemanticToAcousticSteps" ? "maskgct-acoustic-steps"
             : network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> && IsMaskGctSamplingOption(option) ? "maskgct-token-sampling"
             : network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> && option == "DurationGuidance" ? "maskgct-prompted-duration"
 
@@ -210,6 +212,8 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.Audio.Speaker.CAMPlusPlus<T> && option is "FrameShiftMilliseconds" or "FrameLengthMilliseconds" ? "cam-audio-frontend"
             : network is AiDotNet.VisionLanguage.Grounding.GLaMM<T> && option == "RegionGroupNormGroups" ? "glamm-region-conversation"
             : network is AiDotNet.VisionLanguage.Grounding.GLaMM<T> && option == "TokenizerPieces" ? "glamm-unloaded-tokenizer"
+            : network is AiDotNet.VisionLanguage.ThreeD.PointLLM<T> && option == "VocabSize" ? "pointllm-unloaded-tokenizer"
+            : network is AiDotNet.VisionLanguage.ThreeD.PointLLM<T> && option == "MaxGenerationLength" ? "pointllm-answer"
             : network is AiDotNet.TextToSpeech.Latest.IndexTTS2<T> && option is "EmotionGroupSizes" or "EmotionMode" ? "index-emotion-table"
             : network is AiDotNet.TextToSpeech.Latest.IndexTTS2<T> && option == "LatentFusionProbability" ? "index-latent-fusion"
             : network is AiDotNet.TextToSpeech.Latest.IndexTTS2<T> && IsIndexFlowOption(option) ? "index-semantic-to-mel"
@@ -479,26 +483,24 @@ internal static class OptionSensitivityFixtureSetup
     {
         uncustomizedFallback = false;
         if (ForecasterOptionFixture.Observe(network, option) is long forecasterObservation) return forecasterObservation;
-        if (network is AiDotNet.Audio.Foundations.Wav2Vec2<T> wav2Vec2 && option == "MaskProbability")
-        {
-            // transformers' _compute_mask_indices draws max(floor(p*L/M + U), mask_time_min_masks = 2) spans, so on
-            // the 2048-sample fixture (6 frames) every probability masks the same frames. A 10-second waveform has
-            // ~500 frames, where the default and the doubled probability draw different span counts. The fixed-seed
-            // pre-training objective is the path the probability feeds.
-            var objective = (AiDotNet.Interfaces.ITrainingObjectiveProvider<T>)wav2Vec2;
-            var waveform = LongWaveform<T>();
-            return OptionSensitivityHarness.Fingerprint(new[]
-            {
-                AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble(
-                    objective.EvaluateTrainingObjective(waveform, waveform)),
-            });
-        }
         if (network is AiDotNet.Audio.Foundations.WavLM<T> wavLm && option == "MaskTimeProbability")
         {
-            // Same min-masks clamp as Wav2Vec2 above; the time mask applies on the training forward.
+            // At least two spans are masked, so a short clip masks the same frames at any probability; the time mask applies on the training forward.
             using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
             return OptionSensitivityHarness.Fingerprint(wavLm.ForwardForTraining(LongWaveform<T>())
                 .Select(AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble));
+        }
+        if (network is AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T> wav2Vec2 && option == "ReturnTimestamps")
+        {
+            // Acts in Transcribe, which then returns one segment per word. An untrained head may hear only blanks, so its
+            // bias makes every frame the letter "E" (symbol 5): one word.
+            var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+            var head = wav2Vec2.Layers[wav2Vec2.Layers.Count - 1];
+            var weights = head.GetParameters();
+            weights[weights.Length - 32 + 5] = ops.FromDouble(1000);
+            head.SetParameters(weights);
+            var result = wav2Vec2.Transcribe(Waveform<T>(16000));
+            return OptionSensitivityHarness.Fingerprint(new[] { (double)result.Text.Length, result.Segments.Count });
         }
         if (network is AiDotNet.Interfaces.ISpeechRecognizer<T> whisper && option is "Temperatures" or "WordTimestamps"
             && OpenAiWhisperNetworks.Contains(network.GetType().Name))
@@ -759,12 +761,11 @@ internal static class OptionSensitivityFixtureSetup
             return KMaXSemanticAtrousOptionFixture.Observe(kmax);
         if (network is AiDotNet.TextToSpeech.CodecBased.FishSpeechV15<T> fishText && option is "NormalizeChineseText" or "ChunkLength")
         {
-            // Text cleaning remains available in 1.5. The 1.4 model accepts token IDs only.
             var segments = fishText.SplitText(FishLongText);
             return OptionSensitivityHarness.Fingerprint(segments.SelectMany(segment => segment.Select(character => (double)character))
                 .Concat(segments.Select(segment => (double)segment.Length)));
         }
-        if (network is AiDotNet.TextToSpeech.CodecBased.FishSpeechBase<T> fishHistory && option == "ContextLength")
+        if (network is AiDotNet.TextToSpeech.CodecBased.FishSpeechV15<T> fishHistory && option == "ContextLength")
         {
             // Observe which turns reach the transformer. Distinct prompts can decode to identical speech.
             // With 46 text tokens per turn and eight generated frames, the release's double-counted
@@ -1262,7 +1263,7 @@ internal static class OptionSensitivityFixtureSetup
         long fingerprint = observe(network, ObservationInput(network, input, option));
         if (network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> mask && IsMaskGctSamplingOption(option))
         {
-            var (semantic, codes) = MaskGctSampling(mask, option == "SemanticToAcousticTemperature");
+            var (semantic, codes) = MaskGctSampling(mask, option is "SemanticToAcousticTemperature" or "SemanticToAcousticSteps");
             fingerprint = OptionSensitivityHarness.Combine(fingerprint,
                 OptionSensitivityHarness.Fingerprint(semantic.Select(code => (double)code)));
             if (codes is not null)
@@ -1281,7 +1282,7 @@ internal static class OptionSensitivityFixtureSetup
             return OptionSensitivityHarness.Combine(fingerprint,
                 OptionSensitivityHarness.Fingerprint(codes.Cast<int>().Select(code => (double)code)));
         }
-        if (network is AiDotNet.VisionLanguage.Grounding.GroundingDINO<T> groundingDino && option == "TextThreshold")
+        if (network is AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T> groundingDino && option == "TextThreshold")
         {
             // TextThreshold picks the caption words that label a detection, inside Ground; Predict returns the image
             // tokens and never thresholds. PrepareOptions drops the box threshold so every query is a detection.
@@ -1516,6 +1517,13 @@ internal static class OptionSensitivityFixtureSetup
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(e3, new object[] { waveform })!;
             return OptionSensitivityHarness.Combine(fingerprint,
                 OptionSensitivityHarness.Fingerprint(trimmed.Select(value => ops.ToDouble(value))));
+        }
+        if (network is AiDotNet.VisionLanguage.ThreeD.PointLLM<T> pointLlm && option == "MaxGenerationLength")
+        {
+            // Predict encodes the cloud. MaxGenerationLength bounds the number of decoding rows.
+            var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+            var logits = pointLlm.GenerateFrom3D(input, "What is this?");
+            return OptionSensitivityHarness.Combine(fingerprint, OptionSensitivityHarness.Fingerprint(logits.Select(ops.ToDouble).Append(logits.Shape[0])));
         }
         if (network is not AiDotNet.VisionLanguage.Grounding.GLaMM<T> glamm || option != "RegionGroupNormGroups")
         {
@@ -1781,6 +1789,10 @@ internal static class OptionSensitivityFixtureSetup
     private static bool TryTrainOptionCore<T>(INeuralNetworkModel<T> network, Tensor<T> input, string option)
     {
         if (ForecasterOptionFixture.TryTrain(network, input, option)) return true;
+        if (network is AiDotNet.NeuralNetworks.Tabular.TabularNeuralNetworkBase<T> table
+            && table.GetOptions() is AiDotNet.Models.Options.TabularNetworkOptions
+            && TabularOptionFixture.TryTrain(table, input.Shape[input.Rank - 1], option))
+            return true;
         if (network is AiDotNet.Audio.LanguageIdentification.Wav2Vec2LanguageIdentifier<T> lid && option == "FeatureProjectionDropout")
         {
             // The projection dropout acts before SpecAugment's time masks (10-frame spans, at least two). The fixture's
@@ -2193,9 +2205,47 @@ internal static class OptionSensitivityFixtureSetup
     private static void SetOption(AiDotNet.Models.Options.ModelOptions options, string name, object? value)
         => options.GetType().GetProperty(name)?.SetValue(options, value);
 
+    /// <summary>
+    /// The fixture row of a network for tables with 1 and 2 in its first two columns, which <see cref="PrepareOptions"/>
+    /// declares categorical: without categorical columns the options about them have nothing to act on.
+    /// </summary>
+    internal static Tensor<T> WithCategoryCodes<T>(INeuralNetworkModel<T> network, Tensor<T> input)
+    {
+        if (network is not AiDotNet.NeuralNetworks.Tabular.TabularNeuralNetworkBase<T> table
+            || table.GetOptions() is not AiDotNet.Models.Options.TabularNetworkOptions)
+            return input;
+        var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        int columns = input.Shape[input.Rank - 1];
+        for (int row = 0; row < input.Length; row += columns)
+        {
+            input[row] = ops.One;
+            input[row + 1] = ops.FromDouble(2);
+        }
+        return input;
+    }
+
+    private static void PrepareTable(AiDotNet.Models.Options.TabularNetworkOptions options, string option)
+    {
+        options.CategoricalColumns = [0, 1];
+        options.CategoricalCardinalities = [3, 4];
+        TabularOptionFixture.Prepare(options, option, (name, value) => SetOption(options, name, value));
+        if (options is AiDotNet.Models.Options.FTTransformerOptions<double> or AiDotNet.Models.Options.FTTransformerOptions<float>
+            && option == "ShareKeyValueCompression")
+            SetOption(options, "KeyValueCompressionRatio", 0.5);
+        if (options is AiDotNet.Models.Options.GANDALFOptions<double> or AiDotNet.Models.Options.GANDALFOptions<float>)
+            SetOption(options, "CategoricalEmbeddingDimensions", new[] { 2, 2 });
+        if (options is AiDotNet.Models.Options.AutoIntOptions<double> or AiDotNet.Models.Options.AutoIntOptions<float>)
+        {
+            // The deep part and its batch norm are off by default.
+            SetOption(options, "DeepHiddenDimensions", new[] { 8 });
+            SetOption(options, "UseDeepBatchNorm", true);
+        }
+    }
+
     internal static void PrepareOptions(AiDotNet.Models.Options.ModelOptions options, string option)
     {
         ForecasterOptionFixture.PrepareOptions(options, option);
+        if (options is AiDotNet.Models.Options.TabularNetworkOptions table) PrepareTable(table, option);
         // ViLT's 2,500-step warmup would hide the training horizon from both measured updates.
         // Start both runs in the linear decay phase and keep the real 25,000-step control horizon.
         if (options is AiDotNet.VisionLanguage.Foundational.ViLTOptions vilt && option == nameof(vilt.TotalTrainingSteps))
@@ -2204,6 +2254,8 @@ internal static class OptionSensitivityFixtureSetup
         // probe's training steps so the scheduled rate is the one a step actually uses.
         if (options is AiDotNet.VisionLanguage.Grounding.GroundingDINOOptions grounding && option == "TextThreshold")
             grounding.ConfidenceThreshold = 0.0;
+        if (options is AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options grounding15 && option == "TextThreshold")
+            grounding15.ConfidenceThreshold = 0.0;
         if (options is AiDotNet.Video.Options.VFITOptions vfit && option == "LearningRateSteps")
             vfit.LearningRateMilestones = new[] { 1, 2, 3, 4, 5 };
         if (options is AiDotNet.Video.Options.XVFIOptions xvfi && option == "LearningRateDecay")
@@ -2550,10 +2602,10 @@ internal static class OptionSensitivityFixtureSetup
             KMaXSemanticAtrousOptionFixture.PrepareOptions(kmaxOptions, option);
         if (options is AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions fishOptions)
         {
-            if (option == "ContextLength")
+            if (option == "ContextLength" && fishOptions is AiDotNet.TextToSpeech.CodecBased.FishSpeechV15Options fish15)
             {
                 // Leave exactly 200 tokens for history after the generation reserve.
-                fishOptions.ContextLength = 1024 + 200;
+                fish15.ContextLength = 1024 + 200;
             }
             // Fish Speech 1.5 trains without dropout, so its training seed would draw nothing.
             if (option == "TrainingSeed") fishOptions.DropoutRate = 0.1;
@@ -2765,7 +2817,12 @@ internal static class OptionSensitivityFixtureSetup
         if (options is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCTOptions guidanceMask && option == "GuidanceRescale")
             guidanceMask.Guidance = 2.5;
         if (options is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCTOptions acousticMask && option == "SemanticToAcousticHeads")
+        {
             acousticMask.CurrentStage = AiDotNet.TextToSpeech.FlowDiffusion.MaskGctStage.FirstAcousticLayer;
+            // The redrawn adaptive norms start near zero: at width 16 attention moves the hidden states by less than a
+            // float32 rounding step, so the heads cannot show. The text-to-semantic branch has 192 for the same reason.
+            acousticMask.HiddenDim = 192;
+        }
         if (options is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCTOptions durationMask && IsMaskGctDurationOption(option))
         {
             durationMask.TargetDurationSeconds = null;
@@ -2822,6 +2879,8 @@ internal static class OptionSensitivityFixtureSetup
             dgcnn.UseDropout = true;
             dgcnn.DropoutRate = 0.5;
         }
+        if (options is AiDotNet.VisionLanguage.ThreeD.PointLLMOptions pointLlm && option == "VocabSize")
+            pointLlm.Tokenizer = null; // It fixes the vocabulary size, and the network can be built without it.
         if (options is AiDotNet.VisionLanguage.Grounding.GLaMMOptions glamm && option == "TokenizerPieces")
         {
             glamm.TokenizerModel = null;
@@ -3026,7 +3085,14 @@ internal static class OptionSensitivityFixtureSetup
         if (option == nameof(AiDotNet.Models.Options.ModelOptions.Seed)
             && network is AiDotNet.NeuralNetworks.NeuralNetworkBase<T> neural)
             neural.Architecture.RandomSeed = null;
+        // CustomLayerRole says what the architecture's own layers stand for, so both runs get one: a convolution whose
+        // output reads as class scores (whole network) and as a feature map (backbone). The shell is only copied from.
+        if (option == CustomLayerRole && network is AiDotNet.ComputerVision.Segmentation.Common.SegmentationModelBase<T> segmentation)
+            segmentation.Architecture.Layers.Add(new AiDotNet.NeuralNetworks.Layers.ConvolutionalLayer<T>(segmentation.NumClasses, 3, 1, 1,
+                (AiDotNet.Interfaces.IActivationFunction<T>)new AiDotNet.ActivationFunctions.IdentityActivation<T>()));
     }
+
+    private const string CustomLayerRole = "CustomLayerRole";
 
 
     /// <summary>

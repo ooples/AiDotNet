@@ -284,8 +284,8 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
             _trainingStep = 0;
 
             _adjacencyMatrix = adjacencyMatrix;
-            _random = _options.Seed.HasValue
-                ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
+            _random = (_options.Seed ?? UsedSeed) is int seed
+                ? RandomHelper.CreateSeededRandom(seed)
                 : RandomHelper.CreateSecureRandom();
             _encoderDCGRUs = new List<DiffusionConvolutionalGRULayer<T>>();
             _decoderDCGRUs = new List<DiffusionConvolutionalGRULayer<T>>();
@@ -347,8 +347,8 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
         _trainingStep = 0;
 
         _adjacencyMatrix = adjacencyMatrix;
-        _random = _options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
+        _random = (_options.Seed ?? UsedSeed) is int seed
+            ? RandomHelper.CreateSeededRandom(seed)
             : RandomHelper.CreateSecureRandom();
         _encoderDCGRUs = new List<DiffusionConvolutionalGRULayer<T>>();
         _decoderDCGRUs = new List<DiffusionConvolutionalGRULayer<T>>();

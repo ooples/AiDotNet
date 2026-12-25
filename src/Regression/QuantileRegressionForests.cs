@@ -132,6 +132,35 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
     private protected override bool SupportsSoftTree => true;
 
     /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        const string featuresEntry = "QuantileRegressionForests._trainX";
+        Matrix<T>? features = null;
+        state.Declare(featuresEntry, () => features, value => features = value);
+        state.ReadOnlyFromLegacyPayloads(featuresEntry);
+        state.ResetWhenAbsent(featuresEntry, () => features = null);
+        state.ResetWhenAbsent("QuantileRegressionForests._trainLeaves", () => _trainLeaves = Array.Empty<int>());
+        state.ResetWhenAbsent("QuantileRegressionForests._trainY", () => _trainY = new Vector<T>(0));
+        state.DeclareLayoutVersion("QuantileRegressionForests.$leaves", 1, saved =>
+        {
+            Matrix<T>? rows = features;
+            features = null;
+            if (saved >= 1 || _trees.Count == 0 || _trainLeaves.Length > 0) return;
+
+            // Versions after 0.236.1 kept the training features at first; the leaves follow from them.
+            if (rows is null || rows.Rows == 0 || rows.Rows != _trainY.Length)
+            {
+                throw SavedModelFormat.EarlierVersion(GetType(),
+                    "Its quantiles were those of the trees' averages, far too narrow; the right ones need the training " +
+                    "targets in every leaf, which the file does not hold.");
+            }
+
+            _trainLeaves = _trees.SelectMany(tree => tree.ApplyLeaves(rows, tree.NumberLeaves())).ToArray();
+        });
+    }
+
+    /// <inheritdoc/>
     private protected override IEnumerable<DecisionTreeRegression<T>> FittedMemberTrees => _trees;
 
     /// <summary>
@@ -209,6 +238,9 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
     /// </remarks>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
+        // Every fit starts its own stream from the seed in the options, so one seed always gives the same model.
+        _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
         if (x.Rows != y.Length)
         {
             throw new ArgumentException(

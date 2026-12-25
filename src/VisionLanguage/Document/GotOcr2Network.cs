@@ -13,12 +13,13 @@ namespace AiDotNet.VisionLanguage.Document;
 /// </summary>
 internal sealed class GotOcr2Network<T> : ILayerAliasOwner<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly GOTOCR2Options _options;
 
     public GotOcr2Network(IEngine engine, List<LayerBase<T>> layers, GOTOCR2Options options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         Vision = new SamViTDetEncoderLayer<T>(options.ImageSize, options.PatchSize, options.VisionDim, options.NumVisionLayers,
             options.NumHeads, options.VisionMlpDim, options.WindowSize, options.GlobalAttentionEvery, options.NeckChannels);

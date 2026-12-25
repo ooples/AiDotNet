@@ -14,13 +14,14 @@ namespace AiDotNet.TextToSpeech.StyleEmotion;
 /// </summary>
 internal sealed class StyleTtsResBlock1d<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly double _dropout;
 
     public StyleTtsResBlock1d(IEngine engine, List<LayerBase<T>> layers, int dimIn, int dimOut, bool normalize, bool downsample,
         double dropout = 0.2)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dropout = dropout;
         Conv1 = StyleTtsOps.Own(layers, StyleTtsOps.WeightNormConv<T>(dimIn, dimIn, 3));
         Conv2 = StyleTtsOps.Own(layers, StyleTtsOps.WeightNormConv<T>(dimIn, dimOut, 3));
@@ -73,11 +74,12 @@ internal sealed class StyleTtsResBlock1d<T>
 /// the style.</summary>
 internal sealed class StyleTtsAdaIn<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public StyleTtsAdaIn(IEngine engine, List<LayerBase<T>> layers, int styleDim, int channels)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Norm = StyleTtsOps.Own(layers, new InstanceNormalizationLayer<T>(channels, 1e-5, affine: false));
         Style = StyleTtsOps.Own(layers, StyleTtsOps.Linear<T>(2 * channels));
         // This projection consumes the style vector, not the preceding acoustic feature width.
@@ -112,13 +114,14 @@ internal sealed class StyleTtsAdaIn<T>
 /// </summary>
 internal sealed class StyleTtsAdaInResBlock<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly double _dropout;
 
     public StyleTtsAdaInResBlock(IEngine engine, List<LayerBase<T>> layers, int dimIn, int dimOut, int styleDim, bool upsample,
         double dropout = 0.0)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dropout = dropout;
         Upsample = upsample;
         Conv1 = StyleTtsOps.Own(layers, StyleTtsOps.WeightNormConv<T>(dimIn, dimOut, 3));
@@ -169,11 +172,12 @@ internal sealed class StyleTtsAdaInResBlock<T>
 /// </summary>
 internal sealed class StyleTtsDecoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public StyleTtsDecoder(IEngine engine, List<LayerBase<T>> layers, int dimIn, int styleDim, int residualDim, int dimOut)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         int bottleneck = 2 * dimIn;
         Encode.Add(new StyleTtsResBlock1d<T>(engine, layers, dimIn + 2, bottleneck, normalize: true, downsample: false));
         Encode.Add(new StyleTtsResBlock1d<T>(engine, layers, bottleneck, bottleneck, normalize: true, downsample: false));
@@ -250,11 +254,12 @@ internal sealed class StyleTtsDecoder<T>
 /// </summary>
 internal sealed class StyleTtsTextEncoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public StyleTtsTextEncoder(IEngine engine, List<LayerBase<T>> layers, int channels, int kernel, int depth, int symbols)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Embedding = StyleTtsOps.Own(layers, new TiedEmbeddingLayer<T>(symbols, channels));
         for (int i = 0; i < depth; i++)
             Blocks.Add((StyleTtsOps.Own(layers, StyleTtsOps.WeightNormConv<T>(channels, channels, kernel)),
@@ -301,11 +306,12 @@ internal sealed class StyleTtsTextEncoder<T>
 /// <c>[L, C]</c> (StyleTTS's duration predictor, §II-A).</summary>
 internal sealed class StyleTtsAdaLayerNorm<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public StyleTtsAdaLayerNorm(IEngine engine, List<LayerBase<T>> layers, int styleDim, int channels)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Style = StyleTtsOps.Own(layers, StyleTtsOps.Linear<T>(2 * channels));
         // This projection consumes the style vector, not the preceding acoustic feature width.
         Style.ResolveShapesOnly(new[] { 1, styleDim });
@@ -344,13 +350,14 @@ internal sealed class StyleTtsAdaLayerNorm<T>
 /// </summary>
 internal sealed class StyleTtsProsodyPredictor<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly double _dropout;
 
     public StyleTtsProsodyPredictor(IEngine engine, List<LayerBase<T>> layers, int styleDim, int hidden, int layerCount, double dropout,
         int durationBins = 1)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dropout = dropout;
         for (int i = 0; i < layerCount; i++)
             EncoderLayers.Add((new StyleTtsBiLstm<T>(engine, layers, hidden + styleDim, hidden / 2), new StyleTtsAdaLayerNorm<T>(engine, layers, styleDim, hidden)));

@@ -174,6 +174,10 @@
     <Content Include="UnitTests\Optimizers\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="IntegrationTests\CausalDiscovery\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="UnitTests\VisionLanguage\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="VisionLanguage\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="NeuralNetworks\ReferenceData\eagle_0_236_1.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="NeuralNetworks\ReferenceData\vision_tower_reference.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="NeuralNetworks\ReferenceData\dinov2_reference.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="UnitTests\CausalInference\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="UnitTests\Finance\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="ModelFamilyTests\TimeSeries\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />

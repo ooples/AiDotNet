@@ -43,8 +43,13 @@ namespace AiDotNet.Diffusion;
 public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusionModel<T>, IOwnTrainingSetup<T>, IConfigurableModel<T>, IModelShape, IDisposable,
     AiDotNet.Interfaces.IStreamingModelSerializer,
     AiDotNet.Interfaces.ISelfSupervisedModel, AiDotNet.Models.Parameters.IParameterManifestProvider,
-    AiDotNet.Models.Parameters.IParameterSurfaceLifecycle, AiDotNet.Models.Parameters.IParameterChunkSource<T>
+    AiDotNet.Models.Parameters.IParameterSurfaceLifecycle, AiDotNet.Models.Parameters.IParameterChunkSource<T>,
+    IGradientReachSource
 {
+    [AiDotNet.Attributes.Scratch] private bool? _lastGradientReachedAWeight;
+
+    bool? IGradientReachSource.LastGradientReachedAWeight => _lastGradientReachedAWeight;
+
     /// <summary>
     /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
     /// </summary>
@@ -2438,9 +2443,8 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     /// rebuild is the same code for every model and a new argument cannot be forgotten in 266 places.
     /// </para>
     /// <para>
-    /// Configuration is rebuilt, learned state is carried through the model's own Serialize and
-    /// Deserialize -- the public, overridable pair, so a model that persists something extra keeps
-    /// it. The guard is told this is an internal operation because a clone is not a save.
+    /// The copy reconstructs the configuration and carries over the trained parameters. Its
+    /// independent training generator continues at the same draw, preserving the reported seed.
     /// </para>
     /// </remarks>
     public virtual IFullModel<T, Tensor<T>, Tensor<T>> DeepCopy()
@@ -2456,10 +2460,8 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
             // allocated gigabytes first. GetParameterChunks exists precisely so a whole-model
             // transfer never materialises a flat aggregate.
             //
-            // Nothing is lost by not serializing. SaveState writes exactly three things: a version
-            // marker, the scheduler record, and the parameters. The scheduler is already carried
-            // over by CopyConfiguration above (the copy is constructed with the source's scheduler),
-            // so the parameters were the sole payload this roundtrip was carrying.
+            // CopyConfiguration carries over the scheduler. Copy the training seed and
+            // generator below, after transferring the parameters.
             // Prefer the shared O(1)-until-write transfer for every diffusion model. Keeping this
             // decision in the base removes the last reason for concrete diffusion types to carry
             // bespoke clone overrides, and avoids both materializing a second foundation-scale
@@ -2480,6 +2482,12 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
                 copy.SetParameterChunks(GetParameterChunks());
 #endif
             }
+
+            // An unseeded clone may get a fresh constructor seed. Continue the source's
+            // training stream independently so UsedSeed still explains its random draws.
+            copy.RandomGenerator = AiDotNet.Models.ModelStateRegistry<T>.CopyRandom(RandomGenerator)
+                ?? throw new InvalidOperationException("The diffusion training generator is missing.");
+            copy.UsedSeed = UsedSeed;
             return copy;
         }
     }
@@ -2603,6 +2611,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
             throw new ArgumentNullException(nameof(input));
         if (target == null)
             throw new ArgumentNullException(nameof(target));
+        _lastGradientReachedAWeight = null;
 
         // Sample a random timestep
         var timestep = RandomGenerator.Next(_scheduler.Config.TrainTimesteps);
@@ -2662,6 +2671,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         // still get a flat Vector<T>, though the internal Train path prefers the
         // per-tensor direct apply via TryTapeDirectTrainStep to avoid the flat
         // round-trip entirely.
+        _lastGradientReachedAWeight = paramTensors.Any(grads.ContainsKey);
         return FlattenGradients(paramTensors, grads);
     }
 

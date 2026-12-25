@@ -54,7 +54,8 @@ public sealed record ZonosConditioner(string Name, ZonosConditionerKind Kind, in
 internal sealed class ZonosPrefixConditioner<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _width;
 
     /// <summary>The phoneme symbols after the four special tokens (pad, unknown, start, end), as <c>symbols</c> lists them.</summary>
@@ -81,7 +82,7 @@ internal sealed class ZonosPrefixConditioner<T>
 
     public ZonosPrefixConditioner(IEngine engine, List<LayerBase<T>> layers, IReadOnlyList<ZonosConditioner> conditioners, int width, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _width = width;
         if (width % 2 != 0) throw new ArgumentException("Fourier features need an even width.", nameof(width));
         TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T>

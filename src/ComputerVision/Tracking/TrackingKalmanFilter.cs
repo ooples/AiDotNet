@@ -22,7 +22,8 @@ internal sealed class XyahKalmanFilter<T>
     internal const double GatingThreshold4Dof = 9.4877;
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine = AiDotNetEngine.Current;
+    private readonly IEngine _constructionEngine = AiDotNetEngine.Current;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Tensor<T> _motion;
     private readonly Tensor<T> _motionT;
     private readonly Tensor<T> _update;

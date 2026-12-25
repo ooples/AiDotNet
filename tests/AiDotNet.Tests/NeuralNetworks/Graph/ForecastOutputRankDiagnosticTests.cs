@@ -40,71 +40,47 @@ public class ForecastOutputRankDiagnosticTests
     private const int SeqLen = 16;
     private const int Features = 4;
 
+    private static IEnumerable<Type> ForecastingModels() => typeof(NeuralNetworkBase<>).Assembly.GetTypes()
+        .Where(t => t.IsClass && !t.IsAbstract && t.IsGenericTypeDefinition
+                    && t.GetGenericArguments().Length == 1
+                    && DerivesFromForecastingBase(t))
+        .OrderBy(t => t.FullName, StringComparer.Ordinal);
+
+    public static IEnumerable<object[]> ForecastingModelNames() => ForecastingModels().Select(t => new object[] { $"{t.FullName}" });
+
+    // One case per model: a model that is slow or runs out of memory is named, and the others are still checked.
+    [Theory]
+    [MemberData(nameof(ForecastingModelNames))]
+    public void AForecastOutputEitherTracksTheBatchAxisOrCannotBeBatched(string modelName)
+        => _out.WriteLine(Classify(ForecastingModels().Single(t => t.FullName == modelName)).Report);
+
     [Fact]
-    public void AForecastOutputEitherTracksTheBatchAxisOrCannotBeBatched()
-    {
-        var models = typeof(NeuralNetworkBase<>).Assembly.GetTypes()
-            .Where(t => t.IsClass && !t.IsAbstract && t.IsGenericTypeDefinition
-                        && t.GetGenericArguments().Length == 1
-                        && DerivesFromForecastingBase(t))
-            .OrderBy(t => t.Name, StringComparer.Ordinal)
-            .ToList();
-
-        _out.WriteLine($"forecasting models: {models.Count}");
-
-        var tracksBatch = new List<string>();
-        var ignoresBatch = new List<string>();
-        var skipped = new List<string>();
-
-        foreach (var open in models)
-        {
-            Type closed;
-            try { closed = open.MakeGenericType(typeof(double)); }
-            catch { continue; }
-
-            object? model = null;
-            try
-            {
-                model = Construct(closed);
-                if (model is null) { skipped.Add($"{open.Name}: no architecture constructor"); continue; }
-
-                var (seqLen, features) = InputGeometry(model);
-                int[]? one = TryPredictShape(model, 1, seqLen, features);
-                int[]? two = TryPredictShape(model, 2, seqLen, features);
-                if (one is null || two is null)
-                {
-                    skipped.Add($"{open.Name}: Predict failed at batch 1 or 2");
-                    continue;
-                }
-
-                // The question is only whether the OUTPUT GREW. A model may legitimately squeeze a
-                // unit feature axis; it may not legitimately return the same tensor for two rows.
-                long sizeOne = one.Aggregate(1L, (a, b) => a * b);
-                long sizeTwo = two.Aggregate(1L, (a, b) => a * b);
-
-                string line = $"{open.Name,-28} batch1 [{string.Join(",", one)}]  batch2 [{string.Join(",", two)}]";
-                if (sizeTwo == sizeOne * 2) tracksBatch.Add(line);
-                else ignoresBatch.Add(line);
-            }
-            catch (Exception ex) { skipped.Add($"{open.Name}: {Unwrap(ex).GetType().Name}"); }
-            finally { (model as IDisposable)?.Dispose(); }
-        }
-
-        _out.WriteLine("");
-        _out.WriteLine($"output doubles with the batch (batchable)      : {tracksBatch.Count}");
-        _out.WriteLine($"output IGNORES the batch (cannot be batched)   : {ignoresBatch.Count}");
-        _out.WriteLine($"skipped                                        : {skipped.Count}");
-        _out.WriteLine("");
-        _out.WriteLine("--- tracks the batch ---");
-        foreach (var s in tracksBatch) _out.WriteLine($"  {s}");
-        _out.WriteLine("");
-        _out.WriteLine("--- IGNORES the batch ---");
-        foreach (var s in ignoresBatch) _out.WriteLine($"  {s}");
-        _out.WriteLine("");
-        foreach (var s in skipped.Take(20)) _out.WriteLine($"  skipped: {s}");
-
-        Assert.True(tracksBatch.Count + ignoresBatch.Count > 0,
+    public void TheHarnessExercisesAForecastingModel()
+        => Assert.True(ForecastingModels().Any(t => Classify(t).Exercised),
             "no forecasting model was exercised - the harness, not the finding, is broken");
+
+    private static (bool Exercised, string Report) Classify(Type open)
+    {
+        object? model = null;
+        try
+        {
+            model = Construct(open.MakeGenericType(typeof(double)));
+            if (model is null) return (false, "skipped: no architecture constructor, or it failed");
+
+            var (seqLen, features) = InputGeometry(model);
+            int[]? one = TryPredictShape(model, 1, seqLen, features);
+            int[]? two = TryPredictShape(model, 2, seqLen, features);
+            if (one is null || two is null) return (false, "skipped: Predict failed at batch 1 or 2");
+
+            // The question is only whether the OUTPUT GREW. A model may legitimately squeeze a
+            // unit feature axis; it may not legitimately return the same tensor for two rows.
+            long sizeOne = one.Aggregate(1L, (a, b) => a * b);
+            long sizeTwo = two.Aggregate(1L, (a, b) => a * b);
+            string finding = sizeTwo == sizeOne * 2 ? "tracks the batch" : "IGNORES the batch (cannot be batched)";
+            return (true, $"{finding}: batch1 [{string.Join(",", one)}]  batch2 [{string.Join(",", two)}]");
+        }
+        catch (Exception ex) { return (false, $"skipped: {Unwrap(ex).GetType().Name}"); }
+        finally { (model as IDisposable)?.Dispose(); }
     }
 
     private static bool DerivesFromForecastingBase(Type type)

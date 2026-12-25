@@ -1,4 +1,3 @@
-using AiDotNet.Audio.Resampling;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
@@ -113,8 +112,8 @@ public partial class GPTSoVITS<T>
         var r = new Recording();
 
         // 2-get-hubert-wav32k.py: the recording at 32 kHz, refused above a peak of 2.2, normalized to a 0.95 peak mixed
-        // half and half with itself; the int16 copy is the training audio, a copy scaled to 1145.14 is resampled by
-        // librosa to 16 kHz for chinese-hubert.
+        // half and half with itself; the int16 copy is the training audio, a copy scaled to 1145.14 is resampled
+        // to 16 kHz for chinese-hubert.
         var a = Doubles(ResampleTorchaudio(Doubles(audio), _options.SampleRate, 32000));
         double peak = a.Length == 0 ? 0 : a.Max(Math.Abs);
         if (peak == 0) throw new ArgumentException("The recording is silent.", nameof(sample));
@@ -122,7 +121,7 @@ public partial class GPTSoVITS<T>
         const double maxx = 0.95, alpha = 0.5;
         var audio32 = a.Select(v => (double)unchecked((short)(int)(v / peak * (maxx * alpha * 32768) + (1 - alpha) * 32768 * v)) / 32768.0).ToArray();
         var hubertInput = a.Select(v => v / peak * (maxx * alpha * 1145.14) + (1 - alpha) * 1145.14 * v).ToArray();
-        var ssl = SslFeatures(SoxrResampler.LibrosaResample(hubertInput, 32000, 16000));
+        var ssl = SslFeatures(AudioHelper<double>.ResampleSamples(hubertInput, 32000, 16000));
         // 3-get-semantic.py: the synthesizer's extract_latent.
         r.Semantic = SemanticTokens(ssl);
         r.Audio = Wave(audio32);

@@ -138,7 +138,7 @@ public partial class StreamDiffVSR<T> : VideoSuperResolutionBase<T>, ITrainingOb
             throw new ArgumentOutOfRangeException(nameof(options), "The prompt, schedule, sampling and training intervals must be valid.");
         _useNativeMode = true;
         ScaleFactor = o.ScaleFactor;
-        _random = o.Seed is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
+        _random = (o.Seed ?? UsedSeed) is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
         InitializeLayers();
     }
 

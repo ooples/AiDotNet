@@ -20,14 +20,15 @@ internal sealed record ChatTtsStackConfiguration(int InputDim, int OutputDim, in
 /// <c>[1, channels, frames]</c>; layer norms use ε = 1e-6 and GELU is exact, as in the reference.</remarks>
 internal sealed class ChatTtsConvStack<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Block(NormedConv1DLayer<T> Depthwise, LayerNormalizationLayer<T> Norm, NormedConv1DLayer<T> Expand,
         NormedConv1DLayer<T> Project, ChannelScaleLayer<T> Scale);
 
     public ChatTtsConvStack(IEngine engine, List<LayerBase<T>> layers, ChatTtsStackConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         NormedConv1DLayer<T> Conv(int input, int output, int kernel, int dilation, int groups, int padding, bool bias = true)
@@ -123,13 +124,14 @@ internal sealed class ChatTtsConvStack<T>
 internal sealed class ChatTtsGroupedFsq<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int[] _levels;
     private readonly int[] _basis;
 
     public ChatTtsGroupedFsq(IEngine engine, List<LayerBase<T>> layers, int dim, int[] levels, int groups, int residuals, Random initialization)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         if (dim % groups != 0) throw new ArgumentException("The feature width must divide by the groups.", nameof(groups));
         _levels = (int[])levels.Clone();
         _basis = new int[levels.Length];
@@ -288,12 +290,13 @@ internal sealed class ChatTtsGroupedFsq<T>
 /// </summary>
 internal sealed class ChatTtsMelDecoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _mels;
 
     public ChatTtsMelDecoder(IEngine engine, List<LayerBase<T>> layers, ChatTtsStackConfiguration stack, int dim, int mels)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _mels = mels;
         Dim = dim;
         Stack = new ChatTtsConvStack<T>(engine, layers, stack);
@@ -343,7 +346,8 @@ internal sealed class ChatTtsMelDecoder<T>
 internal sealed class ChatTtsDvaeEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _fft, _hop, _mels;
     private readonly Tensor<T> _window;
     private readonly Tensor<T> _filterbank;   // [bins, mels]
@@ -351,7 +355,7 @@ internal sealed class ChatTtsDvaeEncoder<T>
     public ChatTtsDvaeEncoder(IEngine engine, List<LayerBase<T>> layers, ChatTtsStackConfiguration stack, int dim, int sampleRate,
         int fftSize, int hopSize, int mels, ChatTtsGroupedFsq<T> quantizer)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _fft = fftSize;
         _hop = hopSize;
         _mels = mels;

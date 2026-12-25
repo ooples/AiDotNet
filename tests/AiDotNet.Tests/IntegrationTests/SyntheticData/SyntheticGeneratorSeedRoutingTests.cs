@@ -114,7 +114,6 @@ public class SyntheticGeneratorSeedRoutingTests
         var shared = (SyntheticDataGeneratorOptions<double>)options;
         shared.NumFeatures = shared.TimeHorizon = metadata;
         shared.ConfidenceLevel = metadata == 1 ? .5 : .99;
-        shared.EncoderLayerCount = metadata;
         options.Seed = 7;
         options.GetType().GetProperty("Epochs")!.SetValue(options, 1);
         using NeuralNetworkBase<double> model = kind switch

@@ -1997,6 +1997,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </summary>
     internal static T SampleLoss(IFullModel<T, TInput, TOutput> model, ILossFunction<T> lossFunction, TInput x, TOutput y)
     {
+        // Decoded labels are not what the loss is defined on.
+        if (model is NeuralNetworks.NeuralNetworkBase<T> { PredictsDecodedLabels: true } decoding
+            && x is Tensor<T> labelledInput && y is Tensor<T> labels)
+            return decoding.EvaluateHeldOutLoss(labelledInput, labels, lossFunction);
+
         // Only the host scalar leaves this method. On a GPU engine Predict keeps its output on the device and the loss
         // adds more device results ([rows, vocabulary] for an LM head: 805 MB at 4096 x 49152). Without a scope they
         // were freed only when a garbage collection finalized them, and small managed wrappers rarely trigger one:

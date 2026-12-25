@@ -185,12 +185,13 @@ internal sealed class VoiceboxPhoneTokenizer
 /// <summary>Two grouped same-width convolutions that form Voicebox's convolutional positional embedding.</summary>
 internal sealed class VoiceboxConvPosition<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<NormedConv1DLayer<T>> _convolutions = new();
 
     internal VoiceboxConvPosition(IEngine engine, List<LayerBase<T>> owner, int dim, int width, int groups, int depth)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         for (int i = 0; i < depth; i++)
         {
             _convolutions.Add(VoiceboxOps<T>.Own(owner,
@@ -210,7 +211,8 @@ internal sealed class VoiceboxConvPosition<T>
 /// <summary>A pre-norm bidirectional Transformer block with Voicebox's symmetric ALiBi.</summary>
 internal sealed class VoiceboxTransformerBlock<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dim;
     private readonly int _heads;
     private readonly double[] _slopes;
@@ -228,7 +230,7 @@ internal sealed class VoiceboxTransformerBlock<T>
     internal VoiceboxTransformerBlock(IEngine engine, List<LayerBase<T>> owner, int dim, int heads, int feedForward,
         double attentionDropout, double activationDropout)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = dim;
         _heads = heads;
         _slopes = Slopes(heads);
@@ -280,7 +282,8 @@ internal sealed class VoiceboxTransformerBlock<T>
 /// <summary>Voicebox's Transformer encoder with symmetric U-Net skip concatenations.</summary>
 internal sealed class VoiceboxTransformer<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly VoiceboxConvPosition<T> _position;
     private readonly List<VoiceboxTransformerBlock<T>> _blocks = new();
     private readonly List<DenseLayer<T>> _skipProjections = new();
@@ -289,7 +292,7 @@ internal sealed class VoiceboxTransformer<T>
     internal VoiceboxTransformer(IEngine engine, List<LayerBase<T>> owner, int dim, int heads, int feedForward, int layers,
         int convWidth, int convGroups, int convDepth, double attentionDropout, double activationDropout)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _position = new VoiceboxConvPosition<T>(engine, owner, dim, convWidth, convGroups, convDepth);
         for (int i = 0; i < layers; i++)
             _blocks.Add(new VoiceboxTransformerBlock<T>(engine, owner, dim, heads, feedForward,
@@ -329,7 +332,8 @@ internal sealed class VoiceboxTransformer<T>
 /// <summary>The conditional audio vector field v_t(x_t, x_context, phones).</summary>
 internal sealed class VoiceboxAudioModel<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly VoiceboxOptions _options;
     private readonly EmbeddingLayer<T> _phones;
     private readonly DenseLayer<T> _input;
@@ -338,7 +342,7 @@ internal sealed class VoiceboxAudioModel<T>
 
     internal VoiceboxAudioModel(IEngine engine, List<LayerBase<T>> owner, VoiceboxOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         var identity = new IdentityActivation<T>() as IActivationFunction<T>;
         _phones = VoiceboxOps<T>.Own(owner, new EmbeddingLayer<T>(options.PhoneVocabularySize, options.PhoneEmbeddingDim));
@@ -383,7 +387,8 @@ internal sealed class VoiceboxAudioModel<T>
 /// <summary>The paper's default regression duration model g(l_context, phones).</summary>
 internal sealed class VoiceboxDurationModel<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly VoiceboxOptions _options;
     private readonly EmbeddingLayer<T> _phones;
     private readonly DenseLayer<T> _input;
@@ -392,7 +397,7 @@ internal sealed class VoiceboxDurationModel<T>
 
     internal VoiceboxDurationModel(IEngine engine, List<LayerBase<T>> owner, VoiceboxOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         var identity = new IdentityActivation<T>() as IActivationFunction<T>;
         _phones = VoiceboxOps<T>.Own(owner, new EmbeddingLayer<T>(options.PhoneVocabularySize, options.PhoneEmbeddingDim));

@@ -18,6 +18,23 @@ namespace AiDotNet.Models.Options;
 public class ADMMOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerOptions<T, TInput, TOutput>
 {
     /// <summary>
+    /// Creates the options with ADMM's defaults: an L1 penalty of strength 0.1.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The penalty is the inherited <c>Regularization</c>. L1 sets unimportant coefficients to exactly zero, which is what
+    /// the z-step of ADMM is for. Assign an <see cref="L2Regularization{T, TInput, TOutput}"/> or an
+    /// <see cref="ElasticNetRegularization{T, TInput, TOutput}"/> to use another penalty.
+    /// </para>
+    /// <para><b>For Beginners:</b> By default this method keeps only the inputs that matter. To shrink all of them a little
+    /// instead, set <c>Regularization = new L2Regularization&lt;...&gt;()</c>.</para>
+    /// </remarks>
+    public ADMMOptimizerOptions()
+    {
+        UseDefaultRegularization(new L1Regularization<T, TInput, TOutput>());
+    }
+
+    /// <summary>
     /// Gets or sets the batch size for mini-batch processing within each ADMM iteration.
     /// </summary>
     /// <value>A positive integer, defaulting to -1 (full batch).</value>
@@ -118,58 +135,6 @@ public class ADMMOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerOp
     /// you're being too perfectionist about one aspect of a project.</para>
     /// </remarks>
     public double AdaptiveRhoDecrease { get; set; } = 2.0;
-
-    /// <summary>
-    /// Gets or sets the type of regularization to apply to the optimization problem.
-    /// </summary>
-    /// <value>The regularization type, defaulting to L1 regularization.</value>
-    /// <remarks>
-    /// <para>
-    /// Regularization helps prevent overfitting by adding a penalty for model complexity.
-    /// L1 promotes sparsity (more zero coefficients), L2 promotes smaller coefficients overall,
-    /// and ElasticNet combines both approaches.
-    /// </para>
-    /// <para><b>For Beginners:</b> Regularization is like adding a budget constraint to your model.
-    /// L1 (the default) is like having a limited number of features you can use - it forces the model to pick only
-    /// the most important ones and set the rest to zero. L2 is like having a limited total "strength" to distribute
-    /// among features - it makes all features smaller but keeps most of them. ElasticNet is a mix of both approaches.
-    /// This helps prevent your model from becoming too complex and "memorizing" the training data instead of learning general patterns.</para>
-    /// </remarks>
-    public RegularizationType RegularizationType { get; set; } = RegularizationType.L1;
-
-    /// <summary>
-    /// Gets or sets the strength of the regularization penalty.
-    /// </summary>
-    /// <value>The regularization strength, defaulting to 0.1.</value>
-    /// <remarks>
-    /// <para>
-    /// Higher values result in stronger regularization, which means simpler models with potentially lower accuracy on training data
-    /// but better generalization to new data.
-    /// </para>
-    /// <para><b>For Beginners:</b> This controls how strict your "budget constraint" is.
-    /// A higher value forces the model to be simpler, which helps prevent overfitting but might miss some patterns in the data.
-    /// A lower value allows more complexity, which can capture more patterns but risks memorizing noise in the training data.
-    /// The default of 0.1 is a moderate value that works well for many problems, but you might need to adjust it
-    /// based on how complex your data is and how much training data you have.</para>
-    /// </remarks>
-    public double RegularizationStrength { get; set; } = 0.1;
-
-    /// <summary>
-    /// Gets or sets the mixing parameter for ElasticNet regularization, balancing L1 and L2 penalties.
-    /// </summary>
-    /// <value>The mixing parameter, defaulting to 0.5.</value>
-    /// <remarks>
-    /// <para>
-    /// Only used when RegularizationType is set to ElasticNet. A value of 1.0 corresponds to pure L1 regularization,
-    /// while 0.0 corresponds to pure L2 regularization.
-    /// </para>
-    /// <para><b>For Beginners:</b> If you're using ElasticNet regularization (which combines L1 and L2),
-    /// this controls the balance between them. The default value of 0.5 gives equal weight to both approaches.
-    /// Values closer to 1.0 favor the L1 approach (selecting fewer features), while values closer to 0.0
-    /// favor the L2 approach (making all features smaller). Think of it like adjusting the blend in a coffee mix
-    /// between two different beans to get the flavor profile you want.</para>
-    /// </remarks>
-    public double ElasticNetMixing { get; set; } = 0.5;
 
     /// <summary>
     /// Gets or sets the type of matrix decomposition to use when solving linear systems within the ADMM algorithm.

@@ -41,10 +41,11 @@ internal sealed record SwinConfiguration
 /// <para>Parameter names follow the Hugging Face <c>SwinBackbone</c> checkpoints (<c>swin.embeddings.*</c>,
 /// <c>swin.encoder.layers.{s}.blocks.{b}.*</c>, <c>hidden_states_norms.stage{s}.*</c>).</para>
 /// </remarks>
-internal sealed class SwinNetwork<T>
+internal sealed class SwinNetwork<T> : IImagePyramid<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private Random _dropPathRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(17);
 
     internal sealed record Block(LayerNormalizationLayer<T> Norm1, DenseLayer<T> Query, DenseLayer<T> Key, DenseLayer<T> Value,
@@ -55,7 +56,7 @@ internal sealed class SwinNetwork<T>
 
     public SwinNetwork(IEngine engine, List<LayerBase<T>> layers, SwinConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Depths.Length != c.Heads.Length) throw new ArgumentException("One head count per stage.", nameof(configuration));
@@ -289,7 +290,7 @@ internal sealed class SwinNetwork<T>
         LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource.From(read), prefix);
 
     /// <summary>Loads a Hugging Face <c>SwinBackbone</c> state dict straight from <paramref name="source"/> into the layers.</summary>
-    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix = "")
+    public void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix = "")
     {
         source = source.WithPrefix(prefix);
         var c = Configuration;

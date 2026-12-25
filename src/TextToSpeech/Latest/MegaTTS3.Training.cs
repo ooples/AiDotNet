@@ -1,3 +1,4 @@
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Models.Options;
@@ -82,7 +83,7 @@ public partial class MegaTTS3<T>
             int ws = o.FftSize;
             if (wav.Length % ws < ws - 1) Array.Resize(ref wav, wav.Length + ws - 1 - wav.Length % ws);
             Array.Resize(ref wav, wav.Length + 12000);
-            var (phones, tones, mel2ph) = Aligner.Align(Audio.Resampling.SoxrResampler.LibrosaResample(wav, o.SampleRate, 16000));
+            var (phones, tones, mel2ph) = Aligner.Align(AudioHelper<double>.ResampleSamples(wav, o.SampleRate, 16000));
             int frames = mel2ph.Length / VaeStride;
             var (mean, logVariance) = Vae.Encode(Wave(wav));
             if (mean.Shape[1] < frames) throw new ArgumentException("The recording's latent is shorter than its alignment.", nameof(sample));

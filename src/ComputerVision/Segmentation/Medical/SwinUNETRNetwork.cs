@@ -87,7 +87,8 @@ internal sealed class SwinUNETRNetwork<T> : ILayerAliasOwner<T>
     }
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int[] _fullIndex;
     private readonly Dictionary<int, Tensor<int>> _indexCache = new();
     private readonly Dictionary<string, Tensor<T>> _maskCache = new();
@@ -127,7 +128,7 @@ internal sealed class SwinUNETRNetwork<T> : ILayerAliasOwner<T>
                 throw new ArgumentException($"Stage {s + 1}'s width does not divide by its {c.Heads[s]} heads.", nameof(configuration));
         if (c.Window <= 0 || c.InputChannels <= 0 || c.Classes <= 0)
             throw new ArgumentException("The window, input channels and classes must be positive.", nameof(configuration));
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = c;
         _fullIndex = RelativePositionIndex(c.Window, c.SpatialDims);
 

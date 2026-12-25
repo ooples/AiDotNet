@@ -20,7 +20,8 @@ internal sealed class ChatterboxT3<T>
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     // GPT2_medium / GPT2_small's n_positions in the release's llama_configs.py.
     internal const int Gpt2Positions = 8196;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly ChatterboxOptions _options;
     private readonly LlamaNetwork<T>? _transformer;
     private readonly ChatterboxPerceiver<T>? _perceiver;
@@ -29,7 +30,7 @@ internal sealed class ChatterboxT3<T>
 
     public ChatterboxT3(IEngine engine, List<LayerBase<T>> layers, ChatterboxOptions options, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         IsGpt = options.Variant is ChatterboxVariant.Turbo or ChatterboxVariant.Nano;
 
@@ -470,14 +471,15 @@ internal sealed class ChatterboxT3<T>
 internal sealed class ChatterboxPerceiver<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dim;
     private readonly int _heads;
     private readonly DropoutLayer<T> _dropout;
 
     public ChatterboxPerceiver(IEngine engine, List<LayerBase<T>> layers, ChatterboxOptions options, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = options.LLMDim;
         _heads = options.PerceiverHeads;
         if (_dim % _heads != 0) throw new ArgumentException("Perceiver heads must divide LLMDim.");

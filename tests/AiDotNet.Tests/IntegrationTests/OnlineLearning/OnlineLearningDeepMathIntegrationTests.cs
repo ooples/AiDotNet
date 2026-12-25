@@ -37,6 +37,36 @@ public class OnlineLearningDeepMathIntegrationTests
         Assert.Equal(2000.0, (sgd.GetWeights() ?? throw new InvalidOperationException("No weights."))[0], 9);
     }
 
+    [Theory]
+    [InlineData(1.0)]
+    [InlineData(1000.0)]
+    [InlineData(0.001)]
+    public void SGDRegressor_Train_SmallFeaturesKeepLearning(double scale)
+    {
+        // On features of about 0.05 every epoch improves the loss by less than 0.1% of the target's variance long before
+        // the fit is done: training stopped after 123 epochs with R^2 0.206 (weights 86.9, -55.6, 33.0).
+        // The reference values come from an independent Python copy of the algorithm; scikit-learn 1000 epochs: 0.196.
+        const int rows = 120;
+        var x = new Matrix<double>(rows, 3);
+        var y = new Vector<double>(rows);
+        for (int i = 0; i < rows; i++)
+        {
+            for (int j = 0; j < 3; j++) x[i, j] = 0.05 * Math.Sin((i + 1) * (j + 1) * 0.7 + j);
+            y[i] = scale * (40.0 + 800.0 * x[i, 0] - 500.0 * x[i, 1] + 300.0 * x[i, 2] + 4.0 * Math.Cos(1.3 * (i + 1)));
+        }
+
+        var sgd = new OnlineSGDRegressor<double>();
+        sgd.Train(x, y);
+
+        Assert.Equal(1000L * rows, sgd.GetSampleCount());
+        var weights = sgd.GetWeights() ?? throw new InvalidOperationException("No weights.");
+        Assert.Equal(220.05107067540501, weights[0] / scale, 6);
+        Assert.Equal(-140.53794637322238, weights[1] / scale, 6);
+        Assert.Equal(83.5259441086937, weights[2] / scale, 6);
+        Assert.Equal(40.749351484163654, sgd.GetBias() / scale, 6);
+        Assert.Equal(0.47410807391452403, sgd.Score(x, y), 9);
+    }
+
     #region SGD Regressor - Hand-Computed Update Tests
 
     [Fact(Timeout = 120000)]

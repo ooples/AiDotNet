@@ -21,7 +21,8 @@ internal sealed record IndexTtsEcapaConfiguration(int InputSize, int EmbeddingSi
 internal sealed class IndexTtsEcapa<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Tdnn(NormedConv1DLayer<T> Conv, BatchNormalizationLayer<T> Norm, int Kernel, int Dilation);
 
@@ -30,7 +31,7 @@ internal sealed class IndexTtsEcapa<T>
 
     public IndexTtsEcapa(IEngine engine, List<LayerBase<T>> layers, IndexTtsEcapaConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         int stages = c.Channels.Length;
@@ -210,11 +211,12 @@ internal sealed record IndexTtsDvaeConfiguration(int Channels, int Hidden, int L
 internal sealed class IndexTtsDvae<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public IndexTtsDvae(IEngine engine, List<LayerBase<T>> layers, IndexTtsDvaeConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Layers < 1) throw new ArgumentException("The DVAE downsamples at least once.", nameof(configuration));
@@ -324,11 +326,12 @@ internal sealed record IndexTts1VoiceConfiguration(int ModelDim, int Heads, int 
 internal sealed class IndexTts1UnifiedVoice<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public IndexTts1UnifiedVoice(IEngine engine, List<LayerBase<T>> layers, IndexTts1VoiceConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         int d = c.ModelDim;

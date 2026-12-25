@@ -46,7 +46,9 @@ public class Bucket2_AccelerationTests : ConfigureMethodTestBase
     [Trait("category", "integration-configure-method")]
     public async Task ConfigureMixedPrecision_Default_RetainsAccuracy()
     {
-        var (features, labels) = MakeMemorizationSet();
+        // Several rows per class: the build holds rows out and returns the epoch that predicts those best, so with one
+        // row per class it would be scored on classes it never trained on.
+        var (features, labels) = MakeMemorizationSet(batchSize: 5 * CanaryVocab);
         var loader = MakeCanaryLoader(features, labels);
 
         // Baseline arm: direct train without ConfigureMixedPrecision so we
@@ -130,11 +132,11 @@ public class Bucket2_AccelerationTests : ConfigureMethodTestBase
     }
 
     /// <summary>
-    /// ConfigureQuantization — field test found Int8Quantizer produces 0.36×
-    /// inference slowdown (fake quantization, no real INT8 matmul). Tracked in
-    /// AiDotNet#1342. Skipping until upstream provides a working INT8 path.
+    /// ConfigureQuantization — a field test found a model built with Int8Quantizer at 0.36× the
+    /// baseline's inference speed (AiDotNet#1342). The quantizer rounds the weights to the INT8 grid and
+    /// keeps them as floats, so the same kernels run and the speed should not change.
     /// </summary>
-    [Fact(Skip = "Blocked on AiDotNet#1342 — Int8Quantizer is 0.36x SLOWDOWN (fake-quant, no real INT8 matmul). Test will run once a working INT8 path lands.")]
+    [Fact(Timeout = 60_000)]
     [Trait("category", "integration-configure-method")]
     public async Task ConfigureQuantization_Int8_DoesNotRegressSpeed()
     {
@@ -149,7 +151,6 @@ public class Bucket2_AccelerationTests : ConfigureMethodTestBase
             .BuildAsync();
         var probe = new Tensor<float>([1, CanaryCtxLen]);
         for (int s = 0; s < CanaryCtxLen; s++) probe[0, s] = features[0, s];
-        double baselineTime = TimeAction(() => baselineResult.Predict(probe));
 
         // Feature arm — INT8 quantization.
         var quantModel = MakeCanaryModel();
@@ -158,7 +159,7 @@ public class Bucket2_AccelerationTests : ConfigureMethodTestBase
             .ConfigureDataLoader(loader)
             .ConfigureQuantization(new AiDotNet.Deployment.Optimization.Quantization.Int8Quantizer<float, Tensor<float>, Tensor<float>>())
             .BuildAsync();
-        double quantTime = TimeAction(() => quantResult.Predict(probe));
+        var (baselineTime, quantTime) = TimeInTurns(() => baselineResult.Predict(probe), () => quantResult.Predict(probe));
 
         double speedup = baselineTime / quantTime;
         _output.WriteLine($"INT8 quantization speedup: {speedup:F2}x (baseline={baselineTime:F4}s feature={quantTime:F4}s)");
@@ -202,7 +203,9 @@ public class Bucket2_AccelerationTests : ConfigureMethodTestBase
     [Trait("category", "integration-configure-method")]
     public async Task ConfigureMemoryManagement_GradientCheckpointing_RetainsAccuracy()
     {
-        var (features, labels) = MakeMemorizationSet();
+        // Several rows per class: the build holds rows out and returns the epoch that predicts those best, so with one
+        // row per class it would be scored on classes it never trained on.
+        var (features, labels) = MakeMemorizationSet(batchSize: 5 * CanaryVocab);
         var loader = MakeCanaryLoader(features, labels);
 
         // Baseline: direct-train no-checkpointing reference top-1.

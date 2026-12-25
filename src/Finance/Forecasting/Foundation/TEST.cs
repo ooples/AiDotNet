@@ -169,7 +169,7 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
         Options = _options;
         // The precedence of the layers' own seeds: an explicit architecture seed, then the options'.
         int? seed = architecture.HasExplicitRandomSeed ? architecture.RandomSeed : options.Seed ?? architecture.RandomSeed;
-        if (seed.HasValue) _trainingRandom = RandomHelper.CreateSeededRandom(seed.Value);
+        if ((seed ?? UsedSeed) is int trainingSeed) _trainingRandom = RandomHelper.CreateSeededRandom(trainingSeed);
 
         _useNativeMode = true;
         OnnxSession = null;

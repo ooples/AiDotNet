@@ -15,7 +15,8 @@ internal sealed class MetaVoiceDiffusionUnet<T>
         GroupNormalizationLayer<T> SecondNorm, NormedConv1DLayer<T> Second);
     private sealed record Stage(NormedConv1DLayer<T> Convolution, GroupNormalizationLayer<T> Norm,
         Residual[] Residuals);
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _stride, _codecDimension, _steps;
     private readonly Stage[] _encoders, _decoders;
     private readonly TiedEmbeddingLayer<T>[] _time;
@@ -36,7 +37,7 @@ internal sealed class MetaVoiceDiffusionUnet<T>
         if (hidden <= 0 || depth <= 0 || growth <= 0 || codecDimension <= 0 || steps <= 0 || groups <= 0 ||
             residualBlocks < 0 || kernel < stride || stride <= 0 || (kernel - stride) % 2 != 0 || maximumChannels <= 0)
             throw new ArgumentException("Invalid AudioCraft diffusion denoiser dimensions.");
-        _engine = engine; _stride = stride; _codecDimension = codecDimension; _steps = steps;
+        _constructionEngine = engine; _stride = stride; _codecDimension = codecDimension; _steps = steps;
         _configuration = new[] { hidden, depth, growth, codecDimension, steps, groups, residualBlocks, kernel, stride, maximumChannels };
         _restoredLayers = restoredLayers;
         _encoders = new Stage[depth]; _decoders = new Stage[depth]; _time = new TiedEmbeddingLayer<T>[depth];

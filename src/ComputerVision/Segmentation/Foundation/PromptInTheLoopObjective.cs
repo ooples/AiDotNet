@@ -17,10 +17,10 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// <remarks>
 /// Each step the teacher encodes the step's images without gradients; the student's image embedding is taken from its
 /// own training forward (the <c>image_encoder</c> feature), on the tape. Each image is prompted with the box around its
-/// ground-truth mask or a point inside it; both models decode the prompt (the student's prompt encoder frozen), and each
-/// further pass adds points sampled where the two thresholded masks disagree (<c>sample_point_in_mask</c>). The loss is
-/// the paper's <c>sigmoid_ce_loss</c> and <c>dice_loss</c> against the teacher's masks inside the unpadded region,
-/// weighted and divided by the pass count, averaged over the images.
+/// ground-truth mask or a point inside it, and both models decode the prompt (the student's prompt encoder frozen). The
+/// loss is the paper's <c>sigmoid_ce_loss</c> and <c>dice_loss</c> against the teacher's masks inside the unpadded
+/// region, weighted and averaged over the images. Refining a prompt with further points, and mixing box and point
+/// prompts, are not available in this version; the constructor refuses such settings.
 /// </remarks>
 /// <typeparam name="T">The numeric type.</typeparam>
 internal sealed class PromptInTheLoopObjective<T> : IDistillationAuxiliaryObjective<T>
@@ -43,6 +43,14 @@ internal sealed class PromptInTheLoopObjective<T> : IDistillationAuxiliaryObject
         _teacher = teacher ?? throw new ArgumentNullException(nameof(teacher));
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _options.Validate();
+        if (options.UseBoxPrompts && options.UsePointPrompts)
+            throw new NotSupportedException(
+                "Prompt-in-the-loop distillation cannot choose between box and point prompts in this version of AiDotNet. Set "
+                + "UseBoxPrompts or UsePointPrompts to false in PromptInTheLoopDistillationOptions.");
+        if (options.DecodeIterations > 1 && (options.UsePointPrompts || options.RefineBoxPrompts))
+            throw new NotSupportedException(
+                "Placing new points where the student's and the teacher's masks disagree is not available in this version of "
+                + "AiDotNet. Set DecodeIterations to 1 in PromptInTheLoopDistillationOptions.");
         var s = student.SamNetwork.Configuration;
         var t = teacher.SamNetwork.Configuration;
         if (s.ImageSize != t.ImageSize || s.Grid != t.Grid || student.SamPredictor.Square != teacher.SamPredictor.Square)
@@ -164,7 +172,7 @@ internal sealed class PromptInTheLoopObjective<T> : IDistillationAuxiliaryObject
             for (int x = 0; x < side; x++)
                 valid[y * side + x] = (x + 0.5) * size / side < validWidth && (y + 0.5) * size / side < validHeight ? 1.0 : 0.0;
 
-        // The first prompt: the box around the ground-truth mask, or a point inside it.
+        // The prompt: the box around the ground-truth mask, or a point inside it.
         int x0 = int.MaxValue, y0 = int.MaxValue, x1 = -1, y1 = -1;
         var inside = new List<int>();
         for (int i = 0; i < mask.Length; i++)
@@ -174,9 +182,8 @@ internal sealed class PromptInTheLoopObjective<T> : IDistillationAuxiliaryObject
             inside.Add(i);
             x0 = Math.Min(x0, x); y0 = Math.Min(y0, y); x1 = Math.Max(x1, x); y1 = Math.Max(y1, y);
         }
-        bool useBox = o.UseBoxPrompts && (!o.UsePointPrompts || _random.NextDouble() > 0.5);
+        bool useBox = o.UseBoxPrompts;
         int outputs = useBox && !o.MultimaskOnBoxPrompts ? 1 : o.MaskOutputs;
-        int passes = useBox && !o.RefineBoxPrompts ? 1 : o.DecodeIterations;
         Tensor<T>? box = null;
         var points = new List<(double X, double Y, double Label)>();
         if (useBox)
@@ -199,115 +206,66 @@ internal sealed class PromptInTheLoopObjective<T> : IDistillationAuxiliaryObject
         var validMap = engine.TensorBroadcastTo(FromDoubles(valid, 1, 1, side, side), new[] { 1, outputs, side, side });
         double validCount = valid.Sum();
         var ops = MathHelper.GetNumericOperations<T>();
-        Tensor<T>? loss = null;
-        double[]? previousStudent = null, previousTeacher = null, previousIou = null;
-        for (int pass = 0; pass < passes; pass++)
+        Tensor<T>? pointTensor = null, labelTensor = null;
+        if (points.Count > 0)
         {
-            if (pass > 0 && previousStudent is not null && previousTeacher is not null && previousIou is not null)
-                points.AddRange(DisagreementPoints(previousStudent, previousTeacher, previousIou, valid, outputs, side, size));
+            pointTensor = FromDoubles(points.SelectMany(p => new[] { p.X, p.Y }).ToArray(), 1, points.Count, 2);
+            labelTensor = FromDoubles(points.Select(p => p.Label).ToArray(), 1, points.Count);
+        }
 
-            Tensor<T>? pointTensor = null, labelTensor = null;
-            if (points.Count > 0)
-            {
-                pointTensor = FromDoubles(points.SelectMany(p => new[] { p.X, p.Y }).ToArray(), 1, points.Count, 2);
-                labelTensor = FromDoubles(points.Select(p => p.Label).ToArray(), 1, points.Count);
-            }
-
-            // The student's prompt encoder is frozen (FREEZE_PROMPT_ENCODER); its image encoder and mask decoder learn.
-            // Absent prompts (label -2: an empty mask's first point, refinement points where too few cells disagree) are
-            // left out of both decoders' attention, as SAM's training leaves them out; a zero embedding would still attend.
-            var (sparse, dense) = studentNetwork.EncodePrompts(pointTensor, labelTensor, box, null);
-            // Ignored refinement slots (label -2) are left out of the decoder's attention; -1 stays SAM's learned token.
-            var (studentLogits, _) = studentNetwork.DecodeMasks(studentEmbedding, engine.StopGradient(studentNetwork.DensePositional()),
-                engine.StopGradient(sparse), engine.StopGradient(dense), multimask: outputs == 3,
-                sparseValidity: studentNetwork.SparsePromptValidity(labelTensor, box is not null), allMasks: outputs == 4);
-            var (teacherLogits, teacherIou) = InTeacherEvaluation(() =>
-            {
-                using (new NoGradScope<T>())
-                {
-                    var (teacherSparse, teacherDense) = teacherNetwork.EncodePrompts(pointTensor, labelTensor, box, null);
-                    return teacherNetwork.DecodeMasks(teacherEmbedding, teacherNetwork.DensePositional(),
-                        teacherSparse, teacherDense, multimask: outputs == 3,
-                        sparseValidity: teacherNetwork.SparsePromptValidity(labelTensor, box is not null), allMasks: outputs == 4);
-                }
-            });
-
-            var temperature = ops.FromDouble(1.0 / o.Temperature);
-            var z = engine.TensorMultiplyScalar(studentLogits, temperature);
-            Tensor<T> target;
+        // The student's prompt encoder is frozen (FREEZE_PROMPT_ENCODER); its image encoder and mask decoder learn.
+        // Absent prompts (label -2: an empty mask's point) are left out of both decoders' attention, as SAM's training
+        // leaves them out; a zero embedding would still attend.
+        var (sparse, dense) = studentNetwork.EncodePrompts(pointTensor, labelTensor, box, null);
+        // Label -1 stays SAM's learned token.
+        var (studentLogits, _) = studentNetwork.DecodeMasks(studentEmbedding, engine.StopGradient(studentNetwork.DensePositional()),
+            engine.StopGradient(sparse), engine.StopGradient(dense), multimask: outputs == 3,
+            sparseValidity: studentNetwork.SparsePromptValidity(labelTensor, box is not null), allMasks: outputs == 4);
+        var (teacherLogits, _) = InTeacherEvaluation(() =>
+        {
             using (new NoGradScope<T>())
             {
-                var scaled = engine.TensorMultiplyScalar(teacherLogits, temperature);
-                if (o.UseTeacherProbabilities)
-                {
-                    target = engine.TensorSigmoid(scaled);
-                }
-                else
-                {
-                    var values = scaled.Contiguous().Cast<double>().ToArray();
-                    for (int i = 0; i < values.Length; i++) values[i] = values[i] > 0 ? 1.0 : 0.0;
-                    target = FromDoubles(values, scaled.Shape.ToArray());
-                }
+                var (teacherSparse, teacherDense) = teacherNetwork.EncodePrompts(pointTensor, labelTensor, box, null);
+                return teacherNetwork.DecodeMasks(teacherEmbedding, teacherNetwork.DensePositional(),
+                    teacherSparse, teacherDense, multimask: outputs == 3,
+                    sparseValidity: teacherNetwork.SparsePromptValidity(labelTensor, box is not null), allMasks: outputs == 4);
             }
+        });
 
-            var all = new[] { 0, 1, 2, 3 };
-            // sigmoid_ce_loss: binary cross-entropy of sigmoid(z) (softplus(z) − z·t), summed over the valid cells of every
-            // mask and divided by their count.
-            var bce = engine.TensorMultiply(engine.TensorSubtract(engine.Softplus(z), engine.TensorMultiply(z, target)), validMap);
-            var bceMean = engine.TensorMultiplyScalar(engine.ReduceSum(bce, all, false), ops.FromDouble(1.0 / Math.Max(1.0, validCount * outputs)));
-            // dice_loss: per mask, 1 − (2·Σ p·t + 1) / (Σ p + Σ t + 1) over the valid cells, averaged over the masks.
-            var probability = engine.TensorMultiply(engine.TensorSigmoid(z), validMap);
-            var maskedTarget = engine.TensorMultiply(target, validMap);
-            var spatial = new[] { 2, 3 };
-            var numerator = engine.TensorAddScalar(engine.TensorMultiplyScalar(
-                engine.ReduceSum(engine.TensorMultiply(probability, maskedTarget), spatial, false), ops.FromDouble(2)), ops.One);
-            var denominator = engine.TensorAddScalar(engine.TensorAdd(engine.ReduceSum(probability, spatial, false),
-                engine.ReduceSum(maskedTarget, spatial, false)), ops.One);
-            var dice = engine.ReduceMean(engine.ScalarMinusTensor(ops.One, engine.TensorDivide(numerator, denominator)), new[] { 0, 1 }, false);
-            var term = engine.TensorAdd(
-                engine.TensorMultiplyScalar(engine.Reshape(bceMean, new[] { 1 }), ops.FromDouble(o.BceWeight / passes)),
-                engine.TensorMultiplyScalar(engine.Reshape(dice, new[] { 1 }), ops.FromDouble(o.DiceWeight / passes)));
-            loss = loss is null ? term : engine.TensorAdd(loss, term);
+        var temperature = ops.FromDouble(1.0 / o.Temperature);
+        var z = engine.TensorMultiplyScalar(studentLogits, temperature);
+        Tensor<T> target;
+        using (new NoGradScope<T>())
+        {
+            var scaled = engine.TensorMultiplyScalar(teacherLogits, temperature);
+            if (o.UseTeacherProbabilities)
+            {
+                target = engine.TensorSigmoid(scaled);
+            }
+            else
+            {
+                var values = scaled.Contiguous().Cast<double>().ToArray();
+                for (int i = 0; i < values.Length; i++) values[i] = values[i] > 0 ? 1.0 : 0.0;
+                target = FromDoubles(values, scaled.Shape.ToArray());
+            }
+        }
 
-            previousStudent = studentLogits.Contiguous().Cast<double>().ToArray();
-            previousTeacher = teacherLogits.Contiguous().Cast<double>().ToArray();
-            previousIou = teacherIou.Contiguous().Cast<double>().ToArray();
-        }
-        return loss ?? throw new InvalidOperationException("No decoding pass ran.");
-    }
-
-    /// <summary>
-    /// <c>sample_point_in_mask</c>: points drawn uniformly from the cells where the student's and the teacher's
-    /// thresholded masks (the teacher's highest-IoU mask when there are several) disagree, labelled 1 where only the
-    /// teacher's mask is on and 0 where only the student's is; ignored points (label −2) when fewer than ten cells per
-    /// point disagree. Coordinates are in the encoder frame.
-    /// </summary>
-    private IEnumerable<(double X, double Y, double Label)> DisagreementPoints(
-        double[] student, double[] teacher, double[] teacherIou, double[] valid, int outputs, int side, int size)
-    {
-        int plane = 0;
-        if (outputs > 1)
-            for (int m = 1; m < outputs; m++)
-                if (teacherIou[m] > teacherIou[plane]) plane = m;
-        int area = side * side, offset = plane * area;
-        var disagreement = new List<(int Cell, double Label)>();
-        for (int i = 0; i < area; i++)
-        {
-            bool s = student[offset + i] > 0 && valid[i] > 0, t = teacher[offset + i] > 0 && valid[i] > 0;
-            if (s != t) disagreement.Add((i, t ? 1.0 : 0.0));
-        }
-        int count = _options.PointsPerRefinement;
-        var points = new List<(double X, double Y, double Label)>(count);
-        if (disagreement.Count < count * 10)
-        {
-            for (int k = 0; k < count; k++) points.Add((0, 0, -2));
-            return points;
-        }
-        for (int k = 0; k < count; k++)
-        {
-            var (cell, label) = disagreement[_random.Next(disagreement.Count)];
-            points.Add(((double)(cell % side) / side * size, (double)(cell / side) / side * size, label));
-        }
-        return points;
+        var all = new[] { 0, 1, 2, 3 };
+        // sigmoid_ce_loss: binary cross-entropy of sigmoid(z) (softplus(z) − z·t), summed over the valid cells of every
+        // mask and divided by their count.
+        var bce = engine.TensorMultiply(engine.TensorSubtract(engine.Softplus(z), engine.TensorMultiply(z, target)), validMap);
+        var bceMean = engine.TensorMultiplyScalar(engine.ReduceSum(bce, all, false), ops.FromDouble(1.0 / Math.Max(1.0, validCount * outputs)));
+        // dice_loss: per mask, 1 − (2·Σ p·t + 1) / (Σ p + Σ t + 1) over the valid cells, averaged over the masks.
+        var probability = engine.TensorMultiply(engine.TensorSigmoid(z), validMap);
+        var maskedTarget = engine.TensorMultiply(target, validMap);
+        var spatial = new[] { 2, 3 };
+        var numerator = engine.TensorAddScalar(engine.TensorMultiplyScalar(
+            engine.ReduceSum(engine.TensorMultiply(probability, maskedTarget), spatial, false), ops.FromDouble(2)), ops.One);
+        var denominator = engine.TensorAddScalar(engine.TensorAdd(engine.ReduceSum(probability, spatial, false),
+            engine.ReduceSum(maskedTarget, spatial, false)), ops.One);
+        var dice = engine.ReduceMean(engine.ScalarMinusTensor(ops.One, engine.TensorDivide(numerator, denominator)), new[] { 0, 1 }, false);
+        return engine.TensorAdd(
+            engine.TensorMultiplyScalar(engine.Reshape(bceMean, new[] { 1 }), ops.FromDouble(o.BceWeight)),
+            engine.TensorMultiplyScalar(engine.Reshape(dice, new[] { 1 }), ops.FromDouble(o.DiceWeight)));
     }
 }

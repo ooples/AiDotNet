@@ -37,11 +37,12 @@ internal sealed record MeloTrainingOutputs<T>(
 internal sealed class MeloSynthesizer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public MeloSynthesizer(IEngine engine, List<LayerBase<T>> layers, MeloConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         TextEncoder = new MeloTextEncoder<T>(engine, layers, c.Vocabulary, c.Tones, c.Languages, c.InterChannels, c.HiddenChannels,

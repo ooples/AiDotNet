@@ -446,27 +446,21 @@ public partial class ObliviousDecisionTreeLayer<T> : LayerBase<T>, IShapeContrac
 
     private Tensor<T> ComputeLeafProbabilities(Tensor<T> splitDecisions, int batchSize)
     {
-        var paths = new List<Tensor<T>>
-        {
-            Tensor<T>.CreateDefault([batchSize, 1], NumOps.One)
-        };
+        // One tensor holds all paths of a level. Each path splits in two that stay side by side: left, then right. A tensor
+        // per path took 2^(depth + 1) - 2 products per tree, all of them recorded for the backward pass.
+        var paths = Tensor<T>.CreateDefault([batchSize, 1], NumOps.One);
 
         for (int level = 0; level < _depth; level++)
         {
+            int width = 1 << level;
             var right = Engine.TensorNarrow(splitDecisions, dim: 1, start: level, length: 1);
             var left = Engine.TensorNegate(Engine.TensorSubtractScalar(right, NumOps.One));
-            var next = new List<Tensor<T>>(paths.Count * 2);
-            foreach (var parent in paths)
-            {
-                next.Add(Engine.TensorMultiply(parent, left));
-                next.Add(Engine.TensorMultiply(parent, right));
-            }
-            paths = next;
+            var toLeft = Engine.Reshape(Engine.TensorMultiply(paths, left), [batchSize, width, 1]);
+            var toRight = Engine.Reshape(Engine.TensorMultiply(paths, right), [batchSize, width, 1]);
+            paths = Engine.Reshape(Engine.TensorConcatenate([toLeft, toRight], axis: 2), [batchSize, 2 * width]);
         }
 
-        return paths.Count == 1
-            ? paths[0]
-            : Engine.TensorConcatenate(paths.ToArray(), axis: 1);
+        return paths;
     }
 
     private Tensor<T> ComputeOutput(Tensor<T> leafProbs, int batchSize)

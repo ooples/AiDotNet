@@ -10,7 +10,7 @@ using AiDotNet.Models.Parameters;
 namespace AiDotNet.Classification.Ordinal;
 
 /// <summary>
-/// Ordinal Ridge Regression using the Immediate-Threshold approach with L2 regularization.
+/// Ridge regression on ordered grades, with borders that turn the predicted number into a grade.
 /// </summary>
 /// <remarks>
 /// <para><b>For Beginners:</b> This is a variant of ordinal classification that treats the problem
@@ -26,9 +26,9 @@ namespace AiDotNet.Classification.Ordinal;
 /// </list>
 /// </para>
 ///
-/// <para><b>Immediate-Threshold method:</b> After training the regression model, thresholds are
-/// placed at the midpoints between consecutive class means in the training data. This gives
-/// natural boundaries between classes.</para>
+/// <para><b>Borders between the grades:</b> The borders sit halfway between neighboring grades, so every predicted
+/// number becomes the nearest grade, as in OrdinalRidge of the Python package mord. A grade with very few rows may
+/// then never be predicted.</para>
 ///
 /// <para><b>Ridge regularization:</b> Adds λ·||β||² to the loss function, which:
 /// <list type="bullet">
@@ -67,7 +67,7 @@ namespace AiDotNet.Classification.Ordinal;
 /// features[5, 0] = 3.5; features[5, 1] = 3.0;
 /// var labels = new Vector&lt;double&gt;(new double[] { 0, 0, 1, 1, 2, 2 });
 ///
-/// // Train with closed-form ridge solution and immediate-threshold method
+/// // Train with closed-form ridge solution
 /// var result = new AiModelBuilder&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;()
 ///     .ConfigureModel(new OrdinalRidgeRegression&lt;double&gt;())
 ///     .Build(features, labels);
@@ -155,9 +155,15 @@ public partial class OrdinalRidgeRegression<T> : OrdinalClassifierBase<T>,
     /// </list>
     /// </para>
     /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">alpha is negative or not finite.</exception>
     public OrdinalRidgeRegression(double alpha = 1.0, bool fitIntercept = true)
         : base()
     {
+        if (!(alpha >= 0.0) || double.IsInfinity(alpha))
+        {
+            throw new ArgumentOutOfRangeException(nameof(alpha), alpha, "The ridge strength must be a finite number of at least 0.");
+        }
+
         _alpha = alpha;
         _fitIntercept = fitIntercept;
         _bias = NumOps.Zero;
@@ -181,7 +187,7 @@ public partial class OrdinalRidgeRegression<T> : OrdinalClassifierBase<T>,
     /// <para><b>For Beginners:</b> Training involves two steps:
     /// <list type="number">
     /// <item><b>Ridge regression:</b> Solve (X^T X + λI)^(-1) X^T y for coefficients</item>
-    /// <item><b>Threshold learning:</b> Find midpoints between class means for decision boundaries</item>
+    /// <item><b>Threshold learning:</b> Put the borders halfway between neighboring grades</item>
     /// </list>
     ///
     /// The closed-form solution means this is very fast compared to iterative methods.
@@ -199,7 +205,6 @@ public partial class OrdinalRidgeRegression<T> : OrdinalClassifierBase<T>,
 
         int n = x.Rows;
         int p = NumFeatures;
-        int K = NumClasses;
 
         var engine = Engine;
         var features = Tensor<T>.FromMatrix(x);
@@ -238,23 +243,16 @@ public partial class OrdinalRidgeRegression<T> : OrdinalClassifierBase<T>,
             ? NumOps.Subtract(targetMean, p == 0 ? NumOps.Zero : engine.DotProduct(_coefficients, featureMeans.ToVector()))
             : NumOps.Zero;
 
-        // Learn thresholds using immediate-threshold method
-        // Compute class means in prediction space
-        var predictions = LinearPredictions(x, _coefficients, _bias);
-        // (counts in int, since a sum of T ones stops at 2048 for Half; every prediction is divided by its
-        // class count before the sums, which then cannot overflow)
-        var classIndices = GetOrdinalClassIndices(y);
-        var classCounts = engine.TensorClampMin(n == 0 ? new Tensor<int>(new[] { K }) : engine.TensorBinCount(classIndices, K), 1);
-        var inverseCounts = engine.TensorReciprocal(classCounts.Cast<double>()).Cast<T>();
-        var membership = engine.TensorMultiply(engine.TensorOneHot<T>(classIndices, K),
-            engine.TensorBroadcastTo(inverseCounts.Reshape(1, K), new[] { n, K }));
-        var classMeans = engine.TensorMatMul(engine.TensorTranspose(membership), predictions.Reshape(n, 1)).Reshape(K);
-
-        // Set thresholds at midpoints between class means
-        _thresholds = K <= 1
-            ? new Vector<T>(0)
-            : engine.TensorMultiplyScalar(engine.TensorAdd(classMeans.Slice(0, 0, K - 1), classMeans.Slice(0, 1, K)),
-                NumOps.FromDouble(0.5)).ToVector();
+        // The borders sit halfway between neighboring grades, so a prediction goes to the nearest one
+        var grades = ClassLabels ?? throw new InvalidOperationException("The grades are unknown before training.");
+        _thresholds = new Vector<T>(Math.Max(0, grades.Length - 1));
+        if (_thresholds.Length > 0)
+        {
+            // Halved before adding: the sum or difference of two grades can exceed the range of T
+            var halves = new Vector<T>(grades.Length);
+            NumOps.DivideScalar(grades.AsSpan(), NumOps.FromDouble(2.0), halves.AsWritableSpan());
+            NumOps.Add(halves.AsSpan().Slice(0, _thresholds.Length), halves.AsSpan().Slice(1, _thresholds.Length), _thresholds.AsWritableSpan());
+        }
     }
 
     /// <summary>

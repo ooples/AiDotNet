@@ -175,7 +175,7 @@ public partial class DualXVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjecti
         var o = _options;
         _backbone = new DualXBackbone<T>(Layers, o.NumFeatures, o.PatchSize, o.EmbedDim, o.NumHeads, o.HeadDim, o.MlpRatio,
             o.EmbeddingTemporalDepth, o.VerticalDepth, o.HorizontalDepth, o.ReconstructionTemporalDepth, o.ScaleFactor, o.RopeBase);
-        var random = o.Seed is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
+        var random = (o.Seed ?? UsedSeed) is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
         _discriminator = new SpectralNormUNetDiscriminator<T>(Layers, o.DiscriminatorChannels, random);
         // A zero perceptual weight leaves the 20M-parameter VGG19 out entirely rather than carrying it unused.
         if (o.PerceptualWeight > 0) _vgg = new Vgg19PerceptualBlock<T>(Layers);

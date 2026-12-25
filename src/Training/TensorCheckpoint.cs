@@ -37,6 +37,17 @@ internal static class TensorCheckpoint<T>
             throw new ArgumentException("Checkpoint chunk length differs from its destination.", nameof(source));
         using var noGrad = new NoGradScope<T>();
         var engine = AiDotNetEngine.Current;
+        if (!destination.IsContiguous)
+        {
+            // The engine's copy needs a contiguous destination. A transposed or strided view is written through its own
+            // indexing, so the values land in the storage it shares.
+            var values = (source.IsContiguous ? source : source.Contiguous()).AsSpan();
+            for (int i = 0; i < values.Length; i++) destination.SetFlat(i, values[i]);
+            engine.InvalidatePersistentTensor(destination);
+            AiDotNet.Tensors.Engines.InferenceWeightCache.Invalidate(destination.GetLiveBackingArrayOrNull());
+            return;
+        }
+
         engine.TensorCopy(SameShape(source, destination) ? source : engine.Reshape(source, destination.Shape.ToArray()), destination);
         // Older installed engines copy offset views on the host. Invalidate only
         // when that copy left host data authoritative; preserve resident device writes.

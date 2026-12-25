@@ -188,12 +188,14 @@ public enum DARTDropoutType
 public enum DARTNormalizationType
 {
     /// <summary>
-    /// Tree normalization - scale by number of dropped trees.
+    /// With k rounds dropped, the new round gets weight learningRate / (k + learningRate) and every dropped round
+    /// keeps k / (k + learningRate) of its weight (XGBoost's normalize_type = "tree").
     /// </summary>
     Tree,
 
     /// <summary>
-    /// Forest normalization - scale by total forest contribution.
+    /// The new round gets weight learningRate / (1 + learningRate) and every dropped round keeps
+    /// 1 / (1 + learningRate) of its weight, whatever the number dropped (XGBoost's normalize_type = "forest").
     /// </summary>
     Forest
 }

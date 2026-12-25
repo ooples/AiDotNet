@@ -108,11 +108,12 @@ internal enum LayerDropPolicy
 internal sealed class Wav2Vec2Network<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public Wav2Vec2Network(IEngine engine, List<LayerBase<T>> layers, Wav2Vec2Configuration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         var c = configuration;
         if (c.ConvDims is null || c.ConvKernels is null || c.ConvStrides is null)
@@ -210,6 +211,28 @@ internal sealed class Wav2Vec2Network<T>
     public List<GroupedConv1DLayer<T>> PositionalConvStack { get; } = new();
     public LayerNormalizationLayer<T> EncoderNorm { get; }
     public List<EncoderLayer> EncoderLayers { get; } = new();
+
+    /// <summary>The fewest samples the feature encoder turns into one frame.</summary>
+    public int ReceptiveField
+    {
+        get
+        {
+            int receptive = 1;
+            var c = Configuration;
+            for (int i = c.ConvKernels.Length - 1; i >= 0; i--) receptive = (receptive - 1) * c.ConvStrides[i] + c.ConvKernels[i];
+            return receptive;
+        }
+    }
+
+    /// <summary>Right-pad each preprocessed waveform to one complete encoder frame.</summary>
+    internal Tensor<T> PadToReceptiveField(Tensor<T> waveform)
+    {
+        if (waveform.Rank > 2) waveform = _engine.Reshape(waveform, new[] { waveform.Shape[0], waveform.Length / waveform.Shape[0] });
+        int missing = ReceptiveField - waveform.Shape[^1];
+        if (missing <= 0) return waveform;
+        int[] padding = waveform.Rank == 1 ? new[] { missing } : new[] { waveform.Shape[0], missing };
+        return _engine.TensorConcatenate(new[] { waveform, new Tensor<T>(padding) }, waveform.Rank - 1);
+    }
 
     /// <summary>The number of frames the feature encoder makes of <paramref name="samples"/> samples.</summary>
     public int Frames(int samples)
@@ -312,7 +335,12 @@ internal sealed class Wav2Vec2Network<T>
                 hidden = Encode(layer, hidden, training, random);
             states.Add(hidden);
         }
-        if (c.StableLayerNorm) hidden = EncoderNorm.Forward(hidden);
+        if (c.StableLayerNorm)
+        {
+            // transformers' last hidden state follows the final norm, for every model on this network.
+            hidden = EncoderNorm.Forward(hidden);
+            states[states.Count - 1] = hidden;
+        }
         return new Output(hidden, features, states, raw, applied);
     }
 

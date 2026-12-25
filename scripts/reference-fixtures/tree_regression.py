@@ -120,11 +120,14 @@ def main():
         sys.exit(f"Pinned versions required {PINNED}; found {actual}")
     trees = [record(n, k, DecisionTreeRegressor, a, o, w) for n, k, a, o, w in TREE_CASES]
     boosting = [record(n, k, GradientBoostingRegressor, a, {}, False) for n, k, a in BOOSTING_CASES]
+    # The files saved by release 0.236.1 come from another program (see README.md), so they are kept.
+    with open(OUT, encoding="utf-8") as f:
+        released = json.load(f)["released"]
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8", newline="\n") as f:
         json.dump({"versions": {**actual, "python": platform.python_version()},
                    "generator": "scripts/reference-fixtures/tree_regression.py",
-                   "trees": trees, "boosting": boosting}, f)
+                   "trees": trees, "boosting": boosting, "released": released}, f)
         f.write("\n")
     for case in trees + boosting:
         print(case["name"], "dataset seed", case["datasetSeed"])

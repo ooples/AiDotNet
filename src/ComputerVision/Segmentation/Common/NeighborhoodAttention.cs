@@ -24,7 +24,8 @@ internal sealed class NeighborhoodAttention2D<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Dictionary<(int H, int W), (Tensor<int> Keys, Tensor<int> Biases, bool Padded)> _tables = new();
     private readonly object _tablesLock = new();
 
@@ -35,7 +36,7 @@ internal sealed class NeighborhoodAttention2D<T>
         if (kernelSize <= 1 || kernelSize % 2 == 0)
             throw new ArgumentOutOfRangeException(nameof(kernelSize), "The neighborhood size must be an odd number greater than 1.");
         if (dilation < 1) throw new ArgumentOutOfRangeException(nameof(dilation), "The dilation must be at least 1.");
-        _engine = engine;
+        _constructionEngine = engine;
         Dim = dim;
         Heads = heads;
         KernelSize = kernelSize;

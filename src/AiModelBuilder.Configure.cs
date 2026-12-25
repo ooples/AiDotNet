@@ -1494,7 +1494,26 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private async Task<AiModelResult<T, TInput, TOutput>> BuildReportingEagerStepsAsync(CancellationToken cancellationToken)
     {
         var eagerSteps = Training.EagerTrainingLog.Collect();
-        var result = await BuildCoreAsync(cancellationToken).ConfigureAwait(false);
+        using var cancellation = Helpers.BuildCancellation.Enter(cancellationToken);
+        AiModelResult<T, TInput, TOutput> result;
+        try
+        {
+            result = await BuildCoreAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (AggregateException error) when (Helpers.BuildCancellation.Caused(error, cancellationToken))
+        {
+            throw new OperationCanceledException("The build was cancelled.", error, cancellationToken);
+        }
+
+        if (eagerSteps.StepsOfTrainingWithoutGradient is > 0 and var steps)
+        {
+            // The model is the caller's and stays usable; only the result's hold on the engine ends here.
+            result.ReleaseModelEngine();
+            throw new InvalidOperationException(
+                $"{(_model is null ? "The model" : ModelName(_model))} was not trained: none of its weights got a gradient in {steps} training steps. Check " +
+                "that the training rows have the shape the model expects, and that not all of its weights are frozen.");
+        }
+
         result.EagerTrainingReason = eagerSteps.Reason;
         result.EagerTrainingStepCount = eagerSteps.StepCount;
         return result;
@@ -2389,7 +2408,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             T meanLoss = numOps.Divide(lossSum, numOps.FromDouble(Math.Max(1, trainedSamples - epochStart)));
-            if (run is not null && !run.EndEpoch(epoch, meanLoss, () => meanLoss)) break;
+            if (run is not null && !run.EndEpoch(epoch, meanLoss)) break;
         }
 
         run?.Finish();

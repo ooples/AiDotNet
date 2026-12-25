@@ -21,7 +21,8 @@ namespace AiDotNet.Audio.Codecs;
 internal sealed class LossBalancer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly IReadOnlyDictionary<string, double> _weights;
     private readonly double _totalNorm, _decay, _epsilon;
     private readonly Dictionary<string, double> _total = new(), _fix = new();
@@ -29,7 +30,7 @@ internal sealed class LossBalancer<T>
     public LossBalancer(IEngine engine, IReadOnlyDictionary<string, double> weights, double totalNorm = 1.0, double emaDecay = 0.999,
         double epsilon = 1e-12)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _weights = weights;
         _totalNorm = totalNorm;
         _decay = emaDecay;

@@ -12,5 +12,5 @@ public sealed class InteractingLayerInvariantTests : LayerTestBase<double>
 {
     // [batch, fields, embeddingDim].
     protected override int[] InputShape => [1, 3, 4];
-    protected override ILayer<double> CreateLayer() => new InteractingLayer<double>(embeddingDim: 4, numHeads: 2);
+    protected override ILayer<double> CreateLayer() => new InteractingLayer<double>(embeddingDim: 4, numHeads: 2, attentionDim: 6);
 }

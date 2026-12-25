@@ -6,13 +6,14 @@ namespace AiDotNet.TextToSpeech.VoiceCloning;
 /// boundary, not another model evaluation. Gaussian draws are explicit for reproducible audits.</summary>
 internal sealed class MetaVoiceDiffusionSchedule<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly double[] _betas;
     public MetaVoiceDiffusionSchedule(IEngine engine, IReadOnlyList<double> betas)
     {
         if (betas.Count < 2 || betas.Any(x => double.IsNaN(x) || x <= 0 || x >= 1))
             throw new ArgumentException("Diffusion betas must lie strictly between zero and one.", nameof(betas));
-        _engine = engine; _betas = betas.ToArray();
+        _constructionEngine = engine; _betas = betas.ToArray();
     }
 
     public IReadOnlyList<Tensor<T>> Generate(Tensor<T> initial, Tensor<T> condition,
