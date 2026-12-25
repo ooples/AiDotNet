@@ -21,7 +21,7 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para><see cref="Synthesize"/> runs the release's <c>generate_long</c>: the text cleaned and split into segments of at
-/// most <see cref="FishSpeechFamilyOptions.ChunkLength"/> bytes, each generated after the references and the earlier
+/// most <see cref="FishSpeechV15Options.ChunkLength"/> bytes, each generated after the references and the earlier
 /// segments that fit the context, its codes decoded by Firefly-GAN and the audio concatenated. A voice from
 /// <see cref="CreateVoice(Tensor{T}, int, string)"/> clones the speaker of one or more transcribed recordings.</para>
 /// <para>Without a tokenizer file (<see cref="FishSpeechFamilyOptions.TokenizerPath"/> or
@@ -79,7 +79,7 @@ public abstract partial class FishSpeechBase<T> : TtsModelBase<T>, ICodecTts<T>,
         int codes = o.CodecLevels.Aggregate(1, (a, b) => a * b) + (_version == FishSpeechVersion.V14 ? 1 : 0);
         if (codes > o.CodebookSize)
             throw new ArgumentException($"The quantizer's levels give {codes} codebook entries, more than CodebookSize ({o.CodebookSize}).");
-        if (o.ChunkLength < 0 || o.MaxNewTokens < 0) throw new ArgumentException("ChunkLength and MaxNewTokens are non-negative.");
+        if (o is FishSpeechV15Options { ChunkLength: < 0 } || o.MaxNewTokens < 0) throw new ArgumentException("ChunkLength and MaxNewTokens are non-negative.");
         base.SampleRate = o.SampleRate;
         base.MelChannels = o.MelChannels;
         base.HopSize = o.HopSize;
@@ -163,12 +163,14 @@ public abstract partial class FishSpeechBase<T> : TtsModelBase<T>, ICodecTts<T>,
     public string CleanText(string text) => FishSpeechText.Clean(text ?? throw new ArgumentNullException(nameof(text)), _version);
 
     /// <summary>The segments <see cref="Synthesize"/> speaks in turn (<c>split_text</c>, after the Chinese number
-    /// normalizer when <see cref="FishSpeechFamilyOptions.NormalizeChineseText"/> is set).</summary>
+    /// normalizer when <see cref="FishSpeechV15Options.NormalizeChineseText"/> is set).</summary>
     public IReadOnlyList<string> SplitText(string text)
     {
         if (text is null) throw new ArgumentNullException(nameof(text));
-        if (_options.NormalizeChineseText) text = ChineseNswNormalizer.Normalize(text, fishSpeech: true);
-        return _options.ChunkLength > 0 ? FishSpeechText.Split(text, _options.ChunkLength, _version) : new List<string> { text };
+        FishSpeechText.RequireTextSupport(_version);
+        var o = (FishSpeechV15Options)_options;
+        if (o.NormalizeChineseText) text = ChineseNswNormalizer.Normalize(text, fishSpeech: true);
+        return o.ChunkLength > 0 ? FishSpeechText.Split(text, o.ChunkLength, _version) : new List<string> { text };
     }
 
     /// <summary>The token ids of text as the user's turn reads it (cleaned, then tokenized).</summary>
@@ -393,7 +395,9 @@ public abstract partial class FishSpeechBase<T> : TtsModelBase<T>, ICodecTts<T>,
     /// <summary>Selects the prior turns and the current text that condition the next long-form segment.</summary>
     internal List<int[,]> SelectHistory(IReadOnlyList<int[,]> history, int promptTokens)
     {
-        int budget = _options.ContextLength - 1024 - promptTokens;
+        // Only 1.5 speaks text in segments; 1.4 speaks its token ids as one, which has no history to cut.
+        if (_options is not FishSpeechV15Options o) return history.ToList();
+        int budget = o.ContextLength - 1024 - promptTokens;
         // "Pick last 2000 tokens": count is advanced twice per segment, as the release does.
         int count = 0, i = 0;
         for (int k = history.Count - 1, step = 0; k >= 0; k--, step++)

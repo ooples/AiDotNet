@@ -202,11 +202,11 @@ internal sealed class EmpiricalModes
     internal static (Mirror Upper, Mirror Lower) MirrorEnds(double[] series, int[] maxima, int[] minima)
     {
         (int leftAt, int[] leftMaxima, int[] leftMinima) = Beyond(series, 0, maxima, minima);
-        int[] fromRight(int[] extrema) => extrema.Reverse().ToArray();
+        int[] fromRight(int[] extrema) => Enumerable.Reverse(extrema).ToArray();
         (int rightAt, int[] rightMaxima, int[] rightMinima) = Beyond(series, series.Length - 1, fromRight(maxima), fromRight(minima));
         Mirror All(int[] left, int[] inner, int[] right)
         {
-            var points = left.Reverse().Select(t => (Time: 2 * leftAt - t, From: t)).Concat(inner.Select(t => (Time: t, From: t)))
+            var points = Enumerable.Reverse(left).Select(t => (Time: 2 * leftAt - t, From: t)).Concat(inner.Select(t => (Time: t, From: t)))
                 .Concat(right.Select(t => (Time: 2 * rightAt - t, From: t))).ToList();
             // Of two points at the same time the later one counts.
             var kept = points.Where((p, i) => i == points.Count - 1 || p.Time != points[i + 1].Time).ToArray();
