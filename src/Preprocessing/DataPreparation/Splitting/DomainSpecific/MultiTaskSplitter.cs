@@ -62,6 +62,9 @@ public class MultiTaskSplitter<T> : DataSplitterBase<T>
     }
 
     /// <inheritdoc/>
+    internal override bool ReadsFeatureValues => true;
+
+    /// <inheritdoc/>
     public override string Description => $"Multi-Task split ({_testSize * 100:F0}% test{(_stratifyByTask ? ", stratified" : "")})";
 
     /// <inheritdoc/>

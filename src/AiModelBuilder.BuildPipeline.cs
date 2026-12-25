@@ -3189,7 +3189,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             _trainingNotices.Add(
-                $"Validation uses the test partition: the training partition of splitter '{splitter.Description}' is too small to split again.");
+                $"Validation uses the test partition: the training partition of splitter '{splitter.Description}' cannot be split again.");
             xVal = (TInput)(object)r.XTest;
             yVal = (TOutput)(object)(r.yTest ?? Vector<T>.Empty());
             return true;
@@ -3235,7 +3235,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             _trainingNotices.Add(
-                $"Validation uses the test partition: the training partition of splitter '{splitter.Description}' is too small to split again.");
+                $"Validation uses the test partition: the training partition of splitter '{splitter.Description}' cannot be split again.");
             xVal = (TInput)(object)r.XTest;
             yVal = yTest;
             return true;
@@ -3272,8 +3272,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return false;
         }
 
-        var inner = splitter.Split(trainX, trainY);
-        if (inner.XTrain.Rows == 0 || inner.XTest.Rows == 0)
+        if (!TryInner(splitter, () => splitter.Split(trainX, trainY), out var inner)
+            || inner.XTrain.Rows == 0 || inner.XTest.Rows == 0)
         {
             return false;
         }
@@ -3283,6 +3283,29 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         valX = inner.XValidation is { } validationX ? validationX : inner.XTest;
         valY = inner.yValidation is { } validationY ? validationY : inner.yTest;
         return true;
+    }
+
+    /// <summary>
+    /// Runs a splitter on its own training partition; false when its rule cannot be applied there, because
+    /// too few rows are left for its folds or because its groups were given for all rows.
+    /// </summary>
+    private static bool TryInner<TSplit>(
+        IDataSplitter<T> splitter, Func<TSplit> split,
+        [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out TSplit result)
+    {
+        try
+        {
+            result = split();
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                $"Splitter '{splitter.Description}' could not subdivide its training partition for a validation set " +
+                $"({ex.Message}).");
+            result = default;
+            return false;
+        }
     }
 
     /// <summary>
@@ -3307,8 +3330,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return false;
         }
 
-        var inner = splitter.SplitTensor(trainX, trainY);
-        if (Rows(inner.XTrain) == 0 || Rows(inner.XTest) == 0)
+        if (!TryInner(splitter, () => splitter.SplitTensor(trainX, trainY), out var inner)
+            || Rows(inner.XTrain) == 0 || Rows(inner.XTest) == 0)
         {
             return false;
         }
