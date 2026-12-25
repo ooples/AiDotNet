@@ -282,18 +282,12 @@ public partial class LocallyWeightedRegression<T> : NonLinearRegressionBase<T>
         var (solutions, outcomes) = LocalLinearFit.Solve(Doubles(Tensor<T>.FromMatrix(input)), Doubles(Tensor<T>.FromMatrix(_xTrain)),
             Doubles(Tensor<T>.FromVector(_yTrain)), columns, FixedBandwidth(), Neighbours(_xTrain.Rows),
             MinimumStabilityStrength, ZeroWeightTolerance);
-        var answers = new Vector<T>(input.Rows);
-        for (int row = 0; row < answers.Length; row++)
+        return new Vector<T>(Enumerable.Range(0, input.Rows).Select(row => outcomes[row] switch
         {
-            answers[row] = outcomes[row] switch
-            {
-                LocalLinearFit.Outcome.NoWeight => _yTrain.Mean(),
-                LocalLinearFit.Outcome.Singular => FitFromDesign(input.GetRow(row)),
-                _ => Answer(new Vector<double>(solutions.AsSpan(row * size, size).ToArray()).AsTensor().Cast<T>().ToVector(), input.GetRow(row))
-            };
-        }
-
-        return answers;
+            LocalLinearFit.Outcome.NoWeight => _yTrain.Mean(),
+            LocalLinearFit.Outcome.Singular => FitFromDesign(input.GetRow(row)),
+            _ => Answer(new Vector<double>(solutions.AsSpan(row * size, size).ToArray()).AsTensor().Cast<T>().ToVector(), input.GetRow(row))
+        }));
     }
 
     /// <summary>
