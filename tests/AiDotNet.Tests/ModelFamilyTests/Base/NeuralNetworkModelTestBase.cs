@@ -3014,7 +3014,22 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         inputShape[0] = outputShape[0] = rows;
         await ModelLifecycleGate.CheckNetworkThroughBuilderAsync(GetType(), nameof(ModelTrainedByTheBuilder_AnswersLikeTheOriginal),
             () => (NeuralNetworkBase<T>)CreateNetwork(), CreateRandomTensor(inputShape, rng),
-            CreateLossCompatibleTarget(created, outputShape, rng));
+            OneTargetPerRow(created, CreateLossCompatibleTarget(created, outputShape, rng), rows));
+    }
+
+    /// <summary>
+    /// The builder splits rows into batches and held-out sets, so each needs its own target. The flat CTC encoding
+    /// <c>[batch, length, labels..., length, labels...]</c> describes a whole batch; its label sequences, here all equally long,
+    /// become the rows of <c>[batch, length]</c>.
+    /// </summary>
+    private static Tensor<T> OneTargetPerRow(INeuralNetworkModel<T> model, Tensor<T> target, int rows)
+    {
+        if (model is not NeuralNetworkBase<T> { DefaultLossFunction: AiDotNet.LossFunctions.CTCLoss<T> } || target.Rank != 1) return target;
+        T[] encoded = target.ToArray();
+        int stride = (encoded.Length - 1) / rows;
+        Assert.Equal(encoded.Length, 1 + rows * stride);
+        T[] labels = encoded.Skip(1).Where((_, i) => i % stride != 0).ToArray();
+        return new Tensor<T>(labels, new[] { rows, stride - 1 });
     }
 
     [ScaledFact(300000)]
