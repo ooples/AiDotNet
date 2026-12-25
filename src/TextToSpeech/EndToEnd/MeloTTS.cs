@@ -256,6 +256,9 @@ public partial class MeloTTS<T> : TtsModelBase<T>, IEndToEndTts<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks>
     /// The tensor path reads <paramref name="input"/> <c>[tokens]</c> as MeloTTS symbol ids (rounded, blanks
     /// interspersed) in the model's language with each language's first tone and no BERT features (MeloTTS's

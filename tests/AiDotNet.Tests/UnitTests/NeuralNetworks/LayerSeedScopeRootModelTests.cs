@@ -131,6 +131,30 @@ public class LayerSeedScopeRootModelTests
     }
 
     [Fact]
+    public void TheAnalysisFollowsABuilderHandedToTheBaseConstructor()
+    {
+        var analysis = FixtureAnalysis();
+
+        // The base resets and then invokes the builder: armed. A base that invokes it first is caught.
+        Assert.Null(analysis.FirstLayerBeforeScopeReset(typeof(HandsBuilderToArmedBase).GetConstructors().Single()));
+        Assert.Equal("DenseLayer`1", analysis.FirstLayerBeforeScopeReset(typeof(HandsBuilderToUnarmedBase).GetConstructors().Single()));
+
+        // So is a base that lets a helper invoke it first, and an object on the way to the base that invokes it.
+        Assert.Equal("DenseLayer`1", analysis.FirstLayerBeforeScopeReset(typeof(HandsBuilderToHelperFirstBase).GetConstructors().Single()));
+        Assert.Equal("DenseLayer`1", analysis.FirstLayerBeforeScopeReset(typeof(HandsBuilderToEagerObject).GetConstructors().Single()));
+    }
+
+    [Fact]
+    public void TheAnalysisReportsAComponentBuiltForANetworksBaseConstructor()
+    {
+        // The network base resets the scope: a component built for its arguments comes before that, one built in the
+        // body after it. That nothing here calls either public constructor must not hide the first.
+        var problems = FixtureAnalysis().UnarmedConstructionSites(typeof(NetworkComponent));
+        Assert.Single(problems);
+        Assert.Contains(nameof(BuildsForItsBaseNetwork), problems[0]);
+    }
+
+    [Fact]
     public void TheAnalysisReportsAPathThatSkipsTheReset()
     {
         var analysis = FixtureAnalysis();
@@ -274,6 +298,92 @@ public class LayerSeedScopeRootModelTests
             _ = new DenseLayer<double>(2);
             LayerInitializationSeedScope.ResetForModelConstruction(1);
         }
+    }
+
+    private abstract class InvokesAfterReset
+    {
+        protected InvokesAfterReset(Func<object> build)
+        {
+            LayerInitializationSeedScope.ResetForModelConstruction(1);
+            _ = build();
+        }
+    }
+
+    private sealed class HandsBuilderToArmedBase : InvokesAfterReset
+    {
+        public HandsBuilderToArmedBase(int width) : base(() => new DenseLayer<double>(width)) { }
+    }
+
+    private abstract class LetsAHelperInvokeBeforeReset
+    {
+        protected LetsAHelperInvokeBeforeReset(Func<object> build)
+        {
+            Run(build);
+            LayerInitializationSeedScope.ResetForModelConstruction(1);
+            _ = build();
+        }
+
+        private static void Run(Func<object> build) => _ = build();
+    }
+
+    private sealed class HandsBuilderToHelperFirstBase : LetsAHelperInvokeBeforeReset
+    {
+        public HandsBuilderToHelperFirstBase(int width) : base(() => new DenseLayer<double>(width)) { }
+    }
+
+    private sealed class Eager
+    {
+        public Eager(Func<object> build) => _ = build();
+    }
+
+    private abstract class TakesAnObjectAndABuilder
+    {
+        protected TakesAnObjectAndABuilder(Eager eager, Func<object> build)
+        {
+            _ = eager;
+            LayerInitializationSeedScope.ResetForModelConstruction(1);
+            _ = build();
+        }
+    }
+
+    private sealed class HandsBuilderToEagerObject : TakesAnObjectAndABuilder
+    {
+        public HandsBuilderToEagerObject(int width) : base(new Eager(() => new DenseLayer<double>(width)), () => new object()) { }
+    }
+
+    private abstract class InvokesBeforeReset
+    {
+        protected InvokesBeforeReset(Func<object> build)
+        {
+            _ = build();
+            LayerInitializationSeedScope.ResetForModelConstruction(1);
+        }
+    }
+
+    private sealed class HandsBuilderToUnarmedBase : InvokesBeforeReset
+    {
+        public HandsBuilderToUnarmedBase(int width) : base(() => new DenseLayer<double>(width)) { }
+    }
+
+    private sealed class NetworkComponent
+    {
+        public NetworkComponent() => _ = new DenseLayer<double>(2);
+    }
+
+    public sealed class BuildsForItsBaseNetwork : NeuralNetwork<double>
+    {
+        public BuildsForItsBaseNetwork(NeuralNetworkArchitecture<double> architecture) : base(After(new NetworkComponent(), architecture)) { }
+
+        private static NeuralNetworkArchitecture<double> After(object component, NeuralNetworkArchitecture<double> architecture)
+        {
+            _ = component;
+            return architecture;
+        }
+    }
+
+    public sealed class BuildsAfterItsBaseNetwork : NeuralNetwork<double>
+    {
+        public BuildsAfterItsBaseNetwork(NeuralNetworkArchitecture<double> architecture) : base(architecture) => _ = new NetworkComponent();
     }
 
     private sealed class BuildsThroughHelper

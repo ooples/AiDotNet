@@ -1,5 +1,6 @@
 using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tokenization.Algorithms;
 using AiDotNet.Tokenization.HuggingFace;
 using AiDotNet.Tokenization.Interfaces;
@@ -71,8 +72,18 @@ public sealed class BertTextEncoder<T> : ITextEncoder<T>, ITokenTextEncoder<T>
             Heads = options.Heads,
             Intermediate = 4 * options.Hidden,
         };
-        _network = new BertNetwork<T>(_constructionEngine, new List<LayerBase<T>>(), configuration) { Training = false };
-        Initialize(_network, options.WeightsPath);
+        // The layers draw from a sequence of their own, so building an encoder does not shift another model's seeds.
+        var enclosing = LayerInitializationSeedScope.CaptureScope();
+        LayerInitializationSeedScope.ResetForModelConstruction(0);
+        try
+        {
+            _network = new BertNetwork<T>(_constructionEngine, new List<LayerBase<T>>(), configuration) { Training = false };
+            Initialize(_network, options.WeightsPath);
+        }
+        finally
+        {
+            LayerInitializationSeedScope.RestoreScope(enclosing);
+        }
     }
 
     /// <summary>

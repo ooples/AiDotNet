@@ -423,6 +423,12 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
         Generator.SetTrainingMode(true);
         Discriminator.SetTrainingMode(true);
         Tensor<T> generatorInput = ConcatenateTensors(noise, conditions);
+        // The generator's layers size themselves on their first input, so another width would be kept instead of refused.
+        var generator = Generator.Architecture;
+        int width = generatorInput.Shape[1], expected = generator.InputHeight <= 0 && generator.InputWidth <= 0 ? generator.InputSize : 0;
+        if (expected > 0 && width != expected)
+            throw new Exceptions.TensorShapeMismatchException(
+                new[] { noise.Shape[0], expected }, new[] { noise.Shape[0], width }, nameof(ConditionalGAN<T>), "noise and conditions");
         var objectives = new List<Training.TrainingObjective<T>>();
         for (int step = 0; step < _options.DiscriminatorSteps; step++)
         {
