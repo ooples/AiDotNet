@@ -762,12 +762,14 @@ public static partial class CloneEngine
         var settings = (SavedReference?)part.Saved.Properties[0].Value;
         var saved = settings?.Properties.Where(property => property.Key == ScheduleSetting).ToList();
         if (saved is not { Count: 1 } || OptimizerOptions(optimizer) is not { } options) return;
-        if (options.GetType().GetProperty(ScheduleSetting) is not { } own || Matches(saved[0].Value, own.GetValue(options))) return;
+        if (options.GetType().GetProperty(ScheduleSetting) is not { } own) return;
+        object? replaced = own.GetValue(options);
+        if (saved[0].Value is null && replaced is null) return;
 
+        // Also when the settings match: the network's own schedule is at its start, the saved one where training left it.
         object? schedule = Restore(saved[0].Value, own.PropertyType, $"{part.Path}'s options.{ScheduleSetting}");
         var install = optimizer.GetType().GetMethod("Set" + ScheduleSetting, BindingFlags.Instance | BindingFlags.NonPublic)
             ?? throw NotHeld($"{part.Path}'s options.{ScheduleSetting}", own.PropertyType.Name);
-        object? replaced = own.GetValue(options);
         onUndo(() => install.Invoke(optimizer, new[] { replaced }));
         install.Invoke(optimizer, new[] { ReferenceEquals(schedule, Type.Missing) ? null : schedule });
     }
@@ -1138,7 +1140,8 @@ public static partial class CloneEngine
         {
             var type = ResolveSavedType(saved, target, path);
             object? created = CreateWithDefaults(type);
-            if (created is not null && Matches(saved, created)) return created;
+            // Matches leaves out how far a schedule got, so a new one can still be at another step.
+            if (created is not null and not AiDotNet.LearningRateSchedulers.ILearningRateScheduler && Matches(saved, created)) return created;
 
             // Fields that hold everything the object computes with can be put back exactly. One that also holds an
             // object derived from them cannot: that object would describe the defaults, or be missing.

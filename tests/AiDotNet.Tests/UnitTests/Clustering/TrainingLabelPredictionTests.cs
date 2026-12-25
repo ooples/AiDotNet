@@ -1,5 +1,7 @@
 using System;
+using System.Linq;
 using AiDotNet.Clustering.Base;
+using AiDotNet.Clustering.DistanceMetrics;
 using AiDotNet.Clustering.Hierarchical;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Clustering.Spectral;
@@ -51,24 +53,34 @@ public class TrainingLabelPredictionTests
     }
 
     [Fact]
-    public void NearestRowIndices_MatchesTheFullDistanceArgMinAcrossBlockBoundaries()
+    public void FirstEqualRows_FindsTheFirstRowWithExactlyTheseValues()
     {
-        var random = new Random(7);
-        var x = new Matrix<double>(37, 3);
-        var y = new Matrix<double>(11, 3);
-        for (int i = 0; i < x.Rows; i++) for (int j = 0; j < 3; j++) x[i, j] = random.NextDouble() * 10;
-        for (int i = 0; i < y.Rows; i++) for (int j = 0; j < 3; j++) y[i, j] = random.NextDouble() * 10;
-        // A tie: query row 5 is equidistant from training rows 2 and 4 only if they coincide, so make them coincide.
-        for (int j = 0; j < 3; j++) y[4, j] = y[2, j];
-        for (int j = 0; j < 3; j++) x[5, j] = y[2, j];
+        var y = new Matrix<double>(new double[,] { { 1, 0 }, { 1e-170, 2 }, { 2e-170, 2 }, { 1, 0 }, { 0, double.PositiveInfinity } });
+        var x = new Matrix<double>(new double[,] { { 1, -0.0 }, { 2e-170, 2 }, { 3e-170, 2 }, { 0, 1 }, { -0.0, double.PositiveInfinity } });
+        Assert.Equal(new[] { 0, 2, -1, -1, 4 }, ClusteringTensorOps.FirstEqualRows(x, y));
+        Assert.Equal(new[] { -1, -1, -1, -1, -1 }, ClusteringTensorOps.FirstEqualRows(x, new Matrix<double>(0, 2)));
+        Assert.Empty(ClusteringTensorOps.FirstEqualRows(new Matrix<double>(0, 2), y));
+    }
 
-        var expected = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.Distances(x, y));
-        // 33 elements per block = one query row (11 x 3) per block; 100 = three rows per block, with a ragged last block.
-        foreach (int blockElements in new[] { 1, 33, 100, 1 << 22 })
+    /// <summary>
+    /// Single linkage joins 1 to 10 and leaves -2 alone, while 1 is nearer to -2 than to the center of its own cluster. The
+    /// rows are so small that the square of every difference is zero.
+    /// </summary>
+    [Fact]
+    public void Agglomerative_RowsWhoseSquaredDistancesAreZero_KeepTheirFittedLabels()
+    {
+        var x = new Matrix<double>(11, 1);
+        double[] rows = { 2, 1, 3, 4, 5, 6, 7, 8, 9, 10, -2 };
+        for (int i = 0; i < rows.Length; i++) x[i, 0] = rows[i] * 1e-170;
+        var model = new AgglomerativeClustering<double>(new HierarchicalOptions<double>
         {
-            Assert.Equal(expected, ClusteringTensorOps.NearestRowIndices(x, y, blockElements));
-        }
+            NumClusters = 2, Linkage = LinkageMethod.Single, DistanceMetric = new ManhattanDistance<double>(),
+        });
+        model.Train(x);
+        var fitted = Assert.IsType<Vector<double>>(model.Labels).ToArray();
+        Assert.All(fitted.Take(10), label => Assert.Equal(fitted[0], label));
+        Assert.NotEqual(fitted[0], fitted[10]);
 
-        Assert.Equal(2, expected[5]);
+        Assert.Equal(fitted, model.Predict(x).ToArray());
     }
 }

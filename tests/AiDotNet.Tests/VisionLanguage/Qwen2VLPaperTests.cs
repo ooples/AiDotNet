@@ -253,6 +253,30 @@ public sealed class Qwen2VLPaperTests : IDisposable
         Assert.Throws<InvalidDataException>(() => Create(Small(_reference.Checkpoint(rename: name => name == "visual.merger.ln_q.bias" ? null : name))));
     }
 
+    /// <summary>
+    /// ImageSize reads every image at that square, in whole merged patches (8 pixels here) and within the limits, like
+    /// resized_height and resized_width of the official processor. 0, the default, keeps the image's own size.
+    /// </summary>
+    [Fact]
+    public void ImageSize_ReadsEveryImageAtThatSquare()
+    {
+        Assert.Equal(0, new Qwen2VLOptions().ImageSize);
+        (int, int) Size(int imageSize)
+        {
+            var options = Small();
+            options.ImageSize = imageSize;
+            using var model = Create(options);
+            return model.Network.Resolution(20, 40);
+        }
+
+        Assert.Equal((16, 40), Size(0));
+        Assert.Equal((24, 24), Size(24));
+        Assert.Equal((24, 24), Size(27));
+        Assert.Equal((40, 40), Size(400));
+        Assert.Equal((16, 16), Size(1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Size(-1));
+    }
+
     [Fact]
     public void Options_AreUsedOrRefused()
     {
@@ -283,7 +307,7 @@ public sealed class Qwen2VLPaperTests : IDisposable
             Assert.ThrowsAny<ArgumentException>(() => Create(options));
         }
         Refused(o => o.NumHeads = 5);
-        Refused(o => o.ImageSize = 448);
+        Refused(o => o.ImageSize = -1);
         Refused(o => o.MaxPixels = 100);
         Refused(o => o.VisionNumHeads = 3);
         Refused(o => o.RotarySections = new[] { 2, 2, 3 });

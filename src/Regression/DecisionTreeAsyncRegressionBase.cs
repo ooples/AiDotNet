@@ -58,13 +58,14 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
-        RegisterEarlierState(state);
+        EarlierState?.Invoke(state);
     }
 
-    /// <summary>Declares what a file of an earlier version lacks, so that loading one can restore how that version worked.</summary>
-    private protected virtual void RegisterEarlierState(AiDotNet.Models.ModelStateRegistry<T> state)
-    {
-    }
+    /// <summary>
+    /// Declares what a file of an earlier version lacks, so that loading one can restore how that version worked. Null when
+    /// such a file lacks nothing.
+    /// </summary>
+    private protected virtual Action<AiDotNet.Models.ModelStateRegistry<T>>? EarlierState => null;
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
     /// <remarks>

@@ -70,7 +70,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
             $"{nameof(ClusteringBase<T>)}.{nameof(TrainingDataRef)}",
             () => WritesTrainingRows || PredictsFromTrainingRows ? TrainingDataRef : null,
             rows => TrainingDataRef = rows);
-        state.Declare(MovedRowsState, () => _movedRows ?? FindMovedRows(), moved => _movedRows = moved);
+        state.Declare(MovedRowsState, () => _movedRows ?? FindMovedRows(), moved => _movedRows = moved, CheckMovedRows);
         state.ResetWhenAbsent(MovedRowsState, () => _movedRows = null);
     }
 
@@ -116,6 +116,15 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         }
 
         return moved.ToArray();
+    }
+
+    private static void CheckMovedRows(int[]? moved)
+    {
+        if (moved is null) return;
+        if (moved.Length % 3 != 0)
+            throw new System.IO.InvalidDataException("The saved rows with labels of their own end in the middle of a row.");
+        if (Enumerable.Range(0, moved.Length / 3).Select(i => (moved[3 * i], moved[3 * i + 1])).Distinct().Count() != moved.Length / 3)
+            throw new System.IO.InvalidDataException("The saved rows with labels of their own name a row twice.");
     }
 
     private Vector<T> PutMovedRowsBack(Matrix<T> x, int[] assigned, int[] moved)
@@ -930,19 +939,14 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
             return ClusteringTensorOps.FromIntArray<T>(byRule);
         }
 
-        // Closest training row of each query row (block by block, never the whole query-by-training distance matrix),
-        // and whether the two rows are equal. Every query is compared with the snapshot, including the caller's own
-        // training matrix: its rows may have been edited since the fit.
-        var closest = ClusteringTensorOps.NearestRowIndices(x, training);
-        var difference = Engine.TensorAbs(Engine.TensorSubtract(
-            ClusteringTensorOps.ToTensor(x), ClusteringTensorOps.ToTensor(ClusteringTensorOps.SelectRows(training, closest))));
-        double[] largestDifference = HostDoubles.Of(Engine.ReduceMax(difference, new[] { 1 }, false).ToVector());
-
+        // Every query is compared with the snapshot, including the caller's own training matrix: its rows may have been
+        // edited since the fit.
+        var equal = ClusteringTensorOps.FirstEqualRows(x, training);
         var fitted = ClusteringTensorOps.ToIntArray(Labels);
         var assigned = new int[x.Rows];
         for (int i = 0; i < assigned.Length; i++)
         {
-            assigned[i] = largestDifference[i] == 0.0 ? fitted[closest[i]] : byRule[i];
+            assigned[i] = equal[i] >= 0 ? fitted[equal[i]] : byRule[i];
         }
 
         return ClusteringTensorOps.FromIntArray<T>(assigned);

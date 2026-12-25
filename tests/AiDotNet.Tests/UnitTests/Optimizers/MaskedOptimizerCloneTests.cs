@@ -69,6 +69,20 @@ public class MaskedOptimizerCloneTests
         Run(model, nameof(CheckLoaded));
     }
 
+    /// <summary>
+    /// A schedule with the settings the model itself gives it goes on where it was, not from its start, and the next step
+    /// after loading moves it and its rate as the next step of the saved model does.
+    /// </summary>
+    [Theory(Timeout = 300000)]
+    [InlineData("SegNeXt")]
+    [InlineData("Chronos")]
+    [InlineData("M2M")]
+    public async System.Threading.Tasks.Task TheModelsOwnSchedule_GoesOnAfterLoading(string model)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        Run(model, nameof(CheckOwnSchedule));
+    }
+
     /// <summary>Masks that are not the network's own cannot come from a file, and loading says so.</summary>
     [Fact(Timeout = 300000)]
     public async System.Threading.Tasks.Task ATrainedModelWithOtherMasks_IsRefused()
@@ -135,6 +149,35 @@ public class MaskedOptimizerCloneTests
         AssertTrainsOn(loaded, input, target, steps: 1);
     }
 
+    private static void CheckOwnSchedule<T>(object fixture, Type family)
+    {
+        using var network = Trained<T>(fixture, family, out var input, out var target);
+        foreach (var schedule in Schedules(network))
+            for (int step = 0; step < 4; step++) schedule.Step();
+
+        using var loaded = Load(network);
+        AssertSamePositions();
+        Assert.Empty(Schedules(network).Intersect(Schedules(loaded)));
+        foreach (var each in new[] { network, loaded })
+        {
+            each.SetTrainingMode(true);
+            each.Train(input, target);
+        }
+
+        AssertSamePositions();
+
+        void AssertSamePositions()
+        {
+            var expected = Positions(network);
+            Assert.NotEmpty(expected);
+            Assert.All(expected, position => Assert.True(position.Step >= 4));
+            Assert.Equal(expected, Positions(loaded));
+        }
+
+        static List<(Type Type, int Step, double Rate)> Positions(NeuralNetworkBase<T> model) =>
+            Schedules(model).Select(schedule => (schedule.GetType(), schedule.CurrentStep, schedule.CurrentLearningRate)).ToList();
+    }
+
     private static void CheckLoaded<T>(object fixture, Type family)
     {
         using var network = Trained<T>(fixture, family, out var input, out var target);
@@ -182,7 +225,7 @@ public class MaskedOptimizerCloneTests
 
     private static void CheckRefused<T>(object fixture, Type family)
     {
-        using var network = Trained<T>(fixture, family, out var input, out _);
+        using var network = Trained<T>(fixture, family, out var input, out var target);
         var masked = Assert.Single(Masked(network));
         masked.LearningRateMask = new Vector<T>(Assert.IsType<Vector<T>>(masked.LearningRateMask).Length);
         byte[] saved = network.Serialize();
@@ -191,6 +234,7 @@ public class MaskedOptimizerCloneTests
         loaded.Predict(input);
         var before = loaded.GetParameters().ToArray();
         Assert.NotEqual(network.GetParameters().ToArray(), before);
+        Assert.Empty(Masked(loaded));
         // A refused file changes nothing, and trying it again does not get it accepted.
         for (int attempt = 0; attempt < 2; attempt++)
         {
@@ -198,7 +242,11 @@ public class MaskedOptimizerCloneTests
             Assert.Contains("Mask", error.Message, StringComparison.Ordinal);
             Assert.Contains("which a file cannot hold", error.Message, StringComparison.Ordinal);
             Assert.Equal(before, loaded.GetParameters().ToArray());
+            // Nor does the optimizer stay that loading made to compare the masks.
+            Assert.Empty(Masked(loaded));
         }
+
+        AssertTrainsOn(loaded, input, target, steps: 1);
     }
 
     private static NeuralNetworkBase<T> Trained<T>(object fixture, Type family, out Tensor<T> input, out Tensor<T> target)

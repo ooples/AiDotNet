@@ -150,11 +150,11 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     private protected override bool SupportsSoftTree => true;
 
     /// <inheritdoc/>
-    private protected override void RegisterEarlierState(AiDotNet.Models.ModelStateRegistry<T> state)
+    private protected override Action<AiDotNet.Models.ModelStateRegistry<T>>? EarlierState => state =>
     {
         state.ResetWhenAbsent("ExplainableBoostingMachineRegression._interactionPairs", () => _interactionPairs = Array.Empty<int>());
         state.ResetWhenAbsent("ExplainableBoostingMachineRegression._interactionMatrices", () => _interactionMatrices = new List<Matrix<T>>());
-    }
+    };
 
     /// <inheritdoc/>
     private protected override void RestoreEarlierVersion()

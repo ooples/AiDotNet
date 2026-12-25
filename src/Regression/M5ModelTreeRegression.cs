@@ -125,10 +125,10 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     private protected override bool SupportsSoftTree => true;
 
     /// <inheritdoc/>
-    private protected override void RegisterEarlierState(AiDotNet.Models.ModelStateRegistry<T> state)
+    private protected override Action<AiDotNet.Models.ModelStateRegistry<T>>? EarlierState => state =>
     {
         state.ResetWhenAbsent("M5ModelTree._leafModels", () => _leafModels = new List<Vector<T>>());
-    }
+    };
 
     /// <summary>The models of 0.236.1 and earlier sat on the leaves; this version keeps them in leaf order.</summary>
     private protected override void RestoreEarlierVersion()

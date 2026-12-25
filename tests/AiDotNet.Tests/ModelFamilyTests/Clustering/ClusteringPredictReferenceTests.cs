@@ -242,6 +242,33 @@ public class ClusteringPredictReferenceTests
         Assert.Equal(new[] { 1 }, ToInts(reopened.Predict(new Matrix<double>(new[,] { { 4.5, 5.5 } }))));
     }
 
+    /// <summary>Damaged records of rows with labels of their own are refused, and the model keeps its fit.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(new[] { 1, 2, 0, 3 })]
+    [InlineData(new[] { 1, 2, 0, 1, 2, 1 })]
+    public async Task DamagedMovedRows_AreRefused(int[] records)
+    {
+        await Task.Yield();
+        var data = new Matrix<double>(new double[,] { { 0 }, { 0.1 }, { 0.2 }, { 5 }, { 5.1 }, { 5.2 } });
+        DBSCAN<double> New() => new(new DBSCANOptions<double> { Epsilon = 1, MinPoints = 2 });
+        var damaged = New();
+        Fit(damaged, data);
+        var field = typeof(AiDotNet.Clustering.Base.ClusteringBase<double>)
+            .GetField("_movedRows", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(field);
+        field.SetValue(damaged, records);
+        byte[] file = damaged.Serialize();
+
+        var model = New();
+        var expected = Fit(model, data);
+        Assert.Throws<System.IO.InvalidDataException>(() => model.Deserialize(file));
+        Assert.Equal(expected, ToInts(model.Predict(data)));
+
+        field.SetValue(damaged, Array.Empty<int>());
+        model.Deserialize(damaged.Serialize());
+        Assert.Equal(expected, ToInts(model.Predict(data)));
+    }
+
     /// <summary>
     /// With Epsilon 1 and MinPoints 4 only 0.8 and 2.6 are core points. The row between them is within reach of both and
     /// nearer to 2.6, but the cluster of 0.8 is expanded first, so that it belongs to that one, as in scikit-learn.

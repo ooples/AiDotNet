@@ -403,103 +403,50 @@ internal static class ClusteringTensorOps
     }
 
     /// <summary>
-    /// The index of the closest row of <paramref name="y"/> (Euclidean; first one on ties) for every row of
-    /// <paramref name="x"/>. Rows of x are processed in blocks and each block's distances are reduced to indices before
-    /// the next block, so memory stays bounded by the block size instead of growing with x.Rows * y.Rows.
+    /// The index of the first row of <paramref name="y"/> with exactly the values of each row of <paramref name="x"/>, or -1.
+    /// It compares the values, not a distance, because the square of a small difference can be zero.
     /// </summary>
-    internal static int[] NearestRowIndices<T>(Matrix<T> x, Matrix<T> y, int blockElements = PairBlockElements)
+    internal static int[] FirstEqualRows<T>(Matrix<T> x, Matrix<T> y)
     {
-        int n = x.Rows;
-        int m = y.Rows;
-        int d = x.Columns;
-        var nearest = new int[n];
-        if (n == 0 || m == 0)
+        double[] known = HostDoubles.Of(y);
+        double[] queries = HostDoubles.Of(x);
+        var first = new Dictionary<(double[] Values, int Row), int>(new RowValues(x.Columns));
+        for (int row = 0; row < y.Rows; row++)
         {
-            return nearest;
+            if (!first.ContainsKey((known, row))) first.Add((known, row), row);
         }
 
-        if (typeof(T) == typeof(double))
+        return Enumerable.Range(0, x.Rows).Select(row => first.TryGetValue((queries, row), out int equal) ? equal : -1).ToArray();
+    }
+
+    /// <summary>Compares rows of row-major arrays by their values, with 0.0 equal to -0.0.</summary>
+    private sealed class RowValues : IEqualityComparer<(double[] Values, int Row)>
+    {
+        private readonly int _columns;
+
+        public RowValues(int columns) => _columns = columns;
+
+        public bool Equals((double[] Values, int Row) a, (double[] Values, int Row) b)
         {
-            ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
-            ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(y.AsSpan()));
-            for (int i = 0; i < n; i++)
+            for (int column = 0; column < _columns; column++)
             {
-                int xOff = i * d;
-                int bestIdx = 0;
-                double bestDist = double.PositiveInfinity;
-                for (int j = 0; j < m; j++)
-                {
-                    int yOff = j * d;
-                    double sum = 0.0;
-                    for (int c = 0; c < d; c++)
-                    {
-                        double diff = Unsafe.Add(ref xRef, xOff + c) - Unsafe.Add(ref yRef, yOff + c);
-                        sum += diff * diff;
-                    }
-                    double dist = (double.IsNaN(sum) || double.IsInfinity(sum))
-                        ? ScaledEuclideanDouble(ref xRef, xOff, ref yRef, yOff, d)
-                        : Math.Sqrt(sum);
-                    if (double.IsNaN(dist)) dist = double.PositiveInfinity;
-                    if (dist < bestDist)
-                    {
-                        bestDist = dist;
-                        bestIdx = j;
-                    }
-                }
-                nearest[i] = bestIdx;
+                if (!a.Values[a.Row * _columns + column].Equals(b.Values[b.Row * _columns + column])) return false;
             }
-            return nearest;
+
+            return true;
         }
 
-        if (typeof(T) == typeof(float))
+        public int GetHashCode((double[] Values, int Row) row)
         {
-            ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
-            ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(y.AsSpan()));
-            for (int i = 0; i < n; i++)
+            int hash = 17;
+            for (int column = 0; column < _columns; column++)
             {
-                int xOff = i * d;
-                int bestIdx = 0;
-                float bestDist = float.PositiveInfinity;
-                for (int j = 0; j < m; j++)
-                {
-                    int yOff = j * d;
-                    float sum = 0.0f;
-                    for (int c = 0; c < d; c++)
-                    {
-                        float diff = Unsafe.Add(ref xRef, xOff + c) - Unsafe.Add(ref yRef, yOff + c);
-                        sum += diff * diff;
-                    }
-                    float dist = (float.IsNaN(sum) || float.IsInfinity(sum))
-                        ? ScaledEuclideanFloat(ref xRef, xOff, ref yRef, yOff, d)
-                        : (float)Math.Sqrt(sum);
-                    if (float.IsNaN(dist)) dist = float.PositiveInfinity;
-                    if (dist < bestDist)
-                    {
-                        bestDist = dist;
-                        bestIdx = j;
-                    }
-                }
-                nearest[i] = bestIdx;
+                // Adding 0.0 turns -0.0 into 0.0.
+                hash = unchecked(hash * 31 + (row.Values[row.Row * _columns + column] + 0.0).GetHashCode());
             }
-            return nearest;
-        }
 
-        var engine = Engine;
-        var xt = ToTensor(x);
-        var yt = ToTensor(y);
-        long perRow = (long)m * Math.Max(1, d);
-        int rowsPerBlock = (int)Math.Max(1, Math.Min(n, Math.Max(1, blockElements) / perRow));
-        for (int start = 0; start < n; start += rowsPerBlock)
-        {
-            int count = Math.Min(rowsPerBlock, n - start);
-            var block = count == n ? xt : engine.TensorSlice(xt, new[] { start, 0 }, new[] { count, d });
-            var a = engine.TensorRepeatInterleave(block, m, 0);
-            var b = engine.TensorTile(yt, new[] { count, 1 });
-            var distances = engine.Reshape(RowEuclidean(a, b), new[] { count, m });
-            Array.Copy(engine.TensorArgMin(NanToInfinity(distances), 1).ToArray(), 0, nearest, start, count);
+            return hash;
         }
-
-        return nearest;
     }
 
     /// <summary>Applies a paired-row reducer between one point and every row of <paramref name="data"/>.</summary>

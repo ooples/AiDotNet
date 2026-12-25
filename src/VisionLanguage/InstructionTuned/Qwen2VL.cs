@@ -84,7 +84,7 @@ public partial class Qwen2VL<T> : VisualChatModelBase<T>, IVisualEncoder<T>
         if (!File.Exists(modelPath)) throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options = new Qwen2VLOptions(options ?? new Qwen2VLOptions()) { ModelPath = modelPath };
         Options = _options;
-        base.ImageSize = _options.ImageSize;
+        if (_options.ImageSize > 0) base.ImageSize = _options.ImageSize;
         base.EmbeddingDim = _options.DecoderDim;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
     }
@@ -102,7 +102,7 @@ public partial class Qwen2VL<T> : VisualChatModelBase<T>, IVisualEncoder<T>
         Options = _options;
         Validate(_options);
         _useNativeMode = true;
-        base.ImageSize = _options.ImageSize;
+        if (_options.ImageSize > 0) base.ImageSize = _options.ImageSize;
         base.EmbeddingDim = _options.DecoderDim;
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
@@ -114,7 +114,7 @@ public partial class Qwen2VL<T> : VisualChatModelBase<T>, IVisualEncoder<T>
 
     /// <summary>The width of the visual tokens.</summary>
     public int EmbeddingDimension => _options.DecoderDim;
-    int IVisualEncoder<T>.ImageSize => _options.ImageSize;
+    int IVisualEncoder<T>.ImageSize => base.ImageSize;
     int IVisualEncoder<T>.ImageChannels => 3;
 
     /// <summary>The most tokens an answer has unless the caller sets another number.</summary>
@@ -260,9 +260,9 @@ public partial class Qwen2VL<T> : VisualChatModelBase<T>, IVisualEncoder<T>
             throw new ArgumentException("RotarySections needs three sizes: time, height and width.", nameof(options));
         if (options.ImageMean is not { Length: 3 } || options.ImageStd is not { Length: 3 } || options.ImageStd.Any(v => !(v > 0)))
             throw new ArgumentException("ImageMean and ImageStd need three values, and ImageStd positive ones.", nameof(options));
+        if (options.ImageSize < 0)
+            throw new ArgumentOutOfRangeException(nameof(options.ImageSize), options.ImageSize, "ImageSize must be positive, or 0 for the image's own size.");
         var defaults = new Qwen2VLOptions();
-        if (options.ImageSize != defaults.ImageSize)
-            throw new ArgumentException($"ImageSize is not used by Qwen2-VL, which reads images at their own size: set {nameof(options.MinPixels)} and {nameof(options.MaxPixels)}.", nameof(options));
         if (options.ArchitectureType != defaults.ArchitectureType || options.InstructionArchitectureType != defaults.InstructionArchitectureType)
             throw new ArgumentException("The architecture type of Qwen2-VL cannot be changed: it is a decoder behind an MLP merger.", nameof(options));
     }

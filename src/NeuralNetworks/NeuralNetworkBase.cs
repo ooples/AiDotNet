@@ -25057,6 +25057,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             }
 
             // An optimizer with an entry per weight can be created only now that the network has its final tensors.
+            rollback.Add(CaptureOwnOptimizers());
             AiDotNet.Models.CloneEngine.RestoreMaskedOptimizers(this, ResolveTrainingOptimizer, rollback.Add);
             OnDeserialized();
         }
@@ -25070,6 +25071,25 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         rebuild?.Finish(true);
         AiDotNet.Models.CloneEngine.AcceptMaskedOptimizers(this);
+    }
+
+    /// <summary>
+    /// Remembers which optimizers the network's fields hold. The returned action puts them back, so that an optimizer made
+    /// on first use while a file is loaded doesn't outlast a refusal of that file.
+    /// </summary>
+    private Action CaptureOwnOptimizers()
+    {
+        var rate = _baseTrainOptimizerLearningRate;
+        var held = GetOwnedOptimizerPlan(GetType()).Optimizers.Select(field => (Field: field, Value: field.GetValue(this))).ToList();
+        return () =>
+        {
+            foreach (var (field, value) in held)
+            {
+                if (!ReferenceEquals(field.GetValue(this), value)) field.SetValue(this, value);
+            }
+
+            _baseTrainOptimizerLearningRate = rate;
+        };
     }
 
     private static void RenameMasks(

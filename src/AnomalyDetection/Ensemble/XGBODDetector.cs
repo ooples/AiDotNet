@@ -301,11 +301,11 @@ public partial class XGBODDetector<T> : AnomalyDetectorBase<T>
     private Tensor<T> StackScores(List<Vector<T>> tosScores)
         => Engine.TensorStack(tosScores.Select(s => s.AsTensor()).ToArray(), 1);
 
-    private protected override void RegisterEarlierState(AiDotNet.Models.ModelStateRegistry<T> state)
+    private protected override Action<AiDotNet.Models.ModelStateRegistry<T>>? EarlierState => state =>
     {
         // Without limits training failed on a score too large to combine, so a file without them had none
         state.ResetWhenAbsent("XGBODDetector._scoreLimits", () => _scoreLimits = Array.Empty<double>());
-    }
+    };
 
     /// <inheritdoc/>
     public override Vector<T> ScoreAnomalies(Matrix<T> X)
