@@ -20,7 +20,7 @@
     "acceptedBecause": "The option adds segments to the result of Transcribe. Predict returns logits, so it cannot show it. The owner accepted this exemption on Dec 24, 2026."
   },
   {
-    "exemption": "NeuralNetworkOptions.EncoderLayerCount for WhisperModel<>",
+    "exemption": "WhisperOptions.EncoderLayerCount",
     "reason": "Whisper's native network has its checkpoint's encoder and decoder; the option splits layers the caller supplies. Covered by WhisperModelPaperTests.",
     "acceptedBecause": "The option only splits layers that the caller supplies. The built-in network has a fixed split, so the option test cannot show it. The owner accepted this exemption on Dec 24, 2026."
   }

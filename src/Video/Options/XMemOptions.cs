@@ -26,7 +26,6 @@ public class XMemOptions : VideoHyperparameterOptions
             throw new ArgumentNullException(nameof(other));
 
         Seed = other.Seed;
-        EncoderLayerCount = other.EncoderLayerCount;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
         SensoryMemorySize = other.SensoryMemorySize;

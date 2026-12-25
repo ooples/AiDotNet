@@ -1,4 +1,8 @@
 #nullable enable
+AiDotNet.Audio.Whisper.WhisperOptions.EncoderLayerCount.get -> int?
+AiDotNet.Audio.Whisper.WhisperOptions.EncoderLayerCount.set -> void
+AiDotNet.ComputerVision.Segmentation.Foundation.SAMHQOptions.EncoderLayerCount.get -> int?
+AiDotNet.ComputerVision.Segmentation.Foundation.SAMHQOptions.EncoderLayerCount.set -> void
 AiDotNet.Enums.RbfCenterInitialization.FromFirstTrainingBatch = 2 -> AiDotNet.Enums.RbfCenterInitialization
 AiDotNet.Enums.RbfWidthInitialization.StandardizedInput = 2 -> AiDotNet.Enums.RbfWidthInitialization
 override AiDotNet.NeuralNetworks.Layers.RBFLayer<T>.OnParameterValuesChanged() -> void
@@ -35507,3 +35511,13 @@ AiDotNet.TextToSpeech.TextCleaner.Transliteration = 2 -> AiDotNet.TextToSpeech.T
 *REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
 *REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.Regression.LogisticRegression<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*AiDotNet.Models.Options.NeuralNetworkOptions.EncoderLayerCount.get -> int?
+*REMOVED*AiDotNet.Models.Options.NeuralNetworkOptions.EncoderLayerCount.set -> void
+AiDotNet.ComputerVision.Segmentation.Foundation.XDecoderOptions.EncoderLayerCount.get -> int?
+AiDotNet.ComputerVision.Segmentation.Foundation.XDecoderOptions.EncoderLayerCount.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.ViTCoMerOptions.EncoderLayerCount.get -> int?
+AiDotNet.ComputerVision.Segmentation.Semantic.ViTCoMerOptions.EncoderLayerCount.set -> void
+AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetworkOptions.EncoderLayerCount.get -> int?
+AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetworkOptions.EncoderLayerCount.set -> void
+AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetworkOptions.EncoderLayerCount.get -> int?
+AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetworkOptions.EncoderLayerCount.set -> void
