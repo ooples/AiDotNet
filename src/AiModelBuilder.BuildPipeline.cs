@@ -1017,6 +1017,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         try
         {
+            (optimizer as Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>)?.BeginTrainingRun(
+                StepsPerEpoch(rows, batchSize) * epochs, epochs);
             for (int epoch = 0; epoch < epochs; epoch++)
             {
                 T epochLossSum = numOps.Zero;
@@ -3046,6 +3048,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> gradientOptimizer)
         {
             gradientOptimizer.SetLearningRateScheduler(_configuredLearningRateScheduler);
+            gradientOptimizer.ScheduleForRun = null;
         }
     }
 
@@ -3961,6 +3964,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 startEpoch,
                 cursorSamplesInEpoch,
                 globalStep);
+            BeginStreamingRun(
+                StepsPerEpoch(StepsPerEpoch(rawLoader.SampleCount, distLoader?.GlobalBatchSize ?? rawLoader.BatchSize), gradientAccumulationSteps),
+                epochs, startEpoch, globalStep, streamingOptions?.MaxSteps);
             TrainingMonitoring.StreamingStepMonitorReporter<T>? stepReporter = null;
             Action? restoreGradNormFlag = null;
             bool callbacksBegun = false;
@@ -5542,6 +5548,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // corpus counts, Hopfield's Hebbian sums) reads it there, so its fit does not depend on the batch size.
         using var trainingSetScope = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(rows, new object(), xTrain);
         var run = new DirectTrainingRun(this, model, neuralNetwork, resolvedOptimizer, evaluationData, epochBridge);
+        long plannedSteps = StepsPerEpoch(rows, batchSize) * epochs;
+        neuralNetwork.BeginTrainingRun(Math.Min(plannedSteps, maxSteps ?? plannedSteps), epochs);
         for (int epoch = 0; epoch < epochs && !(iterations >= maxSteps); epoch++)
         {
             if (varianceReductionOptimizer is { VarianceReductionConfigured: true }

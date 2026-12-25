@@ -390,6 +390,8 @@ internal static class PaperOptimizerFactory
         _pendingUnhonoured.Value = unhonoured;
         _pendingCautions.Value = cautions;
 
+        Func<int, ILearningRateScheduler?>? scheduleForRun = null;
+
         // Typed rather than reflective. Setting a value by name cannot see the flag that governs
         // it, and several optimizers here pair a hyperparameter with an adapt-during-training
         // switch that is ON by default: Adam and AdamW clamp their running betas into
@@ -516,13 +518,14 @@ internal static class PaperOptimizerFactory
             ReportUnsupportedElements(recipe);
             ScaleToConfiguredRun(options, recipe, scaleLearningRateToBatch, batchSizeOverride);
             double scheduleBaseRate = double.IsNaN(recipe.LearningRate) ? 0.001 : options.InitialLearningRate;
-            ConfigureScheduleAndClipping(options, recipe, scheduleBaseRate, modelDimensionOverride, learningRateSchedulerOverride);
+            scheduleForRun = ConfigureScheduleAndClipping(
+                options, recipe, scheduleBaseRate, modelDimensionOverride, trainingStepsOverride, learningRateSchedulerOverride);
             return options;
         }
 
         try
         {
-            return recipe.Optimizer switch
+            IGradientBasedOptimizer<T, TInput, TOutput>? built = recipe.Optimizer switch
         {
             OptimizerKind.Adam => new AdamOptimizer<T, TInput, TOutput>(
                 model, Configured(new AdamOptimizerOptions<T, TInput, TOutput>())),
@@ -588,6 +591,8 @@ internal static class PaperOptimizerFactory
                 // deviation than using the default; it is an undeclared one.
                 _ => null,
             };
+            if (built is GradientBasedOptimizerBase<T, TInput, TOutput> scheduled) scheduled.ScheduleForRun = scheduleForRun;
+            return built;
         }
         finally
         {
@@ -1071,8 +1076,13 @@ internal static class PaperOptimizerFactory
 
     }
 
+    // A longer declared warmup is not applied in full to a run of unknown length: 4000 steps at a rate near zero would
+    // leave a short run untrained.
+    private const int LongestWarmupWithoutRunLength = 100;
+    private const int WarmupWithoutRunLength = 10;
+
     /// <summary>
-    /// The paper's warmup length, rescaled when the configured run is shorter than the warmup.
+    /// The paper's warmup length, rescaled when the run is shorter than the warmup or its length is not known.
     /// </summary>
     /// <remarks>
     /// A 4000-step warmup inside a 100-step run holds the learning rate at essentially zero for the
@@ -1082,28 +1092,85 @@ internal static class PaperOptimizerFactory
     /// 100k-step schedule, so the shape is preserved rather than invented, and a full-length run
     /// gets the paper's 4000 unchanged.
     /// </remarks>
-    private static int EffectiveWarmupSteps(object options, PaperOptimizerAttribute recipe)
+    /// <param name="recipe">The declared recipe.</param>
+    /// <param name="runLength">The run's length in the unit the schedule steps in, or 0 when it is not known.</param>
+    private static int EffectiveWarmupSteps(PaperOptimizerAttribute recipe, int runLength)
     {
-        int iterations = ScheduleLength(options, recipe);
+        bool isShare = !double.IsNaN(recipe.WarmupFraction) && recipe.WarmupFraction > 0;
 
         // A fraction is exact at any run length, so it is computed rather than adapted.
-        if (!double.IsNaN(recipe.WarmupFraction) && recipe.WarmupFraction > 0)
-        {
-            if (iterations <= 0) return recipe.WarmupSteps;
-            return Math.Max(1, (int)Math.Round(iterations * recipe.WarmupFraction));
-        }
+        if (isShare && runLength > 0) return Math.Max(1, (int)Math.Round(runLength * recipe.WarmupFraction));
+        if (recipe.WarmupSteps <= 0) return isShare ? WarmupWithoutRunLength : 0;
+        if (recipe.WarmupSteps < (runLength > 0 ? runLength : LongestWarmupWithoutRunLength)) return recipe.WarmupSteps;
 
-        if (recipe.WarmupSteps <= 0) return 0;
-        if (iterations <= 0 || recipe.WarmupSteps < iterations) return recipe.WarmupSteps;
-
-        int scaled = Math.Max(1, iterations / 10);
+        int scaled = runLength > 0 ? Math.Max(1, runLength / 10) : WarmupWithoutRunLength;
         NoteAdaptation(
             "WarmupSteps",
             $"{recipe.WarmupSteps} steps",
-            $"{scaled} steps over a {iterations}-step run",
+            runLength > 0 ? $"{scaled} steps over a {runLength}-step run" : $"{scaled} steps until the run's length is known",
             "warmup held at its share of the run; same treatment as the #1835 densification window");
         return scaled;
     }
+
+    /// <summary>
+    /// The schedule <paramref name="recipe"/> declares for a run of <paramref name="runLength"/> steps, or epochs when it
+    /// steps per epoch.
+    /// </summary>
+    /// <param name="recipe">The declared recipe.</param>
+    /// <param name="baseRate">The recipe's rate for the batch in use.</param>
+    /// <param name="modelDimension">The model dimension, which a Noam schedule needs, or 0.</param>
+    /// <param name="runLength">The run's length, or 0 when it is not known.</param>
+    /// <remarks>
+    /// Without a known length, as when a caller steps the model itself, a schedule that depends on it warms up and then
+    /// holds its peak rate. Guessing a length would end the decay there and leave the rest of the run at the final rate,
+    /// often zero. A training loop that knows its length passes it before the first step
+    /// (<see cref="GradientBasedOptimizerBase{T, TInput, TOutput}.BeginTrainingRun"/>).
+    /// </remarks>
+    private static ILearningRateScheduler? ScheduleForRun(
+        PaperOptimizerAttribute recipe, double baseRate, int modelDimension, int runLength)
+    {
+        int warmupSteps = EffectiveWarmupSteps(recipe, runLength);
+        if (runLength <= 0 && DependsOnRunLength(recipe, warmupSteps))
+        {
+            bool noam = recipe.Schedule == LearningRateSchedulerType.Noam;
+            if (noam && modelDimension <= 0) return Unexpressible(recipe);
+            double peak = noam ? 1.0 / Math.Sqrt((double)modelDimension * recipe.WarmupSteps) : baseRate;
+
+            // These two ramp up by themselves, so they declare no separate warmup.
+            if (warmupSteps == 0 && recipe.Schedule is LearningRateSchedulerType.OneCycle or LearningRateSchedulerType.Cyclic)
+                warmupSteps = WarmupWithoutRunLength;
+            return warmupSteps > 0
+                ? new LinearWarmupScheduler(
+                    peak, warmupSteps, warmupInitLr: FirstWarmupRate(peak, warmupSteps),
+                    decayMode: LinearWarmupScheduler.DecayMode.Constant)
+                : new ConstantLRScheduler(peak);
+        }
+
+        var scheduler = BuildScheduler(recipe, baseRate, warmupSteps, runLength, modelDimension);
+        return ComposeWarmup(scheduler, recipe, baseRate, warmupSteps, runLength);
+    }
+
+    /// <summary>Whether the schedule's course after its warmup depends on how long the run is.</summary>
+    /// <param name="recipe">The declared recipe.</param>
+    /// <param name="warmupSteps">The warmup in use, which a run of unknown length can shorten.</param>
+    private static bool DependsOnRunLength(PaperOptimizerAttribute recipe, int warmupSteps)
+        => recipe.Schedule switch
+        {
+            LearningRateSchedulerType.CosineAnnealing or LearningRateSchedulerType.Polynomial
+                or LearningRateSchedulerType.OneCycle or LearningRateSchedulerType.TriStage => true,
+            LearningRateSchedulerType.LinearWarmup => recipe.PostWarmupDecay != LinearWarmupScheduler.DecayMode.Constant,
+            LearningRateSchedulerType.MultiStep => recipe.MilestoneFractions.Length > 0,
+
+            // A published half-cycle that long would ramp up over the whole of a short run.
+            LearningRateSchedulerType.Cyclic => recipe.StepSize > LongestWarmupWithoutRunLength,
+
+            // Their decay is counted in warmup lengths, so after a shortened warmup it would fall far too early.
+            LearningRateSchedulerType.Noam => warmupSteps < recipe.WarmupSteps,
+            LearningRateSchedulerType.NoamHoldAnnealing
+                => warmupSteps < recipe.WarmupSteps || !double.IsNaN(recipe.HoldFraction),
+            _ => false,
+        };
+
     /// <summary>
     /// Writes the cadence a recipe's schedule is stepped at onto the optimizer options.
     /// </summary>
@@ -1354,11 +1421,12 @@ internal static class PaperOptimizerFactory
         return 0;
     }
 
-    // The run length a schedule is fitted to: the paper's steps for one that steps per batch, else the configured run.
-    private static int ScheduleLength(object options, PaperOptimizerAttribute recipe)
-        => recipe.TrainingSteps > 0 && recipe.Epochs <= 0 && recipe.ScheduleStepMode == SchedulerStepMode.StepPerBatch
-            ? recipe.TrainingSteps
-            : GetInt(options, "MaxIterations");
+    // The length the paper states in the unit its schedule steps in, or 0: what a schedule runs over until a training
+    // loop says how long it is.
+    private static int StatedRunLength(PaperOptimizerAttribute recipe)
+        => recipe.ScheduleStepMode == SchedulerStepMode.StepPerBatch
+            ? recipe.Epochs <= 0 ? recipe.TrainingSteps : 0
+            : recipe.Epochs;
 
     private static int GetInt(object options, string propertyName)
     {
@@ -1395,9 +1463,11 @@ internal static class PaperOptimizerFactory
     }
 
     /// <summary>Applies schedule and gradient-clipping settings, which live on the gradient-based base.</summary>
-    private static void ConfigureScheduleAndClipping(object options, PaperOptimizerAttribute recipe, double baseRate, int modelDimensionOverride,
-        ILearningRateScheduler? schedulerOverride)
+    /// <returns>The recipe's schedule for a run of a given length, or null when it has none to fit.</returns>
+    private static Func<int, ILearningRateScheduler?>? ConfigureScheduleAndClipping(object options, PaperOptimizerAttribute recipe,
+        double baseRate, int modelDimensionOverride, int trainingStepsOverride, ILearningRateScheduler? schedulerOverride)
     {
+        Func<int, ILearningRateScheduler?>? scheduleForRun = null;
         if (!double.IsNaN(recipe.MaxGradientNorm))
         {
             SetBool(options, "EnableGradientClipping", recipe.MaxGradientNorm > 0.0);
@@ -1408,21 +1478,24 @@ internal static class PaperOptimizerFactory
             NoteCaution(caution);
         }
 
-        if (schedulerOverride is null && recipe.Schedule == LearningRateSchedulerType.Constant && recipe.WarmupSteps <= 0) return;
+        if (schedulerOverride is null && recipe.Schedule == LearningRateSchedulerType.Constant && recipe.WarmupSteps <= 0) return null;
 
         PropertyInfo? schedulerProperty = options.GetType().GetProperty(
             "LearningRateScheduler", BindingFlags.Public | BindingFlags.Instance);
-        if (schedulerProperty is null || !schedulerProperty.CanWrite) return;
+        if (schedulerProperty is null || !schedulerProperty.CanWrite) return null;
 
         ILearningRateScheduler? scheduler = schedulerOverride;
         if (scheduler is null)
         {
             ValidateSchedule(recipe);
-            int warmupSteps = EffectiveWarmupSteps(options, recipe);
-            int totalSteps = ScheduleLength(options, recipe);
-            scheduler = BuildScheduler(recipe, baseRate, warmupSteps, totalSteps,
-                modelDimensionOverride > 0 ? modelDimensionOverride : ModelDimension(options));
-            scheduler = ComposeWarmup(scheduler, recipe, baseRate, warmupSteps, totalSteps);
+            int modelDimension = modelDimensionOverride > 0 ? modelDimensionOverride : ModelDimension(options);
+            scheduler = ScheduleForRun(recipe, baseRate, modelDimension,
+                trainingStepsOverride > 0 ? trainingStepsOverride : StatedRunLength(recipe));
+
+            // A length the model's settings state is kept. A plateau follows the monitored error, whatever the run's
+            // length, and keeps what it has seen of it.
+            if (scheduler is not null && trainingStepsOverride <= 0 && recipe.Schedule != LearningRateSchedulerType.ReduceOnPlateau)
+                scheduleForRun = runLength => ScheduleForRun(recipe, baseRate, modelDimension, runLength);
         }
         if (scheduler is not null)
         {
@@ -1434,6 +1507,8 @@ internal static class PaperOptimizerFactory
             // metric at all, counted every batch as "no improvement", and cut the rate until training stood still.
             ApplyScheduleCadence(options, scheduler is ReduceOnPlateauScheduler ? SchedulerStepMode.StepPerEpoch : recipe.ScheduleStepMode);
         }
+
+        return scheduleForRun;
     }
 
     /// <summary>
@@ -1491,7 +1566,10 @@ internal static class PaperOptimizerFactory
                 // unhonoured rather than approximated, because the nearest shape this library
                 // has decays linearly and Noam decays as the inverse square root.
                 LearningRateSchedulerType.Noam when modelDimension > 0 && warmupSteps > 0
-                    => new NoamSchedule(modelDimension, warmupSteps),
+                    // A shortened warmup keeps the paper's peak rate, which the formula alone would raise: 20-fold when
+                    // 4000 steps become 10.
+                    => new NoamSchedule(modelDimension, warmupSteps,
+                        factor: warmupSteps < recipe.WarmupSteps ? Math.Sqrt((double)warmupSteps / recipe.WarmupSteps) : 1.0),
 
                 // The bounds are the declared rate and floor; StepSize is the half-cycle, scaled to
                 // the run when the published one would not fit inside it.

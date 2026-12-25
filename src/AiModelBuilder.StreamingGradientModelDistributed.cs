@@ -422,6 +422,28 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
     }
 
+    /// <summary>Tells the optimizer that steps the model how much of the streamed run is left to train.</summary>
+    /// <param name="stepsPerEpoch">The optimizer steps of an epoch, or 0 when the loader does not know its length.</param>
+    /// <param name="epochs">The epochs of the whole run.</param>
+    /// <param name="startEpoch">The epoch a resumed run starts in.</param>
+    /// <param name="stepsTaken">The optimizer steps a resumed run already took.</param>
+    /// <param name="maxSteps">The step budget of the whole run, or null.</param>
+    private void BeginStreamingRun(long stepsPerEpoch, int epochs, int startEpoch, long stepsTaken, long? maxSteps)
+    {
+        long planned = stepsPerEpoch * epochs;
+        long total = maxSteps is long budget && (planned <= 0 || budget < planned) ? budget : planned;
+        long stepsLeft = Math.Max(0, total - stepsTaken);
+        long epochsLeft = total < planned
+            ? StepsPerEpoch(stepsLeft, (int)Math.Min(int.MaxValue, stepsPerEpoch))
+            : Math.Max(0, epochs - startEpoch);
+
+        // A distillation step hands the network its optimizer, so the network does not know it.
+        if (_knowledgeDistillationOptions is null && _model is IOwnTrainingSetup<T> network)
+            network.BeginTrainingRun(stepsLeft, epochsLeft);
+        else
+            (_optimizer as Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>)?.BeginTrainingRun(stepsLeft, epochsLeft);
+    }
+
     /// <summary>
     /// Ends a streamed epoch, so a scheduler stepping per epoch advances: on the optimizer that steps a neural network,
     /// or on the configured one for a model the streaming loop updates itself.

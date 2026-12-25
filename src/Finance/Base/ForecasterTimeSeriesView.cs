@@ -209,6 +209,9 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         long stepsLeft = optimizer.ConfiguredMaxIterations is null && recipe is { Epochs: <= 0, TrainingSteps: > 0 }
             ? recipe.TrainingSteps
             : long.MaxValue;
+        long stepsPerEpoch = samples / batchSize;
+        long plannedEpochs = stepsLeft == long.MaxValue ? epochs : (stepsLeft + stepsPerEpoch - 1) / stepsPerEpoch;
+        network.BeginTrainingRun(Math.Min(stepsLeft, stepsPerEpoch * plannedEpochs), plannedEpochs);
         if (stepsLeft != long.MaxValue) epochs = int.MaxValue;
 
         // Early stopping leaves the epoch with the lowest loss, not the ones it waited through.
