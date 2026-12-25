@@ -641,6 +641,10 @@ public partial class SPEARTTS<T> : TtsModelBase<T>, ICodecTts<T>
             for (int q = 0; q < _options.NumCodebooks; q++) ids.Add(AcousticOffset + q * n + codes[firstRow + q, f]);
     }
 
+    /// <inheritdoc />
+    /// <remarks>The current stage's optimizer.</remarks>
+    private protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageTrainingOptimizer => HasPaperLayers ? StageOptimizer() : null;
+
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageOptimizer()
     {
         if (_suppliedOptimizer is not null)

@@ -145,6 +145,10 @@ public partial class CSM<T>
         return Engine.TensorAdd(backboneLoss, decoderLoss);
     }
 
+    /// <inheritdoc />
+    /// <remarks>The recipe's optimizer, before the first step too.</remarks>
+    private protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageTrainingOptimizer => HasPaperLayers ? Optimizer() : null;
+
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> Optimizer()
     {
         if (_optimizer is not null) return _optimizer;

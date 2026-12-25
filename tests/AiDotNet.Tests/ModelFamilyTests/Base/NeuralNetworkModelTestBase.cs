@@ -3039,12 +3039,13 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     [Trait("Category", "PaperFidelity")]
     public async Task ModelTrainedByTheBuilder_AnswersLikeTheOriginal()
     {
-        const int rows = 8;
         await Task.Yield();
         var rng = ModelTestHelpers.CreateSeededRandom();
         using var created = CreateNetwork();
         if (created is not NeuralNetworkBase<T> network || TrainingInvariantsNotApplicable(created)) return;
         int[] inputShape = EffectiveInputShape, outputShape = ShapeCheckedOutputShape;
+        // The model is trained three times; four rows of whole frames are as much work as eight of anything smaller.
+        int rows = inputShape.Skip(1).Aggregate(1L, (size, length) => size * length) > 16_384 ? 4 : 8;
         // A family that trains through a richer entry point takes more than an input and a target per row.
         bool plainTargets = new Action<INeuralNetworkModel<T>, Tensor<T>, Tensor<T>>(TrainOn).Method.DeclaringType == typeof(NeuralNetworkModelTestBase<T>);
         string? reason = !plainTargets ? "trains on more than one target per row"

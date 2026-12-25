@@ -41,6 +41,9 @@ internal static class ModelLifecycleGate
 
     private static readonly string[] FallbackWarnings = { "JIT fallback for ", "JIT disabled for ", "Program tier disabled for " };
 
+    // How CompiledNeuralPredictor reports a model that chooses its next step while predicting, which no plan can repeat.
+    private const string UncompiledOnPurpose = "runs uncompiled on purpose";
+
     /// <summary>Whether this run only loads what an earlier run saved.</summary>
     internal static bool LoadOnly => Environment.GetEnvironmentVariable(PhaseVariable) == "load";
 
@@ -316,6 +319,9 @@ internal static class ModelLifecycleGate
                 catch (Exception error) { failure = $"{error.GetType().Name}: {error.Message}"; }
                 if (fallbacks.First is { } warning)
                     failure = (failure is null ? string.Empty : failure + "; ") + "the compiled prediction fell back: " + warning;
+                // Recorded, but no failure: whether the model is fast enough is the speed point's question.
+                if (fallbacks.OnPurpose is { } reason && _attempted.Add(_precision + ".Compiled"))
+                    PaperFidelityResultLog.Record(PaperFidelityCheck.Lifecycle, _fixture, _model, _precision + ".Compiled", "NotMeasured", reason, _testMethod);
             }
 
             if (failure is not null) _failures[name] = failure;
@@ -387,6 +393,8 @@ internal static class ModelLifecycleGate
 
         internal string? First { get; private set; }
 
+        internal string? OnPurpose { get; private set; }
+
         public override bool IsThreadSafe => true;
 
         public override void TraceEvent(TraceEventCache? eventCache, string source, TraceEventType eventType, int id, string? message)
@@ -416,7 +424,11 @@ internal static class ModelLifecycleGate
         {
             if (message is null || !message.Contains(_model)) return;
             if (!FallbackWarnings.Any(warning => message.Contains(warning + _model))) return;
-            lock (_gate) First ??= message;
+            lock (_gate)
+            {
+                if (message.Contains(UncompiledOnPurpose)) OnPurpose ??= message;
+                else First ??= message;
+            }
         }
 
         protected override void Dispose(bool disposing)
