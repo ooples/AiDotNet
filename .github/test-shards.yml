@@ -1636,6 +1636,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LazyLayerSeedSequenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LazyShapeWalkFeatureAxisTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.SavedNetworkPartsTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.NestedLayerFileTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ScopedInferenceReleaseTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CallerBuiltLayerSeedingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CapsuleNetworkPaperTests.|
