@@ -83,7 +83,9 @@ internal static class SyntheticGanOptionFixture
     {
         void Set(string name, object value) => options.GetType().GetProperty(name)?.SetValue(options, value);
         Set("BatchSize", 4);
-        foreach (var epochs in new[] { "Epochs", "VAEEpochs", "DiffusionEpochs", "TrialEpochs" }) Set(epochs, 2);
+        // TimeGAN splits its epochs over three phases: fewer than three never reach the joint adversarial one.
+        Set("Epochs", 3);
+        foreach (var epochs in new[] { "VAEEpochs", "DiffusionEpochs", "TrialEpochs" }) Set(epochs, 2);
         Set("VGMModes", 2);
         Set("PacSize", 1);
         Set("SequenceLength", 4);

@@ -35,11 +35,10 @@ public class ChangedOptionsOverrideRecipeTests
     [Fact]
     public void UnchangedLearningRate_LeavesTheRecipeInForce()
     {
-        // The paper's rate is 1e-4 at a batch of 100, which the factory scales to the batch the model trains at.
-        var untouched = Recipe(new DannaSepOptions());
-        var restated = Recipe(new DannaSepOptions { LearningRate = new DannaSepOptions().LearningRate });
-        Assert.Equal(untouched.InitialLearningRate, restated.InitialLearningRate, 15);
-        Assert.True(untouched.InitialLearningRate <= 1e-4, $"rate {untouched.InitialLearningRate}");
+        // DannaSep's paper states 1e-4 for batches of 100. No training batch is configured here, so the factory applies
+        // it unscaled. The options default to 1e-3, and setting that same value again changes nothing.
+        Assert.Equal(1e-4, Recipe(new DannaSepOptions()).InitialLearningRate, 15);
+        Assert.Equal(1e-4, Recipe(new DannaSepOptions { LearningRate = 1e-3 }).InitialLearningRate, 15);
     }
 
     [Theory]
