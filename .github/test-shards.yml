@@ -2007,6 +2007,7 @@ shard:
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.EmbeddingLayerValidatorIssues1321_1322_1323IntegrationTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.InferenceArenaLayerRecycleTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.InferenceArenaPredictTests.|
+      FullyQualifiedName~AiDotNet.Tests.IntegrationTests.NeuralNetworks.PredictInBatchesByDefaultTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.SequenceTokenSliceLayerDeserializationIssue1234Tests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.TransformerByteLMConvergenceIssue1232Tests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.TransformerCustomLayerValidationIssue1317IntegrationTests.|
