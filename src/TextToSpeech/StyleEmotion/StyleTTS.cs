@@ -393,6 +393,9 @@ public partial class StyleTTS<T> : TtsModelBase<T>, IAcousticModel<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is the phoneme symbol ids (<see cref="PreprocessText"/>); the output is the mel
     /// spectrogram <c>[frames, mels]</c> in the voice's style.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

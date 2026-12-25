@@ -400,6 +400,9 @@ public partial class AudioLM<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>,
     public bool SupportsAudioInpainting => false;
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => true;
+
+    /// <inheritdoc />
     /// <remarks>The input is semantic tokens at 25 Hz; the output is their acoustic generation as a waveform.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input) =>
         Decode(GenerateAcoustic(ToIds(input, nameof(input)), _options.Seed ?? 0));

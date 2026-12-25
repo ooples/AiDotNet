@@ -46,6 +46,7 @@ public static partial class CompiledTapeTrainingStep<T>
         internal DistributedTapeCoordinator<T> Coordinator = null!;
         internal ICompiledTrainingPlan<T>? Plan;
         internal FusedParameterGroups? Groups;
+        internal double LearningRate;
         internal FusedParameterGroupPolicy<T>.CacheKey? GroupKey;
         internal long LocalTokens;
         internal double GlobalLoss;
@@ -426,6 +427,7 @@ public static partial class CompiledTapeTrainingStep<T>
             }
             else
             {
+                state.LearningRate = config.LearningRate;
                 ConfigurePlanOptimizer(plan, config.Type, state.Groups, config.Schedule, config.LearningRate,
                     config.Beta1, config.Beta2, config.Epsilon, config.WeightDecay, config.Extras);
                 // The reference path clips at maxGradNorm in the coordinator and the optimizer instance then clips at its
@@ -456,6 +458,8 @@ public static partial class CompiledTapeTrainingStep<T>
             state.LayoutChecked = false;
         }
 
+        var ownSchedules = SetRateOverSchedule(plan, state.Groups, eagerOptimizer);
+
         // The plan's loss scaling (and its carry-over to a new shape's plan), as the single-process fused step sets it.
         if (!TryConfigureMixedPrecision(plan, mixedPrecision))
             throw _lastFallbackException ?? new InvalidOperationException("The compiled plan refused the loss scaling.");
@@ -465,9 +469,14 @@ public static partial class CompiledTapeTrainingStep<T>
         state.VerifyPending = verifyDistributedReplay;
         state.EagerReplayLoss = distributedEagerReplayLoss;
         state.ReplayTolerance = distributedReplayTolerance;
-        SetGroupLearningRates(plan, state.Groups, config.Schedule, config.LearningRate);
+        // A plan without a schedule keeps the rate it was configured with, so a rate changed since then is handed over.
+        if (state.Groups is null && config.Schedule is null && !state.LearningRate.Equals(config.LearningRate))
+            SetPlanSchedules(plan, LrSchedule.Constant(config.LearningRate));
+        state.LearningRate = config.LearningRate;
+        SetGroupLearningRates(plan, state.Groups, config.Schedule, config.LearningRate, RateSetOverSchedule(eagerOptimizer));
         distNet.MarkDistributedMutationStarted();
         plan.Step();
+        if (ownSchedules is not null) SetPlanSchedules(plan, ownSchedules);
         if (!state.Exchanged)
             throw new InvalidOperationException("The compiled plan stepped without running its gradient exchange.");
         // The step succeeded: this plan now holds the optimizer state. Make it the configured plan the checkpoint link

@@ -34,6 +34,7 @@ public class MedSAM2Options : SegmentationModelOptions, ISam2Settings
             throw new ArgumentNullException(nameof(other));
         foreach (var property in typeof(MedSAM2Options).GetProperties())
             if (property.CanRead && property.CanWrite) property.SetValue(this, property.GetValue(other));
+        CopyMaxGradNormOriginFrom(other);
     }
 
     /// <summary>The square size frames are resized to for the image encoder (null: the architecture's larger side; the
