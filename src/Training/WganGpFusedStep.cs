@@ -47,6 +47,11 @@ public sealed class WganGpFusedStep<T> : IDisposable
     // Persistent per-batch slots for (real, fake). Refreshed per step.
     private Tensor<T>[]? _persistentSlots;
     private ICompiledTrainingPlan<T>? _plan;
+    // Set when a trace read one of its traced values on the host: such a step cannot be compiled, so it is not traced again.
+    private string? _hostReadRefusal;
+
+    /// <summary>Why this step trains on the eager tape for good (a trace read a traced value on the host), or null.</summary>
+    internal string? HostReadRefusal => _hostReadRefusal;
     private int[]? _cachedShapeKey;
     private object?[]? _cachedParamIdentities;
     private Tensor<T>[]? _cachedParameters;
@@ -115,7 +120,7 @@ public sealed class WganGpFusedStep<T> : IDisposable
         ThrowIfDisposed();
         lossValue = Ops.Zero;
 
-        if (!IsAvailable) return false;
+        if (!IsAvailable || _hostReadRefusal is not null) return false;
         if (discParameters is null || discParameters.Count == 0) return false;
         if (realBatch is null || fakeBatch is null) return false;
         if (discForward is null) throw new ArgumentNullException(nameof(discForward));
@@ -174,6 +179,7 @@ public sealed class WganGpFusedStep<T> : IDisposable
                 // A training trace: EnableTraining privatizes copy-on-write parameters before the graph captures them.
                 using var scope = GraphMode.EnableTraining(_cachedParameters!);
                 var loss = BuildWganGpLoss(discForward, gradientPenaltyWeight);
+                CompiledTapeTrainingStep<T>.ThrowIfTraceReadStepValuesOnHost();
                 _plan = scope.CompileTraining(_cachedParameters, loss);
             }
 
@@ -197,6 +203,12 @@ public sealed class WganGpFusedStep<T> : IDisposable
         }
         catch (NotSupportedException)
         {
+            InvalidateCachedPlan();
+            return false;
+        }
+        catch (CompiledTraceHostReadException refused)
+        {
+            _hostReadRefusal = refused.Message;
             InvalidateCachedPlan();
             return false;
         }

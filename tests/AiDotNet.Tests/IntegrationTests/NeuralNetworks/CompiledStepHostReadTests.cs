@@ -42,7 +42,7 @@ public class CompiledStepHostReadTests
 
     private sealed class Network : FeedForwardNeuralNetwork<double>
     {
-        internal Network(bool readsOnHost) : base(
+        internal Network(HostRead read) : base(
             new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
                 complexity: NetworkComplexity.Simple, inputSize: 6, outputSize: 2)
             {
@@ -50,7 +50,10 @@ public class CompiledStepHostReadTests
             },
             FixedSgd(), new MeanSquaredErrorLoss<double>())
         {
-            if (readsOnHost) Layers.Add(new HostMeanCenteringLayer());
+            // The input itself is an ordinary tensor while the plan is traced, not a traced value: its read is noted
+            // because the trace hands the forward a traced copy of it.
+            if (read == HostRead.Input) Layers.Insert(Layers.Count > 0 && Layers[0] is InputLayer<double> ? 1 : 0, new HostMeanCenteringLayer());
+            if (read == HostRead.Intermediate) Layers.Add(new HostMeanCenteringLayer());
         }
     }
 
@@ -71,9 +74,11 @@ public class CompiledStepHostReadTests
         return new Tensor<double>(new[] { 4, width }, new Vector<double>(values));
     }
 
+    public enum HostRead { None, Intermediate, Input }
+
     private sealed record Run(double[] Start, double[] Losses, double[][] Parameters, long FusedSteps, string Miss);
 
-    private static Run Train(bool readsOnHost, bool compile)
+    private static Run Train(HostRead read, bool compile)
     {
         var original = TensorCodecOptions.Current;
         try
@@ -81,7 +86,7 @@ public class CompiledStepHostReadTests
             TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
             CompiledTapeTrainingStep<double>.Invalidate();
             CompiledTapeTrainingStep<double>.ResetFusedStepCount();
-            using var network = new Network(readsOnHost);
+            using var network = new Network(read);
             network.Predict(Batch(0, 6));
             var start = network.GetParameters().ToArray();
             var losses = new double[Steps];
@@ -126,12 +131,14 @@ public class CompiledStepHostReadTests
         }
     }
 
-    [Fact(Timeout = 120000)]
-    public async System.Threading.Tasks.Task HostReadOfATracedValue_TrainsEachBatchOnItsOwnValue()
+    [Theory(Timeout = 120000)]
+    [InlineData(HostRead.Intermediate)]
+    [InlineData(HostRead.Input)]
+    public async System.Threading.Tasks.Task HostReadOfATracedValue_TrainsEachBatchOnItsOwnValue(HostRead read)
     {
         await System.Threading.Tasks.Task.Yield();
-        var eager = Train(readsOnHost: true, compile: false);
-        var compiled = Train(readsOnHost: true, compile: true);
+        var eager = Train(read, compile: false);
+        var compiled = Train(read, compile: true);
 
         Assert.Equal(0, eager.FusedSteps);
         RequireSameTraining(eager, compiled);
@@ -144,8 +151,8 @@ public class CompiledStepHostReadTests
     public async System.Threading.Tasks.Task WithoutAHostRead_TheStepStaysCompiled()
     {
         await System.Threading.Tasks.Task.Yield();
-        var eager = Train(readsOnHost: false, compile: false);
-        var compiled = Train(readsOnHost: false, compile: true);
+        var eager = Train(HostRead.None, compile: false);
+        var compiled = Train(HostRead.None, compile: true);
 
         RequireSameTraining(eager, compiled);
         Assert.True(compiled.FusedSteps == Steps, $"{compiled.FusedSteps} of {Steps} steps ran compiled; miss: {compiled.Miss}");

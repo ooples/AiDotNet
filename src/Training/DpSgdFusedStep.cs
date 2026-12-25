@@ -54,6 +54,11 @@ public sealed class DpSgdFusedStep<T> : IDisposable
     // running plan.Step(). The plan captured these references at trace time.
     private Tensor<T>[]? _persistentSlots;
     private ICompiledTrainingPlan<T>? _plan;
+    // Set when a trace read one of its traced values on the host: such a step cannot be compiled, so it is not traced again.
+    private string? _hostReadRefusal;
+
+    /// <summary>Why this step trains on the eager tape for good (a trace read a traced value on the host), or null.</summary>
+    internal string? HostReadRefusal => _hostReadRefusal;
     private int[]? _cachedShapeKey;
     private object?[]? _cachedParamIdentities;
     private Tensor<T>[]? _cachedParameters;
@@ -106,7 +111,7 @@ public sealed class DpSgdFusedStep<T> : IDisposable
         ThrowIfDisposed();
         aggregatedGradients = new Dictionary<Tensor<T>, Tensor<T>>(ReferenceEqualityComparer<Tensor<T>>.Instance);
 
-        if (!IsAvailable) return false;
+        if (!IsAvailable || _hostReadRefusal is not null) return false;
         if (parameters is null || parameters.Count == 0) return false;
         if (perExampleSlotData is null) throw new ArgumentNullException(nameof(perExampleSlotData));
         if (forward is null) throw new ArgumentNullException(nameof(forward));
@@ -156,6 +161,7 @@ public sealed class DpSgdFusedStep<T> : IDisposable
                 using var scope = GraphMode.EnableTraining(_cachedParameters!);
                 var pred = forward(_persistentSlots);
                 var loss = computeLoss(pred, _persistentSlots);
+                CompiledTapeTrainingStep<T>.ThrowIfTraceReadStepValuesOnHost();
                 _plan = scope.CompileTraining(_cachedParameters, loss);
                 _plan.ConfigureOptimizer(OptimizerType.SGD, learningRate: 0.0f, beta1: 0.9f, beta2: 0.999f, eps: 1e-8f, weightDecay: 0f);
             }
@@ -245,6 +251,12 @@ public sealed class DpSgdFusedStep<T> : IDisposable
         }
         catch (NotSupportedException)
         {
+            InvalidateCachedPlan();
+            return false;
+        }
+        catch (CompiledTraceHostReadException refused)
+        {
+            _hostReadRefusal = refused.Message;
             InvalidateCachedPlan();
             return false;
         }
