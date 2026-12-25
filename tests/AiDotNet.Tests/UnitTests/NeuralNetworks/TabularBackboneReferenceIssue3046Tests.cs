@@ -242,6 +242,23 @@ public class TabularBackboneReferenceIssue3046Tests
         Assert.Equal("Shared", older.GetMetadata()[TabNetEncoderLayer<double>.StepNormalizationKey]);
     }
 
+    [Theory]
+    [InlineData("Shared", "Shared")]
+    [InlineData("Separate", "Separate")]
+    [InlineData("Separat", null)]
+    public void TabNetStepNormalization_IsReadFromTheFileOrRefused(string marker, string? expected)
+    {
+        var metadata = new TabNetEncoderLayer<double>(6, 8, 8, 3).GetMetadata().ToDictionary(p => p.Key, p => (object)p.Value);
+        metadata[TabNetEncoderLayer<double>.StepNormalizationKey] = marker;
+        TabNetEncoderLayer<double> Restore() => (TabNetEncoderLayer<double>)AiDotNet.Helpers.DeserializationHelper.CreateLayerFromType<double>(
+            "TabNetEncoderLayer`1", new[] { 6 }, new[] { 8 }, metadata);
+
+        if (expected is null)
+            Assert.Contains(marker, Assert.ThrowsAny<Exception>(() => Restore()).ToString());
+        else
+            Assert.Equal(expected, Restore().GetMetadata()[TabNetEncoderLayer<double>.StepNormalizationKey]);
+    }
+
     [Fact]
     public void TabNetRegression_ParametersIncludeTheSharedWeights()
     {
