@@ -64,6 +64,7 @@ public class Qwen2VLOptions : InstructionTunedVLMOptions
         ArchitectureType = GenerativeArchitectureType.CausalMultimodal;
         VisionDim = 1280;
         DecoderDim = 3584;
+        // The hidden width of the merger: VisionDim times the four patches joined into a token.
         ProjectionDim = 5120;
         NumVisionLayers = 32;
         NumDecoderLayers = 28;

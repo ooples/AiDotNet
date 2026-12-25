@@ -236,6 +236,7 @@ public partial class Qwen2VL<T> : VisualChatModelBase<T>, IVisualEncoder<T>
             if (!(value > 0) || double.IsInfinity(value)) throw new ArgumentOutOfRangeException(name, value, $"{name} must be positive.");
         }
         Positive(options.PatchSize, nameof(options.PatchSize));
+        Positive(options.ProjectionDim, nameof(options.ProjectionDim));
         Positive(options.VocabSize, nameof(options.VocabSize));
         Positive(options.MaxSequenceLength, nameof(options.MaxSequenceLength));
         Positive(options.MaxGenerationLength, nameof(options.MaxGenerationLength));
@@ -263,8 +264,6 @@ public partial class Qwen2VL<T> : VisualChatModelBase<T>, IVisualEncoder<T>
             throw new ArgumentException($"NumHeads is not used by Qwen2-VL: set {nameof(options.VisionNumHeads)} and {nameof(options.DecoderNumHeads)}.", nameof(options));
         if (options.ImageSize != defaults.ImageSize)
             throw new ArgumentException($"ImageSize is not used by Qwen2-VL, which reads images at their own size: set {nameof(options.MinPixels)} and {nameof(options.MaxPixels)}.", nameof(options));
-        if (options.ProjectionDim != defaults.ProjectionDim)
-            throw new ArgumentException("ProjectionDim is not used by Qwen2-VL: its merger is VisionDim times the joined patches wide.", nameof(options));
         if (options.ArchitectureType != defaults.ArchitectureType || options.InstructionArchitectureType != defaults.InstructionArchitectureType)
             throw new ArgumentException("The architecture type of Qwen2-VL cannot be changed: it is a decoder behind an MLP merger.", nameof(options));
     }
