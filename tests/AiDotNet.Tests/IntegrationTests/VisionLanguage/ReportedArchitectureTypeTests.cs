@@ -45,8 +45,11 @@ public sealed class ReportedArchitectureTypeTests
         Assert.Equal(builtIn, Reported(model, options));
     }
 
+    /// <summary>KOSMOS-1 refuses layers from the caller.</summary>
+    public static IEnumerable<object[]> ModelsThatTakeLayers() => Models().Where(row => (Type)row[0] != typeof(KOSMOS1<double>));
+
     [Theory]
-    [MemberData(nameof(Models))]
+    [MemberData(nameof(ModelsThatTakeLayers))]
     public void CallerLayers_ReportTheConfiguredType(Type model, string builtIn)
     {
         Assert.Equal(builtIn, Reported(model, NewOptions(model), layers: OwnLayers()));
@@ -113,6 +116,12 @@ public sealed class ReportedArchitectureTypeTests
         options.VocabSize = 64;
         options.MaxSequenceLength = 16;
         options.DropoutRate = 0;
+        if (options is KosmosOptions kosmos)
+        {
+            kosmos.VisionHeads = 2;
+            kosmos.NumImageTokens = 2;
+            kosmos.DecoderFeedForwardDim = 32;
+        }
         return options;
     }
 
