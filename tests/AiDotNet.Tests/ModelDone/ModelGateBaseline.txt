@@ -4702,15 +4702,6 @@
 1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork`1|Options.Momentum=0.9
 1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork`1|Options.TaskType=Binary
 1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork`1|Options.WeightDecay=0.0005
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.AdaptationWeight=1
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.BatchSize=32
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.ClassWeightMode=None
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.ClassWeights=null
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.DecisionThreshold=0.5
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.Epochs=100
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.HiddenUnits=32
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.LearningRate=0.01
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.TaskType=Binary
 1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork`1|Options.AdaptationWeight=1
 1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork`1|Options.BatchSize=32
 1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork`1|Options.ClassWeightMode=None

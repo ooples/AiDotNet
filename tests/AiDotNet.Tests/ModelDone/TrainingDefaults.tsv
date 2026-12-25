@@ -1,3 +1,4 @@
 # Defaults whose value was read at its source: model TAB setting TAB value TAB source.
 # The source is the section of the paper, or the file of the reference implementation with its version. A value taken
 # from memory or from our own code is not a source.
+AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1	Options.ClassWeights	null	D-CORAL_Office31 (authors' code), a_w_trainval_coral_fc8_loss_0.8_full_source.prototxt: SoftmaxWithLoss without class weights
