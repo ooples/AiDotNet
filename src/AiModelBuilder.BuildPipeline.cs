@@ -1222,7 +1222,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         && TryScoreHeldOut(fullStudent, scoredRows, backend: null, out T score, out T error))
                     {
                         monitoredLoss = error;
-                        if (epochMetrics is not null) epochMetrics["score"] = score;
+                        if (epochMetrics is not null) epochMetrics = WithScore(epochMetrics, score);
                     }
 
                     if (fullStudent is not null)
@@ -5023,11 +5023,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     stepReporter?.OnEpochEnd(globalStep, epoch + 1, monitorEpochs);
 
                     var epochMetrics = streamingDistillationMetrics?.TakeEpoch();
-                    if (hasEpochScore)
-                    {
-                        epochMetrics ??= new Dictionary<string, T>();
-                        epochMetrics["score"] = epochScore;
-                    }
+                    if (hasEpochScore) epochMetrics = WithScore(epochMetrics, epochScore);
 
                     // Stream this epoch's metrics to the monitor, invoke user callbacks, and evaluate
                     // the abort signals (callback veto / cancellation / monitor issue).

@@ -49,6 +49,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return true;
     }
 
+    /// <summary>Adds the calculator's score to an epoch's metrics, or starts them with it.</summary>
+    private static Dictionary<string, T> WithScore(Dictionary<string, T>? metrics, T score)
+    {
+        metrics ??= new Dictionary<string, T>();
+        metrics["score"] = score;
+        return metrics;
+    }
+
     /// <summary>
     /// The targets and predictions of held-out batches, copied to host memory and scored together once per epoch. The mean
     /// of batch scores is another number for most calculators (R-squared, for one), so batches are not scored apart.
@@ -208,22 +216,23 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         private static List<(T[] Values, int[] Shape)> Gather(
             DistributedTraining.ICommunicationBackend<T> backend, List<(T[] Values, int[] Shape)> local)
         {
-            var ops = MathHelper.GetNumericOperations<T>();
             T[] values = local.Count > 0 ? local[0].Values : Array.Empty<T>();
             int[] shape = local.Count > 0 ? local[0].Shape : new[] { 0 };
             if (shape.Length > MaxRank) throw new NotSupportedException($"Validation outputs have more than {MaxRank} axes.");
 
-            // Two numbers per size, so that a large one stays exact in single precision.
+            // The backend carries values of T only. Two numbers per size, so that a large one stays exact in single precision.
             const int headerSize = 1 + 2 * MaxRank;
-            var header = Enumerable.Repeat(ops.Zero, headerSize).ToArray();
-            header[0] = ops.FromDouble(shape.Length);
+            var header = new int[headerSize];
+            header[0] = shape.Length;
             for (int axis = 0; axis < shape.Length; axis++)
             {
-                header[1 + 2 * axis] = ops.FromDouble(shape[axis] / 65536);
-                header[2 + 2 * axis] = ops.FromDouble(shape[axis] % 65536);
+                header[1 + 2 * axis] = shape[axis] / 65536;
+                header[2 + 2 * axis] = shape[axis] % 65536;
             }
 
-            int[] headers = backend.AllGather(Vector<T>.FromArray(header)).ToArray().Select(size => (int)ops.ToDouble(size)).ToArray();
+            T[] sent = ConversionsHelper.FromDoubles<T>(Array.ConvertAll(header, size => (double)size));
+            T[] received = backend.AllGather(Vector<T>.FromArray(sent)).ToArray();
+            int[] headers = Array.ConvertAll(ConversionsHelper.ToDoubles<T>(received), size => (int)size);
             var shapes = new int[backend.WorldSize][];
             for (int rank = 0; rank < shapes.Length; rank++)
             {

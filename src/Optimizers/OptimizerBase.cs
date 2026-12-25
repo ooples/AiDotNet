@@ -2835,19 +2835,25 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         error = NumOps.Zero;
         foreach (var set in new[] { evaluation.TrainingSet, evaluation.ValidationSet, evaluation.TestSet })
         {
-            if (set is not { IsDataProvided: true, NoScoreReason: null }) continue;
-            if (set.SurvivalStats is { } survival)
-            {
-                error = NumOps.FromDouble(survival.Loss);
-                return true;
-            }
-
-            if (set.PredictionStats.HoldsOnlyR2 || set.ErrorStats.ErrorList.Count == 0) continue;
-            error = set.ErrorStats.MSE;
-            return true;
+            if (TryErrorOf(set, out error)) return true;
         }
 
         return false;
+    }
+
+    private bool TryErrorOf(DataSetStats<T, TInput, TOutput>? set, out T error)
+    {
+        error = NumOps.Zero;
+        if (set is not { IsDataProvided: true, NoScoreReason: null }) return false;
+        if (set.SurvivalStats is { } survival)
+        {
+            error = NumOps.FromDouble(survival.Loss);
+            return true;
+        }
+
+        if (set.PredictionStats.HoldsOnlyR2 || set.ErrorStats.ErrorList.Count == 0) return false;
+        error = set.ErrorStats.MSE;
+        return true;
     }
 
     // For an optimizer whose loop runs elsewhere: tells the observer about an epoch while it can still stop the run, and
