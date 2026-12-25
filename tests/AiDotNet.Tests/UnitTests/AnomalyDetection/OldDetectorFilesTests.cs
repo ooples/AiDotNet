@@ -576,6 +576,60 @@ public class OldDetectorFilesTests
     private static readonly Lazy<JsonElement> Fixtures = new(() =>
         JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(FixturePath())));
 
+    /// <summary>
+    /// These detectors used to ignore a feature without spread; now a row off its only value is an anomaly. A file without the
+    /// entry that says which is meant is of the earlier kind.
+    /// </summary>
+    [Theory]
+    [InlineData("IQRDetector")]
+    [InlineData("PercentileDetector")]
+    [InlineData("DixonQTestDetector")]
+    public void FileOfADetectorThatIgnoredConstantFeatures_StillIgnoresThem(string name)
+    {
+        AnomalyDetectorBase<double> New() => name switch
+        {
+            "IQRDetector" => new IQRDetector<double>(),
+            "PercentileDetector" => new PercentileDetector<double>(),
+            _ => new DixonQTestDetector<double>(),
+        };
+        var training = new Matrix<double>(11, 2);
+        for (int i = 0; i < training.Rows; i++)
+        {
+            training[i, 0] = i;
+            training[i, 1] = 5;
+        }
+
+        // Ordinary; off the constant; far off in the first feature; both.
+        var rows = new Matrix<double>(new double[,] { { 5, 5 }, { 5, 7 }, { 100, 5 }, { 100, 7 } });
+        var current = New();
+        current.Fit(training);
+        var scores = current.ScoreAnomalies(rows);
+        Assert.Equal(-1, current.Predict(rows)[1]);
+
+        // The reader skips an entry whose name it does not know. The new name has the same length, so the file stays valid.
+        string entry = name + "._skipsConstantFeatures";
+        var bytes = System.Text.Encoding.GetEncoding("iso-8859-1");
+        string file = bytes.GetString(current.Serialize());
+        Assert.Contains(entry, file);
+        byte[] earlier = bytes.GetBytes(file.Replace(entry, name + "._unknownEntryOfTheFile"));
+
+        var loaded = New();
+        loaded.Fit(training);
+        loaded.Deserialize(earlier);
+        var again = New();
+        again.Deserialize(loaded.Serialize());
+        foreach (var detector in new[] { loaded, again })
+        {
+            Assert.Equal(new[] { 0, 0, scores[2], scores[2] }, detector.ScoreAnomalies(rows).ToArray());
+            Assert.Equal(new double[] { 1, 1, -1, -1 }, detector.Predict(rows).ToArray());
+        }
+
+        // The fences of 0..10 are at -5 and 15, and the quartiles are 5 apart.
+        if (name == "IQRDetector") Assert.Equal(17, loaded.ScoreAnomalies(rows)[2], 12);
+        loaded.Fit(training);
+        Assert.Equal(-1, loaded.Predict(rows)[1]);
+    }
+
     private static (Matrix<double> Rows, double[] Labels) Expected(string name)
     {
         var fixture = Fixtures.Value.GetProperty(name);
