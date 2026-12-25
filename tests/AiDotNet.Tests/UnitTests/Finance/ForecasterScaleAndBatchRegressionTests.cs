@@ -313,6 +313,40 @@ public sealed class ForecasterScaleAndBatchRegressionTests
 
     [Fact]
     [Trait("category", "unit")]
+    public void Stgnn_graph_coefficients_take_the_optimizers_step_with_and_without_compilation()
+    {
+        // The Chebyshev coefficients belong to the model, not to a layer. Without compilation they took a plain gradient
+        // step (rate times gradient) instead of RMSProp's, so the two ways of training gave different models.
+        using var start = new STGNN<double>(Arch(1, 2), new STGNNOptions<double>
+        {
+            SequenceLength = 16, ForecastHorizon = 2, NumNodes = 3, HiddenDimension = 8, NumSpatialLayers = 1,
+            NumTemporalLayers = 1, DropoutRate = 0, Seed = 3,
+        });
+        var input = Rows(3, 16, Series);
+        var target = new Tensor<double>(new[] { 3, 2 }, new Vector<double>(new[] { 0.5, -0.2, 0.1, 0.9, -0.4, 0.3 }));
+        start.Predict(input);
+
+        double[] Losses(bool compile)
+        {
+            using var model = (STGNN<double>)start.Clone();
+            using var options = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Push(
+                new AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions { EnableCompilation = compile });
+            return Enumerable.Range(0, 5).Select(_ =>
+            {
+                model.Train(input, target);
+                return model.GetLastLoss();
+            }).ToArray();
+        }
+
+        var compiled = Losses(compile: true);
+        var uncompiled = Losses(compile: false);
+        Assert.True(uncompiled[4] < uncompiled[0], "The model did not learn.");
+        Assert.True(MaxAbsDiff(compiled, uncompiled) < 1e-8 * uncompiled[0],
+            $"Compiled [{string.Join(", ", compiled)}] but uncompiled [{string.Join(", ", uncompiled)}].");
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
     public void Mtgnn_batch_rows_are_independent_and_leave_no_state()
     {
         // #3099: as STGNN; after a one-row call the same two-row call moved by 4.0.

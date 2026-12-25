@@ -19280,6 +19280,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 trainableParams = selectedParameters;
                 extraTrainableTensors = Array.Empty<Tensor<T>>();
             }
+            else if (paramBuffer is null && !varianceReductionActive)
+            {
+                // Without the flat buffer the optimizer steps the tensors themselves, so the weights a model owns outside
+                // its layers (class tokens, node embeddings, graph coefficients) take the same step as the rest, as they
+                // do in the compiled plan. Only a buffer, whose views cover the layers, needs the separate update below.
+                trainableParams = selectedParameters;
+                extraTrainableTensors = Array.Empty<Tensor<T>>();
+            }
             else
             {
                 trainableParams = CollectLayerOwnedTrainableTensorsForClipping(selectedParameters);
