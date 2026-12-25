@@ -193,7 +193,7 @@ shard:
   - name: Unit - 09 Optimizers/RAG
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
-    filter: 'Category!=GPU&Category!=Stress&Category!=Sweep&(FullyQualifiedName~UnitTests.Optimizers|FullyQualifiedName~UnitTests.RAG)'
+    filter: 'Category!=GPU&Category!=Stress&Category!=Sweep&(FullyQualifiedName~UnitTests.Optimizers|FullyQualifiedName~AiDotNet.Tests.UnitTests.Optimizers.MaskedOptimizerCloneTests.|FullyQualifiedName~UnitTests.RAG)'
   - name: Unit - 10 Regularization/RL/RAG2
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
@@ -2036,6 +2036,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.MixtureOfExpertsNoisyGatingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.ObliviousDecisionTreeChoiceFunctionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SparseLinearLayerManualGradientTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SpikingLayerGradientTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.GradientCheckpointingTransformerIssue1341Tests.|
       FullyQualifiedName~AiDotNetTests.UnitTests.NeuralNetworks.GANs.GenerativeAdversarialNetworkTests.|
       FullyQualifiedName~AiDotNetTests.UnitTests.NeuralNetworks.Layers.PatchEmbeddingLayerTests.|

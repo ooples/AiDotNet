@@ -403,6 +403,27 @@ public class DetrReferenceTests
     }
 
     [Fact]
+    public void AClone_TrainsItsOwnTensors_AtTheRatesOfTheirGroup()
+    {
+        // The per-parameter rates name the tensors they belong to, and a clone has tensors of its own.
+        var options = Options("Default");
+        if (options.Detr is { } detr) detr.BackboneLearningRate = 0;
+        using var model = new DETR<double>(options);
+        model.LoadTorchWeights(TorchTensorSource.From((key, shape) => Weights(key, shape)));
+        model.TrainDetections(Input(0.3, 1.1), Targets());
+        var trained = model.GetParameters().ToArray();
+
+        using var clone = Assert.IsType<DETR<double>>(model.Clone());
+        var backbone = TensorModelTrainer<double>.TrainableTensors((AiDotNet.Models.Parameters.IParameterChunkSource<double>)BackboneOf(clone)).ToArray();
+        var before = backbone.Select(p => p.ToArray()).ToArray();
+        clone.TrainDetections(Input(0.3, 1.1), Targets());
+
+        for (int p = 0; p < backbone.Length; p++) Assert.Equal(before[p], backbone[p].ToArray());
+        Assert.NotEqual(trained, clone.GetParameters().ToArray());
+        Assert.Equal(trained, model.GetParameters().ToArray());
+    }
+
+    [Fact]
     public async Task LoadedWeights_SurviveCopyingSavingAndTheBuilder()
     {
         using var model = Loaded("LearnedPositions");
