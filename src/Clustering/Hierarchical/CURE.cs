@@ -157,6 +157,8 @@ public partial class CURE<T> : ClusteringBase<T>
         // Agglomerative clustering with cached distances
         while (_clusters.Count > _options.NumClusters)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Find closest pair (first in list order on ties)
             var (bestI, bestJ) = FindClosestClusters(clusterDist);
 
