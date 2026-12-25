@@ -1,3 +1,4 @@
+using AiDotNet.AnomalyDetection.Linear;
 using AiDotNet.AnomalyDetection.Probabilistic;
 using AiDotNet.AnomalyDetection.Statistical;
 using AiDotNet.LinearAlgebra;
