@@ -236,7 +236,7 @@ public class ClassicalDecompositionReferenceTests
             return Assert.Throws<ArgumentException>(() => new MultiplicativeDecomposition<double>(new Vector<double>(y), options)).Message;
         }
 
-        foreach (double[] y in new[] { falling, falling.Reverse().ToArray() })
+        foreach (double[] y in new[] { falling, Enumerable.Reverse(falling).ToArray() })
         {
             string message = Message(y, o => o.ExtrapolateTrend = 12);
             Assert.Contains("must be finite and positive, but is -", message);

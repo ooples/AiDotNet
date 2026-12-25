@@ -61,16 +61,14 @@ public class IndexTTS2Options : TtsModelOptions
         WeightDecay = 0.01;
     }
 
-    /// <summary>The released model's configuration: the speed tokens, the release's 8 emotions with nearest-speaker rows
-    /// and group sizes, and Qwen3-0.6B for text-to-emotion.</summary>
+    /// <summary>The released model's configuration: the speed tokens and the release's 8 emotions with nearest-speaker rows
+    /// and group sizes.</summary>
     public static IndexTTS2Options Release() => new()
     {
         Duration = IndexTts2DurationConditioning.ReleaseSpeedTokens,
         EmotionMode = IndexTts2EmotionMode.ReleaseNearestSpeaker,
         EmotionLabels = new[] { "happy", "angry", "sad", "afraid", "disgusted", "melancholic", "surprised", "calm" },
         EmotionGroupSizes = new[] { 3, 17, 2, 8, 4, 5, 10, 24 },
-        EmotionHidden = 1024,
-        EmotionIntermediate = 3072,
     };
 
     // ---------------------------------------------------------------- text
@@ -283,42 +281,6 @@ public class IndexTTS2Options : TtsModelOptions
 
     /// <summary>The text-to-emotion model directory (a Qwen3 <c>model.safetensors</c> and <c>tokenizer.json</c>).</summary>
     public string? EmotionModelPath { get; set; }
-
-    /// <summary>The text-to-emotion model's width (Qwen3-1.7B: 2048).</summary>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The text-to-emotion model this configures is not available in this version; its entry points throw NotSupportedException.")]
-    public int EmotionHidden { get; set; } = 2048;
-
-    /// <summary>The text-to-emotion model's layers (28).</summary>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The text-to-emotion model this configures is not available in this version; its entry points throw NotSupportedException.")]
-    public int EmotionLayers { get; set; } = 28;
-
-    /// <summary>The text-to-emotion model's heads (16).</summary>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The text-to-emotion model this configures is not available in this version; its entry points throw NotSupportedException.")]
-    public int EmotionHeads { get; set; } = 16;
-
-    /// <summary>The text-to-emotion model's key-value heads (8).</summary>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The text-to-emotion model this configures is not available in this version; its entry points throw NotSupportedException.")]
-    public int EmotionKeyValueHeads { get; set; } = 8;
-
-    /// <summary>The text-to-emotion model's feed-forward width (Qwen3-1.7B: 6144).</summary>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The text-to-emotion model this configures is not available in this version; its entry points throw NotSupportedException.")]
-    public int EmotionIntermediate { get; set; } = 6144;
-
-    /// <summary>The text-to-emotion model's head width (128).</summary>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The text-to-emotion model this configures is not available in this version; its entry points throw NotSupportedException.")]
-    public int EmotionHeadDim { get; set; } = 128;
-
-    /// <summary>The text-to-emotion model's vocabulary (151,936).</summary>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The text-to-emotion model this configures is not available in this version; its entry points throw NotSupportedException.")]
-    public int EmotionVocabulary { get; set; } = 151936;
-
-    /// <summary>The LoRA rank the text-to-emotion distillation trains (§ T2E; 8).</summary>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The text-to-emotion model this configures is not available in this version; its entry points throw NotSupportedException.")]
-    public int EmotionLoraRank { get; set; } = 8;
-
-    /// <summary>The most tokens the text-to-emotion model generates (256).</summary>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The text-to-emotion model this configures is not available in this version; its entry points throw NotSupportedException.")]
-    public int EmotionMaxTokens { get; set; } = 256;
 
     // ---------------------------------------------------------------- training
 
