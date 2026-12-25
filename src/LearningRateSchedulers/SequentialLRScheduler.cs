@@ -159,6 +159,18 @@ public class SequentialLRScheduler : LearningRateSchedulerBase
     }
 
     /// <inheritdoc/>
+    private protected override LearningRateSchedulerBase CopyAtPosition()
+    {
+        var copy = new SequentialLRScheduler(_schedulers.Select(IndependentCopy).ToList(), _milestones);
+        copy._baseLearningRate = _baseLearningRate;
+        copy._currentLearningRate = _currentLearningRate;
+        copy._currentStep = _currentStep;
+        copy._minLearningRate = _minLearningRate;
+        copy._currentSchedulerIndex = _currentSchedulerIndex;
+        return copy;
+    }
+
+    /// <inheritdoc/>
     public override void LoadState(Dictionary<string, object> state)
     {
         base.LoadState(state);
