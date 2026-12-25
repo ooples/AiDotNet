@@ -125,12 +125,12 @@ public class NestedLayerFileTests
         descriptions = new List<string>();
         using var source = new MemoryStream(saved, writable: false);
         source.Position = SavedNetworkHeader.ReadPrefix(source);
-        using var reader = new BinaryReader(source, Encoding.UTF8, leaveOpen: true);
+        using var reader = new BinaryReader(source, System.Text.Encoding.UTF8, leaveOpen: true);
         int layers = SavedNetworkHeader.ReadDescriptor(network.Architecture, reader, adopt: false).Layers;
         Assert.Equal(network.Layers.Count, layers);
 
         using var older = new MemoryStream();
-        using var writer = new BinaryWriter(older, Encoding.UTF8, leaveOpen: true);
+        using var writer = new BinaryWriter(older, System.Text.Encoding.UTF8, leaveOpen: true);
         int copied = 0;
         for (int i = 0; i < layers; i++)
         {
