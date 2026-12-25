@@ -37,6 +37,7 @@ public class UNINEXTOptions : CustomBackboneSegmentationOptions
         NumQueries = other.NumQueries;
         DropRate = other.DropRate;
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         CustomLayerRole = other.CustomLayerRole;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;

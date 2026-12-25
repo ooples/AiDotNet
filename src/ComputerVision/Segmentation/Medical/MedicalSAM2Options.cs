@@ -46,6 +46,7 @@ public class MedicalSAM2Options : SegmentationModelOptions, ISam2Settings
             throw new ArgumentNullException(nameof(other));
         foreach (var property in typeof(MedicalSAM2Options).GetProperties())
             if (property.CanRead && property.CanWrite) property.SetValue(this, property.GetValue(other));
+        CopyMaxGradNormOriginFrom(other);
     }
 
     /// <summary>The SAM 2 size (default: Small, as the official training scripts use).</summary>
