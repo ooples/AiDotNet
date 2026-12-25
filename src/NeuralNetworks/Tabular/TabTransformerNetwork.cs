@@ -134,10 +134,10 @@ public partial class TabTransformerNetwork<T> : TabularNeuralNetworkBase<T>
     /// </code>
     /// </para>
     /// </remarks>
-    // The encoder's per-feature contextual embeddings are mean-pooled to one vector per sample before
-    // the MLP head (see LayerHelper.CreateDefaultTabTransformerLayers), so the network predicts one row
-    // per sample. The parameterless default keeps a 10-output head, matching the sibling tabular
-    // transformers' parameterless defaults (FT-Transformer / AutoInt / TabDPT / SAINT).
+    // The encoder's per-feature contextual embeddings become one vector per sample before the MLP head: side by side for
+    // class targets, averaged for numeric ones (see LayerHelper.CreateDefaultTabTransformerLayers). The parameterless
+    // default keeps a 10-output head, matching the sibling tabular transformers' parameterless defaults
+    // (FT-Transformer / AutoInt / TabDPT / SAINT).
     public TabTransformerNetwork()
         : this(new NeuralNetworkArchitecture<T>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 16, outputSize: 10))
     {
