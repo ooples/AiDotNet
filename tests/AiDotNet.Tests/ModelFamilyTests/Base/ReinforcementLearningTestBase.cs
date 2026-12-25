@@ -513,6 +513,16 @@ public abstract class ReinforcementLearningTestBase<T>
         // 2017, Algorithm 1). PPO's paper default of 2048 exceeds the whole step budget, so its parameters never moved;
         // a 16-step rollout gives dozens of full updates, as the option-sensitivity probe already uses.
         bool loweredRollout = TryLowerInt(options, "StepsPerUpdate", 16);
+
+        // Off-policy agents read their options once, when they are built; afterwards they change through this call.
+        if (model is AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T> offPolicy
+            && options is AiDotNet.Models.Options.OffPolicyAgentOptions<T> lowered)
+            offPolicy.ApplyTrainingOptions(new AiDotNet.Configuration.RLTrainingOptions<T>
+            {
+                WarmupSteps = lowered.WarmupSteps,
+                BatchSize = lowered.BatchSize,
+            });
+
         return loweredWarmup || loweredBatch || loweredRollout;
     }
 
@@ -1394,7 +1404,13 @@ public abstract class ReinforcementLearningTestBase<T>
             options =>
             {
                 // Random warm-up actions act only during the warm-up, so their probe keeps sixteen steps of it.
-                TryLowerInt(options, "WarmupSteps", option == "RandomWarmupActions" ? 16 : 2);
+                // IQL learns from stored data and has none by default, so theirs is set and not only lowered.
+                if (option == "RandomWarmupActions"
+                    && options.GetType().GetProperty("WarmupSteps") is { CanWrite: true } warmup
+                    && warmup.PropertyType == typeof(int))
+                    warmup.SetValue(options, 16);
+                else
+                    TryLowerInt(options, "WarmupSteps", 2);
                 // A batch of eight masks every warmup candidate around two: neither agent can update yet.
                 TryLowerInt(options, "BatchSize", option == "WarmupSteps" ? 1 : 8);
                 if (options is AiDotNet.Models.Options.QMIXOptions<T> qmixOptions)
