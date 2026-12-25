@@ -304,55 +304,18 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
 
     /// <summary>
     /// The optimizer a fused step trains with, built before the first step. A model with lazy layers resolves
-    /// them first with one forward, since a plan trains only the weights that exist when it is made.
+    /// them first with one forward outside the tape, since an empty parameter set cannot be planned.
     /// </summary>
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? PrepareFusedDenoising(
         Tensor<T> noisySample, int[] timesteps, bool isBatched, Tensor<T> input, Tensor<T> expectedOutput)
     {
-        ResolveDenoiserWeights(() => PredictTrainingNoise(noisySample, timesteps, isBatched, input, expectedOutput));
-        return CollectTrainableParameters().Length == 0 ? null : GetOrCreateTrainingOptimizer();
-    }
-
-    /// <summary>
-    /// Runs <paramref name="forward"/> once when the denoiser's weights do not all exist yet, for a step that needs the
-    /// trainable tensors before its own forward. It records on a tape that is thrown away, because without one a large
-    /// denoiser takes its inference path, which keeps the weights in half precision.
-    /// </summary>
-    private void ResolveDenoiserWeights(Action forward)
-    {
-        if (!DenoiserAwaitsForward() && CollectTrainableParameters().Length > 0) return;
-        using (new GradientTape<T>()) forward();
-        OnDenoiserForwardRan();
-    }
-
-    /// <summary>
-    /// Whether a denoiser of this model still has weights that its first forward creates. The other components do not
-    /// tell: enumerating an autoencoder's weights creates them, so the model's own list is not empty even while the
-    /// denoiser has no weights at all.
-    /// </summary>
-    private bool DenoiserAwaitsForward()
-    {
-        if (_denoiserForwardRan) return false;
-        bool awaits = ParameterComponents.Any(component => component switch
+        if (_trainingOptimizer is null && CollectTrainableParameters().Length == 0)
         {
-            NoisePredictors.NoisePredictorBase<T> predictor => predictor.ParameterLayout.Slots.Any(slot =>
-                slot.Readiness is ParameterReadiness.ShapeDeferred or ParameterReadiness.ShapeResolvedUnmaterialized),
-            DiffusionModelBase<T> stage => stage.DenoiserAwaitsForward(),
-            _ => false,
-        });
-        _denoiserForwardRan = !awaits;
-        return awaits;
-    }
+            using var noGrad = new NoGradScope<T>();
+            PredictTrainingNoise(noisySample, timesteps, isBatched, input, expectedOutput);
+        }
 
-    /// <summary>
-    /// A training forward created every weight the objective uses. Weights that only another conditioning needs may still
-    /// be missing, so this is noted rather than read from the denoiser again.
-    /// </summary>
-    private void OnDenoiserForwardRan()
-    {
-        if (_denoiserForwardRan) return;
-        _denoiserForwardRan = true;
-        InvalidateTrainableParametersCache();
+        return CollectTrainableParameters().Length == 0 ? null : GetOrCreateTrainingOptimizer();
     }
     /// <summary>
     /// One fused denoising step. The input packs each element's flattened noisy sample with its timestep,
@@ -484,9 +447,6 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     /// invalidate via InvalidateTrainableParametersCache.
     /// </summary>
     private Tensor<T>[]? _cachedTrainableParameters;
-
-    // Until then the list of trainable tensors is not complete, so it is not cached.
-    [AiDotNet.Attributes.Scratch] private bool _denoiserForwardRan;
 
     // #1706: set once the noise predictor's lazy weights have been materialized OUTSIDE the
     // transient per-Generate denoise arena (see the warmup in Generate). Stops the first Generate
@@ -2002,7 +1962,6 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         Tensor<T>[]? trainedTensors = null;
         IReadOnlyList<Tensor<T>> TrainedTensors()
         {
-            OnDenoiserForwardRan();
             trainedTensors = CollectTrainableParameters();
             if (trainedTensors.Length == 0)
             {
@@ -2150,9 +2109,8 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     /// <remarks>
     /// <para>
     /// For conditional models whose objective is not the noise-prediction error of <see cref="Train"/>, such
-    /// as an instruction loss combined with an edit loss. The closure runs once under a gradient tape, once
-    /// before that when the first step has to create the denoiser's weights, and again whenever the optimizer
-    /// re-evaluates, so it must replay the same timesteps, noise and dropout
+    /// as an instruction loss combined with an edit loss. The closure runs once under a gradient tape, and
+    /// again whenever the optimizer re-evaluates, so it must replay the same timesteps, noise and dropout
     /// decisions each time. The step uses the same optimizer, gradient clipping and gradient-surface retention
     /// as <see cref="Train"/>.
     /// </para>
@@ -2165,7 +2123,6 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         _lastTrainingParameterGradients = null;
         _trainingGradientSurfaceUnavailable = false;
         EnsureOwnWeights();
-        ResolveDenoiserWeights(() => computeLoss());
         var parameters = CollectTrainableParameters();
         if (parameters.Length == 0)
             throw new InvalidOperationException(
@@ -2682,7 +2639,6 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         // per-tensor gradients without requiring a manual backward.
         using var tape = new GradientTape<T>();
         var predicted = PredictNoise(noisySampleTensor, timestep);
-        OnDenoiserForwardRan();
         var paramTensors = CollectTrainableParameters();
         if (paramTensors.Length == 0)
         {
@@ -2735,9 +2691,9 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         var allParams = new List<Tensor<T>>();
         CollectLayerParameters(TrainingParameterRoot, allParams);
 
-        // Only cache a complete list. While the denoiser's weights are created by its first forward, the list holds
-        // the other components' weights at most, and pinning it would leave the denoiser untrained.
-        if (allParams.Count > 0 && !DenoiserAwaitsForward())
+        // Only cache non-empty results. An empty result usually means lazy
+        // initialization hasn't run yet — don't pin that empty list.
+        if (allParams.Count > 0)
             _cachedTrainableParameters = allParams.ToArray();
 
         return allParams.ToArray();
