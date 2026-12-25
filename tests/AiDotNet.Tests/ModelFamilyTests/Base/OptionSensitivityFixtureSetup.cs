@@ -1525,6 +1525,15 @@ internal static class OptionSensitivityFixtureSetup
             var logits = pointLlm.GenerateFrom3D(input, "What is this?");
             return OptionSensitivityHarness.Combine(fingerprint, OptionSensitivityHarness.Fingerprint(logits.Select(ops.ToDouble).Append(logits.Shape[0])));
         }
+        if (network is AiDotNet.VisionLanguage.VisualChatModelBase<T> chat && option == "MaxGenerationLength")
+        {
+            // Predict scores an answer's first token. MaxGenerationLength bounds a written answer, which goes on past an
+            // early end token here so that the bound decides its length.
+            var answer = chat.AnswerAlternatives(new[] { input }, "What is this?", 1,
+                new AiDotNet.NeuralNetworks.Generation.TextGenerationOptions { MinNewTokens = 2 })[0];
+            return OptionSensitivityHarness.Combine(fingerprint,
+                OptionSensitivityHarness.Fingerprint(new[] { (double)answer.TokenCount, answer.LogProbability }));
+        }
         if (network is not AiDotNet.VisionLanguage.Grounding.GLaMM<T> glamm || option != "RegionGroupNormGroups")
         {
             uncustomizedFallback = option.Length == 0 || SameObservationInput(network, input, ObservationInput(network, input, option));
@@ -1687,6 +1696,8 @@ internal static class OptionSensitivityFixtureSetup
         : ForecasterOptionFixture.UsesPaperSchedule(network, option) ? ForecasterOptionFixture.TrainingSteps(network, option, steps)
         // The generated ChronosBolt has two warmup steps. Its endpoint first affects an update during decay.
         : network is AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T> && option == "EndLearningRate" ? Math.Max(steps, 4)
+        // The vocabulary then holds a tokenizer, which the fixture's target of first-token scores does not fit.
+        : network is AiDotNet.VisionLanguage.VisualChatModelBase<T> && option == "MaxGenerationLength" ? 0
         : network is AiDotNet.TextToSpeech.MultiModal.Moshi<T> && MoshiOptionFixture.IsSampling(option) ? 0
         : network is AiDotNet.TextToSpeech.CodecBased.Vevo<T> && VevoOptionFixture.IsSampling(option) ? 0
         : network is AiDotNet.TextToSpeech.CodecBased.Llasa<T> && option == "IncludePromptAudio" ? 0
@@ -2239,6 +2250,35 @@ internal static class OptionSensitivityFixtureSetup
             // The deep part and its batch norm are off by default.
             SetOption(options, "DeepHiddenDimensions", new[] { 8 });
             SetOption(options, "UseDeepBatchNorm", true);
+        }
+    }
+
+    /// <summary>Gives a visual chat model a tokenizer, a vocabulary that holds it, and a short answer to write.</summary>
+    private static void PrepareVisualAnswer(AiDotNet.Models.Options.ModelOptions options)
+    {
+        const int characters = 95; // CharacterPieces adds the printable characters to the whole pieces.
+        if (options is AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions llava)
+        {
+            var pieces = new[] { "<unk>", "<s>", "</s>", "<image>", "\n" };
+            llava.Tokenizer = new AiDotNet.Tests.VisionLanguage.VisualChatReference.CharacterPieces(pieces, "</s>");
+            llava.VocabSize = pieces.Length + characters;
+            llava.MaxGenerationLength = 2;
+        }
+        else if (options is AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions qwen)
+        {
+            var pieces = new[] { "<unk>", "<|im_start|>", "<|im_end|>", "<|endoftext|>", "<|vision_start|>", "<|vision_end|>", "<|image_pad|>", "\n" };
+            qwen.Tokenizer = new AiDotNet.Tests.VisionLanguage.VisualChatReference.CharacterPieces(pieces, "<|im_end|>");
+            qwen.VocabSize = pieces.Length + characters;
+            qwen.MaxGenerationLength = 2;
+        }
+        else if (options is AiDotNet.VisionLanguage.Document.GOTOCR2Options got)
+        {
+            var pieces = new[] { "<|endoftext|>", "<|im_start|>", "<|im_end|>", "<img>", "</img>", "<imgpad>", "\n" };
+            got.Tokenizer = new AiDotNet.Tests.VisionLanguage.VisualChatReference.CharacterPieces(pieces, "<|im_end|>",
+                "<|im_start|>", "<img>", "</img>", "<imgpad>");
+            got.VocabSize = pieces.Length + characters;
+            got.MaxSequenceLength = 1024;
+            got.MaxGenerationLength = 2;
         }
     }
 
@@ -2884,6 +2924,10 @@ internal static class OptionSensitivityFixtureSetup
             pointNet.UseDropout = true;
             pointNet.DropoutRate = 0.5;
         }
+        // The fixture's image needs 52 tokens at the first resolution and 26 at the second, so the limit starts at 52.
+        if (options is AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions tiled && option == "MaxVisualTokens")
+            tiled.MaxVisualTokens = 52;
+        if (option == "MaxGenerationLength") PrepareVisualAnswer(options);
         if (options is AiDotNet.VisionLanguage.ThreeD.PointLLMOptions pointLlm && option == "VocabSize")
             pointLlm.Tokenizer = null; // It fixes the vocabulary size, and the network can be built without it.
         if (options is AiDotNet.VisionLanguage.Grounding.GLaMMOptions glamm && option == "TokenizerPieces")
