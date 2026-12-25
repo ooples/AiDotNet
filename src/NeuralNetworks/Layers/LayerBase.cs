@@ -7210,6 +7210,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             for (int i = 0; i < count; i++) values[i] = NumOps.FromDouble(reader.ReadDouble());
         }
         SetParameters(Vector<T>.FromArray(values));
+        CompleteParameterRestore(layout);
         if (count > 0) OnParameterValuesChanged();
     }
 
@@ -8036,9 +8037,34 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         writer.Write(0); writer.Write(0); writer.Write(0); writer.Write(0); writer.Write(0);
     }
 
-    /// <summary>Rejects incompatible saved shapes before any slots or child layers are rebound.</summary>
-    internal virtual void ValidateParameterLayout(ParameterLayoutNode layout)
+    /// <summary>
+    /// Gives the saved shapes in the arrangement this layer uses now, before any slots or child layers are rebound. A layer
+    /// that used to store a tensor differently translates its shape here and its values in
+    /// <see cref="ConvertRestoredValues"/>; shapes it can't use are rejected.
+    /// </summary>
+    internal virtual ParameterLayoutNode TranslateParameterLayout(ParameterLayoutNode layout) => layout;
+
+    /// <summary>
+    /// Rearranges values that <see cref="SetParameters"/> just restored in the order of an earlier arrangement. Runs once per
+    /// restored file, with the layout as it was saved.
+    /// </summary>
+    private protected virtual void ConvertRestoredValues(ParameterLayoutNode saved)
     {
+    }
+
+    /// <summary>
+    /// Ends a restore that began with <see cref="ApplyParameterLayout"/>, once the values are in place: this layer and its
+    /// children convert what an earlier version stored in another arrangement.
+    /// </summary>
+    internal void CompleteParameterRestore(ParameterLayoutNode saved)
+    {
+        ConvertRestoredValues(saved);
+        if (saved.Children.Length == 0) return;
+        var children = GetSubLayers();
+        for (int i = 0; children is not null && i < saved.Children.Length && i < children.Count; i++)
+        {
+            if (children[i] is LayerBase<T> child) child.CompleteParameterRestore(saved.Children[i]);
+        }
     }
 
     /// <summary>
@@ -8052,7 +8078,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// </remarks>
     internal void ApplyParameterLayout(ParameterLayoutNode layout)
     {
-        ValidateParameterLayout(layout);
+        layout = TranslateParameterLayout(layout);
         EnsureMaterializedForParameterSurface();
 
         // A restore is a VALUE boundary, so it needs storage, not merely a known shape.

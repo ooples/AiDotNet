@@ -203,24 +203,57 @@ public partial class GandalfGFLULayer<T> : LayerBase<T>, IShapeContract
         }
     }
 
+    /// <summary>The number of stages.</summary>
+    internal int StageCount => _numStages;
+
     /// <inheritdoc/>
-    internal override void ValidateParameterLayout(ParameterLayoutNode layout)
+    /// <remarks>
+    /// An earlier version held both projections of a stage as [outputs, inputs]. A <see cref="DenseLayer{T}"/> holds them as
+    /// [inputs, outputs]. Nothing else about the calculation differs, so such a file gives the same answers.
+    /// </remarks>
+    internal override ParameterLayoutNode TranslateParameterLayout(ParameterLayoutNode layout)
+        => !HasTransposedProjections(layout) ? layout : layout.WithChildren(layout.Children.Select((child, index) =>
+            index < 2 * _numStages
+                ? child.WithTensorShapes(new[] { new[] { child.TensorShapes[0][1], child.TensorShapes[0][0] }, child.TensorShapes[1] })
+                : child).ToArray());
+
+    /// <inheritdoc/>
+    private protected override void ConvertRestoredValues(ParameterLayoutNode saved)
     {
-        // A stage used to store both projections as [outputs, inputs]. The square gate
-        // matrix cannot reveal its orientation. The candidate matrix can, so reject the
-        // entire old stage before either matrix is read as a DenseLayer [inputs, outputs].
-        for (int stage = 0; stage < _numStages; stage++)
+        if (!HasTransposedProjections(saved)) return;
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        foreach (var projection in _inTransform.Concat(_outTransform))
         {
-            int candidate = 2 * stage + 1;
-            if (candidate >= layout.Children.Length) break;
-            foreach (var shape in layout.Children[candidate].TensorShapes)
+            var tensors = projection.GetTrainableParameters();
+            Tensor<T> weights = tensors[0], biases = tensors[1];
+            var stored = new Tensor<T>(new[] { weights.Shape[1], weights.Shape[0] }, weights.ToVector());
+            projection.SetParameters(Vector<T>.Concatenate(new List<Vector<T>>
             {
-                if (shape.Length == 2 && shape[0] > 0 && shape[1] == 2L * shape[0])
-                    throw new InvalidDataException(
-                        $"GandalfGFLULayer stage {stage} was saved by an earlier version using FullyConnectedLayer " +
-                        "weights in [outputs, inputs] order. Load this checkpoint with that version of AiDotNet.");
-            }
+                Engine.TensorTranspose(stored).Contiguous().ToVector(), biases.ToVector()
+            }));
         }
+    }
+
+    // Whether a file holds the projections as [outputs, inputs]. The gate matrix is square and can't show its orientation, but
+    // the candidate matrix of the same stage can. Every tensor must fit: still older stages were calculated differently, and
+    // some of their shapes are the same.
+    private bool HasTransposedProjections(ParameterLayoutNode layout)
+    {
+        var stages = Enumerable.Range(0, _numStages);
+        bool Holds(ParameterLayoutNode node, params int[][] shapes)
+            => node.TensorShapes.Length == shapes.Length && node.TensorShapes.Zip(shapes, (a, b) => a.SequenceEqual(b)).All(same => same);
+        bool HasStages(Func<int, int[]> candidate) => layout.Children.Length >= 2 * _numStages && stages.All(stage =>
+            Holds(layout.Children[2 * stage], new[] { 2 * _numFeatures, 2 * _numFeatures }, new[] { 2 * _numFeatures })
+            && Holds(layout.Children[2 * stage + 1], candidate(2 * _numFeatures), new[] { _numFeatures }));
+
+        if (HasStages(inputs => new[] { inputs, _numFeatures })) return false;
+        // The masks of the stages, then the sparsities, which that version always trained.
+        var own = stages.Select(_ => new[] { _numFeatures }).Concat(new[] { new[] { _numStages } }).ToArray();
+        if (HasStages(inputs => new[] { _numFeatures, inputs }) && Holds(layout, own)) return true;
+        throw new InvalidDataException(
+            $"The saved GandalfGFLULayer doesn't have the tensors of {_numStages} stages with {_numFeatures} features. It was saved by "
+            + "an earlier version that calculated the stages differently, or the file is damaged. Train the network again, or load "
+            + "the file with the version of AiDotNet that saved it.");
     }
 
     /// <summary>Stage <paramref name="stage"/>'s feature mask <c>t_softmax(M[d], relu(t[d]))</c>, <c>[1, numFeatures]</c>.</summary>

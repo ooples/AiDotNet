@@ -76,7 +76,7 @@ public partial class GANDALFNetwork<T> : TabularNeuralNetworkBase<T>
     /// <summary>
     /// Gets the number of stages.
     /// </summary>
-    public int NumStages => _options.NumStages;
+    public int NumStages => EarlierStages()?.StageCount ?? _options.NumStages;
 
     /// <summary>
     /// Initializes a regression network for ten numeric columns and ten outputs.
@@ -133,7 +133,10 @@ public partial class GANDALFNetwork<T> : TabularNeuralNetworkBase<T>
         }
     }
 
-    private protected override bool HasOutdatedLayers => Layers.Count > 0 && Layers[0] is GandalfGFLULayer<T>;
+    // The default network used to be the same stages and one layer for the answer, without the feature encoder and the offset.
+    // A file of that time keeps those layers, so it answers as it did and can be trained further.
+    private GandalfGFLULayer<T>? EarlierStages()
+        => Architecture.Layers is not { Count: > 0 } && Layers.Count == 2 && Layers[1] is DenseLayer<T> ? Layers[0] as GandalfGFLULayer<T> : null;
 
     /// <inheritdoc/>
     private protected override bool PreparesWholeBatch => true;
@@ -194,7 +197,8 @@ public partial class GANDALFNetwork<T> : TabularNeuralNetworkBase<T>
     /// </summary>
     /// <returns>One non-negative value per column, named <c>feature_0</c>, <c>feature_1</c> and so on in table order.</returns>
     /// <remarks>
-    /// <para>Joseph and Raj 2022, section 3.3. The values depend on the trained weights only, not on data.</para>
+    /// <para>Joseph and Raj 2022, section 3.3. The values depend on the trained weights only, not on data. A network whose
+    /// file was saved before it had a feature encoder gives the average over the stages instead of the sum, as it did then.</para>
     /// <para>
     /// <b>For Beginners:</b> A column with a value near 0 is ignored in every stage. Compare the values with each other;
     /// they have no unit.
@@ -203,6 +207,13 @@ public partial class GANDALFNetwork<T> : TabularNeuralNetworkBase<T>
     /// <exception cref="InvalidOperationException">The network has custom layers.</exception>
     public override Dictionary<string, T> GetFeatureImportance()
     {
+        if (EarlierStages() is { } earlier)
+        {
+            // Those files have one feature per column.
+            var average = Engine.TensorDivideScalar(earlier.FeatureImportance(), NumOps.FromDouble(earlier.StageCount)).ToVector().ToArray();
+            return Enumerable.Range(0, average.Length).ToDictionary(column => $"feature_{column}", column => average[column]);
+        }
+
         if (Layers.Count < 2 || Layers[0] is not TabularFeatureEncoderLayer<T> encoder || Layers[1] is not GandalfGFLULayer<T> stages)
             throw new InvalidOperationException("The importance of columns can't be read from custom layers.");
         var usage = stages.FeatureImportance().Cast<double>().ToVector().ToArray();
@@ -227,9 +238,9 @@ public partial class GANDALFNetwork<T> : TabularNeuralNetworkBase<T>
                 { "Architecture", "GANDALF" },
                 { "NumFeatures", Architecture.CalculatedInputSize },
                 { "OutputDim", Architecture.OutputSize },
-                { "NumStages", _options.NumStages },
+                { "NumStages", NumStages },
                 { "CategoricalColumns", _options.CategoricalCardinalities?.Length ?? 0 },
-                { "UseInputBatchNorm", _options.UseInputBatchNorm },
+                { "UseInputBatchNorm", _options.UseInputBatchNorm && EarlierStages() is null },
                 { "LayerCount", Layers.Count },
                 { "LayerTypes", Layers.Select(l => l.GetType().Name).ToArray() }
             },
