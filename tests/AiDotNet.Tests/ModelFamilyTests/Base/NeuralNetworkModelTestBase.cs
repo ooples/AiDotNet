@@ -3059,7 +3059,9 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             return;
         }
 
-        inputShape = (int[])inputShape.Clone();
+        // A fixture of exactly the architecture's shape is one sample without a batch axis: its leading 1 is a channel.
+        bool oneSample = inputShape.Length > 2 && inputShape[0] == 1 && inputShape.SequenceEqual(network.Architecture.GetInputShape());
+        inputShape = oneSample ? inputShape.Prepend(rows).ToArray() : (int[])inputShape.Clone();
         outputShape = (int[])outputShape.Clone();
         inputShape[0] = outputShape[0] = rows;
         await ModelLifecycleGate.CheckNetworkThroughBuilderAsync(GetType(), nameof(ModelTrainedByTheBuilder_AnswersLikeTheOriginal),
@@ -3067,11 +3069,11 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             OneTargetPerRow(created, CreateLossCompatibleTarget(created, outputShape, rng), rows));
     }
 
-    // CreateRandomTensor knows the domain of the fixture's own shape only; a batch of token rows still needs token ids.
+    // CreateRandomTensor knows the domain of the fixture's own shape only; a batch still needs token ids or pixel values.
     private Tensor<T> CreateRows(int[] shape, Random rng)
     {
         var domain = InputDomainFor(EffectiveInputShape);
-        return domain.IsIndices ? InputContractTensorFactory.CreateValid<T>(shape, domain, rng) : CreateRandomTensor(shape, rng);
+        return domain.Kind != LayerInputDomainKind.Continuous ? InputContractTensorFactory.CreateValid<T>(shape, domain, rng) : CreateRandomTensor(shape, rng);
     }
 
     /// <summary>
