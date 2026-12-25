@@ -123,8 +123,9 @@ public partial class UniverSeg<T> : Common.MedicalSegmentationBase<T>
         // [PaperOptimizer], which a base-constructor argument cannot do.
         : base(architecture, optimizer, lossFunction ?? new UniverSegSoftDiceLoss<T>(), (options = Checked(options)).NumClasses, ModalitiesSupported)
     {
-        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
-        _options = options; Options = new UniverSegOptions(_options);
+        // The model keeps a validated copy of the caller's options and reports that copy.
+        _options = options; Options = _options;
+        AiDotNet.Models.CloneEngine.KeepAsBuilt(_options);
         // UniverSeg defaults to 128x128, not the base's 512x512, so the geometry fallback stays here.
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 128;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 128;
@@ -147,8 +148,9 @@ public partial class UniverSeg<T> : Common.MedicalSegmentationBase<T>
         // InferenceSession - the same twenty lines this used to repeat.
         : base(architecture, onnxModelPath, (options = Checked(options)).NumClasses, ModalitiesSupported)
     {
-        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
-        _options = options; Options = new UniverSegOptions(_options);
+        // The model keeps a validated copy of the caller's options and reports that copy.
+        _options = options; Options = _options;
+        AiDotNet.Models.CloneEngine.KeepAsBuilt(_options);
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 128;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 128;
         (_encoderFeatures, _decoderFeatures) = ValidateFeatures(_options);

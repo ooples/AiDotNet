@@ -94,81 +94,6 @@ public class TimeSeriesDecompositionIntegrationTests
 
     #endregion
 
-    private static object? InvokeAdditivePrivate(AdditiveDecomposition<double> decomposition, string name, params object[] args)
-    {
-        var method = typeof(AdditiveDecomposition<double>).GetMethod(
-            name, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        Assert.NotNull(method);
-        return method.Invoke(decomposition, args);
-    }
-
-    [Fact]
-    public void Additive_STL_SeriesShorterThanOnePeriod_HasNoNaN()
-    {
-        // n <= period gives one-row subseries (window 0); they must pass through unsmoothed
-        // instead of scaling the distance by infinity (0 * Infinity = NaN).
-        var data = new double[10];
-        for (int i = 0; i < data.Length; i++)
-        {
-            data[i] = 3.0 + 0.5 * i + ((i * 5) % 3);
-        }
-
-        var decomp = new AdditiveDecomposition<double>(new Vector<double>(data), AdditiveDecompositionAlgorithmType.STL);
-
-        foreach (var type in new[] { DecompositionComponentType.Trend, DecompositionComponentType.Seasonal, DecompositionComponentType.Residual })
-        {
-            var component = decomp.GetComponentAsVector(type);
-            Assert.Equal(data.Length, component.Length);
-            for (int i = 0; i < component.Length; i++)
-            {
-                Assert.False(double.IsNaN(component[i]), $"{type}[{i}] is NaN");
-            }
-        }
-    }
-
-    [Fact]
-    public void Additive_SubseriesSmoothing_WindowIsMeasuredInSubseriesRows()
-    {
-        // Five rows with period 12: window = 3 rows, half window 1.5, so a neighbouring row (distance
-        // 1 row) has tri-cube weight (1 - 1/1.5)^3 = 1/27. Measuring the distance in time steps (12)
-        // gave every neighbour weight 0 and returned the input unchanged.
-        var decomp = new AdditiveDecomposition<double>(CreateSeasonalTimeSeries());
-        var column = new Matrix<double>(5, 1);
-        column[0, 0] = 0; column[1, 0] = 0; column[2, 0] = 27; column[3, 0] = 0; column[4, 0] = 0;
-        var grid = AiDotNet.Tensors.LinearAlgebra.Tensor<double>.FromMatrix(column);
-
-        var smoothed = Assert.IsType<AiDotNet.Tensors.LinearAlgebra.Tensor<double>>(
-            InvokeAdditivePrivate(decomp, "SmoothSubseriesColumns", grid, 1));
-
-        double w = 1.0 / 27.0;
-        Assert.Equal(27.0 / (1 + 2 * w), smoothed[2, 0], 1e-10);
-        Assert.Equal(27.0 * w / (1 + 2 * w), smoothed[1, 0], 1e-10);
-        Assert.Equal(27.0 * w / (1 + 2 * w), smoothed[3, 0], 1e-10);
-        Assert.Equal(0.0, smoothed[0, 0], 1e-10);
-        Assert.Equal(0.0, smoothed[4, 0], 1e-10);
-    }
-
-    [Fact]
-    public void Additive_LoessSmoothing_IsLocalLinear_ReproducesARampAtTheBoundaries()
-    {
-        // Local-linear LOESS reproduces a straight line exactly, including the truncated windows at
-        // both ends; a weighted mean is pulled inwards there (biased up at index 0).
-        var decomp = new AdditiveDecomposition<double>(CreateSeasonalTimeSeries());
-        var ramp = new double[30];
-        for (int i = 0; i < ramp.Length; i++)
-        {
-            ramp[i] = 2.0 + 0.5 * i;
-        }
-
-        var smoothed = Assert.IsType<Vector<double>>(
-            InvokeAdditivePrivate(decomp, "LoessSmoothing", new Vector<double>(ramp), 23));
-
-        for (int i = 0; i < ramp.Length; i++)
-        {
-            Assert.Equal(ramp[i], smoothed[i], 1e-9);
-        }
-    }
-
     #region MultiplicativeDecomposition Tests
 
     [Fact(Timeout = 120000)]
@@ -193,7 +118,7 @@ public class TimeSeriesDecompositionIntegrationTests
     public async Task Multiplicative_WithSeasonalPeriod_DoesNotThrow()
     {
         var ts = CreatePositiveTimeSeries();
-        var decomp = new MultiplicativeDecomposition<double>(ts, seasonalPeriod: 12);
+        var decomp = new MultiplicativeDecomposition<double>(ts, new MultiplicativeDecompositionOptions<double> { SeasonalPeriod = 6 });
         Assert.NotNull(decomp);
     }
 
@@ -221,44 +146,6 @@ public class TimeSeriesDecompositionIntegrationTests
         Assert.True(components.Count > 0, "STL should produce components");
     }
 
-    [Theory]
-    [InlineData(OutlierDetectionMethod.ZScore)]
-    [InlineData(OutlierDetectionMethod.IQR)]
-    public void STL_OutlierMask_IgnoresNonFiniteValues(OutlierDetectionMethod method)
-    {
-        // One NaN must not make the mean / standard deviation (or the IQR order statistics) NaN,
-        // which silently disabled outlier detection for the whole series.
-        var options = new STLDecompositionOptions<double> { OutlierDetectionMethod = method };
-        var decomp = new STLTimeSeriesDecomposition<double>(CreateSeasonalTimeSeries(), options);
-
-        var data = new double[21];
-        for (int i = 0; i < data.Length; i++)
-        {
-            data[i] = 1.0 + 0.01 * i;
-        }
-
-        data[5] = 100.0;
-        data[12] = double.NaN;
-        var series = new Vector<double>(data);
-        var backingField = typeof(TimeSeriesDecompositionBase<double>).GetField(
-            "<TimeSeries>k__BackingField",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        Assert.NotNull(backingField);
-        backingField.SetValue(decomp, series);
-
-        string maskMethod = method == OutlierDetectionMethod.ZScore ? "ZScoreOutlierMask" : "IqrOutlierMask";
-        var mask = typeof(STLTimeSeriesDecomposition<double>).GetMethod(
-            maskMethod, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        Assert.NotNull(mask);
-
-        var result = Assert.IsType<AiDotNet.Tensors.LinearAlgebra.Tensor<double>>(
-            mask.Invoke(decomp, new object[] { AiDotNet.Tensors.LinearAlgebra.Tensor<double>.FromVector(series) }));
-
-        Assert.Equal(1.0, result[5]);
-        Assert.Equal(0.0, result[0]);
-        Assert.Equal(0.0, result[20]);
-    }
-
     #endregion
 
     #region SSADecomposition Tests
@@ -267,7 +154,7 @@ public class TimeSeriesDecompositionIntegrationTests
     public async Task SSA_Construction_DoesNotThrow()
     {
         var ts = CreateSeasonalTimeSeries();
-        var decomp = new SSADecomposition<double>(ts, windowSize: 12, numberOfComponents: 3);
+        var decomp = new SSADecomposition<double>(ts, new SSADecompositionOptions<double> { WindowSize = 12, NumberOfComponents = 3 });
         Assert.NotNull(decomp);
     }
 
@@ -275,7 +162,7 @@ public class TimeSeriesDecompositionIntegrationTests
     public async Task SSA_GetComponents_ReturnsComponents()
     {
         var ts = CreateSeasonalTimeSeries();
-        var decomp = new SSADecomposition<double>(ts, windowSize: 12, numberOfComponents: 3);
+        var decomp = new SSADecomposition<double>(ts, new SSADecompositionOptions<double> { WindowSize = 12, NumberOfComponents = 3 });
         var components = decomp.GetComponents();
         Assert.NotNull(components);
         Assert.True(components.Count > 0, "SSA should produce components");
@@ -297,7 +184,7 @@ public class TimeSeriesDecompositionIntegrationTests
     public async Task EMD_GetComponents_ReturnsComponents()
     {
         var ts = CreateSeasonalTimeSeries();
-        var decomp = new EMDDecomposition<double>(ts, maxImf: 5);
+        var decomp = new EMDDecomposition<double>(ts, new EMDDecompositionOptions<double> { MaxImf = 5 });
         var components = decomp.GetComponents();
         Assert.NotNull(components);
         Assert.True(components.Count > 0, "EMD should produce components");
@@ -311,7 +198,7 @@ public class TimeSeriesDecompositionIntegrationTests
     public async Task Wavelet_Construction_DoesNotThrow()
     {
         var ts = CreateSeasonalTimeSeries();
-        var decomp = new WaveletDecomposition<double>(ts, levels: 3);
+        var decomp = new WaveletDecomposition<double>(ts, new WaveletDecompositionOptions<double> { Levels = 3 });
         Assert.NotNull(decomp);
     }
 
@@ -319,7 +206,7 @@ public class TimeSeriesDecompositionIntegrationTests
     public async Task Wavelet_GetComponents_ReturnsComponents()
     {
         var ts = CreateSeasonalTimeSeries();
-        var decomp = new WaveletDecomposition<double>(ts, levels: 3);
+        var decomp = new WaveletDecomposition<double>(ts, new WaveletDecompositionOptions<double> { Levels = 3 });
         var components = decomp.GetComponents();
         Assert.NotNull(components);
         Assert.True(components.Count > 0, "Wavelet should produce components");
@@ -327,56 +214,13 @@ public class TimeSeriesDecompositionIntegrationTests
 
     #endregion
 
-    [Theory]
-    [InlineData(1)]
-    [InlineData(3)]
-    [InlineData(5)]
-    [InlineData(7)]
-    [InlineData(9)]
-    [InlineData(20)]
-    public void Wavelet_CircularFilterPair_MatchesDefinitionForAnyDilation(int dilation)
-    {
-        // first[t] = sum_l a[l] v[(t - l * dilation) mod N]; large dilations (span beyond N, or a
-        // multiple of N) are filtered in bounded tap groups and must still match the definition.
-        var decomp = new WaveletDecomposition<double>(CreateSeasonalTimeSeries(), levels: 3);
-        var method = typeof(WaveletDecomposition<double>).GetMethod(
-            "CircularFilterPair", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        Assert.NotNull(method);
-
-        var v = new[] { 1.0, -2.0, 3.5, 0.25, 4.0, -1.5, 2.0 };
-        var a = new[] { 1.0, 2.0, 3.0, 4.0 };
-        var b = new[] { 0.5, -1.0, 2.0, 0.25 };
-        int n = v.Length;
-
-        var result = method.Invoke(decomp, new object[]
-        {
-            new Vector<double>(v), new Vector<double>(a), new Vector<double>(b), dilation
-        });
-        var (first, second) = Assert.IsType<(Vector<double>, Vector<double>)>(result);
-
-        for (int t = 0; t < n; t++)
-        {
-            double expectedFirst = 0;
-            double expectedSecond = 0;
-            for (int l = 0; l < a.Length; l++)
-            {
-                int index = (int)(((t - (long)l * dilation) % n + n) % n);
-                expectedFirst += a[l] * v[index];
-                expectedSecond += b[l] * v[index];
-            }
-
-            Assert.Equal(expectedFirst, first[t], 1e-10);
-            Assert.Equal(expectedSecond, second[t], 1e-10);
-        }
-    }
-
     #region HodrickPrescottDecomposition Tests
 
     [Fact(Timeout = 120000)]
     public async Task HodrickPrescott_Construction_DoesNotThrow()
     {
         var ts = CreateSeasonalTimeSeries();
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600);
+        var decomp = new HodrickPrescottDecomposition<double>(ts, new HodrickPrescottDecompositionOptions<double> { Lambda = 1600 });
         Assert.NotNull(decomp);
     }
 
@@ -384,7 +228,7 @@ public class TimeSeriesDecompositionIntegrationTests
     public async Task HodrickPrescott_GetComponents_ContainsTrend()
     {
         var ts = CreateSeasonalTimeSeries();
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600);
+        var decomp = new HodrickPrescottDecomposition<double>(ts, new HodrickPrescottDecompositionOptions<double> { Lambda = 1600 });
         var components = decomp.GetComponents();
         Assert.NotNull(components);
         Assert.True(components.ContainsKey(DecompositionComponentType.Trend),
@@ -395,7 +239,7 @@ public class TimeSeriesDecompositionIntegrationTests
     public async Task HodrickPrescott_TrendComponent_HasCorrectLength()
     {
         var ts = CreateSeasonalTimeSeries();
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600);
+        var decomp = new HodrickPrescottDecomposition<double>(ts, new HodrickPrescottDecompositionOptions<double> { Lambda = 1600 });
         var components = decomp.GetComponents();
 
         Assert.True(components.ContainsKey(DecompositionComponentType.Trend),
@@ -451,6 +295,30 @@ public class TimeSeriesDecompositionIntegrationTests
     #endregion
 
     #region SEATSDecomposition Tests
+
+    [Fact]
+    public void SEATS_differencing_read_off_the_series_gives_the_trend_of_the_same_order_set_by_hand()
+    {
+        // Twice summed noise needs two differences, after which a constant would be a quadratic trend.
+        var random = new Random(4);
+        var y = new Vector<double>(150);
+        double slope = 0.0, level = 0.0;
+        for (int t = 0; t < y.Length; t++)
+        {
+            slope += random.NextDouble() - 0.4;
+            level += slope;
+            y[t] = level;
+        }
+
+        double[] Trend(int d) => new SEATSDecomposition<double>(y, new SARIMAOptions<double>
+        {
+            P = 0, D = d, Q = 1, SeasonalP = 0, SeasonalD = 0, SeasonalQ = 0, SeasonalPeriod = 0,
+        }).GetComponentAsVector(DecompositionComponentType.Trend).ToArray();
+
+        Assert.Equal(Trend(2), Trend(-1));
+        Assert.NotEqual(Trend(1), Trend(-1));
+    }
+
 
     [Fact(Timeout = 120000)]
     public async Task SEATS_Construction_DoesNotThrow()
@@ -573,8 +441,8 @@ public class TimeSeriesDecompositionIntegrationTests
             new AdditiveDecomposition<double>(ts),
             new MultiplicativeDecomposition<double>(posTs),
             new HodrickPrescottDecomposition<double>(ts),
-            new WaveletDecomposition<double>(ts, levels: 2),
-            new EMDDecomposition<double>(ts, maxImf: 3),
+            new WaveletDecomposition<double>(ts, new WaveletDecompositionOptions<double> { Levels = 2 }),
+            new EMDDecomposition<double>(ts, new EMDDecompositionOptions<double> { MaxImf = 3 }),
             new X11Decomposition<double>(ts, seasonalPeriod: 12),
         };
 

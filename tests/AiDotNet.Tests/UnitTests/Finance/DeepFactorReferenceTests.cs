@@ -210,17 +210,18 @@ public class DeepFactorReferenceTests
             var input = new Tensor<T>(new[] { 1, 4, 1 });
             var target = new Tensor<T>(new[] { 1, 2 }, new Vector<T>(ConversionsHelper.FromDoubles<T>(new[] { 1.0, 1.0 })));
             var bounds = ConversionsHelper.ToDoubles<T>(model.Forecast(input, new[] { 0.025, 0.975 }).ToArray());
-            Assert.All(bounds, value => Assert.True(double.IsFinite(value)));
+            Assert.All(bounds, value => Assert.True(!double.IsNaN(value) && !double.IsInfinity(value)));
             Assert.True(bounds[0] < 0 && bounds[1] > 0);
             // Inspect the gradient before any optimizer clipping or sanitization. At a regular
             // logit the noise bias must still learn. At the floor its derivative is zero.
             var sources = model.CollectModelTrainableTensors();
             using var tape = new GradientTape<T>();
             var loss = model.TrainingLoss(input, target);
-            Assert.True(double.IsFinite(Convert.ToDouble(loss.GetFlat(0))));
+            double lossValue = Convert.ToDouble(loss.GetFlat(0));
+            Assert.True(!double.IsNaN(lossValue) && !double.IsInfinity(lossValue));
             var gradients = tape.ComputeGradients(loss, sources: sources);
             foreach (var gradient in gradients.Values)
-                Assert.All(ConversionsHelper.ToDoubles<T>(gradient.ToArray()), value => Assert.True(double.IsFinite(value)));
+                Assert.All(ConversionsHelper.ToDoubles<T>(gradient.ToArray()), value => Assert.True(!double.IsNaN(value) && !double.IsInfinity(value)));
             var noiseBias = gradients[sources[sources.Count - 1]];
             Assert.Equal(1, noiseBias.Length);
             double derivative = Convert.ToDouble(noiseBias.GetFlat(0));
@@ -499,5 +500,31 @@ public class DeepFactorReferenceTests
         });
         loaded.Deserialize(trained.Serialize());
         Assert.Equal(trained.Predict(x).ToArray(), loaded.Predict(x).ToArray());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task TheBuilderUsesTheEpochsAndTheBatchSizeOfTheOptions()
+    {
+        var x = new Tensor<double>(new[] { 12, 8, 1 },
+            new Vector<double>(Enumerable.Range(0, 96).Select(i => Math.Sin(0.5 * i)).ToArray()));
+        var y = new Tensor<double>(new[] { 12, 4 },
+            new Vector<double>(Enumerable.Range(0, 48).Select(i => 2.0 + Math.Cos(0.5 * i)).ToArray()));
+
+        async Task<double[]> Train(int epochs, int batchSize)
+        {
+            var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                .ConfigureModel(new DeepFactor<double>(Architecture(1, 4), new DeepFactorOptions<double>
+                {
+                    LookbackWindow = 8, ForecastHorizon = 4, NumFactors = 2, FactorHiddenDimension = 6, Epochs = epochs, BatchSize = batchSize, Seed = 5,
+                }))
+                .ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(x, y))
+                .BuildAsync();
+            return Assert.IsType<DeepFactor<double>>(result.Model).GetParameters().ToArray();
+        }
+
+        double[] control = await Train(2, 4);
+        Assert.Equal(control, await Train(2, 4));
+        Assert.NotEqual(control, await Train(1, 4));
+        Assert.NotEqual(control, await Train(2, 2));
     }
 }

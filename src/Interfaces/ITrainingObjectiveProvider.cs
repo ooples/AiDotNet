@@ -53,3 +53,25 @@ internal interface ITrainingInputContract
     /// <summary>Whether the samples Train consumes can be passed to <c>Predict</c>.</summary>
     bool TrainsOnPredictInputs { get; }
 }
+
+/// <summary>
+/// Maps a training target onto what <c>Predict</c> returns, for a model whose training targets carry more than its
+/// prediction (a panoptic target: the semantic planes the prediction scores, then instance planes only training reads).
+/// </summary>
+/// <remarks>
+/// The optimizer's prediction statistics compare <c>Predict</c> with the mapped target; without the mapping the two
+/// lengths differ and the statistics would be empty.
+/// </remarks>
+internal interface IPredictionTargetProjection<T>
+{
+    /// <summary>The part of <paramref name="target"/> that a prediction is scored against; the target itself when it
+    /// already has the prediction's layout.</summary>
+    /// <param name="target">A training target.</param>
+    Tensor<T> PredictionTarget(Tensor<T> target);
+}
+
+/// <summary>Scores samples whose loss depends on tensor geometry lost during flattening.</summary>
+internal interface ITensorSampleLoss<T>
+{
+    T Score(Tensor<T> predicted, Tensor<T> target);
+}

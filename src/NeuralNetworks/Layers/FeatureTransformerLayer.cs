@@ -122,7 +122,9 @@ public partial class FeatureTransformerLayer<T> : LayerBase<T>, IShapeContract
     /// <param name="inputDim">The dimension of the input features.</param>
     /// <param name="outputDim">The dimension of the output (typically same as inputDim for residual).</param>
     /// <param name="sharedLayers">Existing shared layers to reuse across decision steps (null creates new).</param>
-    /// <param name="sharedBNLayers">Existing shared batch norm layers (null creates new).</param>
+    /// <param name="sharedBNLayers">Existing batch norm layers of the shared part to reuse. Null (the reference behavior)
+    /// creates new ones, also when <paramref name="sharedLayers"/> is given: the decision steps share the weights, and each
+    /// step normalizes its own input.</param>
     /// <param name="numSharedLayers">Number of shared fully connected layers.</param>
     /// <param name="numStepSpecificLayers">Number of step-specific fully connected layers.</param>
     /// <param name="virtualBatchSize">Virtual batch size for Ghost Batch Normalization.</param>
@@ -162,24 +164,11 @@ public partial class FeatureTransformerLayer<T> : LayerBase<T>, IShapeContract
         _epsilon = epsilon;
 
         // Initialize or reuse shared layers
-        bool ownsSharedLayers;
-        if (sharedLayers != null && sharedBNLayers != null)
-        {
-            _ownedSharedFCLayers = [];
-            _ownedSharedBNLayers = [];
-            _sharedFCLayers = sharedLayers;
-            _sharedBNLayers = sharedBNLayers;
-            ownsSharedLayers = false;
-        }
-        else
-        {
-            _ownedSharedFCLayers = [];
-            _ownedSharedBNLayers = [];
-            _sharedFCLayers = _ownedSharedFCLayers;
-            _sharedBNLayers = _ownedSharedBNLayers;
-            InitializeSharedLayers();
-            ownsSharedLayers = true;
-        }
+        _ownedSharedFCLayers = [];
+        _ownedSharedBNLayers = [];
+        _sharedFCLayers = sharedLayers ?? _ownedSharedFCLayers;
+        _sharedBNLayers = sharedBNLayers ?? _ownedSharedBNLayers;
+        InitializeSharedLayers();
 
         // Initialize step-specific layers
         _stepFCLayers = [];
@@ -188,39 +177,38 @@ public partial class FeatureTransformerLayer<T> : LayerBase<T>, IShapeContract
 
         // Register the FC sub-layers so the trainable-parameter walk
         // (CollectTrainableLayers -> GetSubLayers) reaches their weights and the
-        // optimizer updates them. Register shared layers only when THIS instance
-        // created them (ownsSharedLayers) so that, when shared across decision
-        // steps, exactly one owner registers them — avoiding double-counting.
+        // optimizer updates them. The _owned lists hold only what THIS instance
+        // created, so a layer shared across decision steps is registered by
+        // exactly one owner — avoiding double-counting.
         // The ghost batch norms are layers too, registered with the same ownership rule, so their
         // gamma and beta reach the parameter vector and the tape.
-        if (ownsSharedLayers)
-        {
-            foreach (var fc in _ownedSharedFCLayers) RegisterSubLayer(fc);
-            foreach (var bn in _ownedSharedBNLayers) RegisterSubLayer(bn);
-        }
+        foreach (var fc in _ownedSharedFCLayers) RegisterSubLayer(fc);
+        foreach (var bn in _ownedSharedBNLayers) RegisterSubLayer(bn);
         foreach (var fc in _stepFCLayers) RegisterSubLayer(fc);
         foreach (var bn in _stepBNLayers) RegisterSubLayer(bn);
     }
 
     /// <summary>
-    /// Initializes the shared layers.
+    /// Creates the layers of the shared part that were not handed in.
     /// </summary>
     private void InitializeSharedLayers()
     {
-        int currentDim = _inputDim;
         int hiddenDim = _outputDim * 2; // GLU doubles the dimension, then halves it
+        bool ownsWeights = ReferenceEquals(_sharedFCLayers, _ownedSharedFCLayers);
+        bool ownsNorms = ReferenceEquals(_sharedBNLayers, _ownedSharedBNLayers);
 
         for (int i = 0; i < _numSharedLayers; i++)
         {
             // FC layer with doubled output for GLU (half for value, half for gate)
-            var fc = new FullyConnectedLayer<T>(hiddenDim, (IActivationFunction<T>?)null);
-            _sharedFCLayers.Add(fc);
+            if (ownsWeights)
+            {
+                _ownedSharedFCLayers.Add(new FullyConnectedLayer<T>(hiddenDim, (IActivationFunction<T>?)null));
+            }
 
-            // Ghost Batch Normalization
-            var bn = new GhostBatchNormalization<T>(hiddenDim, _virtualBatchSize, _momentum, _epsilon);
-            _sharedBNLayers.Add(bn);
-
-            currentDim = _outputDim; // After GLU, dimension is halved
+            if (ownsNorms)
+            {
+                _ownedSharedBNLayers.Add(new GhostBatchNormalization<T>(hiddenDim, _virtualBatchSize, _momentum, _epsilon));
+            }
         }
     }
 

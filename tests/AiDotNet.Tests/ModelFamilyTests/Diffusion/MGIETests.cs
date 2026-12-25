@@ -15,7 +15,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Diffusion;
 /// The generated fixture timed out and took the whole test host down with it, which is not a capacity
 /// problem but a semantic one: <c>Predict</c> on a latent diffusion model is not a forward pass. It
 /// forwards the input as the initial sample to <c>Generate</c>, and MGIE's <c>NumDiffusionSteps</c>
-/// defaults to 50 (EditingVLMOptions), so a single "forward pass" ran fifty passes over an SD-1.5-scale
+/// defaults to 50 (MGIEOptions), so a single "forward pass" ran fifty passes over an SD-1.5-scale
 /// U-Net — <c>BASE_CHANNELS = 320</c>, multipliers <c>{1, 2, 4, 4}</c>, two residual blocks per level —
 /// plus a 128-channel VAE. Predict_ShouldBeDeterministic calls it twice, which is why several MGIE tests
 /// hung rather than one.
@@ -52,7 +52,7 @@ public class MGIETests : DiffusionModelTestBase<float>
 
     protected override IDiffusionModel<float> CreateModel()
         => new MGIE<float>(
-            options: new MGIEOptions
+            options: new MGIEOptions<float>
             {
                 // The one inference setting that made a smoke test into a fifty-step sampler.
                 NumDiffusionSteps = 1,

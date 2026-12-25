@@ -153,6 +153,9 @@ internal static class OnnxToCoreMLConverter
         float[] targetWeights = FloatsAttribute(ensemble, "target_weights");
         float[] baseValues = FloatsAttribute(ensemble, "base_values");
         int count = treeIds.Length;
+        // Optional in ONNX: without it a missing value goes to the false child.
+        long[] missing = LongsAttribute(ensemble, "nodes_missing_value_tracks_true");
+        if (missing.Length == 0) missing = new long[count];
 
         // The values in double precision, node for node and leaf for leaf, when the ensemble was written here.
         double[] splits = values.Select(value => (double)value).ToArray();
@@ -167,7 +170,7 @@ internal static class OnnxToCoreMLConverter
         }
 
         if (nodeIds.Length != count || featureIds.Length != count || values.Length != count || trueIds.Length != count
-            || falseIds.Length != count || modes.Length != count || targetNodes.Length != targetTrees.Length
+            || falseIds.Length != count || modes.Length != count || missing.Length != count || targetNodes.Length != targetTrees.Length
             || targetWeights.Length != targetTrees.Length)
         {
             throw new NotSupportedException("The ONNX tree ensemble's node attributes do not agree in length.");
@@ -208,7 +211,8 @@ internal static class OnnxToCoreMLConverter
                     .UInt(10, (ulong)feature)
                     .Double(11, splits[i])
                     .UInt(12, (ulong)trueIds[i])
-                    .UInt(13, (ulong)falseIds[i]);
+                    .UInt(13, (ulong)falseIds[i])
+                    .Bool(14, missing[i] != 0);
             }
             else
             {

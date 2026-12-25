@@ -131,6 +131,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         public long SampleCount { get; set; }
 
         public int MicroBatches { get; set; }
+
+        /// <summary>False while every sample of the build so far, on every rank, is known to have reached no weight.</summary>
+        public bool AnyGradient { get; set; }
     }
 
     /// <summary>
@@ -175,13 +178,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // applied before the whole update is).
         (Vector<T> Gradient, T Loss) Evaluate(int i)
         {
-            T loss = SampleLoss(model, lossFunction, inputs[i], outputs[i]);
+            var (input, output) = AsTrained(model, inputs[i], outputs[i]);
+            T loss = SampleLoss(model, lossFunction, input, output);
             // A model whose training objective is not its prediction loss (a VAE's sampled posterior plus KL) is
             // stepped on that objective, as its own Train would be; ComputeGradients stays the prediction-loss gradient.
             Vector<T> gradient = model is ITrainingObjectiveGradientComputable<T> objectiveModel
-                && inputs[i] is Tensor<T> objectiveInput && outputs[i] is Tensor<T> objectiveTarget
+                && input is Tensor<T> objectiveInput && output is Tensor<T> objectiveTarget
                 ? objectiveModel.ComputeTrainingObjectiveGradients(objectiveInput, objectiveTarget, lossFunction)
-                : gradientModel.ComputeGradients(inputs[i], outputs[i], lossFunction);
+                : gradientModel.ComputeGradients(input, output, lossFunction);
             if (parameterCount < 0)
             {
                 parameterCount = gradient.Length;
@@ -194,6 +198,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     $"{parameterCount} were expected; streaming training needs one gradient per parameter.");
             }
 
+            state.AnyGradient = state.AnyGradient || MayHaveReachedAWeight(model);
             return (gradient, loss);
         }
 
@@ -223,21 +228,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             Vector<T> runningSum = gradientSum ?? new Vector<T>(parameterCount);
-            for (int turn = 0; turn < distBackend.WorldSize; turn++)
-            {
-                if (turn == distBackend.Rank)
-                {
-                    foreach (var (gradient, loss) in evaluated)
-                    {
-                        runningSum = runningSum.Add(gradient);
-                        lossSum = AddLossScalars(lossSum, loss);
-                    }
-                }
-
-                (runningSum, lossSum) = BroadcastRunningSums(distBackend, turn, runningSum, lossSum);
-            }
-
-            gradientSum = runningSum;
+            (gradientSum, lossSum, state.AnyGradient) =
+                AddInRankOrder(distBackend, evaluated, runningSum, lossSum, state.AnyGradient);
         }
         else
         {
@@ -270,21 +262,76 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return true;
     }
 
+    // The gradient's values do not tell: a model at a minimum has a zero gradient too. A model that does not report what
+    // its last gradient reached gets the benefit of the doubt.
+    private static bool MayHaveReachedAWeight(object model) => model switch
+    {
+        IGradientReachSource source => source.LastGradientReachedAWeight ?? true,
+        IGradientPresenceSource { LastGradientRuns: { } runs } => runs.Any(run => run.HasGradient),
+        _ => true,
+    };
+
     /// <summary>
-    /// Hands the running gradient and loss sums from the rank whose turn it is to every other rank, in one
-    /// collective that carries both.
+    /// One streamed sample as the model trains on it. A diffusion model or a VAE is trained on batches, so its sample
+    /// becomes a batch of one; any other model takes the sample as the loader gave it.
     /// </summary>
-    private static (Vector<T> GradientSum, T LossSum) BroadcastRunningSums(
+    private static (TInput Input, TOutput Output) AsTrained(IFullModel<T, TInput, TOutput> model, TInput input, TOutput output)
+        => model is IOwnTrainingSetup<T> && input is Tensor<T> x && output is Tensor<T> y
+            && TryStackTensorBatch(new[] { x }, out var batchX) && batchX is TInput oneInput
+            && TryStackTensorBatch(new[] { y }, out var batchY) && batchY is TOutput oneOutput
+                ? (oneInput, oneOutput)
+                : (input, output);
+
+    /// <summary>
+    /// Adds every rank's samples to the running sums in rank order. <paramref name="reachedHere"/> is what this rank saw:
+    /// it joins the shared answer on the rank's own turn, since the turns before it overwrite the shared one.
+    /// </summary>
+    internal static (Vector<T> GradientSum, T LossSum, bool AnyGradient) AddInRankOrder(
+        DistributedTraining.ICommunicationBackend<T> backend,
+        IReadOnlyList<(Vector<T> Gradient, T Loss)> evaluated,
+        Vector<T> gradientSum,
+        T lossSum,
+        bool reachedHere)
+    {
+        bool anyGradient = false;
+        for (int turn = 0; turn < backend.WorldSize; turn++)
+        {
+            if (turn == backend.Rank)
+            {
+                anyGradient = anyGradient || reachedHere;
+                foreach (var (gradient, loss) in evaluated)
+                {
+                    gradientSum = gradientSum.Add(gradient);
+                    lossSum = AddLossScalars(lossSum, loss);
+                }
+            }
+
+            (gradientSum, lossSum, anyGradient) = BroadcastRunningSums(backend, turn, gradientSum, lossSum, anyGradient);
+        }
+
+        return (gradientSum, lossSum, anyGradient);
+    }
+
+    /// <summary>
+    /// Hands the running gradient and loss sums, and whether any gradient reached a weight so far, from the rank whose
+    /// turn it is to every other rank, in one collective that carries all three. Each rank adds its own samples to what
+    /// it received, so after the last turn every rank holds the same values.
+    /// </summary>
+    private static (Vector<T> GradientSum, T LossSum, bool AnyGradient) BroadcastRunningSums(
         DistributedTraining.ICommunicationBackend<T> backend,
         int root,
         Vector<T> gradientSum,
-        T lossSum)
+        T lossSum,
+        bool anyGradient)
     {
+        var numOps = MathHelper.GetNumericOperations<T>();
         int parameterCount = gradientSum.Length;
+        var scalars = new Vector<T>(new[] { lossSum, anyGradient ? numOps.One : numOps.Zero });
         Vector<T> running = backend.Broadcast(
-            Vector<T>.Concatenate(new List<Vector<T>> { gradientSum, new Vector<T>(new[] { lossSum }) }),
+            Vector<T>.Concatenate(new List<Vector<T>> { gradientSum, scalars }),
             root);
-        return (running.GetSubVector(0, parameterCount), running[parameterCount]);
+        return (running.GetSubVector(0, parameterCount), running[parameterCount],
+            numOps.GreaterThan(running[parameterCount + 1], numOps.Zero));
     }
 
     /// <summary>
@@ -308,6 +355,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             return numOps.Zero;
         }
+
+        Training.EagerTrainingLog.RecordGradients(state.AnyGradient);
 
         // Every rank holds the same parameters and the same sums, so the penalty and the update are the same on
         // every rank.

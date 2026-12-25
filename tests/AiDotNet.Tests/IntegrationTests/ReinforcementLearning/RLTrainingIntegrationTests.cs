@@ -176,7 +176,9 @@ public class RLTrainingIntegrationTests
         // 3 episodes x 2 steps = 6 action selections, each routed through the strategy.
         Assert.Equal(6, strategy.GetExplorationActionCalls);
         Assert.Equal(6, strategy.UpdateCalls);       // decay advanced once per step
-        Assert.Equal(3, strategy.ResetCalls);        // reset once per episode
+        Assert.Equal(1, strategy.ResetCalls);        // reset once for the entire run
+        Assert.Equal(3, strategy.StartEpisodeCalls);
+        Assert.Equal(6, strategy.ObservedRewards);
         Assert.Equal(6, environment.TotalSteps);
         Assert.All(strategy.ObservedActionSpaceSizes, s => Assert.Equal(2, s)); // greedy action length wired through
         // Forced arm 1 -> reward 0 every step -> episode reward exactly 0.
@@ -213,7 +215,9 @@ public class RLTrainingIntegrationTests
 
         Assert.NotNull(result);
         Assert.Equal(4, strategy.GetExplorationActionCalls); // 2 episodes x 2 steps
-        Assert.Equal(2, strategy.ResetCalls);
+        Assert.Equal(1, strategy.ResetCalls);
+        Assert.Equal(2, strategy.StartEpisodeCalls);
+        Assert.Equal(4, strategy.ObservedRewards);
         Assert.Equal(4, environment.TotalSteps);
     }
 

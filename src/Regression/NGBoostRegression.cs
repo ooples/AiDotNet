@@ -109,6 +109,35 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// UseSoftTree is set.</summary>
     private protected override bool SupportsSoftTree => true;
 
+    /// <summary>
+    /// True for a model saved by 0.236.1 or earlier: its trees were fitted on standardized targets and added to the
+    /// distribution parameters themselves, without a line search.
+    /// </summary>
+    private bool _standardizedTargets;
+
+    // The mean and standard deviation of the targets of such a model.
+    private T _yMean;
+    private T _yStd;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("NGBoostRegression._scalings", () => _scalings = new Vector<T>(0));
+        state.ResetWhenAbsent("NGBoostRegression._standardizedTargets", () => _standardizedTargets = false);
+    }
+
+    /// <inheritdoc/>
+    private protected override void RestoreEarlierVersion()
+    {
+        // Files from after 0.236.1 can lack the header too, but have the scalings: they need no change.
+        _standardizedTargets = _scalings.Length == 0;
+        if (!_standardizedTargets) return;
+
+        // This version subtracts every round's trees; that one added them.
+        _scalings = new Vector<T>(Enumerable.Repeat(NumOps.FromDouble(-1.0), _trees.Count));
+    }
+
     /// <inheritdoc/>
     private protected override IEnumerable<DecisionTreeRegression<T>> FittedMemberTrees => _trees.SelectMany(parameterTrees => parameterTrees);
 
@@ -125,6 +154,8 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
         : base(options ??= new NGBoostRegressionOptions<T>())
     {
         _scalings = new Vector<T>(0);
+        _yMean = NumOps.Zero;
+        _yStd = NumOps.One;
         _options = options;
         _trees = [];
         _initialParameters = new Vector<T>(0);
@@ -147,6 +178,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
         }
 
         int n = x.Rows;
+        _standardizedTargets = false;
         var targets = DecisionTreeRegression<T>.ToDoubles(y);
 
         // theta^(0): the marginal fit of the distribution to all targets (Algorithm 1, line 1).
@@ -225,8 +257,11 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// </summary>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
-        var distributions = await PredictDistributionsAsync(input).ConfigureAwait(false);
-        return new Vector<T>(distributions.Select(distribution => distribution.Mean));
+        var distributions = await FittedDistributionsAsync(input).ConfigureAwait(false);
+        var means = new Vector<T>(distributions.Select(distribution => distribution.Mean));
+        return _standardizedTargets
+            ? Engine.Add(Engine.Multiply(means, _yStd), Engine.Fill(means.Length, _yMean))
+            : means;
     }
 
     /// <summary>
@@ -248,7 +283,20 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// - Compute the probability of outcomes in any range
     /// </para>
     /// </remarks>
-    public async Task<IParametricDistribution<T>[]> PredictDistributionsAsync(Matrix<T> input)
+    public Task<IParametricDistribution<T>[]> PredictDistributionsAsync(Matrix<T> input)
+    {
+        if (_standardizedTargets)
+        {
+            throw new InvalidOperationException(
+                "This NGBoostRegression was saved by an earlier AiDotNet version, whose distributions were those of the " +
+                "standardized targets, not of the targets. Its point predictions still work. Train the model again for " +
+                "distributions, quantiles and intervals.");
+        }
+
+        return FittedDistributionsAsync(input);
+    }
+
+    private async Task<IParametricDistribution<T>[]> FittedDistributionsAsync(Matrix<T> input)
     {
         int n = input.Rows;
         if (n == 0 || _numParams == 0)
@@ -256,11 +304,11 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
             return new IParametricDistribution<T>[0];
         }
 
-        var start = ToUnconstrained(DecisionTreeRegression<T>.ToDoubles(_initialParameters));
+        var start = ToUnconstrained(DecisionTreeRegression<T>.ToDoubles(_initialParameters).Take(_numParams).ToArray());
         var current = start.Select(value => Enumerable.Repeat(value, n).ToArray()).ToArray();
 
         var treePredictionTasks = _trees.Select(iterTrees =>
-            Task.Run(() => iterTrees.Select(tree => DecisionTreeRegression<T>.ToDoubles(tree.Predict(input))).ToArray()));
+            ParallelProcessingHelper.Run(() => iterTrees.Select(tree => DecisionTreeRegression<T>.ToDoubles(tree.Predict(input))).ToArray()));
         var allTreePredictions = await ParallelProcessingHelper.ProcessTasksInParallel(treePredictionTasks).ConfigureAwait(false);
 
         var scalings = DecisionTreeRegression<T>.ToDoubles(_scalings);
@@ -372,6 +420,8 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     private double[] LogFactors()
     {
         var factors = new double[_numParams];
+        if (_standardizedTargets) return factors;
+
         for (int p = 0; p < _numParams; p++)
         {
             factors[p] = _options.DistributionType switch
@@ -623,7 +673,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
 
         // Aggregate importances from all trees
         var importanceTasks = _trees.SelectMany(iterTrees =>
-            iterTrees.Select(tree => Task.Run(() =>
+            iterTrees.Select(tree => ParallelProcessingHelper.Run(() =>
             {
                 var fi = tree.FeatureImportances;
                 int copyCount = Math.Min(featureCount, fi.Length);

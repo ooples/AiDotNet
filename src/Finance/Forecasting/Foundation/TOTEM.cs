@@ -260,7 +260,7 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
         // codebooks whenever no scope was armed (#3004).
         int? initSeed = _options.Seed.HasValue
             ? unchecked(_options.Seed.Value * 31 + 7919)
-            : AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextSeedOrNull();
+            : AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextSeedOrNull() ?? UsedSeed;
         var rand = initSeed.HasValue
             ? RandomHelper.CreateSeededRandom(initSeed.Value)
             : RandomHelper.CreateSecureRandom();

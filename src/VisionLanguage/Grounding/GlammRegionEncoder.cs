@@ -52,13 +52,14 @@ internal sealed record GlammRegionConfiguration
 internal sealed class GlammRegionEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record FuseConv(BiasFreeLinearLayer<T> Conv, GroupNormalizationLayer<T> Norm);
 
     public GlammRegionEncoder(IEngine engine, List<LayerBase<T>> layers, GlammRegionConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Embed % 4 != 0 || c.Embed % c.GroupNormGroups != 0)

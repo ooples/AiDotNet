@@ -42,12 +42,13 @@ internal sealed record VimSegmentationConfiguration
 internal sealed class VimSegmentationNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _owned = new();
 
     public VimSegmentationNetwork(IEngine engine, List<LayerBase<T>> layers, VimSegmentationConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Backbone.ClassToken) throw new ArgumentException("The segmentation backbone has no class token.");

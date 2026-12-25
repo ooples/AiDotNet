@@ -33,7 +33,8 @@ internal sealed partial class HiFiGanGenerator<T>
     internal Action<int>? GpuInferenceChunkDispatched { get; set; }
     private string? _gpuLifetimeDiagnosticState;
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly NormedConv1DLayer<T> _pre;
     private readonly List<NormedConv1DLayer<T>> _ups = new();
@@ -74,7 +75,7 @@ internal sealed partial class HiFiGanGenerator<T>
         int outputChannels = 1, bool tanhOutput = true, int outputReflectPad = 0, Random? initialization = null, bool plainOutputBias = false,
         bool conditionInEachUpsamplingLayer = false, Random? defaultInitialization = null)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _upsampleGeometry = upsampleRates.Select((rate, i) =>
             (Rate: rate, Offset: upsampleKernels[i] - rate - 2 * ((upsampleKernels[i] - rate) / 2))).ToArray();
         _resblockType1 = resblockType1;
@@ -571,7 +572,8 @@ internal sealed class HiFiGanDiscriminators<T>
 {
     private readonly double _slope;
     private readonly bool _padFullPeriod;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly List<(int Period, List<NormedConv1DLayer<T>> Convs, NormedConv1DLayer<T> Post)> _periods = new();
     private readonly List<(List<NormedConv1DLayer<T>> Convs, NormedConv1DLayer<T> Post)> _scales = new();
@@ -595,7 +597,7 @@ internal sealed class HiFiGanDiscriminators<T>
         bool spectralFirstScale = true, int[]? periodChannels = null, double slope = 0.1, bool padFullPeriod = false, bool vitsScale = false,
         Random? initialization = null)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _padFullPeriod = padFullPeriod;
         _slope = slope;
         int W(int c) => Math.Max(1, c / Math.Max(1, widthDivisor));
@@ -775,7 +777,8 @@ internal sealed class HiFiGanDiscriminators<T>
 /// </summary>
 internal sealed class DifferentiableMel<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _fft;
     private readonly int _hop;
     private readonly Tensor<T>? _cos;
@@ -791,7 +794,7 @@ internal sealed class DifferentiableMel<T>
     public DifferentiableMel(IEngine engine, int sampleRate, int fftSize, int hopSize, int windowSize, int melChannels, double fMin, double fMax,
         bool singlePrecisionBasis = false)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _fft = fftSize;
         _hop = hopSize;
         int bins = fftSize / 2 + 1;
@@ -887,6 +890,11 @@ internal sealed class DifferentiableMel<T>
     {
         var ops = MathHelper.GetNumericOperations<T>();
         int length = audio.Length, pad = (_fft - _hop) / 2;
+        // The first window must fit. For negative numerators integer division truncates
+        // toward zero and would otherwise request a full FFT from a shorter padded input.
+        int minimum = _fft - 2 * pad;
+        if (length < minimum)
+            throw new ArgumentException($"One complete spectrogram frame requires at least {minimum} samples. Received {length}.", nameof(audio));
         var column = _engine.Reshape(audio, new[] { length, 1 });
         var headRows = new int[pad];
         var tailRows = new int[pad];

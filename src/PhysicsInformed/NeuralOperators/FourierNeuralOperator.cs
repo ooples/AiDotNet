@@ -116,12 +116,13 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
         Direction = TensorLayoutDirection.Input, BatchOptional = true)]
     [TensorLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Height, TensorAxis.Width,
         Direction = TensorLayoutDirection.Output, BatchOptional = true)]
-    [PaperOptimizer(OptimizerKind.Adam, LearningRate = 0.001, DecayRate = 0.5,
+    [PaperOptimizer(OptimizerKind.Adam, LearningRate = 0.001, DecayRate = 0.5, MaxGradientNorm = 0.0,
                     StepSize = 100, Schedule = LearningRateSchedulerType.Step,
                     ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
                     Source = "Li et al. 2021, Sec. 5: the Adam optimizer trained for 500 epochs with an "
                             + "initial learning rate of 0.001 that is halved every 100 epochs. The step size "
-                            + "is in epochs, which the step mode records.")]
+                            + "is in epochs, which the step mode records. The authors' code "
+                            + "(neuraloperator, train_darcy.py) does not clip gradients.")]
     public partial class FourierNeuralOperator<T> : NeuralNetworkBase<T>
     {
         private readonly FourierNeuralOperatorOptions _options;
@@ -356,7 +357,9 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
             {
                 var options = new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
-                    InitialLearningRate = learningRate
+                    InitialLearningRate = learningRate,
+                    // The authors' code does not clip, as the declared recipe says.
+                    EnableGradientClipping = false
                 };
                 _optimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, options);
             }
@@ -605,7 +608,7 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
             }
 
             _trainingOptimizer ??= new StochasticGradientDescentOptimizer<T, Tensor<T>, Tensor<T>>(
-                this, new StochasticGradientDescentOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = 0.001 });
+                this, new StochasticGradientDescentOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = 0.001, EnableGradientClipping = false });
             return new[]
             {
                 new Training.TrainingObjective<T>(

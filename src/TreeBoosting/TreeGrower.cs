@@ -204,6 +204,39 @@ internal sealed class TreeGrower
         else WorkSharing.For(_leaves.Count, _parallel, Visit);
     }
 
+    /// <summary>
+    /// Replaces the leaf values by <paramref name="value"/>, scaled by the learning rate. Below a split with a monotonic
+    /// constraint, the average of its two sides' new values limits both, as it does while the tree grows. The
+    /// limits from growing do not fit here: with these losses they average signs of residuals, not residuals.
+    /// </summary>
+    /// <param name="value">The new value of a node with its rows, <c>rows[start]</c> to <c>rows[start + count - 1]</c>.</param>
+    public void RenewLeaves(Func<GrowingNode, int[], double> value)
+    {
+        if (_settings.Monotonic is not { } monotonic)
+        {
+            ForEachLeaf((leaf, rows) => leaf.Value = _settings.LearningRate * value(leaf, rows));
+            return;
+        }
+
+        Renew(Root, double.NegativeInfinity, double.PositiveInfinity);
+
+        double Limited(GrowingNode node, double lower, double upper) => Math.Min(upper, Math.Max(lower, value(node, _rows)));
+
+        void Renew(GrowingNode node, double lower, double upper)
+        {
+            if (node.Left is null || node.Right is null)
+            {
+                node.Value = _settings.LearningRate * Limited(node, lower, upper);
+                return;
+            }
+
+            int direction = monotonic[node.Split.Feature];
+            double middle = direction == 0 ? 0 : Limited(node.Left, lower, upper) / 2 + Limited(node.Right, lower, upper) / 2;
+            Renew(node.Left, direction < 0 ? middle : lower, direction > 0 ? middle : upper);
+            Renew(node.Right, direction > 0 ? middle : lower, direction < 0 ? middle : upper);
+        }
+    }
+
     /// <summary>The tree as grown, with the leaf values it has now.</summary>
     public BoostedTree ToTree()
     {

@@ -30,8 +30,13 @@ namespace AiDotNet.Diffusion.VAE;
 public abstract partial class VAEModelBase<T> : IRecordsUsedSeed, IVAEModel<T>, IOwnTrainingSetup<T>, IModelShape, ITrainingObjectiveGradientComputable<T>,
     AiDotNet.Interfaces.IStreamingModelSerializer,
     AiDotNet.Models.Parameters.IParameterManifestProvider,
-    AiDotNet.Models.Parameters.IParameterSurfaceLifecycle, AiDotNet.Models.Parameters.IParameterChunkSource<T>
+    AiDotNet.Models.Parameters.IParameterSurfaceLifecycle, AiDotNet.Models.Parameters.IParameterChunkSource<T>,
+    IGradientReachSource
 {
+    [AiDotNet.Attributes.Scratch] private bool? _lastGradientReachedAWeight;
+
+    bool? IGradientReachSource.LastGradientReachedAWeight => _lastGradientReachedAWeight;
+
     /// <summary>
     /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
     /// </summary>
@@ -1070,6 +1075,7 @@ public abstract partial class VAEModelBase<T> : IRecordsUsedSeed, IVAEModel<T>, 
             throw new ArgumentNullException(nameof(target));
 
         var effectiveLossFunction = lossFunction ?? LossFunction;
+        _lastGradientReachedAWeight = null;
 
         // Primary path: tape-recorded forward + layer-level backprop. ForwardForTraining
         // runs encode+decode without suppressing tape recording so the per-layer caches
@@ -1130,10 +1136,12 @@ public abstract partial class VAEModelBase<T> : IRecordsUsedSeed, IVAEModel<T>, 
     private Vector<T> FlattenInParameterOrder(Dictionary<Tensor<T>, Tensor<T>> tapeGradients)
     {
         var flat = new List<T>();
+        _lastGradientReachedAWeight = false;
         foreach (var chunk in _parameterRegistry.GetParameterStateChunks())
         {
             if (chunk.IsWritableInPlace && tapeGradients.TryGetValue(chunk.Tensor, out var gradient))
             {
+                _lastGradientReachedAWeight = true;
                 var values = gradient.AsSpan();
                 for (int i = 0; i < values.Length; i++) flat.Add(values[i]);
             }

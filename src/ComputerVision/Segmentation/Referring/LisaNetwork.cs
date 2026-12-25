@@ -60,7 +60,8 @@ internal sealed class LisaNetwork<T> : ILayerAliasOwner<T>
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private static readonly double[] ClipMean = { 0.48145466, 0.4578275, 0.40821073 };
     private static readonly double[] ClipStd = { 0.26862954, 0.26130258, 0.27577711 };
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<(DenseLayer<T> Layer, int Inputs, int Outputs)> _linears = new();
 
     public LisaNetwork(IEngine engine, List<LayerBase<T>> layers, LisaConfiguration configuration)
@@ -70,7 +71,7 @@ internal sealed class LisaNetwork<T> : ILayerAliasOwner<T>
         if (c.ProjectorDepth is < 1 or > 2) throw new ArgumentException("mm_projector is linear (1) or mlp2x_gelu (2).", nameof(configuration));
         if (c.Clip.Layers + 1 < -c.SelectLayer) throw new ArgumentException("The CLIP tower is too shallow for the hidden state LLaVA reads.", nameof(configuration));
         if (c.Llm.VocabSize < 260) throw new ArgumentException("The vocabulary must hold LLaMA's specials, its 256 byte pieces and [SEG].", nameof(configuration));
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = c;
         DenseLayer<T> Linear(List<LayerBase<T>> group, int inputs, int outputs)
         {
@@ -220,13 +221,24 @@ internal sealed class LisaNetwork<T> : ILayerAliasOwner<T>
         return _engine.Reshape(y, shape);
     }
 
+    /// <summary>The size images of the given size get before the centre crop.</summary>
+    private (int Height, int Width) ClipSize(int h, int w)
+    {
+        int side = Configuration.Clip.ImageSize;
+        return (h <= w ? side : (int)(side * (double)h / w), h <= w ? (int)(side * (double)w / h) : side);
+    }
+
+    /// <summary>Whether <see cref="ClipInput"/> resizes images of the given size. Pillow's rounding resize runs outside the
+    /// recorded operations, so a compiled step would keep the first image's pixels.</summary>
+    public bool ResizesForClip(int h, int w) => ClipSize(h, w) != (h, w);
+
     /// <summary><c>CLIPImageProcessor</c> on images <c>[B, 3, h, w]</c> in 0..1: the shorter side resized to the tower's
     /// side (bicubic), centre-cropped and normalized.</summary>
     public Tensor<T> ClipInput(Tensor<T> image)
     {
         int b = image.Shape[0], h = image.Shape[2], w = image.Shape[3], side = Configuration.Clip.ImageSize;
-        int newH = h <= w ? side : (int)(side * (double)h / w), newW = h <= w ? (int)(side * (double)w / h) : side;
-        var resized = newH == h && newW == w ? image : SpatialResampling.ResizeBicubicAntialias(_engine, image, newH, newW);
+        var (newH, newW) = ClipSize(h, w);
+        var resized = newH == h && newW == w ? image : AiDotNet.VisionLanguage.VisualPixels<T>.ResizeScaled(_engine, image, newH, newW);
         int top = (newH - side) / 2, left = (newW - side) / 2;
         var cropped = newH == side && newW == side ? resized : _engine.TensorSlice(resized, new[] { 0, 0, top, left }, new[] { b, image.Shape[1], side, side });
         var mean = new Tensor<double>(ClipMean, new[] { 1, 3, 1, 1 }).Cast<T>();

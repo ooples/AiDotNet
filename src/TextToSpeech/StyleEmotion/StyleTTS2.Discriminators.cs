@@ -11,11 +11,12 @@ namespace AiDotNet.TextToSpeech.StyleEmotion;
 /// </summary>
 internal sealed class StyleTts2SlmDiscriminator<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public StyleTts2SlmDiscriminator(IEngine engine, List<LayerBase<T>> layers, int slmHidden, int slmLayers, int channels)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Pre = StyleTtsOps.Own(layers, StyleTtsOps.WeightNormConv<T>(slmHidden * slmLayers, channels, 1));
         Convs.Add(StyleTtsOps.Own(layers, StyleTtsOps.WeightNormConv<T>(channels, channels * 2, 5)));
         Convs.Add(StyleTtsOps.Own(layers, StyleTtsOps.WeightNormConv<T>(channels * 2, channels * 4, 5)));

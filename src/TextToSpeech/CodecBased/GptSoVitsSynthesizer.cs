@@ -82,14 +82,15 @@ internal sealed record GptSoVitsSynthesizerConfiguration
 internal sealed class GptSoVitsQuantizer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dim, _bins;
     private const double Decay = 0.99, Epsilon = 1e-5;
     private const int DeadCodeThreshold = 2;
 
     public GptSoVitsQuantizer(IEngine engine, int dim, int bins, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = dim;
         _bins = bins;
         // EuclideanCodebook with kmeans_init=True starts at zero and is initialized by k-means on the first batch.
@@ -307,12 +308,13 @@ internal sealed class GptSoVitsQuantizer<T>
 internal sealed class GptSoVitsCrossAttention<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _channels, _heads;
 
     public GptSoVitsCrossAttention(IEngine engine, List<LayerBase<T>> layers, int channels, int outChannels, int heads)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _channels = channels;
         _heads = heads;
         Query = MeloOps.Conv(layers, channels, channels, 1);
@@ -355,14 +357,15 @@ internal sealed class GptSoVitsCrossAttention<T>
 internal sealed class GptSoVitsMelStyleEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _in, _hidden, _out, _heads = 2;
     private readonly double _dropout;
 
     public GptSoVitsMelStyleEncoder(IEngine engine, List<LayerBase<T>> layers, Random random, int inChannels, int outChannels,
         int hidden = 128, double dropout = 0.1)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _in = inChannels;
         _hidden = hidden;
         _out = outChannels;
@@ -450,12 +453,13 @@ internal sealed class GptSoVitsMelStyleEncoder<T>
 internal sealed class GptSoVitsSynthesizer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<(NormedConv1DLayer<T> Pre, MeloWaveNet<T> Net, NormedConv1DLayer<T> Post)> _couplings = new();
 
     public GptSoVitsSynthesizer(IEngine engine, List<LayerBase<T>> layers, GptSoVitsSynthesizerConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.IsCfm) throw new ArgumentException($"{c.Version} synthesizes by flow matching (GptSoVitsCfmSynthesizer).", nameof(configuration));
@@ -700,12 +704,13 @@ internal sealed class GptSoVitsSynthesizer<T>
 internal sealed class GptSoVitsTextEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _hidden, _inter, _symbols;
 
     public GptSoVitsTextEncoder(IEngine engine, List<LayerBase<T>> layers, GptSoVitsSynthesizerConfiguration c, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _hidden = c.Hidden;
         _inter = c.InterChannels;
         _symbols = c.Symbols;

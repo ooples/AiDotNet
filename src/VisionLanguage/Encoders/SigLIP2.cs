@@ -225,7 +225,8 @@ public partial class SigLIP2<T> : VisionLanguageModelBase<T>, IContrastiveVision
                     this,
                     new Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                     {
-                        InitialLearningRate = 1e-5,
+                        InitialLearningRate = PaperOptimizerFactory.ConfiguredLearningRate(_options) ?? 1e-5,
+                        WeightDecay = PaperOptimizerFactory.ConfiguredWeightDecay(_options) ?? 0.01,
                     }
                 ));
         base.ImageSize = _options.ImageSize;

@@ -310,7 +310,8 @@ internal sealed class TapeTrainingStepper<T>
         => EagerStep(request, owner: null);
 
     /// <summary>Forward, loss and backward on the tape with explicit owner context for distributed/mixed-precision coordination.</summary>
-    internal static T EagerStep(FusedTrainingStepRequest<T> request, object? owner)
+    internal static T EagerStep(FusedTrainingStepRequest<T> request, object? owner,
+        NeuralNetworks.TapeReachabilityProbe<T>? probe = null)
     {
         Guard.NotNull(request);
         using var replay = request.BeginEagerRetry();
@@ -331,6 +332,16 @@ internal sealed class TapeTrainingStepper<T>
             new EagerStepHooks
             {
                 Owner = owner,
+                // EagerTapeStep filters these observations back to trained parameters before any
+                // gradient publication, regularization, clipping or update.
+                GradientSources = probe is null ? null : parameters =>
+                {
+                    var sources = new List<Tensor<T>>(parameters.Count + probe.Requested.Count);
+                    sources.AddRange(parameters);
+                    sources.AddRange(probe.Requested);
+                    return sources;
+                },
+                OnTapeGradients = probe is null ? null : all => probe.Record(owner!, all),
                 // The tape's gradients, which the clip below rewrites in place: never a plan's referenced buffers.
                 OnGradients = request.OnEagerGradients ?? request.OnGradients,
                 // The fused plan adds the optimizer's L2 on the same side of its clip; the eager step it falls back to
@@ -659,6 +670,8 @@ internal sealed class TapeTrainingStepper<T>
                 }
             }
 
+            // The ranks of a distributed step agree on this in SynchronizeUnscaleClipAndStep.
+            if (ownerNet?.DistributedCoordinator is null) EagerTrainingLog.RecordGradients(reached.Count > 0);
             T inverseCount = NumOps.FromDouble(1.0 / microBatchCount);
             foreach (var sum in accumulated.Values)
                 engine.TensorMultiplyScalarInPlace(sum, inverseCount);
@@ -911,6 +924,7 @@ internal sealed class TapeTrainingStepper<T>
             }
         }
 
+        EagerTrainingLog.RecordGradients(reached.Count > 0);
         T lossValue = loss.Length > 0 ? loss[0] : NumOps.Zero;
         hooks?.OnGradients?.Invoke(gradients);
         hooks?.RegularizeAndClip(reached, gradients);
@@ -1510,6 +1524,7 @@ internal sealed class TapeTrainingStepper<T>
 
                 var termGradients = new Dictionary<Tensor<T>, Tensor<T>>(termParameters.Count, TensorReferenceComparer<Tensor<T>>.Instance);
                 CopySelectedParameterGradients(termParameters, allTermGrads, termGradients, out var termReached);
+                EagerTrainingLog.RecordGradients(termReached.Count > 0);
 
                 bool termHasOverflow = mpNet.UnscaleAndCheckMixedPrecisionGradients(mpCtx, termReached, termGradients);
                 NeuralNetworks.NeuralNetworkBase<T>.RestoreMixedPrecisionMasterWeights(mpSnapshots, mpTargets, ref mpRestored);
@@ -1546,6 +1561,7 @@ internal sealed class TapeTrainingStepper<T>
 
             var gradients = new Dictionary<Tensor<T>, Tensor<T>>(parameters.Count, TensorReferenceComparer<Tensor<T>>.Instance);
             CopySelectedParameterGradients(parameters, all, gradients, out var reached);
+            EagerTrainingLog.RecordGradients(reached.Count > 0);
 
             T lossValue = loss.Length > 0 ? loss.Data.Span[0] : NumOps.Zero;
             bool hasOverflow = mpNet.UnscaleAndCheckMixedPrecisionGradients(mpCtx, reached, gradients);

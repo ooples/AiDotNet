@@ -1,3 +1,4 @@
+using System;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors;
 using Xunit;
@@ -393,6 +394,19 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
     /// </summary>
     protected virtual string? SynthesisUnavailableReason => null;
 
+    /// <summary>Whether this fixture's model has no text conversion in this version, so that <c>Synthesize</c> must say so
+    /// with a <see cref="NotSupportedException"/>.</summary>
+    protected virtual bool SynthesisNeedsUnavailableText => false;
+
+    private static void AssertSynthesisIsRefused(ITtsModel<T> tts, string text)
+    {
+        var error = Assert.Throws<NotSupportedException>(() => tts.Synthesize(text));
+        Assert.Contains("is not available in this version", error.Message);
+    }
+
+    /// <summary>Whether the model reads token ids only; text must then give a clear error instead of made-up tokens.</summary>
+    protected virtual bool ReadsTokenIdsOnly => false;
+
     private ITtsModel<T> RequireTtsModel(object network)
     {
         Skip.IfNot(network is ITtsModel<T>, "This fixture's model does not implement ITtsModel, so it has no Synthesize entry point.");
@@ -407,6 +421,17 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
         await Task.Yield();
         using var _arena = TensorArena.Create();
         var tts = RequireTtsModel(CreateNetwork());
+        if (SynthesisNeedsUnavailableText)
+        {
+            AssertSynthesisIsRefused(tts, SynthesisText);
+            return;
+        }
+
+        if (ReadsTokenIdsOnly)
+        {
+            Assert.Throws<NotSupportedException>(() => tts.Synthesize(SynthesisText));
+            return;
+        }
 
         var output = tts.Synthesize(SynthesisText);
 
@@ -421,9 +446,17 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
     [ScaledSkippableFact(BaseTimeoutMilliseconds = 120000)]
     public async Task Synthesize_IsDeterministic()
     {
+        Skip.If(ReadsTokenIdsOnly, "This model accepts token IDs, so the text synthesis invariant does not apply.");
         await Task.Yield();
         using var _arena = TensorArena.Create();
         var tts = RequireTtsModel(CreateNetwork());
+        if (SynthesisNeedsUnavailableText)
+        {
+            // A refusal must not leave state behind that lets the next call through.
+            AssertSynthesisIsRefused(tts, SynthesisText);
+            AssertSynthesisIsRefused(tts, SynthesisText);
+            return;
+        }
 
         var first = tts.Synthesize(SynthesisText);
         var second = tts.Synthesize(SynthesisText);
@@ -436,12 +469,19 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
     [ScaledSkippableFact(BaseTimeoutMilliseconds = 120000)]
     public virtual async Task Synthesize_DifferentText_DifferentOutput()
     {
+        Skip.If(ReadsTokenIdsOnly, "This model accepts token IDs, so the text synthesis invariant does not apply.");
         await Task.Yield();
+        const string otherText = "a completely different sentence";
         using var _arena = TensorArena.Create();
         var tts = RequireTtsModel(CreateNetwork());
+        if (SynthesisNeedsUnavailableText)
+        {
+            AssertSynthesisIsRefused(tts, otherText);
+            return;
+        }
 
         var a = tts.Synthesize(SynthesisText);
-        var b = tts.Synthesize("a completely different sentence");
+        var b = tts.Synthesize(otherText);
 
         bool differs = a.Length != b.Length;
         for (int i = 0; !differs && i < a.Length; i++)

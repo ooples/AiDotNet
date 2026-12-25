@@ -145,11 +145,12 @@ internal static class StyleTtsOps
 /// </summary>
 internal sealed class StyleTtsBiLstm<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public StyleTtsBiLstm(IEngine engine, List<LayerBase<T>> layers, int input, int hidden)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         ForwardCell = StyleTtsOps.Own(layers, new TorchLstmCellLayer<T>(input, hidden));
         BackwardCell = StyleTtsOps.Own(layers, new TorchLstmCellLayer<T>(input, hidden));
         Hidden = hidden;
@@ -192,12 +193,13 @@ internal sealed class StyleTtsBiLstm<T>
 /// </summary>
 internal sealed class StyleTtsResBlock2d<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly bool _downsample;
 
     public StyleTtsResBlock2d(IEngine engine, List<LayerBase<T>> layers, int dimIn, int dimOut, bool downsample)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _downsample = downsample;
         Conv1 = StyleTtsOps.Own(layers, new NormedConv2DLayer<T>(dimIn, dimIn, 3, 3, 1, 1, 1, 1, 1, ConvolutionNormalization.Spectral));
         Conv2 = StyleTtsOps.Own(layers, new NormedConv2DLayer<T>(dimIn, dimOut, 3, 3, 1, 1, 1, 1, 1, ConvolutionNormalization.Spectral));
@@ -235,11 +237,12 @@ internal sealed class StyleTtsResBlock2d<T>
 /// </summary>
 internal sealed class StyleTtsTrunk2d<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public StyleTtsTrunk2d(IEngine engine, List<LayerBase<T>> layers, int dimIn, int maxConvDim, int repeat = 4)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Input = StyleTtsOps.Own(layers, new NormedConv2DLayer<T>(1, dimIn, 3, 3, 1, 1, 1, 1, 1, ConvolutionNormalization.Spectral));
         int dim = dimIn;
         for (int i = 0; i < repeat; i++)
@@ -294,11 +297,12 @@ internal sealed class StyleTtsTrunk2d<T>
 /// style vector.</summary>
 internal sealed class StyleTtsStyleEncoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public StyleTtsStyleEncoder(IEngine engine, List<LayerBase<T>> layers, int dimIn, int styleDim, int maxConvDim)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Trunk = new StyleTtsTrunk2d<T>(engine, layers, dimIn, maxConvDim);
         Projection = StyleTtsOps.Own(layers, StyleTtsOps.Linear<T>(styleDim));
         StyleDim = styleDim;
@@ -327,11 +331,12 @@ internal sealed class StyleTtsStyleEncoder<T>
 /// normalized 1×1 conv to one logit, with every layer's output kept for feature matching.</summary>
 internal sealed class StyleTtsDiscriminator<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public StyleTtsDiscriminator(IEngine engine, List<LayerBase<T>> layers, int dimIn, int maxConvDim, int repeat = 4)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Trunk = new StyleTtsTrunk2d<T>(engine, layers, dimIn, maxConvDim, repeat);
         Logit = StyleTtsOps.Own(layers, new NormedConv2DLayer<T>(Trunk.OutputDim, 1, 1, 1, 1, 1, 0, 0, 1, ConvolutionNormalization.Spectral));
     }

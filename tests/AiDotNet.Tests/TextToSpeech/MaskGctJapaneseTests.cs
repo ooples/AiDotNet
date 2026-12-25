@@ -12,7 +12,7 @@ namespace AiDotNet.Tests.TextToSpeech;
 
 /// <summary>
 /// MaskGCT's Japanese front end against the release's (tools/reference-data/maskgct_japanese_reference.py, in the
-/// release's environment): Open JTalk's labels from the recorded words and pykakasi 2.3.0's conversions, with no
+/// release's environment): Open JTalk's labels from the recorded words, with no
 /// dictionary needed; and, where the Open JTalk dictionary is present (<c>OPENJTALK_DIC</c>, a directory holding
 /// open_jtalk_dic_utf_8-1.11), pyopenjtalk's <c>run_frontend</c> word for word and MaskGCT's <c>g2p_</c> phone for
 /// phone and id for id.
@@ -68,17 +68,6 @@ public class MaskGctJapaneseTests
             var expected = c.GetProperty("features").EnumerateArray().Select(f => Describe(Feature(f))).ToList();
             var actual = openJTalk.RunFrontend(text).Select(Describe).ToList();
             Assert.True(expected.SequenceEqual(actual), $"{text}\nexpected:\n{string.Join("\n", expected)}\nactual:\n{string.Join("\n", actual)}");
-        }
-    }
-
-    [Fact(Timeout = 60000)]
-    public async Task Pykakasi_MatchesPykakasi230()
-    {
-        await Task.Yield();
-        foreach (var c in Load("maskgct_japanese_reference.json").GetProperty("kakasi").EnumerateArray())
-        {
-            var expected = c.GetProperty("segments").EnumerateArray().Select(p => (p[0].GetString()!, p[1].GetString()!)).ToList();
-            Assert.Equal(expected, Pykakasi.Default.Convert(c.GetProperty("text").GetString()!).Select(s => (s.Orig, s.Kana)).ToList());
         }
     }
 

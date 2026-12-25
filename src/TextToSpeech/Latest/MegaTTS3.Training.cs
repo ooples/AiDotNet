@@ -1,3 +1,4 @@
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Models.Options;
@@ -82,7 +83,7 @@ public partial class MegaTTS3<T>
             int ws = o.FftSize;
             if (wav.Length % ws < ws - 1) Array.Resize(ref wav, wav.Length + ws - 1 - wav.Length % ws);
             Array.Resize(ref wav, wav.Length + 12000);
-            var (phones, tones, mel2ph) = Aligner.Align(Audio.Resampling.SoxrResampler.LibrosaResample(wav, o.SampleRate, 16000));
+            var (phones, tones, mel2ph) = Aligner.Align(AudioHelper<double>.ResampleSamples(wav, o.SampleRate, 16000));
             int frames = mel2ph.Length / VaeStride;
             var (mean, logVariance) = Vae.Encode(Wave(wav));
             if (mean.Shape[1] < frames) throw new ArgumentException("The recording's latent is shorter than its alignment.", nameof(sample));
@@ -123,9 +124,16 @@ public partial class MegaTTS3<T>
         int promptFrames = Math.Min(Math.Max((int)(fraction * frames), 0), frames - 1);
         bool dropSpeaker = random.NextDouble() < o.SpeakerDropProbability;
         bool dropText = dropSpeaker && random.NextDouble() < o.TextDropProbability;
-        double time = random.NextDouble();
+        double time = DrawFlowTime(random);
         var shape = new[] { 1, frames, o.LatentChannels };
         return new TrainingDraws(map, promptFrames, dropSpeaker, dropText, time, Gaussian(shape, random), Gaussian(shape, random));
+    }
+
+    /// <summary>The released <c>LogitNormalTrainingTimesteps</c>: the sigmoid of a standard normal draw.</summary>
+    internal static double DrawFlowTime(Random random)
+    {
+        double normal = Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
+        return 1.0 / (1.0 + Math.Exp(-normal));
     }
 
     /// <summary>The rectified-flow loss: the squared error between the predicted velocity and z₁ − z₀ at

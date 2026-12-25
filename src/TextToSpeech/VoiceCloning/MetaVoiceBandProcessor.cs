@@ -6,7 +6,8 @@ namespace AiDotNet.TextToSpeech.VoiceCloning;
 /// second-moment target statistic (which is not square-rooted).</summary>
 internal sealed class MetaVoiceBandProcessor<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly MetaVoiceBandFilters<T> _split;
     private readonly double _power;
     private readonly int _bands, _fitSamples;
@@ -18,7 +19,7 @@ internal sealed class MetaVoiceBandProcessor<T>
     {
         if (double.IsNaN(power) || double.IsInfinity(power) || bands < 2 || fitSamples <= 0)
             throw new ArgumentOutOfRangeException(nameof(power));
-        _engine = engine; _power = power; _bands = bands; _fitSamples = fitSamples;
+        _constructionEngine = engine; _power = power; _bands = bands; _fitSamples = fitSamples;
         _split = new MetaVoiceBandFilters<T>(engine, bands);
         _sum = new Tensor<T>(new[] { bands }); _squares = new Tensor<T>(new[] { bands }); _targetSquares = new Tensor<T>(new[] { bands });
     }

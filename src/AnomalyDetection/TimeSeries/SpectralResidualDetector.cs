@@ -61,6 +61,10 @@ public class SpectralResidualDetector<T> : AnomalyDetectorBase<T>
     // before it carry no version; their threshold was calibrated on the earlier saliency and is refused on load.
     private protected override int ScoringVersion => 1;
 
+    /// <inheritdoc/>
+    private protected override string? RetrainReason(int savedVersion) =>
+        "The series was padded with zeros before the transform, which adds a jump that is not in the data.";
+
     /// <summary>
     /// Creates a new Spectral Residual anomaly detector.
     /// </summary>

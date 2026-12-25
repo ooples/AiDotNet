@@ -49,6 +49,13 @@ public class MeloTextPipelineTests
             foreach (var s in language.Value.GetProperty("sentences").EnumerateArray())
             {
                 string text = s.GetProperty("text").GetString()!;
+                // Japanese needs katakana, and Spanish and French need text without digits.
+                if (lang == MeloLanguage.Japanese ? text.Normalize(System.Text.NormalizationForm.FormKC).Any(c => c is >= '0' and <= '9' or >= '\u3040' and <= '\u309F' or >= '\u4E00' and <= '\u9FFF')
+                    : lang is MeloLanguage.Spanish or MeloLanguage.French && text.Any(char.IsDigit))
+                {
+                    Assert.Throws<NotSupportedException>(() => MeloTextPipeline.Prepare(lang, text));
+                    continue;
+                }
                 var prepared = MeloTextPipeline.Prepare(lang, text);
                 Assert.Equal(s.GetProperty("normalized").GetString(), prepared.Normalized);
                 Assert.Equal(Join(s.GetProperty("symbols")), string.Join(" ", prepared.Symbols));

@@ -784,7 +784,7 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>
     {
         unchecked
         {
-            ulong mixed = (ulong)(uint)(_seed ?? _unseededDrawBase) * 0x9E3779B97F4A7C15UL ^ (ulong)draw * 0xBF58476D1CE4E5B9UL;
+            ulong mixed = (ulong)(uint)(_seed ?? UsedSeed ?? _unseededDrawBase) * 0x9E3779B97F4A7C15UL ^ (ulong)draw * 0xBF58476D1CE4E5B9UL;
             mixed ^= mixed >> 31;
             mixed *= 0x94D049BB133111EBUL;
             mixed ^= mixed >> 29;

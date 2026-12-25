@@ -11,9 +11,9 @@ namespace AiDotNet.CausalDiscovery;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A causal graph stores a weighted adjacency matrix and, for every ordered pair (i, j) with a nonzero
-/// weight at [i, j], the endpoint marks of the edge recorded there (<see cref="EdgeEndpoint"/>): the mark at
-/// i and the mark at j. A directed edge i -&gt; j (Tail at i, Arrow at j) is recorded at [i, j] only, so the
+/// A causal graph stores a weighted adjacency matrix and the endpoint marks of each edge
+/// (<see cref="EdgeEndpoint"/>). The marks record which edges exist even when a nonlinear relationship
+/// has zero linear slope. A directed edge i -&gt; j (Tail at i, Arrow at j) is recorded at [i, j] only, so the
 /// two directions of a pair are independent: i -&gt; j together with j -&gt; i is an exact directed 2-cycle
 /// (feedback). Every other edge (undirected i — j with Tail at both ends, bidirected i &lt;-&gt; j for a
 /// latent common cause, and the Circle edges of a PAG) is one edge recorded at both [i, j] and [j, i] as
@@ -46,7 +46,8 @@ public class CausalGraph<T>
     /// Gets the weighted adjacency matrix where entry [i,j] represents the causal effect from variable i to variable j.
     /// </summary>
     /// <remarks>
-    /// <para>A non-zero entry at [i,j] means there is a directed edge from variable i to variable j.</para>
+    /// <para>Use <see cref="HasEdge"/> to distinguish an absent edge from an edge with zero weight.
+    /// Use <see cref="GetEndpoints"/> to inspect its direction.</para>
     /// </remarks>
     public Matrix<T> AdjacencyMatrix { get; }
 
@@ -81,15 +82,14 @@ public class CausalGraph<T>
     /// <param name="sourceMarks">
     /// [d x d] marks at i of the edge recorded at [i, j]; give it together with <paramref name="targetMarks"/>.
     /// When both are null, every nonzero off-diagonal weight [i, j] is the directed edge i -&gt; j, so nonzero
-    /// weights in both directions are a directed 2-cycle (undirected edges must be marked explicitly).
+    /// weights in both directions are a directed 2-cycle. Explicit marks can also represent zero-weight edges.
     /// </param>
     /// <param name="targetMarks">[d x d] marks at j of the edge recorded at [i, j].</param>
     /// <exception cref="ArgumentException">
     /// Thrown when the matrix is not square, the names don't match the dimension, or the marks are invalid:
     /// only one of the two mark matrices is given; a mark matrix is not [d x d]; a diagonal entry is marked;
     /// an entry has a mark at only one end; an entry is (Arrow, Tail) (record that edge at [j, i] instead);
-    /// a non-directed edge at [i, j] is not mirrored at [j, i]; a directed edge has a zero weight; a nonzero
-    /// weight has no marks; or a non-directed edge has zero weight in both directions.
+    /// a non-directed edge at [i, j] is not mirrored at [j, i]; or a nonzero off-diagonal weight has no marks.
     /// </exception>
     [JsonConstructor]
     public CausalGraph(Matrix<T> adjacencyMatrix, string[] featureNames,
@@ -209,10 +209,10 @@ public class CausalGraph<T>
     /// Adds or replaces the directed edge from -&gt; to with weight <paramref name="weight"/>. A non-directed
     /// edge between the two variables is removed; a directed edge to -&gt; from is kept, which makes a 2-cycle.
     /// </summary>
-    /// <exception cref="ArgumentException">When from equals to or the weight is zero.</exception>
+    /// <exception cref="ArgumentException">When from equals to.</exception>
     public void SetDirectedEdge(int from, int to, T weight)
     {
-        ValidateEdgeUpdate(from, to, weight);
+        ValidateEdgeUpdate(from, to);
         if (!IsDirectedSlot(from, to) && _sourceMarks[from, to] != EdgeEndpoint.None)
             ClearSlots(from, to);
         AdjacencyMatrix[from, to] = weight;
@@ -224,10 +224,10 @@ public class CausalGraph<T>
     /// Sets the edge between <paramref name="i"/> and <paramref name="j"/> to an undirected edge with weight
     /// <paramref name="weight"/> in both directions, replacing any edges between them.
     /// </summary>
-    /// <exception cref="ArgumentException">When i equals j or the weight is zero.</exception>
+    /// <exception cref="ArgumentException">When i equals j.</exception>
     public void SetUndirectedEdge(int i, int j, T weight)
     {
-        ValidateEdgeUpdate(i, j, weight);
+        ValidateEdgeUpdate(i, j);
         AdjacencyMatrix[i, j] = weight;
         AdjacencyMatrix[j, i] = weight;
         _sourceMarks[i, j] = EdgeEndpoint.Tail;
@@ -384,7 +384,7 @@ public class CausalGraph<T>
     /// </summary>
     /// <param name="fromIndex">Source variable index.</param>
     /// <param name="toIndex">Target variable index.</param>
-    /// <returns>The edge weight, or zero if no edge exists.</returns>
+    /// <returns>The edge weight, or zero if no edge exists. Use <see cref="HasEdge"/> to distinguish the two.</returns>
     public T GetEdgeWeight(int fromIndex, int toIndex)
     {
         ValidateIndex(fromIndex);
@@ -401,14 +401,14 @@ public class CausalGraph<T>
     }
 
     /// <summary>
-    /// Returns whether the weight recorded from one variable to another is nonzero: a directed edge
-    /// from -&gt; to, or a non-directed (undirected, bidirected or PAG) edge between them.
+    /// Returns whether a directed edge from -&gt; to or a non-directed edge between them is recorded,
+    /// including edges with zero weight. Diagonal entries have no marks and are reported only when nonzero.
     /// </summary>
     public bool HasEdge(int fromIndex, int toIndex)
     {
         ValidateIndex(fromIndex);
         ValidateIndex(toIndex);
-        return !IsZero(AdjacencyMatrix[fromIndex, toIndex]);
+        return HasEdgeAt(fromIndex, toIndex);
     }
 
     /// <summary>
@@ -439,20 +439,25 @@ public class CausalGraph<T>
     /// <summary>
     /// Gets all edges in the graph as (from, to, weight) tuples, optionally filtered by minimum weight.
     /// </summary>
-    /// <param name="minAbsWeight">Minimum absolute weight to include an edge. Default: 0 (all non-zero edges).</param>
+    /// <param name="minAbsWeight">A positive threshold keeps only weights whose magnitude exceeds it.
+    /// The default of zero includes every recorded edge.</param>
     /// <returns>List of (from, to, weight) tuples.</returns>
     public List<(int From, int To, T Weight)> GetEdges(double minAbsWeight = 0.0)
     {
         var edges = new List<(int From, int To, T Weight)>();
-        var flat = Tensor<T>.FromMatrix(AdjacencyMatrix).Reshape(new[] { NumVariables * NumVariables });
-        var kept = Engine.TensorGreaterThan(Engine.TensorAbs(flat), _numOps.FromDouble(minAbsWeight));
-        int[] positions = Engine.TensorNonzero(kept).ToArray();
+        int[] positions = EdgePositions().ToArray();
         if (positions.Length == 0)
             return edges;
 
-        T[] weights = Engine.TensorIndexSelect(flat, new Tensor<int>(positions, new[] { positions.Length }), 0).ToArray();
+        var flat = Tensor<T>.FromMatrix(AdjacencyMatrix).Reshape(new[] { NumVariables * NumVariables });
+        var selected = Engine.TensorIndexSelect(flat, new Tensor<int>(positions, new[] { positions.Length }), 0);
+        var kept = minAbsWeight > 0
+            ? Engine.TensorGreaterThan(Engine.TensorAbs(selected), _numOps.FromDouble(minAbsWeight)).ToArray()
+            : null;
+        T[] weights = selected.ToArray();
         for (int e = 0; e < positions.Length; e++)
         {
+            if (kept is not null && IsZero(kept[e])) continue;
             edges.Add((positions[e] / NumVariables, positions[e] % NumVariables, weights[e]));
         }
 
@@ -487,16 +492,10 @@ public class CausalGraph<T>
     }
 
     /// <summary>
-    /// Gets the number of nonzero weights in the adjacency matrix (an undirected edge counts in both directions).
+    /// Gets the number of recorded edges, including zero-weight edges. Mirrored edges count in both directions.
     /// </summary>
     [JsonIgnore]
-    public int EdgeCount
-    {
-        get
-        {
-            return Engine.TensorCountNonzero(Tensor<T>.FromMatrix(AdjacencyMatrix));
-        }
-    }
+    public int EdgeCount => EdgePositions().Count();
 
     /// <summary>
     /// Gets the density of the graph (fraction of possible edges that exist).
@@ -538,8 +537,8 @@ public class CausalGraph<T>
     /// <exception cref="InvalidOperationException">
     /// If the graph has undirected, bidirected or PAG edges (<see cref="Kind"/> is Cpdag, Admg or Pag): the
     /// effect of an intervention is not determined by such a graph. Orient the edges first, for example with
-    /// <see cref="SetDirectedEdge(int, int, T)"/>. A <see cref="CausalGraphKind.Cyclic"/> graph uses a
-    /// regression fallback.
+    /// <see cref="SetDirectedEdge(int, int, T)"/>. Also if the graph has a directed cycle, or is the summary of a
+    /// time-lagged graph, whose weights relate different points in time.
     /// </exception>
     public InterventionalDistribution<T> ComputeInterventionalDistribution(
         int interventionVariable, T interventionValue,
@@ -547,8 +546,13 @@ public class CausalGraph<T>
     {
         ValidateIndex(interventionVariable);
         ValidateIndex(targetVariable);
-        if (Kind != CausalGraphKind.Cyclic)
-            RequireDagKind("used to compute an interventional distribution");
+        if (IsLaggedSummary)
+        {
+            throw new InvalidOperationException(
+                "The summary of a time-lagged graph has no same-time effects to compute an interventional distribution from.");
+        }
+
+        RequireDagKind("used to compute an interventional distribution");
 
         if (observationalData.Columns != NumVariables)
         {
@@ -561,28 +565,20 @@ public class CausalGraph<T>
         int d = NumVariables;
 
         // Get topological order for forward propagation
-        var topoOrder = DirectedTopologicalOrder();
-        if (topoOrder is null)
-        {
-            // Graph has cycles — fall back to simple linear regression estimate
-            return ComputeInterventionalFallback(
-                interventionVariable, interventionValue, targetVariable, observationalData);
-        }
+        var topoOrder = TopologicalSort();
 
         // Compute observational mean of target for ACE calculation
         var data = Tensor<T>.FromMatrix(observationalData);
         T obsTargetMean = Engine.TensorMean(Engine.TensorSliceAxis(data, 1, targetVariable));
 
-        // Edge weights whose magnitude exceeds 1e-10; the diagonal is excluded when computing noise.
+        // The diagonal holds no edges.
         var weights = Tensor<T>.FromMatrix(AdjacencyMatrix);
-        var significant = Engine.TensorGreaterThan(Engine.TensorAbs(weights), _numOps.FromDouble(1e-10));
-        var activeWeights = Engine.TensorWhere(significant, weights, Engine.TensorZerosLike(weights));
         var offDiagonal = Engine.TensorSubtract(Engine.TensorOnesLike(weights), Engine.TensorEye<T>(d));
-        var noiseWeights = Engine.TensorMultiply(activeWeights, offDiagonal);
+        var activeWeights = Engine.TensorMultiply(weights, offDiagonal);
 
         // Pre-compute residuals (noise) for each variable using observational data:
         // ε_j = X_j - Σ_{i≠j} W[i,j] * X_i for every sample at once.
-        var residuals = Engine.TensorSubtract(data, Engine.TensorMatMul(data, noiseWeights)).ToMatrix();
+        var residuals = Engine.TensorSubtract(data, Engine.TensorMatMul(data, activeWeights)).ToMatrix();
 
         // Simulate the intervention for all samples together: start from the observational values,
         // force the intervention variable, then propagate forward in topological order.
@@ -647,43 +643,81 @@ public class CausalGraph<T>
     }
 
     /// <summary>
-    /// Fallback for computing interventional distribution when the graph is not a DAG.
-    /// Uses simple linear regression of target on intervention variable.
+    /// Tests the main assumption of linear methods such as LiNGAM: that what each variable's parents leave unexplained is
+    /// independent of what the other variables' parents leave unexplained.
     /// </summary>
-    private InterventionalDistribution<T> ComputeInterventionalFallback(
-        int interventionVariable, T interventionValue,
-        int targetVariable, Matrix<T> observationalData)
+    /// <param name="data">The samples, one column per variable of the graph, in the units the graph was found in.</param>
+    /// <returns>
+    /// The p-value of a kernel independence test (HSIC) for every pair of variables, and 0 on the diagonal. A small value
+    /// speaks against independence: a hidden common cause, a wrong edge or an effect that is not linear.
+    /// </returns>
+    /// <exception cref="InvalidOperationException">
+    /// The graph has edges without a direction, or it is a summary over time lags, so its weights are not the effects in one
+    /// linear equation per variable.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// The number of columns differs from the graph, there are fewer than 6 samples, or a value is not finite.
+    /// </exception>
+    /// <remarks>
+    /// <para>
+    /// The weights must be linear effects. Methods whose weights mean something else, such as strengths of nonlinear
+    /// effects, don't fit this test. The time grows with the square of the number of samples.
+    /// </para>
+    /// </remarks>
+    public Matrix<T> GetErrorIndependencePValues(Matrix<T> data)
     {
-        var data = Tensor<T>.FromMatrix(observationalData);
-        var x = Engine.TensorSliceAxis(data, 1, interventionVariable);
-        var y = Engine.TensorSliceAxis(data, 1, targetVariable);
+        Guard.NotNull(data);
+        int n = data.Rows, d = NumVariables;
+        if (IsLaggedSummary)
+            throw new InvalidOperationException("The weights of a summary over time lags are not the effects within one time step.");
+        if (data.Columns != d)
+            throw new ArgumentException($"The graph has {d} variables, but the data have {data.Columns} columns.", nameof(data));
+        if (n < HsicTest.MinimumSamples)
+            throw new ArgumentException($"The test needs at least {HsicTest.MinimumSamples} samples, got {n}.", nameof(data));
 
-        // Simple OLS: target = a + b * intervention + noise, with the slope from the centered
-        // moments sum(dx dy) / (sum(dx^2) + 1e-10). Centering first avoids the cancellation of
-        // sum(x^2) - n mean(x)^2 when the intervention variable has a large mean.
-        T mx = Engine.TensorMean(x), my = Engine.TensorMean(y);
-        var dx = Engine.TensorSubtractScalar(x, mx);
-        var dy = Engine.TensorSubtractScalar(y, my);
-        T b = _numOps.Divide(
-            Engine.TensorSum(Engine.TensorMultiply(dx, dy)),
-            _numOps.Add(Engine.TensorSum(Engine.TensorSquare(dx)), _numOps.FromDouble(1e-10)));
-        T a = _numOps.Subtract(my, _numOps.Multiply(b, mx));
+        double[] values = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data));
+        if (values.Any(v => double.IsNaN(v) || double.IsInfinity(v)))
+            throw new ArgumentException("Data must be finite.", nameof(data));
+        double[] weights = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(AdjacencyMatrix));
+        var kernels = new HsicTest.Kernel[d];
+        for (int j = 0; j < d; j++)
+        {
+            var error = new double[n];
+            for (int i = 0; i < n; i++) error[i] = values[(i * d) + j];
+            for (int source = 0; source < d; source++)
+            {
+                if (source == j) continue;
+                double weight = weights[(source * d) + j];
+                if (weight == 0) continue;
+                if (_sourceMarks[source, j] != EdgeEndpoint.Tail || _targetMarks[source, j] != EdgeEndpoint.Arrow)
+                    throw new InvalidOperationException($"The edge between {FeatureNames[source]} and {FeatureNames[j]} has no direction.");
+                for (int i = 0; i < n; i++) error[i] -= weight * values[(i * d) + source];
+            }
 
-        // Generate interventional samples using the regression residuals:
-        // sample = a + b * value + (y - (a + b * x))
-        var yPred = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(x, b), a);
-        var noise = Engine.TensorSubtract(y, yPred);
-        T intervened = _numOps.Add(a, _numOps.Multiply(b, interventionValue));
-        var samples = Engine.TensorAddScalar(noise, intervened).Cast<double>().ToArray();
+            if (error.Any(v => double.IsNaN(v) || double.IsInfinity(v)))
+                throw new InvalidOperationException($"Non-finite residuals for {FeatureNames[j]}. Check the edge weights and data scale.");
+            kernels[j] = new HsicTest.Kernel(error);
+        }
 
-        return new InterventionalDistribution<T>(
-            interventionVariableIndex: interventionVariable,
-            interventionVariableName: FeatureNames[interventionVariable],
-            interventionValue: interventionValue,
-            targetVariableIndex: targetVariable,
-            targetVariableName: FeatureNames[targetVariable],
-            samples: samples,
-            observationalMean: _numOps.ToDouble(my));
+        var pValues = new double[d * d];
+        for (int a = 0; a < d; a++)
+            for (int b = a + 1; b < d; b++)
+                pValues[(a * d) + b] = pValues[(b * d) + a] = HsicTest.PValue(kernels[a], kernels[b]);
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(pValues), new[] { d, d }).ToMatrix();
+    }
+
+    /// <summary>Whether the weights summarize a time-lagged graph instead of relating values of the same time.</summary>
+    [JsonProperty("LaggedSummary")]
+    internal bool IsLaggedSummary { get; set; }
+
+    private bool HasEdgeAt(int from, int to)
+        => from == to ? !IsZero(AdjacencyMatrix[from, to]) : _sourceMarks[from, to] != EdgeEndpoint.None;
+
+    private IEnumerable<int> EdgePositions()
+    {
+        for (int i = 0; i < NumVariables; i++)
+            for (int j = 0; j < NumVariables; j++)
+                if (HasEdgeAt(i, j)) yield return i * NumVariables + j;
     }
 
     private bool IsZero(T value)
@@ -826,12 +860,7 @@ public class CausalGraph<T>
                         nameof(source));
                 }
 
-                if (atI == EdgeEndpoint.Tail && atJ == EdgeEndpoint.Arrow)
-                {
-                    if (!weights[i * d + j])
-                        throw new ArgumentException($"The directed edge {i} -> {j} has a zero weight.", nameof(source));
-                    continue;
-                }
+                if (atI == EdgeEndpoint.Tail && atJ == EdgeEndpoint.Arrow) continue;
 
                 // A non-directed edge is one edge recorded at both [i, j] and [j, i] as mirror images.
                 if (source[j, i] != atJ || target[j, i] != atI)
@@ -839,19 +868,15 @@ public class CausalGraph<T>
                     throw new ArgumentException(
                         $"The non-directed edge at [{i}, {j}] must be mirrored at [{j}, {i}].", nameof(source));
                 }
-
-                if (!weights[i * d + j] && !weights[j * d + i])
-                    throw new ArgumentException($"The edge between {i} and {j} has zero weight in both directions.", nameof(source));
             }
         }
     }
 
-    private void ValidateEdgeUpdate(int a, int b, T weight)
+    private void ValidateEdgeUpdate(int a, int b)
     {
         ValidateIndex(a);
         ValidateIndex(b);
         if (a == b) throw new ArgumentException("An edge needs two different variables.", nameof(b));
-        if (IsZero(weight)) throw new ArgumentException("An edge weight must be nonzero.", nameof(weight));
     }
 
     private int GetIndex(string variableName)

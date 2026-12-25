@@ -207,8 +207,8 @@ public partial class VideoMAE<T> : NeuralNetworkBase<T>
         _options = options ?? new VideoMAEOptions();
         _options.Validate();
         Options = _options;
-        if (_options.Seed.HasValue)
-            _random = RandomHelper.CreateSeededRandom(_options.Seed.Value);
+        if ((_options.Seed ?? UsedSeed) is int seed)
+            _random = RandomHelper.CreateSeededRandom(seed);
 
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 224;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 224;

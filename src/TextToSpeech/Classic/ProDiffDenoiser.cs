@@ -1,3 +1,5 @@
+using AiDotNet.ModelLoading;
+using AiDotNet.TextToSpeech.CodecBased;
 using System.Collections.Generic;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Interfaces;
@@ -17,9 +19,11 @@ namespace AiDotNet.TextToSpeech.Classic;
 internal sealed class ProDiffDenoiser<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly int _channels;
+    private readonly int _melChannels;
     private readonly KaimingConv1DLayer<T> _inputProjection;
     private readonly DenseLayer<T> _stepMlp1;
     private readonly DenseLayer<T> _stepMlp2;
@@ -29,18 +33,29 @@ internal sealed class ProDiffDenoiser<T>
 
     public ProDiffDenoiser(IEngine engine, int melChannels, int conditionChannels, int channels, int layers, int dilationCycle)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _channels = channels;
+        _melChannels = melChannels;
         IActivationFunction<T> identity = new IdentityActivation<T>();
+        // These projections consume the diffusion step, independently of the
+        // convolution immediately before them in the flat parameter walk. Resolve
+        // their widths before a fresh student imports a trained teacher's vector.
+        DenseLayer<T> StepProjection(int inputs, int outputs)
+        {
+            var projection = Add(new DenseLayer<T>(outputs, identity));
+            projection.ResolveShapesOnly(new[] { 1, inputs });
+            return projection;
+        }
+
         _inputProjection = Add(new KaimingConv1DLayer<T>(melChannels, channels, 1, 1, 0, false));
-        _stepMlp1 = Add(new DenseLayer<T>(4 * channels, identity));
-        _stepMlp2 = Add(new DenseLayer<T>(channels, identity));
+        _stepMlp1 = StepProjection(channels, 4 * channels);
+        _stepMlp2 = StepProjection(4 * channels, channels);
         for (int i = 0; i < layers; i++)
         {
             int dilation = 1 << (i % Math.Max(1, dilationCycle));
             _blocks.Add((
                 Add(new KaimingConv1DLayer<T>(channels, 2 * channels, 3, 1, dilation, false, dilation)),
-                Add(new DenseLayer<T>(channels, identity)),
+                StepProjection(channels, channels),
                 Add(new KaimingConv1DLayer<T>(conditionChannels, 2 * channels, 1, 1, 0, false)),
                 Add(new KaimingConv1DLayer<T>(channels, 2 * channels, 1, 1, 0, false))));
         }
@@ -84,6 +99,29 @@ internal sealed class ProDiffDenoiser<T>
         var summed = _engine.TensorMultiplyScalar(skip!, NumOps.FromDouble(1.0 / Math.Sqrt(_blocks.Count)));
         var result = _outputProjection.Forward(_engine.ReLU(_skipProjection.Forward(summed)));      // [1, mel, frames]
         return _engine.TensorTranspose(_engine.Reshape(result, new[] { result.Shape[1], frames }));
+    }
+
+    /// <summary>Loads the released denoiser's weights, named as in the reference's <c>DiffNet</c>.</summary>
+    internal void LoadTorchWeights(TorchTensorSource source, string prefix = "")
+    {
+        void Convolution(KaimingConv1DLayer<T> layer, string name) => layer.LoadTorch(source, prefix + name + ".weight", prefix + name + ".bias");
+        void Linear(DenseLayer<T> layer, string name, int inputs, int outputs)
+            => TorchParameters.Linear(_engine, layer, inputs, outputs, source, prefix + name + ".weight", prefix + name + ".bias");
+
+        Convolution(_inputProjection, "input_projection");
+        Linear(_stepMlp1, "mlp.0", _channels, 4 * _channels);
+        Linear(_stepMlp2, "mlp.2", 4 * _channels, _channels);
+        for (int i = 0; i < _blocks.Count; i++)
+        {
+            string name = $"residual_layers.{i}.";
+            Convolution(_blocks[i].Dilated, name + "dilated_conv");
+            Linear(_blocks[i].Step, name + "diffusion_projection", _channels, _channels);
+            Convolution(_blocks[i].Condition, name + "conditioner_projection");
+            Convolution(_blocks[i].Output, name + "output_projection");
+        }
+        Convolution(_skipProjection, "skip_projection");
+        _outputProjection.LoadTorchWeights(source, prefix + "output_projection.weight", new[] { _melChannels, _channels, 1 },
+            prefix + "output_projection.bias");
     }
 
     private Tensor<T> ChannelsFirst(Tensor<T> rows)

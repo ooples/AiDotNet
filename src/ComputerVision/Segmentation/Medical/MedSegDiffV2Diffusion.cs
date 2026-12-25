@@ -38,7 +38,8 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
     /// a final beta of 1 empties <c>alphas_cumprod</c>, so the x0 prediction divides by zero: the last beta must stay below 1.
     /// </summary>
     internal const int MinimumSteps = 21;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly double[] _sqrtAlphasCumprod, _sqrtOneMinusAlphasCumprod, _sqrtRecip, _sqrtRecipMinusOne;
     private readonly double[] _posteriorCoef1, _posteriorCoef2, _posteriorLogVarianceClipped, _logBetas;
 
@@ -47,7 +48,7 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
     {
         if (steps < MinimumSteps)
             throw new ArgumentOutOfRangeException(nameof(steps), $"The linear schedule needs at least {MinimumSteps} steps (its last beta is 20 / steps).");
-        _engine = engine;
+        _constructionEngine = engine;
         Network = network ?? throw new ArgumentNullException(nameof(network));
         Steps = steps;
         // get_named_beta_schedule("linear", steps): the 1000-step range scaled to the step count.
@@ -300,7 +301,8 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
         return new Tensor<double>(values, shape).Cast<T>();
     }
 
-    // approx_standard_normal_cdf: 0.5 (1 + tanh(sqrt(2 / pi) (x + 0.044715 x^3))).
+    // approx_standard_normal_cdf: 0.5 (1 + tanh(sqrt(2 / pi) (x + 0.044715 x^3))). The official MedSegDiff code (MIT) trains
+    // with this approximation, so the exact distribution would give a different loss.
     private Tensor<T> ApproximateNormalCdf(Tensor<T> x)
     {
         var cubic = _engine.TensorMultiply(_engine.TensorMultiply(x, x), x);

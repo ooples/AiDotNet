@@ -117,7 +117,8 @@ public partial class VFIformer<T> : FrameInterpolationBase<T>, ITrainingObjectiv
             throw new ArgumentOutOfRangeException(nameof(options), "VFIformer needs three even flow widths, positive widths, an even embedding divisible by the heads, a window that is a multiple of 4, four positive depths and two cross-scale flags per scale.");
         if (o.LearningRate <= 0 || o.WeightDecay < 0 || o.WarmupSteps < 0 || o.TotalSteps <= o.WarmupSteps || o.L1Weight < 0 || o.TernaryWeight < 0 || o.FlowWeight < 0)
             throw new ArgumentOutOfRangeException(nameof(options), "The training settings must be valid.");
-        _dropRandom = o.Seed.HasValue ? RandomHelper.CreateSeededRandom(o.Seed.Value) : RandomHelper.CreateSecureRandom();
+        // Without a seed in the options, the drop path follows the seed the model reports, so training is reproducible.
+        _dropRandom = (o.Seed ?? UsedSeed) is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
         _useNativeMode = true;
         SupportsArbitraryTimestep = false;
         InitializeLayers();

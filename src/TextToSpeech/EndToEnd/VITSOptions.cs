@@ -25,6 +25,7 @@ public class VITSOptions : VitsModelOptions
     /// <summary>Creates the paper's configuration.</summary>
     public VITSOptions()
     {
+        VocabSize = 178; // the 178 symbols of jaywalnut310/vits
         AddBlank = true;
     }
 

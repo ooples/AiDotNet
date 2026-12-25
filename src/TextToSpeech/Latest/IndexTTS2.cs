@@ -2,7 +2,6 @@ using System.Runtime.CompilerServices;
 using AiDotNet.Attributes;
 using AiDotNet.Audio.Features;
 using AiDotNet.Audio.Foundations;
-using AiDotNet.Audio.Resampling;
 using AiDotNet.Audio.Speaker;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -89,7 +88,6 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
     private CamPlusPlusEncoder<T>? _speakerEncoder;
     private BigVganGenerator<T>? _vocoder;
     private DenseLayer<T>? _speakerClassifier;
-    private IndexTtsTextToEmotion<T>? _t2e;
 
     private readonly List<LayerBase<T>> _semanticModelLayers = new();
     private readonly List<LayerBase<T>> _semanticCodecLayers = new();
@@ -97,7 +95,11 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
     private readonly List<LayerBase<T>> _s2melLayers = new();
     private readonly List<LayerBase<T>> _speakerEncoderLayers = new();
     private readonly List<LayerBase<T>> _classifierLayers = new();
+
+    // Every saved IndexTTS2 names these two layer groups, and loading refuses a group the model does not declare. They stay
+    // empty here; a model saved with a text-to-emotion model keeps its layers when it is loaded and saved again.
     private readonly List<LayerBase<T>> _t2eLayers = new();
+    private List<LayerBase<T>>? _trainingAdapter;
 
     private IndexTtsTokenizer? _tokenizer;
     private KaldiFbank<T>? _fbank;
@@ -252,7 +254,7 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
         public Tensor<T> Style = null!;            // CAM++ [style]
         public double[] Samples = null!;           // the cut recording at its own rate
         public int SampleRate;
-        public Tensor<T>? EmotionFeatures;         // the recording read as a style prompt (librosa's 16 kHz load)
+        public Tensor<T>? EmotionFeatures;         // the recording read as a style prompt (at 16 kHz)
     }
 
     private readonly ConditionalWeakTable<TtsVoice<T>, PromptInfo> _prompts = new();
@@ -269,9 +271,6 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
 
     /// <summary>Segment waveforms joined as long-form synthesis joins them.</summary>
     internal double[] JoinSegments(List<double[]> waves) => Join(waves);
-
-    /// <summary>The text-to-emotion model's raw answer for <paramref name="text"/>, before parsing.</summary>
-    internal string EmotionAnswer(string text) => TextToEmotion().Answer(text, _options.EmotionMaxTokens);
 
     private double[] Cut(double[] samples, int sampleRate)
     {
@@ -375,17 +374,19 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
     /// they mix the emotion table's vectors and override the emotion reference.</summary>
     public double[]? EmotionWeights { get; set; }
 
-    /// <summary>A sentence whose emotion the text-to-emotion model reads into weights (<c>use_emo_text</c>).</summary>
+    /// <summary>A sentence whose emotion the text-to-emotion model reads into weights (<c>use_emo_text</c>). That model is not
+    /// available in this version: synthesis with a text set throws a <see cref="NotSupportedException"/>. Use
+    /// <see cref="EmotionWeights"/> or <see cref="EmotionReference"/>.</summary>
     public string? EmotionText { get; set; }
 
     private Tensor<T>? _emotionCacheAudio;
     private Tensor<T>? _emotionCacheFeatures;
 
-    // The release reads a style prompt with librosa at 16 kHz (soxr_hq), cut to 15 seconds — the speaker's recording too
+    // The release reads a style prompt at 16 kHz, cut to 15 seconds — the speaker's recording too
     // when no other is given, unlike the speaker prompt's torchaudio resampling.
     private Tensor<T> StyleFeatures(double[] samples, int sampleRate)
     {
-        var audio16k = sampleRate == _options.SemanticSampleRate ? samples : SoxrResampler.LibrosaResample(samples, sampleRate, _options.SemanticSampleRate);
+        var audio16k = sampleRate == _options.SemanticSampleRate ? samples : AudioHelper<double>.ResampleSamples(samples, sampleRate, _options.SemanticSampleRate);
         return SemanticFeatures(Cut(audio16k, _options.SemanticSampleRate));
     }
 
@@ -406,7 +407,7 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
         var o = _options;
         var prompt = Prompt(voice);
         double[]? weights = EmotionWeights;
-        if (EmotionText is { } text) weights = TextToEmotion().Scores(text, o.EmotionMaxTokens);
+        if (EmotionText is not null) throw NoTextToEmotion();
         double alpha = EmotionAlpha;
         if (weights is not null)
         {
@@ -518,26 +519,9 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
         return new Tensor<double>(flat, new[] { rows.Length, width }).Cast<T>();
     }
 
-    private IndexTtsTextToEmotion<T> TextToEmotion()
-    {
-        if (_t2e is not null) return _t2e;
-        var o = _options;
-        var tokenizer = o.EmotionModelPath is { } dir && File.Exists(Path.Combine(dir, "tokenizer.json"))
-            ? OuteTTSTokenizers.FromFile(Path.Combine(dir, "tokenizer.json")) : OuteTTSTokenizers.Qwen3;
-        // Built after construction: draw layer seeds from this model's own construction sequence, not whatever the thread holds
-        BuildFromConstructionSequence(() => _t2e = new IndexTtsTextToEmotion<T>(Engine, _t2eLayers, EmotionConfiguration(o), tokenizer,
-            o.EmotionLabels, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(o.TrainingSeed + 11)));
-        ComponentLayers.AddRange(_t2eLayers);
-        if (o.EmotionModelPath is { } path && File.Exists(Path.Combine(path, "model.safetensors"))) LoadTextToEmotionState(_t2e!, path);
-        return _t2e!;
-    }
-
-    internal static LlamaConfiguration EmotionConfiguration(IndexTTS2Options o) => new()
-    {
-        VocabSize = o.EmotionVocabulary, Hidden = o.EmotionHidden, Layers = o.EmotionLayers, Heads = o.EmotionHeads,
-        KeyValueHeads = o.EmotionKeyValueHeads, HeadDim = o.EmotionHeadDim, Intermediate = o.EmotionIntermediate, RmsEpsilon = 1e-6,
-        RopeTheta = 1e6, QueryKeyNorm = true, TieWordEmbeddings = true, LoraRank = o.EmotionLoraRank, LoraAlpha = 2.0 * o.EmotionLoraRank, LoraDropout = 0,
-    };
+    private NotSupportedException NoTextToEmotion() => UnavailableTextStep.Error(
+        $"IndexTTS2's text-to-emotion model (EmotionModelPath '{_options.EmotionModelPath}')",
+        "Set EmotionWeights or EmotionReference instead of EmotionText.");
 
     // ---------------------------------------------------------------- synthesis
 

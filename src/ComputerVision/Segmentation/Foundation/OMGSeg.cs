@@ -377,7 +377,8 @@ internal sealed class OMGSegNetwork<T>
     /// <summary>The fixed logit scale <c>exp(log(1 / 0.01))</c>.</summary>
     internal const double LogitScale = 100.0;
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly LayerNormalizationLayer<T> _poolNorm;
     private readonly DenseLayer<T> _poolProjection;
     private readonly DenseLayer<T> _class1;
@@ -387,7 +388,7 @@ internal sealed class OMGSegNetwork<T>
     public OMGSegNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration, int textDim, Random random,
         Common.IMultiScaleBackbone<T>? suppliedBackbone = null)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Image = new Common.Mask2FormerNetwork<T>(engine, layers, configuration, random, suppliedBackbone);
         if (Image.Backbone is Common.ConvNeXtMultiScaleBackbone<T> convNeXt) convNeXt.InitializeLayerScale(1e-6);
         int d = configuration.Dim;
@@ -423,6 +424,8 @@ internal sealed class OMGSegNetwork<T>
         int k = ClassEmbeddings.Shape[1] - 1, e = ClassEmbeddings.Shape[0];
         if (embeddings.Rank != 2 || embeddings.Shape[0] != k || embeddings.Shape[1] != e)
             throw new ArgumentException($"Expected class text embeddings [{k}, {e}].", nameof(embeddings));
+        // Class embeddings are part of the model and outlive the caller's training arena.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var normalized = Common.MaskClassificationOps.NormalizeAxis(embeddings, 1);
         ClassEmbeddings = _engine.TensorConcatenate(new[] { _engine.TensorTranspose(normalized), new Tensor<T>(new[] { e, 1 }) }, 1);
     }
@@ -468,6 +471,8 @@ internal sealed class OMGSegNetwork<T>
     internal static Tensor<T> FixedClassEmbeddings(int classes, int dim, Random random)
     {
         var engine = AiDotNetEngine.Current;
+        // Class embeddings are part of the model and outlive the caller's training arena.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var columns = Common.TextEmbeddingClassifier.FixedUnitColumns<T>(classes, dim, random);
         return engine.TensorConcatenate(new[] { columns, new Tensor<T>(new[] { dim, 1 }) }, 1);       // zero background column
     }

@@ -66,8 +66,10 @@ public class DEVAOptions : SegmentationModelOptions
     /// image-level pixel and query decoders (the propagation model keeps its own encoders)
     /// on the layers' feature maps <c>[B, C, H, W]</c>, of any width; missing strides are resized from the maps there are.
     /// </para>
+    /// <para><b>For Beginners:</b> Leave this alone unless you pass your own layers. Choose Backbone when your layers
+    /// only turn an image into feature maps and DEVA should add its own decoders; choose WholeNetwork when your layers
+    /// already produce the class scores.</para>
     /// </remarks>
-    [AiDotNet.Attributes.OptionBehaviourExempt("Read only when the architecture supplies its own layers; the generated fixtures build the paper's network.")]
     public AiDotNet.Enums.CustomLayerRole CustomLayerRole { get; set; } = AiDotNet.Enums.CustomLayerRole.WholeNetwork;
 
     /// <summary>A network configuration that replaces the one the options select (reduced widths for tests).</summary>
@@ -123,6 +125,9 @@ public class DEVAOptions : SegmentationModelOptions
     /// <c>[N, 2, O, H, W]</c> (or <c>[2, O, H, W]</c>). The pair axis comes second so a data loader's batching and
     /// shuffling along the first axis keep each pair together.
     /// </para>
+    /// <para><b>For Beginners:</b> DEVA is trained in two separate steps. First train the image model on single
+    /// images (the default), then switch this to TemporalPropagation and train on pairs of video frames so the model
+    /// learns to carry objects from one frame to the next.</para>
     /// </remarks>
     public DEVATrainingStage TrainingStage { get; set; } = DEVATrainingStage.ImageSegmentation;
 

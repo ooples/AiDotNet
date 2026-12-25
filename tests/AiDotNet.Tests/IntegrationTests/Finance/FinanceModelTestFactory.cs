@@ -1092,9 +1092,12 @@ internal static class FinanceModelTestFactory
 
         // These options have no feature count: the models read one series, so the input size is the context length.
         // Without this, the hidden dimension below would be stated as the input size, which the model refuses (#2147).
+        // The window goes by another name in some of them, and Chronos keeps it in its T5 settings.
         if (options is TimeSeriesFoundationModelOptions)
         {
-            return GetIntOption(options, "ContextLength");
+            return GetIntOption(options, "ContextLength")
+                ?? GetIntOption(options, "SequenceLength")
+                ?? GetIntOption(options.GetType().GetProperty(nameof(ChronosFinanceOptions<double>.T5))?.GetValue(options), "ContextLength");
         }
 
         return GetIntOption(options, "NumFeatures")

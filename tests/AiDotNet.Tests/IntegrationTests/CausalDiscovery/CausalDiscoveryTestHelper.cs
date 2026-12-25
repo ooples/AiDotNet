@@ -1,4 +1,5 @@
 using AiDotNet.CausalDiscovery;
+using AiDotNet.Enums;
 using Xunit;
 
 namespace AiDotNet.Tests.IntegrationTests.CausalDiscovery;
@@ -75,8 +76,7 @@ internal static class CausalDiscoveryTestHelper
             {
                 Assert.True(graph.HasEdge(p, i),
                     $"GetParents({i}) includes {p} but HasEdge({p},{i}) is false");
-                Assert.True(Math.Abs(graph.AdjacencyMatrix[p, i]) > 0,
-                    $"GetParents({i}) includes {p} but AdjacencyMatrix[{p},{i}] is zero");
+                Assert.Equal((EdgeEndpoint.Tail, EdgeEndpoint.Arrow), graph.GetEndpoints(p, i));
             }
 
             // Children of i must have edges FROM i
@@ -84,8 +84,7 @@ internal static class CausalDiscoveryTestHelper
             {
                 Assert.True(graph.HasEdge(i, c),
                     $"GetChildren({i}) includes {c} but HasEdge({i},{c}) is false");
-                Assert.True(Math.Abs(graph.AdjacencyMatrix[i, c]) > 0,
-                    $"GetChildren({i}) includes {c} but AdjacencyMatrix[{i},{c}] is zero");
+                Assert.Equal((EdgeEndpoint.Tail, EdgeEndpoint.Arrow), graph.GetEndpoints(i, c));
             }
 
             // Ancestors should include all parents (transitivity)
@@ -119,16 +118,16 @@ internal static class CausalDiscoveryTestHelper
             Assert.Equal(childrenByIndex.Length, childrenByName.Length);
         }
 
-        // GetEdgeWeight should match HasEdge
+        // A recorded edge can have a zero coefficient. An absent edge must have zero weight.
         for (int i = 0; i < graph.NumVariables; i++)
         {
             for (int j = 0; j < graph.NumVariables; j++)
             {
                 double weight = graph.AdjacencyMatrix[i, j];
-                if (Math.Abs(weight) > 0)
-                    Assert.True(graph.HasEdge(i, j), $"Non-zero weight at [{i},{j}] but HasEdge is false");
-                else
-                    Assert.False(graph.HasEdge(i, j), $"Zero weight at [{i},{j}] but HasEdge is true");
+                bool expected = i == j ? weight != 0 : graph.GetEndpoints(i, j).AtFrom != EdgeEndpoint.None;
+                Assert.Equal(expected, graph.HasEdge(i, j));
+                Assert.Equal(weight, graph.GetEdgeWeight(i, j));
+                if (!expected) Assert.Equal(0.0, weight);
             }
         }
     }

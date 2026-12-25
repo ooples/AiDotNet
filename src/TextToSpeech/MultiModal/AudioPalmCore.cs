@@ -21,14 +21,15 @@ namespace AiDotNet.TextToSpeech.MultiModal;
 internal sealed class AudioPalmCore<T>
 {
     private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly AudioPaLMOptions _o;
     private readonly List<LayerBase<T>> _w2vBert2Layers = new();
     private SentencePieceModel? _tokenizer;
 
     public AudioPalmCore(IEngine engine, AudioPaLMOptions options, List<LayerBase<T>> decoderLayers, int seed, bool withDetokenizer)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _o = options;
         Validate(options, withDetokenizer);
         var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed);

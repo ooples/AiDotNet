@@ -47,6 +47,7 @@ public class MatchaTTSPaperTests
             inputSize: 8, outputSize: MelBins) { RandomSeed = 11 },
         new MatchaTTSOptions
         {
+            TextPhonemizer = text => text,
             HiddenDim = 16, NumHeads = 2, NumEncoderLayers = 1, FilterChannels = 32, PrenetDropout = 0.0, DropoutRate = 0.0,
             DurationPredictorFilterChannels = 16, FlowDim = 16, DecoderHeads = 2, DecoderHeadDim = 8, DecoderMidBlocks = 1,
             DecoderDropout = 0.0, MelChannels = MelBins, NumFlowSteps = steps, MelMean = 0.0, MelStd = 1.0,

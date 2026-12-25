@@ -31,8 +31,11 @@ namespace AiDotNet.SurvivalAnalysis;
 /// - Managing trained model state
 /// </para>
 /// </remarks>
-public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvivalModel<T>, IConfigurableModel<T>, IModelShape, IParameterizable<T, Matrix<T>, Vector<T>>, IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>
+public abstract partial class SurvivalModelBase<T> : IRowIndicatorModel, IRecordsUsedSeed, ISurvivalModel<T>, IConfigurableModel<T>, IModelShape, IParameterizable<T, Matrix<T>, Vector<T>>, IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>, IDirectFitModel
 {
+    /// <inheritdoc/>
+    public virtual bool FitsInTrain => true;
+
     /// <summary>
     /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
     /// </summary>
@@ -1016,6 +1019,12 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
     /// model must see every row in the order it was given.
     /// </summary>
     internal bool HasSuppliedEvents => _suppliedEvents is not null;
+
+    /// <inheritdoc />
+    Vector<int>? IRowIndicatorModel.GetWaitingIndicators() => _suppliedEvents;
+
+    /// <inheritdoc />
+    void IRowIndicatorModel.SetWaitingIndicators(Vector<int>? indicators) => SupplyEvents(indicators);
 
     /// <summary>
     /// Trains the model on a matrix that holds the events in one of its columns.

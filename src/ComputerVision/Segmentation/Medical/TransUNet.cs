@@ -83,6 +83,7 @@ public partial class TransUNet<T> : Common.MedicalSegmentationBase<T>
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from MedicalSegmentationBase -> SegmentationModelBase.
     private static readonly string[] ModalitiesSupported = ["CT", "MRI_T1"];
+    private readonly TransUNetModelSize _modelSize;
     private TransUNetNetwork<T>? _network;
     #endregion
 
@@ -90,7 +91,7 @@ public partial class TransUNet<T> : Common.MedicalSegmentationBase<T>
     // SupportsTraining, NumClasses, InputHeight, InputWidth, IsOnnxMode, Segment, SupportedModalities,
     // Supports2D and SupportsFewShot are all supplied identically by the base.
     internal bool UseNativeMode => _useNativeMode;
-    internal TransUNetModelSize ModelSize => _options.ModelSize;
+    internal TransUNetModelSize ModelSize => _modelSize;
 
     /// <summary>The paper's network (native mode).</summary>
     internal TransUNetNetwork<T> Network => _network ?? throw new InvalidOperationException("TransUNet has no native network in ONNX mode.");
@@ -118,16 +119,25 @@ public partial class TransUNet<T> : Common.MedicalSegmentationBase<T>
         TransUNetOptions? options = null)
         // `optimizer` is passed straight through - INCLUDING null. The base resolves the default
         // AdamW lazily via CreateDefaultOptimizer(), which a base-constructor argument cannot do.
-        : base(architecture, optimizer, Common.IgnoreIndexMaskedLoss<T>.Apply(lossFunction, (options ??= new TransUNetOptions()).IgnoreIndex, 2) ?? DefaultTrainingLoss(options),
-            (options ??= new TransUNetOptions()).NumClasses, ModalitiesSupported)
+        : base(architecture, optimizer, Common.IgnoreIndexMaskedLoss<T>.Apply(lossFunction, (options = Checked(options)).IgnoreIndex, 2) ?? DefaultTrainingLoss(options),
+            options.NumClasses, ModalitiesSupported)
     {
-        options.Validate();
-        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
-        _options = options; Options = new TransUNetOptions(_options);
+        // The model keeps a validated copy of the caller's options and reports that copy.
+        _options = options; Options = _options;
+        AiDotNet.Models.CloneEngine.KeepAsBuilt(_options);
+        _modelSize = _options.ModelSize;
         // TransUNet defaults to 224x224, not the base's 512x512, so the geometry fallback stays here.
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 224;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 224;
         InitializeLayers();
+    }
+
+    // A validated copy of the caller's options.
+    private static TransUNetOptions Checked(TransUNetOptions? options)
+    {
+        var copy = new TransUNetOptions(options ?? new TransUNetOptions());
+        copy.Validate();
+        return copy;
     }
 
     // The paper's 0.5 · CE + 0.5 · Dice; a single-class model has no softmax to train, so it keeps the base's default.
@@ -153,11 +163,12 @@ public partial class TransUNet<T> : Common.MedicalSegmentationBase<T>
         TransUNetOptions? options = null)
         // The base validates the path, sets ONNX mode, resolves the input geometry and opens the
         // InferenceSession - the same twenty lines this used to repeat.
-        : base(architecture, onnxModelPath, (options ??= new TransUNetOptions()).NumClasses, ModalitiesSupported)
+        : base(architecture, onnxModelPath, (options = Checked(options)).NumClasses, ModalitiesSupported)
     {
-        options.Validate();
-        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
-        _options = options; Options = new TransUNetOptions(_options);
+        // The model keeps a validated copy of the caller's options and reports that copy.
+        _options = options; Options = _options;
+        AiDotNet.Models.CloneEngine.KeepAsBuilt(_options);
+        _modelSize = _options.ModelSize;
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 224;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 224;
         InitializeLayers();
@@ -202,7 +213,7 @@ public partial class TransUNet<T> : Common.MedicalSegmentationBase<T>
     {
         // The network needs sides that are multiples of 16; others round up, and Forward resizes to them.
         int height = (Math.Max(_height, 16) + 15) / 16 * 16, width = (Math.Max(_width, 16) + 15) / 16 * 16;
-        var preset = _options.ModelSize == TransUNetModelSize.Large
+        var preset = _modelSize == TransUNetModelSize.Large
             ? TransUNetConfiguration.Large(height, width, _numClasses, _options.DropRate)
             : TransUNetConfiguration.Base(height, width, _numClasses, _options.DropRate);
         return preset with
@@ -308,7 +319,7 @@ public partial class TransUNet<T> : Common.MedicalSegmentationBase<T>
     /// </remarks>
     public override ModelMetadata<T> GetModelMetadata() => new()
     {
-        AdditionalInfo = new Dictionary<string, object> { { "ModelName", "TransUNet" }, { "InputHeight", _height }, { "InputWidth", _width }, { "NumClasses", _numClasses }, { "ModelSize", _options.ModelSize.ToString() }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count } },
+        AdditionalInfo = new Dictionary<string, object> { { "ModelName", "TransUNet" }, { "InputHeight", _height }, { "InputWidth", _width }, { "NumClasses", _numClasses }, { "ModelSize", _modelSize.ToString() }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count } },
         ModelDataProvider = () => SerializeForMetadata()
     };
 

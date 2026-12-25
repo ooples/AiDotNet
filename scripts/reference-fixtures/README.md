@@ -47,6 +47,56 @@ Each case's reference string must equal the `Reference` property of its `{Model}
 `LinearRegression`, `Ridge`, `Lasso` and `ElasticNet` fits on uncentred, unscaled, collinear, wide, constant-feature and
 tiny-target data. `LinearModelReferenceTests` reads it.
 
+## Bayesian and isotonic regression
+
+`bayesian_isotonic.py` writes `ModelFamilyTests/Regression/ReferenceData/bayesian_isotonic.json`: scikit-learn 1.10.0's
+`BayesianRidge` with estimated and fixed precisions on the data of `linear_models.py`, and its `IsotonicRegression` with every
+direction, bounds, weights and ties. `BayesianRegressionPaperTests` and `IsotonicRegressionPaperTests` read it.
+
+## Total least squares with a penalty
+
+`penalized_total_least_squares.py` writes `ModelFamilyTests/Regression/ReferenceData/penalized_total_least_squares.json`: the
+minimum of the L2-penalized total least squares objective on the data of `linear_models.py`, found by SciPy 1.18.1's
+general-purpose optimizers. `OrthogonalRegressionPaperTests` reads it.
+
+## Generalized linear models
+
+`generalized_linear_models.py` writes `ModelFamilyTests/Regression/ReferenceData/generalized_linear_models.json`:
+scikit-learn 1.10.0's `PoissonRegressor`, `GammaRegressor` and `TweedieRegressor`, and statsmodels 0.15.0's `GLM` with every
+link, its L1 penalty and `NegativeBinomial`, each with and without an intercept and row weights.
+`GeneralizedLinearModelReferenceTests` reads it.
+
+## Generalized additive models
+
+`generalized_additive_models.py` writes `ModelFamilyTests/Regression/ReferenceData/generalized_additive_models.json`: pyGAM
+0.12.0's predictions, degrees of freedom, dispersion and chosen smoothing for five distributions, and Bayesian intervals of
+the mean from the same matrices. `GeneralizedAdditiveModelPaperTests` reads it.
+
+## Logistic regression
+
+`logistic.py` writes `ModelFamilyTests/Regression/ReferenceData/logistic.json`: scikit-learn 1.10.0's `LogisticRegression`
+with every penalty, with and without an intercept, sample weights and class weights, for two and three classes. The
+script checks the optimality conditions of every fit before writing it. `LogisticRegressionReferenceTests` reads it.
+
+`logistic-0.236.1.json` next to it is not generated: it holds files written by the published AiDotNet 0.236.1 package, the last
+with `MultinomialLogisticRegression`, to test that they are refused with a clear message.
+
+## Support vector classifiers
+
+`svm.py` writes `ModelFamilyTests/Classification/ReferenceData/svm.json`: scikit-learn 1.10.0's `SVC` and `NuSVC` with every
+kernel, sample weights, class weights and both ways to handle more than two classes, at the smallest tolerance LIBSVM reaches.
+The probabilities depend on random folds, so the file holds their mean and spread over 400 seeds. `SupportVectorClassifierPaperTests`
+and `NuSupportVectorClassifierPaperTests` read it. `svm-0.236.1.json` holds files written by the published AiDotNet 0.236.1
+package and what that version predicted, for the tests that load older files.
+
+## Linear support vector classifier
+
+`linear_svm.py` writes `ModelFamilyTests/Classification/ReferenceData/linear-svm.json`: scikit-learn 1.10.0's `LinearSVC` with
+both losses, both penalties, sample weights, class weights, the intercept options and Crammer and Singer's method. The hinge
+loss with a penalty on absolute weights and the mixed penalty are not in scikit-learn; SciPy solves those.
+It also holds `CalibratedClassifierCV` with both values of `ensemble` around `LinearSVC` and `SVC`, with the folds of `CalibratedClassifier`.
+`LinearSupportVectorClassifierPaperTests` reads it.
+
 ## Robust, beta and isotonic regression
 
 `robust_beta_isotonic.py` writes `ModelFamilyTests/Regression/ReferenceData/robust_beta_isotonic.json`: statsmodels'
@@ -60,6 +110,21 @@ prediction between training points. `RobustBetaIsotonicReferenceTests` reads it.
 exact results option by option (given centers for k-means, every metric for DBSCAN, every deterministic solver for
 PCA, both weight priors of the Bayesian mixture), and the inertias of 1000 k-means seeds. It needs scikit-learn, scipy and
 numpy at the versions above.
+
+## Anomaly detection: `anomaly_detectors.py`
+
+Writes `tests/AiDotNet.Tests/UnitTests/AnomalyDetection/ReferenceData/anomaly_detector_reference.json`: thresholds,
+scores and labels of the tabular detectors from scikit-learn, PyOD, SciPy and numpy (the papers' definitions where no
+library follows them: COF, SOS, LOCI, INFLO, LoOP and the weighted ABOD), on plain, constant-column,
+duplicated, high-dimensional and missing-value data. The isolation forest is stored as the mean and standard deviation of
+each row's score over 50 seeds. `AnomalyDetectorLibraryReferenceTests` compares every case.
+
+```sh
+python -m venv .venv-anomaly
+.venv-anomaly/Scripts/pip install numpy==2.5.5 scipy==1.18.1 scikit-learn==1.10.0 pyod==3.6.10 hdbscan==0.8.44
+.venv-anomaly/Scripts/python -I scripts/reference-fixtures/anomaly_detectors.py --write   # rewrite the JSON (minutes)
+.venv-anomaly/Scripts/python -I scripts/reference-fixtures/anomaly_detectors.py           # verify the stored JSON
+```
 
 ## Clustering evaluation
 
@@ -79,6 +144,68 @@ same answer, so no test depends on how scikit-learn breaks a tie between feature
 python -m venv .venv-ref
 .venv-ref/Scripts/pip install scikit-learn==1.10.0 numpy==2.5.5
 .venv-ref/Scripts/python -I scripts/reference-fixtures/tree_regression.py
+```
+
+Its `released` entry holds models saved with the published AiDotNet 0.236.1 package (gzip, then base64) and what they
+predicted there. The script keeps that entry as it is. This console program wrote it (net10.0, package reference
+`AiDotNet` 0.236.1, output path as its argument):
+
+```csharp
+using System.Globalization;
+using System.IO.Compression;
+using System.Text.Json;
+using AiDotNet.Classification.Boosting;
+using AiDotNet.Classification.Ensemble;
+using AiDotNet.Models.Options;
+using AiDotNet.Regression;
+using AiDotNet.Tensors.LinearAlgebra;
+
+var x = new Matrix<double>(60, 2);
+var target = new Vector<double>(60);
+var two = new Vector<double>(60);
+var three = new Vector<double>(60);
+for (int i = 0; i < 60; i++)
+{
+    x[i, 0] = i % 13 * 0.5;
+    x[i, 1] = i * 7 % 17 - 4;
+    target[i] = 40 + 3 * x[i, 0] - x[i, 1] * x[i, 1] / 4 + i % 3;
+    two[i] = target[i] > 42 ? 9 : 4;
+    three[i] = target[i] > 46 ? 7 : target[i] > 40 ? 5 : 2;
+}
+
+var saved = new SortedDictionary<string, object>(StringComparer.Ordinal);
+void Add(string name, AiDotNet.Interfaces.IFullModel<double, Matrix<double>, Vector<double>> model, Vector<double> y)
+{
+    model.Train(x, y);
+    double[] expected = model.Predict(x).ToArray();
+    using var packed = new MemoryStream();
+    using (var zip = new GZipStream(packed, CompressionLevel.SmallestSize, leaveOpen: true)) zip.Write(model.Serialize());
+    saved[name] = new { file = Convert.ToBase64String(packed.ToArray()), expected };
+    Console.WriteLine($"{name} {packed.Length}");
+}
+
+// AdaBoost in that release could only be trained on the labels 0, 1, 2...
+Add("AdaBoostClassifier", new AdaBoostClassifier<double>(new AdaBoostClassifierOptions<double> { NEstimators = 6, Seed = 1 }), new Vector<double>(three.Select(v => v > 6 ? 2.0 : v > 4 ? 1 : 0).ToArray()));
+Add("GradientBoostingClassifier", new GradientBoostingClassifier<double>(new GradientBoostingClassifierOptions<double> { NEstimators = 4, Seed = 1 }), two);
+Add("GradientBoostingClassifier/three classes", new GradientBoostingClassifier<double>(new GradientBoostingClassifierOptions<double> { NEstimators = 2, Seed = 1 }), three);
+Add("DARTClassifier", new DARTClassifier<double>(new DARTClassifierOptions<double> { NumberOfIterations = 5, MaxDepth = 3, Seed = 1 }), two);
+Add("NGBoostClassifier", new NGBoostClassifier<double>(new NGBoostClassifierOptions<double> { NumberOfIterations = 3, MaxDepth = 2, Seed = 1 }), three);
+Add("HistGradientBoostingClassifier", new HistGradientBoostingClassifier<double>(nEstimators: 3, maxDepth: 3, minSamplesLeaf: 3), three);
+Add("HistGradientBoostingRegression", new HistGradientBoostingRegression<double>(new HistGradientBoostingOptions { NumberOfIterations = 3, MaxDepth = 3, MinSamplesLeaf = 3, Seed = 1 }), target);
+Add("NGBoostRegression", new NGBoostRegression<double>(new NGBoostRegressionOptions<double> { NumberOfIterations = 3, MaxDepth = 2, Seed = 1 }), target);
+Add("M5ModelTree", new M5ModelTree<double>(new M5ModelTreeOptions { MaxDepth = 3 }), target);
+Add("M5ModelTree/means", new M5ModelTree<double>(new M5ModelTreeOptions { MaxDepth = 3, UseLinearRegressionAtLeaves = false }), target);
+Add("DecisionTreeRegression", new DecisionTreeRegression<double>(new DecisionTreeOptions { MaxDepth = 3, UseSoftTree = true }), target);
+Add("RandomForestRegression", new RandomForestRegression<double>(new RandomForestRegressionOptions { NumberOfTrees = 3, MaxDepth = 3, Seed = 1 }), target);
+Add("GradientBoostingRegression", new GradientBoostingRegression<double>(new GradientBoostingRegressionOptions { NumberOfTrees = 3, MaxDepth = 2, Seed = 1 }), target);
+Add("QuantileRegressionForests", new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions { NumberOfTrees = 2, MaxDepth = 2, Seed = 1 }), target);
+Add("DeepSurv", new DeepSurv<double>(new DeepSurvOptions<double> { HiddenLayerSize = 2, NumHiddenLayers = 1, Epochs = 2, Seed = 1 }), target);
+Add("DeepHit", new DeepHit<double>(new DeepHitOptions<double> { HiddenLayerSize = 2, NumSharedLayers = 1, NumCauseLayers = 1, Epochs = 2, Seed = 1 }), target);
+Add("ExplainableBoostingMachineRegression", new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions { NumberOfOuterIterations = 20, MaxBins = 8, DetectInteractions = false, Seed = 1 }), target);
+Add("ExplainableBoostingMachineRegression/pairs", new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions { NumberOfOuterIterations = 20, MaxBins = 8, Seed = 1 }), target);
+Add("ExplainableBoostingClassifier", new ExplainableBoostingClassifier<double>(new ExplainableBoostingClassifierOptions<double> { MaxBins = 8, OuterBags = 2, InnerBags = 20, LearningRate = 0.1, MaxInteractions = 0, Seed = 1 }), two);
+Add("ExplainableBoostingClassifier/pairs", new ExplainableBoostingClassifier<double>(new ExplainableBoostingClassifierOptions<double> { MaxBins = 8, OuterBags = 2, InnerBags = 20, LearningRate = 0.1, Seed = 1 }), two);
+File.WriteAllText(args[0], JsonSerializer.Serialize(saved));
 ```
 
 ## Histogram gradient boosting, option by option
@@ -233,6 +360,24 @@ reference or exemption, and when a stored case is checked by no test.
 matrices (zero columns, low rank, repeated singular values, bad scaling, 1x1, wide, tall) with NumPy's
 singular values, ranks in double and float, and least-squares solutions. It needs numpy 2.5.5.
 A solution is stored as null when the condition number is 1e11 or more. Read by `SvdReferenceTests`.
+
+## Time-series decompositions: `timeseries_decompositions.py`
+
+Writes `tests/AiDotNet.Tests/IntegrationTests/DecompositionMethods/ReferenceData/timeseries_decompositions.json`: five
+generated series and their components by statsmodels `seasonal_decompose` and `STL` under several settings.
+`ClassicalDecompositionReferenceTests` compares with them. It needs only numpy 2.5.5 and statsmodels 0.15.0:
+
+```sh
+.venv/Scripts/python -I scripts/reference-fixtures/timeseries_decompositions.py
+```
+
+`ssa.py` writes `ssa.json` beside it for `SSADecompositionTests`, with numpy 2.5.5 and pyts 0.14.2.
+`wavelets.py` writes `wavelets.json` for `WaveletDecompositionTests`, with numpy 2.5.5 and PyWavelets 1.10.0.
+`wavelet_functions.py` writes `wavelet_functions.json` for `WaveletFunctionReferenceTests`, with numpy 2.5.5, scipy 1.18.1 and
+PyWavelets 1.10.0.
+`hodrick_prescott.py` writes `hodrick_prescott.json` for `HodrickPrescottDecompositionTests`, with numpy 2.5.5 and
+statsmodels 0.15.0.
+`emd.py` writes `emd.json` for `EMDDecompositionTests`, with numpy 2.5.5, scipy 1.18.1 and EMD-signal 1.10.16.
 
 ## Scalers saved by a published release
 

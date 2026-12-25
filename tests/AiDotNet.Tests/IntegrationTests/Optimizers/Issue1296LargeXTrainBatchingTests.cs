@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading.Tasks;
 using AiDotNet.Enums;
@@ -525,11 +526,11 @@ public partial class Issue1296LargeXTrainBatchingTests
     /// optimizers MUST NOT invoke <c>model.Train(...)</c> during the
     /// pre-epoch <c>PrepareAndEvaluateSolution</c> path. They update
     /// parameters via the mini-batched epoch loop's <c>UpdateSolution</c>
-    /// only. If a future refactor reintroduces a pre-epoch full-batch
-    /// Train, this test surfaces it independently of any heap-delta or
-    /// wall-time threshold — the model's <c>Train</c> override increments
-    /// a counter, and we assert it stays at zero across the optimizer's
-    /// preparation phase.
+    /// only, where a network takes its own training step on each batch. If a
+    /// future refactor reintroduces a pre-epoch full-batch Train, this test
+    /// surfaces it independently of any heap-delta or wall-time threshold —
+    /// the model's <c>Train</c> override records the size of every batch, and
+    /// we assert that they are exactly the mini-batches of the one epoch.
     /// </summary>
     [Fact(Timeout = 120_000)]
     public async Task GradientOptimizer_NeverCallsModelTrainDuringPrepareAndEvaluate()
@@ -559,21 +560,20 @@ public partial class Issue1296LargeXTrainBatchingTests
 
         _ = optimizer.Optimize(inputData);
 
-        _output.WriteLine($"Counted model.Train calls during Optimize: {model.TrainCallCount}");
-        Assert.Equal(0, model.TrainCallCount);
+        _output.WriteLine($"Batch sizes of model.Train during Optimize: {string.Join(", ", model.TrainedBatchSizes)}");
+        Assert.Equal(new[] { 16, 16, 16, 16 }, model.TrainedBatchSizes);
     }
 
     /// <summary>
-    /// Test-only Transformer subclass that counts how many times
-    /// <see cref="NeuralNetworkBase{T}.Train"/> is invoked from outside
-    /// the optimizer's per-step tape path. Used by
+    /// Test-only Transformer subclass that records the batch size of every
+    /// <see cref="NeuralNetworkBase{T}.Train"/> call. Used by
     /// <see cref="GradientOptimizer_NeverCallsModelTrainDuringPrepareAndEvaluate"/>
     /// to guarantee the #1296 fix (skipping the pre-epoch full-batch Train)
     /// can't silently regress.
     /// </summary>
     private sealed partial class TrainCallCountingTransformer : Transformer<float>
     {
-        public int TrainCallCount { get; private set; }
+        public List<int> TrainedBatchSizes { get; } = new();
 
         public TrainCallCountingTransformer(TransformerArchitecture<float> arch)
             : base(arch, lossFunction: new CategoricalCrossEntropyLoss<float>())
@@ -582,7 +582,7 @@ public partial class Issue1296LargeXTrainBatchingTests
 
         public override void Train(Tensor<float> input, Tensor<float> expectedOutput)
         {
-            TrainCallCount++;
+            TrainedBatchSizes.Add(input.Shape[0]);
             base.Train(input, expectedOutput);
         }
     }

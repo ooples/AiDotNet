@@ -44,14 +44,15 @@ internal static class WhisperSpeechOps
 internal sealed class WhisperSpeechAttention<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _width, _heads;
     private readonly double _sqrtScale;
     private readonly bool _rope;
 
     public WhisperSpeechAttention(IEngine engine, List<LayerBase<T>> layers, int width, int heads, double qkScale, bool rope)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _width = width;
         _heads = heads;
         _sqrtScale = Math.Sqrt(qkScale);
@@ -172,12 +173,13 @@ internal sealed class WhisperSpeechAttention<T>
 /// pre-norm GELU feed-forward, each residual.</summary>
 internal sealed class WhisperSpeechBlock<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _width, _hidden;
 
     public WhisperSpeechBlock(IEngine engine, List<LayerBase<T>> layers, int width, int heads, double qkScale, int ffnMult, bool cross, bool rope)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _width = width;
         _hidden = width * ffnMult;
         LayerNormalizationLayer<T> Norm() { var l = new LayerNormalizationLayer<T>(width, 1e-5); layers.Add(l); return l; }
@@ -245,12 +247,13 @@ internal sealed class WhisperSpeechBlock<T>
 internal sealed class WhisperSpeechEmbeddings<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public WhisperSpeechEmbeddings(IEngine engine, List<LayerBase<T>> layers, int codes, int width, int specialCodes, int frozenWidth, bool unembed,
         WhisperSpeechEmbeddings<T>? sharedSpecial = null)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Codes = codes;
         Width = width;
         FrozenWidth = frozenWidth;

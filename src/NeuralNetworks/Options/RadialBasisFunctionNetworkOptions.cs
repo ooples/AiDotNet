@@ -20,4 +20,16 @@ public class RadialBasisFunctionNetworkOptions : NeuralNetworkOptions
     /// space, at the cost of more parameters.</para>
     /// </remarks>
     public int? NumCenters { get; set; }
+
+    /// <summary>
+    /// Initialize the default RBF layer's centers from selected rows of the first training batch. Off by default.
+    /// </summary>
+    /// <remarks>
+    /// <para>When enabled, selected rows can survive verbatim in a saved model or clone. Prediction does not
+    /// supply rows. When disabled, the network draws independent unit-normal centers and assumes standardized
+    /// inputs. A custom layer stack defines its own initialization.</para>
+    /// <para><b>For Beginners:</b> Enable this only if you can share training examples with anyone who receives
+    /// the model. Otherwise the starting centers are generated independently of your data.</para>
+    /// </remarks>
+    public bool UseTrainingExamplesAsCenters { get; set; }
 }

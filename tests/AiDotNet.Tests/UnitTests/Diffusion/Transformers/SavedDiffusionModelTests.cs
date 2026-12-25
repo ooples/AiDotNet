@@ -94,7 +94,7 @@ public class SavedDiffusionModelTests
         // full-size default network. Its dimensions differ from those of the injected predictor.
         var skeleton = new Dictionary<string, object>
         {
-            ["$type"] = model.GetType().AssemblyQualifiedName!,
+            ["$type"] = model.GetType().AssemblyQualifiedName ?? string.Empty,
             ["options"] = new DiffusionModelOptions<float>
             {
                 NoisePredictor = new DiffusionNoisePredictorOptions

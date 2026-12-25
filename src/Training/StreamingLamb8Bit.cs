@@ -7,7 +7,8 @@ internal sealed class StreamingLamb8Bit<T> : BlockQuantizedStreamingOptimizer<T>
     private readonly double _beta1;
     private readonly double _beta2;
     private readonly double _epsilon;
-    private readonly double _weightDecay;
+    private readonly double _configuredWeightDecay;
+    private double _weightDecay => ParameterWeightDecay(_configuredWeightDecay);
     private readonly bool _clipTrustRatio;
     private readonly double _maxTrustRatio;
     private readonly bool _useBiasCorrection;
@@ -27,7 +28,7 @@ internal sealed class StreamingLamb8Bit<T> : BlockQuantizedStreamingOptimizer<T>
         _beta1 = beta1;
         _beta2 = beta2;
         _epsilon = epsilon;
-        _weightDecay = weightDecay;
+        _configuredWeightDecay = weightDecay;
         _clipTrustRatio = clipTrustRatio;
         _maxTrustRatio = maxTrustRatio;
         _useBiasCorrection = useBiasCorrection;

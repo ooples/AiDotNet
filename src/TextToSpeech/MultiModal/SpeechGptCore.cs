@@ -14,14 +14,15 @@ namespace AiDotNet.TextToSpeech.MultiModal;
 internal sealed class SpeechGptCore<T>
 {
     private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SpeechGPTOptions _o;
     private SpeechGptTokenizer? _tokenizer;
 
     public SpeechGptCore(IEngine engine, SpeechGPTOptions options, List<LayerBase<T>> lmLayers, List<LayerBase<T>> hubertLayers,
         List<LayerBase<T>> vocoderLayers, List<LayerBase<T>> discriminatorLayers, int seed, bool withVocoder)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _o = options;
         Validate(options);
         var o = options;

@@ -18,7 +18,8 @@ internal sealed class AntiAliasedSnake<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private const int Taps = 12;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly LayerBase<T> _snake;
     private readonly Tensor<T> _upFilter;     // [1, 1, 1, 12], scaled by the ratio
     private readonly Tensor<T> _downFilter;   // [1, 1, 1, 12]
@@ -31,7 +32,7 @@ internal sealed class AntiAliasedSnake<T>
     /// <summary>Wraps another per-channel activation of <c>[1, C, T]</c> (X-codec2's SnakeBeta) in the same filters.</summary>
     public AntiAliasedSnake(IEngine engine, List<LayerBase<T>> owned, LayerBase<T> activation)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         owned.Add(_snake = activation);
         Activation = activation;
         var filter = KaiserSinc(0.25, 0.3, Taps);
@@ -126,7 +127,8 @@ internal sealed class AntiAliasedSnake<T>
 /// </summary>
 internal sealed class BigVganGenerator<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly NormedConv1DLayer<T> _pre;
     private readonly List<NormedConv1DLayer<T>> _ups = new();
@@ -148,7 +150,7 @@ internal sealed class BigVganGenerator<T>
         int[] upsampleKernels, int[] resblockKernels, int[][] resblockDilations, bool snakeBeta = false, bool tanhAtFinal = true,
         bool biasAtFinal = true, int speakerChannels = 0)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _tanhAtFinal = tanhAtFinal;
         AntiAliasedSnake<T> Activation(int channels) => snakeBeta
             ? new AntiAliasedSnake<T>(engine, _layers, new AiDotNet.Audio.Codecs.XCodec2SnakeBetaLayer<T>(channels))

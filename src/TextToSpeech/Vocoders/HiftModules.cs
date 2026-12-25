@@ -43,7 +43,8 @@ internal sealed record HiftConfiguration(
 internal sealed class HiftGenerator<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Tensor<T> _stftBasis;   // [n_fft + 2, 1, 1, n_fft]: the windowed cosines, then the negated sines
     private readonly InverseStft<T> _istft;
 
@@ -52,7 +53,7 @@ internal sealed class HiftGenerator<T>
 
     public HiftGenerator(IEngine engine, List<LayerBase<T>> layers, HiftConfiguration configuration, Random initialization)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T> { layers.Add(layer); return layer; }
