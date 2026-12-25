@@ -183,16 +183,8 @@ internal sealed class CompiledNeuralPredictor<T>
         // Request-pool workers don't inherit the thread-static codec options set on the builder thread.
         _config.ApplyToTensorCodec();
 
-        // Many rows run in batches, as in the model's own Predict: a plan holds every layer's output for its input shape.
-        if (inputs.Length == 1 && _model.PredictionBatchRows(input) is int rows)
-            return [NeuralNetworkBase<T>.PredictBatches(input, rows, batch => PredictInOnePass([batch])[0])];
-        return PredictInOnePass(inputs);
-    }
-
-    private Tensor<T>[] PredictInOnePass(Tensor<T>[] inputs)
-    {
-        if (inputs.Length == 1 && TryProgram(inputs[0], out var programOutput)) return programOutput;
-        return GraphCapturePredict(inputs[0]);
+        if (inputs.Length == 1 && TryProgram(input, out var programOutput)) return programOutput;
+        return GraphCapturePredict(input);
     }
 
     /// <summary>

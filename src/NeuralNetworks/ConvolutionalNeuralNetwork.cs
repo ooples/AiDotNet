@@ -46,10 +46,6 @@ namespace AiDotNet.NeuralNetworks;
     [ResearchPaper("Gradient-Based Learning Applied to Document Recognition", "https://doi.org/10.1109/5.726791")]
 public partial class ConvolutionalNeuralNetwork<T> : ImageClassifierModelLayoutBase<T>
 {
-    /// <inheritdoc/>
-    private protected override bool RowsPredictIndependently(int sampleRank)
-        => InferenceForwardDeclaredBy(typeof(ConvolutionalNeuralNetwork<T>)) && LayersKeepRowsApart(sampleRank);
-
     private readonly ConvolutionalNeuralNetworkOptions _options;
 
     /// <summary>

@@ -49,10 +49,6 @@ namespace AiDotNet.NeuralNetworks;
     [ResearchPaper("Learning Internal Representations by Error Propagation", "https://doi.org/10.21236/ADA164453")]
 public partial class FeedForwardNeuralNetwork<T> : SequentialVectorModelLayoutBase<T>
 {
-    /// <inheritdoc/>
-    private protected override bool RowsPredictIndependently(int sampleRank)
-        => InferenceForwardDeclaredBy(typeof(FeedForwardNeuralNetwork<T>)) && LayersKeepRowsApart(sampleRank);
-
     private readonly FeedForwardNeuralNetworkOptions _options;
 
     /// <summary>

@@ -79,10 +79,6 @@ namespace AiDotNet.NeuralNetworks;
 public partial class EfficientNetNetwork<T> : ImageClassifierModelLayoutBase<T>
 {
     /// <inheritdoc/>
-    private protected override bool RowsPredictIndependently(int sampleRank)
-        => GetType() == typeof(EfficientNetNetwork<T>) && !HasBatchSizeDependentWeights();
-
-    /// <inheritdoc/>
     /// <remarks>Its layers are sized from its options, not its architecture (#2147).</remarks>
     protected override bool SizesLayersFromOptions => true;
 

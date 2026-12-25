@@ -208,7 +208,7 @@ internal static class NeuralBatchHelper
                 TOutput result;
                 if (xTensor.Shape[0] <= effectiveBatchSize)
                 {
-                    var direct = nn.PredictAsOneBatch(xTensor);
+                    var direct = nn.Predict(xTensor);
                     result = direct is TOutput dt ? dt : model.Predict(X);
                 }
                 else
@@ -454,7 +454,7 @@ internal static class NeuralBatchHelper
         int totalN = xTensor.Shape[0];
         if (totalN <= batchSize)
         {
-            var direct = nn.PredictAsOneBatch(xTensor);
+            var direct = nn.Predict(xTensor);
             if (direct is TOutput dt) return reducer(seed, dt, 0, totalN);
             return reducer(seed, model.Predict(X), 0, totalN);
         }
@@ -466,7 +466,7 @@ internal static class NeuralBatchHelper
             int start = chunkIdx * batchSize;
             int end = System.Math.Min(start + batchSize, totalN);
             var xChunk = xTensor.Slice(axis: 0, start: start, end: end).Contiguous();
-            var chunkOut = nn.PredictAsOneBatch(xChunk);
+            var chunkOut = nn.Predict(xChunk);
             if (chunkOut is TOutput typed)
             {
                 acc = reducer(acc, typed, start, end);
@@ -521,14 +521,14 @@ internal static class NeuralBatchHelper
                 // caller had just set a ceiling on.
                 if (xTensor.Shape[0] <= 1)
                 {
-                    var single = nn.PredictAsOneBatch(xTensor);
+                    var single = nn.Predict(xTensor);
                     return single is TOutput st ? st : model.Predict(X);
                 }
 
                 int chunk = EstimateChunkSize(nn, xTensor, memoryBudgetBytes);
                 if (chunk >= xTensor.Shape[0])
                 {
-                    var direct = nn.PredictAsOneBatch(xTensor);
+                    var direct = nn.Predict(xTensor);
                     return direct is TOutput dt ? dt : model.Predict(X);
                 }
                 var chunked = nn.PredictInBatches(xTensor, chunk);
@@ -751,7 +751,7 @@ internal static class NeuralBatchHelper
         if (sampleInput.Shape[0] >= 1)
         {
             var warm = sampleInput.Slice(axis: 0, start: 0, end: 1).Contiguous();
-            _ = nn.PredictAsOneBatch(warm);
+            _ = nn.Predict(warm);
         }
 
         // Probe from a KNOWN pool state. Without this the measurement is a function of how warm the
@@ -764,7 +764,7 @@ internal static class NeuralBatchHelper
         TensorArena.ClearPersistentPool();
 
         long before = System.GC.GetTotalMemory(forceFullCollection: true);
-        var probeOutput = nn.PredictAsOneBatch(probeInput);
+        var probeOutput = nn.Predict(probeInput);
         long after = System.GC.GetTotalMemory(forceFullCollection: true);
         if (probeOutput is System.IDisposable disposable) disposable.Dispose();
         return System.Math.Max(0L, after - before);
@@ -781,17 +781,17 @@ internal static class NeuralBatchHelper
         // probe. The first Predict on a lazy-init Transformer allocates
         // weights — only the SECOND call reflects steady-state forward
         // cost.
-        _ = nn.PredictAsOneBatch(probeInput);
+        _ = nn.Predict(probeInput);
 
         // GetAllocatedBytesForCurrentThread is net5+; for net471 fall
         // back to GetTotalMemory (less precise but always available).
 #if NET5_0_OR_GREATER
         long before = System.GC.GetAllocatedBytesForCurrentThread();
-        var probeOutput = nn.PredictAsOneBatch(probeInput);
+        var probeOutput = nn.Predict(probeInput);
         long after = System.GC.GetAllocatedBytesForCurrentThread();
 #else
         long before = System.GC.GetTotalMemory(forceFullCollection: true);
-        var probeOutput = nn.PredictAsOneBatch(probeInput);
+        var probeOutput = nn.Predict(probeInput);
         long after = System.GC.GetTotalMemory(forceFullCollection: false);
 #endif
         if (probeOutput is System.IDisposable disposable) disposable.Dispose();
