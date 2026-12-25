@@ -41,18 +41,38 @@ internal partial class StackingLogisticClassifier<T> : ProbabilisticClassifierBa
         for (int c = 0; c < NumClasses; c++) index[NumOps.ToDouble(ClassLabels[c])] = c;
         var target = new int[x.Rows];
         var rows = new double[x.Rows][];
+        // The solver sees centered features. The intercept is not penalized, so the minimum is the same model, and
+        // features far from zero no longer stop the solver early.
+        var mean = new double[NumFeatures];
+        for (int j = 0; j < NumFeatures; j++)
+        {
+            // A running mean, divided before subtracting: neither a sum nor a difference of very large values overflows,
+            // and a constant column centers to exactly zero.
+            for (int i = 0; i < x.Rows; i++) mean[j] += NumOps.ToDouble(x[i, j]) / (i + 1) - mean[j] / (i + 1);
+        }
+
         for (int i = 0; i < x.Rows; i++)
         {
             target[i] = index[NumOps.ToDouble(y[i])];
             rows[i] = new double[width];
-            for (int j = 0; j < NumFeatures; j++) rows[i][j] = NumOps.ToDouble(x[i, j]);
+            for (int j = 0; j < NumFeatures; j++) rows[i][j] = NumOps.ToDouble(x[i, j]) - mean[j];
             rows[i][NumFeatures] = 1.0;
         }
 
         double[] solution = NumClasses < 2 ? new double[vectors * width] : Minimize(rows, target, vectors, width);
         _coefficients = new Matrix<T>(vectors, width);
         for (int v = 0; v < vectors; v++)
-            for (int j = 0; j < width; j++) _coefficients[v, j] = NumOps.FromDouble(solution[(v * width) + j]);
+        {
+            double intercept = solution[(v * width) + NumFeatures];
+            for (int j = 0; j < NumFeatures; j++)
+            {
+                double weight = solution[(v * width) + j];
+                _coefficients[v, j] = NumOps.FromDouble(weight);
+                intercept -= weight * mean[j];
+            }
+
+            _coefficients[v, NumFeatures] = NumOps.FromDouble(intercept);
+        }
     }
 
     /// <inheritdoc/>
@@ -147,7 +167,7 @@ internal partial class StackingLogisticClassifier<T> : ProbabilisticClassifierBa
         new BoundedLbfgsMinimizer(size).Minimize(
             (point, gradient) => Loss(point, rows, target, vectors, width, gradient), weights,
             Enumerable.Repeat(double.NegativeInfinity, size).ToArray(), Enumerable.Repeat(double.PositiveInfinity, size).ToArray(),
-            Enumerable.Repeat(1.0, size).ToArray(), maxIterations: 1000, relativeTolerance: 1e-12, gradientTolerance: 1e-6);
+            Enumerable.Repeat(1.0, size).ToArray());
         return weights;
     }
 }
