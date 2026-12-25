@@ -56,6 +56,7 @@ public class MaskedOptimizerCloneTests
         network.Train(input, target);
 
         using var clone = (NeuralNetworkBase<T>)network.Clone();
+        Assert.NotEmpty(Masked(network));
         var schedules = Schedules(network);
         var positions = schedules.Select(schedule => schedule.CurrentStep).ToArray();
         clone.SetTrainingMode(true);
@@ -63,8 +64,10 @@ public class MaskedOptimizerCloneTests
 
         var own = new HashSet<Tensor<T>>(clone.CollectModelTrainableTensors(), AiDotNet.Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
         var masked = Masked(clone);
+        Assert.NotEmpty(masked); // Otherwise the checks below would hold for a clone whose optimizer wasn't found.
         Assert.All(masked, options => Assert.All(options.MaskParameters!.Where(p => p.Length > 0), p => Assert.Contains(p, own)));
         // Training the clone must not advance the original's schedule.
+        Assert.Empty(Schedules(clone).Intersect(schedules));
         Assert.Equal(positions, schedules.Select(schedule => schedule.CurrentStep));
         // The original still trains.
         network.Train(input, target);
@@ -73,21 +76,50 @@ public class MaskedOptimizerCloneTests
     private static List<ILearningRateScheduler> Schedules<T>(NeuralNetworkBase<T> network) =>
         Masked(network).Select(options => options.LearningRateScheduler).OfType<ILearningRateScheduler>().ToList();
 
-    /// <summary>The options of every optimizer with named masks in the network's own fields.</summary>
+    /// <summary>
+    /// The options of every optimizer with named masks that the network holds: in a field, in a list or dictionary, or
+    /// in a helper object.
+    /// </summary>
     private static List<AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>> Masked<T>(NeuralNetworkBase<T> network)
     {
         var found = new List<AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>>();
-        for (var type = network.GetType(); type is not null; type = type.BaseType)
+        var visited = new HashSet<object>(AiDotNet.Helpers.TensorReferenceComparer<object>.Instance);
+        var open = new Stack<object>();
+        open.Push(network);
+        while (open.Count > 0)
         {
-            foreach (var field in type.GetFields(Members | BindingFlags.DeclaredOnly))
+            var current = open.Pop();
+            if (!visited.Add(current)) continue;
+            if (current is AdamWOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
             {
-                if (field.GetValue(network) is AdamWOptimizer<T, Tensor<T>, Tensor<T>> optimizer
-                    && optimizer.GetOptions() is AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> { MaskParameters: not null } options)
+                if (optimizer.GetOptions() is AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> { MaskParameters: not null } options)
                     found.Add(options);
+                continue;
             }
+
+            if (current is System.Collections.IEnumerable items)
+            {
+                foreach (var item in current is System.Collections.IDictionary map ? map.Values : items) Follow(item);
+                continue;
+            }
+
+            for (var type = current.GetType(); type is not null; type = type.BaseType)
+                foreach (var field in type.GetFields(Members | BindingFlags.DeclaredOnly))
+                    if (!field.FieldType.IsValueType) Follow(field.GetValue(current));
         }
 
         return found;
+
+        void Follow(object? value)
+        {
+            if (value is null or string or Delegate or Array { Rank: > 1 }) return;
+            var type = value.GetType();
+            var element = type.IsArray ? type.GetElementType() : type.IsGenericType ? type.GetGenericArguments()[^1] : null;
+            // A layer's tensors and a buffer's numbers are not where a model keeps its optimizers.
+            if (value is AiDotNet.Interfaces.ILayer<T> or Tensor<T> or Vector<T> or Matrix<T>) return;
+            if (value is System.Collections.IEnumerable ? element is { IsValueType: false }
+                : type.Assembly == typeof(NeuralNetworkBase<T>).Assembly) open.Push(value);
+        }
     }
 
     [Fact]
