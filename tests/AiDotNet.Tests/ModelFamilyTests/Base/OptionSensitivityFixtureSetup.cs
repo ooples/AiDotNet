@@ -483,26 +483,24 @@ internal static class OptionSensitivityFixtureSetup
     {
         uncustomizedFallback = false;
         if (ForecasterOptionFixture.Observe(network, option) is long forecasterObservation) return forecasterObservation;
-        if (network is AiDotNet.Audio.Foundations.Wav2Vec2<T> wav2Vec2 && option == "MaskProbability")
-        {
-            // transformers' _compute_mask_indices draws max(floor(p*L/M + U), mask_time_min_masks = 2) spans, so on
-            // the 2048-sample fixture (6 frames) every probability masks the same frames. A 10-second waveform has
-            // ~500 frames, where the default and the doubled probability draw different span counts. The fixed-seed
-            // pre-training objective is the path the probability feeds.
-            var objective = (AiDotNet.Interfaces.ITrainingObjectiveProvider<T>)wav2Vec2;
-            var waveform = LongWaveform<T>();
-            return OptionSensitivityHarness.Fingerprint(new[]
-            {
-                AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble(
-                    objective.EvaluateTrainingObjective(waveform, waveform)),
-            });
-        }
         if (network is AiDotNet.Audio.Foundations.WavLM<T> wavLm && option == "MaskTimeProbability")
         {
-            // Same min-masks clamp as Wav2Vec2 above; the time mask applies on the training forward.
+            // At least two spans are masked, so a short clip masks the same frames at any probability; the time mask applies on the training forward.
             using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
             return OptionSensitivityHarness.Fingerprint(wavLm.ForwardForTraining(LongWaveform<T>())
                 .Select(AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble));
+        }
+        if (network is AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T> wav2Vec2 && option == "ReturnTimestamps")
+        {
+            // Acts in Transcribe, which then returns one segment per word. An untrained head may hear only blanks, so its
+            // bias makes every frame the letter "E" (symbol 5): one word.
+            var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+            var head = wav2Vec2.Layers[wav2Vec2.Layers.Count - 1];
+            var weights = head.GetParameters();
+            weights[weights.Length - 32 + 5] = ops.FromDouble(1000);
+            head.SetParameters(weights);
+            var result = wav2Vec2.Transcribe(Waveform<T>(16000));
+            return OptionSensitivityHarness.Fingerprint(new[] { (double)result.Text.Length, result.Segments.Count });
         }
         if (network is AiDotNet.Interfaces.ISpeechRecognizer<T> whisper && option is "Temperatures" or "WordTimestamps"
             && OpenAiWhisperNetworks.Contains(network.GetType().Name))
@@ -1791,6 +1789,10 @@ internal static class OptionSensitivityFixtureSetup
     private static bool TryTrainOptionCore<T>(INeuralNetworkModel<T> network, Tensor<T> input, string option)
     {
         if (ForecasterOptionFixture.TryTrain(network, input, option)) return true;
+        if (network is AiDotNet.NeuralNetworks.Tabular.TabularNeuralNetworkBase<T> table
+            && table.GetOptions() is AiDotNet.Models.Options.TabularNetworkOptions
+            && TabularOptionFixture.TryTrain(table, input.Shape[input.Rank - 1], option))
+            return true;
         if (network is AiDotNet.Audio.LanguageIdentification.Wav2Vec2LanguageIdentifier<T> lid && option == "FeatureProjectionDropout")
         {
             // The projection dropout acts before SpecAugment's time masks (10-frame spans, at least two). The fixture's
@@ -2203,9 +2205,47 @@ internal static class OptionSensitivityFixtureSetup
     private static void SetOption(AiDotNet.Models.Options.ModelOptions options, string name, object? value)
         => options.GetType().GetProperty(name)?.SetValue(options, value);
 
+    /// <summary>
+    /// The fixture row of a network for tables with 1 and 2 in its first two columns, which <see cref="PrepareOptions"/>
+    /// declares categorical: without categorical columns the options about them have nothing to act on.
+    /// </summary>
+    internal static Tensor<T> WithCategoryCodes<T>(INeuralNetworkModel<T> network, Tensor<T> input)
+    {
+        if (network is not AiDotNet.NeuralNetworks.Tabular.TabularNeuralNetworkBase<T> table
+            || table.GetOptions() is not AiDotNet.Models.Options.TabularNetworkOptions)
+            return input;
+        var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        int columns = input.Shape[input.Rank - 1];
+        for (int row = 0; row < input.Length; row += columns)
+        {
+            input[row] = ops.One;
+            input[row + 1] = ops.FromDouble(2);
+        }
+        return input;
+    }
+
+    private static void PrepareTable(AiDotNet.Models.Options.TabularNetworkOptions options, string option)
+    {
+        options.CategoricalColumns = [0, 1];
+        options.CategoricalCardinalities = [3, 4];
+        TabularOptionFixture.Prepare(options, option, (name, value) => SetOption(options, name, value));
+        if (options is AiDotNet.Models.Options.FTTransformerOptions<double> or AiDotNet.Models.Options.FTTransformerOptions<float>
+            && option == "ShareKeyValueCompression")
+            SetOption(options, "KeyValueCompressionRatio", 0.5);
+        if (options is AiDotNet.Models.Options.GANDALFOptions<double> or AiDotNet.Models.Options.GANDALFOptions<float>)
+            SetOption(options, "CategoricalEmbeddingDimensions", new[] { 2, 2 });
+        if (options is AiDotNet.Models.Options.AutoIntOptions<double> or AiDotNet.Models.Options.AutoIntOptions<float>)
+        {
+            // The deep part and its batch norm are off by default.
+            SetOption(options, "DeepHiddenDimensions", new[] { 8 });
+            SetOption(options, "UseDeepBatchNorm", true);
+        }
+    }
+
     internal static void PrepareOptions(AiDotNet.Models.Options.ModelOptions options, string option)
     {
         ForecasterOptionFixture.PrepareOptions(options, option);
+        if (options is AiDotNet.Models.Options.TabularNetworkOptions table) PrepareTable(table, option);
         // ViLT's 2,500-step warmup would hide the training horizon from both measured updates.
         // Start both runs in the linear decay phase and keep the real 25,000-step control horizon.
         if (options is AiDotNet.VisionLanguage.Foundational.ViLTOptions vilt && option == nameof(vilt.TotalTrainingSteps))

@@ -100,7 +100,7 @@ def compute():
         def __init__(self, normalize):
             self.normalize = normalize
 
-        def __call__(self, chunk, sampling_rate, return_tensors):
+        def __call__(self, chunk, sampling_rate, return_tensors, return_attention_mask=False):
             v = Wav2Vec2FeatureExtractor.zero_mean_unit_var_norm([chunk], None)[0] if self.normalize else chunk
             return Values(input_values=v)
 

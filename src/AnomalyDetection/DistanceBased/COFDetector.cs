@@ -59,7 +59,8 @@ public partial class COFDetector<T> : AnomalyDetectorBase<T>
         AllowForRounding();
     }
 
-    private readonly int _k;
+    // Not readonly: a saved detector keeps its settings
+    private int _k;
     private DistanceMetricType _metric;
     private bool _greedyPath;
     [Buffer]

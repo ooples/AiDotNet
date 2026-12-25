@@ -69,13 +69,14 @@ internal sealed record NanoCodecConfiguration
 internal sealed class NanoCodecActivation<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly string _kind;
     private readonly int _channels;
 
     public NanoCodecActivation(IEngine engine, string kind, int channels, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _kind = kind.ToLowerInvariant();
         _channels = channels;
         switch (_kind)
@@ -127,7 +128,8 @@ internal sealed class NanoCodecActivation<T>
 internal sealed class NanoCodecConv<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly bool _causal;
     private readonly int _padding, _stride, _effectiveKernel;
     private readonly EnginePadMode _mode;
@@ -135,7 +137,7 @@ internal sealed class NanoCodecConv<T>
     public NanoCodecConv(IEngine engine, int input, int output, int kernel, int stride, int dilation, bool causal, string padMode,
         List<LayerBase<T>> owner, int? padding = null)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _causal = causal;
         _stride = stride;
         _effectiveKernel = (kernel - 1) * dilation + 1;
@@ -170,12 +172,13 @@ internal sealed class NanoCodecConv<T>
 /// channel when grouped) with its <c>kernel − stride</c> extra samples trimmed from the right.</summary>
 internal sealed class NanoCodecUpsample<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _stride;
 
     public NanoCodecUpsample(IEngine engine, int input, int output, int stride, bool grouped, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _stride = stride;
         Conv = new NormedConv1DLayer<T>(input, output, 2 * stride, stride, 1, grouped ? output : 1, 0, true, ConvolutionNormalization.Weight);
         owner.Add(Conv);
@@ -193,12 +196,13 @@ internal sealed class NanoCodecUpsample<T>
 /// <summary>NeMo's <c>ResidualBlock</c>: activation, a dilated convolution, activation, a convolution, added to the input.</summary>
 internal sealed class NanoCodecResidualBlock<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public NanoCodecResidualBlock(IEngine engine, int channels, int kernel, int dilation, string activation, bool causal, string padMode,
         List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         InputActivation = new NanoCodecActivation<T>(engine, activation, channels, owner);
         SkipActivation = new NanoCodecActivation<T>(engine, activation, channels, owner);
         InputConv = new NanoCodecConv<T>(engine, channels, channels, kernel, 1, dilation, causal, padMode, owner);
@@ -218,12 +222,13 @@ internal sealed class NanoCodecResidualBlock<T>
 internal sealed class NanoCodecResidualLayer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public NanoCodecResidualLayer(IEngine engine, int channels, int[] kernels, int[] dilations, string activation, bool causal, string padMode,
         List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Chains = kernels.Select(k => dilations.Select(d => new NanoCodecResidualBlock<T>(engine, channels, k, d, activation, causal, padMode, owner)).ToArray()).ToArray();
     }
 
@@ -282,12 +287,13 @@ internal sealed class NanoCodecEncoder<T>
 internal sealed class NanoCodecDecoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly string _output;
 
     public NanoCodecDecoder(IEngine engine, NanoCodecConfiguration c, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _output = c.OutputActivation;
         if (_output is not ("clamp" or "tanh")) throw new ArgumentException($"Unknown output activation '{_output}'.", nameof(c));
         PreConv = new NanoCodecConv<T>(engine, c.EncodedDim, c.DecoderChannels, c.InputKernel, 1, 1, true, "zeros", owner);
@@ -400,11 +406,12 @@ internal sealed class NanoCodecQuantizer<T>
 /// </summary>
 internal sealed class NanoCodec<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public NanoCodec(IEngine engine, NanoCodecConfiguration configuration, List<LayerBase<T>> encoderLayers, List<LayerBase<T>> decoderLayers)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         if (configuration.SamplesPerFrame != configuration.UpsampleRates.Aggregate(1, (a, r) => a * r))
             throw new ArgumentException("The decoder must upsample as far as the encoder downsamples.", nameof(configuration));

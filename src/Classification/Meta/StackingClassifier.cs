@@ -78,13 +78,36 @@ namespace AiDotNet.Classification.Meta;
 public partial class StackingClassifier<T> : MetaClassifierBase<T>
 {
     /// <summary>
-    /// Initializes a new instance with default settings using Gaussian Naive Bayes estimators.
+    /// Initializes a new instance with default settings and three different kinds of members: a random forest,
+    /// k-nearest neighbours and linear discriminant analysis.
+    /// The final estimator is logistic regression, as in scikit-learn.
     /// </summary>
     public StackingClassifier()
-        : this(
-            new IClassifier<T>[] { new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>() },
-            () => new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>())
+        : this(DefaultMembers.Stacked<T>(), () => new AiDotNet.Classification.Linear.StackingLogisticClassifier<T>())
     {
+        _defaultMembers = true;
+    }
+
+    // True when the members are this model's own, which then follow its seed.
+    [Scratch]
+    private readonly bool _defaultMembers;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The final estimator is saved with its type. Earlier files hold its state alone, in an entry that is still read:
+    /// a model that chooses its own final estimator chose Gaussian naive Bayes when those were written.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ReadOnlyFromLegacyPayloads("StackingClassifier._finalEstimator");
+        state.DeclareChild<IClassifier<T>>(
+            "StackingClassifier.FinalModel", () => _finalEstimator, model => _finalEstimator = model,
+            _ => _finalEstimatorFactory?.Invoke());
+        state.ResetWhenAbsent("StackingClassifier.FinalModel", () =>
+        {
+            if (_defaultMembers) _finalEstimator = new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>();
+        });
     }
 
     /// <summary>
@@ -153,6 +176,8 @@ public partial class StackingClassifier<T> : MetaClassifierBase<T>
         ClassLabels = ExtractClassLabels(y);
         NumClasses = ClassLabels.Length;
         TaskType = InferTaskType(y);
+
+        if (_defaultMembers) DefaultMembers.PassSeed<T>(_estimators, Options.Seed);
 
         // Meta-features: numEstimators * (UseProbabilities ? NumClasses : 1) columns, plus the original
         // features when passthrough is enabled.

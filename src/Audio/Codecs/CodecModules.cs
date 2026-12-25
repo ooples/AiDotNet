@@ -13,13 +13,14 @@ namespace AiDotNet.Audio.Codecs;
 /// </summary>
 internal sealed class FramedComplexStft<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _fft, _hop;
     private readonly Tensor<T> _cos, _sin;
 
     public FramedComplexStft(IEngine engine, int fftSize, int hopSize, int windowSize, bool normalized)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _fft = fftSize;
         _hop = hopSize;
         int bins = fftSize / 2 + 1, offset = (fftSize - windowSize) / 2;
@@ -97,7 +98,8 @@ internal static class CodecSignal
 /// </summary>
 internal sealed class CodecMelScale<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _fft, _hop;
     private readonly FramedComplexStft<T> _stft;
     private readonly Tensor<T> _filterbank;
@@ -105,7 +107,7 @@ internal sealed class CodecMelScale<T>
     public CodecMelScale(IEngine engine, int sampleRate, int fftSize, int hopSize, int mels, double fMin, double? fMax, bool normalized)
     {
         var ops = MathHelper.GetNumericOperations<T>();
-        _engine = engine;
+        _constructionEngine = engine;
         _fft = fftSize;
         _hop = hopSize;
         _stft = new FramedComplexStft<T>(engine, fftSize, hopSize, fftSize, normalized);
@@ -141,7 +143,8 @@ internal sealed class CodecMelScale<T>
 /// reference (the text's "3 × 8" disagrees with both). The LeakyReLU slope (0.2) is the reference's.</remarks>
 internal sealed class StftSubDiscriminator<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly FramedComplexStft<T> _stft;
     private readonly List<Conv2DLayer<T>> _convs = new();
     private readonly Conv2DLayer<T> _post;
@@ -150,7 +153,7 @@ internal sealed class StftSubDiscriminator<T>
     public StftSubDiscriminator(IEngine engine, int window, int hop, int filters, int[] dilations, int kernelTime, int kernelFrequency,
         double slope, ConvolutionNormalization normalization, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _slope = slope;
         _stft = new FramedComplexStft<T>(engine, window, hop, window, normalized: true);
         int padTime = (kernelTime - 1) / 2, padFrequency = (kernelFrequency - 1) / 2;
@@ -218,7 +221,8 @@ internal sealed class MultiScaleStftDiscriminator<T>
 internal sealed class SoundStreamStftDiscriminator<T>
 {
     private const double Slope = 0.2;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly FramedComplexStft<T> _stft;
     private readonly int _bins;
     private readonly Conv2DLayer<T> _first;
@@ -228,7 +232,7 @@ internal sealed class SoundStreamStftDiscriminator<T>
     public SoundStreamStftDiscriminator(IEngine engine, int window, int hop, int channels, List<LayerBase<T>> owner)
     {
         if (window % 128 != 0) throw new ArgumentException("The STFT window must be a multiple of 128 (F = W/2 halves six times).", nameof(window));
-        _engine = engine;
+        _constructionEngine = engine;
         _stft = new FramedComplexStft<T>(engine, window, hop, window, normalized: false);
         _bins = window / 2;
         Conv2DLayer<T> Add(Conv2DLayer<T> layer)

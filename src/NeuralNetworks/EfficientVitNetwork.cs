@@ -53,7 +53,8 @@ internal sealed class EfficientVitNetwork<T> : IImagePyramid<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private const double AttentionEpsilon = 1e-5;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers;
     private readonly List<ConvNorm> _stem = new();
     private readonly List<List<Block>> _stages = new();
@@ -68,7 +69,7 @@ internal sealed class EfficientVitNetwork<T> : IImagePyramid<T>
 
     public EfficientVitNetwork(IEngine engine, List<LayerBase<T>> layers, EfficientVitConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _layers = layers;
         Configuration = configuration;
         var c = configuration;

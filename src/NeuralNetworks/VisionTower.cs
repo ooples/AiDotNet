@@ -58,7 +58,8 @@ internal sealed class VisionTower<T> : ILayerAliasOwner<T>
         => LayerAliasGraph.RebindFixedGraph(this, previousLayers, replacementLayers, "vision transformer");
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Block(LayerBase<T> Norm1, LayerBase<T> Query, LayerBase<T> Key, LayerBase<T> Value, LayerBase<T>? QueryNorm,
         LayerBase<T>? KeyNorm, LayerBase<T> Output, BiasFreeLinearLayer<T>? Scale1, LayerBase<T> Norm2, LayerBase<T>? Gate,
@@ -71,7 +72,7 @@ internal sealed class VisionTower<T> : ILayerAliasOwner<T>
     public VisionTower(IEngine engine, List<LayerBase<T>> layers, VisionTowerConfiguration configuration)
     {
         configuration.Validate();
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         int h = c.Hidden;

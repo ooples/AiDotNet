@@ -38,7 +38,8 @@ internal sealed class Phi4AudioNetwork<T>
     // The audio placeholder (_AUDIO_SPECIAL_TOKEN_ID).
     private const string AudioToken = "<|endoftext11|>";
     private static readonly Lazy<ByteLevelBpeTokenizer> PhiText = new(LoadTokenizer);
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly double[,] _melBank;
 
     internal sealed record FeedForward(LayerNormalizationLayer<T> Norm, DenseLayer<T> Up, DenseLayer<T> Down);
@@ -50,7 +51,7 @@ internal sealed class Phi4AudioNetwork<T>
 
     public Phi4AudioNetwork(IEngine engine, Phi4AudioConfiguration configuration, List<LayerBase<T>> layers, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         var c = configuration;
         if (c.EncoderWidth % c.EncoderHeads != 0) throw new ArgumentException("The encoder width must divide by its heads.", nameof(configuration));
         Configuration = c;

@@ -57,8 +57,9 @@ public partial class INFLODetector<T> : AnomalyDetectorBase<T>
     private protected override string? RetrainReason(int savedVersion) =>
         "Older versions formed the densities and the influence space differently from the paper, or scored duplicated rows wrongly.";
 
-    private readonly int _k;
-    private readonly DistanceMetricType _metric;
+    // Not readonly: a saved detector keeps its settings
+    private int _k;
+    private DistanceMetricType _metric;
     [Buffer]
     private Matrix<T>? _trainingData;
     // k-distance of every training point (itself excluded): den(o) = 1 / k-distance(o), and o is in the

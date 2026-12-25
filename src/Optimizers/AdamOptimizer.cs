@@ -460,13 +460,14 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         // in-place-trained working solution (Adam's single-trajectory contract), so no best-
         // solution deep copy is needed. See GradientBasedOptimizerOptions.UseTrainingLossAsFitness.
         bool useTrainingLoss = _options.UseTrainingLossAsFitness;
+        ScoredTrainingBatches = useTrainingLoss;
 
         try
         {
             // Baseline eval: the full-dataset PrepareAndEvaluateSolution also runs an initial
             // full Train pass and a full forward; skip it entirely in mini-batch-loss mode.
             var previousStepData = useTrainingLoss
-                ? BuildTrainingLossStepData(currentSolution, NumOps.FromDouble(double.MaxValue))
+                ? BuildTrainingLossStepData(currentSolution, ScoreOfLoss(NumOps.FromDouble(double.MaxValue)))
                 : PrepareAndEvaluateSolution(currentSolution, inputData);
             if (useTrainingLoss)
             {
@@ -538,7 +539,7 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                 OptimizationStepData<T, TInput, TOutput> currentStepData;
                 if (useTrainingLoss)
                 {
-                    T epochLoss = MeanEpochLoss(epochLossSum, epochBatchCount);
+                    T epochLoss = ScoreOfLoss(MeanEpochLoss(epochLossSum, epochBatchCount));
                     FitnessList.Add(epochLoss);
                     currentStepData = BuildTrainingLossStepData(currentSolution, epochLoss);
                 }
