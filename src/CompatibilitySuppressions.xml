@@ -80930,13 +80930,6 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.GetGatingWeights</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.MetaLearning.Options.ANPOptions`3.get_KLWeight</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
@@ -81014,21 +81007,7 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.GetGatingWeights</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Models.Options.MisGANOptions`1.get_MissingRate</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.get_NumTrees</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -81056,13 +81035,6 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.get_NumTrees</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.MetaLearning.Options.BayProNetOptions`3.get_Temperature</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
@@ -81077,13 +81049,6 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.get_NumTrees</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Models.Options.MisGANOptions`1.set_MissingRate(System.Double)</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>
@@ -81092,13 +81057,6 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Models.Options.TSDiffOptions`1.get_BetaSchedule</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.get_TreeDepth</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -81127,13 +81085,6 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions.set_ModelSize(AiDotNet.Enums.ConcertoModelSize)</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.get_TreeDepth</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -81148,13 +81099,6 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateConcertoDecoderLayers(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32)</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.get_TreeDepth</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -81301,13 +81245,6 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.ComputeGating(AiDotNet.Tensors.LinearAlgebra.Tensor{`0})</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.MetaLearning.Options.CAMLOptions`3.set_FreezeBackbone(System.Boolean)</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
@@ -81318,20 +81255,6 @@
     <Target>M:AiDotNet.Models.Options.STGNNOptions`1.get_GraphConvType</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.ComputeGating(AiDotNet.Tensors.LinearAlgebra.Tensor{`0})</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.ComputeGating(AiDotNet.Tensors.LinearAlgebra.Tensor{`0})</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
@@ -81350,13 +81273,6 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.ComputeTreeRouting(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Int32)</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.MetaLearning.Options.DKTOptions`3.get_FeatureDim</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
@@ -81364,13 +81280,6 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.ComputeTreeRouting(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Int32)</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Models.Options.DeepStateOptions`1.get_StateDimension</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
@@ -81378,21 +81287,7 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.ComputeTreeRouting(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Int32)</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.MetaLearning.Options.DKTOptions`3.set_FeatureDim(System.Int32)</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.ComputeTreeOutput(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Int32)</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -81407,13 +81302,6 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Models.Options.DeepStateOptions`1.get_StateDimension</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.ComputeTreeOutput(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Int32)</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -81806,13 +81694,6 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.MetaLearning.Options.SNAILOptions`3.set_DropoutRate(System.Double)</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.ComputeTreeOutput(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Int32)</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -82415,13 +82296,6 @@
   <Suppression>
     <DiagnosticId>CP0006</DiagnosticId>
     <Target>P:AiDotNet.Agentic.Models.Local.IGenerationTokenizer.StopTokenIds</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.GetGatingWeights</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -96785,21 +96659,7 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Models.Options.ExplainableBoostingClassifierOptions`1.set_MaxInteractions(System.Int32)</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Models.Options.ExplainableBoostingClassifierOptions`1.get_MaxInteractions</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Models.Options.ExplainableBoostingClassifierOptions`1.set_MaxInteractions(System.Int32)</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -96812,13 +96672,6 @@
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Models.Options.ExplainableBoostingClassifierOptions`1.set_MaxInteractions(System.Int32)</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
     <DiagnosticId>CP0001</DiagnosticId>
     <Target>T:AiDotNet.Interfaces.IGpt4VisionModel`1</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
@@ -97198,48 +97051,6 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Models.Options.FTTransformerOptions`1.get_CategoricalCardinalities</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Models.Options.FTTransformerOptions`1.get_CategoricalCardinalities</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Models.Options.FTTransformerOptions`1.get_CategoricalCardinalities</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Models.Options.FTTransformerOptions`1.set_CategoricalCardinalities(System.Int32[])</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Models.Options.FTTransformerOptions`1.set_CategoricalCardinalities(System.Int32[])</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Models.Options.FTTransformerOptions`1.set_CategoricalCardinalities(System.Int32[])</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Models.Options.FTTransformerOptions`1.get_DropoutRate</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>
@@ -97423,48 +97234,6 @@
   <Suppression>
     <DiagnosticId>CP0007</DiagnosticId>
     <Target>T:AiDotNet.Models.Options.GANDALFOptions`1</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Models.Options.AutoIntOptions`1.get_CategoricalCardinalities</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Models.Options.AutoIntOptions`1.get_CategoricalCardinalities</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Models.Options.AutoIntOptions`1.get_CategoricalCardinalities</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Models.Options.AutoIntOptions`1.set_CategoricalCardinalities(System.Int32[])</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Models.Options.AutoIntOptions`1.set_CategoricalCardinalities(System.Int32[])</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Models.Options.AutoIntOptions`1.set_CategoricalCardinalities(System.Int32[])</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -98540,4 +98309,283 @@
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0007</DiagnosticId>
+    <Target>T:AiDotNet.ComputerVision.Segmentation.Foundation.U2SegOptions</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0007</DiagnosticId>
+    <Target>T:AiDotNet.ComputerVision.Segmentation.Foundation.U2SegOptions</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0007</DiagnosticId>
+    <Target>T:AiDotNet.ComputerVision.Segmentation.Foundation.U2SegOptions</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression><DiagnosticId>CP0001</DiagnosticId><Target>T:AiDotNet.Safety.Watermarking.NeuralImageWatermarker`1</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0001</DiagnosticId><Target>T:AiDotNet.Tokenization.CodeTokenization.TreeSitterTokenizer</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0001</DiagnosticId><Target>T:AiDotNet.Safety.Watermarking.NeuralImageWatermarker`1</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0001</DiagnosticId><Target>T:AiDotNet.Tokenization.CodeTokenization.TreeSitterTokenizer</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0001</DiagnosticId><Target>T:AiDotNet.Safety.Watermarking.NeuralImageWatermarker`1</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0001</DiagnosticId><Target>T:AiDotNet.Tokenization.CodeTokenization.TreeSitterTokenizer</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Helpers.LayerHelper`1.CreateDefaultTtsLayers(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Double)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.A2COptions`1.get_ValueLossCoefficient</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.A2COptions`1.set_ValueLossCoefficient(`0)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.A3COptions`1.get_Optimizer</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.A3COptions`1.get_ValueLossCoefficient</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.A3COptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.A3COptions`1.set_ValueLossCoefficient(`0)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.CQLOptions`1.get_TargetEntropy</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.DQNOptions`1.get_Optimizer</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.DQNOptions`1.set_Optimizer(AiDotNet.Interfaces.IGradientBasedOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Tensor{`0},AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.DreamerOptions`1.get_LatentSize</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.DreamerOptions`1.get_Optimizer</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.DreamerOptions`1.set_LatentSize(System.Int32)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.DreamerOptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.MADDPGOptions`1.get_Optimizer</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.MADDPGOptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.MuZeroOptions`1.get_Optimizer</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.MuZeroOptions`1.get_UseValuePrefix</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.MuZeroOptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.MuZeroOptions`1.set_UseValuePrefix(System.Boolean)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.PPOOptions`1.get_ValueLossCoefficient</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.PPOOptions`1.set_ValueLossCoefficient(`0)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.RainbowDQNOptions`1.get_Optimizer</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.RainbowDQNOptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.SACOptions`1.get_TargetEntropy</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TRPOOptions`1.get_Optimizer</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TRPOOptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.WorldModelsOptions`1.get_Optimizer</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.WorldModelsOptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.NeuralNetworks.Layers.DuelingCombinationLayer`1.#ctor(System.Int32,System.Int32,System.Nullable{System.Int32})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.ProgramSynthesis.Engines.NeuralProgramSynthesizer`1.#ctor(AiDotNet.ProgramSynthesis.Models.CodeSynthesisArchitecture{`0},AiDotNet.ProgramSynthesis.Interfaces.ICodeModel{`0},AiDotNet.Interfaces.ILossFunction{`0},AiDotNet.Interfaces.IGradientBasedOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Tensor{`0},AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},AiDotNet.ProgramSynthesis.Interfaces.IProgramExecutionEngine,AiDotNet.ProgramSynthesis.Options.NeuralProgramSynthesizerOptions,AiDotNet.ProgramSynthesis.Interfaces.ISqlSyntaxValidator)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.ReinforcementLearning.Agents.A3C.A3CAgent`1.#ctor(AiDotNet.Models.Options.A3COptions{`0},AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.ReinforcementLearning.Agents.Dreamer.DreamerAgent`1.#ctor(AiDotNet.Models.Options.DreamerOptions{`0},AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.ReinforcementLearning.Agents.MADDPG.MADDPGAgent`1.#ctor(AiDotNet.Models.Options.MADDPGOptions{`0},AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent`1.#ctor(AiDotNet.Models.Options.RainbowDQNOptions{`0},AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.ReinforcementLearning.Agents.TRPO.TRPOAgent`1.#ctor(AiDotNet.Models.Options.TRPOOptions{`0},AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0008</DiagnosticId><Target>T:AiDotNet.ReinforcementLearning.Agents.Dreamer.DreamerAgent`1</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.A2COptions`1.get_ValueLossCoefficient</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.A2COptions`1.set_ValueLossCoefficient(`0)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.A3COptions`1.get_Optimizer</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.A3COptions`1.get_ValueLossCoefficient</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.A3COptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.A3COptions`1.set_ValueLossCoefficient(`0)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.CQLOptions`1.get_TargetEntropy</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.DQNOptions`1.get_Optimizer</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.DQNOptions`1.set_Optimizer(AiDotNet.Interfaces.IGradientBasedOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Tensor{`0},AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.DreamerOptions`1.get_LatentSize</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.DreamerOptions`1.get_Optimizer</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.DreamerOptions`1.set_LatentSize(System.Int32)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.DreamerOptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.MADDPGOptions`1.get_Optimizer</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.MADDPGOptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.MuZeroOptions`1.get_Optimizer</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.MuZeroOptions`1.get_UseValuePrefix</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.MuZeroOptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.MuZeroOptions`1.set_UseValuePrefix(System.Boolean)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.PPOOptions`1.get_ValueLossCoefficient</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.PPOOptions`1.set_ValueLossCoefficient(`0)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.RainbowDQNOptions`1.get_Optimizer</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.RainbowDQNOptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.SACOptions`1.get_TargetEntropy</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TRPOOptions`1.get_Optimizer</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TRPOOptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.WorldModelsOptions`1.get_Optimizer</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.WorldModelsOptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.NeuralNetworks.Layers.DuelingCombinationLayer`1.#ctor(System.Int32,System.Int32,System.Nullable{System.Int32})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.ReinforcementLearning.Agents.A3C.A3CAgent`1.#ctor(AiDotNet.Models.Options.A3COptions{`0},AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.ReinforcementLearning.Agents.Dreamer.DreamerAgent`1.#ctor(AiDotNet.Models.Options.DreamerOptions{`0},AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.ReinforcementLearning.Agents.MADDPG.MADDPGAgent`1.#ctor(AiDotNet.Models.Options.MADDPGOptions{`0},AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent`1.#ctor(AiDotNet.Models.Options.RainbowDQNOptions{`0},AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.ReinforcementLearning.Agents.TRPO.TRPOAgent`1.#ctor(AiDotNet.Models.Options.TRPOOptions{`0},AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0008</DiagnosticId><Target>T:AiDotNet.ReinforcementLearning.Agents.Dreamer.DreamerAgent`1</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.FrequencyImageWatermarker`1.#ctor(System.Double)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarker`1.#ctor(System.Double,System.Double)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.#ctor(System.Double)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.InvisibleImageWatermarker`1.#ctor(System.Double)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Helpers.LayerHelper`1.CreateDefaultTtsLayers(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Double)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.A2COptions`1.get_ValueLossCoefficient</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.A2COptions`1.set_ValueLossCoefficient(`0)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.A3COptions`1.get_Optimizer</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.A3COptions`1.get_ValueLossCoefficient</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.A3COptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.A3COptions`1.set_ValueLossCoefficient(`0)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.CQLOptions`1.get_TargetEntropy</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.DQNOptions`1.get_Optimizer</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.DQNOptions`1.set_Optimizer(AiDotNet.Interfaces.IGradientBasedOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Tensor{`0},AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.DreamerOptions`1.get_LatentSize</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.DreamerOptions`1.get_Optimizer</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.DreamerOptions`1.set_LatentSize(System.Int32)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.DreamerOptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.MADDPGOptions`1.get_Optimizer</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.MADDPGOptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.MuZeroOptions`1.get_Optimizer</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.MuZeroOptions`1.get_UseValuePrefix</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.MuZeroOptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.MuZeroOptions`1.set_UseValuePrefix(System.Boolean)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.PPOOptions`1.get_ValueLossCoefficient</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.PPOOptions`1.set_ValueLossCoefficient(`0)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.RainbowDQNOptions`1.get_Optimizer</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.RainbowDQNOptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.SACOptions`1.get_TargetEntropy</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TRPOOptions`1.get_Optimizer</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TRPOOptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.WorldModelsOptions`1.get_Optimizer</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.WorldModelsOptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.NeuralNetworks.Layers.DuelingCombinationLayer`1.#ctor(System.Int32,System.Int32,System.Nullable{System.Int32})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.ProgramSynthesis.Engines.NeuralProgramSynthesizer`1.#ctor(AiDotNet.ProgramSynthesis.Models.CodeSynthesisArchitecture{`0},AiDotNet.ProgramSynthesis.Interfaces.ICodeModel{`0},AiDotNet.Interfaces.ILossFunction{`0},AiDotNet.Interfaces.IGradientBasedOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Tensor{`0},AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},AiDotNet.ProgramSynthesis.Interfaces.IProgramExecutionEngine,AiDotNet.ProgramSynthesis.Options.NeuralProgramSynthesizerOptions,AiDotNet.ProgramSynthesis.Interfaces.ISqlSyntaxValidator)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.ReinforcementLearning.Agents.A3C.A3CAgent`1.#ctor(AiDotNet.Models.Options.A3COptions{`0},AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.ReinforcementLearning.Agents.Dreamer.DreamerAgent`1.#ctor(AiDotNet.Models.Options.DreamerOptions{`0},AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.ReinforcementLearning.Agents.MADDPG.MADDPGAgent`1.#ctor(AiDotNet.Models.Options.MADDPGOptions{`0},AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent`1.#ctor(AiDotNet.Models.Options.RainbowDQNOptions{`0},AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.ReinforcementLearning.Agents.TRPO.TRPOAgent`1.#ctor(AiDotNet.Models.Options.TRPOOptions{`0},AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Vector{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0008</DiagnosticId><Target>T:AiDotNet.ReinforcementLearning.Agents.Dreamer.DreamerAgent`1</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.FrequencyImageWatermarker`1.#ctor(System.Double)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarker`1.#ctor(System.Double,System.Double)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.#ctor(System.Double)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.InvisibleImageWatermarker`1.#ctor(System.Double)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Helpers.LayerHelper`1.CreateDefaultTtsLayers(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Double)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.ProgramSynthesis.Engines.NeuralProgramSynthesizer`1.#ctor(AiDotNet.ProgramSynthesis.Models.CodeSynthesisArchitecture{`0},AiDotNet.ProgramSynthesis.Interfaces.ICodeModel{`0},AiDotNet.Interfaces.ILossFunction{`0},AiDotNet.Interfaces.IGradientBasedOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Tensor{`0},AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},AiDotNet.ProgramSynthesis.Interfaces.IProgramExecutionEngine,AiDotNet.ProgramSynthesis.Options.NeuralProgramSynthesizerOptions,AiDotNet.ProgramSynthesis.Interfaces.ISqlSyntaxValidator)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.FrequencyImageWatermarker`1.#ctor(System.Double)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarker`1.#ctor(System.Double,System.Double)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.#ctor(System.Double)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.InvisibleImageWatermarker`1.#ctor(System.Double)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0005</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.CoefficientCount(System.Int32,System.Int32)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0005</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.get_PatternSalt</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0005</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.get_WatermarkDescription</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0005</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.TileCoefficients(System.Double[0:,0:])</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0005</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.TileDelta(System.Int32,System.Int32,System.Double[])</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0005</DiagnosticId><Target>P:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.PatternSalt</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0005</DiagnosticId><Target>P:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.WatermarkDescription</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0005</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.CoefficientCount(System.Int32,System.Int32)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0005</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.get_PatternSalt</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0005</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.get_WatermarkDescription</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0005</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.TileCoefficients(System.Double[0:,0:])</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0005</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.TileDelta(System.Int32,System.Int32,System.Double[])</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0005</DiagnosticId><Target>P:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.PatternSalt</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0005</DiagnosticId><Target>P:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.WatermarkDescription</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0005</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.CoefficientCount(System.Int32,System.Int32)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0005</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.get_PatternSalt</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0005</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.get_WatermarkDescription</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0005</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.TileCoefficients(System.Double[0:,0:])</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0005</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.TileDelta(System.Int32,System.Int32,System.Double[])</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0005</DiagnosticId><Target>P:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.PatternSalt</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0005</DiagnosticId><Target>P:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.WatermarkDescription</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0006</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.IImageWatermarker`1.EmbedWatermark(AiDotNet.Tensors.LinearAlgebra.Tensor{`0})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0006</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.IImageWatermarker`1.EmbedWatermark(AiDotNet.Tensors.LinearAlgebra.Tensor{`0})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0006</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.IImageWatermarker`1.EmbedWatermark(AiDotNet.Tensors.LinearAlgebra.Tensor{`0})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0012</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.DetectWatermark(AiDotNet.Tensors.LinearAlgebra.Tensor{`0})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0012</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.DetectWatermark(AiDotNet.Tensors.LinearAlgebra.Tensor{`0})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0012</DiagnosticId><Target>M:AiDotNet.Safety.Watermarking.ImageWatermarkerBase`1.DetectWatermark(AiDotNet.Tensors.LinearAlgebra.Tensor{`0})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.PointCloud.Models.DGCNN`1.#ctor(AiDotNet.Models.Options.DGCNNOptions,AiDotNet.Interfaces.ILossFunction{`0},AiDotNet.Models.Options.DGCNNOptions)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.PointCloud.Models.DGCNN`1.#ctor(System.Int32,System.Int32[],AiDotNet.Interfaces.ILossFunction{`0})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer`1.#ctor(System.Int32)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.PointCloud.Models.DGCNN`1.#ctor(AiDotNet.Models.Options.DGCNNOptions,AiDotNet.Interfaces.ILossFunction{`0},AiDotNet.Models.Options.DGCNNOptions)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.PointCloud.Models.DGCNN`1.#ctor(System.Int32,System.Int32[],AiDotNet.Interfaces.ILossFunction{`0})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer`1.#ctor(System.Int32)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.PointCloud.Models.DGCNN`1.#ctor(AiDotNet.Models.Options.DGCNNOptions,AiDotNet.Interfaces.ILossFunction{`0},AiDotNet.Models.Options.DGCNNOptions)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.PointCloud.Models.DGCNN`1.#ctor(System.Int32,System.Int32[],AiDotNet.Interfaces.ILossFunction{`0})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer`1.#ctor(System.Int32)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARIMAOptions`1.get_LearningRate</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARIMAOptions`1.get_LearningRate</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARIMAOptions`1.get_LearningRate</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARIMAOptions`1.set_LearningRate(System.Double)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARIMAOptions`1.set_LearningRate(System.Double)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARIMAOptions`1.set_LearningRate(System.Double)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARMAOptions`1.get_LearningRate</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARMAOptions`1.get_LearningRate</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARMAOptions`1.get_LearningRate</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARMAOptions`1.set_LearningRate(System.Double)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARMAOptions`1.set_LearningRate(System.Double)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARMAOptions`1.set_LearningRate(System.Double)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARModelOptions`1.get_LearningRate</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARModelOptions`1.get_LearningRate</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARModelOptions`1.get_LearningRate</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARModelOptions`1.get_MaxIterations</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARModelOptions`1.get_MaxIterations</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARModelOptions`1.get_MaxIterations</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARModelOptions`1.get_Tolerance</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARModelOptions`1.get_Tolerance</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARModelOptions`1.get_Tolerance</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARModelOptions`1.set_LearningRate(System.Double)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARModelOptions`1.set_LearningRate(System.Double)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARModelOptions`1.set_LearningRate(System.Double)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARModelOptions`1.set_MaxIterations(System.Int32)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARModelOptions`1.set_MaxIterations(System.Int32)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARModelOptions`1.set_MaxIterations(System.Int32)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARModelOptions`1.set_Tolerance(System.Double)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARModelOptions`1.set_Tolerance(System.Double)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.ARModelOptions`1.set_Tolerance(System.Double)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.BayesianStructuralTimeSeriesOptions`1.get_RegressionDecompositionType</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.BayesianStructuralTimeSeriesOptions`1.get_RegressionDecompositionType</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.BayesianStructuralTimeSeriesOptions`1.get_RegressionDecompositionType</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.BayesianStructuralTimeSeriesOptions`1.set_RegressionDecompositionType(AiDotNet.Enums.MatrixDecompositionType)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.BayesianStructuralTimeSeriesOptions`1.set_RegressionDecompositionType(AiDotNet.Enums.MatrixDecompositionType)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.BayesianStructuralTimeSeriesOptions`1.set_RegressionDecompositionType(AiDotNet.Enums.MatrixDecompositionType)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.InterventionAnalysisOptions`3.get_Optimizer</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.InterventionAnalysisOptions`3.get_Optimizer</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.InterventionAnalysisOptions`3.get_Optimizer</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.InterventionAnalysisOptions`3.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,`1,`2})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.InterventionAnalysisOptions`3.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,`1,`2})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.InterventionAnalysisOptions`3.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,`1,`2})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.NeuralNetworkARIMAOptions`1.get_OptimizeParameters</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.NeuralNetworkARIMAOptions`1.get_OptimizeParameters</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.NeuralNetworkARIMAOptions`1.get_OptimizeParameters</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.NeuralNetworkARIMAOptions`1.get_Optimizer</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.NeuralNetworkARIMAOptions`1.get_Optimizer</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.NeuralNetworkARIMAOptions`1.get_Optimizer</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.NeuralNetworkARIMAOptions`1.set_OptimizeParameters(System.Boolean)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.NeuralNetworkARIMAOptions`1.set_OptimizeParameters(System.Boolean)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.NeuralNetworkARIMAOptions`1.set_OptimizeParameters(System.Boolean)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.NeuralNetworkARIMAOptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Matrix{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.NeuralNetworkARIMAOptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Matrix{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.NeuralNetworkARIMAOptions`1.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Matrix{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TBATSModelOptions`1.get_BoxCoxLambda</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TBATSModelOptions`1.get_BoxCoxLambda</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TBATSModelOptions`1.get_BoxCoxLambda</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TBATSModelOptions`1.get_DecompositionType</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TBATSModelOptions`1.get_DecompositionType</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TBATSModelOptions`1.get_DecompositionType</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TBATSModelOptions`1.get_TrendDampingFactor</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TBATSModelOptions`1.get_TrendDampingFactor</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TBATSModelOptions`1.get_TrendDampingFactor</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TBATSModelOptions`1.set_DecompositionType(AiDotNet.Enums.MatrixDecompositionType)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TBATSModelOptions`1.set_DecompositionType(AiDotNet.Enums.MatrixDecompositionType)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TBATSModelOptions`1.set_DecompositionType(AiDotNet.Enums.MatrixDecompositionType)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TransferFunctionOptions`3.get_Optimizer</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TransferFunctionOptions`3.get_Optimizer</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TransferFunctionOptions`3.get_Optimizer</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TransferFunctionOptions`3.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,`1,`2})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TransferFunctionOptions`3.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,`1,`2})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.TransferFunctionOptions`3.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,`1,`2})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.TimeSeries.NeuralNetworkARIMAModel`1.get_IsOptimized</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.TimeSeries.NeuralNetworkARIMAModel`1.get_IsOptimized</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.TimeSeries.NeuralNetworkARIMAModel`1.get_IsOptimized</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Diffusion.Video.CogVideoModel`1.#ctor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture{`0},AiDotNet.Models.Options.DiffusionModelOptions{`0},AiDotNet.Interfaces.INoiseScheduler{`0},AiDotNet.Diffusion.NoisePredictors.VideoUNetPredictor{`0},AiDotNet.Diffusion.VAE.TemporalVAE{`0},AiDotNet.Interfaces.IConditioningModule{`0},System.String,System.Int32,System.Int32,System.Nullable{System.Int32})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Diffusion.Video.CogVideoModel`1.#ctor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture{`0},AiDotNet.Models.Options.DiffusionModelOptions{`0},AiDotNet.Interfaces.INoiseScheduler{`0},AiDotNet.Diffusion.NoisePredictors.VideoUNetPredictor{`0},AiDotNet.Diffusion.VAE.TemporalVAE{`0},AiDotNet.Interfaces.IConditioningModule{`0},System.String,System.Int32,System.Int32,System.Nullable{System.Int32})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Diffusion.Video.CogVideoModel`1.#ctor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture{`0},AiDotNet.Models.Options.DiffusionModelOptions{`0},AiDotNet.Interfaces.INoiseScheduler{`0},AiDotNet.Diffusion.NoisePredictors.VideoUNetPredictor{`0},AiDotNet.Diffusion.VAE.TemporalVAE{`0},AiDotNet.Interfaces.IConditioningModule{`0},System.String,System.Int32,System.Int32,System.Nullable{System.Int32})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.UnobservedComponentsOptions`3.get_Optimizer</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.UnobservedComponentsOptions`3.get_Optimizer</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.UnobservedComponentsOptions`3.get_Optimizer</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.UnobservedComponentsOptions`3.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Matrix{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.UnobservedComponentsOptions`3.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Matrix{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Models.Options.UnobservedComponentsOptions`3.set_Optimizer(AiDotNet.Interfaces.IOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Matrix{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Classification.Ordinal.OrdinalLogisticRegression`1.#ctor(AiDotNet.Interfaces.IGradientBasedOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Matrix{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}},System.Int32,System.Double,System.Double,System.Nullable{System.Int32})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Classification.Ordinal.OrdinalLogisticRegression`1.#ctor(AiDotNet.Interfaces.IGradientBasedOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Matrix{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}},System.Int32,System.Double,System.Double,System.Nullable{System.Int32})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Classification.Ordinal.OrdinalLogisticRegression`1.#ctor(AiDotNet.Interfaces.IGradientBasedOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Matrix{`0},AiDotNet.Tensors.LinearAlgebra.Vector{`0}},System.Int32,System.Double,System.Double,System.Nullable{System.Int32})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Classification.Ordinal.OrdinalLogisticRegression`1.#ctor(System.Double,System.Int32,System.Double,System.Double,System.Nullable{System.Int32})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Classification.Ordinal.OrdinalLogisticRegression`1.#ctor(System.Double,System.Int32,System.Double,System.Double,System.Nullable{System.Int32})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Classification.Ordinal.OrdinalLogisticRegression`1.#ctor(System.Double,System.Int32,System.Double,System.Double,System.Nullable{System.Int32})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Clustering.Base.ClusteringBase`1.MergeDegenerateClusters(AiDotNet.Tensors.LinearAlgebra.Matrix{`0})</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Clustering.Base.ClusteringBase`1.MergeDegenerateClusters(AiDotNet.Tensors.LinearAlgebra.Matrix{`0})</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.Clustering.Base.ClusteringBase`1.MergeDegenerateClusters(AiDotNet.Tensors.LinearAlgebra.Matrix{`0})</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
 </Suppressions>

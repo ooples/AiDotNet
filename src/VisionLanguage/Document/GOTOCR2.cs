@@ -77,6 +77,9 @@ public partial class GOTOCR2<T> : VisualChatModelBase<T>, IVisualEncoder<T>
     private readonly bool _useNativeMode;
     private GotOcr2Network<T>? _network;
 
+    // The constructor's own argument, which a copy passes on: reading Tokenizer throws when none is configured.
+    private readonly ITokenizer? _tokenizerOverride;
+
     /// <summary>Runs an exported ONNX graph. It predicts; it does not answer in text.</summary>
     /// <param name="architecture">The architecture.</param>
     /// <param name="modelPath">The path of the ONNX file.</param>
@@ -89,6 +92,7 @@ public partial class GOTOCR2<T> : VisualChatModelBase<T>, IVisualEncoder<T>
         if (string.IsNullOrWhiteSpace(modelPath)) throw new ArgumentException("Model path cannot be null or empty.", nameof(modelPath));
         if (!File.Exists(modelPath)) throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options = new GOTOCR2Options(options ?? new GOTOCR2Options()) { ModelPath = modelPath };
+        _tokenizerOverride = tokenizer;
         if (tokenizer is not null) _options.Tokenizer = tokenizer;
         Options = _options;
         _options.Validate();
@@ -107,6 +111,7 @@ public partial class GOTOCR2<T> : VisualChatModelBase<T>, IVisualEncoder<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null, ITokenizer? tokenizer = null)
         : base(architecture)
     {
+        _tokenizerOverride = tokenizer;
         _options = tokenizer is null
             ? options ?? new GOTOCR2Options()
             : new GOTOCR2Options(options ?? new GOTOCR2Options()) { Tokenizer = tokenizer };
@@ -142,7 +147,7 @@ public partial class GOTOCR2<T> : VisualChatModelBase<T>, IVisualEncoder<T>
     protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => _optimizer;
 
     private protected override LlamaNetwork<T> Decoder => Network.Llm;
-    private protected override ITokenizer? ConfiguredTokenizer => _options.Tokenizer;
+    private protected override ITokenizer? ConfiguredTokenizer => _tokenizerOverride ?? _options.Tokenizer;
     private protected override PretrainedSource? PretrainedSource => _options.Pretrained;
     private protected override int ContextLength => _options.MaxSequenceLength;
     private protected override string EndToken => "<|im_end|>";
