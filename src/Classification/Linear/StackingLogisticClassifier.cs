@@ -46,8 +46,9 @@ internal partial class StackingLogisticClassifier<T> : ProbabilisticClassifierBa
         var mean = new double[NumFeatures];
         for (int j = 0; j < NumFeatures; j++)
         {
-            // A running mean: a sum of very large values would overflow, and a constant column centers to exactly zero.
-            for (int i = 0; i < x.Rows; i++) mean[j] += (NumOps.ToDouble(x[i, j]) - mean[j]) / (i + 1);
+            // A running mean, divided before subtracting: neither a sum nor a difference of very large values overflows,
+            // and a constant column centers to exactly zero.
+            for (int i = 0; i < x.Rows; i++) mean[j] += NumOps.ToDouble(x[i, j]) / (i + 1) - mean[j] / (i + 1);
         }
 
         for (int i = 0; i < x.Rows; i++)
