@@ -87,7 +87,7 @@ public class TRPOOptions<T> : ReinforcementLearningOptions<T>
         ValueLearningRate = numOps.FromDouble(0.001);
         GaeLambda = numOps.FromDouble(1.0);
         MaxKL = numOps.FromDouble(0.01);
-        // The bound of the value baseline's Adam steps.
-        MaxGradientNorm = 1.0;
+        // Schulman et al. 2015 do not clip; a bound set here applies to the value baseline's Adam steps.
+        MaxGradientNorm = 0.0;
     }
 }

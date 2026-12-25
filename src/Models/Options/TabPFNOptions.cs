@@ -61,6 +61,7 @@ public class TabPFNOptions<T> : RiskModelOptions<T>
         if (other is null) throw new ArgumentNullException(nameof(other));
 
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         Seed = other.Seed;
         LearningRate = other.LearningRate;
         EmbeddingDimension = other.EmbeddingDimension;
