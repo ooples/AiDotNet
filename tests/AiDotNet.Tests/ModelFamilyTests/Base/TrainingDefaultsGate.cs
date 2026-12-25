@@ -50,6 +50,7 @@ internal static class TrainingDefaultsGate
     {
         var settings = new SortedDictionary<string, string>(StringComparer.Ordinal);
         var declared = new HashSet<string>(StringComparer.Ordinal);
+        UseShippedTrainingSettings(network.GetOptions());
         var optimizer = network.ResolveTrainingOptimizer();
         var optimizerOptions = optimizer.GetOptions();
         if (DeclaredRecipe(network.GetType(), optimizer, optimizerOptions) is { } stated)
@@ -153,6 +154,21 @@ internal static class TrainingDefaultsGate
             // GeneratedPaperDefaultsTests holds a [PaperDefault] to its value; here it only counts as the source.
             if (defaults is not null && paper.TryGetValue(property.Name, out var stated) && PaperDefaultsHarness.Matches(stated, value))
                 declared.Add(name);
+        }
+    }
+
+    /// <summary>
+    /// Puts the training settings back to what the options ship. A fixture raises a rate or drops a warm-up so a few steps
+    /// show an effect, and an optimizer that is built on first use would report those as the model's defaults.
+    /// </summary>
+    private static void UseShippedTrainingSettings(ModelOptions? live)
+    {
+        if (live is null || Shipped(live.GetType()) is not { } shipped) return;
+        foreach (var property in live.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public)
+            .Where(p => p.CanRead && p.SetMethod is { IsPublic: true } && p.GetIndexParameters().Length == 0
+                && (p.PropertyType.IsPrimitive || p.PropertyType.IsEnum) && NetworkTrainingSetting.IsMatch(p.Name)))
+        {
+            property.SetValue(live, property.GetValue(shipped));
         }
     }
 

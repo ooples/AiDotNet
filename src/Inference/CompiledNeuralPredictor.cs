@@ -28,7 +28,7 @@ namespace AiDotNet.Inference;
 /// <item>The eager forward.</item>
 /// </list>
 /// </remarks>
-internal sealed class CompiledNeuralPredictor<T> : IDisposable
+internal sealed class CompiledNeuralPredictor<T>
 {
     private readonly NeuralNetworkBase<T> _model;
     private readonly JitCompilationConfig _config;
@@ -126,31 +126,6 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
             _package = package;
             _programBinding = _model.CompiledBindingVersion;
         }
-    }
-
-    /// <summary>
-    /// Releases the compiled plans: their captured device graphs, scratch and pinned inputs belong to the engine that
-    /// compiled them and would otherwise stay allocated until a garbage collection finalized them. A prediction still
-    /// running keeps its plan until it returns. The network is not touched.
-    /// </summary>
-    public void Dispose()
-    {
-        lock (_programGate)
-        {
-            DropPackage();
-            _example = null;
-            _programDisabled = true;
-        }
-        lock (_graphGate) _graphSlotsByShape.Clear();
-        _cache.Dispose();
-    }
-
-    // Under _programGate.
-    private void DropPackage()
-    {
-        var package = _package;
-        _package = null;
-        package?.ClearTargets();
     }
 
     /// <summary>The network this predictor serves.</summary>
@@ -255,10 +230,10 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
             DropProgramIfBindingsMoved();
             if (_programDerivedStamp is not null)
             {
-                DropPackage();
+                _package = null;
                 _programDerivedStamp = null;
             }
-            if (_package is { } bound && !EnsureBoundToCurrentParameters(bound)) DropPackage();
+            if (_package is { } bound && !EnsureBoundToCurrentParameters(bound)) _package = null;
             if (_package is null && sample is not null) TryTrace(sample, allowDerivedCaches: false);
             if (_package is null || sample is null) return _package;
             try
@@ -292,12 +267,12 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
                 && _programDerivedStamp is { } derivedStamp
                 && (!useDerivedCaches || !derivedStamp.IsCurrent()))
             {
-                DropPackage();
+                _package = null;
                 _programDerivedStamp = null;
             }
             if (_package is { } bound && !EnsureBoundToCurrentParameters(bound))
             {
-                DropPackage();
+                _package = null;
                 _programDerivedStamp = null;
             }
             if (_package is null && !TryTrace(input, allowDerivedCaches: useDerivedCaches)) return false;
@@ -346,12 +321,12 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
                 && _programDerivedStamp is { } derivedStamp
                 && (!useDerivedCaches || !derivedStamp.IsCurrent()))
             {
-                DropPackage();
+                _package = null;
                 _programDerivedStamp = null;
             }
             if (_package is { } bound && !EnsureBoundToCurrentParameters(bound))
             {
-                DropPackage();
+                _package = null;
                 _programDerivedStamp = null;
             }
             if (_package is null && !TryTrace(input, allowDerivedCaches: useDerivedCaches)) return false;
@@ -397,7 +372,7 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
         if (binding == _programBinding) return;
         if (_programBinding != long.MinValue)
         {
-            DropPackage();
+            _package = null;
             _programDerivedStamp = null;
         }
         _programBinding = binding;

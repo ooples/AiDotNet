@@ -37,10 +37,16 @@ the committed one differs. The job uploads the rebuilt records as the `model-rec
 The test scaffold generator enrolls every model class. The nightly paper-fidelity run publishes the `model-scoreboard` artifact:
 
 - `scoreboard.md`: totals per area.
-- `scoreboard.tsv`: one row per model. Each point is `proven`, `failing` or `-` (no evidence).
+- `scoreboard.tsv`: one row per model. Each point is `proven`, `failing`, `-` (no evidence) or `n/a`.
 - `open-points.jsonl`: the reasons for every open point.
 
 A model is `Correct` when every point except speed is proven, and `Done` when speed is proven too. A gap does not fail CI.
+
+- `features` is `n/a` when a model adds no public member of its own. It counts as neither proven nor open.
+- `options` stays open for a model without an options class.
+- Some models choose their next step from computed values, such as the next token, and predict uncompiled on purpose. That
+  leaves the builder point alone when the answers are right. Whether they are fast enough is decided by the speed point.
+
 A model only gets a file in `verification/` when it has a reference test; from then on, losing a proven point fails CI.
 
 ## Adding the first record

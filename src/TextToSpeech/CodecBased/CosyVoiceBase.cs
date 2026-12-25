@@ -827,6 +827,10 @@ public abstract partial class CosyVoiceBase<T> : TtsModelBase<T>, ICodecTts<T>
         return SpeechTokens(audio, Settings.SampleRate);
     }
 
+    /// <inheritdoc />
+    /// <remarks>The current stage's optimizer; the vocoder stage alternates between two of its own.</remarks>
+    private protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageTrainingOptimizer => HasPaperLayers && CurrentStage is CosyVoiceTrainingStage.LanguageModel or CosyVoiceTrainingStage.Flow ? StageOptimizer() : null;
+
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageOptimizer()
     {
         if (_suppliedOptimizer is not null) return _suppliedOptimizer;
