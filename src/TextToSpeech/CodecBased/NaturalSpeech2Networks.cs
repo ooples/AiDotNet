@@ -14,7 +14,8 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 internal sealed class Ns2TransformerEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dim;
     private readonly double _dropout;
     private readonly NaturalSpeech2Positions _positions;
@@ -23,7 +24,7 @@ internal sealed class Ns2TransformerEncoder<T>
         int count, double dropout, bool styleAdaptive, NaturalSpeech2Positions positions, double embeddingStd = 1e-5)
     {
         if (kernel % 2 == 0) throw new ArgumentException("The feed-forward convolution's kernel must be odd (padding kernel / 2 keeps the length).");
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = dim;
         _dropout = dropout;
         _positions = positions;
@@ -95,7 +96,8 @@ internal sealed class Ns2TransformerEncoder<T>
 internal sealed class Ns2VariancePredictor<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _filter, _every;
     private readonly double _dropout;
 
@@ -103,7 +105,7 @@ internal sealed class Ns2VariancePredictor<T>
         int heads, double dropout)
     {
         if (kernel % 2 == 0) throw new ArgumentException("The predictor's kernel must be odd (padding kernel / 2 keeps the length).");
-        _engine = engine;
+        _constructionEngine = engine;
         _filter = filter;
         _every = every;
         _dropout = dropout;
@@ -174,14 +176,15 @@ internal sealed class Ns2VariancePredictor<T>
 internal sealed class Ns2WaveNet<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _input, _hidden, _output;
     private readonly double _attentionDropout;
 
     public Ns2WaveNet(IEngine engine, List<LayerBase<T>> layers, Random random, int input, int hidden, int output, int count, Func<int, int> dilation,
         Func<int, bool> attends, int heads, double attentionDropout)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _input = input;
         _hidden = hidden;
         _output = output;

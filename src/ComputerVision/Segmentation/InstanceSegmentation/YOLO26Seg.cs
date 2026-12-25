@@ -43,13 +43,9 @@ namespace AiDotNet.ComputerVision.Segmentation.InstanceSegmentation;
 /// upsampled bilinearly and cropped to the box.
 /// </para>
 /// <para>
-/// <b>Training:</b> <see cref="TrainInstances"/> trains with ultralytics' YOLO26 loss (<c>E2ELoss</c> over
-/// <c>SegmentLoss26</c>): both heads, 0.8 times the one-to-many loss plus 0.2 times the one-to-one loss at first,
-/// the one-to-many weight falling linearly to 0.1 over <see cref="YOLO26SegOptions.TrainingEpochs"/> epochs of
-/// <see cref="YOLO26SegOptions.StepsPerEpoch"/> steps each, each loss with
-/// task-aligned assignment that also scores the predicted masks, BCE classes, CIoU and L1 box losses, per-instance mask
-/// BCE over the prototypes and the <c>Proto26</c> semantic loss. <c>Train</c> fits the prediction tensor to a target of
-/// the same shape with the configured loss.
+/// <b>Training:</b> <see cref="TrainInstances"/> is not available in this version and throws a
+/// <see cref="NotSupportedException"/>. <c>Train</c> fits the prediction tensor to a target of the same shape
+/// with the configured loss.
 /// </para>
 /// <para><b>Reference:</b> Ultralytics YOLO26 (2025), https://github.com/ultralytics/ultralytics.</para>
 /// </remarks>
@@ -209,6 +205,7 @@ public partial class YOLO26Seg<T> : Common.InstanceSegmentationBase<T>
     /// <param name="input">Images <c>[B, C, H, W]</c> scaled to [0, 1], with sides that are multiples of 32.</param>
     /// <param name="targets">Per image, its objects: class, normalized box and mask over the input (an empty list for
     /// an image with none). Masks are reduced to a quarter of the image, as ultralytics trains them.</param>
+    /// <exception cref="NotSupportedException">The training loss is not available in this version.</exception>
     public void TrainInstances(Tensor<T> input, IReadOnlyList<IReadOnlyList<InstanceSegmentationTrainingTarget<T>>> targets)
     {
         if (!_useNativeMode) throw new InvalidOperationException("Training is not supported in ONNX mode.");

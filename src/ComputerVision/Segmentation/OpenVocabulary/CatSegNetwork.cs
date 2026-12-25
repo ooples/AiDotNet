@@ -136,7 +136,7 @@ internal sealed class CatSegNetwork<T> : ILayerAliasOwner<T>
             throw new ArgumentException("CAT-Seg's decoder has two stages.", nameof(configuration));
         if (textDim != c.Clip.OutputDim) throw new ArgumentException("The CLIP projection must map to the text embedding width.", nameof(textDim));
         Configuration = c;
-        _engine = factory.Engine;
+        _constructionEngine = factory.Engine;
         _textDim = textDim;
         Clip = new ClipVisionTransformer<T>(factory, c.Clip);
         int width = c.Clip.Width;
@@ -172,7 +172,8 @@ internal sealed class CatSegNetwork<T> : ILayerAliasOwner<T>
         Head = factory.Conv(inputs, 1, 3, 1, 1);
     }
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _textDim;
 
     internal CatSegConfiguration Configuration { get; }

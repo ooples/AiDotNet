@@ -12,14 +12,15 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// Options inherit from NeuralNetworkOptions and provide defaults suitable for most use cases.
 /// </para>
 /// </remarks>
-public class MaskDINOOptions : PanopticSegmentationOptions
+public class MaskDINOOptions : CustomBackboneSegmentationOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public MaskDINOOptions()
     {
         NumClasses = 80;   // COCO
         NumQueries = 300;
-        DropRate = 0.1;
+        DropRate = 0.0;   // configs/coco/instance-segmentation/maskdino_R50_bs16_50ep_3s.yaml MODEL.MaskDINO.DROPOUT
+        MaxGradNorm = 0.01;   // configs/coco/instance-segmentation/Base-COCO-InstanceSegmentation.yaml:32 SOLVER.CLIP_GRADIENTS.CLIP_VALUE (full_model)
         ModelSize = MaskDINOModelSize.R50;
     }
 
@@ -35,8 +36,11 @@ public class MaskDINOOptions : PanopticSegmentationOptions
         NumClasses = other.NumClasses;
         NumQueries = other.NumQueries;
         DropRate = other.DropRate;
+        MaxGradNorm = other.MaxGradNorm;
+        CustomLayerRole = other.CustomLayerRole;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
+        ArchitectureOverride = other.ArchitectureOverride;
     }
 
     /// <summary>
@@ -55,4 +59,10 @@ public class MaskDINOOptions : PanopticSegmentationOptions
     /// Thrown when a required dimension is zero or negative.
     /// </exception>
     public void Validate() => ValidateCore();
+
+    /// <summary>
+    /// Replaces the paper configuration of the backbone, pixel decoder and query decoder (tests build reduced widths
+    /// through it; the class count always comes from <c>NumClasses</c>). Null builds the paper configuration.
+    /// </summary>
+    internal AiDotNet.ComputerVision.Segmentation.Common.MaskDinoNetworkConfiguration? ArchitectureOverride { get; set; }
 }

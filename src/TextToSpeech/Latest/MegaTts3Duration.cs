@@ -45,14 +45,15 @@ internal sealed class MegaTts3DurationCache<T>
 internal sealed class MegaTts3Duration<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Layer(LayerNormalizationLayer<T> Norm1, BiasFreeLinearLayer<T> InProjection, BiasFreeLinearLayer<T> OutProjection,
         LayerNormalizationLayer<T> Norm2, DenseLayer<T> Ffn1, DenseLayer<T> Ffn2);
 
     public MegaTts3Duration(IEngine engine, List<LayerBase<T>> layers, MegaTts3DurationConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.DecoderWidth % c.DecoderHeads != 0 || (c.DecoderWidth / c.DecoderHeads) % 2 != 0)

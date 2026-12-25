@@ -63,6 +63,9 @@ public partial class TabNetEncoderLayer<T> : LayerBase<T>, IShapeContract
     private int _numFeatures = -1;
     private bool _built;
 
+    // True only for a model saved before every decision step had its own normalization in the shared part.
+    private bool _stepsShareNormalization;
+
     // Input normalization uses GhostBatchNormalization (tape-safe + running-stats fallback
     // for batch < 2) rather than BatchNormalizationLayer, whose batch-statistics path zeros
     // the signal on a single-sample batch (variance 0 -> output 0), which would make the whole
@@ -181,7 +184,11 @@ public partial class TabNetEncoderLayer<T> : LayerBase<T>, IShapeContract
         // each step's transformer reuses them and adds only its own step-specific layers. Each step used to build its
         // own copy, which multiplied the shared weights by the step count and trained them separately.
         var sharedFC = _initialFeatureTransformer.SharedFCLayers;
-        var sharedBN = _initialFeatureTransformer.SharedBNLayers;
+        // Only the weights are shared: every step normalizes its own input (tabnet_model.py calls a new
+        // batch_normalization after each reused dense layer; pytorch-tabnet's GLU_Layer always creates its own GBN).
+        // One normalization for all steps mixes the statistics of differently masked inputs, so its running averages fit
+        // no step and inference differs from training.
+        var sharedBN = _stepsShareNormalization ? _initialFeatureTransformer.SharedBNLayers : null;
         _attentiveTransformers = new AttentiveTransformerLayer<T>[_numSteps];
         _stepFeatureTransformers = new FeatureTransformerLayer<T>[_numSteps];
         for (int i = 0; i < _numSteps; i++)
@@ -337,6 +344,19 @@ public partial class TabNetEncoderLayer<T> : LayerBase<T>, IShapeContract
         m["VirtualBatchSize"] = _virtualBatchSize.ToString(inv);
         m["Momentum"] = _momentum.ToString(inv);
         m["Epsilon"] = _epsilon.ToString(inv);
+        m[StepNormalizationKey] = _stepsShareNormalization ? "Shared" : "Separate";
         return m;
+    }
+
+    internal const string StepNormalizationKey = "StepNormalization";
+
+    /// <summary>
+    /// Rebuilds the encoder with one normalization for all steps, the layout of files that carry no
+    /// <see cref="StepNormalizationKey"/>, so that they keep their weights and their answers.
+    /// </summary>
+    internal void ShareStepNormalization()
+    {
+        _stepsShareNormalization = true;
+        BuildComponents(_numFeatures);
     }
 }

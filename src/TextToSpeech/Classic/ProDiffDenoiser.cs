@@ -19,7 +19,8 @@ namespace AiDotNet.TextToSpeech.Classic;
 internal sealed class ProDiffDenoiser<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly int _channels;
     private readonly int _melChannels;
@@ -32,7 +33,7 @@ internal sealed class ProDiffDenoiser<T>
 
     public ProDiffDenoiser(IEngine engine, int melChannels, int conditionChannels, int channels, int layers, int dilationCycle)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _channels = channels;
         _melChannels = melChannels;
         IActivationFunction<T> identity = new IdentityActivation<T>();

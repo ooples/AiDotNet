@@ -49,7 +49,8 @@ internal sealed class S3Tokenizer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private const int SampleRate = 16000, FftSize = 400, Hop = 160, WindowFrames = 3000, OverlapSeconds = 4;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private Tensor<T> _positions;
     private Tensor<T> _codebook;
 
@@ -65,7 +66,7 @@ internal sealed class S3Tokenizer<T>
 
     public S3Tokenizer(IEngine engine, List<LayerBase<T>> layers, S3TokenizerConfiguration configuration, Random initialization)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.State <= 0 || c.Heads <= 0)

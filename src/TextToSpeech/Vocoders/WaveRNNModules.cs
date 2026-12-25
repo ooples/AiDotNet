@@ -22,7 +22,8 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 internal sealed class WaveRnnCore<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly int _hidden;
     private readonly int _half;
@@ -36,7 +37,7 @@ internal sealed class WaveRnnCore<T>
     public WaveRnnCore(IEngine engine, int hidden, int melChannels, int[] upsampleScales, int classes)
     {
         if (hidden % 2 != 0) throw new ArgumentException("The state splits into two halves.", nameof(hidden));
-        _engine = engine;
+        _constructionEngine = engine;
         _hidden = hidden;
         _half = hidden / 2;
         _upsample = new TransposedUpsampler<T>(melChannels, upsampleScales, _layers);

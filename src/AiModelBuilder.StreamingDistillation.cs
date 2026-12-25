@@ -119,7 +119,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// The prompt loop of a <see cref="PromptInTheLoopDistillationStrategy{T}"/> (EdgeSAM), or <c>null</c> for another
     /// strategy. Shared by the in-memory and streaming distillation loops.
     /// </summary>
-    /// <exception cref="NotSupportedException">The student or the teacher is not a SAM-family model.</exception>
+    /// <exception cref="NotSupportedException">The student or the teacher is not a SAM-family model, or the strategy's
+    /// settings need a part of the prompt loop that is not available in this version.</exception>
     private static IDistillationAuxiliaryObjective<T>? AttachPromptInTheLoop(
         KnowledgeDistillationOptions<T, TInput, TOutput> kd,
         object student,

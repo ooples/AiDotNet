@@ -558,7 +558,8 @@ internal sealed record XDecoderConfiguration
 internal sealed class XDecoderNetwork<T>
 {
     private const int EncoderBlockLayers = 8;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly ConvolutionalLayer<T> _inputProjection;
     private readonly List<LayerBase<T>> _encoder = new();
     private readonly ConvolutionalLayer<T>[] _laterals = new ConvolutionalLayer<T>[3];
@@ -588,7 +589,7 @@ internal sealed class XDecoderNetwork<T>
             throw new ArgumentException(
                 $"The class embeddings must be [{configuration.TextDim}, {configuration.Classes + 1}] (the classes and background).",
                 nameof(classEmbeddings));
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         TrainingRandom = random;
         int d = configuration.Hidden;

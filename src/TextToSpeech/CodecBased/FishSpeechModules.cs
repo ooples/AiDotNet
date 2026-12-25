@@ -21,7 +21,8 @@ internal sealed record FishDualArConfiguration(int Vocabulary, int Dim, int Laye
 internal sealed class FishDualAr<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly double[,] _cos, _sin, _fastCos, _fastSin;
 
     internal sealed record Block(BiasFreeLinearLayer<T> AttentionNorm, BiasFreeLinearLayer<T> Qkv, BiasFreeLinearLayer<T> Output,
@@ -29,7 +30,7 @@ internal sealed class FishDualAr<T>
 
     public FishDualAr(IEngine engine, List<LayerBase<T>> layers, FishDualArConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Dim % c.Heads != 0 || c.Heads % c.LocalHeads != 0) throw new ArgumentException("The width divides into heads and the heads into key-value groups.", nameof(configuration));

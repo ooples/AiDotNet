@@ -117,7 +117,7 @@ public partial class BiMVFI<T> : FrameInterpolationBase<T>, ITrainingObjectivePr
             || o.MaxGradientNorm <= 0 || o.LevelDecay < 0 || o.FlowLevelDecay < 0 || o.DistillationWeight < 0
             || o.RegularizationWeight < 0 || o.SmoothnessWeight < 0 || o.SmoothnessEdgeConstant < 0)
             throw new ArgumentOutOfRangeException(nameof(options), "The training settings must be valid.");
-        _teacherRandom = o.Seed is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
+        _teacherRandom = (o.Seed ?? UsedSeed) is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
         _useNativeMode = true;
         SupportsArbitraryTimestep = true;
         InitializeLayers();

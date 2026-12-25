@@ -146,6 +146,68 @@ python -m venv .venv-ref
 .venv-ref/Scripts/python -I scripts/reference-fixtures/tree_regression.py
 ```
 
+Its `released` entry holds models saved with the published AiDotNet 0.236.1 package (gzip, then base64) and what they
+predicted there. The script keeps that entry as it is. This console program wrote it (net10.0, package reference
+`AiDotNet` 0.236.1, output path as its argument):
+
+```csharp
+using System.Globalization;
+using System.IO.Compression;
+using System.Text.Json;
+using AiDotNet.Classification.Boosting;
+using AiDotNet.Classification.Ensemble;
+using AiDotNet.Models.Options;
+using AiDotNet.Regression;
+using AiDotNet.Tensors.LinearAlgebra;
+
+var x = new Matrix<double>(60, 2);
+var target = new Vector<double>(60);
+var two = new Vector<double>(60);
+var three = new Vector<double>(60);
+for (int i = 0; i < 60; i++)
+{
+    x[i, 0] = i % 13 * 0.5;
+    x[i, 1] = i * 7 % 17 - 4;
+    target[i] = 40 + 3 * x[i, 0] - x[i, 1] * x[i, 1] / 4 + i % 3;
+    two[i] = target[i] > 42 ? 9 : 4;
+    three[i] = target[i] > 46 ? 7 : target[i] > 40 ? 5 : 2;
+}
+
+var saved = new SortedDictionary<string, object>(StringComparer.Ordinal);
+void Add(string name, AiDotNet.Interfaces.IFullModel<double, Matrix<double>, Vector<double>> model, Vector<double> y)
+{
+    model.Train(x, y);
+    double[] expected = model.Predict(x).ToArray();
+    using var packed = new MemoryStream();
+    using (var zip = new GZipStream(packed, CompressionLevel.SmallestSize, leaveOpen: true)) zip.Write(model.Serialize());
+    saved[name] = new { file = Convert.ToBase64String(packed.ToArray()), expected };
+    Console.WriteLine($"{name} {packed.Length}");
+}
+
+// AdaBoost in that release could only be trained on the labels 0, 1, 2...
+Add("AdaBoostClassifier", new AdaBoostClassifier<double>(new AdaBoostClassifierOptions<double> { NEstimators = 6, Seed = 1 }), new Vector<double>(three.Select(v => v > 6 ? 2.0 : v > 4 ? 1 : 0).ToArray()));
+Add("GradientBoostingClassifier", new GradientBoostingClassifier<double>(new GradientBoostingClassifierOptions<double> { NEstimators = 4, Seed = 1 }), two);
+Add("GradientBoostingClassifier/three classes", new GradientBoostingClassifier<double>(new GradientBoostingClassifierOptions<double> { NEstimators = 2, Seed = 1 }), three);
+Add("DARTClassifier", new DARTClassifier<double>(new DARTClassifierOptions<double> { NumberOfIterations = 5, MaxDepth = 3, Seed = 1 }), two);
+Add("NGBoostClassifier", new NGBoostClassifier<double>(new NGBoostClassifierOptions<double> { NumberOfIterations = 3, MaxDepth = 2, Seed = 1 }), three);
+Add("HistGradientBoostingClassifier", new HistGradientBoostingClassifier<double>(nEstimators: 3, maxDepth: 3, minSamplesLeaf: 3), three);
+Add("HistGradientBoostingRegression", new HistGradientBoostingRegression<double>(new HistGradientBoostingOptions { NumberOfIterations = 3, MaxDepth = 3, MinSamplesLeaf = 3, Seed = 1 }), target);
+Add("NGBoostRegression", new NGBoostRegression<double>(new NGBoostRegressionOptions<double> { NumberOfIterations = 3, MaxDepth = 2, Seed = 1 }), target);
+Add("M5ModelTree", new M5ModelTree<double>(new M5ModelTreeOptions { MaxDepth = 3 }), target);
+Add("M5ModelTree/means", new M5ModelTree<double>(new M5ModelTreeOptions { MaxDepth = 3, UseLinearRegressionAtLeaves = false }), target);
+Add("DecisionTreeRegression", new DecisionTreeRegression<double>(new DecisionTreeOptions { MaxDepth = 3, UseSoftTree = true }), target);
+Add("RandomForestRegression", new RandomForestRegression<double>(new RandomForestRegressionOptions { NumberOfTrees = 3, MaxDepth = 3, Seed = 1 }), target);
+Add("GradientBoostingRegression", new GradientBoostingRegression<double>(new GradientBoostingRegressionOptions { NumberOfTrees = 3, MaxDepth = 2, Seed = 1 }), target);
+Add("QuantileRegressionForests", new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions { NumberOfTrees = 2, MaxDepth = 2, Seed = 1 }), target);
+Add("DeepSurv", new DeepSurv<double>(new DeepSurvOptions<double> { HiddenLayerSize = 2, NumHiddenLayers = 1, Epochs = 2, Seed = 1 }), target);
+Add("DeepHit", new DeepHit<double>(new DeepHitOptions<double> { HiddenLayerSize = 2, NumSharedLayers = 1, NumCauseLayers = 1, Epochs = 2, Seed = 1 }), target);
+Add("ExplainableBoostingMachineRegression", new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions { NumberOfOuterIterations = 20, MaxBins = 8, DetectInteractions = false, Seed = 1 }), target);
+Add("ExplainableBoostingMachineRegression/pairs", new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions { NumberOfOuterIterations = 20, MaxBins = 8, Seed = 1 }), target);
+Add("ExplainableBoostingClassifier", new ExplainableBoostingClassifier<double>(new ExplainableBoostingClassifierOptions<double> { MaxBins = 8, OuterBags = 2, InnerBags = 20, LearningRate = 0.1, MaxInteractions = 0, Seed = 1 }), two);
+Add("ExplainableBoostingClassifier/pairs", new ExplainableBoostingClassifier<double>(new ExplainableBoostingClassifierOptions<double> { MaxBins = 8, OuterBags = 2, InnerBags = 20, LearningRate = 0.1, Seed = 1 }), two);
+File.WriteAllText(args[0], JsonSerializer.Serialize(saved));
+```
+
 ## Histogram gradient boosting, option by option
 
 `hist_gradient_boosting.py` (which also needs lightgbm 4.7.0) writes

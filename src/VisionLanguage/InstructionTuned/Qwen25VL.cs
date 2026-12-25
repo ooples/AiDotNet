@@ -7,8 +7,6 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.InstructionTuned;
@@ -77,7 +75,6 @@ public partial class Qwen25VL<T> : VisionLanguageModelBase<T>, IInstructionTuned
     private readonly Qwen25VLOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -106,7 +103,6 @@ public partial class Qwen25VL<T> : VisionLanguageModelBase<T>, IInstructionTuned
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -127,7 +123,6 @@ public partial class Qwen25VL<T> : VisionLanguageModelBase<T>, IInstructionTuned
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -171,6 +166,7 @@ public partial class Qwen25VL<T> : VisionLanguageModelBase<T>, IInstructionTuned
     /// (3) Cross-attention resampler with M-RoPE for unified positions,
     /// (4) Qwen2.5 language backbone for stronger reasoning.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -178,27 +174,7 @@ public partial class Qwen25VL<T> : VisionLanguageModelBase<T>, IInstructionTuned
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        var visionOut = p;
-        foreach (var l in Layers)
-            visionOut = l.Forward(visionOut);
-
-        var resamplerOut = visionOut;
-        foreach (var l in _resamplerLayers)
-            resamplerOut = l.Forward(resamplerOut);
-
-        Tensor<T>? promptTokens = null;
-        if (prompt is not null)
-            promptTokens = TokenizeText(prompt);
-
-        var decoderInput = resamplerOut;
-        if (promptTokens is not null)
-            decoderInput = FusePromptTokens(resamplerOut, promptTokens);
-
-        var output = decoderInput;
-        foreach (var l in _decoderLayers)
-            output = l.Forward(output);
-
-        return output;
+        throw TextUnavailable();
     }
 
     /// <inheritdoc />
@@ -278,15 +254,6 @@ public partial class Qwen25VL<T> : VisionLanguageModelBase<T>, IInstructionTuned
         RegisterAuxiliaryEncoderStream(_decoderLayers);
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
-
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
@@ -328,10 +295,6 @@ public partial class Qwen25VL<T> : VisionLanguageModelBase<T>, IInstructionTuned
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         return m;
     }
-
-
-
-
 
     private void ThrowIfDisposed()
     {

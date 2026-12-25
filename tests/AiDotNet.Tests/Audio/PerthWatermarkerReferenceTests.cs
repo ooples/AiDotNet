@@ -26,7 +26,7 @@ public class PerthWatermarkerReferenceTests
             Assert.True(Math.Abs(expected[i] - actual[i]) <= tolerance * Math.Max(1, Math.Abs(expected[i])), $"{what}[{i}]: {expected[i]:R} vs {actual[i]:R}");
     }
 
-    private static void Check(PerthWatermarker<double> perth, JToken expected, double[] signal, double tolerance, double resampledTolerance)
+    private static void Check(PerthWatermarker<double> perth, JToken expected, double[] signal, double tolerance)
     {
         // At 32 kHz nothing is resampled: the model's arithmetic alone.
         int n32 = signal.Length * 4 / 3;
@@ -36,15 +36,17 @@ public class PerthWatermarkerReferenceTests
             return 0.3 * Math.Sin(2 * Math.PI * 220 * t * (1 + 0.3 * t)) * Math.Min(1, 4 * t) + 0.05 * Math.Sin(2 * Math.PI * 1700 * t);
         }).ToArray();
         Close(Doubles(expected["watermarked_32k"]!), perth.Apply(native, 32000), "watermarked at 32 kHz", tolerance);
-        // python-soxr runs libsoxr's HQ quality (a 20-bit, about -120 dB, design) in single precision; the port's libsoxr runs
-        // it in double; each resampling is good to about 2^-20 of full scale, the watermark passes through two, and the
-        // encoder's residual carries the first one's error into the second.
+        // At other rates the signal is resampled to 32 kHz, watermarked there and resampled back.
         var watermarked = perth.Apply(signal, 24000);
-        Close(Doubles(expected["watermarked"]!), watermarked, "watermarked", resampledTolerance);
+        var composed = AiDotNet.Helpers.AudioHelper<double>.ResampleSamples(
+            perth.Apply(AiDotNet.Helpers.AudioHelper<double>.ResampleSamples(signal, 24000, 32000), 32000), 32000, 24000);
+        Close(composed, watermarked, "watermarked at 24 kHz", 0);
+        // The detector reads the release's own watermarked signal, so its resampler does not enter the comparison.
+        var released = Doubles(expected["watermarked"] ?? throw new InvalidOperationException("The fixture has no watermarked signal."));
         var resampled = PerthWatermarker<double>.ResamplePoly(signal, 32000, 24000).Take(32000).ToArray();
         var magnitude = perth.MagnitudeAndPhase(new Tensor<double>(new[] { resampled.Length }, new Vector<double>(resampled))).Magnitude;
         Close(new[] { (double)expected["raw_decoder"]! }, new[] { perth.Decode(magnitude) }, "raw decoder", tolerance);
-        Close(new[] { (double)expected["detected_plain"]!, (double)expected["detected"]! }, new[] { perth.Detect(signal, 24000), perth.Detect(watermarked, 24000) },
+        Close(new[] { expected.Value<double>("detected_plain"), expected.Value<double>("detected") }, new[] { perth.Detect(signal, 24000), perth.Detect(released, 24000) },
             "detections", Math.Max(tolerance, 1e-5));
     }
 
@@ -57,10 +59,10 @@ public class PerthWatermarkerReferenceTests
         var tiny = new PerthWatermarker<double>(AiDotNetEngine.Current, hidden: 8);
         var state = (JObject)f["tiny_state"]!;
         tiny.LoadTorchWeights(TorchTensorSource.From(n => state[n] is { } v ? Doubles(v) : null));
-        Check(tiny, f["tiny"]!, signal, 1e-9, 3e-6);
+        Check(tiny, f["tiny"] ?? throw new InvalidOperationException("The fixture has no tiny case."), signal, 1e-9);
 
         string checkpoint = PerthReleasedCheckpointFixture.CheckpointPath;
         var released = PerthWatermarker<double>.Load(AiDotNetEngine.Current, checkpoint);
-        Check(released, f["released"]!, signal, 1e-6, 1e-5);
+        Check(released, f["released"] ?? throw new InvalidOperationException("The fixture has no released case."), signal, 1e-6);
     }
 }

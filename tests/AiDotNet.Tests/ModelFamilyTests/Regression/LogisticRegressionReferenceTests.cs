@@ -614,22 +614,9 @@ public class LogisticRegressionReferenceTests
         Assert.Equal(clean.Coefficients[0], weighted.Coefficients[0], 12);
     }
 
-    [Fact]
-    public void RemovalAdvice_IdentifiesOnlyTheBuiltInModel()
-    {
-        const string name = "MultinomialLogisticRegression`1";
-        const string qualified = "AiDotNet.Regression." + name;
-        Assert.NotNull(ModelTypeRegistry.ExplainRemoved(name));
-        Assert.NotNull(ModelTypeRegistry.ExplainRemoved(qualified + "[[System.Double, System.Private.CoreLib]], AiDotNet"));
-        Assert.Null(ModelTypeRegistry.ExplainRemoved("AiDotNet.Custom." + name));
-        Assert.Null(ModelTypeRegistry.ExplainRemoved(qualified, "AiDotNet.Plugin", allowShortName: false));
-        Assert.Null(ModelTypeRegistry.ExplainRemoved(name, "AiDotNet", allowShortName: false));
-        Assert.Null(ModelTypeRegistry.ExplainRemoved("AiDotNet.Regression.MultinomialLogisticRegression`2"));
-    }
-
     // Files written by the published package that still had MultinomialLogisticRegression.
     [Fact]
-    public void RealFilesOfTheRemovedModel_NameTheReplacement()
+    public void FilesOfTheOtherFit_AreRefusedAndNameTheReplacement()
     {
         var files = JObject.Parse(File.ReadAllText(RegressionReferenceFixtures.ResolvePath(
             "ModelFamilyTests/Regression/ReferenceData/logistic-0.236.1.json")));
@@ -644,7 +631,7 @@ public class LogisticRegressionReferenceTests
         {
             File.WriteAllBytes(path, Bytes("multinomialSaveModel"));
             Assert.Throws<InvalidDataException>(() => new LogisticRegression<double>().LoadModel(path));
-            var unknown = Assert.Throws<InvalidOperationException>(() => ModelLoader.Load<double>(path));
+            var unknown = Assert.Throws<InvalidDataException>(() => ModelLoader.Load<double>(path));
             Assert.Contains(Replacement, unknown.Message, StringComparison.Ordinal);
         }
         finally
@@ -660,8 +647,122 @@ public class LogisticRegressionReferenceTests
         }
 
         var result = new AiModelResult<double, Matrix<double>, Vector<double>>();
-        var error = Assert.Throws<InvalidOperationException>(() => result.Deserialize(unzipped.ToArray()));
+        var error = Assert.Throws<InvalidDataException>(() => result.Deserialize(unzipped.ToArray()));
         Assert.Contains(Replacement, error.Message, StringComparison.Ordinal);
+    }
+
+    // Files between those releases and this model: the same fit under other entry names. Built from a new file.
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(2, true)]
+    [InlineData(3, true)]
+    public void EarlierFilesOfTheSameFit_GiveTheSameAnswers(int classes, bool multinomial)
+    {
+        var x = new Matrix<double>(60, 2);
+        var y = new Vector<double>(60);
+        for (int i = 0; i < 60; i++)
+        {
+            y[i] = i % classes;
+            x[i, 0] = Math.Sin(1.3 * i) + y[i];
+            x[i, 1] = Math.Cos(2.1 * i) - y[i];
+        }
+
+        var model = new LogisticRegression<double>();
+        model.Train(x, y);
+        byte[] file = WithEarlierState(model.Serialize(), entries =>
+        {
+            byte[] labels = entries["LogisticRegression._classLabels"];
+            foreach (string name in entries.Keys.Where(name => name.StartsWith("LogisticRegression.", StringComparison.Ordinal)).ToList())
+                entries.Remove(name);
+            if (!multinomial)
+            {
+                entries["LogisticRegression._classLabels"] = labels;
+                return;
+            }
+
+            entries["MultinomialLogisticRegression._classLabels"] = labels;
+            entries["MultinomialLogisticRegression._numClasses"] = BitConverter.GetBytes(classes);
+            entries["MultinomialLogisticRegression._coefficients"] = ClassWeights(model, classes);
+        });
+
+        // Loaded over another fit, whose state must not show through.
+        var loaded = new LogisticRegression<double>();
+        loaded.Train(x, new Vector<double>(Enumerable.Range(0, 60).Select(i => (double)(i % 4)).ToArray()));
+        loaded.Deserialize(file);
+        Assert.Equal(model.Predict(x).ToArray(), loaded.Predict(x).ToArray());
+        var expected = model.PredictProbabilities(x);
+        var actual = loaded.PredictProbabilities(x);
+        for (int i = 0; i < 60; i++)
+            for (int c = 0; c < classes; c++) Assert.Equal(expected[i, c], actual[i, c], 12);
+        if (!multinomial)
+        {
+            // What Predict of those builds returned: the sigmoid of w'x + b, now the second column.
+            for (int i = 0; i < 60; i++)
+            {
+                double score = model.Coefficients[0] * x[i, 0] + model.Coefficients[1] * x[i, 1] + model.Intercept;
+                Assert.Equal(1 / (1 + Math.Exp(-score)), actual[i, 1], 12);
+            }
+        }
+
+        Assert.Null(loaded.Converged);
+
+        var again = new LogisticRegression<double>();
+        again.Deserialize(loaded.Serialize());
+        Assert.Equal(model.Predict(x).ToArray(), again.Predict(x).ToArray());
+
+        byte[] withoutSeed = WithEarlierState(file, entries => entries.Remove("UsedSeed"));
+        Assert.Throws<InvalidDataException>(() => new LogisticRegression<double>().Deserialize(withoutSeed));
+        Assert.Throws<InvalidDataException>(() => loaded.Deserialize(withoutSeed));
+        Assert.Equal(model.Predict(x).ToArray(), loaded.Predict(x).ToArray());
+    }
+
+    // [classes, 3] with the intercept last; two classes as the scores 0 and w'x + b.
+    private static byte[] ClassWeights(LogisticRegression<double> model, int classes)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write(classes);
+        writer.Write(3);
+        for (int c = 0; c < classes; c++)
+        {
+            for (int j = 0; j < 2; j++)
+                writer.Write(classes > 2 ? model.ClassCoefficients[c, j] : c * model.Coefficients[j]);
+            writer.Write(classes > 2 ? model.ClassIntercepts[c] : c * model.Intercept);
+        }
+
+        writer.Flush();
+        return stream.ToArray();
+    }
+
+    private static byte[] WithEarlierState(byte[] file, Action<Dictionary<string, byte[]>> change)
+    {
+        var outer = JObject.Parse(System.Text.Encoding.UTF8.GetString(file));
+        var inner = JObject.Parse(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String((string?)outer["ModelData"] ?? string.Empty)));
+        var entries = new Dictionary<string, byte[]>();
+        using (var reader = new BinaryReader(new MemoryStream(Convert.FromBase64String((string?)inner["DeclaredState"] ?? string.Empty))))
+        {
+            for (int left = reader.ReadInt32(); left > 0; left--)
+            {
+                string name = reader.ReadString();
+                entries[name] = reader.ReadBytes(reader.ReadInt32());
+            }
+        }
+
+        change(entries);
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write(entries.Count);
+        foreach (var entry in entries)
+        {
+            writer.Write(entry.Key);
+            writer.Write(entry.Value.Length);
+            writer.Write(entry.Value);
+        }
+
+        writer.Flush();
+        inner["DeclaredState"] = Convert.ToBase64String(stream.ToArray());
+        outer["ModelData"] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(inner.ToString()));
+        return System.Text.Encoding.UTF8.GetBytes(outer.ToString());
     }
 
     [Fact]

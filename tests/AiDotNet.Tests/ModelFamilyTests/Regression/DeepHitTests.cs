@@ -271,6 +271,18 @@ public class DeepHitTests : RegressionModelTestBase
     /// No shared or cause-specific layers, one risk, no ranking term, every subject an event: the network is a single
     /// linear softmax over 5 time bins trained on the bins' log-likelihood, i.e. multinomial logistic regression.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The stored values come from scripts/reference-fixtures/regression.py: scikit-learn's bin probabilities of the held-out
+    /// rows times the bin centers. The bins are five equal parts of the range plus 1%, but the last one ends at the largest
+    /// observed time: the padding only puts that time inside a bin, and nothing was observed after it.
+    /// </para>
+    /// <para>
+    /// The chance of having no event, which the expected time counts at the end of the grid, is zero at the maximum only.
+    /// Adam approaches it slowly: from the same start torch and this model leave up to 8.0e-4 of it after 5000 epochs
+    /// at a rate of 0.01 (9.8e-4 off, relative) and 6.8e-5 at 0.05 (8.3e-5 off).
+    /// </para>
+    /// </remarks>
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
         => new DeepHit<double>(new DeepHitOptions<double>
         {
@@ -284,7 +296,7 @@ public class DeepHitTests : RegressionModelTestBase
             UseBatchNormalization = false,
             BatchSize = 100000,
             Epochs = 5000,
-            LearningRate = 0.01,
+            LearningRate = 0.05,
             EarlyStoppingPatience = null,
             Seed = 0
         });

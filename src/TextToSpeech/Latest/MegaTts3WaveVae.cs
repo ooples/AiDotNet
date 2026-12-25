@@ -26,12 +26,13 @@ internal sealed record MegaTts3WaveVaeConfiguration
 internal sealed class MegaTts3Upsample<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _rate;
 
     public MegaTts3Upsample(IEngine engine, List<LayerBase<T>> layers, int channels, int rate)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _rate = rate;
         int rk = rate >= 5 ? rate : 5;
         Conv = new NormedConv1DLayer<T>(channels, channels / 2, 7, 1, 1, 1, 0, false, ConvolutionNormalization.Weight);
@@ -73,11 +74,12 @@ internal sealed class MegaTts3Upsample<T>
 internal sealed class MegaTts3ResidualStacks<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public MegaTts3ResidualStacks(IEngine engine, List<LayerBase<T>> layers, int channels)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         foreach (int kernel in new[] { 3, 7, 11 })
         {
             var stack = new List<(NormedConv1DLayer<T>, NormedConv1DLayer<T>)>();
@@ -134,11 +136,12 @@ internal sealed class MegaTts3ResidualStacks<T>
 internal sealed class MegaTts3WaveVae<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public MegaTts3WaveVae(IEngine engine, List<LayerBase<T>> encoderLayers, List<LayerBase<T>> decoderLayers, MegaTts3WaveVaeConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         Encoder = new SeanetEncoder<T>(engine, new SeanetConfig

@@ -360,7 +360,8 @@ internal enum MatchaFeedForward
 internal sealed class MatchaDecoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly int _inChannels;
     private readonly KaimingLinearLayer<T> _time1;
@@ -391,7 +392,7 @@ internal sealed class MatchaDecoder<T>
     {
         if (blocksPerLevel < 1) throw new ArgumentOutOfRangeException(nameof(blocksPerLevel), "Each level has at least one Transformer block.");
         if (causal && !biasMask) throw new ArgumentException("The causal decoder masks with mask_to_bias.", nameof(causal));
-        _engine = engine;
+        _constructionEngine = engine;
         _inChannels = inChannels;
         _feedForward = feedForward;
         _biasMask = biasMask;

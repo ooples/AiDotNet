@@ -6,8 +6,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.InstructionTuned;
@@ -36,17 +34,20 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
 /// values follow the original paper settings.</para>
 /// </remarks>
 /// <example>
+/// <para>Encode one RGB image as an embedding with a small, randomly initialized native Ovis model.</para>
 /// <code>
-/// // Create an Ovis model for structural embedding alignment
-/// // with visual token scaling for efficient visual representation
+/// var options = new OvisOptions
+/// {
+///     ImageSize = 28, VisionDim = 16, DecoderDim = 16, ProjectionDim = 32,
+///     NumVisionLayers = 1, NumDecoderLayers = 2, NumHeads = 2
+/// };
 /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
-///     inputType: InputType.TwoDimensional,
-///     taskType: NeuralNetworkTaskType.ImageClassification,
-///     inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: 512);
-///
-/// var model = new Ovis&lt;double&gt;(architecture, new OvisOptions());
-/// var image = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB, the architecture's input size
-/// Tensor&lt;double&gt; caption = model.GenerateFromImage(image, "Describe this image.");
+///     inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.Embedding,
+///     inputHeight: options.ImageSize, inputWidth: options.ImageSize, inputDepth: 3, outputSize: options.DecoderDim);
+/// using var model = new Ovis&lt;double&gt;(architecture, options);
+/// model.SetTrainingMode(false);
+/// var image = Tensor&lt;double&gt;.CreateRandom(1, 3, options.ImageSize, options.ImageSize);
+/// Tensor&lt;double&gt; embedding = model.EncodeImage(image);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -67,10 +68,8 @@ public partial class Ovis<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
     private readonly OvisOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
-    private int _encoderLayerEnd;
 
     public Ovis(
         NeuralNetworkArchitecture<T> architecture,
@@ -92,7 +91,6 @@ public partial class Ovis<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -112,7 +110,6 @@ public partial class Ovis<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -135,7 +132,7 @@ public partial class Ovis<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
         if (IsOnnxMode && OnnxModel is not null)
             return L2Normalize(OnnxModel.Run(p));
         var c = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
+        for (int i = 0; i < EncoderLayerEnd; i++)
             c = Layers[i].Forward(c);
         return L2Normalize(c);
     }
@@ -153,6 +150,7 @@ public partial class Ovis<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
     ///     the same geometric structure in the embedding space,
     /// (4) Qwen2.5 decoder backbone.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -160,28 +158,7 @@ public partial class Ovis<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        // Step 1: Vision encoder
-        var visualFeatures = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            visualFeatures = Layers[i].Forward(visualFeatures);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-        Tensor<T> fusedInput;
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(visualFeatures, promptTokens);
-        }
-        else
-        {
-            fusedInput = visualFeatures;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
+        throw TextUnavailable();
     }
 
     /// <inheritdoc />
@@ -207,14 +184,13 @@ public partial class Ovis<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
         {
             Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = Layers.Count / 2;
         }
         else
         {
             Layers.AddRange(
                 LayerHelper<T>.CreateDefaultLLaVAMLPProjectorLayers(
                     _options.VisionDim,
-                    _options.VisionDim * 4,
+                    _options.ProjectionDim,
                     _options.DecoderDim,
                     _options.NumVisionLayers,
                     _options.NumDecoderLayers,
@@ -222,26 +198,12 @@ public partial class Ovis<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
                     _options.DropoutRate
                 )
             );
-            ComputeEncoderDecoderBoundary();
         }
+        CaptureEncoderBoundary();
     }
 
-    private void ComputeEncoderDecoderBoundary()
-    {
-        int lpb = _options.DropoutRate > 0 ? 6 : 5;
-        // PatchEmbedding + LayerNorm, the vision blocks, then the connector (Dense, Dense, LayerNorm).
-        _encoderLayerEnd = 2 + _options.NumVisionLayers * lpb + 3;
-    }
-
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        var tokens = TokenIdsToTensor(encoding.TokenIds, seqLen);
-        return tokens;
-    }
+    /// <inheritdoc />
+    private protected override InstructionTunedVLMOptions ConnectorOptions => _options;
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
@@ -282,10 +244,6 @@ public partial class Ovis<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         return m;
     }
-
-
-
-
 
     private void ThrowIfDisposed()
     {

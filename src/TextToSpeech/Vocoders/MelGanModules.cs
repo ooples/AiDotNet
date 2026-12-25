@@ -109,7 +109,8 @@ internal static class VocoderOps
 internal sealed class MelGanGenerator<T>
 {
     private const double Slope = 0.2;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly NormedConv1DLayer<T> _pre;
     private readonly List<(NormedConv1DLayer<T> Up, List<(int Dilation, NormedConv1DLayer<T> Conv1, NormedConv1DLayer<T> Conv2, NormedConv1DLayer<T> Shortcut)> Stack)> _stages = new();
@@ -130,7 +131,7 @@ internal sealed class MelGanGenerator<T>
         if (residualOutputKernel < 1 || residualOutputKernel % 2 == 0)
             throw new ArgumentOutOfRangeException(nameof(residualOutputKernel), residualOutputKernel, "The residual output kernel must be positive and odd.");
         _residualOutputPadding = residualOutputKernel / 2;
-        _engine = engine;
+        _constructionEngine = engine;
         int channels = initialChannels;
         _pre = Add(new NormedConv1DLayer<T>(melChannels, channels, 7, 1, 1, 1, 0, false, ConvolutionNormalization.Weight));
         foreach (int r in ratios)
@@ -192,7 +193,8 @@ internal sealed class MelGanGenerator<T>
 internal sealed class MelGanDiscriminators<T>
 {
     private const double Slope = 0.2;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly List<List<NormedConv1DLayer<T>>> _discriminators = new();
 
@@ -203,7 +205,7 @@ internal sealed class MelGanDiscriminators<T>
     /// <param name="widthDivisor">A divisor on every width (1: the paper's), keeping the group structure.</param>
     public MelGanDiscriminators(IEngine engine, int scales, int[] downsampleChannels, int widthDivisor = 1)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         int Width(int w) => Math.Max(1, w / widthDivisor);
         for (int k = 0; k < scales; k++)
         {

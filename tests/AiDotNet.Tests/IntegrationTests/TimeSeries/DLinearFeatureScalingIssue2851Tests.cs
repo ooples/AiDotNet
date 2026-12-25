@@ -263,7 +263,7 @@ public class DLinearFeatureScalingIssue2851Tests
         var y = new Vector<double>(train);
         for (int i = 0; i < train; i++) y[i] = ys[i] * scale;
 
-        var model = new DLinearModel<double>(new DLinearOptions<double> { LookbackWindow = 2, MovingAverageKernel = 1, Epochs = 20 });
+        var model = new DLinearModel<double>(new DLinearOptions<double> { LookbackWindow = 2, MovingAverageKernel = 1, Epochs = 20, Seed = 42 });
         model.Train(Rows(0, train), y);
         var pred = model.Predict(Rows(train, Test));
         return Enumerable.Range(0, Test).Select(i => pred[i] / scale).ToArray();

@@ -22,7 +22,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Common;
 internal sealed class TwoWayTransformer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Attention(DenseLayer<T> Query, DenseLayer<T> Key, DenseLayer<T> Value, DenseLayer<T> Output, int Heads);
 
@@ -37,7 +38,7 @@ internal sealed class TwoWayTransformer<T>
             throw new ArgumentException("The two-way transformer's sizes must be positive.");
         if (dim % downsample != 0 || (dim / downsample) % heads != 0 || dim % heads != 0)
             throw new ArgumentException($"The width {dim} (and {dim} / {downsample}) must divide by the {heads} heads.");
-        _engine = engine;
+        _constructionEngine = engine;
         Dim = dim;
         TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T>
         {

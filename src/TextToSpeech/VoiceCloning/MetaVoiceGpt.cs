@@ -33,7 +33,8 @@ internal sealed class MetaVoiceGpt<T>
         BiasFreeLinearLayer<T> Qkv, BiasFreeLinearLayer<T> AttentionOutput,
         BiasFreeLinearLayer<T> FeedForwardInput, BiasFreeLinearLayer<T>? Gate, BiasFreeLinearLayer<T> FeedForwardOutput);
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly MetaVoiceGptConfiguration _config;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly List<TiedEmbeddingLayer<T>> _embeddings = new();
@@ -57,7 +58,7 @@ internal sealed class MetaVoiceGpt<T>
             (config.OutputVocabularies is not null && (config.OutputVocabularies.Length == 0 || config.OutputVocabularies.Any(v => v <= 0))))
             throw new ArgumentException("Invalid MetaVoice GPT configuration.", nameof(config));
         if (config.SwiGlu && config.SwiGluMultiple <= 0) throw new ArgumentOutOfRangeException(nameof(config));
-        _engine = engine; _config = config; _random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed);
+        _constructionEngine = engine; _config = config; _random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed);
         _restoredLayers = restoredLayers;
         _feedForward = config.SwiGlu
             ? (((int)(2.0 * (4.0 * config.Dimension) / 3) + config.SwiGluMultiple - 1) / config.SwiGluMultiple) * config.SwiGluMultiple

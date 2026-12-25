@@ -15,6 +15,7 @@ internal static class ReplacedModelTypes
     private static readonly Dictionary<string, Type> Replacements = new(StringComparer.Ordinal)
     {
         ["AiDotNet.AnomalyDetection.Linear.MCDDetector`1"] = typeof(EllipticEnvelopeDetector<>),
+        ["AiDotNet.Regression.MultinomialLogisticRegression`1"] = typeof(AiDotNet.Regression.LogisticRegression<>),
         ["AiDotNet.AnomalyDetection.Statistical.ESDDetector`1"] = typeof(GESDDetector<>),
         ["AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector`1"] = typeof(MADDetector<>),
     };

@@ -53,11 +53,12 @@ internal sealed record ResNetTrunkConfiguration(int[] BlockCounts, bool Bottlene
 /// </remarks>
 internal sealed class ResNetTrunk<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public ResNetTrunk(IEngine engine, List<LayerBase<T>> layers, ResNetTrunkConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>

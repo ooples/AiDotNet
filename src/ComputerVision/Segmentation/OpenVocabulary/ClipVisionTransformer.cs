@@ -72,7 +72,7 @@ internal sealed class ClipVisionTransformer<T>
         if (c.Layers < 1 || c.PatchSize < 1 || c.PositionGrid < 1 || c.OutputDim < 1)
             throw new ArgumentException("The CLIP tower needs at least one block and positive sizes.", nameof(configuration));
         Configuration = c;
-        _engine = factory.Engine;
+        _constructionEngine = factory.Engine;
         int w = c.Width;
         double scale = 1.0 / Math.Sqrt(w);
         PatchEmbedding = factory.Conv(3, w, c.PatchSize, c.PatchSize, 0, bias: false);
@@ -95,7 +95,8 @@ internal sealed class ClipVisionTransformer<T>
         Projection = factory.LinearWithoutBias(w, c.OutputDim, scale);
     }
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal ClipVisionTransformerConfiguration Configuration { get; }
 
