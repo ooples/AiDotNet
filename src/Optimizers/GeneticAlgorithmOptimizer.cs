@@ -90,9 +90,15 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
 
             _geneticAlgorithm = new StandardGeneticAlgorithm<T, TInput, TOutput>(
                 modelFactory,
+                // The evolution is what fits the parameters, so by default it is scored on the training rows. Scored on the
+                // validation rows it never saw the training rows, and the validation score was one it had been fitted to.
                 fitnessCalculator ?? (FitnessCalculator is DefaultFitnessCalculator<T, TInput, TOutput>
-                    ? new MeanSquaredErrorFitnessCalculator<T, TInput, TOutput> { IsDefault = true }
+                    ? new MeanSquaredErrorFitnessCalculator<T, TInput, TOutput>(DataSetType.Training) { IsDefault = true }
                     : FitnessCalculator));
+
+            var parameters = _geneticAlgorithm.GetGeneticParameters();
+            parameters.CrossoverOperator = "Blend";
+            _geneticAlgorithm.ConfigureGeneticParameters(parameters);
         }
         else
         {
@@ -191,7 +197,9 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
         // Let the genetic algorithm handle the evolutionary process
         // MaxGenerations is the evolution's budget (MaxIterations, the generic optimizer cap, used to stand in for it).
         FitnessCalculator = _geneticAlgorithm.GetFitnessCalculator();
-        var evolutionStats = _geneticAlgorithm.Evolve(_geneticOptions.MaxGenerations, inputData);
+        // The observer (a training callback, a cancelled build) can stop the evolution after any generation.
+        var evolutionStats = _geneticAlgorithm.Evolve(_geneticOptions.MaxGenerations, inputData,
+            stats => !ObserveEpoch(stats.Generation - 1, stats.BestFitness));
         _geneticAlgorithm.EndSearch();
 
         // Convert the result to optimization result format
@@ -209,7 +217,7 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
         FitnessList.AddRange(evolutionStats.FitnessHistory);
         for (int i = 0; i < evolutionStats.Generation; i++)
         {
-            UpdateIterationHistoryAndCheckEarlyStopping(i, bestStepData);
+            RecordObservedEpoch(i, bestStepData);
         }
 
         return CreateOptimizationResult(bestStepData, inputData);

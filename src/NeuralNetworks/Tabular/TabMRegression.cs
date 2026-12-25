@@ -79,13 +79,8 @@ public class TabMRegression<T> : TabMBase<T>
 
         _outputDimension = outputDimension;
 
-        // Regression head: BatchEnsemble layer to output values
-        _regressionHead = new BatchEnsembleLayer<T>(
-            GetLastHiddenDim(),
-            outputDimension,
-            Options.NumEnsembleMembers,
-            Options.UseBias,
-            Options.RankInitScale);
+        // Regression head: one output layer per member, to output values
+        _regressionHead = CreateMemberHead(outputDimension);
     }
 
     /// <summary>
@@ -205,8 +200,10 @@ public class TabMRegression<T> : TabMBase<T>
     /// </summary>
     public T TrainStep(Tensor<T> features, Tensor<T> targets, T learningRate)
     {
+        // Each member is trained on its own loss, as in the paper.
+        var repeated = RepeatForMembers(targets, _outputDimension);
         return TrainWithTape(
-            () => TabularTraining.MeanSquaredErrorObjective(Predict(features), targets),
+            () => TabularTraining.MeanSquaredErrorObjective(Forward(features), repeated),
             learningRate);
     }
 

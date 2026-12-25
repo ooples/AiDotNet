@@ -821,13 +821,13 @@ public static class DeserializationHelper
             int tmNumMembers = TryGetInt(additionalParams, "NumMembers") ?? 8;
             int[] tmHidden = TryGetIntArray(additionalParams, "HiddenDimensions") ?? new[] { 256, 256 };
 
-            var tmCtor = type.GetConstructor(new[] { typeof(int), typeof(int[]), typeof(int), typeof(int) });
-            if (tmCtor is null)
-            {
-                throw new MissingLayerCtorException("Cannot find TabMEnsembleLayer(int, int[], int, int) constructor.");
-            }
-
-            instance = tmCtor.Invoke(new object[] { tmNumFeatures, tmHidden, tmOutputDim, tmNumMembers });
+            // Files without the key were saved when all members shared one output layer.
+            bool separate = additionalParams is not null
+                && additionalParams.TryGetValue("MemberOutputs", out var outputs) && outputs?.ToString() == "Separate";
+            instance = new TabMEnsembleLayer<T>(
+                tmNumFeatures, tmHidden, tmOutputDim, tmNumMembers, TryGetDouble(additionalParams, "DropoutRate") ?? 0.0,
+                TryGetBool(additionalParams, "UseBias") ?? true, TryGetDouble(additionalParams, "RankInitScale") ?? 0.0,
+                TryGetInt(additionalParams, "FeatureEmbeddingDimension") ?? 0, earlierLayout: !separate);
         }
         else if (genericDef == typeof(FeatureTokenizerLayer<>))
         {

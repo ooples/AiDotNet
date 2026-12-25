@@ -9,6 +9,9 @@ public class MultiOutputClassifierTests : ClassificationModelTestBase
 {
     protected override string Reference => "sklearn.multioutput.MultiOutputClassifier(sklearn.naive_bayes.GaussianNB(var_smoothing=0.0))";
 
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel()
+        => new MultiOutputClassifier<double>(() => new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<double>());
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new MultiOutputClassifier<double>();
 

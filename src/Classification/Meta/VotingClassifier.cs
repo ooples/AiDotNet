@@ -72,12 +72,18 @@ namespace AiDotNet.Classification.Meta;
 public partial class VotingClassifier<T> : MetaClassifierBase<T>
 {
     /// <summary>
-    /// Initializes a new instance with default settings using Gaussian Naive Bayes estimators.
+    /// Initializes a new instance with default settings and three different kinds of members: a random forest,
+    /// histogram gradient boosting and linear discriminant analysis. None of them needs scaled features.
     /// </summary>
     public VotingClassifier()
-        : this(new IClassifier<T>[] { new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>() })
+        : this(DefaultMembers.Mixed<T>())
     {
+        _defaultMembers = true;
     }
+
+    // True when the members are this model's own, which then follow its seed.
+    [Scratch]
+    private readonly bool _defaultMembers;
 
     /// <summary>
     /// Gets the voting-specific options.
@@ -157,6 +163,8 @@ public partial class VotingClassifier<T> : MetaClassifierBase<T>
         {
             _weights[i] /= weightSum;
         }
+
+        if (_defaultMembers) DefaultMembers.PassSeed<T>(_estimators, Options.Seed);
 
         // Train each estimator
         foreach (var estimator in _estimators)

@@ -191,16 +191,7 @@ public partial class OnlineSGDRegressor<T> : OnlineLearningModelBase<T>
         // caller's scheduled rate is already below it.
         double lr = NumOps.ToDouble(GetLearningRate());
         var xs = ConversionsHelper.ToDoubles<T>(x.AsSpan().Slice(0, NumFeatures));
-        double localCurvature = _fitIntercept ? 1.0 : 0.0;
-        for (int i = 0; i < NumFeatures; i++)
-        {
-            double xi = xs[i];
-            localCurvature += xi * xi;
-        }
-        localCurvature += _l2Penalty;
-
-        if (!double.IsNaN(localCurvature) && !double.IsInfinity(localCurvature) && localCurvature > 0.0)
-            lr = Math.Min(lr, 1.0 / localCurvature);
+        lr = CapStep(lr, SquaredNorm(xs));
 
         // Update weights
         var weightSpan = _weights.AsWritableSpan().Slice(0, NumFeatures);
@@ -241,6 +232,66 @@ public partial class OnlineSGDRegressor<T> : OnlineLearningModelBase<T>
         SampleCount++;
     }
 
+    private static double SquaredNorm(double[] values)
+    {
+        double sum = 0.0;
+        for (int i = 0; i < values.Length; i++) sum += values[i] * values[i];
+        return sum;
+    }
+
+    // The scheduled rate, limited by the stability bound 1 / (|x|^2 + intercept + l2) of one row.
+    private double CapStep(double rate, double squaredNorm)
+    {
+        double curvature = squaredNorm + (_fitIntercept ? 1.0 : 0.0) + _l2Penalty;
+        return !double.IsNaN(curvature) && !double.IsInfinity(curvature) && curvature > 0.0
+            ? Math.Min(rate, 1.0 / curvature)
+            : rate;
+    }
+
+    /// <summary>
+    /// The squared norm of every row, and the smallest variance among the features that vary (zero when none does).
+    /// </summary>
+    private static (double[] RowNorms, double SmallestVariance) FeatureScales(Matrix<T> x)
+    {
+        var rowNorms = new double[x.Rows];
+        var mean = new double[x.Columns];
+        var squares = new double[x.Columns];
+        for (int i = 0; i < x.Rows; i++)
+        {
+            var row = ConversionsHelper.ToDoubles<T>(x.GetRowSpan(i));
+            rowNorms[i] = SquaredNorm(row);
+            for (int j = 0; j < row.Length; j++)
+            {
+                double diff = row[j] - mean[j];
+                mean[j] += diff / (i + 1);
+                squares[j] += diff * (row[j] - mean[j]);
+            }
+        }
+
+        double smallest = double.PositiveInfinity;
+        for (int j = 0; j < squares.Length; j++)
+        {
+            double variance = squares[j] / x.Rows;
+            if (variance > 0.0 && variance < smallest) smallest = variance;
+        }
+
+        return (rowNorms, double.IsInfinity(smallest) ? 0.0 : smallest);
+    }
+
+    /// <summary>
+    /// The part of the remaining squared error that one epoch at the current rate removes along the slowest feature:
+    /// 1 - exp(-2 * (sum of the steps) * variance). It is 1 when an epoch can converge and small for small features.
+    /// </summary>
+    private double EpochProgress(double[] rowNorms, double smallestVariance)
+    {
+        if (smallestVariance <= 0.0) return 1.0;
+
+        double rate = NumOps.ToDouble(GetLearningRate());
+        double steps = 0.0;
+        for (int i = 0; i < rowNorms.Length; i++) steps += CapStep(rate, rowNorms[i]);
+        return 1.0 - Math.Exp(-2.0 * steps * smallestVariance);
+    }
+
     /// <summary>
     /// Batch training over the full dataset, following scikit-learn <c>SGDRegressor.fit</c>: run
     /// multiple epochs (up to <c>max_iter</c>) of single-pass SGD, stopping early once the mean
@@ -250,6 +301,11 @@ public partial class OnlineSGDRegressor<T> : OnlineLearningModelBase<T>
     /// pass — so the paper's multi-epoch fit is required for convergence. (For true streaming/online
     /// use, call <see cref="PartialFit(Matrix{T}, Vector{T})"/> directly for a single pass.)
     /// </summary>
+    /// <remarks>
+    /// For the squared error, <c>tol</c> is 0.001 of the target's variance, times the part of the remaining error one
+    /// epoch can remove. scikit-learn's fixed <c>tol</c> depends on the units of the target; a share of the variance
+    /// alone stops too early on small features, where every epoch improves the loss only a little.
+    /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         // scikit-learn SGDRegressor defaults: max_iter=1000, tol=1e-3, n_iter_no_change=5.
@@ -289,9 +345,9 @@ public partial class OnlineSGDRegressor<T> : OnlineLearningModelBase<T>
         // (which scales MSE by k^2) stops at the exact same epoch (exact scaling equivariance). Only the squared error's
         // steps grow with the targets: Huber and epsilon-insensitive steps are bounded, so far targets take many epochs
         // whose improvement is small against the variance.
-        double tol = _lossType == SGDLossType.SquaredError && targetVariance > 0.0 && !double.IsInfinity(targetVariance)
-            ? 1e-3 * targetVariance
-            : 1e-3;
+        bool relativeTolerance = _lossType == SGDLossType.SquaredError && targetVariance > 0.0 && !double.IsInfinity(targetVariance);
+        double tol = relativeTolerance ? 1e-3 * targetVariance : 1e-3;
+        var (rowNorms, smallestVariance) = relativeTolerance ? FeatureScales(x) : (Array.Empty<double>(), 0.0);
 
         for (int epoch = 0; epoch < maxIter; epoch++)
         {
@@ -307,8 +363,11 @@ public partial class OnlineSGDRegressor<T> : OnlineLearningModelBase<T>
             }
             double loss = sumSquared / y.Length;
 
-            // Early stop when the loss fails to improve by more than tol for n_iter_no_change epochs.
-            if (loss > bestLoss - tol)
+            // Early stop when the loss fails to improve by more than tol for n_iter_no_change epochs. An epoch that can
+            // only remove a small part of the remaining error is held to that part of the tolerance: a small
+            // improvement then means little is left, not that the steps are short.
+            double epochTol = relativeTolerance ? tol * EpochProgress(rowNorms, smallestVariance) : tol;
+            if (loss > bestLoss - epochTol || loss == bestLoss)
             {
                 if (++noImprovementEpochs >= nIterNoChange) break;
             }
