@@ -611,7 +611,9 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         Assert.Equal(2, search.TotalTrials);
         double winner = Convert.ToDouble(search.BestParameters["learning_rate"]);
         Assert.InRange(winner, 1e-3, 2e-2);
-        Assert.True(own.CurrentStep >= Epochs * StepsPerEpoch(false), $"{own.CurrentStep} steps after the search");
+        // The winning values are set on a new optimizer, which replaces the configured one in the returned network.
+        var live = Assert.IsType<Adam>(Assert.IsAssignableFrom<IOwnTrainingSetup<float>>(result.Model).ResolveTrainingOptimizer());
+        Assert.True(live.CurrentStep >= Epochs * StepsPerEpoch(false), $"{live.CurrentStep} steps after the search");
 
         // The returned network was trained as a build with the winning rate and no search trains it.
         var direct = await new Builder().ConfigureModel(Network(Optimizer(rate: winner, halveEachEpoch: false, adaptive: adaptive)))

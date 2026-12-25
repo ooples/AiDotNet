@@ -19631,6 +19631,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     grads[param] = grad;
             }
 
+            // As every other training route does; without it a build returned a network that had learned nothing.
+            Training.EagerTrainingLog.RecordGradients(grads.Count > 0 || extraTrainableTensors.Any(allGrads.ContainsKey));
+
             T lossValue = lossTensor.Length > 0 ? lossTensor[0] : NumOps.Zero;
             LastLoss = lossValue;
 

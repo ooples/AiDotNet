@@ -277,7 +277,7 @@ public class SumOfSquaresDoubleCallSiteTests
             "AnyGradientNonZero", BindingFlags.Static | BindingFlags.NonPublic)
             ?? throw new InvalidOperationException("FusedTrainingSession.AnyGradientNonZero was not found.");
 
-        Assert.True(Assert.IsType<bool>(method.Invoke(null, new object[] { gradients })));
+        Assert.True(Assert.IsType<bool>(method.Invoke(null, new object[] { gradients.Values })));
     }
 
 #if NET5_0_OR_GREATER
