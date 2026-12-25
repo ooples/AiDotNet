@@ -1029,49 +1029,6 @@ internal static class TimeSeriesEngineOps<T>
     }
 
     /// <summary>
-    /// A copy of <paramref name="target"/> with <c>result[positions[k]] = values[k]</c> for every k
-    /// (positions must be distinct and in range).
-    /// </summary>
-    public static Vector<T> Scatter(Vector<T> target, int[] positions, Vector<T> values)
-    {
-        if (IsDirectCpu() && positions.Length <= values.Length)
-        {
-            int tLen = target.Length;
-            bool valid = true;
-            for (int k = 0; k < positions.Length; k++)
-            {
-                if ((uint)positions[k] >= (uint)tLen)
-                {
-                    valid = false;
-                    break;
-                }
-            }
-
-            if (valid)
-            {
-                var copy = target.Clone();
-                if (positions.Length > 0)
-                {
-                    ref T dst = ref MemoryMarshal.GetReference(copy.AsWritableSpan());
-                    ref T src = ref MemoryMarshal.GetReference(values.AsSpan());
-                    for (int k = 0; k < positions.Length; k++)
-                        Unsafe.Add(ref dst, positions[k]) = Unsafe.Add(ref src, k);
-                }
-                return copy;
-            }
-        }
-
-        var result = Tensor<T>.FromVector(target.Clone());
-        if (positions.Length > 0)
-        {
-            var index = new Tensor<int>(new[] { positions.Length }, new Vector<int>(positions));
-            Engine.TensorIndexPutInPlace(result, new[] { index }, Tensor<T>.FromVector(values.GetSubVector(0, positions.Length)));
-        }
-
-        return result.ToVector();
-    }
-
-    /// <summary>
     /// Per-step empirical quantiles of sampled forecast paths: for each q, step h is the
     /// <c>clamp(floor(q · count), 0, count - 1)</c>-th smallest of the samples' values at h, with NaN
     /// samples ranked before every number (the order of a double sort).
