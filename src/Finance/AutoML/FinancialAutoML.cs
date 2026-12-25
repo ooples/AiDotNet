@@ -144,7 +144,7 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
             EnsureDefaultOptimizationMetric();
             EnsureDefaultCandidateModels();
 
-            var deadline = DateTime.UtcNow.Add(timeLimit);
+            var deadline = BeginSearch(timeLimit);
             int trialCount = 0;
 
             while (DateTime.UtcNow < deadline && trialCount < TrialLimit)
@@ -168,7 +168,7 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
 
             if (BestModel is null)
             {
-                throw new InvalidOperationException("FinancialAutoML did not find a valid model within the given budget.");
+                throw NoFinishedTrial();
             }
 
             await TrySelectEnsembleAsBestAsync(inputs, targets, validationInputs, validationTargets, deadline, cancellationToken).ConfigureAwait(false);

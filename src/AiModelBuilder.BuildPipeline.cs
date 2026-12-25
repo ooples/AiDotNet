@@ -6259,7 +6259,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     autoMLXVal,
                     autoMLYVal,
                     _autoMLModel.TimeLimit,
-                    CancellationToken.None).ConfigureAwait(false);
+                    cancellationToken).ConfigureAwait(false);
             }
             finally
             {

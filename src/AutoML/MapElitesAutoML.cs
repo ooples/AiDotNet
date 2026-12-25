@@ -135,7 +135,7 @@ public sealed class MapElitesAutoML<T, TInput, TOutput> :
                 validationInputs,
                 validationTargets,
                 cancellationToken);
-            DateTime deadline = DateTime.UtcNow.Add(timeLimit);
+            DateTime deadline = BeginSearch(timeLimit);
             var task = new MapElitesTask(
                 this,
                 definition,
@@ -221,11 +221,7 @@ public sealed class MapElitesAutoML<T, TInput, TOutput> :
 
             if (BestModel is null)
             {
-                IReadOnlyList<TrialResult> history = GetTrialHistory();
-                int failed = history.Count(item => !item.Success);
-                throw new InvalidOperationException(
-                    $"MAP-Elites AutoML found no valid model within the budget. " +
-                    $"Expensive trials recorded: {history.Count}; failed: {failed}.");
+                throw NoFinishedTrial();
             }
 
             await TrySelectEnsembleAsBestAsync(
