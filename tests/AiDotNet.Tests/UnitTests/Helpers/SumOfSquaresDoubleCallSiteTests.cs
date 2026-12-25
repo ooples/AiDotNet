@@ -277,7 +277,7 @@ public class SumOfSquaresDoubleCallSiteTests
             "AnyGradientNonZero", BindingFlags.Static | BindingFlags.NonPublic)
             ?? throw new InvalidOperationException("FusedTrainingSession.AnyGradientNonZero was not found.");
 
-        Assert.True(Assert.IsType<bool>(method.Invoke(null, new object[] { gradients })));
+        Assert.True(Assert.IsType<bool>(method.Invoke(null, new object[] { gradients.Values })));
     }
 
 #if NET5_0_OR_GREATER
@@ -1060,12 +1060,12 @@ public class SumOfSquaresDoubleCallSiteTests
         AssertStandardized(series, normalized.ToArray(), std);
     }
 
-    private static void AssertNormalizationStatistics<TModel>(string methodName) where TModel : AiDotNet.TimeSeries.TimeSeriesModelBase<Half>
+    private static void AssertNormalizationStatistics<TModel>(string methodName, bool takesDoubles = false) where TModel : AiDotNet.TimeSeries.TimeSeriesModelBase<Half>
     {
         var series = WideSeries(Count, seed: 31);
         var model = UninitializedHalfTimeSeries<TModel>();
 
-        InvokeDeclared(typeof(TModel), model, methodName, new Vector<Half>(ToHalf(series)));
+        InvokeDeclared(typeof(TModel), model, methodName, takesDoubles ? (object)series : new Vector<Half>(ToHalf(series)));
 
         AssertClose(Mean(series), (double)GetPrivate<Half>(model, "_normMean"), HalfTolerance);
         AssertClose(Math.Sqrt(PopulationVariance(series)), (double)GetPrivate<Half>(model, "_normStd"), HalfTolerance);
@@ -1073,7 +1073,7 @@ public class SumOfSquaresDoubleCallSiteTests
 
     [Fact]
     public void NBEATS_NormalizationStatistics_Half_HaveAFiniteStd()
-        => AssertNormalizationStatistics<AiDotNet.TimeSeries.NBEATSModel<Half>>("ComputeNormalizationStatistics");
+        => AssertNormalizationStatistics<AiDotNet.TimeSeries.NBEATSModel<Half>>("ComputeNormalizationStatistics", takesDoubles: true);
 
     [Fact]
     public void NHiTS_NormalizationStatistics_Half_HaveAFiniteStd()

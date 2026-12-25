@@ -41,7 +41,9 @@ public sealed class DeepARCovariateTests
         double level = 0.0;
         for (var i = 0; i < n; i++)
         {
-            double c = Math.Sin(i * 0.3) + (rng.NextDouble() - 0.5) * 0.1; // covariate at index i
+            // Independent draws: with a smooth covariate the changes before it already told the next one (R2 0.99), and
+            // the model had no reason to learn the covariate's sign.
+            double c = 2.0 * rng.NextDouble() - 1.0; // covariate at index i
             cov[i, 0] = c;
             y[i] = level;
             level += c; // next level moves by the current covariate
