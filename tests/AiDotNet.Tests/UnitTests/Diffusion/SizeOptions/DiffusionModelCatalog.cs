@@ -107,6 +107,8 @@ internal static class DiffusionModelCatalog
         var own = ((bounded ? AiDotNet.Testing.ModelTestScale.CreateBoundedOptions(type) : null)
             ?? Activator.CreateInstance(type)) as DiffusionModelOptions<float>
             ?? throw new InvalidOperationException($"{type.Name} cannot be created without arguments.");
+        // Its vision encoder reads patches of 14 pixels, which the bounded 32 does not divide into.
+        if (bounded && own is AiDotNet.VisionLanguage.Editing.SmartEditOptions<float> smart) smart.ImageSize = 28;
         var unset = new DiffusionModelOptions<float>();
         foreach (var setting in typeof(DiffusionModelOptions<float>).GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {

@@ -35339,3 +35339,4 @@ AiDotNet.TextToSpeech.TextCleaner.Transliteration = 2 -> AiDotNet.TextToSpeech.T
 *REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
 *REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
 *REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.Regression.LogisticRegression<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

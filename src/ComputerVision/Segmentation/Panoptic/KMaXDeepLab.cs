@@ -100,7 +100,7 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
     private readonly Common.KMaXDecoderShape _decoderShape;
     private readonly Common.SemanticDecoderShape _semanticShape;
     private readonly Common.KMaXLossSettings _lossSettings;
-    // Draws the auxiliary losses' pixel samples (Gumbel top-k); seeded from Options.Seed when one is set.
+    // Draws the auxiliary losses' pixel samples (Gumbel top-k); seeded from Options.Seed, else from the seed the model reports.
     private readonly Random _lossRandom;
     // Retained verbatim (including null) so ClonePlanGenerator passes null on default-objective clones rather than
     // NeuralNetworkBase.LossFunction's non-null fallback, keeping _usesSetPredictionLoss true across clones.
@@ -151,7 +151,7 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         if (architecture.InputWidth <= 0) _width = 640;
         _modelSize = _options.ModelSize;
         (_numClusters, _pixelDim, _kMeansIterations) = ValidateHead(_options);
-        (_decoderShape, _semanticShape, _lossSettings, _lossRandom) = DecoderSettings(_options, _pixelDim);
+        (_decoderShape, _semanticShape, _lossSettings, _lossRandom) = DecoderSettings(_options, _pixelDim, _options.Seed ?? UsedSeed);
         (_backboneConfiguration, _channelDims, _pixelDecoderShape) = ArchitectureSettings(_options, _channels);
         _lossFunction = lossFunction;
         InitializeLayers();
@@ -189,7 +189,7 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         if (architecture.InputWidth <= 0) _width = 640;
         _modelSize = _options.ModelSize;
         (_numClusters, _pixelDim, _kMeansIterations) = ValidateHead(_options);
-        (_decoderShape, _semanticShape, _lossSettings, _lossRandom) = DecoderSettings(_options, _pixelDim);
+        (_decoderShape, _semanticShape, _lossSettings, _lossRandom) = DecoderSettings(_options, _pixelDim, _options.Seed ?? UsedSeed);
         (_backboneConfiguration, _channelDims, _pixelDecoderShape) = ArchitectureSettings(_options, _channels);
         InitializeLayers();
     }
@@ -370,7 +370,7 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         => Common.PanopticDeepLabSemanticDecoder.Run(Layers, SemanticDecoderStart, _semanticShape, stages);
 
     private static (Common.KMaXDecoderShape Shape, Common.SemanticDecoderShape Semantic, Common.KMaXLossSettings Loss, Random Random)
-        DecoderSettings(KMaXDeepLabOptions options, int pixelDim)
+        DecoderSettings(KMaXDeepLabOptions options, int pixelDim, int? lossSeed)
     {
         if (options.QueryDimension < 2 || options.QueryDimension % 2 != 0)
             throw new ArgumentException("QueryDimension must be a positive even number (the keys take half of it).", nameof(options));
@@ -416,8 +416,8 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
             SemanticSampleCount = options.SemanticSampleCount,
             SemanticSampleTemperature = options.SemanticSampleTemperature,
         };
-        var random = options.Seed.HasValue
-            ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(options.Seed.Value)
+        var random = lossSeed is int seed
+            ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed)
             : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
         return (shape, semantic, loss, random);
     }
@@ -604,7 +604,7 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
     {
         var (backbone, channels, pixelDecoder) = ArchitectureSettings(options, inputChannels);
         var (_, pixelDim, stages) = ValidateHead(options);
-        var (decoder, semantic, _, _) = DecoderSettings(options, pixelDim);
+        var (decoder, semantic, _, _) = DecoderSettings(options, pixelDim, options.Seed);
         var scales = Enumerable.Range(0, 3).Select(pixelDecoder.OutputChannels).ToArray();
         var stageInputs = Enumerable.Range(0, stages).Select(t => scales[t * scales.Length / stages]).ToArray();
         return (backbone.ParameterCount(),

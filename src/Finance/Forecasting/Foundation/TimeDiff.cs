@@ -274,8 +274,8 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
     /// The stream training draws its diffusion steps, noise and mixup masks from: created once per model, seeded from
     /// <see cref="ModelOptions.Seed"/> when one is set, secure otherwise.
     /// </summary>
-    private Random TrainingRandom => _trainingRandom ??= _options.Seed.HasValue
-        ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
+    private Random TrainingRandom => _trainingRandom ??= (_options.Seed ?? UsedSeed) is int seed
+        ? RandomHelper.CreateSeededRandom(seed)
         : RandomHelper.CreateSecureRandom();
 
     private Random? _trainingRandom;

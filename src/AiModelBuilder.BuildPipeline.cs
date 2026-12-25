@@ -6676,6 +6676,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
             else
             {
+                // One row leaves nothing to validate or test on, and a direct fit through it would be reported as trained.
+                if (fitsInTrain && preparedX is Matrix<T> { Rows: 1 })
+                    throw new InvalidOperationException(
+                        "The data has only 1 sample, which cannot be split into training and test data. Provide at least 2 samples, "
+                        + "or call Train on the model itself to fit it without an evaluation.");
+
                 // Family-aware DEFAULT: forecast-horizon models get a purged/embargoed chronological split
                 // (gap sized from the horizon so labels never straddle a boundary); i.i.d. families get the
                 // shuffled stratified split (embargo is a no-op when shuffling).
