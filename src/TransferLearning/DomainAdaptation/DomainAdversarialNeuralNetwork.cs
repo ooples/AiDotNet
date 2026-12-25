@@ -56,6 +56,12 @@ public partial class DomainAdversarialNeuralNetwork<T> : DomainAdaptationClassif
     [FittedParameter]
     private Tensor<T>? _domainBias;
 
+    [Scratch]
+    private Tensor<T>? _domainWeightsVelocity;
+
+    [Scratch]
+    private Tensor<T>? _domainBiasVelocity;
+
     /// <summary>Creates a DANN classifier.</summary>
     /// <param name="options">The options; the paper's defaults are used when <c>null</c>.</param>
     public DomainAdversarialNeuralNetwork(DomainAdversarialNeuralNetworkOptions<T>? options = null)
@@ -109,6 +115,8 @@ public partial class DomainAdversarialNeuralNetwork<T> : DomainAdaptationClassif
     {
         _domainWeights = GlorotUniform(hiddenUnits, 1, random);
         _domainBias = new Tensor<T>(new[] { 1 });
+        _domainWeightsVelocity = new Tensor<T>(new[] { hiddenUnits, 1 });
+        _domainBiasVelocity = new Tensor<T>(new[] { 1 });
     }
 
     /// <inheritdoc/>
@@ -121,11 +129,11 @@ public partial class DomainAdversarialNeuralNetwork<T> : DomainAdaptationClassif
         var engine = Engine;
         int sourceRows = sourceHidden.Shape[0];
         int targetRows = targetHidden.Shape[0];
-        int total = sourceRows + targetRows;
 
         double lambda = DannOptions.AdaptationWeight * AdaptationFactor(progress, DannOptions.LambdaScheduleGamma);
 
-        // Domain labels: 0 for source, 1 for target. Logistic loss averaged over both batches; d/dlogit = (d_hat - d) / N.
+        // Domain labels: 0 for source, 1 for target. The loss is the sum of the mean logistic loss of each domain
+        // (Eq. 9), so d/dlogit = (d_hat - d) / n with n the rows of that row's own domain.
         var hidden = engine.TensorConcatenate(new[] { sourceHidden, targetHidden }, 0);
         var predicted = DomainProbabilities(hidden);
         var domainLabels = engine.TensorConcatenate(new[]
@@ -133,18 +141,32 @@ public partial class DomainAdversarialNeuralNetwork<T> : DomainAdaptationClassif
             new Tensor<T>(new[] { sourceRows, 1 }),
             engine.TensorAddScalar(new Tensor<T>(new[] { targetRows, 1 }), NumOps.One)
         }, 0);
-        var logitGrad = engine.TensorDivideScalar(engine.TensorSubtract(predicted, domainLabels), NumOps.FromDouble(total));
+        var domainRows = engine.TensorConcatenate(new[]
+        {
+            engine.TensorAddScalar(new Tensor<T>(new[] { sourceRows, 1 }), NumOps.FromDouble(sourceRows)),
+            engine.TensorAddScalar(new Tensor<T>(new[] { targetRows, 1 }), NumOps.FromDouble(targetRows))
+        }, 0);
+        var logitGrad = engine.TensorDivide(engine.TensorSubtract(predicted, domainLabels), domainRows);
 
         // Gradient reversal: the feature extractor receives -lambda times the domain loss gradient.
         var hiddenGrad = engine.TensorMultiplyScalar(
             engine.TensorMatMul(logitGrad, engine.TensorTranspose(domainWeights)), NumOps.FromDouble(-lambda));
 
-        // The domain regressor itself descends the domain loss (Algorithm 1 scales its step by lambda).
-        T step = NumOps.FromDouble(learningRate * lambda);
+        // The domain regressor descends its own loss with the same momentum as the other layers. The paper uses the
+        // lambda schedule only for the feature extractor and a fixed lambda = 1 here, so that this classifier trains
+        // as fast as the label predictor (Sec. 5.2.2).
+        T momentum = NumOps.FromDouble(DannOptions.Momentum);
+        T step = NumOps.FromDouble(learningRate);
         var weightsGrad = engine.TensorMatMul(engine.TensorTranspose(hidden), logitGrad);
         var biasGrad = engine.ReduceSum(logitGrad, new[] { 0 }, false);
-        _domainWeights = engine.TensorSubtract(domainWeights, engine.TensorMultiplyScalar(weightsGrad, step));
-        _domainBias = engine.TensorSubtract(domainBias, engine.TensorMultiplyScalar(biasGrad, step));
+        var weightsVelocity = _domainWeightsVelocity ?? throw new InvalidOperationException("Domain regressor not initialized.");
+        var biasVelocity = _domainBiasVelocity ?? throw new InvalidOperationException("Domain regressor not initialized.");
+        _domainWeightsVelocity = engine.TensorSubtract(
+            engine.TensorMultiplyScalar(weightsVelocity, momentum), engine.TensorMultiplyScalar(weightsGrad, step));
+        _domainBiasVelocity = engine.TensorSubtract(
+            engine.TensorMultiplyScalar(biasVelocity, momentum), engine.TensorMultiplyScalar(biasGrad, step));
+        _domainWeights = engine.TensorAdd(domainWeights, _domainWeightsVelocity);
+        _domainBias = engine.TensorAdd(domainBias, _domainBiasVelocity);
 
         int hiddenUnits = sourceHidden.Shape[1];
         var sourceGrad = engine.TensorSlice(hiddenGrad, new[] { 0, 0 }, new[] { sourceRows, hiddenUnits });

@@ -243,6 +243,28 @@ public class CTCLoss<T> : LossFunctionBase<T>, ISequenceLossFunction<T>
     }
 
     /// <summary>
+    /// Reads label ids <c>[batch, length]</c>, one sequence per row. Unlike the flat encoding, such targets can be cut into
+    /// batches and held-out sets together with their inputs. Negative ids are padding.
+    /// </summary>
+    private (int[][] Targets, int[] TargetLengths) ReadTargetRows(Tensor<T> rows, int batchSize)
+    {
+        if (rows.Shape[0] != batchSize)
+            throw new ArgumentException($"The CTC targets have {rows.Shape[0]} rows for {batchSize} sequences.", nameof(rows));
+
+        int width = rows.Shape[1];
+        int[] ids = rows.Contiguous().Cast<double>().ToArray().Select(id => (int)Math.Round(id, MidpointRounding.ToEven)).ToArray();
+        foreach (int id in ids)
+        {
+            if (id == _blankIndex || id >= _numClasses)
+                throw new ArgumentException($"CTC label {id} is the blank or outside the {_numClasses} classes.", nameof(rows));
+        }
+
+        var targets = Enumerable.Range(0, batchSize)
+            .Select(b => new ArraySegment<int>(ids, b * width, width).Where(id => id >= 0).ToArray()).ToArray();
+        return (targets, targets.Select(sequence => sequence.Length).ToArray());
+    }
+
+    /// <summary>
     /// Calculates the gradient of the CTC loss with respect to the inputs.
     /// </summary>
     /// <param name="logProbs">Log probabilities tensor [batch, time, classes] (probabilities when the loss was
@@ -349,7 +371,8 @@ public class CTCLoss<T> : LossFunctionBase<T>, ISequenceLossFunction<T>
     /// <remarks>
     /// Uses the tape-tracked TensorCTCLoss engine op for differentiable CTC loss.
     /// predicted: log-probabilities [batch, time, classes]
-    /// target: encoded labels [batchSize, targetLen0, label0_0, ..., targetLen1, label1_0, ...]
+    /// target: encoded labels [batchSize, targetLen0, label0_0, ..., targetLen1, label1_0, ...], or label ids [batch, length]
+    /// with one sequence per row, in which negative ids are padding.
     /// </remarks>
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
@@ -362,16 +385,21 @@ public class CTCLoss<T> : LossFunctionBase<T>, ISequenceLossFunction<T>
     /// sequences themselves before reducing (for example by label length).
     /// </summary>
     /// <param name="predicted">Log-probabilities [batch, time, classes].</param>
-    /// <param name="target">Encoded labels [batchSize, targetLen0, label0_0, ..., targetLen1, label1_0, ...].</param>
+    /// <param name="target">Encoded labels [batchSize, targetLen0, label0_0, ..., targetLen1, label1_0, ...], or label ids
+    /// [batch, length] with one sequence per row, in which negative ids are padding.</param>
     /// <returns>The per-sequence losses, shape [batch].</returns>
     internal Tensor<T> ComputePerSequenceTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
+        bool perRow = target.Rank == 2;
         int batchSize = predicted.Shape.Length == 3 ? predicted.Shape[0]
+            : perRow ? target.Shape[0]
             : (int)Convert.ToDouble(NumOps.ToDouble(target[0]));
         int timeSteps = predicted.Shape.Length == 3 ? predicted.Shape[1]
             : predicted.Length / (_numClasses * batchSize);
 
-        var (targets, targetLengths) = DecodeTargets(target.ToVector(), batchSize, nameof(target));
+        var (targets, targetLengths) = perRow
+            ? ReadTargetRows(target, batchSize)
+            : DecodeTargets(target.ToVector(), batchSize, nameof(target));
         var inputLengths = Enumerable.Repeat(timeSteps, batchSize).ToArray();
 
         var batchFirst = predicted;

@@ -31,7 +31,6 @@ public class TransformerEmbeddingOptions : EmbeddingModelOptions
         NumHeads = 12;
         FeedForwardDim = 3072;
         EmbeddingPoolingStrategy = EmbeddingPoolingStrategy.Mean;
-        MaxGradNorm = 1.0;
     }
 
 

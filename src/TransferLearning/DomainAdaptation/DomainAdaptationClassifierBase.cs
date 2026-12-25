@@ -61,6 +61,14 @@ public sealed class DomainAlignmentGradients<T>
 /// <see cref="SetTargetDomainData"/> so that the standard <see cref="Train"/> adapts. Without them the same network
 /// is trained on the source domain only.
 /// </para>
+/// <para>
+/// The network works on standardized columns: each column less its mean, divided by its standard deviation, both taken
+/// over all training rows (source and target together). The same two numbers are kept with the model and applied to
+/// every later input. The starting weights and the step size assume inputs of about unit size. On raw columns with
+/// values in the hundreds the first steps switch off every ReLU unit, or saturate every sigmoid unit, for all rows; the
+/// hidden layer then says nothing about a row and only the output bias still learns, which predicts the most common
+/// class for everything.
+/// </para>
 /// <para><b>For Beginners:</b> This is a small neural network with one extra rule during training: besides getting
 /// the labeled source examples right, it must produce features that do not reveal which domain an example came
 /// from. The derived classes implement different ways of measuring "reveals the domain".</para>
@@ -83,6 +91,12 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
     private Matrix<T>? _targetDomainInputs;
 
     private bool _isDomainAdapted;
+
+    /// <summary>Per-column mean of the training rows; null until training.</summary>
+    private Vector<T>? _featureMean;
+
+    /// <summary>Per-column standard deviation of the training rows, one for a constant column; null until training.</summary>
+    private Vector<T>? _featureScale;
 
     /// <summary>Creates the classifier.</summary>
     /// <param name="options">The shared domain adaptation options.</param>
@@ -278,7 +292,34 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
         if (_hiddenWeights is null) throw new InvalidOperationException("Model has not been trained.");
         if (input.Columns != NumFeatures)
             throw new ArgumentException($"Expected {NumFeatures} features, got {input.Columns}.", nameof(input));
-        return Tensor<T>.FromMatrix(input);
+        return Standardize(Tensor<T>.FromMatrix(input));
+    }
+
+    private Tensor<T> Standardize(Tensor<T> rows)
+    {
+        // A model saved before the columns were standardized holds weights for raw columns and no mean or deviation.
+        if (_featureMean is null || _featureScale is null) return rows;
+        return AnomalyTensorOps.DivideRow(
+            AnomalyTensorOps.SubtractRow(rows, Tensor<T>.FromVector(_featureMean)), Tensor<T>.FromVector(_featureScale));
+    }
+
+    // Both domains share one mean and one deviation per column. Taken from the source alone, a column that hardly varies
+    // there would put target rows hundreds of deviations out; taken per domain, the shift that the alignment has to learn
+    // would be removed before the network sees it, and a new row would need to say which domain it is from.
+    private void LearnStandardization(Tensor<T> source, Tensor<T>? target)
+    {
+        var engine = Engine;
+        var rows = target is null ? source : engine.TensorConcatenate(new[] { source, target }, 0);
+        var mean = engine.ReduceMean(rows, new[] { 0 }, false);
+        var variance = engine.ReduceMean(engine.TensorSquare(AnomalyTensorOps.SubtractRow(rows, mean)), new[] { 0 }, false);
+        // A constant column is only centered. Its computed deviation can be a rounding error instead of 0, and dividing by
+        // that would blow up any later row with another value, so its range decides.
+        var range = engine.TensorAdd(engine.ReduceMax(rows, new[] { 0 }, false, out _),
+            engine.ReduceMax(engine.TensorNegate(rows), new[] { 0 }, false, out _));
+        var scale = engine.TensorMultiply(engine.TensorSqrt(variance), engine.TensorGreaterThan(range, NumOps.Zero));
+        scale = engine.TensorAdd(scale, engine.TensorEquals(scale, NumOps.Zero));
+        _featureMean = mean.ToVector();
+        _featureScale = scale.ToVector();
     }
 
     private (Tensor<T> PreActivation, Tensor<T> Hidden, Tensor<T> Output) Forward(Tensor<T> input)
@@ -367,11 +408,14 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
         _outputBias = new Tensor<T>(new[] { NumClasses });
 
         InitializeAuxiliaryParameters(hiddenUnits, NumClasses, random);
+        var engine = Engine;
+        var rawSource = Tensor<T>.FromMatrix(x);
+        var rawTarget = adapt && target is not null ? Tensor<T>.FromMatrix(target) : null;
+        LearnStandardization(rawSource, rawTarget);
+        var sourceData = Standardize(rawSource);
+        var targetData = rawTarget is null ? null : Standardize(rawTarget);
         if (adapt) InitializeAlignment(hiddenUnits, NumClasses, random);
 
-        var engine = Engine;
-        var sourceData = Tensor<T>.FromMatrix(x);
-        var targetData = adapt && target is not null ? Tensor<T>.FromMatrix(target) : null;
         var oneHot = engine.TensorOneHot<T>(GetClassIndexTensor(y), NumClasses);
 
         var hiddenWeightsVelocity = new Tensor<T>(_hiddenWeights.Shape.ToArray());
@@ -476,10 +520,37 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
                 step++;
             }
 
+            ThrowIfDiverged(epoch);
             if (targetData is not null) OnAdaptationEpochCompleted(epoch);
         }
 
         _isDomainAdapted = targetData is not null;
+    }
+
+    // Predicting with weights that are not finite would return the first class for every row without any sign of trouble.
+    // The model is left untrained instead.
+    private void ThrowIfDiverged(int epoch)
+    {
+        if (IsFinite(_hiddenWeights) && IsFinite(_hiddenBias) && IsFinite(_outputWeights) && IsFinite(_outputBias)) return;
+
+        _featureMean = null;
+        _featureScale = null;
+        _hiddenWeights = null;
+        _hiddenBias = null;
+        _outputWeights = null;
+        _outputBias = null;
+        _isDomainAdapted = false;
+        throw new InvalidOperationException(
+            $"{AdaptationMethod}: training diverged in epoch {epoch + 1}, the weights are no longer finite numbers. " +
+            "Check the rows of both domains for values that are not finite or are extreme, or lower LearningRate or AdaptationWeight.");
+    }
+
+    private bool IsFinite(Tensor<T>? values)
+    {
+        if (values is null) return false;
+        // x - x is 0 for a finite x and NaN for NaN and the infinities.
+        double sum = NumOps.ToDouble(Engine.TensorSum(Engine.TensorSubtract(values, values)));
+        return sum == 0.0;
     }
 
     private static double[] SelectWeights(double[] rowWeights, int[] rows)
