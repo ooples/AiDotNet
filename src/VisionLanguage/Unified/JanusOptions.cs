@@ -27,7 +27,6 @@ public class JanusOptions : UnifiedVisionOptions
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
-        ArchitectureType = other.ArchitectureType;
         ImageMean = other.ImageMean;
         ImageStd = other.ImageStd;
         ModelPath = other.ModelPath;

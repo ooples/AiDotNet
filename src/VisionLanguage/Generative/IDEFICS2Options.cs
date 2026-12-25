@@ -24,7 +24,6 @@ public class IDEFICS2Options : GenerativeVLMOptions
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
-        ArchitectureType = other.ArchitectureType;
         ImageMean = other.ImageMean;
         ImageStd = other.ImageStd;
         ModelPath = other.ModelPath;
@@ -40,7 +39,6 @@ public class IDEFICS2Options : GenerativeVLMOptions
     /// <summary>Initializes a new instance with default values.</summary>
     public IDEFICS2Options()
     {
-        ArchitectureType = GenerativeArchitectureType.PerceiverResampler;
         VisionDim = 1152;
         DecoderDim = 4096;
         NumVisionLayers = 27;

@@ -24,7 +24,6 @@ public class OpenFlamingoOptions : GenerativeVLMOptions
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
-        ArchitectureType = other.ArchitectureType;
         ImageMean = other.ImageMean;
         ImageStd = other.ImageStd;
         ModelPath = other.ModelPath;
@@ -40,7 +39,6 @@ public class OpenFlamingoOptions : GenerativeVLMOptions
     /// <summary>Initializes a new instance with default values.</summary>
     public OpenFlamingoOptions()
     {
-        ArchitectureType = GenerativeArchitectureType.PerceiverResampler;
         VisionDim = 1024;
         DecoderDim = 4096;
         NumVisionLayers = 24;

@@ -24,7 +24,6 @@ public class PaLIOptions : GenerativeVLMOptions
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
-        ArchitectureType = other.ArchitectureType;
         ImageMean = other.ImageMean;
         ImageStd = other.ImageStd;
         ModelPath = other.ModelPath;
@@ -36,7 +35,6 @@ public class PaLIOptions : GenerativeVLMOptions
     /// <summary>Initializes a new instance with default values.</summary>
     public PaLIOptions()
     {
-        ArchitectureType = GenerativeArchitectureType.EncoderDecoder;
         VisionDim = 1408;
         DecoderDim = 1024;
         NumVisionLayers = 48;

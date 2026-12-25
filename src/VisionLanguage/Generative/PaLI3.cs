@@ -250,7 +250,7 @@ public partial class PaLI3<T> : VisionLanguageModelBase<T>, IGenerativeVisionLan
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "PaLI-3";
-        m.AdditionalInfo["GenerativeType"] = _options.ArchitectureType.ToString();
+        m.AdditionalInfo["GenerativeType"] = nameof(AiDotNet.VisionLanguage.Encoders.GenerativeArchitectureType.EncoderDecoder);
         return m;
     }
 

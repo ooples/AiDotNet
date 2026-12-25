@@ -257,7 +257,7 @@ public partial class KOSMOS2<T> : VisionLanguageModelBase<T>, IGenerativeVisionL
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "KOSMOS-2";
-        m.AdditionalInfo["GenerativeType"] = _options.ArchitectureType.ToString();
+        m.AdditionalInfo["GenerativeType"] = nameof(AiDotNet.VisionLanguage.Encoders.GenerativeArchitectureType.CausalMultimodal);
         return m;
     }
 

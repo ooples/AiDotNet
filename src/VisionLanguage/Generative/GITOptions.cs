@@ -24,7 +24,6 @@ public class GITOptions : GenerativeVLMOptions
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
-        ArchitectureType = other.ArchitectureType;
         ImageMean = other.ImageMean;
         ImageStd = other.ImageStd;
         ModelPath = other.ModelPath;
@@ -36,7 +35,6 @@ public class GITOptions : GenerativeVLMOptions
     /// <summary>Initializes a new instance with default values.</summary>
     public GITOptions()
     {
-        ArchitectureType = GenerativeArchitectureType.EncoderDecoder;
         VisionDim = 768;
         DecoderDim = 768;
         NumVisionLayers = 12;

@@ -35,7 +35,6 @@ public class GroundingDINO15Options : GroundingVLMOptions, IGroundingDetectorOpt
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
-        ArchitectureType = other.ArchitectureType;
         ImageMean = (double[])other.ImageMean.Clone();
         ImageStd = (double[])other.ImageStd.Clone();
         ModelPath = other.ModelPath;

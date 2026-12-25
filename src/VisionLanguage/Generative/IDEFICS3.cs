@@ -247,7 +247,7 @@ public partial class IDEFICS3<T> : VisionLanguageModelBase<T>, IGenerativeVision
                 _options.NumVisionLayers + _options.NumPerceiverLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "IDEFICS3";
-        m.AdditionalInfo["GenerativeType"] = _options.ArchitectureType.ToString();
+        m.AdditionalInfo["GenerativeType"] = nameof(AiDotNet.VisionLanguage.Encoders.GenerativeArchitectureType.PerceiverResampler);
         return m;
     }
 

@@ -19,7 +19,6 @@ public abstract class KosmosOptions : GenerativeVLMOptions
     /// <summary>Initializes the options with the shared KOSMOS values.</summary>
     protected KosmosOptions()
     {
-        ArchitectureType = GenerativeArchitectureType.CausalMultimodal;
         ImageSize = 224;
         VisionDim = 1024;
         DecoderDim = 2048;
@@ -53,7 +52,6 @@ public abstract class KosmosOptions : GenerativeVLMOptions
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
-        ArchitectureType = other.ArchitectureType;
         ImageMean = other.ImageMean;
         ImageStd = other.ImageStd;
         ModelPath = other.ModelPath;

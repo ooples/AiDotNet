@@ -254,7 +254,7 @@ public partial class InstructBLIP<T> : VisionLanguageModelBase<T>, IGenerativeVi
                 _options.NumVisionLayers + _options.NumQFormerLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "InstructBLIP";
-        m.AdditionalInfo["GenerativeType"] = _options.ArchitectureType.ToString();
+        m.AdditionalInfo["GenerativeType"] = nameof(AiDotNet.VisionLanguage.Encoders.GenerativeArchitectureType.QFormerBridge);
         return m;
     }
 
