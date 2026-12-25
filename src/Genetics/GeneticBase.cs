@@ -322,19 +322,25 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
         var genes1 = parent1.GetGenes().ToList();
         var genes2 = parent2.GetGenes().ToList();
         int shared = Math.Min(genes1.Count, genes2.Count);
+        double[] first = HostDoubles.Of(new Vector<T>(genes1.Take(shared).Select(gene => gene.Value)));
+        double[] second = HostDoubles.Of(new Vector<T>(genes2.Take(shared).Select(gene => gene.Value)));
         for (int i = 0; i < shared; i++)
         {
-            double a = NumOps.ToDouble(genes1[i].Value);
-            double b = NumOps.ToDouble(genes2[i].Value);
-            double low = Math.Min(a, b);
-            double length = Math.Max(a, b) - low;
-            genes1[i] = new ModelParameterGene<T>(genes1[i].Index, NumOps.FromDouble(low + length * (2.0 * Random.NextDouble() - 0.5)));
-            genes2[i] = new ModelParameterGene<T>(genes2[i].Index, NumOps.FromDouble(low + length * (2.0 * Random.NextDouble() - 0.5)));
+            double low = Math.Min(first[i], second[i]);
+            double length = Math.Max(first[i], second[i]) - low;
+            first[i] = low + length * (2.0 * Random.NextDouble() - 0.5);
+            second[i] = low + length * (2.0 * Random.NextDouble() - 0.5);
         }
 
-        child1.SetGenes(genes1);
-        child2.SetGenes(genes2);
+        child1.SetGenes(WithValues(genes1, first));
+        child2.SetGenes(WithValues(genes2, second));
         return offspring;
+
+        static List<ModelParameterGene<T>> WithValues(List<ModelParameterGene<T>> genes, double[] values)
+            => HostDoubles.ToVector<T>(values).ToArray()
+                .Select((value, i) => new ModelParameterGene<T>(genes[i].Index, value))
+                .Concat(genes.Skip(values.Length))
+                .ToList();
     }
 
     /// <summary>

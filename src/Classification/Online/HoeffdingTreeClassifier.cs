@@ -390,10 +390,11 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
     {
         if (count <= 0 || count >= NumFeatures) return null;
 
+        double[] values = HostDoubles.Of(features);
         ulong path = RootPath;
         for (var node = root; !node.IsLeaf;)
         {
-            bool left = NumOps.ToDouble(features[node.SplitFeature]) <= node.SplitThreshold;
+            bool left = values[node.SplitFeature] <= node.SplitThreshold;
             path = unchecked(2 * path + (left ? 0UL : 1UL));
             node = (left ? node.Left : node.Right) ?? throw new InvalidOperationException("A split has no child node.");
         }
@@ -679,11 +680,12 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
         }
 
         var featureStatistics = leaf.FeatureStatistics ?? throw new InvalidOperationException("FeatureStatistics has not been initialized.");
-        int considered = candidates?.Length ?? features.Length;
+        double[] values = HostDoubles.Of(features);
+        int considered = candidates?.Length ?? values.Length;
         for (int k = 0; k < considered; k++)
         {
             int f = candidates is null ? k : candidates[k];
-            double value = NumOps.ToDouble(features[f]);
+            double value = values[f];
             var stats = featureStatistics[f];
 
             // Update min/max range — used for BOTH bin assignment and split threshold mapping.
