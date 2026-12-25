@@ -37,6 +37,7 @@
     <Compile Include="../AiDotNet.Tests/TextToSpeech/NaturalSpeech2ModelTests.cs" />
     <Compile Include="../AiDotNet.Tests/TextToSpeech/NaturalSpeech3ModelTests.cs" />
     <Compile Include="../AiDotNet.Tests/TextToSpeech/NonAttentiveTacotronPaperTests.cs" />
+    <Compile Include="../AiDotNet.Tests/TextToSpeech/PrivateState.cs" />
     <Compile Include="../AiDotNet.Tests/TextToSpeech/TinyTextTable.cs" />
     <Compile Include="../AiDotNet.Tests/TextToSpeech/StepAudioFixture.cs" />
     <Compile Include="../AiDotNet.Tests/TextToSpeech/StepAudioTaskTests.cs" />
