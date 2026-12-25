@@ -51,24 +51,70 @@ public class UnusedModelTrainingTests
         Assert.True(worst <= 1e-6, $"{predictor}: compiled training ends {worst:G3} away from eager training.");
     }
 
-    private static double[][] Weights(string name, bool used, int steps, bool compile = true)
+    // One latent without a batch axis, as the builder trains it when its batches hold one row.
+    [Fact]
+    public void AnUnusedModel_TrainsOnASingleLatent()
+    {
+        double[] Train(bool compile) => InCompilationMode(compile, () =>
+        {
+            var predictor = BatchedTimeEmbeddingTests.Create("DiT").Predictor;
+            using var model = new DenoiserModel<double>(predictor, 4);
+            var latent = Latents<double>(new[] { 4, 8, 8 });
+            for (int step = 0; step < Steps; step++) model.Train(latent, latent);
+            Assert.Equal(compile ? Steps : 0, model.FusedTrainingStepCount);
+            return model.PredictNoise(latent, 400).ToArray();
+        });
+
+        double[] eager = Train(compile: false);
+        Assert.Contains(eager, value => value != 0.0); // Untrained, the output layer is zero.
+        Assert.True(eager.Zip(Train(compile: true), (e, c) => Math.Abs(e - c)).Max() <= 1e-6);
+    }
+
+    // A model with a loss of its own, and a caller that asks for the gradients, list the weights as well.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnUnusedModel_TrainsOnACustomLoss(bool compile)
+    {
+        double[] Train(bool used) => InCompilationMode(compile, () =>
+        {
+            using var model = new DenoiserModel<double>(BatchedTimeEmbeddingTests.Create("DiT").Predictor, 4);
+            var latents = Latents<double>(new[] { 2, 4, 8, 8 });
+            if (used) model.PredictNoise(latents, 500);
+            for (int step = 0; step < Steps; step++) model.TrainOnSquaredDistance(latents);
+            return model.PredictNoise(latents, 400).ToArray();
+        });
+
+        double[] trained = Train(used: false);
+        Assert.Contains(trained, value => value != 0.0);
+        Assert.Equal(Train(used: true), trained);
+    }
+
+    [Fact]
+    public void TheGradientsOfAnUnusedModel_CoverEveryWeight()
+    {
+        double[] Gradients(bool used)
+        {
+            using var model = new DenoiserModel<double>(BatchedTimeEmbeddingTests.Create("DiT").Predictor, 4);
+            var latents = Latents<double>(new[] { 2, 4, 8, 8 });
+            model.ListWeights(); // Taken before the first forward, so it must not be kept.
+            if (used) model.PredictNoise(latents, 500);
+            return model.ComputeGradients(latents, latents).ToArray();
+        }
+
+        double[] gradients = Gradients(used: false);
+        Assert.Contains(gradients, value => value != 0.0);
+        Assert.Equal(Gradients(used: true), gradients);
+    }
+
+    private static TResult InCompilationMode<TResult>(bool compile, Func<TResult> run)
     {
         var original = TensorCodecOptions.Current;
         try
         {
             TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
             CompiledTapeTrainingStep<double>.Invalidate();
-            var (predictor, sampleShape) = BatchedTimeEmbeddingTests.Create(name);
-            using var model = new DenoiserModel(predictor, sampleShape[0]);
-            var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(9);
-            int[] shape = new[] { 2 }.Concat(sampleShape).ToArray();
-            var latents = new Tensor<double>(shape, new Vector<double>(
-                Enumerable.Range(0, 2 * sampleShape.Aggregate(1, (a, b) => a * b)).Select(_ => rng.NextDouble() * 2 - 1).ToArray()));
-
-            if (used) model.PredictNoise(latents, 500);
-            for (int step = 0; step < steps; step++) model.Train(latents, latents);
-            Assert.Equal(compile ? steps : 0, model.FusedTrainingStepCount);
-            return predictor.GetParameterChunks().Select(chunk => chunk.ToArray()).ToArray();
+            return run();
         }
         finally
         {
@@ -77,27 +123,107 @@ public class UnusedModelTrainingTests
         }
     }
 
-    /// <summary>A latent diffusion model around any noise predictor.</summary>
-    private sealed class DenoiserModel : LatentDiffusionModelBase<double>
+    // The forward that sizes the lazy layers runs before the first step only, and on one sample.
+    [Fact]
+    public void TheSizingForward_RunsOnceOnOneSample()
     {
-        private readonly StandardVAE<double> _vae;
+        var predictor = new CountingDiT();
+        using var model = new DenoiserModel<double>(predictor, 4);
+        var latents = Latents<double>(new[] { 3, 4, 8, 8 });
+        InCompilationMode(true, () =>
+        {
+            for (int step = 0; step < Steps; step++) model.Train(latents, latents);
+            return 0;
+        });
 
-        public DenoiserModel(NoisePredictorBase<double> predictor, int channels)
-            : base(new DiffusionModelOptions<double> { LearningRate = 1e-3, Seed = 5 })
+        Assert.Equal(Steps, model.FusedTrainingStepCount);
+        Assert.Equal(new[] { 1 }, predictor.BatchSizes);
+    }
+
+    // Above its size threshold a DiT stores its weights in half precision for a forward that no tape records. The sizing
+    // forward belongs to training, which needs them in full.
+    [Fact]
+    public void ALargeUnusedModel_KeepsFullPrecisionWeights()
+    {
+        float[] Train(long? threshold) => InCompilationMode(true, () =>
+        {
+            var predictor = new DiTNoisePredictor<float>(inputChannels: 4, hiddenSize: 16, numLayers: 1, numHeads: 2,
+                patchSize: 2, contextDim: 16, latentSpatialSize: 8, seed: 42) { ResidentThresholdOverrideForTests = threshold };
+            using var model = new DenoiserModel<float>(predictor, 4);
+            var latents = Latents<float>(new[] { 2, 4, 8, 8 });
+            for (int step = 0; step < Steps; step++) model.Train(latents, latents);
+            Assert.Equal(Steps, model.FusedTrainingStepCount);
+            return predictor.GetParameterChunks().SelectMany(chunk => chunk.ToArray()).ToArray();
+        });
+
+        Assert.Equal(Train(threshold: null), Train(threshold: 1));
+    }
+
+    private static Tensor<T> Latents<T>(int[] shape)
+    {
+        var numOps = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        return new Tensor<T>(shape, new Vector<T>(Enumerable.Range(0, shape.Aggregate(1, (a, b) => a * b))
+            .Select(i => numOps.FromDouble(Math.Sin(0.37 * i))).ToArray()));
+    }
+
+    private sealed class CountingDiT : DiTNoisePredictor<double>
+    {
+        public CountingDiT() : base(inputChannels: 4, hiddenSize: 16, numLayers: 1, numHeads: 2, patchSize: 2,
+            contextDim: 16, latentSpatialSize: 8, seed: 42)
+        {
+        }
+
+        public System.Collections.Generic.List<int> BatchSizes { get; } = new();
+
+        // Compiled steps call PredictNoiseWithEmbedding instead.
+        public override Tensor<double> PredictNoise(Tensor<double> noisySample, int timestep, Tensor<double>? conditioning = null)
+        {
+            BatchSizes.Add(noisySample.Shape[0]);
+            return base.PredictNoise(noisySample, timestep, conditioning);
+        }
+    }
+
+    private static double[][] Weights(string name, bool used, int steps, bool compile = true) => InCompilationMode(compile, () =>
+    {
+        var (predictor, sampleShape) = BatchedTimeEmbeddingTests.Create(name);
+        using var model = new DenoiserModel<double>(predictor, sampleShape[0]);
+        var latents = Latents<double>(new[] { 2 }.Concat(sampleShape).ToArray());
+
+        if (used) model.PredictNoise(latents, 500);
+        for (int step = 0; step < steps; step++) model.Train(latents, latents);
+        Assert.Equal(compile ? steps : 0, model.FusedTrainingStepCount);
+        return predictor.GetParameterChunks().Select(chunk => chunk.ToArray()).ToArray();
+    });
+
+    /// <summary>A latent diffusion model around any noise predictor.</summary>
+    private sealed class DenoiserModel<T> : LatentDiffusionModelBase<T>
+    {
+        private readonly StandardVAE<T> _vae;
+
+        public DenoiserModel(NoisePredictorBase<T> predictor, int channels)
+            : base(new DiffusionModelOptions<T> { LearningRate = 1e-3, Seed = 5 })
         {
             NoisePredictor = predictor;
             LatentChannels = channels;
-            _vae = new StandardVAE<double>(inputChannels: 3, latentChannels: channels, baseChannels: 8,
+            _vae = new StandardVAE<T>(inputChannels: 3, latentChannels: channels, baseChannels: 8,
                 channelMultipliers: new[] { 1, 2 }, numResBlocksPerLevel: 1, seed: 1);
             TrainingSampleSpace = DiffusionTrainingSampleSpace.Latent;
         }
 
         // Any rank: a video latent has a frame axis.
-        protected override Tensor<double> PrepareTrainingSample(Tensor<double> input, Tensor<double> expectedOutput) => input;
+        protected override Tensor<T> PrepareTrainingSample(Tensor<T> input, Tensor<T> expectedOutput) => input;
 
-        public override INoisePredictor<double> NoisePredictor { get; }
-        public override IVAEModel<double> VAE => _vae;
-        public override IConditioningModule<double>? Conditioner => null;
+        public void ListWeights() => CollectTrainableParameters();
+
+        public void TrainOnSquaredDistance(Tensor<T> latents) => StepWithCustomLoss(() =>
+        {
+            var difference = Engine.TensorSubtract(PredictNoise(latents, 300), latents);
+            return Engine.ReduceSum(Engine.TensorMultiply(difference, difference), null);
+        });
+
+        public override INoisePredictor<T> NoisePredictor { get; }
+        public override IVAEModel<T> VAE => _vae;
+        public override IConditioningModule<T>? Conditioner => null;
         public override int LatentChannels { get; }
     }
 }
