@@ -219,11 +219,6 @@ public class SpanBasedNEROptions : ModelOptions
     public bool? UseNegativeSampling { get; set; }
 
     /// <summary>
-    /// Gets or sets the NER model variant.
-    /// </summary>
-    public NERModelVariant Variant { get; set; } = NERModelVariant.Base;
-
-    /// <summary>
     /// Gets or sets the path to an ONNX model file. A model whose options have one runs that file and cannot be trained.
     /// The constructor that takes a path sets this.
     /// </summary>
@@ -271,7 +266,6 @@ public class SpanBasedNEROptions : ModelOptions
         _learningRate = other._learningRate;
         _negativeSpansPerSentence = other._negativeSpansPerSentence;
         UseNegativeSampling = other.UseNegativeSampling;
-        Variant = other.Variant;
         ModelPath = other.ModelPath;
         DecayRate = other.DecayRate;
         DecayFrequency = other.DecayFrequency;

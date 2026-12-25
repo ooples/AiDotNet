@@ -36360,3 +36360,5 @@ virtual AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.GetParameterRoles() 
 *REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.FfnnDepth.set -> void
 AiDotNet.NER.Options.BiaffineNEROptions.FfnnDepth.get -> int
 AiDotNet.NER.Options.BiaffineNEROptions.FfnnDepth.set -> void
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.Variant.get -> AiDotNet.Enums.NERModelVariant
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.Variant.set -> void
