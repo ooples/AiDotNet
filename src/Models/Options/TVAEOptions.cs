@@ -54,6 +54,7 @@ public class TVAEOptions<T> : SyntheticDataGeneratorOptions<T>
             throw new ArgumentNullException(nameof(other));
 
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         Seed = other.Seed;
         NumFeatures = other.NumFeatures;
         ConfidenceLevel = other.ConfidenceLevel;

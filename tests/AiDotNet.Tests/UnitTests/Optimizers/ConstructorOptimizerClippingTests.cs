@@ -1,4 +1,8 @@
 using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using AiDotNet.DistributedTraining;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Forecasting.Foundation;
 using AiDotNet.Models.Options;
@@ -19,8 +23,14 @@ namespace AiDotNet.Tests.UnitTests.Optimizers;
 /// weights by the learning rate times the gradient it was given, so the move shows the norm that was applied.
 /// </summary>
 [Collection("FusedOptimizerGlobalState")]
-public class ConstructorOptimizerClippingTests
+public sealed class ConstructorOptimizerClippingTests : IDisposable
 {
+    private readonly IEngine _originalEngine = AiDotNetEngine.Current;
+
+    public ConstructorOptimizerClippingTests() => AiDotNetEngine.Current = new CpuEngine();
+
+    public void Dispose() => AiDotNetEngine.Current = _originalEngine;
+
     private const double LearningRate = 1e-6;
     private const double Tolerance = 1e-4;
 
@@ -49,13 +59,48 @@ public class ConstructorOptimizerClippingTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Train_KeepsATighterNormTheNetworkStates(bool compile)
+    [InlineData(true, 0.5, 0.5)]
+    [InlineData(false, 0.5, 0.5)]
+    [InlineData(true, 1.0, 1.0)] // equal to the default, but chosen
+    [InlineData(false, 1.0, 1.0)]
+    [InlineData(true, 8.0, 5.0)]
+    [InlineData(false, 8.0, 5.0)]
+    public void Train_AppliesTheSmallerNorm_WhenTheNetworksOptionsStateOneToo(bool compile, double networkNorm, double expected)
     {
-        // Both limits were chosen, so the smaller one holds.
-        AssertClose(0.5, AppliedNorm("feed-forward", o => o.MaxGradientNorm = 5.0, compile,
-            StreamingTrainingMode.ForceOff, networkNorm: 0.5));
+        AssertClose(expected, AppliedNorm("feed-forward", o => o.MaxGradientNorm = 5.0, compile,
+            StreamingTrainingMode.ForceOff, networkNorm: networkNorm));
+    }
+
+    [Fact]
+    public void CopiedAndClonedOptions_RememberWhetherTheNormWasAssigned()
+    {
+        var untouched = new FeedForwardNeuralNetworkOptions();
+        var assigned = new FeedForwardNeuralNetworkOptions { MaxGradNorm = 1.0 };
+        Assert.Equal(untouched.MaxGradNorm, assigned.MaxGradNorm);
+        Assert.False(untouched.MaxGradNormWasSet);
+        Assert.True(assigned.MaxGradNormWasSet);
+        Assert.False(Cloned(untouched).MaxGradNormWasSet);
+        Assert.True(Cloned(assigned).MaxGradNormWasSet);
+
+        // A copy constructor assigns the property too.
+        Assert.False(new VoxelCNNOptions(new VoxelCNNOptions()).MaxGradNormWasSet);
+        Assert.True(new VoxelCNNOptions(new VoxelCNNOptions { MaxGradNorm = 1.0 }).MaxGradNormWasSet);
+    }
+
+    private static FeedForwardNeuralNetworkOptions Cloned(FeedForwardNeuralNetworkOptions options)
+        => Assert.IsType<FeedForwardNeuralNetworkOptions>(AiDotNet.Models.CloneEngine.CopyConfiguration(options));
+
+    [Fact(Timeout = 120000)]
+    public async Task ShardedTraining_ClipsByTheNormOfAllTheGradients()
+    {
+        // Each process updates its own part of the weights. Clipping a part by its own norm would let the whole move by
+        // more than 5, by up to 5 times the root of the number of processes.
+        const int processes = 2;
+        string group = "sharded_clip_" + Guid.NewGuid().ToString("N");
+        var norms = await Task.WhenAll(Enumerable.Range(0, processes).Select(rank => Task.Factory.StartNew(
+            () => ShardedNorm(rank, processes, group), CancellationToken.None, TaskCreationOptions.LongRunning,
+            TaskScheduler.Default)));
+        Assert.All(norms, norm => AssertClose(5.0, norm));
     }
 
     [Theory]
@@ -67,19 +112,34 @@ public class ConstructorOptimizerClippingTests
             StreamingTrainingMode.ForceOff, attach: true));
     }
 
+    private static double ShardedNorm(int rank, int processes, string group)
+    {
+        var backend = new InMemoryCommunicationBackend<double>(rank, processes, group);
+        backend.Initialize();
+        try
+        {
+            using var coordinator = new DistributedTapeCoordinator<double>(backend, DistributedStrategy.ZeRO2);
+            return AppliedNorm("feed-forward", o => o.MaxGradientNorm = 5.0, compile: false,
+                StreamingTrainingMode.ForceOff, coordinator: coordinator);
+        }
+        finally
+        {
+            backend.Shutdown();
+        }
+    }
+
     private static void AssertClose(double expected, double actual)
         => Assert.True(Math.Abs(actual - expected) <= Tolerance * expected, $"expected norm {expected:R}, applied {actual:R}");
 
     private static double AppliedNorm(
         string model,
         Action<StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>> configure,
-        bool compile, StreamingTrainingMode streaming, double? networkNorm = null, bool attach = false)
+        bool compile, StreamingTrainingMode streaming, double? networkNorm = null, bool attach = false,
+        DistributedTapeCoordinator<double>? coordinator = null)
     {
         var originalOptions = TensorCodecOptions.Current;
-        var originalEngine = AiDotNetEngine.Current;
         try
         {
-            AiDotNetEngine.Current = new CpuEngine();
             TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
 
             var options = new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
@@ -113,6 +173,7 @@ public class ConstructorOptimizerClippingTests
             for (int i = 0; i < rows; i++) target.SetFlat(i, 300.0 + 10.0 * i);
 
             network.Predict(input);
+            if (coordinator is not null) network.DistributedCoordinator = coordinator;
             var before = network.GetParameters().ToArray();
             network.Train(input, target);
             var after = network.GetParameters().ToArray();
@@ -125,7 +186,6 @@ public class ConstructorOptimizerClippingTests
         finally
         {
             TensorCodecOptions.SetCurrent(originalOptions);
-            AiDotNetEngine.Current = originalEngine;
         }
     }
 }

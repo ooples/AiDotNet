@@ -838,7 +838,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     // Options-backed networks and field-backed networks must apply the same clipping policy.
     internal double ResolveClippingNorm(double own)
-        => ScopedMaxGradNormOverrideValue ?? (LeavesDefaultClippingToOptimizer && own == DefaultMaxGradNorm ? 0.0 : own);
+        => ScopedMaxGradNormOverrideValue ?? (LeavesDefaultClippingToOptimizer && own == DefaultMaxGradNorm && !OptionsAssignMaxGradNorm ? 0.0 : own);
+
+    // A norm of exactly the default that someone chose is not the default: it must not give way to the optimizer's.
+    private bool OptionsAssignMaxGradNorm => GetOptions() is NeuralNetworkOptions { MaxGradNormWasSet: true };
 
     /// <summary>The norm a network clips at when its model sets none.</summary>
     internal const double DefaultMaxGradNorm = 1.0;
@@ -20181,7 +20184,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// network's own loss or a custom objective: compiled, eager, streaming, accumulated and distributed.
     /// </summary>
     /// <remarks>
-    /// Clipping the model states itself always applies: a <c>MaxGradNorm</c> other than the default,
+    /// Clipping the model states itself always applies: a <c>MaxGradNorm</c> other than the default or assigned in its options,
     /// <see cref="GradientClippingGroups"/>, or clipping by element. So does the default norm when the network steps with
     /// the optimizer it created for itself. An optimizer that clips at the default norm or tighter gives the same update
     /// with or without the network's clip.
@@ -20189,7 +20192,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private bool OptimizerDecidesClip(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
     {
         if (ScopedMaxGradNormOverrideValue is not null || EffectiveMaxGradNormValue != DefaultMaxGradNorm
-            || UsesElementWiseGradientClipping || HasCustomGradientClippingGroups())
+            || UsesElementWiseGradientClipping || HasCustomGradientClippingGroups()
+            || OptionsAssignMaxGradNorm)
             return false;
         if (ReferenceEquals(optimizer, _baseTrainOptimizer) && !BaseTrainOptimizerTakesPrecedence
             && !IsSameInstance(optimizer, _attachedOptimizer)) return false;
