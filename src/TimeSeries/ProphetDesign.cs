@@ -78,6 +78,9 @@ internal sealed class ProphetDesign
 
     internal double ChangepointPrior { get; private set; }
 
+    /// <summary>The time of the first training row, whether or not it had a value.</summary>
+    internal double Origin { get; private set; }
+
     /// <summary>How far apart most training rows are.</summary>
     internal double Spacing { get; private set; }
 
@@ -155,6 +158,7 @@ internal sealed class ProphetDesign
         int n = y.Length;
 
         design.Start = time[0];
+        design.Origin = input[0].Min();
         design.Span = time[n - 1] - time[0];
         if (!(design.Span > 0.0)) throw new ArgumentException("Prophet needs observations at two different times at least.");
         design.LearnScale(settings, columns, y, logistic);
@@ -519,6 +523,7 @@ internal sealed class ProphetDesign
         writer.Write(Start);
         writer.Write(Span);
         writer.Write(Scale);
+        writer.Write(Origin);
         writer.Write(Spacing);
         writer.Write(TrainingRows);
         writer.Write(ChangepointPrior);
@@ -577,6 +582,7 @@ internal sealed class ProphetDesign
             Start = reader.ReadDouble(),
             Span = reader.ReadDouble(),
             Scale = reader.ReadDouble(),
+            Origin = reader.ReadDouble(),
             Spacing = reader.ReadDouble(),
             TrainingRows = reader.ReadInt32(),
             ChangepointPrior = reader.ReadDouble(),

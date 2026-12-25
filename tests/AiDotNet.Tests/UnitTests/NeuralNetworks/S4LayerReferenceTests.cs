@@ -370,6 +370,35 @@ public class S4LayerReferenceTests
         Assert.NotEqual(unstable, inner.NormalA.ToArray());
     }
 
+    [Fact]
+    public void TrainingTheForecaster_AppliesTheStepConstraint()
+    {
+        // The financial models run their own Train, which used to skip the constraint: the state matrix drifted into the
+        // right half plane and the forecaster's loss became NaN.
+        using var model = new AiDotNet.Finance.Forecasting.StateSpace.S4<double>(
+            new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(
+                InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 16, outputSize: 2),
+            new AiDotNet.Models.Options.S4Options<double>
+            {
+                ContextLength = 16, ForecastHorizon = 2, ModelDimension = 4, StateDimension = 4, NumLayers = 1, DropoutRate = 0.0, Seed = 1,
+            });
+        var input = new Tensor<double>(Enumerable.Range(0, 16).Select(i => Math.Sin(0.4 * i)).ToArray(), new[] { 1, 16, 1 });
+        var target = new Tensor<double>(new[] { 0.2, -0.1 }, new[] { 1, 2 });
+        model.Predict(input);
+        var layer = model.Layers.OfType<S4Layer<double>>().Single();
+        var unstable = layer.NormalA.ToArray();
+        for (int h = 0; h < 4; h++)
+            for (int i = 0; i < 4; i++) unstable[(((h * 4) + i) * 4) + i] += 5.0;
+        Load(layer.NormalA, unstable);
+
+        model.Train(input, target);
+
+        // A matrix whose symmetric part has no positive eigenvalue has no positive diagonal entry.
+        var trained = layer.NormalA.ToArray();
+        for (int h = 0; h < 4; h++)
+            for (int i = 0; i < 4; i++) Assert.InRange(trained[(((h * 4) + i) * 4) + i], double.NegativeInfinity, 1e-9);
+    }
+
     [AiDotNet.Attributes.ElementWiseShape]
     private sealed class Composite : LayerBase<double>
     {

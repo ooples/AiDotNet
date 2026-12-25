@@ -43,7 +43,8 @@ internal sealed record WenetEncoderConfiguration(int InputSize, int OutputSize, 
 internal sealed class WenetEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Block(LayerNormalizationLayer<T> NormAttention, DenseLayer<T> Query, DenseLayer<T> Key, DenseLayer<T> Value,
         DenseLayer<T> Output, BiasFreeLinearLayer<T> PositionProjection, BiasFreeLinearLayer<T> BiasU, BiasFreeLinearLayer<T> BiasV,
@@ -51,7 +52,7 @@ internal sealed class WenetEncoder<T>
 
     public WenetEncoder(IEngine engine, List<LayerBase<T>> layers, WenetEncoderConfiguration configuration, Random initialization)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.OutputSize % c.Heads != 0) throw new ArgumentException("The width must divide by the heads.", nameof(configuration));

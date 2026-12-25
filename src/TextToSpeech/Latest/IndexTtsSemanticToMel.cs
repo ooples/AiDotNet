@@ -19,14 +19,15 @@ internal sealed record IndexTtsSemanticToMelConfiguration(int MelChannels, int H
 internal sealed class IndexTtsLengthRegulator<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _channels, _input;
 
     internal sealed record Stage(NormedConv1DLayer<T> Conv, BiasFreeLinearLayer<T> Gamma, BiasFreeLinearLayer<T> Beta);
 
     public IndexTtsLengthRegulator(IEngine engine, List<LayerBase<T>> layers, Random random, int input, int channels, int stages)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _input = input;
         _channels = channels;
         ContentIn = IndexTtsOps.Linear(engine, layers, random, input, channels);
@@ -154,12 +155,13 @@ internal sealed class IndexTtsTimestepEmbedder<T>
 {
     private const int Frequencies = 256;
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _hidden;
 
     public IndexTtsTimestepEmbedder(IEngine engine, List<LayerBase<T>> layers, Random random, int hidden)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _hidden = hidden;
         Mlp1 = IndexTtsOps.Linear(engine, layers, random, Frequencies, hidden);
         Mlp2 = IndexTtsOps.Linear(engine, layers, random, hidden, hidden);
@@ -203,7 +205,8 @@ internal sealed class IndexTtsTimestepEmbedder<T>
 internal sealed class IndexTtsDiT<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Block(DenseLayer<T> AttentionModulation, BiasFreeLinearLayer<T> AttentionNorm, BiasFreeLinearLayer<T> QueryKeyValue,
         BiasFreeLinearLayer<T> Output, DenseLayer<T> FeedForwardModulation, BiasFreeLinearLayer<T> FeedForwardNorm, BiasFreeLinearLayer<T> W1,
@@ -213,7 +216,7 @@ internal sealed class IndexTtsDiT<T>
 
     public IndexTtsDiT(IEngine engine, List<LayerBase<T>> layers, IndexTtsSemanticToMelConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         int d = c.Hidden;
@@ -432,11 +435,12 @@ internal sealed class IndexTtsSemanticToMel<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private const double SigmaMin = 1e-6;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public IndexTtsSemanticToMel(IEngine engine, List<LayerBase<T>> layers, IndexTtsSemanticToMelConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         Regulator = new IndexTtsLengthRegulator<T>(engine, layers, random, c.SemanticDim, c.RegulatorChannels, c.RegulatorStages);

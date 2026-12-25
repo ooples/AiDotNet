@@ -79,14 +79,15 @@ internal sealed record MegaTts2Configuration
 internal sealed class MegaTts2Quantizer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private double[]? _pool;
     private int _pooled;
 
     public MegaTts2Quantizer(IEngine engine, List<LayerBase<T>> layers, int codes, int dimension, MegaTts2CodeDistance distance,
         MegaTts2CodeAnchor anchor, double commitment, double decay)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Codes = codes;
         Dimension = dimension;
         Distance = distance;
@@ -357,12 +358,13 @@ internal sealed class MegaTts2Quantizer<T>
 internal sealed class MegaTts2CrossAttention<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public MegaTts2CrossAttention(IEngine engine, List<LayerBase<T>> layers, int width, int keyWidth, int heads)
     {
         if (width % heads != 0) throw new ArgumentException("The width must divide by the heads.", nameof(heads));
-        _engine = engine;
+        _constructionEngine = engine;
         Width = width;
         KeyWidth = keyWidth;
         Heads = heads;
@@ -426,7 +428,8 @@ internal sealed class MegaTts2CrossAttention<T>
 internal sealed class MegaTts2CodeDecoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Layer(LayerNormalizationLayer<T> Norm1, BiasFreeLinearLayer<T> InProjection, BiasFreeLinearLayer<T> OutProjection,
         LayerNormalizationLayer<T> Norm2, DenseLayer<T> Ffn1, DenseLayer<T> Ffn2);
@@ -436,7 +439,7 @@ internal sealed class MegaTts2CodeDecoder<T>
     {
         if (width % heads != 0 || (width / heads) % 2 != 0)
             throw new ArgumentException("The width must divide into heads of even width.", nameof(heads));
-        _engine = engine;
+        _constructionEngine = engine;
         Vocabulary = vocabulary;
         Linguistic = linguistic;
         Width = width;
@@ -608,12 +611,13 @@ internal sealed class MegaTts2CodeDecoder<T>
 internal sealed class MegaTts2Network<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public MegaTts2Network(IEngine engine, List<LayerBase<T>> acoustic, List<LayerBase<T>> lm, List<LayerBase<T>> duration,
         List<LayerBase<T>> discriminator, MegaTts2Configuration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         Content = new MegaTtsContentEncoder<T>(engine, acoustic, c.PhoneVocabulary, c.Hidden, c.ContentLayers, c.ContentHeads,

@@ -91,7 +91,8 @@ internal sealed class TransUNetNetwork<T> : ILayerAliasOwner<T>
         => LayerAliasGraph.RebindFixedGraph(this, previousLayers, replacementLayers, "TransUNet");
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     /// <summary>A pre-activation bottleneck unit (<c>PreActBottleneck</c>).</summary>
     internal sealed record Unit(WeightStandardizedConvolutionLayer<T> Conv1, GroupNormalizationLayer<T> Norm1,
@@ -123,7 +124,7 @@ internal sealed class TransUNetNetwork<T> : ILayerAliasOwner<T>
         if (c.DecoderChannels.Length != 4) throw new ArgumentException("The cascaded upsampler has four blocks.", nameof(configuration));
         if (c.SkipCount < 0 || c.SkipCount > 3) throw new ArgumentException("At most three skips exist.", nameof(configuration));
         if (c.Classes <= 0) throw new ArgumentException("At least one class is needed.", nameof(configuration));
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = c;
 
         TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T>

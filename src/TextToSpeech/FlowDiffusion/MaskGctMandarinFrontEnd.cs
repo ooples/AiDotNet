@@ -364,14 +364,15 @@ internal sealed class MaskGctMandarinFrontEnd
 internal sealed class MaskGctPolyphoneModel<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly BertNetwork<T> _bert;
     private readonly DenseLayer<T> _classifier;
     private readonly List<LayerBase<T>> _layers = new();
 
     public MaskGctPolyphoneModel(IEngine engine, BertConfiguration? configuration = null, int classes = 391)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration ?? new BertConfiguration { VocabSize = 21128, Hidden = 384, Layers = 6, Heads = 12, Intermediate = 1536, Dropout = 0 };
         _bert = new BertNetwork<T>(engine, _layers, Configuration);
         _classifier = new DenseLayer<T>(classes, (IActivationFunction<T>)new IdentityActivation<T>());

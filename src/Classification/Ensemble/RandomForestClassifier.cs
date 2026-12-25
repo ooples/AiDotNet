@@ -7,6 +7,7 @@ using AiDotNet.Models.Options;
 using AiDotNet.Tensors.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using AiDotNet.TreeBoosting;
 
 namespace AiDotNet.Classification.Ensemble;
 
@@ -178,7 +179,7 @@ public partial class RandomForestClassifier<T> : EnsembleClassifierBase<T>, ITre
 
         // Rank the data once; each tree grows on its bootstrap rows of it without copying them out.
         var data = DecisionTreeClassifier<T>.CreateDenseData(x);
-        Parallel.For(0, trees.Length, new ParallelOptions { MaxDegreeOfParallelism = ResolveJobCount() },
+        WorkSharing.For(trees.Length, new ParallelOptions { MaxDegreeOfParallelism = ResolveJobCount() },
             i => trees[i].TrainOnRows(data, y, samples[i]));
         Estimators.AddRange(trees);
 
@@ -260,7 +261,7 @@ public partial class RandomForestClassifier<T> : EnsembleClassifierBase<T>, ITre
         T treeCount = NumOps.FromDouble(trees.Length);
         var probabilities = new Matrix<T>(input.Rows, classes);
         int blocks = (input.Rows + PredictBlockRows - 1) / PredictBlockRows;
-        Parallel.For(0, blocks, new ParallelOptions { MaxDegreeOfParallelism = ResolveJobCount() }, block =>
+        WorkSharing.For(blocks, new ParallelOptions { MaxDegreeOfParallelism = ResolveJobCount() }, block =>
         {
             int start = block * PredictBlockRows;
             int rows = Math.Min(input.Rows, start + PredictBlockRows) - start;

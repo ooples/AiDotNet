@@ -172,6 +172,49 @@ public static partial class CloneEngine
     /// </exception>
     public static object CopyConfiguration(object source)
     {
+        bool replaced = false;
+        return CopyCore(source, asBuilt: false, ref replaced);
+    }
+
+    // The settings a model was built with, for each options object a model reports through GetOptions().
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ModelOptions, ModelOptions> s_builtOptions = new();
+
+    /// <summary>
+    /// Records the current settings of <paramref name="options"/> as the ones its model is being built with.
+    /// </summary>
+    /// <remarks>
+    /// A model reports the options object it reads, so a caller can change a setting that only the constructor used,
+    /// such as a width. The model must own <paramref name="options"/>: two models sharing one would share the record.
+    /// </remarks>
+    internal static void KeepAsBuilt(ModelOptions options)
+    {
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        var built = (ModelOptions)CopyConfiguration(options);
+        s_builtOptions.Remove(options);
+        s_builtOptions.Add(options, built);
+    }
+
+    /// <summary>
+    /// Copies a model's configuration with the network the model has: options recorded by <see cref="KeepAsBuilt"/>
+    /// construct the copy as they were at build time, and the copy then reports and reads the source's current settings.
+    /// </summary>
+    internal static object CopyAsBuilt(object source)
+    {
+        bool replaced = false;
+        var copy = CopyCore(source, asBuilt: true, ref replaced);
+        if (replaced) RestoreMutableConstructorConfiguration(source, copy);
+        return copy;
+    }
+
+    private static object? BuiltValue(object? value, bool asBuilt, ref bool replaced)
+    {
+        if (!asBuilt || value is not ModelOptions options || !s_builtOptions.TryGetValue(options, out var built)) return value;
+        replaced = true;
+        return built;
+    }
+
+    private static object CopyCore(object source, bool asBuilt, ref bool replaced)
+    {
         if (source is null) throw new ArgumentNullException(nameof(source));
 
         var type = source.GetType();
@@ -181,7 +224,7 @@ public static partial class CloneEngine
         s_isRebuildingModel = source is not ModelOptions;
         try
         {
-            clone = Construct(type, plan, source);
+            clone = Construct(type, plan, source, asBuilt, ref replaced);
         }
         finally
         {
@@ -461,10 +504,10 @@ public static partial class CloneEngine
     /// one private so that callers use a factory, and that is a statement about how the type should
     /// be *used*, not a reason a clone cannot reproduce it.
     /// </remarks>
-    private static object Construct(Type type, ClonePlan plan, object source)
+    private static object Construct(Type type, ClonePlan plan, object source, bool asBuilt, ref bool replaced)
     {
         if (plan.ConstructorBindings.Count > 0)
-            return ConstructFromBindings(type, plan, source);
+            return ConstructFromBindings(type, plan, source, asBuilt, ref replaced);
 
         // A type with recorded constructor parameters is rebuilt by CALLING that constructor with
         // its carried configuration, not by allocating and assigning. That matters because a
@@ -497,6 +540,7 @@ public static partial class CloneEngine
                 if (candidate[i] == UseDefault) { arguments[i] = Type.Missing; continue; }
 
                 if (!TryReadMember(type, candidate[i], source, out arguments[i])) { readable = false; break; }
+                arguments[i] = BuiltValue(arguments[i], asBuilt, ref replaced);
 
                 // The constructor's own default optimizer: replayed, the copy would be built holding an optimizer
                 // configured from the SOURCE's options and bound to the source's networks. Left unsupplied, the

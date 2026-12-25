@@ -388,24 +388,28 @@ public class LinearMean<T> : IMeanFunction<T>
             engine.TensorMultiplyScalar(engine.TensorEye<T>(d + 1), numOps.FromDouble(1e-6)));
         var Xty = engine.TensorMatMul(XbiasT, Tensor<T>.FromVector(y).Reshape(new[] { n, 1 }));
 
-        // Partial-pivoting LU solve of the regularized normal equations
-        var solution = LinalgDispatch<T>.Solve(XtX, Xty);
+        // Partial-pivoting LU solve of the regularized normal equations; info is nonzero for a singular system
+        var (solution, info) = LinalgDispatch<T>.SolveEx(XtX, Xty);
+        bool Solved() => engine.TensorCountNonzero(info) == 0 && GaussianProcessEngineOps.AllFinite(solution);
 
         // The absolute 1e-6 ridge is rounded away when the Gram diagonal is large relative to the precision
         // of T (single precision with features of magnitude ~100), so collinear columns leave an exactly
-        // singular system and the LU solve returns NaN. Retry with a ridge relative to the diagonal.
-        if (!GaussianProcessEngineOps.AllFinite(solution))
+        // singular system without a solution. Retry with a ridge relative to the diagonal.
+        if (!Solved())
         {
             // Ridge of 1e-5, 1e-4, 1e-3, 1e-2 times the largest diagonal entry, until the solve is finite
             T maxDiagonal = engine.TensorMaxValue(engine.TensorDiagonal(XtX));
             T ten = numOps.FromDouble(10);
             var ridge = engine.TensorMultiplyScalar(
                 engine.TensorEye<T>(d + 1), numOps.Multiply(maxDiagonal, numOps.FromDouble(1e-5)));
-            for (int attempt = 0; attempt < 4 && !GaussianProcessEngineOps.AllFinite(solution); attempt++)
+            for (int attempt = 0; attempt < 4 && !Solved(); attempt++)
             {
-                solution = LinalgDispatch<T>.Solve(engine.TensorAdd(XtX, ridge), Xty);
+                (solution, info) = LinalgDispatch<T>.SolveEx(engine.TensorAdd(XtX, ridge), Xty);
                 ridge = engine.TensorMultiplyScalar(ridge, ten);
             }
+            if (!Solved())
+                throw new InvalidOperationException(
+                    "No linear mean could be fitted: the normal equations stay singular or not finite with a ridge of 1% of their largest diagonal entry.");
         }
 
         // Extract weights and bias

@@ -93,6 +93,12 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
     private readonly List<DecisionTreeRegression<T>[]> _stages = new();
 
     /// <summary>
+    /// Only for a two-class model saved by 0.236.1 or earlier: what every tree of <c>Estimators</c>, a classifier of the
+    /// residuals' signs, adds to the score where it answers 0 and where it answers 1. Empty otherwise.
+    /// </summary>
+    private List<T[]> _leafResidualMeans = new();
+
+    /// <summary>
     /// Random number generator.
     /// </summary>
     private Random? _random;
@@ -110,7 +116,7 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
     /// Gets the number of boosting stages fitted. Each stage holds one tree for two classes and one tree per class
     /// for more.
     /// </summary>
-    public override int NEstimators => _stages.Count;
+    public override int NEstimators => _stages.Count + _leafResidualMeans.Count;
 
     /// <summary>
     /// Initializes a new instance of the GradientBoostingClassifier class.
@@ -179,6 +185,7 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
 
         Estimators.Clear();
         _stages.Clear();
+        _leafResidualMeans = new List<T[]>();
 
         int n = x.Rows;
         int numClasses = NumClasses;
@@ -425,7 +432,39 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
             }
         }
 
+        for (int m = 0; m < _leafResidualMeans.Count; m++)
+        {
+            double[] leaf = DecisionTreeRegression<T>.ToDoubles(new Vector<T>(_leafResidualMeans[m]));
+            double[] sign = DecisionTreeRegression<T>.ToDoubles(Estimators[m].Predict(input));
+            for (int i = 0; i < n; i++) score[0][i] += learningRate * (sign[i] == 1.0 ? leaf[1] : leaf[0]);
+        }
+
         return score;
+    }
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        const string startEntry = "GradientBoostingClassifier._initPrediction";
+        const string leavesEntry = "GradientBoostingClassifier._leafResidualMeans";
+        double? start = null;
+        state.DeclareScalar(startEntry, () => NumOps.Zero, value => start = NumOps.ToDouble(value));
+        state.ReadOnlyFromLegacyPayloads(startEntry);
+        state.ResetWhenAbsent(startEntry, () => start = null);
+        state.ResetWhenAbsent(leavesEntry, () => _leafResidualMeans = new List<T[]>());
+        state.DeclareLayoutVersion("GradientBoostingClassifier.$stages", 1, saved =>
+        {
+            if (saved >= 1 || start is not { } logOdds) return;
+            if (NumClasses > 2)
+            {
+                throw SavedModelFormat.EarlierVersion(GetType(),
+                    $"It was trained on {NumClasses} classes, but that version only learned the last one against the rest.");
+            }
+
+            _stages.Clear();
+            _initialScores = new[] { logOdds };
+        });
     }
 
     /// <inheritdoc/>
@@ -441,6 +480,8 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
             return new Vector<T>(0);
         }
 
+        // Those versions gave a tie to the larger label.
+        if (_leafResidualMeans.Count > 0) return PredictBinaryLabels(PredictProbabilities(input));
         return ClassIndicesToLabels(ArgMaxRows(PredictProbabilities(input)));
     }
 
@@ -483,7 +524,8 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
         if (score.Length == 1)
         {
             // Column 0 is the smaller label, column 1 the larger. The exponential loss models half the log-odds.
-            double slope = Options.Loss == GradientBoostingLoss.Exponential ? 2.0 : 1.0;
+            // Models saved by 0.236.1 and earlier were fitted with the deviance whatever the setting.
+            double slope = Options.Loss == GradientBoostingLoss.Exponential && _leafResidualMeans.Count == 0 ? 2.0 : 1.0;
             for (int i = 0; i < n; i++)
             {
                 double p = 1.0 / (1.0 + Math.Exp(-slope * score[0][i]));

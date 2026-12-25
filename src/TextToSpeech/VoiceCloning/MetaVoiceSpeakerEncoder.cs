@@ -11,7 +11,8 @@ namespace AiDotNet.TextToSpeech.VoiceCloning;
 /// before power-mel analysis and the author's 0.75 partial-window coverage threshold.</summary>
 internal sealed class MetaVoiceSpeakerEncoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _melChannels, _hidden, _dimension;
     private readonly DenseLayer<T>[] _input, _recurrent;
     private readonly DenseLayer<T> _projection;
@@ -23,7 +24,7 @@ internal sealed class MetaVoiceSpeakerEncoder<T>
         IReadOnlyList<LayerBase<T>>? restoredLayers = null)
     {
         if (melChannels <= 0 || hidden <= 0 || dimension <= 0 || layers <= 0) throw new ArgumentOutOfRangeException(nameof(hidden));
-        _engine = engine; _melChannels = melChannels; _hidden = hidden; _dimension = dimension;
+        _constructionEngine = engine; _melChannels = melChannels; _hidden = hidden; _dimension = dimension;
         if (restoredLayers is not null && (restoredLayers.Count != 2 * layers + 1 || restoredLayers.Any(layer => layer is not DenseLayer<T>)))
             throw new InvalidDataException("The restored speaker encoder has a different topology.");
         _input = new DenseLayer<T>[layers]; _recurrent = new DenseLayer<T>[layers];

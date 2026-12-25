@@ -176,7 +176,8 @@ internal sealed record IndexTtsConformerConfiguration(int InputSize, int OutputS
 internal sealed class IndexTtsConformerEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Block(LayerNormalizationLayer<T> NormAttention, DenseLayer<T> Query, DenseLayer<T> Key, DenseLayer<T> Value,
         DenseLayer<T> Output, BiasFreeLinearLayer<T> Position, BiasFreeLinearLayer<T> BiasU, BiasFreeLinearLayer<T> BiasV,
@@ -186,7 +187,7 @@ internal sealed class IndexTtsConformerEncoder<T>
 
     public IndexTtsConformerEncoder(IEngine engine, List<LayerBase<T>> layers, IndexTtsConformerConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         int d = c.OutputSize, dk = d / c.Heads;
@@ -376,7 +377,8 @@ internal sealed class IndexTtsPerceiver<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private const int HeadDim = 64;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dim, _contextDim, _latents, _heads, _feedForward;
 
     internal sealed record Layer(BiasFreeLinearLayer<T> ToQuery, BiasFreeLinearLayer<T> ToKeyValue, BiasFreeLinearLayer<T> ToOutput,
@@ -385,7 +387,7 @@ internal sealed class IndexTtsPerceiver<T>
     public IndexTtsPerceiver(IEngine engine, List<LayerBase<T>> layers, Random random, int dim, int contextDim, int latents, int heads,
         int feedForwardMultiple, int depth = 2)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = dim;
         _contextDim = contextDim;
         _latents = latents;

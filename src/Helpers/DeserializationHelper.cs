@@ -780,6 +780,13 @@ public static class DeserializationHelper
                 tnNumFeatures, tnDecisionDim, tnAttentionDim, tnNumSteps, tnNumShared,
                 tnNumStep, tnRelax, tnVbs, tnMomentum, tnEpsilon
             });
+            if (instance is TabNetEncoderLayer<T> tabNetEncoder &&
+                (additionalParams is null ||
+                 !additionalParams.TryGetValue(TabNetEncoderLayer<T>.StepNormalizationKey, out var stepNormalization) ||
+                 stepNormalization?.ToString() != "Separate"))
+            {
+                tabNetEncoder.ShareStepNormalization();
+            }
         }
         else if (genericDef == typeof(NeuralNetworks.Layers.DuelingCombinationLayer<>))
         {

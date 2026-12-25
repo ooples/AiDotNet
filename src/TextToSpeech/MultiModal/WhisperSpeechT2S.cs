@@ -47,12 +47,13 @@ internal sealed record WhisperSpeechT2SConfiguration
 internal sealed class WhisperSpeechT2S<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Tensor<T> _textPositions, _semanticPositions;
 
     public WhisperSpeechT2S(IEngine engine, List<LayerBase<T>> layers, WhisperSpeechT2SConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         int width = c.Width;

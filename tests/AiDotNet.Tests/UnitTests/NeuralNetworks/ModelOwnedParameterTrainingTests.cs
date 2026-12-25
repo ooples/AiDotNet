@@ -155,7 +155,7 @@ public class ModelGradientClipScopeTests
     }
 
     /// <summary>
-    /// A custom objective that trains nothing in <c>Layers</c> is clipped by its optimizer alone, on every path: the
+    /// A custom objective whose model leaves the clip to its optimizer is clipped by it alone, on every path: the
     /// model's tighter limit does not override the one its recipe gives the optimizer. The step still reports its norm.
     /// </summary>
     [Theory(Timeout = 60000)]
@@ -295,6 +295,8 @@ public class ModelGradientClipScopeTests
     [TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
     private sealed class OutsideParameterNetwork : SharedParameterNetwork
     {
+        private protected override double CustomObjectiveClipNorm(double maxNorm) => double.PositiveInfinity;
+
         private readonly double _norm;
 
         public OutsideParameterNetwork(double maxNorm) : base(maxNorm) => _norm = maxNorm;

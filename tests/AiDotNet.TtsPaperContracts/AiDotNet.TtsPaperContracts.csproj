@@ -27,6 +27,7 @@
     <Compile Include="../AiDotNet.Tests/ModelFamilyTests/Base/PaperFidelityResultLog.cs" />
     <Compile Include="../AiDotNet.Tests/TextToSpeech/CosyVoice*Tests.cs" />
     <Compile Include="../AiDotNet.Tests/TextToSpeech/CosyVoice3Fixture.cs" />
+    <Compile Include="../AiDotNet.Tests/TextToSpeech/SmallLlamaTokenizer.cs" />
     <Compile Include="../AiDotNet.Tests/TextToSpeech/VallEXCloneFixture.cs" />
     <Compile Include="../AiDotNet.Tests/TextToSpeech/S3TokenizerReferenceTests.cs" />
     <Compile Include="../AiDotNet.Tests/TextToSpeech/CamPlusPlusReferenceTests.cs" />

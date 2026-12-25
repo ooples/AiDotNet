@@ -163,7 +163,8 @@ internal sealed partial class RezeroGateLayer<T> : LayerBase<T>
 internal sealed class GradTtsScoreEstimator<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dim;
     private readonly double _positionScale;
     private readonly List<LayerBase<T>> _layers = new();
@@ -180,7 +181,7 @@ internal sealed class GradTtsScoreEstimator<T>
 
     public GradTtsScoreEstimator(IEngine engine, int dim, int[] dimMults, double positionScale)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = dim;
         _positionScale = positionScale;
         IActivationFunction<T> identity = new IdentityActivation<T>();

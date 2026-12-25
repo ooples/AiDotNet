@@ -53,11 +53,12 @@ internal sealed record MoshiLanguageModelConfiguration
 internal sealed class MoshiLanguageModel<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public MoshiLanguageModel(IEngine engine, List<LayerBase<T>> layers, MoshiLanguageModelConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Delays.Length != c.Streams) throw new ArgumentException($"{c.Streams} streams need {c.Streams} delays.");

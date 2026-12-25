@@ -159,7 +159,7 @@ public partial class RealBasicVSRSharp<T> : VideoSuperResolutionBase<T>
             return;
         }
         _core = new RealBasicVsrCore<T>(Layers, _options.MidChannels, _options.NumPropagationBlocks, _options.NumCleaningBlocks);
-        var random = _options.Seed is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
+        var random = (_options.Seed ?? UsedSeed) is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
         _discriminator = new SpectralNormUNetDiscriminator<T>(Layers, _options.DiscriminatorChannels, random);
         // A zero perceptual weight leaves the 20M-parameter VGG19 out entirely rather than carrying it unused.
         if (_options.PerceptualWeight > 0) _vgg = new Vgg19PerceptualBlock<T>(Layers);

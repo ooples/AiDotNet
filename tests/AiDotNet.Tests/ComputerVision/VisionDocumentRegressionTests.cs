@@ -247,7 +247,7 @@ public class VisionDocumentRegressionTests
     public async System.Threading.Tasks.Task SOLOv2_MatrixNms_MatchesOfficialMatrixNms()
     {
         await System.Threading.Tasks.Task.Yield();
-        // Expected: SOLO's matrix_nms (gaussian, sigma 2) in torch on these masks (tools/reference-data/solov2_matrix_nms_reference.py):
+        // Expected: the paper's Matrix NMS with a Gaussian decay of sigma 2 on these masks:
         // [0.9, 0.38940179, 0.67200382, 0.6, 0.5]; then sorted descending.
         var solo = new AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.SOLOv2<double>(
             new AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationOptions<double>

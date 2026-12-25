@@ -51,11 +51,12 @@ internal sealed class MegaTtsMel<T>
 internal sealed class MegaTtsVectorQuantizer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public MegaTtsVectorQuantizer(IEngine engine, List<LayerBase<T>> layers, int codes, int dimension)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Codes = codes;
         Dimension = dimension;
         Codebook = new TiedEmbeddingLayer<T>(codes, dimension);
@@ -211,11 +212,12 @@ internal sealed record MegaTtsConfiguration
 internal sealed class MegaTtsNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public MegaTtsNetwork(IEngine engine, List<LayerBase<T>> acoustic, List<LayerBase<T>> lm, List<LayerBase<T>> discriminator, MegaTtsConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         Content = new MegaTtsContentEncoder<T>(engine, acoustic, c.PhoneVocabulary, c.Hidden, c.ContentLayers, c.ContentHeads,

@@ -12,7 +12,8 @@ namespace AiDotNet.TextToSpeech.Latest;
 internal sealed class MegaTts3Aligner<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     /// <summary>The token that starts an alignment.</summary>
     public const int Start = 798;
@@ -31,7 +32,7 @@ internal sealed class MegaTts3Aligner<T>
     {
         if (!dimensions.UntiedOutput || !dimensions.VariableAudioLength)
             throw new ArgumentException("The aligner has untied logits and reads audio of any length.", nameof(dimensions));
-        _engine = engine;
+        _constructionEngine = engine;
         Network = new OpenAiWhisperNetwork<T>(engine, layers, dimensions, new Random(0));
     }
 
