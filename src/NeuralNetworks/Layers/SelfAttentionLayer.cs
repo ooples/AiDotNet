@@ -696,7 +696,9 @@ public partial class SelfAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T
             Tensor<T> qkvFlat = Engine.TensorMatMul(input2D, fusedW);
             int e = _embeddingDimension;
 
-            if (Engine.Unwrap() is DirectGpuTensorEngine)
+            // Traced (a compiled plan), the split must be engine ops too: a host copy of the traced projection would
+            // keep the first batch's Q/K/V in the plan.
+            if (Engine.Unwrap() is DirectGpuTensorEngine || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
             {
                 Q_flat = Engine.TensorSlice(qkvFlat, [0, 0], [rows, e]);
                 K_flat = Engine.TensorSlice(qkvFlat, [0, e], [rows, e]);
