@@ -50,13 +50,13 @@ public class ModelInputMeetsFirstLayerTests
     public static IEnumerable<object[]> Slices =>
         Enumerable.Range(0, SliceCount).Select(slice => new object[] { slice });
 
-    // The existing 24-model ratchet, apportioned without increasing its total allowance.
+    // The existing 23-model ratchet, apportioned without increasing its total allowance.
     private static readonly string[] MismatchBaseline =
     {
         "ACEStep", "LayoutLM", "AudioSuperResolution", "ContextNet", "MusicSourceSeparator",
         "NeMoCitrinet", "OpenVoiceV2", "PANNs", "PANNsModel", "RoomImpulseResponse", "SileroVad",
         "Wav2Vec2Model", "GraFPrint", "SpeechEmotionRecognizer", "LayoutLMv3", "LiLT", "PICK",
-        "UDOP", "GPT4Point", "LEOVL", "PointLLM", "SceneLLM", "ThreeDGraphLLM", "ThreeDLLM"
+        "UDOP", "GPT4Point", "LEOVL", "SceneLLM", "ThreeDGraphLLM", "ThreeDLLM"
     };
 
     private static int SliceOf(string name) => name.Split('`')[0].Aggregate(0, (hash, c) => (hash * 31 + c) % SliceCount);

@@ -28,7 +28,7 @@ public class UnavailableAnswerTests
         "RemoteSensing.GeoChat", "RemoteSensing.RSGPT", "RemoteSensing.SkyEyeGPT",
         "Robotics.GR00TN1", "Robotics.Helix", "Robotics.Octo", "Robotics.PaLME", "Robotics.PiZero", "Robotics.RT2",
         "Robotics.ThreeDVLA",
-        "ThreeD.GPT4Point", "ThreeD.LEOVL", "ThreeD.PointLLM", "ThreeD.SceneLLM", "ThreeD.ThreeDGraphLLM", "ThreeD.ThreeDLLM",
+        "ThreeD.GPT4Point", "ThreeD.LEOVL", "ThreeD.SceneLLM", "ThreeD.ThreeDGraphLLM", "ThreeD.ThreeDLLM",
         "VideoLanguage.LLaVANeXTVideo", "VideoLanguage.LLaVAVideo", "VideoLanguage.LongVILA", "VideoLanguage.PLLaVA",
         "VideoLanguage.SlowFastLLaVA", "VideoLanguage.VideoChat2", "VideoLanguage.VideoLLaMA3", "VideoLanguage.VideoLLaVA",
     }.Select(name => new object[] { name });

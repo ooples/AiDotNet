@@ -41,6 +41,8 @@ public class ModelStartupService : IHostedService
     private readonly IModelRepository _modelRepository;
     private readonly ILogger<ModelStartupService> _logger;
     private readonly ServingOptions _options;
+    private readonly ITokenizerRegistry? _tokenizerRegistry;
+    private readonly IChatTemplateRegistry? _chatTemplates;
 
     /// <summary>
     /// Initializes a new instance of the ModelStartupService.
@@ -48,10 +50,14 @@ public class ModelStartupService : IHostedService
     /// <param name="modelRepository">The model repository to register loaded models.</param>
     /// <param name="logger">Logger for diagnostics.</param>
     /// <param name="options">Serving options containing startup model configuration.</param>
+    /// <param name="tokenizerRegistry">Optional tokenizer registry for registering startup model tokenizers.</param>
+    /// <param name="chatTemplates">Shared chat template registry used by both chat APIs.</param>
     public ModelStartupService(
         IModelRepository modelRepository,
         ILogger<ModelStartupService> logger,
-        IOptions<ServingOptions> options)
+        IOptions<ServingOptions> options,
+        ITokenizerRegistry? tokenizerRegistry = null,
+        IChatTemplateRegistry? chatTemplates = null)
     {
         Guard.NotNull(modelRepository);
         _modelRepository = modelRepository;
@@ -60,6 +66,8 @@ public class ModelStartupService : IHostedService
         Guard.NotNull(options);
         Guard.NotNull(options.Value);
         _options = options.Value;
+        _tokenizerRegistry = tokenizerRegistry;
+        _chatTemplates = chatTemplates;
     }
 
     /// <summary>
@@ -74,6 +82,17 @@ public class ModelStartupService : IHostedService
         {
             _logger.LogInformation("No startup models configured");
             return;
+        }
+
+        // Reject unsupported configuration before loading any weights. Individual file
+        // failures below are recoverable, but these errors require operator action.
+        foreach (var model in _options.StartupModels)
+        {
+            if (LoadModelRequest.ValidateGenerationCache(model.EnableTextGeneration,
+                model.EnablePagedKvCache, model.PagedKvCacheBlockSize) is { } cacheError)
+                throw new InvalidOperationException($"Model '{model.Name}': {cacheError}");
+            if (ResolveChatTemplate(model) is not null && _chatTemplates is null)
+                throw new InvalidOperationException($"Model '{model.Name}' requires an IChatTemplateRegistry for ChatTemplate.");
         }
 
         _logger.LogInformation("Loading {Count} startup model(s)...", _options.StartupModels.Count);
@@ -231,12 +250,12 @@ public class ModelStartupService : IHostedService
     {
         if (modelConfig.EnableTextGeneration)
         {
-            LoadGenerativeModel<T>(modelConfig.Name, path, modelConfig.QuantizeKvCacheWeights,
-                modelConfig.EnablePagedKvCache, modelConfig.PagedKvCacheBlockSize);
+            LoadGenerativeModel<T>(modelConfig, path);
             return;
         }
 
         PredictionModelFile.Register<T>(_modelRepository, modelConfig.Name, path, _logger);
+        TryRegisterStartupTokenizer(modelConfig);
     }
 
     /// <summary>
@@ -244,8 +263,7 @@ public class ModelStartupService : IHostedService
     /// the KV-cached incremental generation path enabled (paged KV cache, per-request session
     /// isolation, and prompt-prefix sharing).
     /// </summary>
-    private void LoadGenerativeModel<T>(string name, string path, bool quantizeKvCacheWeights,
-        bool enablePagedKvCache, int pagedKvCacheBlockSize)
+    private void LoadGenerativeModel<T>(StartupModel modelConfig, string path)
     {
         using var _ = Helpers.ModelPersistenceGuard.InternalOperation();
 
@@ -255,30 +273,107 @@ public class ModelStartupService : IHostedService
         // ServableModelWrapper.BuildIncrementalModel).
         var servingConfig = new AiDotNet.Configuration.InferenceOptimizationConfig
         {
-            EnablePagedKVCache = enablePagedKvCache,
-            PagedKVCacheBlockSize = pagedKvCacheBlockSize,
+            EnablePagedKVCache = modelConfig.EnablePagedKvCache,
+            PagedKVCacheBlockSize = modelConfig.PagedKvCacheBlockSize,
         };
 
         var servableModel = ServableModelWrapper<T>.LoadServable(
             path,
-            name,
+            modelConfig.Name,
             enableBatching: true,
             enableSpeculativeDecoding: false,
             licenseKey: null,
             decryptionToken: null,
             enableTextGeneration: true,
-            quantizeKvCacheWeights: quantizeKvCacheWeights,
+            quantizeKvCacheWeights: modelConfig.QuantizeKvCacheWeights,
             servingInferenceConfig: servingConfig);
 
-        var success = _modelRepository.LoadModel(name, servableModel, path);
+        var success = _modelRepository.LoadModel(modelConfig.Name, servableModel, path);
         if (!success)
         {
-            throw new InvalidOperationException($"A model with name '{name}' already exists");
+            throw new InvalidOperationException($"A model with name '{modelConfig.Name}' already exists");
         }
+
+        TryRegisterStartupTokenizer(modelConfig);
 
         _logger.LogDebug(
             "Generative model '{Name}' registered (incremental generation: {Incremental}, quantized KV: {Quantized}, paged KV: {Paged}, block size: {BlockSize})",
-            name, servableModel.SupportsIncrementalGeneration, quantizeKvCacheWeights, enablePagedKvCache, pagedKvCacheBlockSize);
+            modelConfig.Name, servableModel.SupportsIncrementalGeneration, modelConfig.QuantizeKvCacheWeights,
+            modelConfig.EnablePagedKvCache, modelConfig.PagedKvCacheBlockSize);
+    }
+
+    private static IServingChatTemplate? ResolveChatTemplate(StartupModel model)
+        => model.ChatTemplate?.Trim().ToLowerInvariant() switch
+        {
+            null => null,
+            "chatml" => ChatMlChatTemplate.Instance,
+            "llama3" => Llama3ChatTemplate.Instance,
+            "legacy" => LegacyChatTemplate.Instance,
+            _ => throw new InvalidOperationException(
+                $"Invalid ChatTemplate for model '{model.Name}'. Use chatml, llama3 or legacy.")
+        };
+
+    internal static string? ResolveTokenizerSource(string modelDirectory, string source)
+    {
+        string root = Path.GetFullPath(modelDirectory);
+        string local = Path.GetFullPath(source, root);
+        string relative = Path.GetRelativePath(root, local);
+        if (Path.IsPathRooted(relative) || relative == ".." ||
+            relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            return null;
+        if (Directory.Exists(local) || File.Exists(local)) return local;
+
+        // AutoTokenizer interprets non-directories as Hub IDs. Never pass an absolute
+        // missing path, a traversal, or a relative name that resolves locally from cwd.
+        if (Path.Exists(source) || source.Length > 96 || source.Contains("..", StringComparison.Ordinal)
+            || source.Contains("--", StringComparison.Ordinal) || source.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+            || source.EndsWith(".model", StringComparison.OrdinalIgnoreCase))
+            return null;
+        string[] parts = source.Split('/');
+        return parts.Length <= 2 && parts.All(part => part.Length > 0
+            && part[0] is not ('.' or '-') && part[^1] is not ('.' or '-')
+            && part.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.'))
+            ? source : null;
+    }
+
+    internal void TryRegisterStartupTokenizer(StartupModel modelConfig)
+    {
+        TryLoadStartupTokenizer(modelConfig);
+        // Explicit configuration wins over templates inferred by TokenizerRegistry.
+        if (ResolveChatTemplate(modelConfig) is { } template)
+            _chatTemplates!.Register(modelConfig.Name, template);
+    }
+
+    private void TryLoadStartupTokenizer(StartupModel modelConfig)
+    {
+        if (_tokenizerRegistry is null || string.IsNullOrWhiteSpace(modelConfig.TokenizerPath))
+        {
+            return;
+        }
+
+        try
+        {
+            var resolved = ResolveTokenizerSource(_options.ModelDirectory, modelConfig.TokenizerPath);
+            if (resolved is null)
+            {
+                _logger.LogWarning(
+                    "Invalid or unavailable tokenizer source '{TokenizerPath}' for model '{Name}', skipping tokenizer registration.",
+                    modelConfig.TokenizerPath, modelConfig.Name);
+                return;
+            }
+
+            _tokenizerRegistry.LoadAndRegister(modelConfig.Name, resolved);
+            _logger.LogInformation(
+                "Registered startup tokenizer for model '{Name}' from '{TokenizerPath}'",
+                modelConfig.Name, resolved);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "Failed to load startup tokenizer for model '{Name}' from '{TokenizerPath}'; model remains usable via token-ID endpoints.",
+                modelConfig.Name, modelConfig.TokenizerPath);
+        }
     }
 
     private static string ComputeFileSha256Hex(string path)

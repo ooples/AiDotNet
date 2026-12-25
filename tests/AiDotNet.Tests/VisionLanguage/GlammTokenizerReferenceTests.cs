@@ -29,6 +29,13 @@ public class GlammTokenizerReferenceTests
         return JsonDocument.Parse(File.ReadAllText(path)).RootElement;
     }
 
+    /// <summary>The test model as the tokenizer <c>AutoTokenizer</c> makes of a LLaMA directory.</summary>
+    internal static SentencePieceModelTokenizer TestTokenizer() => new(new SentencePieceModel(TestModel()),
+        new AiDotNet.Tokenization.Models.SpecialTokens
+        {
+            UnkToken = "<unk>", BosToken = "<s>", EosToken = "</s>", PadToken = "", ClsToken = "", SepToken = "", MaskToken = "",
+        }, prependBos: true);
+
     /// <summary>The fixture's BPE model, for other tests that need a GLaMM tokenizer.</summary>
     internal static byte[] TestModel() => Convert.FromBase64String(Fixture().GetProperty("model").GetString()!);
 
