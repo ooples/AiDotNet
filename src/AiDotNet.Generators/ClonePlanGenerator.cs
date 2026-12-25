@@ -492,9 +492,15 @@ public partial class ClonePlanGenerator : IIncrementalGenerator
         // Width still orders the candidates, because a narrower overload usually forwards to the
         // wider one with defaults filled in and re-deriving from more state is better. CloneEngine
         // walks them in this order and takes the first whose required arguments the instance holds.
+        //
+        // A constructor that builds NEW options from its own arguments and forwards them comes last, however
+        // wide it is. The instance keeps the full options, and rebuilding it through such a constructor would
+        // reset every option the constructor has no parameter for.
         var candidates = new List<ConstructorSourceCandidate>();
 
-        foreach (var constructor in constructors.OrderByDescending(c => c.Parameters.Length))
+        foreach (var constructor in constructors
+                     .OrderBy(c => ForwardsNewOptions(type, c) ? 1 : 0)
+                     .ThenByDescending(c => c.Parameters.Length))
         {
             var mapped = new ConstructorArgumentSource?[constructor.Parameters.Length];
             var satisfied = true;
@@ -855,6 +861,41 @@ public partial class ClonePlanGenerator : IIncrementalGenerator
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Whether a constructor forwards to another one with options it creates itself, as in
+    /// <c>: this(new FooOptions { Width = width })</c>.
+    /// </summary>
+    private static bool ForwardsNewOptions(INamedTypeSymbol type, IMethodSymbol constructor)
+    {
+        foreach (var syntaxReference in constructor.DeclaringSyntaxReferences)
+        {
+            if (syntaxReference.GetSyntax() is not ConstructorDeclarationSyntax declaration
+                || declaration.Initializer is not ConstructorInitializerSyntax initializer
+                || !initializer.ThisOrBaseKeyword.IsKind(SyntaxKind.ThisKeyword))
+                continue;
+
+            var arguments = initializer.ArgumentList.Arguments;
+            var target = FindDelegationTarget(type, constructor, arguments);
+            if (target is null) continue;
+
+            for (int i = 0; i < arguments.Count; i++)
+            {
+                if (arguments[i].Expression is not BaseObjectCreationExpressionSyntax) continue;
+
+                var targetParameter = arguments[i].NameColon is NameColonSyntax nameColon
+                    ? target.Parameters.FirstOrDefault(candidate => string.Equals(
+                        candidate.Name, nameColon.Name.Identifier.ValueText, System.StringComparison.Ordinal))
+                    : i < target.Parameters.Length ? target.Parameters[i] : null;
+                for (var current = targetParameter?.Type as INamedTypeSymbol; current is not null; current = current.BaseType)
+                {
+                    if (current.Name == "ModelOptions") return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <summary>Whether an expression carries the named parameter's effective value.</summary>

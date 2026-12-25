@@ -2879,6 +2879,11 @@ internal static class OptionSensitivityFixtureSetup
             dgcnn.UseDropout = true;
             dgcnn.DropoutRate = 0.5;
         }
+        if (options is AiDotNet.Models.Options.PointNetPlusPlusOptions pointNet && option is "DropoutRate" or "UseDropout")
+        {
+            pointNet.UseDropout = true;
+            pointNet.DropoutRate = 0.5;
+        }
         if (options is AiDotNet.VisionLanguage.ThreeD.PointLLMOptions pointLlm && option == "VocabSize")
             pointLlm.Tokenizer = null; // It fixes the vocabulary size, and the network can be built without it.
         if (options is AiDotNet.VisionLanguage.Grounding.GLaMMOptions glamm && option == "TokenizerPieces")
