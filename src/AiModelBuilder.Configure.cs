@@ -273,6 +273,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <param name="calculator">The fitness calculation strategy to use.</param>
     /// <returns>This builder instance for method chaining.</returns>
     /// <remarks>
+    /// The calculator given here is used instead of the one on the options of the optimizer, for this build only, and the
+    /// result's training notices say so when both were set. Without any, a neural network is scored by its validation loss and
+    /// any other model by R-squared. Training that compares its epochs by a loss of its own, such as streaming and knowledge
+    /// distillation, does not use a calculator and says so in the same notices.
+    /// 
     /// <b>For Beginners:</b> This determines how we score how well our model is doing.
     /// Different problems might need different scoring methods. For example, when predicting house prices,
     /// we might care about the average error in dollars, but when predicting if an email is spam,
