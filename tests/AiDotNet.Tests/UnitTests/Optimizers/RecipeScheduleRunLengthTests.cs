@@ -1,10 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
 using System.Threading.Tasks;
 using AiDotNet.Attributes;
+using AiDotNet.CheckpointManagement;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.LearningRateSchedulers;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -196,6 +202,266 @@ public class RecipeScheduleRunLengthTests
         Assert.Equal(1e-5, optimizer.GetCurrentLearningRate(), 12);
     }
 
+    /// <summary>The schedule spans the updates a streamed run really makes, whichever way its batches become updates.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("batches", 30)]          // 10 batches of 4 an epoch, 3 epochs
+    [InlineData("last batch smaller", 33)] // 42 rows
+    [InlineData("accumulation", 12)]     // 3 batches an update, the last of an epoch with one
+    [InlineData("step budget", 17)]
+    [InlineData("distillation", 60)]     // each batch of 4 is distilled 2 rows at a time
+    [InlineData("distillation, last batch smaller", 63)]
+    [InlineData("distillation, step budget", 25)]
+    public async Task AStreamedRun_SpansTheUpdatesItMakes(string kind, int updates)
+    {
+        var model = new CosineProbe();
+        model.Paper.GetOptions().MaxIterations = 3;
+        model.Paper.GetOptions().UseEarlyStopping = false;
+        var builder = Builder(model, Loader(kind.EndsWith("smaller", StringComparison.Ordinal) ? 42 : 40), new()
+        {
+            Seed = 3,
+            GradientAccumulationSteps = kind == "accumulation" ? 3 : 1,
+            MaxSteps = kind.EndsWith("step budget", StringComparison.Ordinal) ? updates : null,
+        });
+        if (kind.StartsWith("distillation", StringComparison.Ordinal))
+        {
+            builder.ConfigureKnowledgeDistillation(new KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>>
+            {
+                TeacherForward = input => new Tensor<double>(new[] { input.Shape[0], 1 }),
+                BatchSize = 2,
+                ValidateAfterEpoch = false,
+                UseEarlyStopping = false,
+            });
+        }
+
+        await builder.BuildAsync();
+        Assert.Equal(updates, model.Updates);
+        Assert.Equal(model.Updates, Horizon(model.Paper));
+        Assert.Equal(1e-5, model.Paper.GetCurrentLearningRate(), 12);
+    }
+
+    /// <summary>
+    /// A batch whose samples differ in shape takes an update per sample. How many follow is not known, so the rate holds its
+    /// peak, where a horizon counted in batches ended the decay halfway.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task ABatchTrainedPerSample_HoldsThePeakRate()
+    {
+        var model = new CosineProbe();
+        model.Paper.GetOptions().MaxIterations = 3;
+        model.Paper.GetOptions().UseEarlyStopping = false;
+        await Builder(model, Loader(40, differentShapes: true), new() { Seed = 3 }).BuildAsync();
+
+        Assert.True(model.Updates > 30, $"{model.Updates} updates");
+        Assert.Equal(model.Updates, model.Rates.Count);
+        Assert.All(model.Rates, rate => Assert.Equal(1e-3, rate, 12));
+    }
+
+    /// <summary>
+    /// A run resumed inside an epoch, with a budget that ends inside another, counts the rest of its first epoch before the
+    /// later ones: from update 35 to 45 of 10 an epoch it enters two epochs, from 32 to 38 one.
+    /// </summary>
+    [Theory(Timeout = 180000)]
+    [InlineData(35, 45, SchedulerStepMode.StepPerEpoch, 2)]
+    [InlineData(32, 38, SchedulerStepMode.StepPerEpoch, 1)]
+    [InlineData(35, 45, SchedulerStepMode.StepPerBatch, 10)]
+    public async Task ARunResumedInsideAnEpoch_SpansWhatIsLeft(int stop, int end, SchedulerStepMode mode, int left)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "aidotnet-horizon-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            async Task<CosineProbe> Train(int maxSteps, bool resume)
+            {
+                var model = new CosineProbe(mode);
+                model.Paper.GetOptions().MaxIterations = 20;
+                model.Paper.GetOptions().UseEarlyStopping = false;
+                var checkpoints = new CheckpointManager<double, Tensor<double>, Tensor<double>>(root);
+                checkpoints.ConfigureAutoCheckpointing(saveFrequency: 1, keepLast: 3, saveOnImprovement: false);
+                await Builder(model, Loader(40), new() { Seed = 3, MaxSteps = maxSteps, ResumeFromLatestCheckpoint = resume })
+                    .ConfigureCheckpointManager(checkpoints)
+                    .BuildAsync();
+                return model;
+            }
+
+            var first = await Train(stop, resume: false);
+            Assert.Equal(stop, first.Updates);
+            var resumed = await Train(end, resume: true);
+            Assert.Equal(end - stop, resumed.Updates);
+
+            // The schedule's steps are the updates, or the epochs ended, counted by the run itself.
+            var schedule = Assert.IsType<CosineAnnealingLRScheduler>(resumed.Paper.LearningRateScheduler);
+            Assert.Equal(schedule.CurrentStep, schedule.TMax);
+            Assert.Equal(left, schedule.TMax - resumed.StepAtFirstUpdate);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>An autoencoder takes several updates in one <c>Train</c> call, and all of them count.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task ATrainCallOfSeveralUpdates_CountsThemAll()
+    {
+        var optimizer = Optimizer("Cosine");
+        var model = new CountingAutoencoder(optimizer, epochs: 3);
+        optimizer.GetOptions().MaxIterations = 4;
+        optimizer.GetOptions().UseEarlyStopping = false;
+        var x = new Tensor<double>(Enumerable.Range(0, 400).Select(i => Math.Sin(i * 0.7)).ToArray(), new[] { 100, 4 });
+        await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, x))
+            .BuildAsync();
+
+        Assert.True(model.Updates >= 12 && model.Updates % 3 == 0, $"{model.Updates} updates");
+        Assert.Equal(model.Updates, Horizon(optimizer));
+        Assert.Equal(1e-5, optimizer.GetCurrentLearningRate(), 12);
+    }
+
+    /// <summary>A run of unknown length does not go on with the decay an earlier run was fitted to.</summary>
+    [Fact]
+    public void AnUnknownLengthAfterAKnownOne_HoldsThePeakRate()
+    {
+        var optimizer = Optimizer("Cosine");
+        optimizer.BeginTrainingRun(20, epochs: 1);
+        for (int step = 0; step < 20; step++) optimizer.OnBatchEnd();
+        Assert.Equal(1e-5, optimizer.GetCurrentLearningRate(), 12);
+        optimizer.BeginTrainingRun(0, epochs: 0);
+        for (int step = 0; step < 50; step++)
+        {
+            Assert.Equal(1e-3, optimizer.GetCurrentLearningRate(), 12);
+            optimizer.OnBatchEnd();
+        }
+    }
+
+    /// <summary>
+    /// A schedule the caller configured is kept after loading, also when its type is the recipe's; saving it again keeps
+    /// that. A recipe's is fitted, also from a file of an earlier version, which does not say whose it is.
+    /// </summary>
+    [Fact]
+    public void ALoadedSchedule_KeepsItsOwner()
+    {
+        var configured = Optimizer("Cosine");
+        configured.SetLearningRateScheduler(new CosineAnnealingLRScheduler(0.1, tMax: 50));
+        var loaded = Optimizer("Cosine");
+        loaded.Deserialize(configured.Serialize());
+        var again = Optimizer("Cosine");
+        again.Deserialize(loaded.Serialize());
+        foreach (var optimizer in new[] { loaded, again })
+        {
+            optimizer.BeginTrainingRun(Run, epochs: 12);
+            Assert.Equal(50, Horizon(optimizer));
+            Assert.Equal(0.1, optimizer.GetCurrentLearningRate(), 12);
+        }
+
+        var recipes = Optimizer("Cosine");
+        recipes.BeginTrainingRun(20, epochs: 1);
+        byte[] saved = recipes.Serialize();
+        foreach (byte[] state in new[] { saved, WithoutScheduleOwner(saved) })
+        {
+            var fitted = Optimizer("Cosine");
+            fitted.Deserialize(state);
+            fitted.BeginTrainingRun(Run, epochs: 12);
+            Assert.Equal(Run, Horizon(fitted));
+        }
+    }
+
+    /// <summary>
+    /// UniAudio's Noam schedule states its peak rate and its model no width. It lost the decay when the run's length was known.
+    /// </summary>
+    [Fact]
+    public void NoamWithoutAWidth_PeaksAtTheStatedRate_ThenDecays()
+    {
+        var recipe = typeof(AiDotNet.TextToSpeech.CodecBased.UniAudio<>).GetCustomAttribute<PaperOptimizerAttribute>()!;
+        using var network = new NeuralNetwork<double>(Architecture());
+        var optimizer = Assert.IsAssignableFrom<GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>>(
+            PaperOptimizerFactory.CreateFromRecipe<double, Tensor<double>, Tensor<double>>(network, recipe));
+        optimizer.BeginTrainingRun(Run, epochs: 1);
+
+        const int Warmup = Run / 10;
+        for (int step = 1; step <= Run; step++)
+        {
+            double expected = 1e-4 * Math.Min((double)step / Warmup, Math.Sqrt((double)Warmup / step));
+            Assert.Equal(expected, optimizer.GetCurrentLearningRate(), 15);
+            optimizer.OnBatchEnd();
+        }
+    }
+
+    /// <summary>An invalid rate or decay stops a model before its first step, however its optimizer is built.</summary>
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(-0.1)]
+    public void AnInvalidRateOrDecay_IsRejected(double value)
+    {
+        var architecture = new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1) { RandomSeed = 7 };
+        AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions Spear(double rate, double decay)
+        {
+            var options = AiDotNet.Tests.TextToSpeech.SPEARTTSPaperTests.Tiny();
+            options.LearningRate = rate;
+            options.WeightDecay = decay;
+            return options;
+        }
+
+        object? SpearOptimizer(double rate, double decay)
+        {
+            using var model = new AiDotNet.TextToSpeech.CodecBased.SPEARTTS<double>(architecture, Spear(rate, decay));
+            return typeof(AiDotNet.TextToSpeech.CodecBased.SPEARTTS<double>)
+                .GetMethod("StageOptimizer", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(model, null);
+        }
+
+        Assert.NotNull(SpearOptimizer(0.0, 0.0)); // Zero asks for Adafactor's relative step.
+        Assert.IsType<ArgumentOutOfRangeException>(
+            Assert.Throws<TargetInvocationException>(() => SpearOptimizer(value, 0.0)).InnerException);
+        Assert.IsType<ArgumentOutOfRangeException>(
+            Assert.Throws<TargetInvocationException>(() => SpearOptimizer(0.0, value)).InnerException);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new AiDotNet.VisionLanguage.Encoders.Florence2<double>(
+            architecture, new AiDotNet.VisionLanguage.Encoders.Florence2Options { MaxOutputTokens = 64, WeightDecay = value }));
+
+        // Networks that take the default Adam at their options' rate.
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+        {
+            using var model = new AiDotNet.NeuralRadianceFields.Models.InstantNGP<double>(new()
+            {
+                LearningRate = value, HashTableSize = 64, NumLevels = 2, FinestResolution = 32, OccupancyGridResolution = 4,
+            });
+            model.ResolveTrainingOptimizer();
+        });
+    }
+
+    private static int Horizon(GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>> optimizer)
+        => Assert.IsType<CosineAnnealingLRScheduler>(optimizer.LearningRateScheduler).TMax;
+
+    // The marker, preceded by its length in one byte, and the flag after it.
+    private static byte[] WithoutScheduleOwner(byte[] state)
+    {
+        byte[] marker = System.Text.Encoding.UTF8.GetBytes("AiDotNet.LearningRateScheduleOwner.v1");
+        int at = Enumerable.Range(0, state.Length - marker.Length)
+            .Single(start => state.Skip(start).Take(marker.Length).SequenceEqual(marker));
+        return state.Take(at - 1).Concat(state.Skip(at + marker.Length + 1)).ToArray();
+    }
+
+    private static AiModelBuilder<double, Tensor<double>, Tensor<double>> Builder(
+        CosineProbe model, StreamingDataLoader<double, Tensor<double>, Tensor<double>> loader,
+        StreamingTrainingOptions<double, Tensor<double>, Tensor<double>> options)
+    {
+        var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>();
+        builder.ConfigureModel(model).ConfigureDataLoader(loader, options);
+        return builder;
+    }
+
+    // Batches of 4 samples of shape [4], or alternately [1, 4] and [2, 4].
+    private static StreamingDataLoader<double, Tensor<double>, Tensor<double>> Loader(int samples, bool differentShapes = false)
+        => new(samples, (index, _) =>
+        {
+            int rows = 1 + index % 2;
+            var x = Enumerable.Range(0, differentShapes ? rows * 4 : 4).Select(i => Math.Sin(index + i * 0.7)).ToArray();
+            return Task.FromResult(differentShapes
+                ? (new Tensor<double>(x, new[] { rows, 4 }), new Tensor<double>(new[] { rows, 1 }))
+                : (new Tensor<double>(x, new[] { 4 }), new Tensor<double>(new[] { 1 })));
+        }, batchSize: 4);
+
     private static void AssertRates(
         GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>> optimizer, double[] expected, int from)
     {
@@ -262,10 +528,17 @@ public class RecipeScheduleRunLengthTests
                     Schedule = LearningRateSchedulerType.CosineAnnealing, Source = "Synthetic fixture")]
     private sealed class CosineProbe : NeuralNetwork<double>
     {
-        public CosineProbe() : base(Architecture())
+        public CosineProbe(SchedulerStepMode mode = SchedulerStepMode.StepPerBatch) : base(Architecture())
         {
             Paper = Assert.IsAssignableFrom<GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>>(
-                PaperOptimizerFactory.CreateFor<double, Tensor<double>, Tensor<double>>(this));
+                mode == SchedulerStepMode.StepPerBatch
+                    ? PaperOptimizerFactory.CreateFor<double, Tensor<double>, Tensor<double>>(this)
+                    : PaperOptimizerFactory.CreateFromRecipe<double, Tensor<double>, Tensor<double>>(this,
+                        new PaperOptimizerAttribute(OptimizerKind.AdamW)
+                        {
+                            LearningRate = 1e-3, MinLearningRate = 1e-5, Schedule = LearningRateSchedulerType.CosineAnnealing,
+                            ScheduleStepMode = mode, Source = "Synthetic fixture",
+                        }));
             SetBaseTrainOptimizer(Paper);
         }
 
@@ -273,10 +546,38 @@ public class RecipeScheduleRunLengthTests
 
         public List<double> Rates { get; } = new();
 
+        public int Updates { get; private set; }
+
+        public int StepAtFirstUpdate { get; private set; }
+
+        protected override void OnOptimizerStepEnded(bool succeeded)
+        {
+            base.OnOptimizerStepEnded(succeeded);
+            if (succeeded) Updates++;
+        }
+
         public override void Train(Tensor<double> input, Tensor<double> expectedOutput)
         {
+            if (Rates.Count == 0) StepAtFirstUpdate = Paper.LearningRateScheduler!.CurrentStep;
             Rates.Add(Paper.GetCurrentLearningRate());
             base.Train(input, expectedOutput);
+        }
+    }
+
+    private sealed class CountingAutoencoder : Autoencoder<double>
+    {
+        public CountingAutoencoder(IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>> optimizer, int epochs)
+            : base(new NeuralNetworkArchitecture<double>(
+                InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 4, outputSize: 4),
+                optimizer, options: new AiDotNet.NeuralNetworks.Options.AutoencoderOptions { Epochs = epochs })
+            => SetBaseTrainOptimizer(optimizer);
+
+        public int Updates { get; private set; }
+
+        protected override void OnOptimizerStepEnded(bool succeeded)
+        {
+            base.OnOptimizerStepEnded(succeeded);
+            if (succeeded) Updates++;
         }
     }
 }

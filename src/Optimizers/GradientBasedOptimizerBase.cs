@@ -280,6 +280,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// <summary>The largest fused-plan state written inline: the rest of the payload has to fit in the same array.</summary>
     private const long MaxInlineFusedPlanStateBytes = int.MaxValue - 64L * 1024 * 1024;
     private const string CounterStateExtensionMarker = "AiDotNet.OptimizerCounters.v1";
+    private const string ScheduleOwnerExtensionMarker = "AiDotNet.LearningRateScheduleOwner.v1";
 
     /// <summary>
     /// The compiled training plan currently running this optimizer's update, when training takes the fused path.
@@ -1613,6 +1614,10 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         GradientBasedOptimizerOptions<T, TInput, TOutput> options) :
         base(model, options)
     {
+        // An invalid rate or decay would turn every weight into NaN at the first step, whichever model passed it on.
+        RequireFiniteNonNegative(options.InitialLearningRate, nameof(options.InitialLearningRate));
+        RequireFiniteNonNegative(PaperOptimizerFactory.ReadNumber(options, "WeightDecay") ?? 0.0, "WeightDecay");
+
         // Publish this optimizer to the network it was built for, so a model that configures an optimizer in its
         // constructor actually trains with it. Without this the field stays private to the derived model and the
         // tape trainer silently uses the base Adam default instead — see
@@ -1760,6 +1765,12 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// and the generic T field (CurrentLearningRate) used by derived optimizers.
     /// </summary>
     /// <param name="learningRate">The new learning rate value.</param>
+    private static void RequireFiniteNonNegative(double value, string name)
+    {
+        if (double.IsNaN(value) || double.IsInfinity(value) || value < 0.0)
+            throw new ArgumentOutOfRangeException(name, value, $"The optimizer's {name} must be finite and non-negative.");
+    }
+
     private void SetLearningRate(double learningRate)
     {
         _currentLearningRate = learningRate;
@@ -3582,9 +3593,11 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// </para>
     /// <para><b>For Beginners:</b> Use this to change how the learning rate evolves after the optimizer exists.</para>
     /// </remarks>
-    internal void SetLearningRateScheduler(ILearningRateScheduler? scheduler)
+    /// <param name="isRecipes">Whether it is the paper recipe's schedule, which a later run fits to its length.</param>
+    internal void SetLearningRateScheduler(ILearningRateScheduler? scheduler, bool isRecipes = false)
     {
         _learningRateScheduler = scheduler;
+        _recipeSchedule = isRecipes ? scheduler : null;
         _adaptiveSchedulerStepsOnFitness = false;
         GradientOptions.LearningRateScheduler = scheduler;
         SetLearningRate(scheduler?.CurrentLearningRate ?? GradientOptions.InitialLearningRate);
@@ -3595,7 +3608,23 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// The paper recipe's schedule for a run of a given length, in the unit the schedule steps in (batches, or epochs when
     /// it steps per epoch); null when the schedule is the caller's own.
     /// </summary>
-    internal Func<int, ILearningRateScheduler?>? ScheduleForRun { get; set; }
+    internal Func<int, ILearningRateScheduler?>? ScheduleForRun
+    {
+        get => _scheduleForRun;
+        set
+        {
+            _scheduleForRun = value;
+            _recipeSchedule = value is null ? null : _learningRateScheduler;
+        }
+    }
+
+    private Func<int, ILearningRateScheduler?>? _scheduleForRun;
+
+    // The scheduler a recipe made, here or in the optimizer a loaded state came from. Any other one in use is the caller's.
+    private ILearningRateScheduler? _recipeSchedule;
+
+    /// <summary>Whether the schedule in use is a paper recipe's and not one the caller configured.</summary>
+    internal bool ScheduleIsRecipes => _recipeSchedule is not null && ReferenceEquals(_recipeSchedule, _learningRateScheduler);
 
     /// <summary>
     /// Fits the paper recipe's schedule to a training run, before its first step: warmup and decay span the steps already
@@ -3605,19 +3634,15 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// <param name="epochs">The epochs the run will take.</param>
     /// <remarks>
     /// A resumed run passes the steps it has left, so it continues the schedule it was started with. Training a model
-    /// again continues at the step it had reached, on the longer schedule. A schedule the caller configured stays as it is.
+    /// again continues at the step it had reached, on the longer schedule. A run of unknown length warms up and then holds
+    /// the peak rate, also after an earlier run of a known length. A schedule the caller configured stays as it is.
     /// </remarks>
     internal void BeginTrainingRun(long steps, long epochs)
     {
-        if (ScheduleForRun is null || _learningRateScheduler is not LearningRateSchedulerBase current) return;
+        if (ScheduleForRun is null || !ScheduleIsRecipes || _learningRateScheduler is not LearningRateSchedulerBase current) return;
         long added = _schedulerStepMode == SchedulerStepMode.StepPerEpoch ? epochs : steps;
-        if (added <= 0) return;
-
         int position = current.CurrentStep;
-        if (ScheduleForRun((int)Math.Min(int.MaxValue, position + added)) is not { } fitted) return;
-        if (fitted.GetType() != current.GetType() && ScheduleForRun(0)?.GetType() != current.GetType())
-            return; // A loaded state brought a schedule of its own, which the recipe's must not replace.
-
+        if (ScheduleForRun(added <= 0 ? 0 : (int)Math.Min(int.MaxValue, position + added)) is not { } fitted) return;
         for (int step = 0; step < position; step++) fitted.Step();
         if (fitted.GetType() == current.GetType()
             && JsonConvert.SerializeObject(fitted.GetState()) == JsonConvert.SerializeObject(current.GetState()))
@@ -3631,7 +3656,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             _fusedStateLink = null;
         }
 
-        SetLearningRateScheduler(fitted);
+        SetLearningRateScheduler(fitted, isRecipes: true);
     }
 
     private const int FusedOptimizerStateMagic = 0x54504F41;
@@ -5714,6 +5739,13 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         writer.Write(CounterStateExtensionMarker);
         writer.Write(_currentStep);
         writer.Write(_currentEpoch);
+
+        // Whether the schedule is a paper recipe's, which a later run fits to its length, or the caller's, which it keeps.
+        if (_learningRateScheduler is not null)
+        {
+            writer.Write(ScheduleOwnerExtensionMarker);
+            writer.Write(ScheduleIsRecipes);
+        }
     }
 
     /// <inheritdoc />
@@ -5762,6 +5794,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         public bool HasSchedulerSection;
         public PreparedScheduler? Scheduler;
         public SchedulerStepMode? StepMode;
+        public bool? ScheduleIsRecipes;
         public FusedPlanStateBuffer? FusedPlanState;
         public (int Step, int Epoch)? Counters;
         public bool RestoredEagerMoments;
@@ -5959,6 +5992,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             parsed.Counters = (step, epoch);
         }
 
+        if (TryConsumeMarker(reader, ScheduleOwnerExtensionMarker)) parsed.ScheduleIsRecipes = reader.ReadBoolean();
         return parsed;
     }
 
@@ -5968,7 +6002,17 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // one step that can still fail, and nothing else has changed yet if it does.
         if (parsed.HasSchedulerSection)
         {
-            if (parsed.Scheduler is { } prepared) ApplyLearningRateScheduler(prepared);
+            if (parsed.Scheduler is { } prepared)
+            {
+                // Earlier versions did not record whose schedule it is; there only one of a type this optimizer's recipe
+                // makes can be the recipe's.
+                bool recipes = parsed.ScheduleIsRecipes
+                    ?? (ScheduleIsRecipes && (prepared.Scheduler.GetType() == _learningRateScheduler?.GetType()
+                        || ScheduleForRun?.Invoke(int.MaxValue)?.GetType() == prepared.Scheduler.GetType()
+                        || ScheduleForRun?.Invoke(0)?.GetType() == prepared.Scheduler.GetType()));
+                ApplyLearningRateScheduler(prepared);
+                _recipeSchedule = recipes ? _learningRateScheduler : null;
+            }
             else
             {
                 _learningRateScheduler = null;

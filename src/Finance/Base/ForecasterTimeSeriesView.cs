@@ -210,9 +210,9 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
             ? recipe.TrainingSteps
             : long.MaxValue;
         long stepsPerEpoch = samples / batchSize;
-        long plannedEpochs = stepsLeft == long.MaxValue ? epochs : (stepsLeft + stepsPerEpoch - 1) / stepsPerEpoch;
-        network.BeginTrainingRun(Math.Min(stepsLeft, stepsPerEpoch * plannedEpochs), plannedEpochs);
         if (stepsLeft != long.MaxValue) epochs = int.MaxValue;
+        var length = Training.TrainingRunLength.Of(stepsPerEpoch, epochs, stepsLeft);
+        network.BeginTrainingRun(length.Updates, length.Epochs);
 
         // Early stopping leaves the epoch with the lowest loss, not the ones it waited through.
         byte[]? best = null;

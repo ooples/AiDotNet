@@ -102,7 +102,14 @@ public class UnusedModelTrainingTests
             return model.ComputeGradients(latents, latents).ToArray();
         }
 
+        // A model listed only after its first forward, so a list kept too early cannot shorten this one as well. Only the
+        // count is compared: listing the weights before the first forward gives some of them other random start values.
+        using var reference = new DenoiserModel<double>(BatchedTimeEmbeddingTests.Create("DiT").Predictor, 4);
+        reference.PredictNoise(Latents<double>(new[] { 2, 4, 8, 8 }), 500);
+        int weights = reference.ListWeights().Sum(weight => weight.Length);
+
         double[] gradients = Gradients(used: false);
+        Assert.Equal(weights, gradients.Length);
         Assert.Contains(gradients, value => value != 0.0);
         Assert.Equal(Gradients(used: true), gradients);
     }
@@ -213,7 +220,7 @@ public class UnusedModelTrainingTests
         // Any rank: a video latent has a frame axis.
         protected override Tensor<T> PrepareTrainingSample(Tensor<T> input, Tensor<T> expectedOutput) => input;
 
-        public void ListWeights() => CollectTrainableParameters();
+        public Tensor<T>[] ListWeights() => CollectTrainableParameters();
 
         public void TrainOnSquaredDistance(Tensor<T> latents) => StepWithCustomLoss(() =>
         {

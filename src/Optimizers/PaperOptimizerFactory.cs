@@ -258,7 +258,7 @@ internal static class PaperOptimizerFactory
             ? (typed.LearningRate, typed.WeightDecay)
             : (ReadNumber(options, nameof(IModelTrainingDefaults.LearningRate)), ReadNumber(options, nameof(IModelTrainingDefaults.WeightDecay)));
 
-    private static double? ReadNumber(object options, string name)
+    internal static double? ReadNumber(object options, string name)
         => options.GetType().GetProperties().FirstOrDefault(property => property.Name == name
             && property.PropertyType == typeof(double) && property.CanRead && property.GetIndexParameters().Length == 0)
             ?.GetValue(options) as double?;
@@ -1132,13 +1132,8 @@ internal static class PaperOptimizerFactory
         int warmupSteps = EffectiveWarmupSteps(recipe, runLength);
         if (runLength <= 0 && DependsOnRunLength(recipe, warmupSteps))
         {
-            bool noam = recipe.Schedule == LearningRateSchedulerType.Noam;
-            if (noam && modelDimension <= 0)
-            {
-                // Its peak cannot be computed, but the declared warmup still applies, up to the recipe's own rate.
-                Unexpressible(recipe);
-                noam = false;
-            }
+            // Without the model's width a Noam schedule peaks at the rate the recipe states.
+            bool noam = recipe.Schedule == LearningRateSchedulerType.Noam && modelDimension > 0;
             double peak = noam ? 1.0 / Math.Sqrt((double)modelDimension * recipe.WarmupSteps) : baseRate;
 
             // These two ramp up by themselves, so they declare no separate warmup.
@@ -1567,14 +1562,17 @@ internal static class PaperOptimizerFactory
 
                 // Alone among the schedules here, Noam has no stated peak rate: it is
                 // factor * d^-0.5 * min(t^-0.5, t * warmup^-1.5), a function of the model
-                // dimension. When that dimension cannot be found the schedule is reported as
-                // unhonoured rather than approximated, because the nearest shape this library
-                // has decays linearly and Noam decays as the inverse square root.
+                // dimension.
                 LearningRateSchedulerType.Noam when modelDimension > 0 && warmupSteps > 0
                     // A shortened warmup keeps the paper's peak rate, which the formula alone would raise: 20-fold when
                     // 4000 steps become 10.
                     => new NoamSchedule(modelDimension, warmupSteps,
                         factor: warmupSteps < recipe.WarmupSteps ? Math.Sqrt((double)warmupSteps / recipe.WarmupSteps) : 1.0),
+
+                // Without that dimension the peak is the rate the recipe states, and the factor that gives it leaves the
+                // same curve: linear up to the peak, then the inverse square root of the step.
+                LearningRateSchedulerType.Noam when warmupSteps > 0 && !double.IsNaN(recipe.LearningRate)
+                    => new NoamSchedule(modelDimension: 1, warmupSteps, factor: baseRate * Math.Sqrt(warmupSteps)),
 
                 // The bounds are the declared rate and floor; StepSize is the half-cycle, scaled to
                 // the run when the published one would not fit inside it.
@@ -1709,9 +1707,11 @@ internal static class PaperOptimizerFactory
     {
         if (recipe.Schedule != LearningRateSchedulerType.Constant)
         {
+            string cause = recipe.Schedule == LearningRateSchedulerType.Noam
+                ? "neither the model's width nor a peak rate is known"
+                : "the run's length or a setting it needs is not known";
             _pendingUnhonoured.Value?.Add(
-                $"the paper's {recipe.Schedule} schedule is declared but not yet mapped to a "
-                + "scheduler here; a constant learning rate is in use");
+                $"the paper's {recipe.Schedule} schedule could not be built because {cause}; a constant learning rate is in use");
         }
 
         return null;

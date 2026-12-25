@@ -649,9 +649,9 @@ public partial class SPEARTTS<T> : TtsModelBase<T>, ICodecTts<T>
         {
             // Adafactor (Shazeer & Stern 2018) with its relative step size min(1e-2, 1/sqrt(step)): the inverse
             // square-root decay of §7.2. Each stage starts its own, as each finetuning starts from the checkpoint.
-            // A LearningRate above zero replaces that rule by a fixed rate.
+            // A LearningRate other than zero replaces that rule by a fixed rate; the optimizer rejects an invalid one.
             var settings = new AdafactorOptimizerOptions<T, Tensor<T>, Tensor<T>> { WeightDecay = _options.WeightDecay };
-            if (_options.LearningRate > 0)
+            if (_options.LearningRate != 0)
             {
                 settings.InitialLearningRate = _options.LearningRate;
                 settings.UseRelativeStepSize = false;

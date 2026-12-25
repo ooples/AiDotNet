@@ -2388,8 +2388,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             : new DirectTrainingRun(this, model, ownSetup, _optimizer, evaluationData: null, epochBridge: null);
         var numOps = MathHelper.GetNumericOperations<T>();
         int trainedSamples = 0;
-        long plannedSteps = (long)samples.Count * epochs;
-        ownSetup?.BeginTrainingRun(Math.Min(plannedSteps, maxSteps ?? plannedSteps), epochs);
+        var length = Training.TrainingRunLength.Of(samples.Count, epochs, maxSteps);
+        ownSetup?.BeginTrainingRun(length.Updates, length.Epochs);
 
         var rng = _allowNondeterminism ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom() : AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(42);
         for (int epoch = 0; epoch < epochs && !(trainedSamples >= maxSteps); epoch++)
