@@ -913,6 +913,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
                 throw new InvalidOperationException(
                     "The model trains on inputs Predict does not take, but its training objective cannot be evaluated on tensor data.");
             _scoreIsNegated = FitnessCalculator.IsHigherScoreBetter;
+            _scoredOnValidation = ScoresValidation(input.InputData);
             var objectiveOnlyFit = new FitDetectorResult<T>();
             objectiveOnlyFit.Recommendations.Add(
                 "The training inputs are not prediction inputs, so the fit was judged by the model's training objective "
@@ -953,6 +954,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     {
         _scoresLoss = false;
         _scoreIsNegated = false;
+        _scoredOnValidation = ScoresValidation(input.InputData);
         if (TryTrainingObjectiveFitness(input, out score))
         {
             _scoreIsNegated = FitnessCalculator.IsHigherScoreBetter;
@@ -969,6 +971,16 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     // fitness calculator counts higher as better.
     private bool _scoresLoss;
     private bool _scoreIsNegated;
+
+    // Whether the current scores come from validation samples rather than from the data trained on.
+    private bool _scoredOnValidation;
+
+    private bool ScoresValidation(OptimizationInputData<T, TInput, TOutput> data)
+        => HasSamples(data.XValidation)
+            && FitnessCalculator is not IPreferredDataSetFitnessCalculator<T, TInput, TOutput>
+            {
+                PreferredDataSetType: not Enums.DataSetType.Validation
+            };
 
     /// <summary>Whether this run tracked mini-batch training loss instead of evaluating the returned model.</summary>
     private protected bool ScoredTrainingBatches { get; set; }
@@ -1111,6 +1123,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     private protected T ScoreOfLoss(T loss)
     {
         _scoresLoss = true;
+        _scoredOnValidation = false;
         _scoreIsNegated = FitnessCalculator.IsHigherScoreBetter;
         return _scoreIsNegated ? NumOps.Negate(loss) : loss;
     }
@@ -2249,6 +2262,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         {
             _lastObservedFitness = currentStepData.FitnessScore;
             _hasObservedFitness = true;
+            _observedEvaluation = currentStepData.EvaluationData;
         }
 
         // If bestStepData has never been set by a real evaluation, always accept the
@@ -2623,8 +2637,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             // SetEpochProgressCallback): without this reset an iteration that never calls UpdateBestSolution
             // would re-report the previous iteration's stale fitness.
             _hasObservedFitness = false;
-            // An observer reads a loss as a loss, not with the sign the score needs.
-            if (!_epochProgressCallback(iteration, isLoss ? liveFitness : LossOrScore(liveFitness)))
+            // An observer reads the loss; what the epochs are compared by is a metric of its own.
+            if (!_epochProgressCallback(iteration, isLoss ? liveFitness : ObservedLoss(liveFitness)))
             {
                 return true; // Observer requested an early stop
             }
@@ -2676,8 +2690,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// Registers a per-epoch progress callback invoked once per outer optimization iteration.
     /// </summary>
     /// <param name="callback">
-    /// A delegate receiving the zero-based iteration index and that iteration's current
-    /// fitness/loss. It should return <c>true</c> to continue optimizing or <c>false</c> to
+    /// A delegate receiving the zero-based iteration index and that iteration's loss (see
+    /// <see cref="ObservedMetrics"/> for its score). It should return <c>true</c> to continue optimizing or <c>false</c> to
     /// request an early, graceful stop. Pass <c>null</c> to clear a previously registered
     /// callback.
     /// </param>
@@ -2697,12 +2711,116 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     internal void SetEpochProgressCallback(Func<int, T, bool>? callback)
     {
         _epochProgressCallback = callback;
+        ForgetObservedEpoch();
+    }
+
+    /// <summary>
+    /// What the epochs are compared by, for the epoch being reported: <c>validation_loss</c>, or <c>score</c> for a fitness
+    /// calculator's result. Null when they are compared by the training loss itself.
+    /// </summary>
+    internal IReadOnlyDictionary<string, T>? ObservedMetrics { get; private set; }
+
+    /// <summary>Why the epoch being reported has no loss, or null when it has one.</summary>
+    internal string? ObservedNoLossReason { get; private set; }
+
+    // The losses of the training batches since the last report, collected only while an observer is attached. A loss that
+    // is still on the device stays there until the epoch is reported.
+    private T? _batchLossSum;
+    private Tensor<T>? _deferredBatchLossSum;
+    private int _batchLosses;
+    private ModelEvaluationData<T, TInput, TOutput>? _observedEvaluation;
+
+    private void ForgetObservedEpoch()
+    {
+        _batchLossSum = default;
+        _batchLosses = 0;
+        _deferredBatchLossSum?.Dispose();
+        _deferredBatchLossSum = null;
+        _observedEvaluation = null;
+        ObservedMetrics = null;
+        ObservedNoLossReason = null;
+    }
+
+    /// <summary>How many losses the model has recorded, or -1 when nobody observes them or it records none.</summary>
+    private protected long RecordedLosses(IFullModel<T, TInput, TOutput>? model)
+        => _epochProgressCallback is not null && model is NeuralNetworks.NeuralNetworkBase<T> network
+            ? network.RecordedLosses
+            : -1;
+
+    /// <summary>
+    /// Adds the loss of the training batch that just ran to the epoch's, if the model recorded one since
+    /// <paramref name="recordedBefore"/>.
+    /// </summary>
+    private protected void ObserveBatchLoss(IFullModel<T, TInput, TOutput>? model, long recordedBefore)
+    {
+        if (recordedBefore < 0 || model is not NeuralNetworks.NeuralNetworkBase<T> network
+            || network.RecordedLosses == recordedBefore) return;
+
+        network.CaptureLastLoss(out T loss, out var deferred);
+        if (deferred is not null)
+            _deferredBatchLossSum = AiModelBuilder<T, TInput, TOutput>.AddDeferredLoss(_deferredBatchLossSum, deferred);
+        else
+            _batchLossSum = _batchLossSum is { } sum ? NumOps.Add(sum, loss) : loss;
+        _batchLosses++;
+    }
+
+    /// <summary>
+    /// The loss of the epoch that just ended: the mean of its training batches, as in a loop that trains the model
+    /// directly. An optimizer that takes no batch losses reports the error of the data it scored. Also fills
+    /// <see cref="ObservedMetrics"/> and <see cref="ObservedNoLossReason"/>.
+    /// </summary>
+    private T ObservedLoss(T score)
+    {
+        bool scoreIsLoss = _scoresLoss || _scoreIsNegated;
+        T scored = LossOrScore(score);
+        T sum = _batchLossSum is { } batches ? batches : NumOps.Zero;
+        int count = _batchLosses;
+        var deferred = _deferredBatchLossSum;
+        var evaluation = _observedEvaluation;
+        _deferredBatchLossSum = null;
+        ForgetObservedEpoch();
+
+        if (!scoreIsLoss) ObservedMetrics = new Dictionary<string, T> { ["score"] = scored };
+        else if (_scoredOnValidation) ObservedMetrics = new Dictionary<string, T> { ["validation_loss"] = scored };
+
+        if (count > 0)
+        {
+            sum = AiModelBuilder<T, TInput, TOutput>.SettleDeferredLoss(sum, ref deferred);
+            return NumOps.Divide(sum, NumOps.FromDouble(count));
+        }
+
+        if (scoreIsLoss || !FitnessCalculator.IsHigherScoreBetter) return scored;
+        if (evaluation is not null && TryErrorOf(evaluation, out T error)) return error;
+
+        ObservedNoLossReason = $"{GetType().Name.Split('`')[0]} compares its candidates by a score and measures no loss.";
+        return scored;
+    }
+
+    // The mean squared error of the first evaluated set that has one, as a model that trains in one fit reports it.
+    private bool TryErrorOf(ModelEvaluationData<T, TInput, TOutput> evaluation, out T error)
+    {
+        error = NumOps.Zero;
+        foreach (var set in new[] { evaluation.TrainingSet, evaluation.ValidationSet, evaluation.TestSet })
+        {
+            if (set is not { IsDataProvided: true, NoScoreReason: null }) continue;
+            if (set.SurvivalStats is { } survival)
+            {
+                error = NumOps.FromDouble(survival.Loss);
+                return true;
+            }
+
+            if (set.PredictionStats.HoldsOnlyR2 || set.ErrorStats.ErrorList.Count == 0) continue;
+            error = set.ErrorStats.MSE;
+            return true;
+        }
+
+        return false;
     }
 
     // For an optimizer whose loop runs elsewhere: tells the observer about an epoch while it can still stop the run, and
     // returns false when it asks to. RecordObservedEpoch adds that epoch to the history afterwards.
     private protected bool ObserveEpoch(int epoch, T fitness)
-        => _epochProgressCallback is not { } callback || callback(epoch, fitness);
+        => _epochProgressCallback is not { } callback || callback(epoch, ObservedLoss(fitness));
 
     private protected void RecordObservedEpoch(int epoch, OptimizationStepData<T, TInput, TOutput> stepData)
     {

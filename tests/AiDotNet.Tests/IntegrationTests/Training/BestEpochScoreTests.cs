@@ -761,6 +761,75 @@ public sealed class BestEpochScoreTests
         Assert.Equal(1, result.ReturnedEpoch);
         Assert.Same(before, optimizer.GetOptions().FitnessCalculator);
     }
+
+    /// <summary>The builder's calculator wins over the one on the optimizer's options, and the result says so.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task TheBuildersFitnessCalculator_ReplacesTheOptimizersOwn_AndSaysSo()
+    {
+        var replaced = new CountingCalculator();
+        var optimizer = new Adam(null, new AdamOptions
+        {
+            InitialLearningRate = 0.05, MaxIterations = 2, BatchSize = 7, UseAdaptiveLearningRate = false,
+            UseEarlyStopping = false, FitnessCalculator = replaced,
+        });
+        var chosen = new CountingCalculator();
+        var (x, y) = Labelled(indices: true, noise: 0.1);
+
+        var result = await new Builder().ConfigureModel(Classifier()).ConfigureOptimizer(optimizer)
+            .ConfigureFitnessCalculator(chosen).ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+
+        Assert.True(chosen.Calls >= 2, $"{chosen.Calls} calls");
+        Assert.Equal(0, replaced.Calls);
+        Assert.Contains(result.TrainingNotices, notice => notice.Contains("optimizer's options was not used"));
+        Assert.Same(replaced, optimizer.GetOptions().FitnessCalculator);
+    }
+
+    /// <summary>
+    /// A callback read the fitness calculator's score as the loss. The score here falls below zero and gets worse, while the
+    /// loss of the training batches is positive and falls. The optimizer's own loss sends training down the other path.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task ACallback_GetsTheTrainingLoss_AndTheScoreAsAMetric(bool choosesCalculator, bool optimizersLoss)
+    {
+        const int epochs = 6;
+        var options = new AdamOptions
+        {
+            InitialLearningRate = 0.05, MaxIterations = epochs, BatchSize = 7, UseAdaptiveLearningRate = false,
+            UseEarlyStopping = false, Tolerance = 0.0,
+        };
+        if (optimizersLoss) options.LossFunction = new CrossEntropyWithLogitsLoss<float>();
+        var (x, y) = Labelled(indices: true, noise: 0.1);
+        var seen = new List<TrainingProgress<float>>();
+        IAiModelBuilder<float, Tensor<float>, Tensor<float>> builder = new Builder()
+            .ConfigureTrainingCallback(progress => { seen.Add(progress); return true; });
+        builder = builder.ConfigureModel(Classifier()).ConfigureOptimizer(new Adam(null, options));
+        if (choosesCalculator) builder = builder.ConfigureFitnessCalculator(new CountingCalculator());
+
+        await builder.ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+
+        Assert.Equal(epochs, seen.Count);
+        Assert.All(seen, progress =>
+        {
+            Assert.Null(progress.NoLossReason);
+            Assert.True(progress.Loss > 0f, $"The loss of epoch {progress.Epoch} was {progress.Loss}.");
+            Assert.Equal(progress.Loss, progress.Metrics["loss"]);
+        });
+        Assert.True(seen[epochs - 1].Loss < seen[0].Loss, $"The loss went from {seen[0].Loss} to {seen[epochs - 1].Loss}.");
+        if (choosesCalculator)
+        {
+            Assert.All(seen, progress => Assert.True(progress.Metrics["score"] < 0f));
+            Assert.True(seen[epochs - 1].Metrics["score"] < seen[0].Metrics["score"]);
+        }
+        else
+        {
+            Assert.All(seen, progress => Assert.True(progress.Metrics["validation_loss"] > 0f));
+            Assert.All(seen, progress => Assert.NotEqual(progress.Loss, progress.Metrics["validation_loss"]));
+        }
+    }
 }
 
 /// <summary>Builds of tabular models: what a search leaves in the builder, and ensembles that train on shared columns.</summary>
