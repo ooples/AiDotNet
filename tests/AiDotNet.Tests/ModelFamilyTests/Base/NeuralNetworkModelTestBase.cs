@@ -1597,6 +1597,13 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     protected virtual string? OuterOptimizerStepExemption => null;
 
     /// <summary>
+    /// The model <see cref="OuterOptimizerStep_ShouldTrainLikeTrain"/> trains, and the shapes of its batch. The comparison
+    /// trains it up to nine steps, so a model whose published size takes minutes for that names a smaller one of its kind.
+    /// </summary>
+    protected virtual (Func<INeuralNetworkModel<T>> Create, int[] InputShape, int[] OutputShape) OuterOptimizerStepFixture
+        => (CreateNetwork, EffectiveInputShape, ShapeCheckedOutputShape);
+
+    /// <summary>
     /// AiModelBuilder trains a network by letting its optimizer drive the network's step. That step must be the one
     /// <c>Train</c> takes: from the same weights, batch and random seed, both end at the same weights. Models with their own
     /// learning rule, objective, target preparation or training hooks used to learn the plain prediction error there.
@@ -1609,13 +1616,14 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
 
         using var _arena = TensorArena.Create();
         var rng = ModelTestHelpers.CreateSeededRandom();
-        using var probe = CreateNetwork();
+        var fixture = OuterOptimizerStepFixture;
+        using var probe = fixture.Create();
         if (probe is not NeuralNetworkBase<T> || TrainingInvariantsNotApplicable(probe)) return;
-        var input = CreateRandomTensor(EffectiveInputShape, rng);
-        var target = CreateLossCompatibleTarget(probe, ShapeCheckedOutputShape, rng);
+        var input = CreateRandomTensor(fixture.InputShape, rng);
+        var target = CreateLossCompatibleTarget(probe, fixture.OutputShape, rng);
 
-        var (direct, directError) = TrainedParameters(input, target, outerOptimizer: false);
-        var (driven, drivenError) = TrainedParameters(input, target, outerOptimizer: true);
+        var (direct, directError) = TrainedParameters(fixture.Create, input, target, outerOptimizer: false);
+        var (driven, drivenError) = TrainedParameters(fixture.Create, input, target, outerOptimizer: true);
         if (directError is not null)
         {
             Assert.True(drivenError is not null && drivenError.GetType() == directError.GetType(),
@@ -1628,16 +1636,18 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         string? difference = DescribeParameterDifference(direct, driven);
         if (difference is null) return;
 
-        var (repeated, _) = TrainedParameters(input, target, outerOptimizer: false);
+        var (repeated, _) = TrainedParameters(fixture.Create, input, target, outerOptimizer: false);
         string? unstable = DescribeParameterDifference(direct, repeated);
         Assert.Fail(unstable is null
             ? $"The outer optimizer's step trained other weights than Train: {difference}"
             : $"Two runs of Train from the same start already differ, so this model is not reproducible: {unstable}");
     }
 
-    private (List<double[]> Parameters, Exception? Error) TrainedParameters(Tensor<T> input, Tensor<T> target, bool outerOptimizer)
+    // The weights are kept in the model's own type: as doubles, two copies of a published float model did not fit in CI's memory.
+    private (List<T[]> Parameters, Exception? Error) TrainedParameters(
+        Func<INeuralNetworkModel<T>> create, Tensor<T> input, Tensor<T> target, bool outerOptimizer)
     {
-        using var created = CreateNetwork();
+        using var created = create();
         var network = (NeuralNetworkBase<T>)created;
         network.SetTrainingMode(false);
         try
@@ -1665,21 +1675,13 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         }
         catch (Exception error) when (error is NotSupportedException or ArgumentException or InvalidOperationException)
         {
-            return (new List<double[]>(), error);
+            return (new List<T[]>(), error);
         }
 
-        var parameters = new List<double[]>();
-        foreach (var chunk in network.GetParameterChunks())
-        {
-            var values = new double[chunk.Length];
-            for (int i = 0; i < values.Length; i++) values[i] = ConvertToDouble(chunk[i]);
-            parameters.Add(values);
-        }
-
-        return (parameters, null);
+        return (network.GetParameterChunks().Select(chunk => chunk.ToArray()).ToList(), null);
     }
 
-    private static string? DescribeParameterDifference(List<double[]> expected, List<double[]> actual)
+    private static string? DescribeParameterDifference(List<T[]> expected, List<T[]> actual)
     {
         if (expected.Count != actual.Count) return $"{expected.Count} parameter tensors against {actual.Count}";
         double tolerance = typeof(T) == typeof(double) ? 1e-9 : 1e-5;
@@ -1689,7 +1691,7 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                 return $"tensor {tensor} has {expected[tensor].Length} values against {actual[tensor].Length}";
             for (int i = 0; i < expected[tensor].Length; i++)
             {
-                double wanted = expected[tensor][i], got = actual[tensor][i];
+                double wanted = ConvertToDouble(expected[tensor][i]), got = ConvertToDouble(actual[tensor][i]);
                 if (wanted.Equals(got)) continue;
                 if (IsFinite(wanted) && IsFinite(got)
                     && Math.Abs(wanted - got) <= tolerance * Math.Max(1.0, Math.Abs(wanted))) continue;

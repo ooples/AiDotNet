@@ -483,26 +483,24 @@ internal static class OptionSensitivityFixtureSetup
     {
         uncustomizedFallback = false;
         if (ForecasterOptionFixture.Observe(network, option) is long forecasterObservation) return forecasterObservation;
-        if (network is AiDotNet.Audio.Foundations.Wav2Vec2<T> wav2Vec2 && option == "MaskProbability")
-        {
-            // transformers' _compute_mask_indices draws max(floor(p*L/M + U), mask_time_min_masks = 2) spans, so on
-            // the 2048-sample fixture (6 frames) every probability masks the same frames. A 10-second waveform has
-            // ~500 frames, where the default and the doubled probability draw different span counts. The fixed-seed
-            // pre-training objective is the path the probability feeds.
-            var objective = (AiDotNet.Interfaces.ITrainingObjectiveProvider<T>)wav2Vec2;
-            var waveform = LongWaveform<T>();
-            return OptionSensitivityHarness.Fingerprint(new[]
-            {
-                AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble(
-                    objective.EvaluateTrainingObjective(waveform, waveform)),
-            });
-        }
         if (network is AiDotNet.Audio.Foundations.WavLM<T> wavLm && option == "MaskTimeProbability")
         {
-            // Same min-masks clamp as Wav2Vec2 above; the time mask applies on the training forward.
+            // At least two spans are masked, so a short clip masks the same frames at any probability; the time mask applies on the training forward.
             using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
             return OptionSensitivityHarness.Fingerprint(wavLm.ForwardForTraining(LongWaveform<T>())
                 .Select(AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble));
+        }
+        if (network is AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T> wav2Vec2 && option == "ReturnTimestamps")
+        {
+            // Acts in Transcribe, which then returns one segment per word. An untrained head may hear only blanks, so its
+            // bias makes every frame the letter "E" (symbol 5): one word.
+            var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+            var head = wav2Vec2.Layers[wav2Vec2.Layers.Count - 1];
+            var weights = head.GetParameters();
+            weights[weights.Length - 32 + 5] = ops.FromDouble(1000);
+            head.SetParameters(weights);
+            var result = wav2Vec2.Transcribe(Waveform<T>(16000));
+            return OptionSensitivityHarness.Fingerprint(new[] { (double)result.Text.Length, result.Segments.Count });
         }
         if (network is AiDotNet.Interfaces.ISpeechRecognizer<T> whisper && option is "Temperatures" or "WordTimestamps"
             && OpenAiWhisperNetworks.Contains(network.GetType().Name))

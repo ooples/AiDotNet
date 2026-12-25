@@ -169,7 +169,7 @@ public partial class AntColonyOptimizer<T, TInput, TOutput> : OptimizerBase<T, T
     /// </remarks>
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
-        Random = StartRunSeed();
+        Random = StartRun();
         int dimensions = InputHelper<T, TInput>.GetInputSize(inputData.XTrain);
         var pheromones = InitializePheromones(dimensions);
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
@@ -179,6 +179,7 @@ public partial class AntColonyOptimizer<T, TInput, TOutput> : OptimizerBase<T, T
         for (int iteration = 0; iteration < Options.MaxIterations; iteration++)
         {
             var solutions = new List<IFullModel<T, TInput, TOutput>>();
+            var scores = new List<T>();
 
             for (int ant = 0; ant < _antColonyOptions.AntCount; ant++)
             {
@@ -186,12 +187,12 @@ public partial class AntColonyOptimizer<T, TInput, TOutput> : OptimizerBase<T, T
                 solutions.Add(solution);
 
                 currentStepData = EvaluateSolution(solution, inputData);
-                FitnessList.Add(currentStepData.FitnessScore);
+                scores.Add(currentStepData.FitnessScore);
                 UpdateBestSolution(currentStepData, ref bestStepData);
             }
 
             // Update pheromones
-            UpdatePheromones(pheromones, solutions);
+            UpdatePheromones(pheromones, solutions, scores);
 
             // Update adaptive parameters
             UpdateAdaptiveParameters(currentStepData, prevStepData);
@@ -331,12 +332,13 @@ public partial class AntColonyOptimizer<T, TInput, TOutput> : OptimizerBase<T, T
     /// </summary>
     /// <param name="pheromones">The pheromone matrix to be updated.</param>
     /// <param name="solutions">The list of solutions (models) found in the current iteration.</param>
+    /// <param name="scores">The matching scores from this iteration only.</param>
     /// <remarks>
     /// <para><b>For Beginners:</b> This method adjusts the pheromone levels after all ants have built their
     /// solutions. It first reduces all pheromone levels (evaporation), then increases pheromone levels on
     /// paths used by good solutions. This helps guide future ants towards promising areas of the solution space.</para>
     /// </remarks>
-    private void UpdatePheromones(Matrix<T> pheromones, List<IFullModel<T, TInput, TOutput>> solutions)
+    private void UpdatePheromones(Matrix<T> pheromones, List<IFullModel<T, TInput, TOutput>> solutions, IReadOnlyList<T> scores)
     {
         // === Partially Vectorized Pheromone Update using IEngine (Phase B: US-GPU-015) ===
 
@@ -349,11 +351,12 @@ public partial class AntColonyOptimizer<T, TInput, TOutput> : OptimizerBase<T, T
         // min(features, parameters) coordinates. The pheromone matrix covers features only, not the intercept.
         int pheromoneSize = pheromones.Rows;
         var increment = new Tensor<T>(new[] { pheromoneSize, pheromones.Columns });
+        var amounts = DepositAmounts(scores);
         for (int k = 0; k < solutions.Count; k++)
         {
             var parameters = InterfaceGuard.Parameterizable(solutions[k]).GetParameters();
             int paramLimit = Math.Min(pheromoneSize, parameters.Length);
-            var scaled = (Vector<T>)engine.Multiply(engine.Abs(parameters), DepositAmount(FitnessList[k]));
+            var scaled = (Vector<T>)engine.Multiply(engine.Abs(parameters), amounts[k]);
 
             var source = new Vector<T>(pheromoneSize);
             scaled.AsSpan().Slice(0, paramLimit).CopyTo(source.AsWritableSpan());
@@ -371,9 +374,28 @@ public partial class AntColonyOptimizer<T, TInput, TOutput> : OptimizerBase<T, T
         engine.MatrixAdd(evaporated, deposits).AsSpan().CopyTo(pheromones.AsWritableSpan());
     }
 
-    /// <summary>The pheromone deposited by a solution: intensity / (1 + fitness).</summary>
-    private T DepositAmount(T fitness)
-        => NumOps.Divide(_currentPheromoneIntensity, NumOps.Add(NumOps.One, fitness));
+    // Ties receive equal deposits. Rank only the current ants, since signed losses
+    // can make a reciprocal of the raw score negative or unbounded.
+    internal T[] DepositAmounts(IReadOnlyList<T> scores)
+    {
+        if (scores.Count == 0) return Array.Empty<T>();
+        var factors = new double[scores.Count];
+        using var mask = Engine.TensorIsFinite(new Vector<T>(scores).AsTensor());
+        var finite = mask.AsSpan();
+        for (int i = 0; i < scores.Count; i++)
+        {
+            if (finite[i] == AiDotNet.Tensors.Bit.False) continue;
+            int rank = 1;
+            for (int j = 0; j < scores.Count; j++)
+            {
+                if (finite[j] == AiDotNet.Tensors.Bit.True && FitnessCalculator.IsBetterFitness(scores[j], scores[i]))
+                    rank++;
+            }
+            factors[i] = 1.0 / rank;
+        }
+        var weights = new Vector<double>(factors).AsTensor().Cast<T>().ToVector();
+        return Engine.Multiply(weights, _currentPheromoneIntensity).ToArray();
+    }
 
 
     /// <summary>

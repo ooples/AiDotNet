@@ -2398,7 +2398,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             T meanLoss = numOps.Divide(lossSum, numOps.FromDouble(Math.Max(1, trainedSamples - epochStart)));
-            if (run is not null && !run.EndEpoch(epoch, meanLoss, () => meanLoss)) break;
+            if (run is not null && !run.EndEpoch(epoch, meanLoss)) break;
         }
 
         run?.Finish();
