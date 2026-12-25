@@ -193,7 +193,10 @@ public partial class Tacotron<T> : TtsModelBase<T>, IAcousticModel<T>
         var o = _options;
         IActivationFunction<T> relu = new ReLUActivation<T>();
         IActivationFunction<T> identity = new IdentityActivation<T>();
-        _embedding = new EmbeddingLayer<T>(o.VocabSize, o.EmbeddingDim);
+        _embedding = new EmbeddingLayer<T>(o.VocabSize, o.EmbeddingDim)
+        {
+            TableStart = new AiDotNet.Initialization.TruncatedNormalInitializationStrategy<T>(0.5),
+        };
         AddPrenet(_encoderPrenet, o.PrenetSizes, relu);
         _encoderCbhg = new CbhgLayer<T>(o.PrenetSizes[^1], o.EncoderBankSize, o.CbhgChannels,
             new[] { o.CbhgChannels, o.PrenetSizes[^1] }, o.CbhgChannels, o.CbhgChannels);
@@ -455,7 +458,7 @@ public partial class Tacotron<T> : TtsModelBase<T>, IAcousticModel<T>
     private Tensor<T> PadFrames(Tensor<T> x, int frames)
     {
         if (x.Shape[0] == frames) return x;
-        return Engine.TensorConcatenate(new[] { x, new Tensor<T>(new[] { frames - x.Shape[0], x.Shape[1] }) }, 0);
+        return Engine.TensorConcatenate(new[] { x, SilentFrames(frames - x.Shape[0], x.Shape[1]) }, 0);
     }
 
     private Tensor<T> MeanAbsolute(Tensor<T> prediction, Tensor<T> target)

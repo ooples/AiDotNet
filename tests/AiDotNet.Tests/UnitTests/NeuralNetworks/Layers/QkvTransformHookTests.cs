@@ -211,4 +211,20 @@ public class QkvTransformHookTests
             if (Math.Abs(blended[i] - key[i]) > 1e-9) { moved = true; break; }
         Assert.True(moved, "Inside the ramp the key must actually be blended toward the style.");
     }
+
+    [Fact]
+    public void UniVST_RefusesAReferenceOfAnotherShape()
+    {
+        var other = new Tensor<double>(new[] { 1, 3 });
+        var projection = new Tensor<double>(new[] { 1, 4 });
+        var transform = new UniVSTQkvTransform<double> { TimestepFraction = 0.5 };
+        Assert.Same(projection, transform.TransformQuery(projection));
+
+        transform.ContentQuery = other;
+        transform.StyleKey = other;
+        transform.StyleValue = other;
+        Assert.Throws<ArgumentException>(() => transform.TransformQuery(projection));
+        Assert.Throws<ArgumentException>(() => transform.TransformKey(projection));
+        Assert.Throws<ArgumentException>(() => transform.TransformValue(projection));
+    }
 }

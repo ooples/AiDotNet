@@ -120,6 +120,12 @@ public sealed class HealthMonitorCallback<T> : ITrainingCallback<T>
     /// <inheritdoc/>
     public bool OnEpochEnd(TrainingProgress<T> progress)
     {
+        // A model without a loss is not failing; only the monitor's own issues count for it.
+        return (progress.NoLossReason is not null || CheckLoss(progress)) && CheckMonitor(progress);
+    }
+
+    private bool CheckLoss(TrainingProgress<T> progress)
+    {
         double loss = ToDoubleSafe(progress.Loss);
 
         // (1) Numerical blow-up — the most important, unambiguous signal.
@@ -155,6 +161,11 @@ public sealed class HealthMonitorCallback<T> : ITrainingCallback<T>
             _recentLosses.Dequeue();
         }
 
+        return true;
+    }
+
+    private bool CheckMonitor(TrainingProgress<T> progress)
+    {
         // (3) Monitor-reported critical issues (stalls, resource exhaustion, logged errors).
         if (_monitor is not null && _monitorSessionId is not null)
         {

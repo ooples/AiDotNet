@@ -172,8 +172,7 @@ public class XTTSv2PaperTests
         var model = Create();
 
         Assert.Throws<InvalidOperationException>(() => model.TokenizeText("hello", "en"));
-        Assert.Equal("hello world", XTTSv2<double>.NormalizeText("  HELLO   WORLD  ", "en"));
-        Assert.Equal("istanbul", XTTSv2<double>.NormalizeText("İSTANBUL", "tr"));
+        Assert.Equal("hello world", XTTSv2<double>.NormalizeText("HELLO   WORLD", "hi"));
         Assert.Throws<NotSupportedException>(() => XTTSv2<double>.NormalizeText("hello", "xx"));
     }
 

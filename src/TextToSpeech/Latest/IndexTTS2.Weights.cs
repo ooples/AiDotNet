@@ -23,7 +23,8 @@ public sealed class IndexTts2Checkpoints
     /// <summary>BigVGAN-v2's <c>bigvgan_generator.pt</c> (<c>nvidia/bigvgan_v2_22khz_80band_256x</c>).</summary>
     public required string Vocoder { get; init; }
 
-    /// <summary>Whether to load the text-to-emotion model too (Qwen3, about 0.6B parameters).</summary>
+    /// <summary>Whether to load the text-to-emotion model too (Qwen3, about 0.6B parameters). It is not
+    /// available in this version: loading with this set throws a <see cref="NotSupportedException"/>.</summary>
     public bool TextToEmotion { get; init; }
 }
 
@@ -42,6 +43,7 @@ public partial class IndexTTS2<T>
         ThrowIfDisposed();
         if (checkpoints is null) throw new ArgumentNullException(nameof(checkpoints));
         if (!HasPaperLayers) throw NotNative();
+        if (checkpoints.TextToEmotion) throw NoTextToEmotion();
         var o = _options;
         string dir = checkpoints.Directory;
         if (o.BpeModelPath is null && File.Exists(Path.Combine(dir, "bpe.model"))) o.BpeModelPath = Path.Combine(dir, "bpe.model");
@@ -103,32 +105,6 @@ public partial class IndexTTS2<T>
         using (var feat2 = TorchCheckpointFile.Open(Path.Combine(dir, "feat2.pt")))
         using (var feat1 = TorchCheckpointFile.Open(Path.Combine(dir, "feat1.pt")))
             LoadEmotionTable(Rows(feat2.TryRead("")!, o.HiddenDim), Rows(feat1.TryRead("")!, o.StyleDim));
-
-        if (checkpoints.TextToEmotion)
-        {
-            o.EmotionModelPath ??= Path.Combine(dir, "qwen0.6bemo4-merge");
-            _ = TextToEmotion();
-        }
-    }
-
-    internal static void LoadTextToEmotionState(IndexTtsTextToEmotion<T> t2e, string directory)
-    {
-        using var state = TorchCheckpointFile.Open(Path.Combine(directory, "model.safetensors"));
-        var random = new Random(0);
-        // The release ships the adapter merged; a missing adapter starts as peft does (A uniform, B zero), which leaves the
-        // merged model unchanged until it trains.
-        t2e.Model.LoadTorchWeights(state.Or(TorchTensorSource.Generated((name, shape, _, values) =>
-        {
-            if (name.EndsWith("lora_B.weight", StringComparison.Ordinal))
-            {
-                values.Clear();
-                return;
-            }
-            if (!name.EndsWith("lora_A.weight", StringComparison.Ordinal))
-                throw new InvalidDataException($"The text-to-emotion checkpoint has no tensor '{name}'.");
-            double bound = 1.0 / Math.Sqrt(shape[1]);
-            for (int i = 0; i < values.Length; i++) values[i] = bound * (2 * random.NextDouble() - 1);
-        })));
     }
 
     private static double[][] Rows(double[] values, int width) =>
@@ -136,12 +112,12 @@ public partial class IndexTTS2<T>
 
     /// <summary>Loads the text-to-emotion model's <c>model.safetensors</c> from <paramref name="directory"/> (a
     /// <c>Qwen3ForCausalLM</c> with tied embeddings).</summary>
+    /// <exception cref="NotSupportedException">Always, once the arguments are valid: the model is not available in this
+    /// version.</exception>
     public void LoadTextToEmotion(string directory)
     {
         ThrowIfDisposed();
         if (directory is null) throw new ArgumentNullException(nameof(directory));
-        _options.EmotionModelPath = directory;
-        if (_t2e is null) _ = TextToEmotion();     // builds the model and loads the directory
-        else LoadTextToEmotionState(_t2e, directory);
+        throw NoTextToEmotion();
     }
 }

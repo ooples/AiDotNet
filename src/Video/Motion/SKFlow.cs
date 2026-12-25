@@ -3,6 +3,7 @@ using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Initialization;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
@@ -327,14 +328,15 @@ internal sealed class SuperKernelBlock<T> : ILayerAliasOwner<T>
     internal SuperKernelBlock(int inputs, int outputs, int[] kernels)
     {
         var linear = (IActivationFunction<T>)new IdentityActivation<T>();
+        var init = new TorchDefaultInitializationStrategy<T>();
         int hidden = (int)(1.5 * inputs);
-        _ffn1a = new ConvolutionalLayer<T>(hidden, 1, 1, 0, linear);
-        _ffn1b = new ConvolutionalLayer<T>(inputs, 1, 1, 0, linear);
+        _ffn1a = new ConvolutionalLayer<T>(hidden, 1, 1, 0, linear, init);
+        _ffn1b = new ConvolutionalLayer<T>(inputs, 1, 1, 0, linear, init);
         foreach (int k in kernels)
-            _depthwise.Add(new ConvolutionalLayer<T>(inputs, k, 1, k / 2, linear, groups: inputs));
-        _pointwise = new ConvolutionalLayer<T>(inputs, 1, 1, 0, linear);
-        _ffn2a = new ConvolutionalLayer<T>(hidden, 1, 1, 0, linear);
-        _ffn2b = new ConvolutionalLayer<T>(outputs, 1, 1, 0, linear);
+            _depthwise.Add(new ConvolutionalLayer<T>(inputs, k, 1, k / 2, linear, init, groups: inputs));
+        _pointwise = new ConvolutionalLayer<T>(inputs, 1, 1, 0, linear, init);
+        _ffn2a = new ConvolutionalLayer<T>(hidden, 1, 1, 0, linear, init);
+        _ffn2b = new ConvolutionalLayer<T>(outputs, 1, 1, 0, linear, init);
     }
 
     /// <summary>Parameter order as the reference declares them: the depthwise convs, ffn1 (two convs), pw, ffn2.</summary>

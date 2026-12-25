@@ -8489,10 +8489,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumHeads = 2, VocabSize = 64, MaxSequenceLength = 64, " +
                     "EditHiddenDim = 8, EditNumHeads = 2, EditTokenCount = 2, EditQueryCount = 3, " +
                     "EditHeadLayers = 1, NumDiffusionSteps = 2, MaxGenerationLength = 2, " +
-                    "EnableExpressiveInstructions = false, DropoutRate = 0, Seed = 42 }, " +
-                    "diffusionOptions: new AiDotNet.Models.Options.DiffusionModelOptions<double> { " +
-                    "DefaultInferenceSteps = 2, TrainTimesteps = 1000, BetaStart = 0.00085, BetaEnd = 0.012, " +
-                    "BetaSchedule = AiDotNet.Enums.BetaSchedule.ScaledLinear, Seed = 42 }, " +
+                    "EnableExpressiveInstructions = false, DropoutRate = 0, DefaultInferenceSteps = 2, Seed = 42 }, " +
                     "unet: new AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<double>(" +
                     "inputChannels: 8, outputChannels: 4, baseChannels: 32, channelMultipliers: new[] { 1 }, " +
                     "numResBlocks: 1, attentionResolutions: new[] { 1 }, contextDim: 768, numHeads: 2, inputHeight: 8, seed: 42), " +
@@ -14011,8 +14008,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             else if (model.ClassName == "MemFlow" && model.TypeParameterCount == 1)
             {
                 // Apply the explicit fixture before the parameterless fallback: MemFlow exposes both
-                // constructors, and its production default builds 256x256 frames at 64 features over
-                // 8 layers. The bounded fixture must not be shadowed by that convenient default.
+                // constructors, and its production default runs 15 refinements at 128 features on
+                // 256x256 frames. The bounded fixture must not be shadowed by that convenient default.
                 //
                 // InputDepth stays 6: the two frames are stacked channel-wise and the lazy feature
                 // conv is sized from InputDepth, so 3 would build a single-frame extractor and
@@ -14022,7 +14019,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 64, inputWidth: 64, inputDepth: 6, outputSize: 2), " +
-                    "options: new AiDotNet.Video.Options.MemFlowOptions { NumFeatures = 8, NumLayers = 2 })";
+                    "options: new AiDotNet.Video.Options.MemFlowOptions { NumFeatures = 8, NumIterations = 2 })";
             }
             // These models expose convenient parameterless constructors that intentionally build their
             // paper/default scale. Do not let the generic fallback shadow their explicit CI-smoke branches
@@ -17281,6 +17278,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     // objective, which reads the text.
                     sb.AppendLine("    protected override int[] InputShape => new[] { 8 };");
                     sb.AppendLine("    protected override int[] OutputShape => new[] { 9600 };");
+                    sb.AppendLine("    protected override bool SynthesisNeedsUnavailableText => true;");
                     AppendObjectiveSensitivityProbes(sb, new[]
                     {
                         ("DifferentText_DifferentAudio", false, "constant"),
@@ -17296,6 +17294,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     // training objective, which reads the text.
                     sb.AppendLine("    protected override int[] InputShape => new[] { 8 };");
                     sb.AppendLine("    protected override int[] OutputShape => new[] { 1024 };");
+                    if (model.ClassName == "FishSpeech")
+                        sb.AppendLine("    protected override bool SynthesisNeedsUnavailableText => true;");
                     AppendObjectiveSensitivityProbes(sb, new[]
                     {
                         ("DifferentText_DifferentAudio", false, "constant"),

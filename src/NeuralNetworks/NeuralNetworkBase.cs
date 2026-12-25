@@ -24653,18 +24653,38 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             throw new ArgumentException("Serialized data cannot be empty.", nameof(source));
 
         ModelPersistenceGuard.EnforceBeforeDeserialize();
-        DeserializeInternalUnchecked(source);
-        _ = ModelStateEnvelope.ReadOwned(DeclaredState, source, restoreAfterParameters: true);
-        OnMutableConstructorConfigurationRestored();
-        InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+        ValidateCheckpointBeforeRestore(source);
+        var rebuild = BeginCheckpointGraphRebuild();
+        try
+        {
+            DeserializeInternalUnchecked(source, rebuild?.Prepare);
+            _ = ModelStateEnvelope.ReadOwned(DeclaredState, source, restoreAfterParameters: true);
+            OnMutableConstructorConfigurationRestored();
+            InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+        }
+        catch
+        {
+            rebuild?.Finish(false);
+            throw;
+        }
+        rebuild?.Finish(true);
     }
+
+    /// <summary>Capture the live state before any options are read. Prepare runs once with
+    /// the saved options, before any in-place layer restore. Finish commits the replacement
+    /// or rolls back the whole read, including failures before Prepare or in the final trailer.</summary>
+    private protected virtual (Action Prepare, Action<bool> Finish)? BeginCheckpointGraphRebuild() => null;
+
+    /// <summary>Rejects incompatible files after authorization and before any saved state is applied.
+    /// The standard reader rewinds the payload when validation succeeds.</summary>
+    private protected virtual void ValidateCheckpointBeforeRestore(Stream source) { }
 
     /// <summary>
     /// Internal, non-virtual, no-guard deserialization used by trusted
     /// framework call sites such as <see cref="DeepCopy"/>. Users cannot
     /// call this and cannot override it.
     /// </summary>
-    private void DeserializeInternalUnchecked(Stream payload)
+    private void DeserializeInternalUnchecked(Stream payload, Action? prepareGraph = null)
     {
         long headerLength = SavedNetworkHeader.ReadPrefix(payload);
 
@@ -24679,6 +24699,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var (encoding, mirrorCount, layerCount) = SavedNetworkHeader.ReadDescriptor(Architecture, reader, adopt);
         int architectureLayerMirrorCount = adopt ? mirrorCount : -1;
 
+        prepareGraph?.Invoke();
         // A model that builds its layers on first use builds them first, so the restore reuses (and its own fields
         // keep pointing at) those layer instances instead of a later build appending a second set.
         EnsureParametersReady();
@@ -24732,9 +24753,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             if (paramCount > 0)
             {
                 parametersVector = new Vector<T>(paramCount);
+                var parameterValues = parametersVector.AsWritableSpan();
                 for (int j = 0; j < paramCount; j++)
                 {
-                    parametersVector[j] = ReadParameterValue(reader, encoding);
+                    parameterValues[j] = ReadParameterValue(reader, encoding);
                 }
             }
 
@@ -24743,9 +24765,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             if (extraCount > 0)
             {
                 extraParametersVector = new Vector<T>(extraCount);
+                var extraValues = extraParametersVector.AsWritableSpan();
                 for (int j = 0; j < extraCount; j++)
                 {
-                    extraParametersVector[j] = ReadParameterValue(reader, encoding);
+                    extraValues[j] = ReadParameterValue(reader, encoding);
                 }
             }
 

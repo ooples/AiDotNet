@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using AiDotNet.TextToSpeech.FrontEnd;
 using AiDotNet.Tokenization.Algorithms;
 
 namespace AiDotNet.TextToSpeech.CodecBased;
@@ -35,21 +36,13 @@ internal static class FishSpeechText
     public static ByteLevelBpeTokenizer Load14(string path) =>
         ByteLevelBpeTokenizer.FromJson(File.ReadAllText(path ?? throw new ArgumentNullException(nameof(path))));
 
-    // fish_speech/text/clean.py's SYMBOLS_MAPPING: 1.5 maps only the curly single quotes; 1.4 also maps ellipses and curly
-    // double quotes, drops brackets, dashes, tildes, middle dots and newlines, and turns colons and semicolons into commas.
+    // fish_speech/text/clean.py's SYMBOLS_MAPPING in 1.5: only the curly single quotes.
     private static Dictionary<char, string> Map(params (int Code, string To)[] entries) => entries.ToDictionary(e => (char)e.Code, e => e.To);
 
     private static readonly Dictionary<char, string> Symbols15 = Map((0x2018, "'"), (0x2019, "'"));
 
-    private static readonly Dictionary<char, string> Symbols14 = Map(
-        ('\n', ""), (0x2026, "."), (0x201C, "'"), (0x201D, "'"), (0x2018, "'"), (0x2019, "'"),
-        (0x3010, ""), (0x3011, ""), ('[', ""), (']', ""), (0xFF08, ""), (0xFF09, ""), ('(', ""), (')', ""),
-        (0x30FB, ""), (0x00B7, ""), (0x300C, "'"), (0x300D, "'"), (0x300A, "'"), (0x300B, "'"),
-        (0x2014, ""), (0xFF5E, ""), ('~', ""), (0xFF1A, ","), (0xFF1B, ","), (';', ","), (':', ","));
-
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(1);
     private static readonly Regex Commas = new("[,]{2,}", RegexOptions.None, RegexTimeout);
-    private static readonly Regex PeriodsAndCommas = new("[.,]{2,}", RegexOptions.None, RegexTimeout);
 
     // EMOJI_REGEX's ranges: emoticons, symbols and pictographs, transport and map symbols, regional indicators.
     private static bool IsEmoji(int c) => c is >= 0x1F600 and <= 0x1F64F or >= 0x1F300 and <= 0x1F5FF or >= 0x1F680 and <= 0x1F6FF
@@ -80,19 +73,27 @@ internal static class FishSpeechText
         }
     }
 
-    /// <summary><c>clean_text</c> of the release: stripped, its symbols mapped, emoji removed, and runs of commas (1.4:
-    /// of periods and commas) cut to their first character.</summary>
+    internal static void RequireTextSupport(FishSpeechVersion version)
+    {
+        if (version != FishSpeechVersion.V15)
+            throw UnavailableTextStep.Error("Fish Speech 1.4's text cleaning",
+                "Tokenize the text with the release's own code and pass the ids to Predict, or use Fish Speech 1.5.");
+    }
+
+    /// <summary><c>clean_text</c> of the release: stripped, its symbols mapped, emoji removed, and runs of commas cut
+    /// to their first character.</summary>
+    /// <exception cref="NotSupportedException">The version is 1.4: its text cleaning is not available in this version.</exception>
     public static string Clean(string text, FishSpeechVersion version)
     {
-        var symbols = version == FishSpeechVersion.V15 ? Symbols15 : Symbols14;
+        RequireTextSupport(version);
         var builder = new StringBuilder();
         foreach (var c in PythonStrip(text))
-            if (symbols.TryGetValue(c, out var replacement)) builder.Append(replacement);
+            if (Symbols15.TryGetValue(c, out var replacement)) builder.Append(replacement);
             else builder.Append(c);
         var kept = new StringBuilder();
         foreach (var point in CodePoints(builder.ToString()))
             if (!IsEmoji(char.ConvertToUtf32(point, 0))) kept.Append(point);
-        return (version == FishSpeechVersion.V15 ? Commas : PeriodsAndCommas).Replace(kept.ToString(), m => m.Value.Substring(0, 1));
+        return Commas.Replace(kept.ToString(), m => m.Value.Substring(0, 1));
     }
 
     private static int Utf8Length(string text) => Encoding.UTF8.GetByteCount(text);

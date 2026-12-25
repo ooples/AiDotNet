@@ -458,6 +458,23 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
         }
     }
 
+    // The releases through 0.237.1 returned linear scores. The development branch applied the
+    // inverse link before the seed marker was introduced, without changing the old state keys.
+    private protected void RegisterLegacyPredictionScale(ModelStateRegistry<T> state, string name, Action<bool> restore)
+    {
+        state.StageWhenAbsent(name, keys =>
+        {
+            if (keys is null) return () => restore(true);
+            if (keys.Contains(nameof(UsedSeed))) return () => restore(false);
+
+            bool linear = ((ILegacyGlmOptions)Options).LegacyLinearPrediction ?? throw new InvalidDataException(
+                $"The saved {GetType().Name} does not identify its prediction scale. Set LegacyLinearPrediction " +
+                "on its options before loading. Choose true for the linear score of AiDotNet releases through " +
+                "0.237.1 or false for the mean returned by later development builds.");
+            return () => restore(linear);
+        });
+    }
+
     private byte[] SerializeInternalUnchecked()
     {
         var modelData = new Dictionary<string, object>
@@ -536,12 +553,16 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
         // Restored BEFORE the coefficients below, so a model whose declared state and coefficients
         // describe the same fit ends with the coefficient restore as the last word.
         var declaredState = modelDataObj["DeclaredState"]?.ToObject<string>();
-        if (State.Count > 0)
+        if (string.IsNullOrEmpty(declaredState))
         {
-            // A model with declared state always writes the block. A file without it is read as an empty one, so state
-            // that is required is reported as missing instead of leaving a half-restored model.
-            using var stateStream = new MemoryStream(
-                string.IsNullOrEmpty(declaredState) ? BitConverter.GetBytes(0) : Convert.FromBase64String(declaredState));
+            // A model with declared state always writes the block. Without it, state that is required is reported as
+            // missing instead of leaving a half-restored model, and the rest goes back to its absent value.
+            State.RequireNothingMissing();
+            State.RestoreAbsent(restoreAfterParameters: null);
+        }
+        else if (State.Count > 0)
+        {
+            using var stateStream = new MemoryStream(Convert.FromBase64String(declaredState));
             using var stateReader = new BinaryReader(stateStream, Encoding.UTF8, leaveOpen: true);
             State.ReadAll(stateReader);
         }
@@ -822,6 +843,18 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
     /// </remarks>
     public virtual IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
+        // Fitted basis functions can depend on buffers such as the spline boundaries.
+        // A new instance has neither those buffers nor their layout.
+        if (Coefficients.Length > 0 && AdditionalParameterRegistry.HasComponents)
+        {
+            var copy = (RegressionBase<T>)Clone();
+            if (parameters.Length == ExpectedParameterCount)
+                copy.SetCoreParameters(parameters);
+            else
+                copy.SetParameters(parameters);
+            return copy;
+        }
+
         // Handle untrained models: if Coefficients are empty, infer coefficient count from parameters
         int coefficientCount = Coefficients.Length;
         if (coefficientCount == 0)
@@ -1345,7 +1378,13 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
             throw new ArgumentException($"Expected {ParameterCount} gradients, but got {gradients.Length}", nameof(gradients));
         }
 
-        // Get current parameters
+        // ComputeGradients returns only coefficients and the optional intercept.
+        // A step must leave the fitted buffers in the registry intact.
+        if (AdditionalParameterRegistry.HasComponents)
+        {
+            SetCoreParameters(Engine.Subtract(GetCoreParameters(), Engine.Multiply(gradients, learningRate)));
+            return;
+        }
         var currentParams = GetParameters();
 
         // Apply gradient descent: params = params - learningRate * gradients
