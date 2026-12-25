@@ -196,6 +196,8 @@ internal sealed class CompiledNeuralPredictor<T>
         // Request-pool workers don't inherit the thread-static codec options set on the builder thread.
         _config.ApplyToTensorCodec();
 
+        // A network that predicts uncompiled goes through its own Predict, which runs large inputs in batches itself.
+        if (PredictsUncompiled()) return new[] { EagerPredict(_model, input) };
         // Many rows run in batches, as in the model's own Predict: a plan holds every layer's output for its input shape.
         if (inputs.Length == 1 && _model.PredictionBatchRows(input) is int rows)
             return [NeuralNetworkBase<T>.PredictBatches(input, rows, batch => PredictInOnePass([batch])[0])];
