@@ -41,6 +41,9 @@ namespace AiDotNet.Classification.Meta;
 /// - Risk of overfitting if not using cross-validation
 /// - Computationally expensive
 /// </para>
+/// <para><b>Privacy:</b> a saved file contains the base classifiers and what each of them saves. The default ones include
+/// <see cref="Neighbors.KNeighborsClassifier{T}"/>, which compares new rows with the training rows, so the file then
+/// contains all training rows. Choose other base classifiers if the file must not contain them.</para>
 /// </remarks>
 /// <example>
 /// <code>
