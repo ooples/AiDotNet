@@ -131,7 +131,11 @@ public class CombinedDetectorScoresTests
         writer.Write(new byte[sizeof(double) * 5]);
 
         int entries = reader.ReadInt32();
-        writer.Write(entries - 1);
+        writer.Write(entries);
+        // Earlier versions saved this flag of the base class, which must not affect how the file is read
+        writer.Write("AnomalyDetectorBase._skipsParameters");
+        writer.Write(1);
+        writer.Write(false);
         int dropped = 0;
         for (int i = 0; i < entries; i++)
         {

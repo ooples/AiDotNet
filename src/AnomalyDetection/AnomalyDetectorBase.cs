@@ -153,9 +153,12 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
         _threshold = NumOps.FromDouble(threshold + Math.Abs(threshold) * (typeof(T) == typeof(double) ? 1e-12 : 1e-6));
     }
 
+    // Not saved: the entry of an older file would switch it off before the parameter vector is reached.
+    [AiDotNet.Attributes.Scratch]
     private bool _skipsParameters;
 
     /// <summary>The parameter vector of an older file that was left out, while <see cref="AdoptOldFile"/> runs.</summary>
+    [AiDotNet.Attributes.Scratch]
     private protected Vector<T>? OldParameters { get; private set; }
 
     /// <inheritdoc/>
@@ -177,6 +180,7 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// Whether the file being loaded was written by a release up to 0.237.1, where some detectors labelled rows by another
     /// cut-off than their threshold.
     /// </summary>
+    [AiDotNet.Attributes.Scratch]
     private protected bool LoadedFromRelease { get; private set; }
 
     /// <summary>The scoring version of the file being loaded, for state that older files lack.</summary>
@@ -213,13 +217,15 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
             LoadedScoringVersion = version;
         }
 
-        bool isOld = LoadedScoringVersion < ScoringVersion;
+        // Reading the file replaces the property by the one saved in it.
+        int fileVersion = LoadedScoringVersion;
+        bool isOld = fileVersion < ScoringVersion;
         _skipsParameters = replaced is not null || (isOld && ReadsOldFilesByName);
         try
         {
             base.Deserialize(data!);
             if (replaced is not null) AdoptReplacedFile();
-            else if (isOld) AdoptOldFile(LoadedScoringVersion);
+            else if (isOld) AdoptOldFile(fileVersion);
         }
         finally
         {
