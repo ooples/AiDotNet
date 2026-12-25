@@ -24,12 +24,14 @@ public class MiniGPT4Options : InstructionTunedVLMOptions
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
+        ArchitectureType = other.ArchitectureType;
         ImageMean = other.ImageMean;
         ImageStd = other.ImageStd;
         ModelPath = other.ModelPath;
         OnnxOptions = other.OnnxOptions;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
+        InstructionArchitectureType = other.InstructionArchitectureType;
         ProjectionDim = other.ProjectionDim;
         LanguageModelName = other.LanguageModelName;
         MaxVisualTokens = other.MaxVisualTokens;
@@ -43,6 +45,7 @@ public class MiniGPT4Options : InstructionTunedVLMOptions
     /// <summary>Initializes a new instance with default values.</summary>
     public MiniGPT4Options()
     {
+        InstructionArchitectureType = InstructionTunedArchitectureType.QFormerProjection;
         VisionDim = 1408;
         DecoderDim = 4096;
         NumVisionLayers = 39;

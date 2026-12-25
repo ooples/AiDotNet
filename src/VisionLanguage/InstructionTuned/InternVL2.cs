@@ -257,7 +257,8 @@ public partial class InternVL2<T> : VisionLanguageModelBase<T>, IInstructionTune
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "InternVL2";
-        m.AdditionalInfo["InstructionType"] = nameof(AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType.MLPProjection);
+        m.AdditionalInfo["InstructionType"] = ReportedArchitectureType(
+            AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType.MLPProjection, _options.InstructionArchitectureType);
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         m.AdditionalInfo["DynamicResolution"] = _options.EnableDynamicResolution.ToString();
         return m;

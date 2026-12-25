@@ -24,12 +24,14 @@ public class Cambrian1Options : InstructionTunedVLMOptions
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
+        ArchitectureType = other.ArchitectureType;
         ImageMean = other.ImageMean;
         ImageStd = other.ImageStd;
         ModelPath = other.ModelPath;
         OnnxOptions = other.OnnxOptions;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
+        InstructionArchitectureType = other.InstructionArchitectureType;
         ProjectionDim = other.ProjectionDim;
         LanguageModelName = other.LanguageModelName;
         MaxVisualTokens = other.MaxVisualTokens;
@@ -41,6 +43,7 @@ public class Cambrian1Options : InstructionTunedVLMOptions
     /// <summary>Initializes a new instance with default values.</summary>
     public Cambrian1Options()
     {
+        InstructionArchitectureType = InstructionTunedArchitectureType.MLPProjection;
         VisionDim = 1024;
         DecoderDim = 4096;
         ProjectionDim = 4096;

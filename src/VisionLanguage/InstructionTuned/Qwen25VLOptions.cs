@@ -24,12 +24,14 @@ public class Qwen25VLOptions : InstructionTunedVLMOptions
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
+        ArchitectureType = other.ArchitectureType;
         ImageMean = other.ImageMean;
         ImageStd = other.ImageStd;
         ModelPath = other.ModelPath;
         OnnxOptions = other.OnnxOptions;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
+        InstructionArchitectureType = other.InstructionArchitectureType;
         ProjectionDim = other.ProjectionDim;
         LanguageModelName = other.LanguageModelName;
         MaxVisualTokens = other.MaxVisualTokens;
@@ -43,6 +45,7 @@ public class Qwen25VLOptions : InstructionTunedVLMOptions
     /// <summary>Initializes a new instance with default values.</summary>
     public Qwen25VLOptions()
     {
+        InstructionArchitectureType = InstructionTunedArchitectureType.CrossAttentionResampler;
         VisionDim = 1152;
         DecoderDim = 3584;
         NumVisionLayers = 32;

@@ -247,6 +247,15 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
         + "The ONNX constructor runs an exported model.");
 
     /// <summary>
+    /// The architecture type a model's metadata states: <paramref name="builtIn"/> for the layers the model builds itself,
+    /// which no option changes, and the <paramref name="configured"/> option for a caller's own layers or ONNX graph, which
+    /// only the caller can describe.
+    /// </summary>
+    private protected string ReportedArchitectureType<TArchitecture>(TArchitecture builtIn, TArchitecture configured)
+        where TArchitecture : struct, Enum
+        => (IsOnnxMode || Architecture.Layers is { Count: > 0 } ? configured : builtIn).ToString();
+
+    /// <summary>
     /// The options of a model with a two-layer MLP connector, whose <c>ProjectionDim</c> sets that connector's hidden width;
     /// null for every other model.
     /// </summary>

@@ -24,6 +24,7 @@ public class CoCaOptions : GenerativeVLMOptions
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
+        ArchitectureType = other.ArchitectureType;
         ImageMean = other.ImageMean;
         ImageStd = other.ImageStd;
         ModelPath = other.ModelPath;
@@ -37,6 +38,7 @@ public class CoCaOptions : GenerativeVLMOptions
     /// <summary>Initializes a new instance with default values.</summary>
     public CoCaOptions()
     {
+        ArchitectureType = GenerativeArchitectureType.EncoderDecoder;
         VisionDim = 1024;
         DecoderDim = 1024;
         NumVisionLayers = 24;

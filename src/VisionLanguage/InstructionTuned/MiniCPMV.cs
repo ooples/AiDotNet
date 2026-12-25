@@ -240,7 +240,8 @@ public partial class MiniCPMV<T> : VisionLanguageModelBase<T>, IInstructionTuned
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "MiniCPM-V";
-        m.AdditionalInfo["InstructionType"] = nameof(AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType.MLPProjection);
+        m.AdditionalInfo["InstructionType"] = ReportedArchitectureType(
+            AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType.MLPProjection, _options.InstructionArchitectureType);
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         return m;
     }

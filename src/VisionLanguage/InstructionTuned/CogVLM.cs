@@ -272,7 +272,8 @@ public partial class CogVLM<T> : VisionLanguageModelBase<T>, IInstructionTunedVL
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "CogVLM";
-        m.AdditionalInfo["InstructionType"] = nameof(AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType.VisualExpert);
+        m.AdditionalInfo["InstructionType"] = ReportedArchitectureType(
+            AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType.VisualExpert, _options.InstructionArchitectureType);
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         m.AdditionalInfo["VisualExpertDim"] = _options.VisualExpertDim.ToString();
         return m;

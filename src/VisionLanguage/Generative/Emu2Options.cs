@@ -24,6 +24,7 @@ public class Emu2Options : GenerativeVLMOptions
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
+        ArchitectureType = other.ArchitectureType;
         ImageMean = other.ImageMean;
         ImageStd = other.ImageStd;
         ModelPath = other.ModelPath;
@@ -37,6 +38,7 @@ public class Emu2Options : GenerativeVLMOptions
     /// <summary>Initializes a new instance with default values.</summary>
     public Emu2Options()
     {
+        ArchitectureType = GenerativeArchitectureType.UnifiedGeneration;
         VisionDim = 1408;
         DecoderDim = 5120;
         NumVisionLayers = 39;
