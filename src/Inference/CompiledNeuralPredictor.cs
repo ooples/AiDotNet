@@ -428,6 +428,93 @@ internal sealed class CompiledNeuralPredictor<T>
         _programBinding = binding;
     }
 
+    /// <summary>
+    /// Traces the network's forward. To find the axes that may vary, the tracer also runs it on inputs of other sizes; a
+    /// layer that sizes itself on its input can answer such a run by drawing new weights. Then the network gets its own
+    /// weights back and the result is null: the next trace runs at <paramref name="example"/>'s size alone.
+    /// </summary>
+    private TensorProgram? TraceKeepingWeights(Tensor<T> example, AiDotNet.Tensors.Engines.Export.TraceOptions options)
+    {
+        if (_replacesWeightsForOtherSizes) options.InferDynamicDimensions = false;
+        int[] size = example.Shape.ToArray();
+        (string Id, Tensor<T> Tensor)[]? own = null;
+        IReadOnlyList<Tensor<T>> buffers = Array.Empty<Tensor<T>>();
+        bool replaced = false;
+        TensorProgram? program = null;
+        try
+        {
+            program = TensorProgram.Trace(x =>
+            {
+                bool otherSize = !x.Shape.ToArray().SequenceEqual(size);
+                if (otherSize && replaced) throw new InvalidOperationException("the network replaces its weights for another input size.");
+                try
+                {
+                    return CaptureCompatiblePredict(_model, x);
+                }
+                finally
+                {
+                    // The first run, at the example's size, may be the one that creates the weights.
+                    if (!otherSize && own is null)
+                    {
+                        own = CurrentWeights();
+                        buffers = _model.CollectRegisteredBuffers();
+                    }
+                    else if (otherSize && own is not null) replaced |= !SameTensors(own, CurrentWeights());
+                }
+            }, example.Clone(), options);
+        }
+        catch (Exception) when (replaced)
+        {
+            // Restored below, and traced again.
+        }
+
+        if (!replaced || own is null)
+            return program ?? throw new InvalidOperationException("the network could not be traced.");
+
+        _replacesWeightsForOtherSizes = true;
+        RestoreWeights(own, buffers, example);
+        return null;
+    }
+
+    private bool _replacesWeightsForOtherSizes;
+
+    private (string Id, Tensor<T> Tensor)[] CurrentWeights()
+        => _model.GetParameterStateChunks().Select(chunk => (chunk.StableId, chunk.Tensor)).ToArray();
+
+    private static bool SameTensors((string Id, Tensor<T> Tensor)[] left, (string Id, Tensor<T> Tensor)[] right)
+    {
+        bool same = left.Length == right.Length;
+        for (int i = 0; same && i < left.Length; i++) same = ReferenceEquals(left[i].Tensor, right[i].Tensor);
+        return same;
+    }
+
+    private void RestoreWeights((string Id, Tensor<T> Tensor)[] own, IReadOnlyList<Tensor<T>> buffers, Tensor<T> example)
+    {
+        // An input of the example's size makes the network build its layers for that size again.
+        CaptureCompatiblePredict(_model, example);
+        var current = CurrentWeights().ToDictionary(weight => weight.Id, weight => weight.Tensor, StringComparer.Ordinal);
+        foreach (var (id, tensor) in own)
+        {
+            if (!current.TryGetValue(id, out var target) || !target.Shape.ToArray().SequenceEqual(tensor.Shape.ToArray()))
+            {
+                throw new WeightsLostException(
+                    $"{_model.GetType().Name} replaced its weights while it was compiled and they cannot be put back. " +
+                    "Load the model again and switch compilation off for it (JitCompilationConfig.Disabled).");
+            }
+            if (!ReferenceEquals(target, tensor)) AiDotNetEngine.Current.TensorCopy(tensor.Contiguous(), target);
+        }
+        var currentBuffers = _model.CollectRegisteredBuffers();
+        for (int i = 0; i < Math.Min(buffers.Count, currentBuffers.Count); i++)
+        {
+            if (!ReferenceEquals(currentBuffers[i], buffers[i]) && currentBuffers[i].Shape.ToArray().SequenceEqual(buffers[i].Shape.ToArray()))
+                AiDotNetEngine.Current.TensorCopy(buffers[i].Contiguous(), currentBuffers[i]);
+        }
+        _model.WeightsWrittenInPlace();
+    }
+
+    // Not one of the exceptions a failed trace is allowed to end with: predicting on would answer from random weights.
+    private sealed class WeightsLostException(string message) : Exception(message);
+
     private bool TryTrace(Tensor<T> example, bool allowDerivedCaches = false)
     {
         try
@@ -448,8 +535,9 @@ internal sealed class CompiledNeuralPredictor<T>
                 var chunks = _model.GetParameterStateChunks().ToList();
                 var names = new Dictionary<object, string>(ReferenceComparer.Instance);
                 foreach (var chunk in chunks) names[chunk.Tensor] = chunk.StableId;
-                program = TensorProgram.Trace(x => CaptureCompatiblePredict(_model, x), example.Clone(),
-                    new AiDotNet.Tensors.Engines.Export.TraceOptions { Parameters = chunks.Select(c => (object)c.Tensor), Names = names });
+                if (TraceKeepingWeights(example, new AiDotNet.Tensors.Engines.Export.TraceOptions { Parameters = chunks.Select(c => (object)c.Tensor), Names = names }) is not { } made)
+                    continue;
+                program = made;
                 bool stable = structure == _model.LayerStructureVersion
                               && epoch == AiDotNet.NeuralNetworks.Layers.LayerBase<T>.ParameterSurfaceEpoch;
                 if (stable || ++attempt >= 2) break;

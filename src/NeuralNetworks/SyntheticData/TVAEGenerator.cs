@@ -347,7 +347,7 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
     {
         // The row width is the last axis: a training batch is [batch, width].
         int width = input.Rank == 0 ? input.Length : input.Shape[input.Rank - 1];
-        if (!IsFitted && width != _dataWidth)
+        if (!IsFitted && MustBuildForWidth(_dataWidth, width))
         {
             _dataWidth = width;
             BuildFromConstructionSequence(() => RebuildLayersWithActualDimensions(_dataWidth));

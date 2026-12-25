@@ -25075,6 +25075,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
 
         rebuild?.Finish(true);
+        MarkWeightsInUse();
         OnDeserialized();
     }
 
@@ -25612,7 +25613,27 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // resident GPU buffers must never survive a bulk restore.
         InvalidateWeightCachesAfterSuccessfulWeightUpdate();
         // A load that can still be rolled back drops the old weights' training state once it has succeeded.
-        if (rollback is null) OnDeserialized();
+        if (rollback is null)
+        {
+            MarkWeightsInUse();
+            OnDeserialized();
+        }
+    }
+
+    /// <summary>Tells the network that its weight tensors were written from outside, so nothing derived from them is reused.</summary>
+    internal void WeightsWrittenInPlace() => InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+
+    // The layers hold weights someone gave them, so none may draw them again for another input width.
+    private void MarkWeightsInUse()
+    {
+        foreach (var layer in _layers) Mark(layer);
+
+        static void Mark(ILayer<T> layer)
+        {
+            if (layer is not Layers.LayerBase<T> known) return;
+            known.WeightsInUse = true;
+            foreach (var inner in known.GetSubLayers()) Mark(inner);
+        }
     }
 
     /// <summary>
@@ -28001,6 +28022,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             return;
 
         dstBase.RandomSeed = srcBase.RandomSeed;
+        // A copy of a model that was never used may still size itself on its first input, as the model itself may.
+        dstBase.WeightsInUse = srcBase.WeightsInUse;
 
         var srcSubs = srcBase.GetSubLayers();
         var dstSubs = dstBase.GetSubLayers();
@@ -28916,6 +28939,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // collected-parameter cache + CompiledTapeTrainingStep's compiled
         // plans). Without invalidating the tape side, the next training step
         // would replay against parameters that no longer exist.
+        MarkWeightsInUse();
         InvalidateCachesAfterParameterWrite();
     }
 

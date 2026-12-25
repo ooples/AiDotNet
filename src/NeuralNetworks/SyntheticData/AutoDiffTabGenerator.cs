@@ -287,7 +287,7 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
     {
         // Sized from the feature (last) axis: a [batch, width] input is batch rows of width features.
         int width = SyntheticTensorOps<T>.FeatureCount(input);
-        if (!_usingCustomLayers && !IsFitted && width > 0 && width != _dataWidth)
+        if (!_usingCustomLayers && !IsFitted && MustBuildForWidth(_dataWidth, width))
         {
             _dataWidth = width;
             int teDim = _options.TimestepEmbeddingDimension;
