@@ -242,7 +242,7 @@ internal static class ModelTypeRegistry
     }
 
     /// <summary>
-    /// Creates the instance a saved payload is restored into: a network the way its file says it was constructed,
+    /// Creates the instance a saved payload is restored into: a network or agent the way its file says it was constructed,
     /// anything else as <see cref="CreateInstance{T}(Type)"/> does.
     /// </summary>
     /// <exception cref="InvalidOperationException">The network was built with something a file cannot hold.</exception>
@@ -254,7 +254,8 @@ internal static class ModelTypeRegistry
         var type = openGenericType.IsGenericTypeDefinition && openGenericType.GetGenericArguments().Length == 1
             ? openGenericType.MakeGenericType(typeof(T))
             : openGenericType;
-        if (!typeof(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>).IsAssignableFrom(type)
+        if (!(typeof(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>).IsAssignableFrom(type)
+                || typeof(AiDotNet.ReinforcementLearning.Agents.ReinforcementLearningAgentBase<T>).IsAssignableFrom(type))
             || FindFactory(openGenericType) is not null
             || AiDotNet.Models.ModelStateEnvelope.FindEntry(payload, AiDotNet.Models.ModelStateEnvelope.ConstructionEntry) is not { } record)
         {

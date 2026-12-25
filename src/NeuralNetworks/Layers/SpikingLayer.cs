@@ -212,49 +212,6 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
     private Tensor<T> _bias;
 
     /// <summary>
-    /// Accumulated gradients for weight updates during training.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This tensor stores the accumulated gradients for the weight parameters during training.
-    /// Shape: [inputSize, outputSize]. These gradients indicate how to adjust the weights to
-    /// improve the network's performance.
-    /// </para>
-    /// <para><b>For Beginners:</b> This tracks how the weights should change during training.
-    ///
-    /// During training:
-    /// - The network figures out which direction to adjust each weight
-    /// - These adjustments are stored in the weight gradients
-    /// - After processing a batch of examples, the weights are updated using these gradients
-    ///
-    /// This helps the network gradually improve its performance on the given task.
-    /// </para>
-    /// </remarks>
-    [AiDotNet.Attributes.TrainableParameter]
-    private Tensor<T> _weightGradients;
-
-    /// <summary>
-    /// Accumulated gradients for bias updates during training.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This tensor stores the accumulated gradients for the bias parameters during training.
-    /// Shape: [outputSize]. These gradients indicate how to adjust the biases to improve the
-    /// network's performance.
-    /// </para>
-    /// <para><b>For Beginners:</b> This tracks how the biases should change during training.
-    ///
-    /// Similar to weight gradients, these values show:
-    /// - Which direction to adjust each bias value
-    /// - How much to adjust it
-    ///
-    /// The network uses these gradients to update the biases after processing a batch of examples.
-    /// </para>
-    /// </remarks>
-    [AiDotNet.Attributes.TrainableParameter]
-    private Tensor<T> _biasGradients;
-
-    /// <summary>
     /// Stores the original input shape for any-rank tensor support.
     /// </summary>
     private int[]? _originalInputShape;
@@ -343,7 +300,7 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
     /// This is only used when _neuronType is Izhikevich.
     /// </para>
     /// </remarks>
-    [AiDotNet.Attributes.TrainableParameter]
+    [AiDotNet.Attributes.Buffer]
     private Tensor<T>? _recoveryVariable;
 
     /// <summary>
@@ -660,7 +617,7 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
     public SpikingLayer(
         [LayerState] int inputSize,
         [LayerState] int outputSize,
-        SpikingNeuronType neuronType = SpikingNeuronType.LeakyIntegrateAndFire,
+        [LayerState] SpikingNeuronType neuronType = SpikingNeuronType.LeakyIntegrateAndFire,
         [LayerState] double tau = 10.0,
         [LayerState] double refractoryPeriod = 2.0)
         : base([inputSize], [outputSize])
@@ -690,12 +647,6 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
 
         _bias = new Tensor<T>([outputSize]);
         _bias.Fill(NumOps.Zero);
-
-        // Initialize gradient accumulators as Tensor<T>
-        _weightGradients = new Tensor<T>([inputSize, outputSize]);
-        _weightGradients.Fill(NumOps.Zero);
-        _biasGradients = new Tensor<T>([outputSize]);
-        _biasGradients.Fill(NumOps.Zero);
 
         // Initialize neuron state variables as Tensor<T>
         _membranePotential = new Tensor<T>([outputSize]);
@@ -890,6 +841,36 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
     }
 
     /// <summary>
+    /// Writes a new value into a state tensor. The tensor itself stays: it is a registered buffer, and what saves and
+    /// restores the state of a step (the check of a compiled step, for one) holds on to it. A forward that is not a
+    /// training step, such as the one that sizes lazy layers, leaves the state alone.
+    /// </summary>
+    private void Store(Tensor<T> state, Tensor<T> value)
+    {
+        if (AiDotNet.Training.CompiledStepRandom<T>.InNonStepForward) return;
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        // Not TensorCopy: a compiled plan does not repeat it, and every replayed step would start from the same state.
+        Engine.TensorMultiplyScalarInPlace(state, NumOps.Zero);
+        Engine.TensorAddInPlace(state, value._shape.SequenceEqual(state._shape) ? value : Engine.Reshape(value, state._shape));
+        state.IncrementVersion();
+        Engine.InvalidatePersistentTensor(state);
+    }
+
+    /// <summary>The value a state tensor has now, in a tensor that <see cref="Store"/> does not change.</summary>
+    private Tensor<T> Current(Tensor<T> state)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return Engine.TensorMultiplyScalar(state, NumOps.One);
+    }
+
+    private void Fill(Tensor<T> state, double value)
+    {
+        state.Fill(NumOps.FromDouble(value));
+        state.IncrementVersion();
+        Engine.InvalidatePersistentTensor(state);
+    }
+
+    /// <summary>
     /// Updates the state of Leaky Integrate-and-Fire neurons.
     /// </summary>
     /// <param name="current">The input current to each neuron.</param>
@@ -920,7 +901,7 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
     {
         // Decay membrane potential using Engine operations
         T decayFactor = NumOps.Subtract(NumOps.One, NumOps.Divide(NumOps.One, _tau));
-        _membranePotential = Engine.TensorMultiplyScalar(_membranePotential, decayFactor);
+        var potential = Engine.TensorMultiplyScalar(Current(_membranePotential), decayFactor);
 
         // Cache ones/zeros tensors to avoid per-call allocation (hot loop)
         if (_cachedOnes == null || _cachedOnes.Length != _membranePotential.Length)
@@ -932,33 +913,37 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
             _cachedZeros = new Tensor<T>([_membranePotential.Length]);
         }
 
+        var countdown = Current(_refractoryCountdown);
+
         // Create mask for neurons not in refractory period
-        var notInRefractoryMask = Engine.TensorLessThan(_refractoryCountdown, NumOps.FromDouble(0.001));
+        var notInRefractoryMask = Engine.TensorLessThan(countdown, NumOps.FromDouble(0.001));
         var inRefractoryMask = Engine.TensorSubtract(_cachedOnes, notInRefractoryMask);
 
         // Apply current to neurons not in refractory period
         var currentMasked = Engine.TensorMultiply(current, notInRefractoryMask);
-        _membranePotential = Engine.TensorAdd(_membranePotential, currentMasked);
+        potential = Engine.TensorAdd(potential, currentMasked);
 
         // Decrement refractory countdown for neurons in refractory
         var refractoryDecrement = Engine.TensorMultiply(_cachedOnes, inRefractoryMask);
-        _refractoryCountdown = Engine.TensorSubtract(_refractoryCountdown, refractoryDecrement);
+        countdown = Engine.TensorSubtract(countdown, refractoryDecrement);
 
         // Generate spikes: where membrane potential >= threshold
         // Threshold calibrated for typical input magnitudes from Dense layers
-        _spikes = Engine.TensorGreaterThan(_membranePotential, NumOps.Subtract(_threshold, NumOps.FromDouble(0.0001)));
+        var fired = Engine.TensorGreaterThan(potential, NumOps.Subtract(_threshold, NumOps.FromDouble(0.0001)));
+        var spikes = WithSurrogateGradient(fired, Engine.TensorSubtractScalar(potential, _threshold));
 
         // Reset membrane potential where spikes occurred
-        var resetMask = Engine.TensorSubtract(_cachedOnes, _spikes);
-        _membranePotential = Engine.TensorMultiply(_membranePotential, resetMask);
+        var resetMask = Engine.TensorSubtract(_cachedOnes, fired);
+        Store(_spikes, fired);
+        Store(_membranePotential, Engine.TensorMultiply(potential, resetMask));
 
         // Set refractory countdown where spikes occurred
-        var refractorySet = Engine.TensorMultiplyScalar(_spikes, _refractoryPeriod);
-        _refractoryCountdown = Engine.TensorAdd(
-            Engine.TensorMultiply(_refractoryCountdown, resetMask),
-            refractorySet);
+        var refractorySet = Engine.TensorMultiplyScalar(fired, _refractoryPeriod);
+        Store(_refractoryCountdown, Engine.TensorAdd(
+            Engine.TensorMultiply(countdown, resetMask),
+            refractorySet));
 
-        return _spikes;
+        return spikes;
     }
 
     /// <summary>
@@ -998,32 +983,36 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
             _cachedOnes = Tensor<T>.CreateDefault([_membranePotential.Length], NumOps.One);
         }
 
+        var countdown = Current(_refractoryCountdown);
+
         // Create mask for neurons not in refractory period
-        var notInRefractoryMask = Engine.TensorLessThan(_refractoryCountdown, NumOps.FromDouble(0.001));
+        var notInRefractoryMask = Engine.TensorLessThan(countdown, NumOps.FromDouble(0.001));
         var inRefractoryMask = Engine.TensorSubtract(_cachedOnes, notInRefractoryMask);
 
         // Add current to neurons not in refractory
         var currentMasked = Engine.TensorMultiply(current, notInRefractoryMask);
-        _membranePotential = Engine.TensorAdd(_membranePotential, currentMasked);
+        var potential = Engine.TensorAdd(Current(_membranePotential), currentMasked);
 
         // Decrement refractory countdown
         var refractoryDecrement = Engine.TensorMultiply(_cachedOnes, inRefractoryMask);
-        _refractoryCountdown = Engine.TensorSubtract(_refractoryCountdown, refractoryDecrement);
+        countdown = Engine.TensorSubtract(countdown, refractoryDecrement);
 
         // Generate spikes where membrane potential >= 1.0
-        _spikes = Engine.TensorGreaterThan(_membranePotential, NumOps.Subtract(_threshold, NumOps.FromDouble(0.0001)));
+        var fired = Engine.TensorGreaterThan(potential, NumOps.Subtract(_threshold, NumOps.FromDouble(0.0001)));
+        var spikes = WithSurrogateGradient(fired, Engine.TensorSubtractScalar(potential, _threshold));
 
         // Reset membrane potential where spikes occurred
-        var resetMask = Engine.TensorSubtract(_cachedOnes, _spikes);
-        _membranePotential = Engine.TensorMultiply(_membranePotential, resetMask);
+        var resetMask = Engine.TensorSubtract(_cachedOnes, fired);
+        Store(_spikes, fired);
+        Store(_membranePotential, Engine.TensorMultiply(potential, resetMask));
 
         // Set refractory countdown where spikes occurred
-        var refractorySet = Engine.TensorMultiplyScalar(_spikes, _refractoryPeriod);
-        _refractoryCountdown = Engine.TensorAdd(
-            Engine.TensorMultiply(_refractoryCountdown, resetMask),
-            refractorySet);
+        var refractorySet = Engine.TensorMultiplyScalar(fired, _refractoryPeriod);
+        Store(_refractoryCountdown, Engine.TensorAdd(
+            Engine.TensorMultiply(countdown, resetMask),
+            refractorySet));
 
-        return _spikes;
+        return spikes;
     }
 
     /// <summary>
@@ -1063,11 +1052,12 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
         //   v' = v + 0.04 v^2 + 5 v + 140 - u + I,   u' = u + a (b v - u)   (both from the old v, u)
         //   spike where v' >= 30: v' <- c, u' <- u' + d.
         // The state was written element by element (off the gradient tape), so it stays off the tape.
+        Tensor<T> marginWithoutInput, fired;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
             var shape = _membranePotential._shape;
-            var v = _membranePotential;
-            var u = _recoveryVariable;
+            var v = Current(_membranePotential);
+            var u = Current(_recoveryVariable);
             var input = Engine.Reshape(current, shape);
 
             // 0.04 v^2 as (0.04 v) * v, the reference's evaluation order: scaling first keeps the term finite
@@ -1084,16 +1074,19 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
 
             var thirty = new Tensor<T>(shape);
             thirty.Fill(NumOps.FromDouble(30.0));
-            var spikes = Engine.TensorGreaterEqual(vNext, thirty);
+            fired = Engine.TensorGreaterEqual(vNext, thirty);
             var reset = new Tensor<T>(shape);
             reset.Fill(_c);
 
-            _membranePotential = Engine.TensorWhere(spikes, reset, vNext);
-            _recoveryVariable = Engine.TensorWhere(spikes, Engine.TensorAddScalar(uNext, _d), uNext);
-            _spikes = spikes;
+            Store(_membranePotential, Engine.TensorWhere(fired, reset, vNext));
+            Store(_recoveryVariable, Engine.TensorWhere(fired, Engine.TensorAddScalar(uNext, _d), uNext));
+            Store(_spikes, fired);
+            marginWithoutInput = Engine.Reshape(
+                Engine.TensorSubtract(Engine.TensorSubtract(vNext, thirty), input), current._shape);
         }
 
-        return _spikes;
+        // The potential is linear in the input current of its own step, which is what the weights are trained through.
+        return WithSurrogateGradient(fired, Engine.TensorAdd(current, marginWithoutInput));
     }
 
     /// <summary>
@@ -1143,10 +1136,8 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
         T spikeThreshold = NumOps.FromDouble(-1e-10); // Small negative for >= 0 check
 
         // Flatten tensors for vectorized operations
-        var vFlat = _membranePotential.Length == _membranePotential.Shape[0]
-            ? _membranePotential : _membranePotential.Reshape([_membranePotential.Length]);
-        var wFlat = _adaptationVariable.Length == _adaptationVariable.Shape[0]
-            ? _adaptationVariable : _adaptationVariable.Reshape([_adaptationVariable.Length]);
+        var vFlat = Current(_membranePotential).Reshape([_membranePotential.Length]);
+        var wFlat = Current(_adaptationVariable).Reshape([_adaptationVariable.Length]);
         var iFlat = current.Length == current.Shape[0]
             ? current : current.Reshape([current.Length]);
 
@@ -1193,11 +1184,12 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
         Engine.TensorFill(spikesZero, zero);
 
         // Apply conditional updates using TensorWhere
-        _membranePotential = Engine.TensorWhere(spikeCondition, vResetTensor, vNew);
-        _adaptationVariable = Engine.TensorWhere(spikeCondition, wSpiked, wNew);
-        _spikes = Engine.TensorWhere(spikeCondition, spikesOne, spikesZero);
+        var fired = Engine.TensorWhere(spikeCondition, spikesOne, spikesZero);
+        Store(_membranePotential, Engine.TensorWhere(spikeCondition, vResetTensor, vNew));
+        Store(_adaptationVariable, Engine.TensorWhere(spikeCondition, wSpiked, wNew));
+        Store(_spikes, fired);
 
-        return _spikes;
+        return WithSurrogateGradient(fired, vNew);
     }
 
     /// <summary>
@@ -1244,14 +1236,10 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
 
         // Flatten tensors for vectorized operations
         int len = _membranePotential.Length;
-        var vFlat = _membranePotential.Length == _membranePotential.Shape[0]
-            ? _membranePotential : _membranePotential.Reshape([len]);
-        var nFlat = _nGate.Length == _nGate.Shape[0]
-            ? _nGate : _nGate.Reshape([len]);
-        var mFlat = _mGate.Length == _mGate.Shape[0]
-            ? _mGate : _mGate.Reshape([len]);
-        var hFlat = _hGate.Length == _hGate.Shape[0]
-            ? _hGate : _hGate.Reshape([len]);
+        var vFlat = Current(_membranePotential).Reshape([len]);
+        var nFlat = Current(_nGate).Reshape([len]);
+        var mFlat = Current(_mGate).Reshape([len]);
+        var hFlat = Current(_hGate).Reshape([len]);
         var iFlat = current.Length == current.Shape[0]
             ? current : current.Reshape([len]);
 
@@ -1361,16 +1349,33 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
         var belowReset = Engine.TensorLessThan(vNew, resetThresholdTensor);
 
         // Apply spike logic: set spike if above zero, clear if below reset
-        var newSpikes = Engine.TensorWhere(aboveZero, spikesOneTensor, _spikes);
-        _spikes = Engine.TensorWhere(belowReset, spikesZeroTensor, newSpikes);
+        var newSpikes = Engine.TensorWhere(aboveZero, spikesOneTensor, Current(_spikes));
+        var fired = Engine.TensorWhere(belowReset, spikesZeroTensor, newSpikes);
 
-        // Update state variables (reshape back if needed)
-        _membranePotential = vNew.Reshape(_membranePotential._shape);
-        _nGate = nNew.Reshape(_nGate._shape);
-        _mGate = mNew.Reshape(_mGate._shape);
-        _hGate = hNew.Reshape(_hGate._shape);
+        Store(_spikes, fired);
+        Store(_membranePotential, vNew);
+        Store(_nGate, nNew);
+        Store(_mGate, mNew);
+        Store(_hGate, hNew);
 
-        return _spikes;
+        return WithSurrogateGradient(fired, vNew);
+    }
+
+    /// <summary>
+    /// The spikes, unchanged in value, with the gradient of a fast sigmoid of how far each potential is above its spike
+    /// threshold (Zenke and Ganguli 2018, SuperSpike). A comparison has no gradient, so without this no weight of the
+    /// layer, or of any layer before it, was trained. Its tails fall off quadratically, so potentials far below the
+    /// threshold (the models in millivolts rest tens of units below it) still get one.
+    /// </summary>
+    private Tensor<T> WithSurrogateGradient(Tensor<T> spikes, Tensor<T> margin)
+    {
+        // A potential can overflow, as the exponential of the adaptive model does in half precision, and infinity / infinity
+        // is no number. Nor is the gradient of a clamp there, so such a potential gets none; its true one is about 0.
+        margin = Engine.TensorWhere(Engine.TensorGreaterThan(Engine.TensorAbs(margin), NumOps.MaxValue),
+            Engine.StopGradient(Engine.TensorClamp(margin, NumOps.MinValue, NumOps.MaxValue)), margin);
+        var soft = Engine.TensorDivide(margin, Engine.TensorAddScalar(Engine.TensorAbs(margin), NumOps.One));
+        // The difference is exactly zero, so the spikes stay exactly 0 or 1.
+        return Engine.TensorAdd(Engine.StopGradient(spikes), Engine.TensorSubtract(soft, Engine.StopGradient(soft)));
     }
 
     /// <summary>
@@ -1434,14 +1439,6 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
         BumpParameterEpoch();
     }
 
-    /// <inheritdoc />
-    public override void ClearGradients()
-    {
-        base.ClearGradients();
-        _weightGradients.Fill(NumOps.Zero);
-        _biasGradients.Fill(NumOps.Zero);
-    }
-
     /// <summary>
     /// Resets the internal state of the spiking layer.
     /// </summary>
@@ -1470,92 +1467,13 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     public override void ResetState()
     {
-        // Reset all state variables using Tensor<T>
-        _membranePotential = new Tensor<T>([_membranePotential.Length]);
-        _membranePotential.Fill(NumOps.Zero);
-        _refractoryCountdown = new Tensor<T>([_refractoryCountdown.Length]);
-        _refractoryCountdown.Fill(NumOps.Zero);
-        _spikes = new Tensor<T>([_spikes.Length]);
-        _spikes.Fill(NumOps.Zero);
-
-        // Reset model-specific variables
-        if (_neuronType == SpikingNeuronType.Izhikevich && _recoveryVariable != null)
-        {
-            _recoveryVariable = new Tensor<T>([_recoveryVariable.Length]);
-            _recoveryVariable.Fill(NumOps.Zero);
-        }
-        else if (_neuronType == SpikingNeuronType.AdaptiveExponential && _adaptationVariable != null)
-        {
-            _adaptationVariable = new Tensor<T>([_adaptationVariable.Length]);
-            _adaptationVariable.Fill(NumOps.Zero);
-        }
-        else if (_neuronType == SpikingNeuronType.HodgkinHuxley)
-        {
-            if (_nGate != null)
-            {
-                _nGate = new Tensor<T>([_nGate.Length]);
-                _nGate.Fill(NumOps.FromDouble(0.32));
-            }
-            if (_mGate != null)
-            {
-                _mGate = new Tensor<T>([_mGate.Length]);
-                _mGate.Fill(NumOps.FromDouble(0.05));
-            }
-            if (_hGate != null)
-            {
-                _hGate = new Tensor<T>([_hGate.Length]);
-                _hGate.Fill(NumOps.FromDouble(0.60));
-            }
-        }
-
-        // Reset gradient accumulators using Tensor<T>
-        _weightGradients = new Tensor<T>([_weights.Shape[0], _weights.Shape[1]]);
-        _weightGradients.Fill(NumOps.Zero);
-        _biasGradients = new Tensor<T>([_bias.Shape[0]]);
-        _biasGradients.Fill(NumOps.Zero);
-    }
-
-
-    /// <summary>
-    /// Updates the parameters of the layer using the calculated gradients and learning rate.
-    /// </summary>
-    /// <param name="learningRate">The learning rate to use for the parameter updates.</param>
-    /// <remarks>
-    /// <para>
-    /// This method updates the weights and biases of the layer based on the gradients accumulated during the backward pass.
-    /// It applies the learning rate to determine the size of the updates, subtracts the scaled gradients from the current
-    /// parameters, and then resets the gradients for the next batch.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method applies the calculated adjustments to improve the network.
-    /// 
-    /// After calculating how the weights and biases should change in the backward pass:
-    /// 1. The method applies these changes using the learning rate to control their size
-    /// 2. For each weight and bias:
-    ///    - Compute the update as learning rate × gradient
-    ///    - Subtract this update from the current value (moving in the opposite direction of the gradient)
-    ///    - Reset the gradient accumulator to zero for the next batch
-    /// 
-    /// The learning rate is important:
-    /// - Smaller values mean smaller updates (more stable but slower learning)
-    /// - Larger values mean larger updates (faster learning but potential instability)
-    /// 
-    /// This process is how the network gradually improves its performance over many training examples.
-    /// </para>
-    /// </remarks>
-    public override void UpdateParameters(T learningRate)
-    {
-        // Update weights using Engine operations: w = w - lr * gradient
-        var scaledWeightGradients = Engine.TensorMultiplyScalar(_weightGradients, learningRate);
-        Engine.TensorSubtractInPlace(_weights, scaledWeightGradients);
-
-        // Reset weight gradients for next batch
-        _weightGradients.Fill(NumOps.Zero);
-
-        // Update biases using Engine operations: b = b - lr * gradient
-        var scaledBiasGradients = Engine.TensorMultiplyScalar(_biasGradients, learningRate);
-        Engine.TensorSubtractInPlace(_bias, scaledBiasGradients);
-
-        // Reset bias gradients for next batch
-        _biasGradients.Fill(NumOps.Zero);
+        Fill(_membranePotential, 0.0);
+        Fill(_refractoryCountdown, 0.0);
+        Fill(_spikes, 0.0);
+        if (_recoveryVariable is not null) Fill(_recoveryVariable, 0.0);
+        if (_adaptationVariable is not null) Fill(_adaptationVariable, 0.0);
+        if (_nGate is not null) Fill(_nGate, 0.32);
+        if (_mGate is not null) Fill(_mGate, 0.05);
+        if (_hGate is not null) Fill(_hGate, 0.60);
     }
 }
