@@ -3063,8 +3063,15 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         outputShape = (int[])outputShape.Clone();
         inputShape[0] = outputShape[0] = rows;
         await ModelLifecycleGate.CheckNetworkThroughBuilderAsync(GetType(), nameof(ModelTrainedByTheBuilder_AnswersLikeTheOriginal),
-            () => (NeuralNetworkBase<T>)CreateNetwork(), CreateRandomTensor(inputShape, rng),
+            () => (NeuralNetworkBase<T>)CreateNetwork(), CreateRows(inputShape, rng),
             OneTargetPerRow(created, CreateLossCompatibleTarget(created, outputShape, rng), rows));
+    }
+
+    // CreateRandomTensor knows the domain of the fixture's own shape only; a batch of token rows still needs token ids.
+    private Tensor<T> CreateRows(int[] shape, Random rng)
+    {
+        var domain = InputDomainFor(EffectiveInputShape);
+        return domain.IsIndices ? InputContractTensorFactory.CreateValid<T>(shape, domain, rng) : CreateRandomTensor(shape, rng);
     }
 
     /// <summary>
