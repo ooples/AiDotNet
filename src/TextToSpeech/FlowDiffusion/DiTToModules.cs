@@ -59,11 +59,12 @@ internal sealed class DiTToTextEncoder<T>
 internal sealed class DiTToProbabilisticRvq<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public DiTToProbabilisticRvq(IEngine engine, List<LayerBase<T>> layers, Random random, int depth, int vocabulary, int dimension)
     {
-        _engine = engine; Depth = depth; Vocabulary = vocabulary; Dimension = dimension;
+        _constructionEngine = engine; Depth = depth; Vocabulary = vocabulary; Dimension = dimension;
         for (int i = 0; i < depth; i++) Codebooks.Add(IndexTtsOps.Embedding(layers, random, vocabulary, dimension, 1.0));
         MaximumScaleLogit = IndexTtsOps.Values<T>(layers, new[] { 0.0 });
         ScaleLogits = IndexTtsOps.Values<T>(layers, new double[depth]);
@@ -252,13 +253,14 @@ internal sealed class DiTToProbabilisticRvq<T>
 /// </summary>
 internal sealed class DiTToMelVae<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Dictionary<NormedConv1DLayer<T>, (int TrimOrPad, bool Transpose)> _causalConvolutions = new();
     internal sealed record Residual(NormedConv1DLayer<T> First, NormedConv1DLayer<T> Second, NormedConv1DLayer<T>? Shortcut);
 
     public DiTToMelVae(IEngine engine, List<LayerBase<T>> layers, DiTToTTSOptions options, Random random)
     {
-        _engine = engine; Options = options;
+        _constructionEngine = engine; Options = options;
         NormedConv1DLayer<T> Conv(int input, int output, int kernel, int stride = 1, bool transpose = false)
         {
             // CLaM-TTS section 4.3 requires causal convolutions. A strided output ends at the
@@ -383,7 +385,8 @@ internal sealed class DiTToMelVae<T>
 internal sealed class DiTToDiffusionTransformer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Block(
         BiasFreeLinearLayer<T> ModulationOffset,
@@ -393,7 +396,7 @@ internal sealed class DiTToDiffusionTransformer<T>
 
     public DiTToDiffusionTransformer(IEngine engine, List<LayerBase<T>> layers, DiTToTTSOptions options, Random random)
     {
-        _engine = engine; Options = options;
+        _constructionEngine = engine; Options = options;
         int d = options.DiTHiddenDim, ff = d * options.DiTFeedForwardMultiplier;
         if (options.DiTHeads <= 0 || d % options.DiTHeads != 0 || (d / options.DiTHeads) % 2 != 0)
             throw new ArgumentException("DiT requires an even rotary dimension within every attention head.", nameof(options));
@@ -557,7 +560,8 @@ internal sealed class DiTToDiffusionTransformer<T>
 internal sealed class DiTToLengthPredictor<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     internal sealed record Block(
         DenseLayer<T> SelfQuery, DenseLayer<T> SelfKey, DenseLayer<T> SelfValue, DenseLayer<T> SelfOutput,
         DenseLayer<T> CrossQuery, DenseLayer<T> CrossKey, DenseLayer<T> CrossValue, DenseLayer<T> CrossOutput,
@@ -566,7 +570,7 @@ internal sealed class DiTToLengthPredictor<T>
 
     public DiTToLengthPredictor(IEngine engine, List<LayerBase<T>> layers, DiTToTTSOptions options, Random random)
     {
-        _engine = engine; Options = options;
+        _constructionEngine = engine; Options = options;
         int d = options.LengthHiddenDim;
         if (d % options.LengthHeads != 0) throw new ArgumentException("Length-predictor width must divide by its heads.", nameof(options));
         AudioInput = IndexTtsOps.Linear(engine, layers, random, options.LatentDim, d);

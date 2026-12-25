@@ -19,12 +19,13 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 internal sealed class SparkTokenLanguageModel<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SparkTTSOptions _options;
 
     public SparkTokenLanguageModel(IEngine engine, List<LayerBase<T>> layers, SparkTTSOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         Transformer = new LlamaNetwork<T>(engine, layers, new LlamaConfiguration
         {
@@ -154,7 +155,8 @@ internal sealed class SparkTokenLanguageModel<T>
 internal sealed class SparkVocosBackbone<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dim;
     private readonly int _condition;
     private readonly NormedConv1DLayer<T> _embed;
@@ -170,7 +172,7 @@ internal sealed class SparkVocosBackbone<T>
     public SparkVocosBackbone(IEngine engine, List<LayerBase<T>> owner, Random random, int input, int dim,
         int intermediate, int blocks, int condition = 0)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = dim;
         _condition = condition;
         double Normal()
@@ -283,7 +285,8 @@ internal sealed class SparkVocosBackbone<T>
 internal sealed class SparkSpeakerTokenizer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SparkTTSOptions _options;
     private readonly CenteredLogMel<T> _mel;
     private readonly EcapaTdnnBackbone<T> _ecapa;
@@ -292,7 +295,7 @@ internal sealed class SparkSpeakerTokenizer<T>
 
     public SparkSpeakerTokenizer(IEngine engine, List<LayerBase<T>> owner, SparkTTSOptions options, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         _mel = new CenteredLogMel<T>(engine, options.SampleRate, options.MelFftSize, options.HopSize,
             options.MelWindowSize, options.MelChannels, options.MelMinimumFrequency, options.SampleRate / 2.0,
@@ -481,7 +484,8 @@ internal sealed partial class SparkSnakeLayer<T> : LayerBase<T>
 /// <summary>The exact DAC-style Spark WaveGenerator: four transposed-convolution blocks and Snake residual units.</summary>
 internal sealed class SparkWaveGenerator<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _samplesPerFrame;
     private readonly NormedConv1DLayer<T> _first, _last;
     private readonly List<(SparkSnakeLayer<T> Activation, NormedConv1DLayer<T> Up, SparkWaveResidual<T>[] Units)> _blocks = new();
@@ -489,7 +493,7 @@ internal sealed class SparkWaveGenerator<T>
 
     public SparkWaveGenerator(IEngine engine, List<LayerBase<T>> owner, SparkTTSOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _samplesPerFrame = options.WaveDecoderRates.Aggregate(1, (product, rate) => product * rate);
         _first = Conv(owner, options.BiCodecDim, options.WaveDecoderChannels, 7, 1, 3, false);
         int channels = options.WaveDecoderChannels;
@@ -556,13 +560,14 @@ internal sealed class SparkWaveGenerator<T>
 
 internal sealed class SparkWaveResidual<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SparkSnakeLayer<T> _activation1, _activation2;
     private readonly NormedConv1DLayer<T> _conv1, _conv2;
 
     public SparkWaveResidual(IEngine engine, List<LayerBase<T>> owner, int channels, int dilation)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _activation1 = Own(owner, new SparkSnakeLayer<T>(channels));
         _conv1 = Conv(owner, channels, 7, dilation, 3 * dilation);
         _activation2 = Own(owner, new SparkSnakeLayer<T>(channels));
@@ -596,7 +601,8 @@ internal sealed class SparkWaveResidual<T>
 /// <summary>BiCodec: XLSR feature mixture, Vocos encoder, factorized VQ, speaker FSQ, conditional Vocos and WaveGenerator.</summary>
 internal sealed class SparkBiCodec<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SparkTTSOptions _options;
     private readonly Wav2Vec2Network<T> _wav2Vec;
     private readonly SparkVocosBackbone<T> _semanticBackbone, _semanticStage1, _semanticStage2;
@@ -610,7 +616,7 @@ internal sealed class SparkBiCodec<T>
 
     public SparkBiCodec(IEngine engine, List<LayerBase<T>> owner, SparkTTSOptions options, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         _wav2Vec = new Wav2Vec2Network<T>(engine, owner, new Wav2Vec2Configuration
         {

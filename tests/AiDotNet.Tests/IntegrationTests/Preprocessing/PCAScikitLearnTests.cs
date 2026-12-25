@@ -62,7 +62,7 @@ public class PCAScikitLearnTests
             });
         var projected = pca.FitTransform(data);
 
-        AssertClose(Matrix<double>(reference, "axes"), pca.Components, tolerance, "components");
+        AssertComponents(Matrix<double>(reference, "axes"), Numbers(reference, "singular"), pca.Components, tolerance);
         AssertClose(Numbers(reference, "mean"), pca.Mean, tolerance, "mean");
         AssertClose(Numbers(reference, "variance"), pca.ExplainedVariance, tolerance, "explained variance");
         AssertClose(Numbers(reference, "ratio"), pca.ExplainedVarianceRatio, tolerance, "explained variance ratio");
@@ -84,6 +84,40 @@ public class PCAScikitLearnTests
             Assert.Throws<InvalidOperationException>(() => pca.GetPrecision());
             Assert.Throws<InvalidOperationException>(() => pca.ScoreSamples(data));
             Assert.Throws<InvalidOperationException>(() => pca.Score(data));
+        }
+    }
+
+    /// <summary>
+    /// A component without variance (centered rows have at most one dimension fewer than there are rows) can point in any
+    /// direction orthogonal to the others, and which one depends on the linear algebra library and the processor. Those must
+    /// complete an orthonormal set; the others must match scikit-learn's.
+    /// </summary>
+    private static void AssertComponents<T>(Matrix<double> expected, double[] singular, Matrix<T>? actual, double tolerance)
+    {
+        var components = Require(actual);
+        var ops = MathHelper.GetNumericOperations<T>();
+        Assert.Equal((expected.Rows, expected.Columns), (components.Rows, components.Columns));
+        for (int i = 0; i < expected.Rows; i++)
+        {
+            if (singular[i] > 1e-12 * singular[0])
+            {
+                for (int j = 0; j < expected.Columns; j++)
+                {
+                    double got = ops.ToDouble(components[i, j]);
+                    Assert.True(Math.Abs(expected[i, j] - got) <= tolerance,
+                        $"components[{i}, {j}]: scikit-learn {expected[i, j]:R}, got {got:R}.");
+                }
+
+                continue;
+            }
+
+            for (int other = 0; other < expected.Rows; other++)
+            {
+                double product = Enumerable.Range(0, expected.Columns)
+                    .Sum(j => ops.ToDouble(components[i, j]) * ops.ToDouble(components[other, j]));
+                Assert.True(Math.Abs(product - (other == i ? 1.0 : 0.0)) <= tolerance,
+                    $"components {i} and {other} have the inner product {product:R}.");
+            }
         }
     }
 

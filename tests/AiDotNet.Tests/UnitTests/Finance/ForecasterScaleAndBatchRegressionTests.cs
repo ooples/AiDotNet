@@ -238,7 +238,7 @@ public sealed class ForecasterScaleAndBatchRegressionTests
         // 0.975 quantile at nu = 1. Reference: scipy 1.16.3, scipy.stats.t.ppf(q, nu).
         var model = SmallLagLlama();
         var sample = typeof(LagLlama<double>).GetMethod("SampleQuantiles", BindingFlags.NonPublic | BindingFlags.Instance,
-            null, new[] { typeof(Tensor<double>), typeof(double[]) }, null)!;
+            binder: null, new[] { typeof(Tensor<double>), typeof(double[]) }, modifiers: null)!;
         foreach (var (nu, q, reference) in new[] { (1.0, 0.975, 12.706204736432095), (2.5, 0.9, 1.7302509288071768), (30.0, 0.975, 2.0422724563012373) })
         {
             var head = new double[24];

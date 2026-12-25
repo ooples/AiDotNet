@@ -57,10 +57,8 @@ public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, I
     private List<T> _classLabels = new List<T>();
 
     /// <summary>
-    /// The number of classes of the fit. Files written before this model predicted labels do not have it and are
-    /// rejected on load, because their coefficients belong to a different model.
+    /// The number of classes of the fit. A file without it is converted or refused, see <see cref="RegisterState"/>.
     /// </summary>
-    [RequiredState]
     private int _fittedClasses;
 
     private int _solverUsed;
@@ -123,7 +121,7 @@ public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, I
     /// your solver reports that it did not converge. Null before training.
     /// </para>
     /// </remarks>
-    public bool? Converged => _fittedClasses == 0 ? null : _converged;
+    public bool? Converged => _fittedClasses == 0 || SolverUsed == LogisticSolverType.Auto ? null : _converged;
 
     /// <summary>
     /// Gets why the solver stopped. Null when a solver of your own does not report it, and before training.
@@ -561,6 +559,48 @@ public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, I
         var copy = (LogisticRegression<T>)Clone();
         copy.SetParameters(parameters);
         return copy;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Two kinds of earlier files hold the same model and load: two-class files with a seed entry, and files of the
+    /// multinomial model that this class replaced, whose weights have the same layout. The releases through 0.237.1 wrote
+    /// no seed entry; their coefficients come from another fit, so their files are refused.
+    /// </remarks>
+    protected override void RegisterState(ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        const string removed = "MultinomialLogisticRegression.";
+        state.DeclareObject<List<T>>(removed + "_classLabels", () => null, labels => _classLabels = labels ?? new List<T>());
+        state.Declare(removed + "_coefficients", () => (Matrix<T>?)null, weights => _multinomialWeights = weights);
+        state.DeclareInt32(removed + "_numClasses", () => 0, classes => _fittedClasses = classes);
+        foreach (string name in new[] { "_classLabels", "_coefficients", "_numClasses" })
+            state.ReadOnlyFromLegacyPayloads(removed + name);
+
+        state.StageWhenAbsent("LogisticRegression._fittedClasses", keys =>
+        {
+            bool Holds(params string[] names) => keys is not null && names.All(name => keys.Contains(name));
+            bool multinomial = Holds(removed + "_classLabels", removed + "_coefficients", removed + "_numClasses");
+            if (!Holds(nameof(UsedSeed)) || !(multinomial || Holds("LogisticRegression._classLabels")))
+            {
+                throw new System.IO.InvalidDataException(
+                    "This file was saved by a version whose logistic regression was fitted differently, and it cannot be " +
+                    "converted. Train a new model with LogisticRegression and save it.");
+            }
+
+            // Runs before the entries of the file are installed. Those files do not say how the solver ended.
+            return () =>
+            {
+                _fittedClasses = 2;
+                _multinomialWeights = null;
+                _solverUsed = 0;
+                _converged = false;
+                _iterationCount = -1;
+                _stopReason = -1;
+                _stopMessage = string.Empty;
+                _objectiveHistory = new Vector<T>(0);
+            };
+        });
     }
 
     private void RequireTrained()

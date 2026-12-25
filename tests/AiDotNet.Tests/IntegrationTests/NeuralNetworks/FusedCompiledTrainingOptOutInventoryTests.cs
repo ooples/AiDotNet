@@ -61,6 +61,10 @@ public sealed class FusedCompiledTrainingOptOutInventoryTests
         // gradient zero.
         "Kokoro",
 
+        // EoMT draws on the host, per step and query, which attention masks its mask annealing drops; a plan would replay
+        // the first step's draw.
+        "EoMT",
+
         // Video models whose step depends on values computed on the host from the step's own data, which a compiled
         // plan would bake at trace time and replay for every later step (the opt-out also covers their declared and
         // custom objectives, which would otherwise descend the first step's frozen draw):

@@ -1,1 +1,27 @@
-[]
+[
+  {
+    "exemption": "WhisperOptions.MaxTokens",
+    "reason": "MaxTokens bounds the text Transcribe decodes; Predict returns the start tokens' logits. Covered by WhisperModelPaperTests.",
+    "acceptedBecause": "The option limits the text that Transcribe decodes. Predict decodes no text, so it cannot show it. The owner accepted this exemption on Dec 24, 2026."
+  },
+  {
+    "exemption": "WhisperOptions.BeamSize",
+    "reason": "BeamSize is how Transcribe searches for text; Predict returns the start tokens' logits. Covered by WhisperModelPaperTests.",
+    "acceptedBecause": "The option changes the search in Transcribe. Predict makes no search, so it cannot show it. The owner accepted this exemption on Dec 24, 2026."
+  },
+  {
+    "exemption": "WhisperOptions.Temperature",
+    "reason": "Temperature is how Transcribe draws text; Predict returns the start tokens' logits. Covered by WhisperModelPaperTests.",
+    "acceptedBecause": "The option changes how Transcribe draws text. Predict draws nothing, so it cannot show it. The owner accepted this exemption on Dec 24, 2026."
+  },
+  {
+    "exemption": "AudioNeuralNetworkOptions.ReturnTimestamps for WhisperModel<>",
+    "reason": "ReturnTimestamps chooses whether Transcribe returns segments; Predict returns the start tokens' logits. Covered by WhisperModelPaperTests.",
+    "acceptedBecause": "The option adds segments to the result of Transcribe. Predict returns logits, so it cannot show it. The owner accepted this exemption on Dec 24, 2026."
+  },
+  {
+    "exemption": "NeuralNetworkOptions.EncoderLayerCount for WhisperModel<>",
+    "reason": "Whisper's native network has its checkpoint's encoder and decoder; the option splits layers the caller supplies. Covered by WhisperModelPaperTests.",
+    "acceptedBecause": "The option only splits layers that the caller supplies. The built-in network has a fixed split, so the option test cannot show it. The owner accepted this exemption on Dec 24, 2026."
+  }
+]

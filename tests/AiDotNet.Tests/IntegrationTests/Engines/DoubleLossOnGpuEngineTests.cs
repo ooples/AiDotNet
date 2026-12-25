@@ -95,15 +95,16 @@ public class DoubleLossOnGpuEngineTests
     public void DoubleScalarOutput_PairsTargetsByRow(string name)
     {
         var shape = new[] { 2, 1 };
-        Tensor<double> Predictions() => new(new[] { 0.2, 0.8 }, shape);
+        Tensor<double> Predictions(int[] dimensions) => new(new[] { 0.2, 0.8 }, dimensions);
         Tensor<double> Targets(int[] dimensions) => new(new[] { 1.0, name == "Poisson" ? 0.0 : -1.0 }, dimensions);
-        var expected = On(new CpuEngine(), () => Read(Losses[name]().ComputeLossAndGradient(Predictions(), Targets(shape))));
+        var expected = On(new CpuEngine(), () => Read(Losses[name]().ComputeLossAndGradient(Predictions(shape), Targets(shape))));
         if (name == "Hinge") Assert.Equal(1.3, expected.Loss, 12);
         using var gpu = new DirectGpuTensorEngine();
+        foreach (var output in new[] { new[] { 2 }, shape })
         foreach (var dimensions in new[] { new[] { 2 }, shape })
         {
-            var actual = On(gpu, () => Losses[name]().CalculateLossAndGradientGpu(Predictions(), Targets(dimensions)));
-            Assert.Equal(shape, actual.Gradient.Shape.ToArray());
+            var actual = On(gpu, () => Losses[name]().CalculateLossAndGradientGpu(Predictions(output), Targets(dimensions)));
+            Assert.Equal(output, actual.Gradient.Shape.ToArray());
             Assert.Equal(expected.Loss, actual.Loss, 12);
             var gradient = actual.Gradient.ToArray();
             for (int i = 0; i < gradient.Length; i++) Assert.Equal(expected.Gradient[i], gradient[i], 12);
@@ -124,11 +125,14 @@ public class DoubleLossOnGpuEngineTests
         Assert.Equal(expected, actual.Loss, 15);
     }
 
+    // The first three rows are torch 2.5.1's poisson_nll_loss(prediction, 1, log_input=False) in double precision. PyTorch
+    // gives NaN for a negative rate; here the logarithm goes on along its tangent at 0.
     [Theory]
-    [InlineData(0.0)]
-    [InlineData(NumericalStabilityHelper.SmallEpsilon)]
-    [InlineData(1e-7)]
-    public void Poisson_OnlyFloorsTheLogarithm(double prediction)
+    [InlineData(0.0, 18.420680743952367, -99999999.0)]
+    [InlineData(1e-7, 16.022785571153996, -9090908.090909092)]
+    [InlineData(0.5, 1.1931471605599455, -0.9999999600000007)]
+    [InlineData(-1e-9, 18.520680742952367, -99999999.0)]
+    public void Poisson_PushesAZeroRateUp_AsPyTorch(double prediction, double loss, double derivative)
     {
         Tensor<double> Value(double x) => new(new[] { x }, new[] { 1 });
         var expected = On(new CpuEngine(), () => new PoissonLoss<double>().CalculateLoss(
@@ -138,9 +142,25 @@ public class DoubleLossOnGpuEngineTests
         var actual = On(gpu, () => new PoissonLoss<double>().CalculateLossAndGradientGpu(Value(prediction), Value(1)));
         Assert.Equal(expected, direct, 12);
         Assert.Equal(expected, actual.Loss, 12);
-        // ClampMin passes the derivative through at the boundary.
-        double derivative = prediction < NumericalStabilityHelper.SmallEpsilon ? 1.0 : 1.0 - 1.0 / prediction;
+        Assert.Equal(loss, expected, 12);
         Assert.Equal(1.0, actual.Gradient.ToArray().Single() / derivative, 12);
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(1e-15)]
+    [InlineData(0.25)]
+    public void CrossEntropy_PushesAZeroProbabilityUp(double probability)
+    {
+        const double eps = NumericalStabilityHelper.SmallEpsilon;
+        Tensor<double> Value(double x) => new(new[] { x }, new[] { 1 });
+        var expected = On(new CpuEngine(), () => new CrossEntropyLoss<double>().CalculateLoss(
+            new Vector<double>(new[] { probability }), new Vector<double>(new[] { 1.0 })));
+        using var gpu = new DirectGpuTensorEngine();
+        var actual = On(gpu, () => new CrossEntropyLoss<double>().CalculateLossAndGradientGpu(Value(probability), Value(1)));
+        Assert.Equal(-Math.Log(probability + eps), expected, 12);
+        Assert.Equal(expected, actual.Loss, 12);
+        Assert.Equal(1.0, actual.Gradient.ToArray().Single() / (-1.0 / (probability + eps)), 12);
     }
 
     private const int Batch = 3, Features = 4;

@@ -21,7 +21,8 @@ internal sealed record VevoContentCodecConfiguration(int InputChannels, int Enco
 internal sealed class VevoContentCodec<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Unit(NormedConv1DLayer<T> Conv, NormedConv1DLayer<T> Pointwise, int Dilation);
 
@@ -29,7 +30,7 @@ internal sealed class VevoContentCodec<T>
 
     public VevoContentCodec(IEngine engine, List<LayerBase<T>> layers, VevoContentCodecConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Strides.Any(s => s != 1)) throw new ArgumentException("Vevo's content tokenizer keeps the frame rate (strides 1).", nameof(configuration));
@@ -306,11 +307,12 @@ internal sealed record VevoFlowConfiguration(int MelDim, int Hidden, int Layers,
 internal sealed class VevoFlowMatching<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public VevoFlowMatching(IEngine engine, List<LayerBase<T>> layers, VevoFlowConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         Condition = IndexTtsOps.Embedding(layers, random, c.Codes, c.Hidden, 0.02);

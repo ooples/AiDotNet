@@ -1,4 +1,4 @@
-"""Chooses the image and step budget of the YOLOv9 and YOLOv10 learning test (ObjectDetectionTestBase).
+"""Chooses the image of the YOLO learning tests and the step budget of YOLOv9 and YOLOv10 (ObjectDetectionTestBase).
 
 The test trains a detector on one 64x64 image from random weights and requires mAP@0.5 of 0.99. That is only fair on an
 image the reference implementation learns whatever its random start. This script trains ultralytics' YOLOv9t and YOLOv10n
@@ -14,6 +14,9 @@ Result with ultralytics 8.4.253 (first step at 0.99, seeds 0 to 7):
   original   (an earlier form of this script) YOLOv10n never within 200 steps (seeds 0 to 3 tried); YOLOv9t 55, 95, 180, 45 (seeds 0 to 3 tried): rejected
   same-size  YOLOv10n 50, 50, 65, 55, 70, 55, 50, 50; YOLOv9t 50, 70, 60, 60, 70, 60, 70, 50: chosen, budget 140
              without the clipping (--no-clip): YOLOv10n 90, 50, then seed 2 not within 150 steps
+YOLOv8n and YOLO11n, run later with --models yolov8n yolo11n --limit 200 --all-seeds ("-": not within 200 steps):
+  original   YOLOv8n 105, -, -, 160, -, 65, -, -; YOLO11n -, -, 45, -, 40, 70, 75, -: rejected as well
+  same-size  YOLOv8n 30, 45, 40, 50, 55, 35, 50, 55; YOLO11n 90, 45, 45, 80, 55, 55, 40, 70: every seed within their usual 100 steps
 Step counts vary by a few steps with the threads and the order of the parameters. Later candidates cannot be chosen once an earlier one passes.
 
 Needs ultralytics and its dependencies on the CPU: python tools/reference-data/yolo_learning_image.py [candidate] [--no-clip]
@@ -95,7 +98,7 @@ def optimizer_for(model):
                            lr=0.01, momentum=0.937, nesterov=True)
 
 
-def steps_to_learn(yaml, seed, objects, clip):
+def steps_to_learn(yaml, seed, objects, clip, limit=LIMIT):
     image = torch.zeros(1, 3, SIZE, SIZE)
     for c, left, top, right, bottom in objects:
         image[0, c, top:bottom, left:right] = 1
@@ -106,7 +109,7 @@ def steps_to_learn(yaml, seed, objects, clip):
     model.args = get_cfg()
     optimizer = optimizer_for(model)
     assert score(model, image, objects) < FLOOR, "the untrained detector already finds the objects"
-    for step in range(1, LIMIT + 1):
+    for step in range(1, limit + 1):
         model.train()
         optimizer.zero_grad()
         outputs = heads(model, image)
@@ -123,18 +126,21 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("candidate", nargs="?", choices=CANDIDATES)
     parser.add_argument("--no-clip", action="store_true", help="leave out the gradient clipping")
+    parser.add_argument("--models", nargs="+", default=["yolov10n", "yolov9t"], help="ultralytics model names")
+    parser.add_argument("--limit", type=int, default=LIMIT, help="steps a seed may take")
+    parser.add_argument("--all-seeds", action="store_true", help="run every seed, also after one has failed")
     args = parser.parse_args()
     for name in [args.candidate] if args.candidate else CANDIDATES:
         steps = []
-        for yaml in ("yolov10n.yaml", "yolov9t.yaml"):
+        for yaml in (f"{model}.yaml" for model in args.models):
             for seed in SEEDS:
-                steps.append(steps_to_learn(yaml, seed, CANDIDATES[name], math.inf if args.no_clip else 10.0))
+                steps.append(steps_to_learn(yaml, seed, CANDIDATES[name], math.inf if args.no_clip else 10.0, args.limit))
                 print(name, yaml, "seed", seed, "learned at step", steps[-1], flush=True)
-                if steps[-1] is None:
+                if steps[-1] is None and not args.all_seeds:
                     break
-            if steps[-1] is None:
+            if None in steps and not args.all_seeds:
                 break
-        if steps[-1] is not None:
+        if None not in steps:
             print(f"{name}: every seed learned it, the slowest in {max(steps)} steps; budget {2 * max(steps)}", flush=True)
             break
 

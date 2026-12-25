@@ -10,7 +10,8 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 /// <summary>The released CLVP2 x-transformers tower, including its Q/K/V rotary convention.</summary>
 internal sealed class TortoiseClvpTower<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dim;
     private readonly EmbeddingLayer<T> _embedding;
     private readonly List<Block> _blocks = new();
@@ -19,7 +20,7 @@ internal sealed class TortoiseClvpTower<T>
 
     internal TortoiseClvpTower(IEngine engine, List<LayerBase<T>> owner, int vocabulary, int dim, int heads, int depth)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = dim;
         _embedding = TortoiseOps<T>.Own(owner, new EmbeddingLayer<T>(vocabulary, dim));
         for (int i = 0; i < depth; i++) _blocks.Add(new Block(engine, owner, dim, heads));
@@ -58,7 +59,8 @@ internal sealed class TortoiseClvpTower<T>
 
     private sealed class Block
     {
-        private readonly IEngine _engine;
+        private readonly IEngine _constructionEngine;
+        private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
         private readonly int _dim, _heads;
         private const int HeadDim = 64, RotaryDim = 32;
         private readonly TiedEmbeddingLayer<T> _norm1, _norm2;
@@ -67,7 +69,7 @@ internal sealed class TortoiseClvpTower<T>
 
         internal Block(IEngine engine, List<LayerBase<T>> owner, int dim, int heads)
         {
-            _engine = engine; _dim = dim; _heads = heads;
+            _constructionEngine = engine; _dim = dim; _heads = heads;
             var identity = new IdentityActivation<T>() as IActivationFunction<T>;
             _norm1 = TortoiseOps<T>.Own(owner, new TiedEmbeddingLayer<T>(1, dim));
             _norm2 = TortoiseOps<T>.Own(owner, new TiedEmbeddingLayer<T>(1, dim));

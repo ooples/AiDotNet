@@ -692,7 +692,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Audio.SpeechRecognition.ZipformerOptions",
             "AiDotNet.Audio.StableAudio.StableAudioOptions",
             "AiDotNet.Audio.VoiceActivity.QuailVadOptions",
-            "AiDotNet.Audio.Whisper.WhisperOptions",
             "AiDotNet.Classification.DiscriminantAnalysis.DiscriminantAnalysisOptions<T>",
             "AiDotNet.Classification.Linear.PassiveAggressiveOptions<T>",
             "AiDotNet.Classification.Meta.BaggingClassifierOptions<T>",

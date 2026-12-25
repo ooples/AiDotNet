@@ -81,10 +81,16 @@ public class SoftPredictionEngineTests
 
     private static readonly Matrix<double> Query = new(new double[,] { { 4 }, { 4.5 }, { 7 }, { double.NaN } });
 
-    /// <summary>One split between leaves 0 and 10: 10 * (1 - sigma((4.5 - x) / 2)), and a missing value in its own leaf.</summary>
+    /// <summary>
+    /// One split between leaves 0 and 10: 10 * (1 - sigma((4.5 - x) / 2)), and a missing value in its own leaf. The
+    /// leaves are off by 1.6e-7, exactly as in scikit-learn 1.10, which also sums single-precision gradients:
+    /// HistGradientBoostingRegressor(max_iter=1, learning_rate=1, max_leaf_nodes=2, min_samples_leaf=1,
+    /// early_stopping=False) predicts the hard values below.
+    /// </summary>
     [Fact]
     public void Regressor_blends_the_leaves()
     {
+        const double lowLeaf = -1.5894571880892272e-07, highLeaf = 9.99999984105428;
         var (x, y) = Step();
         var options = new HistGradientBoostingOptions
         {
@@ -97,7 +103,7 @@ public class SoftPredictionEngineTests
         Assert.Equal(4.3782, soft[0], 4);
         Assert.Equal(5.0, soft[1], 4);
         Assert.Equal(7.7730, soft[2], 4);
-        Assert.Equal(10.0, soft[3], 9);
+        Assert.Equal(highLeaf, soft[3], 12);
 
         var loaded = new HistGradientBoostingRegression<double>();
         loaded.Deserialize(model.Serialize());
@@ -111,7 +117,9 @@ public class SoftPredictionEngineTests
         for (int i = 0; i < soft.Length; i++) Assert.Equal(soft[i], relative[i], 9);
 
         options.UseSoftTree = false;
-        Assert.Equal(new[] { 0.0, 0.0, 10.0, 10.0 }, model.Predict(Query).Select(v => Math.Round(v, 9)).ToArray());
+        double[] hard = model.Predict(Query).ToArray();
+        double[] expected = { lowLeaf, lowLeaf, highLeaf, highLeaf };
+        for (int i = 0; i < hard.Length; i++) Assert.Equal(expected[i], hard[i], 12);
     }
 
     [Fact]

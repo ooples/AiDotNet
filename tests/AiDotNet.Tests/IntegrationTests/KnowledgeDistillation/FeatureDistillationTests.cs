@@ -320,7 +320,8 @@ public class FeatureDistillationTests
         Assert.NotEmpty(buffers);
         var before = buffers.Select(t => t.ToArray()).ToList();
 
-        var objective = new PromptInTheLoopObjective<float>(student, teacher, new PromptInTheLoopDistillationOptions { Seed = 3 });
+        var objective = new PromptInTheLoopObjective<float>(student, teacher,
+            new PromptInTheLoopDistillationOptions { Seed = 3 });
         objective.BeginStep(x, y);
         try
         {
@@ -434,7 +435,8 @@ public class FeatureDistillationTests
         var kd = new KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>>
         {
             TeacherModel = teacher,
-            Strategy = new PromptInTheLoopDistillationStrategy<float>(new PromptInTheLoopDistillationOptions { Seed = 7 }),
+            Strategy = new PromptInTheLoopDistillationStrategy<float>(
+                new PromptInTheLoopDistillationOptions { Seed = 7 }),
             BatchSize = 2,
             Epochs = Epochs,
             FreezeTeacher = true,
@@ -445,6 +447,54 @@ public class FeatureDistillationTests
 
         double after = BoxDisagreement(student, teacher, x, images);
         Assert.True(after < before, $"The box-prompted mask disagreement went from {before} to {after}.");
+    });
+
+    [Theory(Timeout = 120000)]
+    [InlineData(true, true, 1, "UseBoxPrompts or UsePointPrompts")]
+    [InlineData(true, false, 2, "DecodeIterations")]
+    [InlineData(false, true, 2, "DecodeIterations")]
+    public Task Prompt_in_the_loop_gives_a_clear_error_for_settings_it_cannot_run(bool box, bool point, int passes, string setting)
+        => WithCpuEngine(async () =>
+    {
+        var student = new EdgeSAM<float>(ImageArchitecture(), options: new EdgeSAMOptions { NumClasses = 1 });
+        var (x, y) = Masks(2);
+        _ = student.Predict(x);
+        var before = student.GetParameters().ToArray();
+        var kd = new KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>>
+        {
+            TeacherModel = SmallSam(),
+            Strategy = new PromptInTheLoopDistillationStrategy<float>(new PromptInTheLoopDistillationOptions
+            {
+                UseBoxPrompts = box, UsePointPrompts = point, DecodeIterations = passes,
+            }),
+            BatchSize = 2, Epochs = 1, FreezeTeacher = true, ValidateAfterEpoch = false, UseEarlyStopping = false,
+        };
+        var error = await Assert.ThrowsAsync<NotSupportedException>(() => Build(student, kd, x, y, false, 1e-3));
+        Assert.Contains(setting, error.Message);
+        Assert.Equal(before, student.GetParameters().ToArray());
+    });
+
+    [Fact(Timeout = 120000)]
+    public Task Prompt_in_the_loop_scores_a_single_point_prompt() => WithCpuEngine(() =>
+    {
+        var teacher = SmallSam();
+        var student = new EdgeSAM<float>(ImageArchitecture(), options: new EdgeSAMOptions { NumClasses = 1 });
+        var (x, y) = Masks(2);
+        var objective = new PromptInTheLoopObjective<float>(student, teacher,
+            new PromptInTheLoopDistillationOptions { UseBoxPrompts = false, UsePointPrompts = true, Seed = 5 });
+        objective.BeginStep(x, y);
+        try
+        {
+            _ = student.Predict(x);
+            var loss = objective.ComputeTapeLoss(x);
+            Assert.NotNull(loss);
+            Assert.True(loss is not null && loss[0] > 0 && !float.IsInfinity(loss[0]));
+        }
+        finally
+        {
+            objective.EndStep();
+        }
+        return Task.CompletedTask;
     });
 
     [Fact(Timeout = 120000)]
@@ -574,7 +624,8 @@ public class FeatureDistillationTests
         var (x, y) = Masks(2);
         var before = ImageEmbedding(teacher, x).ToArray();
         teacher.SetTrainingMode(true);
-        var objective = new PromptInTheLoopObjective<float>(student, teacher, new PromptInTheLoopDistillationOptions { Seed = 7 });
+        var objective = new PromptInTheLoopObjective<float>(student, teacher,
+            new PromptInTheLoopDistillationOptions { Seed = 7 });
         objective.BeginStep(x, y);
         objective.EndStep();
         Assert.True(teacher.IsTrainingMode);

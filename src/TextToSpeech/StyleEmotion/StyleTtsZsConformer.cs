@@ -17,7 +17,8 @@ namespace AiDotNet.TextToSpeech.StyleEmotion;
 internal sealed class StyleTtsZsConformer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Block(int Kernel,
         LayerNormalizationLayer<T> NormMacaron, DenseLayer<T> Macaron1, DenseLayer<T> Macaron2,
@@ -31,7 +32,7 @@ internal sealed class StyleTtsZsConformer<T>
         double dropout, Random initialization)
     {
         if (dim % heads != 0) throw new ArgumentException("The width must divide by the heads.", nameof(heads));
-        _engine = engine;
+        _constructionEngine = engine;
         Dim = dim;
         Heads = heads;
         FeedForwardDim = feedForward;

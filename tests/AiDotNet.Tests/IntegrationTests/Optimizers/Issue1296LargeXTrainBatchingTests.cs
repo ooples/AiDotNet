@@ -524,12 +524,13 @@ public partial class Issue1296LargeXTrainBatchingTests
     /// <summary>
     /// Targeted regression guard for #1296 root cause: gradient-based
     /// optimizers MUST NOT invoke <c>model.Train(...)</c> during the
-    /// pre-epoch <c>PrepareAndEvaluateSolution</c> path. They train only in
-    /// the mini-batched epoch loop, which steps a model with its own
-    /// <c>Train</c> through it. If a future refactor reintroduces a
-    /// pre-epoch full-batch Train, this test surfaces it independently of
-    /// any heap-delta or wall-time threshold — the model records the batch
-    /// size of every <c>Train</c> call.
+    /// pre-epoch <c>PrepareAndEvaluateSolution</c> path. They update
+    /// parameters via the mini-batched epoch loop's <c>UpdateSolution</c>
+    /// only, where a network takes its own training step on each batch. If a
+    /// future refactor reintroduces a pre-epoch full-batch Train, this test
+    /// surfaces it independently of any heap-delta or wall-time threshold —
+    /// the model's <c>Train</c> override records the size of every batch, and
+    /// we assert that they are exactly the mini-batches of the one epoch.
     /// </summary>
     [Fact(Timeout = 120_000)]
     public async Task GradientOptimizer_NeverCallsModelTrainDuringPrepareAndEvaluate()
@@ -559,8 +560,8 @@ public partial class Issue1296LargeXTrainBatchingTests
 
         _ = optimizer.Optimize(inputData);
 
-        // One epoch of 64 samples in batches of 16. A Train call before the epoch, or over the full set, breaks this list.
-        Assert.Equal(new[] { 16, 16, 16, 16 }, model.TrainedBatches);
+        _output.WriteLine($"Batch sizes of model.Train during Optimize: {string.Join(", ", model.TrainedBatchSizes)}");
+        Assert.Equal(new[] { 16, 16, 16, 16 }, model.TrainedBatchSizes);
     }
 
     /// <summary>
@@ -572,7 +573,7 @@ public partial class Issue1296LargeXTrainBatchingTests
     /// </summary>
     private sealed partial class TrainCallCountingTransformer : Transformer<float>
     {
-        public List<int> TrainedBatches { get; } = new();
+        public List<int> TrainedBatchSizes { get; } = new();
 
         public TrainCallCountingTransformer(TransformerArchitecture<float> arch)
             : base(arch, lossFunction: new CategoricalCrossEntropyLoss<float>())
@@ -581,7 +582,7 @@ public partial class Issue1296LargeXTrainBatchingTests
 
         public override void Train(Tensor<float> input, Tensor<float> expectedOutput)
         {
-            TrainedBatches.Add(input.Shape[0]);
+            TrainedBatchSizes.Add(input.Shape[0]);
             base.Train(input, expectedOutput);
         }
     }

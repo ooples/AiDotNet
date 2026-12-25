@@ -24,19 +24,19 @@ public class OpenAiWhisperTests
 {
     private static JObject? _fixture;
 
-    private static JObject Reference()
+    internal static JObject Reference() => _fixture ??= Reference("openai_whisper_reference.json");
+
+    internal static JObject Reference(string fileName)
     {
-        if (_fixture is not null) return _fixture;
-        const string fileName = "openai_whisper_reference.json";
         string output = Path.Combine(AppContext.BaseDirectory, "Audio", "ReferenceData", fileName);
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); !File.Exists(output) && dir is not null; dir = dir.Parent)
             output = Path.Combine(dir.FullName, "tests", "AiDotNet.Tests", "Audio", "ReferenceData", fileName);
-        return _fixture = JObject.Parse(File.ReadAllText(output));
+        return JObject.Parse(File.ReadAllText(output));
     }
 
     private static double[] Values(JToken token) => token.Select(v => (double)v).ToArray();
 
-    private static double[] Floats(JToken token)
+    internal static double[] Floats(JToken token)
     {
         var bytes = Convert.FromBase64String((string)token!);
         return Enumerable.Range(0, bytes.Length / 4).Select(i => (double)BitConverter.ToSingle(bytes, 4 * i)).ToArray();
@@ -56,15 +56,26 @@ public class OpenAiWhisperTests
                 $"{what}[{i}]: reference {expected[i]:R}, port {actual[i]:R}.");
     }
 
-    private static (OpenAiWhisperNetwork<double> Model, OpenAiWhisperTranscriber<double> Transcriber) Model()
+    internal static WhisperDimensions Dimensions()
     {
-        var f = Reference();
-        var dims = f["dims"]!;
-        var d = new WhisperDimensions((int)dims["n_mels"]!, (int)dims["n_audio_ctx"]!, (int)dims["n_audio_state"]!, (int)dims["n_audio_head"]!,
+        var dims = Reference()["dims"]!;
+        return new WhisperDimensions((int)dims["n_mels"]!, (int)dims["n_audio_ctx"]!, (int)dims["n_audio_state"]!, (int)dims["n_audio_head"]!,
             (int)dims["n_audio_layer"]!, (int)dims["n_vocab"]!, (int)dims["n_text_ctx"]!, (int)dims["n_text_state"]!, (int)dims["n_text_head"]!,
             (int)dims["n_text_layer"]!);
+    }
+
+    private static (OpenAiWhisperNetwork<double> Model, OpenAiWhisperTranscriber<double> Transcriber) Model()
+    {
         var engine = AiDotNetEngine.Current;
-        var model = new OpenAiWhisperNetwork<double>(engine, new List<LayerBase<double>>(), d, new Random(0));
+        var model = new OpenAiWhisperNetwork<double>(engine, new List<LayerBase<double>>(), Dimensions(), new Random(0));
+        Load(model);
+        return (model, new OpenAiWhisperTranscriber<double>(engine, model));
+    }
+
+    /// <summary>Loads the reference model's weights, every one of them, as <paramref name="change"/> leaves them.</summary>
+    internal static void Load(OpenAiWhisperNetwork<double> model, Action<string, double[]>? change = null)
+    {
+        var f = Reference();
         string path = Path.Combine(Path.GetTempPath(), $"whisper_{Guid.NewGuid():N}.safetensors");
         File.WriteAllBytes(path, Convert.FromBase64String((string)f["safetensors_base64"]!));
         var weights = new WeightLoader().LoadWeights(path);
@@ -76,10 +87,10 @@ public class OpenAiWhisperTests
             used.Add(name);
             var v = weights[name].ToVector().Select(x => (double)x).ToArray();
             Assert.Equal(shape.Aggregate(1, (a, b) => a * b), v.Length);
+            change?.Invoke(name, v);
             return v;
         });
         Assert.Empty(weights.Keys.Where(k => !used.Contains(k)));
-        return (model, new OpenAiWhisperTranscriber<double>(engine, model));
     }
 
     private static Tensor<double> Window(double[] audio, int mels)
@@ -212,6 +223,83 @@ public class OpenAiWhisperTests
                 new[] { a.AvgLogprob, a.NoSpeechProb, a.CompressionRatio }, $"segment {i}");
             SameWords(e["words"]!, a.Words, $"segment {i}");
         }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task TeacherForcing_PreservesAdjacentIdsInHalfAndFloat()
+    {
+        await Task.Yield();
+        CheckTrainingIds<Half>();
+        CheckTrainingIds<float>();
+    }
+
+    private static void CheckTrainingIds<T>()
+    {
+        var engine = new CpuEngine();
+        var dims = Dimensions();
+        var recognizer = new WhisperRecognizer<T>(engine, new List<LayerBase<T>>(), dims, seed: 1);
+        int[] prompt = { 50258, 50259, 50360, 50364 };
+        int[] transcript = { 50000, 50001 };
+        Assert.Equal(prompt, recognizer.Prompt("en"));
+        var expected = prompt.Concat(transcript).ToArray();
+        (Tensor<int> input, Tensor<T> labels) = recognizer.TeacherForcing(transcript, "en");
+        Assert.Equal(expected, input.ToArray());
+        Assert.Equal(new[] { 50000, 50001, 50257 }, engine.TensorArgMax(labels, 1).ToArray());
+
+        var scalar = new Tensor<int>(transcript, new[] { 2 }).Cast<T>();
+        var custom = new WhisperLayerBackend<T>(engine, dims, t => t, (ids, _) => ids);
+        if (typeof(T) == typeof(Half))
+        {
+            Assert.Throws<ArgumentException>(() => recognizer.TranscriptTokens(scalar));
+            Assert.Throws<NotSupportedException>(() => custom.DecoderInput(input));
+        }
+        else
+        {
+            Assert.Equal(expected, recognizer.TeacherForcingTarget(scalar, "en").Input.ToArray());
+            Assert.Equal(expected, custom.DecoderInput(input).Cast<int>().ToArray());
+        }
+
+        // Keep the distribution for the loss even though the decoder uses its integer argmax.
+        var probabilities = new float[2 * dims.Vocabulary];
+        probabilities[50000] = probabilities[dims.Vocabulary + 50001] = 0.75f;
+        probabilities[50001] = probabilities[dims.Vocabulary + 50000] = 0.25f;
+        var soft = new Tensor<float>(probabilities, new[] { 2, dims.Vocabulary }).Cast<T>();
+        Assert.Equal(expected, recognizer.TeacherForcingTarget(soft, "en").Input.ToArray());
+        var (prefix, targets) = recognizer.TrainingRows(soft, "en");
+        Assert.Equal(new[] { prompt.Length, dims.Vocabulary }, prefix.Shape.ToArray());
+        Assert.Equal(soft.ToArray(), engine.TensorSlice(targets, new[] { 0, 0 }, soft.Shape.ToArray()).ToArray());
+
+        // Distinct prompt and transcript rows contribute 1+2*2+3+2*7 = 22. A same-shape
+        // transcript swap must change the compiled loss to 1+2*2+7+2*3 = 18 on replay.
+        var table = new float[dims.Vocabulary];
+        table[50258] = 1;
+        table[50259] = 2;
+        table[50000] = 3;
+        table[50001] = 7;
+        var weights = new Tensor<float>(table, new[] { dims.Vocabulary, 1 }).Cast<T>();
+        var factors = new Tensor<int>(new[] { 1, 2, 0, 0, 1, 2 }, new[] { expected.Length, 1 }).Cast<T>();
+        Tensor<T> Loss()
+        {
+            var rows = recognizer.DecoderRows(prefix, targets, prompt.Length);
+            var embedded = recognizer.Network.TrainingEmbeddings(weights, rows);
+            return engine.Reshape(engine.ReduceSum(engine.TensorMultiply(embedded, factors), null), new[] { 1 });
+        }
+
+        using var cache = new AiDotNet.Tensors.Engines.Compilation.CompiledModelCache<T>();
+        var plan = cache.GetOrCompileTraining(soft.Shape.ToArray(), Loss, new[] { weights });
+        Assert.Equal(22f, Loss().Cast<float>()[0]);
+        Assert.Equal(22f, plan.Step().Cast<float>()[0]);
+        var reverse = recognizer.TeacherForcing(new[] { 50001, 50000 }, "en").Labels;
+        reverse.AsSpan().CopyTo(targets.AsWritableSpan());
+        Assert.Equal(18f, Loss().Cast<float>()[0]);
+        Assert.Equal(18f, plan.Step().Cast<float>()[0]);
+
+        probabilities[50000] = probabilities[50001] = 0.5f;
+        var tied = new Tensor<float>(probabilities, new[] { 2, dims.Vocabulary }).Cast<T>();
+        var (selectors, tiedTargets) = recognizer.TrainingRows(tied, "en");
+        var tiedRows = recognizer.DecoderRows(selectors, tiedTargets, prompt.Length);
+        Assert.Equal(expected, engine.TensorArgMax(tiedRows, 1).ToArray());
+        Assert.Equal(tied.ToArray(), engine.TensorSlice(tiedTargets, new[] { 0, 0 }, tied.Shape.ToArray()).ToArray());
     }
 
     // whisper clamps the mel power at 1e-10 before log10, so silence reads (log10(1e-10) + 4) / 4 = -1.5 in every

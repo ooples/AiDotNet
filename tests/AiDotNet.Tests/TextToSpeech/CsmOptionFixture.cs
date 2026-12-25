@@ -29,6 +29,8 @@ internal static class CsmOptionFixture
                 audio[i] = numeric.FromDouble(.2 * Math.Sin(i * .07) + .1 * Math.Cos(i * i * .0001));
             return Fingerprint(model.Codec.Latent(audio));
         }
+        // The shared fixture gives us standalone text ids, so let the tokenizer join the speaker tag.
+        SmallLlamaTokenizer.Load(model);
         if (option is "Temperature" or "TopK")
         {
             var observations = new List<long>();

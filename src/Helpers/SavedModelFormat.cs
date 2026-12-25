@@ -4,7 +4,8 @@ namespace AiDotNet.Helpers;
 
 /// <summary>
 /// A header in front of a hand-written model payload, so data in another layout is refused with the reason instead of
-/// being read under the wrong layout.
+/// being read under the wrong layout. Payloads from before the header (0.236.1 and earlier) are recognized by
+/// <see cref="IsEarlierLayout"/>.
 /// </summary>
 internal static class SavedModelFormat
 {
@@ -21,6 +22,25 @@ internal static class SavedModelFormat
         writer.Write(Marker);
         writer.Write(version);
     }
+
+    /// <summary>
+    /// True for a model saved before payloads had a header: it starts with a setting and ends with a state block, which
+    /// holds everything the release needed to predict.
+    /// </summary>
+    /// <param name="data">The whole payload.</param>
+    public static bool IsEarlierLayout(byte[] data)
+    {
+        if (data is null) throw new ArgumentNullException(nameof(data));
+        return data.Length >= HeaderLength && BitConverter.ToInt32(data, 0) != Marker
+            && AiDotNet.Models.ModelStateEnvelope.HasState(data);
+    }
+
+    /// <summary>The error for a model of an earlier version that this version cannot load faithfully.</summary>
+    /// <param name="modelType">The model being loaded.</param>
+    /// <param name="reason">A full sentence with what changed or what the file lacks.</param>
+    public static InvalidDataException EarlierVersion(Type modelType, string reason)
+        => new($"This {modelType.Name.Split('`')[0]} cannot be loaded: it was saved by an earlier AiDotNet version. {reason} " +
+            "Train the model again and save it, or load it with the AiDotNet version that saved it.");
 
     /// <summary>Checks the header before anything on the loading model changes.</summary>
     /// <param name="data">The whole payload.</param>

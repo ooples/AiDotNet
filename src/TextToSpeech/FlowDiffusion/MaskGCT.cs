@@ -1,7 +1,6 @@
 using System.Runtime.CompilerServices;
 using AiDotNet.Attributes;
 using AiDotNet.Audio.Foundations;
-using AiDotNet.Audio.Resampling;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -325,8 +324,8 @@ public partial class MaskGCT<T> : TtsModelBase<T>, ICodecTts<T>
         if (transcript is null) throw new ArgumentNullException(nameof(transcript));
         if (sampleRate <= 0) throw new ArgumentOutOfRangeException(nameof(sampleRate));
         var samples = Doubles(recording);
-        var audio24k = sampleRate == _options.SampleRate ? samples : SoxrResampler.LibrosaResample(samples, sampleRate, _options.SampleRate);
-        var audio16k = sampleRate == _options.SemanticSampleRate ? samples : SoxrResampler.LibrosaResample(samples, sampleRate, _options.SemanticSampleRate);
+        var audio24k = sampleRate == _options.SampleRate ? samples : AudioHelper<double>.ResampleSamples(samples, sampleRate, _options.SampleRate);
+        var audio16k = sampleRate == _options.SemanticSampleRate ? samples : AudioHelper<double>.ResampleSamples(samples, sampleRate, _options.SemanticSampleRate);
         var voice = new TtsVoice<T>
         {
             ReferenceAudio = Wave(audio24k),
@@ -343,7 +342,7 @@ public partial class MaskGCT<T> : TtsModelBase<T>, ICodecTts<T>
         var audio = voice.ReferenceAudio ?? throw new InvalidOperationException($"{GetType().Name} continues a recording; set ReferenceAudio on the voice.");
         int[]? semantic = voice.ReferenceCodecTokens is { } codes ? RoundedIds(codes) : null;
         if (_prompts.TryGetValue(voice, out var info) && semantic is not null) return (info.Samples16k, semantic);
-        var audio16k = SoxrResampler.LibrosaResample(Doubles(audio), _options.SampleRate, _options.SemanticSampleRate);
+        var audio16k = AudioHelper<double>.ResampleSamples(Doubles(audio), _options.SampleRate, _options.SemanticSampleRate);
         return (audio16k.Length, semantic ?? SemanticTokens(audio16k));
     }
 

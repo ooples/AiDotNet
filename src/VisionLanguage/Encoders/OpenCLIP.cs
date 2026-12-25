@@ -170,7 +170,7 @@ public partial class OpenCLIP<T> : VisionLanguageModelBase<T>, IContrastiveVisio
         OpenCLIPOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null
     )
-        : base(architecture)
+        : base(architecture, maxGradNorm: 0)
     {
         _options = options ?? new OpenCLIPOptions();
         Options = _options;
@@ -183,6 +183,8 @@ public partial class OpenCLIP<T> : VisionLanguageModelBase<T>, IContrastiveVisio
                 {
                     InitialLearningRate = PaperOptimizerFactory.LearningRateFor(this, _options),
                     WeightDecay = PaperOptimizerFactory.WeightDecayFor(this, _options),
+                    // open_clip trains without gradient clipping (--grad-clip-norm defaults to None).
+                    EnableGradientClipping = false,
                 }));
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

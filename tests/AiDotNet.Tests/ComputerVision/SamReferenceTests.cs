@@ -130,4 +130,70 @@ public class SamReferenceTests
             after = Run(out _, out _).Sum(r => r.Logits.ToArray().Average(v => v * v) + r.Iou.ToArray().Average(v => v * v));
         Assert.True(Math.Abs(k.GetProperty("loss_after_sgd").GetDouble() - after) < 1e-9, $"{k.GetProperty("loss_after_sgd").GetDouble()} vs {after}");
     }
+
+    /// <summary>
+    /// The untrained start against the official modules' constructors (segment_anything/modeling and SysCV/sam-hq's
+    /// mask_decoder_hq.py, which set no custom init): every nn.Linear, nn.Conv2d and nn.ConvTranspose2d at PyTorch's default
+    /// kaiming_uniform(a=√5) weight and U(±1/√fan-in) bias (fan-in of a transposed convolution's [in, out, k, k] weight is
+    /// out·k·k), every nn.Embedding and the Fourier matrix (1.0 × randn) N(0, 1), every LayerNorm and LayerNorm2d scale 1
+    /// and shift 0, and the zero pos_embed and rel_pos tables.
+    /// </summary>
+    [Fact(Timeout = 300000)]
+    public async Task InitializeLikeReference_StartsAsTheOfficialConstructors()
+    {
+        await Task.Yield();
+        var configuration = new SamConfiguration
+        {
+            ImageSize = 128, PatchSize = 16, EncoderDim = 64, EncoderDepth = 2, EncoderHeads = 2, WindowSize = 4,
+            GlobalAttention = new[] { 1 }, OutChannels = 32, MaskInChannels = 16, DecoderDepth = 2, DecoderHeads = 2,
+            DecoderMlp = 64, IouHidden = 32, HighQuality = true,
+        };
+        var net = new SamNetwork<double>(AiDotNetEngine.Current, new List<LayerBase<double>>(), configuration);
+        var seen = new Dictionary<string, (int[] Shape, double[] Values)>();
+        net.InitializeLikeReference(new Random(7), (name, shape, values) => seen[name] = (shape, values));
+
+        string[] layerNorms = { ".norm", "neck.1.", "neck.3.", "mask_downscaling.1.", "mask_downscaling.4.", "output_upscaling.1.",
+            "compress_vit_feat.1.", "embedding_encoder.1.", "embedding_maskfeature.1." };
+        string[] embeddings = { "point_embeddings.", "not_a_point_embed.", "no_mask_embed.", "iou_token.", "mask_tokens.",
+            "hf_token.", "positional_encoding_gaussian_matrix" };
+        // PyTorch's fan-in is size(1)·k·k for every weight layout: in·k·k for Conv2d ([out, in, k, k]), in for Linear, and
+        // out·k·k for ConvTranspose2d ([in, out, k, k]).
+        double FanIn(string weight) => seen[weight].Shape.Skip(1).Aggregate(1, (a, b) => a * b);
+        var normal = new List<double>();
+        var uniform = new List<double>();
+        foreach (var entry in seen)
+        {
+            string name = entry.Key;
+            double[] values = entry.Value.Values;
+            if (name.Contains("pos_embed") || name.Contains("rel_pos"))
+                Assert.All(values, v => Assert.Equal(0.0, v));
+            else if (layerNorms.Any(n => name.Contains(n)))
+                Assert.All(values, v => Assert.Equal(name.EndsWith(".weight", StringComparison.Ordinal) ? 1.0 : 0.0, v));
+            else if (embeddings.Any(n => name.Contains(n)))
+                normal.AddRange(values);
+            else
+            {
+                string weight = name.EndsWith(".bias", StringComparison.Ordinal) ? name.Substring(0, name.Length - 5) + ".weight" : name;
+                double bound = 1.0 / Math.Sqrt(FanIn(weight));
+                Assert.All(values, v => Assert.True(Math.Abs(v) <= bound, $"{name}: {v} outside ±{bound}"));
+                uniform.AddRange(values.Select(v => v / bound));
+            }
+        }
+        foreach (var hq in new[] { "hf_token.weight", "hf_mlp.layers.2.bias", "compress_vit_feat.3.weight", "embedding_encoder.3.bias",
+            "embedding_maskfeature.3.weight" })
+            Assert.Contains("mask_decoder." + hq, seen.Keys);
+
+        // U(−1, 1) after scaling by the bound: mean 0, variance 1/3; N(0, 1): mean 0, variance 1.
+        static (double Mean, double Variance) Moments(List<double> v)
+        {
+            double mean = v.Average();
+            return (mean, v.Sum(x => (x - mean) * (x - mean)) / v.Count);
+        }
+        var (um, uv) = Moments(uniform);
+        Assert.True(uniform.Count > 100000, $"{uniform.Count} uniform draws");
+        Assert.True(Math.Abs(um) < 0.01 && Math.Abs(uv - 1.0 / 3) < 0.01, $"uniform mean {um}, variance {uv}");
+        var (nm, nv) = Moments(normal);
+        Assert.True(normal.Count > 400, $"{normal.Count} normal draws");
+        Assert.True(Math.Abs(nm) < 0.2 && Math.Abs(nv - 1) < 0.25, $"normal mean {nm}, variance {nv}");
+    }
 }

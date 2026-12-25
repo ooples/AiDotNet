@@ -61,11 +61,12 @@ public enum VallELanguagePlacement
 /// </remarks>
 internal sealed class VallECore<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public VallECore(IEngine engine, List<LayerBase<T>> arLayers, List<LayerBase<T>> narLayers, VallEConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         var c = Configuration = configuration;
         int d = c.ModelDim;
         var arStack = new VallETransformerConfiguration(d, c.Heads, c.Layers, c.FeedForwardDim, c.Dropout, AdaptiveNorm: false);

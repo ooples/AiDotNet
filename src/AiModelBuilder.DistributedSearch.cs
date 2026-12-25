@@ -142,6 +142,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         TInput? xValidation, TOutput? yValidation, TInput xTraining, TOutput yTraining, int featureCount)
     {
         bool validates = xValidation is not null && yValidation is not null && HasRows(xValidation);
+
+        // Survival models have no MSE: judge them by 1 minus the concordance index.
+        var survivalScores = result.ValidationResult?.SurvivalStats?.ConcordanceIndex is not null
+            ? result.ValidationResult.SurvivalStats
+            : result.TrainingResult?.SurvivalStats;
+        if (survivalScores is not null)
+            return AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().FromDouble(survivalScores.Loss);
+
         var statistics = (validates ? result.ValidationResult : result.TrainingResult)?.ErrorStats;
 
         // Statistics that were never computed have no errors listed and read as an error of 0.

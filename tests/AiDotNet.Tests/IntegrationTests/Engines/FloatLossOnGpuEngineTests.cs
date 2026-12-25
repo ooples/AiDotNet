@@ -133,16 +133,17 @@ public class FloatLossOnGpuEngineTests
         if (backend is null) return;
 
         var shape = new[] { 2, 1 };
-        Tensor<float> Predictions() => new(new[] { 0.2f, 0.8f }, shape);
+        Tensor<float> Predictions(int[] dimensions) => new(new[] { 0.2f, 0.8f }, dimensions);
         Tensor<float> Targets(int[] dimensions) => new(new[] { 1f, name == "Poisson" ? 0f : -1f }, dimensions);
-        var expected = On(new CpuEngine(), () => Losses[name]().ComputeLossAndGradient(Predictions(), Targets(shape)));
+        var expected = On(new CpuEngine(), () => Losses[name]().ComputeLossAndGradient(Predictions(shape), Targets(shape)));
         if (name == "Hinge") Assert.True(Close(1.3f, expected.Loss));
+        foreach (var output in new[] { new[] { 2 }, shape })
         foreach (var dimensions in new[] { new[] { 2 }, shape })
         {
             var actual = On(gpu, () => Losses[name]().CalculateLossAndGradientGpu(
-                GpuTensorHelper.UploadToGpu<float>(backend, Predictions(), GpuTensorRole.Input),
+                GpuTensorHelper.UploadToGpu<float>(backend, Predictions(output), GpuTensorRole.Input),
                 GpuTensorHelper.UploadToGpu<float>(backend, Targets(dimensions), GpuTensorRole.Input)));
-            Assert.Equal(shape, actual.Gradient.Shape.ToArray());
+            Assert.Equal(output, actual.Gradient.Shape.ToArray());
             Assert.True(Close(expected.Loss, actual.Loss));
             Assert.True(expected.Gradient.ToArray().Zip(actual.Gradient.ToArray(), Close).All(equal => equal));
         }

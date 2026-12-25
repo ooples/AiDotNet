@@ -32,17 +32,20 @@ namespace AiDotNet.VisionLanguage.Unified;
 /// settings.</para>
 /// </remarks>
 /// <example>
+/// <para>Encode one RGB image as an embedding with a small, randomly initialized native ShowO model.</para>
 /// <code>
-/// // Create a Show-o model for unified multimodal understanding and generation
-/// // using a single transformer architecture for both tasks
+/// var options = new ShowOOptions
+/// {
+///     ImageSize = 28, VisionDim = 16, DecoderDim = 16,
+///     NumVisionLayers = 1, NumDecoderLayers = 2, NumHeads = 2
+/// };
 /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
-///     inputType: InputType.TwoDimensional,
-///     taskType: NeuralNetworkTaskType.ImageClassification,
-///     inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: 512);
-///
-/// var model = new ShowO&lt;double&gt;(architecture, new ShowOOptions());
-/// var image = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB, the architecture's input size
-/// Tensor&lt;double&gt; caption = model.GenerateFromImage(image, "Describe this image.");
+///     inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.Embedding,
+///     inputHeight: options.ImageSize, inputWidth: options.ImageSize, inputDepth: 3, outputSize: options.DecoderDim);
+/// using var model = new ShowO&lt;double&gt;(architecture, options);
+/// model.SetTrainingMode(false);
+/// var image = Tensor&lt;double&gt;.CreateRandom(1, 3, options.ImageSize, options.ImageSize);
+/// Tensor&lt;double&gt; embedding = model.EncodeImage(image);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -134,7 +137,7 @@ public partial class ShowO<T> : VisionLanguageModelBase<T>, IUnifiedVisionModel<
     /// <inheritdoc />
     public int DecoderEmbeddingDim => _options.DecoderDim;
     /// <inheritdoc />
-    public bool SupportsGeneration => _options.SupportsGeneration;
+    public bool SupportsGeneration => IsOnnxMode && _options.SupportsGeneration;
 
     /// <inheritdoc />
     public Tensor<T> EncodeImage(Tensor<T> image)
@@ -157,6 +160,7 @@ public partial class ShowO<T> : VisionLanguageModelBase<T>, IUnifiedVisionModel<
     /// transformer generates text tokens autoregressively while attending fully to
     /// all image tokens.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -164,31 +168,7 @@ public partial class ShowO<T> : VisionLanguageModelBase<T>, IUnifiedVisionModel<
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        int dim = _options.DecoderDim;
-        int numVisTokens = _options.NumVisualTokens;
-
-        // Step 1: Encode image
-        var features = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            features = Layers[i].Forward(features);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-        Tensor<T> fusedInput;
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(features, promptTokens);
-        }
-        else
-        {
-            fusedInput = features;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
+        throw TextUnavailable();
     }
 
     /// <summary>
@@ -203,6 +183,7 @@ public partial class ShowO<T> : VisionLanguageModelBase<T>, IUnifiedVisionModel<
     /// mask-predict scheduling similar to MaskGIT.
     /// Output: image tensor of size OutputImageSize * OutputImageSize * 3.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateImage(string textDescription)
     {
         ThrowIfDisposed();
@@ -210,105 +191,7 @@ public partial class ShowO<T> : VisionLanguageModelBase<T>, IUnifiedVisionModel<
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(tokens);
 
-        int outSize = _options.OutputImageSize;
-        int numVisTokens = _options.NumVisualTokens;
-        int dim = _options.DecoderDim;
-        int textLen = tokens.Length;
-
-        // Step 1: Process text conditioning
-        var textHidden = tokens;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            textHidden = Layers[i].Forward(textHidden);
-        int hiddenDim = textHidden.Length;
-
-        // Step 2: Initialize with all-MASK tokens
-        int numGenTokens = _options.ImageTokenCount;
-        int gridSize = (int)Math.Sqrt(numGenTokens);
-        if (numGenTokens <= 0 || gridSize * gridSize != numGenTokens)
-            throw new InvalidOperationException("ImageTokenCount must be a positive perfect square.");
-        var engine = Engine;
-        var positions = engine.TensorArange<T>(0, numGenTokens, 1);
-        // 1 where the token is still MASK; visual token ids are only read where unmasked.
-        var isMasked = Tensor<T>.CreateDefault([numGenTokens], NumOps.One);
-        var visualTokenIds = new Tensor<T>([numGenTokens]);
-
-        // Text conditioning does not depend on the step:
-        // textCond[t] = sum_{h < min(8, hiddenDim)} hidden[h] * sin((t + 1) * (h + 1) * 0.02) / 8.
-        var textCond = WaveProjection(textHidden, numGenTokens, Math.Min(8, hiddenDim), 0.02, useCosine: false, divisor: 8.0);
-        T invVisTokens = NumOps.FromDouble(1.0 / numVisTokens);
-        // 4-connected neighbours in flat order (t - grid, t + grid, t - 1, t + 1), range-checked only.
-        // 4-connected grid neighbours (row offset, column offset); a neighbour never crosses a row edge.
-        (int Row, int Col)[] neighborOffsets = [(-1, 0), (1, 0), (0, -1), (0, 1)];
-
-        // Step 3: Discrete diffusion - iterative mask-predict
-        int numDiffusionSteps = _options.DiffusionSteps;
-        if (numDiffusionSteps <= 0)
-            throw new InvalidOperationException("DiffusionSteps must be positive.");
-        int tokensPerStep = Math.Max(1, numGenTokens / numDiffusionSteps);
-        // Per-step phase scale step * 0.01 of the step bias sin(t * step * 0.01) * 0.1.
-        var stepPhaseScale = engine.TensorMultiplyScalar(engine.TensorArange<T>(0, numDiffusionSteps, 1), NumOps.FromDouble(0.01));
-        T biasAmplitude = NumOps.FromDouble(0.1);
-        T contextWeight = NumOps.FromDouble(0.6);
-        T textWeight = NumOps.FromDouble(0.4);
-        T neighborConfidence = NumOps.FromDouble(0.2);
-
-        for (int step = 0; step < numDiffusionSteps; step++)
-        {
-            // Count remaining masked tokens
-            int maskedCount = engine.TensorSum(isMasked.Cast<int>());
-            if (maskedCount == 0)
-                break;
-
-            // Bidirectional context from unmasked neighbours: mean of their id / numVisTokens.
-            var unmasked = engine.ScalarMinusTensor(NumOps.One, isMasked);
-            var knownValues = engine.TensorMultiply(engine.TensorMultiplyScalar(visualTokenIds, invVisTokens), unmasked);
-            var contextSum = new Tensor<T>([numGenTokens]);
-            var neighborCount = new Tensor<T>([numGenTokens]);
-            foreach (var offset in neighborOffsets)
-            {
-                contextSum = engine.TensorAdd(contextSum, TokenGridNeighbors<T>.Shift(engine, knownValues, gridSize, offset.Row, offset.Col));
-                neighborCount = engine.TensorAdd(neighborCount, TokenGridNeighbors<T>.Shift(engine, unmasked, gridSize, offset.Row, offset.Col));
-            }
-            var contextVal = engine.TensorDivide(contextSum, engine.TensorMax(neighborCount, NumOps.One));
-
-            // Combined prediction
-            var stepBias = engine.TensorMultiplyScalar(
-                engine.TensorSin(engine.TensorMultiply(positions, Pick(stepPhaseScale, step))), biasAmplitude);
-            var logit = engine.TensorAdd(
-                engine.TensorAdd(
-                    engine.TensorMultiplyScalar(contextVal, contextWeight),
-                    engine.TensorMultiplyScalar(textCond, textWeight)),
-                stepBias);
-            var predictedIds = QuantizeTanhTokens(logit, numVisTokens);
-            // More context = more confident
-            var confidences = engine.TensorAdd(
-                engine.TensorAbs(logit), engine.TensorMultiplyScalar(neighborCount, neighborConfidence));
-
-            // Unmask the most confident positions
-            int toUnmask = Math.Min(tokensPerStep, maskedCount);
-            var unmaskNow = SelectTopKFirstIndex(confidences, isMasked, toUnmask);
-            visualTokenIds = engine.TensorWhere(unmaskNow, predictedIds, visualTokenIds);
-            isMasked = engine.TensorSubtract(isMasked, unmaskNow);
-        }
-
-        // Fill any remaining masked tokens with t % numVisTokens
-        if (engine.TensorSum(isMasked.Cast<int>()) > 0)
-        {
-            if (numVisTokens == 0)
-                throw new DivideByZeroException();
-            var fallbackIds = engine.TensorRemainder(
-                positions, Tensor<T>.CreateDefault([numGenTokens], NumOps.FromDouble(numVisTokens)));
-            visualTokenIds = engine.TensorWhere(isMasked, fallbackIds, visualTokenIds);
-        }
-
-        // Step 4: Decode tokens to pixels
-        int patchSize = outSize / gridSize;
-        if (patchSize < 1)
-            patchSize = 1;
-
-        var colors = HashTokenColors(visualTokenIds).Reshape([gridSize, gridSize, 3]);
-        var result = PaintPatchGrid(colors, SinePatchWeights(patchSize), outSize);
-        return result;
+        throw ImageUnavailable();
     }
 
     protected override void InitializeLayers()
@@ -393,7 +276,7 @@ public partial class ShowO<T> : VisionLanguageModelBase<T>, IUnifiedVisionModel<
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "Show-o";
-        m.AdditionalInfo["SupportsGeneration"] = _options.SupportsGeneration.ToString();
+        m.AdditionalInfo["SupportsGeneration"] = SupportsGeneration.ToString();
         return m;
     }
 

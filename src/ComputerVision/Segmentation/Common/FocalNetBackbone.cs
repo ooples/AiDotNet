@@ -105,7 +105,8 @@ internal sealed record FocalNetConfiguration
 internal sealed class FocalNetBackbone<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly DropoutLayer<T>? _dropout;
     private readonly Random _random;
     private readonly Dictionary<Block, double> _dropPath = new();
@@ -121,7 +122,7 @@ internal sealed class FocalNetBackbone<T>
     /// <summary>Builds the backbone; its layers are added through <paramref name="add"/>.</summary>
     internal FocalNetBackbone(IEngine engine, Func<LayerBase<T>, LayerBase<T>> add, FocalNetConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         var c = Configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         if (c.Depths.Length != 4 || c.Depths.Any(d => d < 1)) throw new ArgumentException("FocalNet has four stages of at least one block.", nameof(configuration));
         if (c.StageWidths is { } widths && (widths.Length != 4 || widths.Any(w => w < 1)))

@@ -1,7 +1,6 @@
 using System.Runtime.CompilerServices;
 using AiDotNet.Attributes;
 using AiDotNet.Audio.Foundations;
-using AiDotNet.Audio.Resampling;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -247,9 +246,9 @@ public partial class Vevo<T> : TtsModelBase<T>
 
     private static Tensor<T> Wave(double[] samples) => new(new[] { samples.Length }, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(samples)));
 
-    /// <summary>A recording at the model's rate as <c>load_wav</c> makes it (librosa's soxr resampling).</summary>
+    /// <summary>A recording at the model's rate as <c>load_wav</c> makes it, resampled by <see cref="AudioHelper{T}.ResampleKaiser"/>.</summary>
     internal Tensor<T> AtModelRate(Tensor<T> recording, int sampleRate) =>
-        sampleRate == _options.SampleRate ? Wave(Doubles(recording)) : Wave(SoxrResampler.LibrosaResample(Doubles(recording), sampleRate, _options.SampleRate));
+        sampleRate == _options.SampleRate ? Wave(Doubles(recording)) : Wave(AudioHelper<double>.ResampleSamples(Doubles(recording), sampleRate, _options.SampleRate));
 
     /// <summary>The 16 kHz copy HuBERT reads (torchaudio's resampling from the model's rate).</summary>
     internal Tensor<T> AtContentRate(Tensor<T> audio) =>

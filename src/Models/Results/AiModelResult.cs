@@ -102,6 +102,10 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         System.Threading.Interlocked.Exchange(ref _modelEngine, retained)?.Dispose();
     }
 
+    /// <summary>Lets go of the engine without disposing the model, for a result that no caller receives.</summary>
+    internal void ReleaseModelEngine()
+        => System.Threading.Interlocked.Exchange(ref _modelEngine, null)?.Dispose();
+
     internal IDisposable? EnterModelEngine(bool training = false)
     {
         var engine = System.Threading.Volatile.Read(ref _modelEngine);
@@ -6825,7 +6829,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             TypeNameHandling = TypeNameHandling.Auto,
             SerializationBinder = new SafeSerializationBinder(),
             Converters = JsonConverterRegistry.GetAllConverters(),
-            ConstructorHandling = ConstructorHandling.AllowNonPublicDefaultConstructor
+            ConstructorHandling = ConstructorHandling.AllowNonPublicDefaultConstructor,
+            ContractResolver = new AiModelResultContractResolver()
         });
 
         // Only the metadata: creating the model in the file is what the caller's factory is for.
