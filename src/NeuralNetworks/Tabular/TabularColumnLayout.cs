@@ -103,7 +103,7 @@ internal sealed class TabularColumnLayout<T>
     {
         if (rows.Rank != 2 || rows.Shape[1] != ColumnCount)
             throw new ArgumentException(
-                $"Expected a table of [rows, {ColumnCount}]; got [{string.Join(", ", rows.Shape.ToArray())}].", nameof(rows));
+                $"Expected a table of shape [rows, {ColumnCount}]; got [{string.Join(", ", rows.Shape.ToArray())}].", nameof(rows));
         if (columns.Length == ColumnCount && columns.Select((column, i) => column == i).All(same => same)) return rows;
         int count = rows.Shape[0];
         var parts = new List<Tensor<T>>();
