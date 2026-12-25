@@ -28,7 +28,9 @@ namespace AiDotNet.Tests.ComputerVision;
 /// hard-pixel selection, sampled prompts, path signatures) train on a compiled plan that makes them again on every step.
 /// Each model trains on three different batches, compiled and eager, from the same weights: a plan that replayed the first
 /// batch's choices would give the later batches another loss and another update, and a silent eager fallback fails the
-/// fused-step count.
+/// fused-step count. Each whole-batch compiled step uses the corresponding eager starting weights, so each step is compared on its
+/// own: from weights that differ by 1e-10, two eager YOLO26-Seg runs are already 0.7% of an update apart after one step.
+/// Models with dropout get a seed, without which two eager runs differ too.
 /// </summary>
 [Collection("FusedOptimizerGlobalState")]
 public class HostDependentCompiledTrainingTests
@@ -60,8 +62,7 @@ public class HostDependentCompiledTrainingTests
 
     private const int Steps = 3;
 
-    // The fused plan takes Adam's beta1, beta2 and epsilon as float (see ClosureObjectiveFusedTrainingTests), so double
-    // updates agree to a few 1e-8 relative rather than to double rounding.
+    // The largest difference of any update, relative to the step's largest update.
     private const double UpdateTolerance = 1e-5;
     private const double LossTolerance = 1e-9;
 
@@ -191,7 +192,8 @@ public class HostDependentCompiledTrainingTests
         _ => throw new ArgumentOutOfRangeException(nameof(model), model, "No training case."),
     };
 
-    private static Run Train(Case model, bool compile, ref double[]? initial)
+    // With stepStarts, step k + 1 starts from stepStarts[k] instead of this run's own weights after step k.
+    private static Run Train(Case model, bool compile, ref double[]? initial, double[][]? stepStarts = null)
     {
         var original = TensorCodecOptions.Current;
         try
@@ -216,6 +218,7 @@ public class HostDependentCompiledTrainingTests
             var parameters = new double[Steps][];
             for (int step = 0; step < Steps; step++)
             {
+                if (step > 0 && stepStarts is not null) network.SetParameters(new Vector<double>(stepStarts[step - 1]));
                 network.SetTrainingMode(true);
                 model.Train(network, step);
                 losses[step] = network.GetLastLoss();
@@ -255,13 +258,13 @@ public class HostDependentCompiledTrainingTests
         await Task.Yield();
         double[]? initial = null;
         var eager = Train(Of(model), compile: false, ref initial);
-        var compiled = Train(Of(model), compile: true, ref initial);
+        var compiled = Train(Of(model), compile: true, ref initial, eager.Parameters);
         double[] start = initial ?? throw new InvalidOperationException("The eager run recorded no weights.");
 
         Assert.Equal(0, eager.FusedSteps);
         Assert.True(compiled.FusedSteps == Steps,
             $"{model} ran {compiled.FusedSteps} of {Steps} steps on a compiled plan; last miss: {compiled.Miss}");
-        RequireSameTraining(model, start, eager.Losses, eager.Parameters, compiled.Losses, compiled.Parameters);
+        RequireSameTraining(model, start, eager.Losses, eager.Parameters, compiled.Losses, compiled.Parameters, sameStart: true);
     }
 
     /// <summary>
@@ -300,19 +303,19 @@ public class HostDependentCompiledTrainingTests
     }
 
     private static void RequireSameTraining(string model, double[] start, IReadOnlyList<double> eagerLosses,
-        IReadOnlyList<double[]> eagerParameters, IReadOnlyList<double> compiledLosses, IReadOnlyList<double[]> compiledParameters)
+        IReadOnlyList<double[]> eagerParameters, IReadOnlyList<double> compiledLosses, IReadOnlyList<double[]> compiledParameters, bool sameStart = false)
     {
         for (int step = 0; step < Steps; step++)
         {
             Assert.False(double.IsNaN(eagerLosses[step]) || double.IsInfinity(eagerLosses[step]), $"{model} step {step}: the loss is not finite.");
             double lossScale = Math.Max(1.0, Math.Abs(eagerLosses[step]));
             // The weights of the steps before agree only to UpdateTolerance of an update, which a loss may magnify.
-            double tolerance = step == 0 ? LossTolerance : UpdateTolerance;
+            double tolerance = (sameStart || step == 0) ? LossTolerance : UpdateTolerance;
             Assert.True(Math.Abs(compiledLosses[step] - eagerLosses[step]) <= tolerance * lossScale,
                 $"{model} step {step}: compiled loss {compiledLosses[step]:R}, eager {eagerLosses[step]:R}");
 
             double[] eagerFrom = step == 0 ? start : eagerParameters[step - 1];
-            double[] compiledFrom = step == 0 ? start : compiledParameters[step - 1];
+            double[] compiledFrom = sameStart ? eagerFrom : (step == 0 ? start : compiledParameters[step - 1]);
             double[] eagerTo = eagerParameters[step], compiledTo = compiledParameters[step];
             Assert.Equal(start.Length, eagerTo.Length);
             Assert.Equal(eagerTo.Length, compiledTo.Length);
