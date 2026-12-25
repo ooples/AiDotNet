@@ -39,6 +39,7 @@ public class SAMHQOptions : SegmentationModelOptions
         Seed = other.Seed;
         EncoderLayerCount = other.EncoderLayerCount;
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
