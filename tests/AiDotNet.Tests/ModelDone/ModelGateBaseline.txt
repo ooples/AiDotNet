@@ -81,7 +81,6 @@
 1	ChangedSettings|AiDotNet.NER.TransformerBased.BioBERTNER`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.NER.TransformerBased.ClinicalBERTNER`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.NER.TransformerBased.DeBERTaNER`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.NER.TransformerBased.ELECTRANER`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.NER.TransformerBased.FinBERTNER`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.NER.TransformerBased.InstructionNER`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.NER.TransformerBased.LegalBERTNER`1|Single.LearningRate
@@ -1906,14 +1905,14 @@
 1	Defaults|AiDotNet.NER.TransformerBased.DeBERTaNER`1|Options.TotalTrainingSteps=0
 1	Defaults|AiDotNet.NER.TransformerBased.DeBERTaNER`1|Options.WarmupInitialLearningRate=0
 1	Defaults|AiDotNet.NER.TransformerBased.DeBERTaNER`1|Options.WarmupSteps=10
-1	Defaults|AiDotNet.NER.TransformerBased.DistilBERTNER`1|Optimizer=AdamWOptimizer(InitialLearningRate=1E-06, Beta1=0.9, Beta2=0.999, Epsilon=1E-08, InitialMomentum=0.9, WeightDecay=0.01, UseAMSGrad=False, UseAdaptiveLearningRate=False, UseAdaptiveMomentum=True, UseAdaptiveBetas=False, BatchSize=32, MaxIterations=100, EnableGradientClipping=True, MaxGradientNorm=1, LearningRateScheduler=LinearWarmupScheduler, Regularization=L2Regularization)
+1	Defaults|AiDotNet.NER.TransformerBased.DistilBERTNER`1|Optimizer=AdamWOptimizer(InitialLearningRate=5E-05, Beta1=0.9, Beta2=0.999, Epsilon=1E-08, InitialMomentum=0.9, WeightDecay=0.01, UseAMSGrad=False, UseAdaptiveLearningRate=False, UseAdaptiveMomentum=True, UseAdaptiveBetas=False, BatchSize=32, MaxIterations=100, EnableGradientClipping=True, MaxGradientNorm=1, LearningRateScheduler=LinearWarmupScheduler, Regularization=L2Regularization)
 1	Defaults|AiDotNet.NER.TransformerBased.DistilBERTNER`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.NER.TransformerBased.DistilBERTNER`1|Options.EndLearningRate=0
 1	Defaults|AiDotNet.NER.TransformerBased.DistilBERTNER`1|Options.LearningRate=5E-05
 1	Defaults|AiDotNet.NER.TransformerBased.DistilBERTNER`1|Options.TotalTrainingSteps=0
 1	Defaults|AiDotNet.NER.TransformerBased.DistilBERTNER`1|Options.WarmupInitialLearningRate=0
 1	Defaults|AiDotNet.NER.TransformerBased.DistilBERTNER`1|Options.WarmupSteps=10
-1	Defaults|AiDotNet.NER.TransformerBased.ELECTRANER`1|Optimizer=AdamWOptimizer(InitialLearningRate=1E-06, Beta1=0.9, Beta2=0.999, Epsilon=1E-08, InitialMomentum=0.9, WeightDecay=0.01, UseAMSGrad=False, UseAdaptiveLearningRate=False, UseAdaptiveMomentum=True, UseAdaptiveBetas=False, BatchSize=32, MaxIterations=100, EnableGradientClipping=True, MaxGradientNorm=1, LearningRateScheduler=LinearWarmupScheduler, Regularization=L2Regularization)
+1	Defaults|AiDotNet.NER.TransformerBased.ELECTRANER`1|Optimizer=AdamWOptimizer(InitialLearningRate=5E-05, Beta1=0.9, Beta2=0.999, Epsilon=1E-08, InitialMomentum=0.9, WeightDecay=0.01, UseAMSGrad=False, UseAdaptiveLearningRate=False, UseAdaptiveMomentum=True, UseAdaptiveBetas=False, BatchSize=32, MaxIterations=100, EnableGradientClipping=True, MaxGradientNorm=1, LearningRateScheduler=LinearWarmupScheduler, Regularization=L2Regularization)
 1	Defaults|AiDotNet.NER.TransformerBased.ELECTRANER`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.NER.TransformerBased.ELECTRANER`1|Options.EndLearningRate=0
 1	Defaults|AiDotNet.NER.TransformerBased.ELECTRANER`1|Options.LearningRate=5E-05
