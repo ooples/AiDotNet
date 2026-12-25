@@ -212,9 +212,9 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
     /// level on the output so distinct input scales produce distinct forecasts.
     /// </summary>
     [Scratch]
-    private Vector<T> _revinMean = new Vector<T>(0);
+    private Tensor<T>? _revinMean;
     [Scratch]
-    private Vector<T> _revinStd = new Vector<T>(0);
+    private Tensor<T>? _revinStd;
 
     /// <summary>
     /// Calibration residuals for conformal prediction.
@@ -590,7 +590,7 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
         // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
         // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
         // differentiable layer in the paper, not a preprocessing step.
-        => NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out _revinMean, out _revinStd);
+        => NormalizeInstanceReversibly(input, DefaultRevInEpsilon, out _revinMean, out _revinStd);
 
     /// <summary>
     /// RevIN reverse step (Kim et al. 2022): restores each instance's mean/std to the
@@ -600,19 +600,10 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
     private Tensor<T> DenormalizeForecast(Tensor<T> forecast)
     {
         int batch = forecast.Shape.Length > 1 ? forecast.Shape[0] : 1;
-        if (_revinMean.Length != batch || forecast.Length % batch != 0)
+        if (_revinMean is null || _revinStd is null || _revinMean.Length != batch || forecast.Length % batch != 0)
             return forecast;
 
-        var meanT = new Tensor<T>(new[] { batch, 1 });
-        var stdT = new Tensor<T>(new[] { batch, 1 });
-        _revinMean.AsSpan().Slice(0, batch).CopyTo(meanT.Data.Span);
-        _revinStd.AsSpan().Slice(0, batch).CopyTo(stdT.Data.Span);
-
-        bool reshaped = forecast.Rank != 2;
-        var work = reshaped ? Engine.Reshape(forecast, new[] { batch, forecast.Length / batch }) : forecast;
-        var scaled = Engine.TensorMultiply(work, stdT);
-        var shifted = Engine.TensorAdd(scaled, meanT);
-        return reshaped ? Engine.Reshape(shifted, forecast._shape) : shifted;
+        return DenormalizeInstance(forecast, _revinMean, _revinStd);
     }
 
     /// <inheritdoc/>

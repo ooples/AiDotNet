@@ -301,8 +301,8 @@ public partial class SimMTM<T> : TimeSeriesFoundationModelBase<T>
     // forecast head therefore emits values in that NORMALIZED space, so they MUST be scaled back to
     // the series' original mean/std or the head's weights are driven to explode trying to bridge the
     // scale gap (observed: forecast loss diverging 2.5 -> 15 during training).
-    private T[]? _lastInstanceMean;
-    private T[]? _lastInstanceStd;
+    private Tensor<T>? _lastInstanceMean;
+    private Tensor<T>? _lastInstanceStd;
 
     /// <inheritdoc/>
     public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input)
@@ -311,26 +311,12 @@ public partial class SimMTM<T> : TimeSeriesFoundationModelBase<T>
         // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
         // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
         // differentiable layer in the paper, not a preprocessing step.
-        //
-        // SimMTM keeps its per-instance statistics in T[] fields (not the _revinMean/_revinStd
-        // Vector<T> the sibling models use), so they are copied across explicitly here for
-        // DenormalizeForecast to broadcast.
-    {
-        var normalized = NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out var mean, out var std);
-
-        _lastInstanceMean = new T[mean.Length];
-        mean.AsSpan().Slice(0, mean.Length).CopyTo(_lastInstanceMean.AsSpan());
-
-        _lastInstanceStd = new T[std.Length];
-        std.AsSpan().Slice(0, std.Length).CopyTo(_lastInstanceStd.AsSpan());
-
-        return normalized;
-    }
+        => NormalizeInstanceReversibly(input, out _lastInstanceMean, out _lastInstanceStd);
 
     /// <summary>
     /// Reverses <see cref="ApplyInstanceNormalization"/> on a forecast/output tensor (RevIN): each
     /// instance's values are scaled by its captured std and shifted by its mean, so the forecast lives
-    /// in the input series' ORIGINAL scale. The per-instance mean/std are constants (detached leaves),
+    /// in the input series' ORIGINAL scale. The per-instance mean/std are tensors of the same step,
     /// so this is a tape-aware affine map in <paramref name="output"/> — gradients flow to the head.
     /// </summary>
     private Tensor<T> ApplyInstanceDenormalization(Tensor<T> output)
@@ -339,24 +325,10 @@ public partial class SimMTM<T> : TimeSeriesFoundationModelBase<T>
             return output;
 
         int batchSize = output.Rank > 1 ? output.Shape[0] : 1;
-        int perInstance = output.Length / Math.Max(1, batchSize);
         if (batchSize != _lastInstanceMean.Length)
             return output; // shape drifted from the norm call — skip rather than mis-scale
 
-        var meanBroad = new Tensor<T>(output._shape);
-        var stdBroad = new Tensor<T>(output._shape);
-        for (int b = 0; b < batchSize; b++)
-        {
-            for (int j = 0; j < perInstance; j++)
-            {
-                int idx = b * perInstance + j;
-                if (idx >= output.Length) break;
-                meanBroad.Data.Span[idx] = _lastInstanceMean[b];
-                stdBroad.Data.Span[idx] = _lastInstanceStd[b];
-            }
-        }
-
-        return Engine.TensorAdd(Engine.TensorMultiply(output, stdBroad), meanBroad);
+        return DenormalizeInstance(output, _lastInstanceMean, _lastInstanceStd);
     }
 
     /// <inheritdoc/>

@@ -54,7 +54,7 @@ namespace AiDotNet.Diffusion.Video;
 [ModelTask(ModelTask.ImageToVideo)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Veo 3", "https://deepmind.google/technologies/veo/")]
+[ResearchPaper("Veo 3", "https://deepmind.google/technologies/veo/")]
 public partial class Veo3Model<T> : VideoDiffusionModelBase<T>
 {
     /// <inheritdoc />
