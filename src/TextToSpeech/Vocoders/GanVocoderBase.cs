@@ -253,7 +253,7 @@ public abstract partial class GanVocoderBase<T> : VocoderBase<T>, ITrainingObjec
         ComponentLayers.Clear();
         _optimizers.Clear();
         _trainingLayers = null;
-        InitializeLayers();
+        BuildFromConstructionSequence(InitializeLayers);
     }
 
     // ---------------------------------------------------------------- synthesis

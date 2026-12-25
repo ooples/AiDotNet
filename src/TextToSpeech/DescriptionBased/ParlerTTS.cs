@@ -454,6 +454,9 @@ public partial class ParlerTTS<T> : TtsModelBase<T>, ICodecTts<T>
     // ---------------------------------------------------------------- synthesis
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks>
     /// <paramref name="input"/> is the transcript's T5 token ids (<see cref="PreprocessText"/>), spoken in the voice
     /// <see cref="TtsVoice{T}.Description"/> describes; the output is the 44.1 kHz waveform <c>[samples]</c> (one zero

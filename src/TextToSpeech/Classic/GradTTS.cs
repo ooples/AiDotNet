@@ -259,6 +259,9 @@ public partial class GradTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainingO
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks>Inference (§3–4): durations ⌈exp(log d̂)⌉ · length scale, the prior expanded and padded to a multiple of
     /// 4 frames, the terminal sample <c>X_1 = μ + ε / τ</c> (τ = 1.5), and N steps (10) of the reverse ODE
     /// <c>dX = ½(μ − X − s_θ(X, μ, t)) β_t dt</c> solved backwards with Euler steps at the interval midpoints.</remarks>

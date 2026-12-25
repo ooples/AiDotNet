@@ -329,6 +329,9 @@ public partial class DeepVoice3<T> : TtsModelBase<T>, IAcousticModel<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks>Autoregressive inference: each step decodes the groups produced so far and appends the newest, with each
     /// attention layer restricted to a window from one position behind to three ahead of its last attended position
     /// (§3.6), until the done prediction exceeds 0.5 (after a minimum number of steps) or the step limit.</remarks>

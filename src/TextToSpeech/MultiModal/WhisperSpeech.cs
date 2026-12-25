@@ -255,6 +255,9 @@ public partial class WhisperSpeech<T> : TtsModelBase<T>, ICodecTts<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is the text's UTF-8 bytes; the result is their speech.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {

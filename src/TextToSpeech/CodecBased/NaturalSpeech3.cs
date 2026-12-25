@@ -399,6 +399,9 @@ public partial class NaturalSpeech3<T> : TtsModelBase<T>, IEndToEndTts<T>
     };
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is the text's phone ids (<see cref="TextToPhonemes"/>); the result is the waveform at
     /// <see cref="TtsModelOptions.SampleRate"/> in <see cref="TtsModelBase{T}.Voice"/>'s voice and style.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

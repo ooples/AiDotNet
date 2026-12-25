@@ -974,6 +974,9 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
     };
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => true;
+
+    /// <inheritdoc />
     /// <remarks>The input is the description's token ids; the output is <see cref="MusicGenOptions.DurationSeconds"/>
     /// of generated audio, seeded by <see cref="ModelOptions.Seed"/>.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

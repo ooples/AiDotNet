@@ -282,6 +282,9 @@ public partial class SpeechGPT<T> : TtsModelBase<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is the text's token ids; the result is the 16 kHz speech SpeechGPT writes for its
     /// TTS task, voiced.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

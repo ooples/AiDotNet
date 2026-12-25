@@ -254,6 +254,9 @@ public partial class MegaTTS<T> : TtsModelBase<T>, IEndToEndTts<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is a text's phone ids (<see cref="PreprocessText"/>); the acoustic model's mel
     /// spectrogram <c>[frames, mels]</c> of them in the voice, which <see cref="Synthesize"/> turns into audio.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

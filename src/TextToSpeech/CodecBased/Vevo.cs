@@ -391,6 +391,9 @@ public partial class Vevo<T> : TtsModelBase<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is the text's phone ids; the result is Vevo-TTS's speech at 24 kHz
     /// (<c>inference_ar_and_fm</c>: the reference transcript's phones then the text's, prompted by the reference's
     /// content-style tokens, to content-style tokens; the flow in the timbre reference's voice; Vocos).</remarks>

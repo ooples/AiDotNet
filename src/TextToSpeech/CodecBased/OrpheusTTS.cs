@@ -299,6 +299,9 @@ public partial class OrpheusTTS<T> : TtsModelBase<T>, ICodecTts<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is a text's token ids (<see cref="PreprocessText"/>); the waveform
     /// <see cref="Synthesize"/> makes of their text.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

@@ -497,6 +497,9 @@ public partial class FireRedTTS<T> : TtsModelBase<T>, ICodecTts<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is the text's token ids, spoken as one piece.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {

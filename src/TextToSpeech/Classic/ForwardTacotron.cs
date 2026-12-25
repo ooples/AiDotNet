@@ -217,6 +217,9 @@ public partial class ForwardTacotron<T> : TtsModelBase<T>, IAcousticModel<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks>Returns the post-net mel spectrogram.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {

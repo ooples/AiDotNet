@@ -255,6 +255,9 @@ public partial class MegaTTS3<T> : TtsModelBase<T>, IEndToEndTts<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is a text's g2p token ids (<see cref="PreprocessText"/>); the speech of that text
     /// in the voice's recording.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

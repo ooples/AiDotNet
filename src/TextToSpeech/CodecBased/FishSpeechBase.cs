@@ -338,6 +338,9 @@ public abstract partial class FishSpeechBase<T> : TtsModelBase<T>, ICodecTts<T>,
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is the text's token ids, spoken as one segment.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
