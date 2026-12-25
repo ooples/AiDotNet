@@ -302,32 +302,46 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         Tensor<T> noisySample, Tensor<T> timesteps, Tensor<T> input, Tensor<T> expectedOutput) =>
         throw new NotSupportedException($"{GetType().Name} cannot predict noise from a timestep tensor.");
 
-    /// <summary>
-    /// The optimizer a fused step trains with, built before the first step. The plan trains the weights that exist when
-    /// it is built, and a lazy layer allocates its own in its first forward, so one forward outside the tape runs first.
-    /// It runs even when some weights exist: a DiT has its blocks' weights from the start but not its patch embedding or
-    /// output layer, and a plan without those trained nothing.
-    /// </summary>
+    /// <summary>The optimizer a fused step trains with, built before the first step.</summary>
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? PrepareFusedDenoising(
         Tensor<T> noisySample, int[] timesteps, bool isBatched, Tensor<T> input, Tensor<T> expectedOutput)
     {
-        if (!_lazyWeightsAllocated)
-        {
-            // Not a step: it draws nothing. One element is enough, since no weight's shape depends on the batch.
-            bool single = isBatched && noisySample.Shape[0] > 1;
-            using (new NoGradScope<T>())
-            using (InferenceMode.Enter())
-            using (AiDotNet.Training.CompiledStepRandom<T>.SuppressDraws())
-            {
-                PredictTrainingNoise(single ? noisySample.Slice(0, 0, 1) : noisySample,
-                    single ? new[] { timesteps[0] } : timesteps, isBatched, input, expectedOutput);
-            }
-            InvalidateTrainableParametersCache();
-            _lazyWeightsAllocated = true;
-        }
+        // One element is enough: no weight's shape depends on the batch.
+        bool single = isBatched && noisySample.Shape[0] > 1;
+        AllocateLazyWeights(() => PredictTrainingNoise(single ? noisySample.Slice(0, 0, 1) : noisySample,
+            single ? new[] { timesteps[0] } : timesteps, isBatched, input, expectedOutput));
 
         return CollectTrainableParameters().Length == 0 ? null : GetOrCreateTrainingOptimizer();
     }
+
+    /// <summary>
+    /// Runs <paramref name="forward"/> once before the first step that must list the weights ahead of its own forward. A
+    /// lazy layer allocates its weights in its first forward, and a plan trains the weights that exist when it is built.
+    /// It runs even when some weights exist: a DiT has its blocks' weights from the start but not its patch embedding or
+    /// output layer, and a plan without those trained nothing.
+    /// </summary>
+    private void AllocateLazyWeights(Action forward)
+    {
+        if (_lazyWeightsAllocated) return;
+
+        // Not a step: it draws nothing. The tape is discarded, but it must record: without one a large predictor takes
+        // the forward for inference and stores its weights in half precision. The weights outlive any arena the caller
+        // has open.
+        using (TensorArena.Suspend())
+        using (new GradientTape<T>())
+        using (AiDotNet.Training.CompiledStepRandom<T>.SuppressDraws())
+            forward();
+        OnTrainingForwardRan();
+    }
+
+    // Every lazy layer has its weights now. A list taken earlier may lack some, so it is not kept.
+    private void OnTrainingForwardRan()
+    {
+        if (_lazyWeightsAllocated) return;
+        InvalidateTrainableParametersCache();
+        _lazyWeightsAllocated = true;
+    }
+
     /// <summary>
     /// One fused denoising step. The input packs each element's flattened noisy sample with its timestep,
     /// <c>[B, N + 1]</c>, and the forward splits them with engine ops, so every replay trains on that batch's
@@ -1976,12 +1990,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         Tensor<T>[]? trainedTensors = null;
         IReadOnlyList<Tensor<T>> TrainedTensors()
         {
-            // Read after the forward: a list taken before it lacks the weights a lazy layer allocated there.
-            if (!_lazyWeightsAllocated)
-            {
-                InvalidateTrainableParametersCache();
-                _lazyWeightsAllocated = true;
-            }
+            OnTrainingForwardRan();
             trainedTensors = CollectTrainableParameters();
             if (trainedTensors.Length == 0)
             {
@@ -2146,10 +2155,20 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         _lastTrainingParameterGradients = null;
         _trainingGradientSurfaceUnavailable = false;
         EnsureOwnWeights();
-        var parameters = CollectTrainableParameters();
-        if (parameters.Length == 0)
-            throw new InvalidOperationException(
-                $"{GetType().Name} has no trainable parameters discoverable via CollectTrainableParameters.");
+
+        // Empty until the objective has run, which is when a lazy layer has its weights. The stepper also asks before
+        // that, to find the owner; listing the weights then would allocate some of them in another order than a forward.
+        bool objectiveRan = false;
+        IReadOnlyList<Tensor<T>> Parameters()
+        {
+            if (!objectiveRan) return Array.Empty<Tensor<T>>();
+            OnTrainingForwardRan();
+            var parameters = CollectTrainableParameters();
+            if (parameters.Length == 0)
+                throw new InvalidOperationException(
+                    $"{GetType().Name} has no trainable parameters discoverable via CollectTrainableParameters.");
+            return parameters;
+        }
 
         // The shared eager step: the same optimizer, clipping and gradient-surface retention as Train.
         Tensor<T> Objective()
@@ -2157,15 +2176,16 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
             var loss = computeLoss();
             if (loss is null || loss.Length != 1)
                 throw new InvalidOperationException("A custom training objective must be a scalar tensor.");
+            objectiveRan = true;
             return loss;
         }
 
         return AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
-            parameters,
+            Parameters,
             Objective,
             GetOrCreateTrainingOptimizer(),
             onGradients: RetainTrainingGradientSurface
-                ? gradients => RetainTrainingParameterGradients(parameters, gradients)
+                ? gradients => RetainTrainingParameterGradients(CollectTrainableParameters(), gradients)
                 : null);
     }
 
@@ -2662,6 +2682,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         // per-tensor gradients without requiring a manual backward.
         using var tape = new GradientTape<T>();
         var predicted = PredictNoise(noisySampleTensor, timestep);
+        OnTrainingForwardRan();
         var paramTensors = CollectTrainableParameters();
         if (paramTensors.Length == 0)
         {
