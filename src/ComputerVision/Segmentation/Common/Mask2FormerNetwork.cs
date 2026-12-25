@@ -894,7 +894,9 @@ internal sealed class MSDeformAttnPixelDecoder<T>
     private readonly GroupNormalizationLayer<T>? _outputNorm;
     private readonly ConvolutionalLayer<T>? _maskFeatures;
 
-    public MSDeformAttnPixelDecoder(IEngine engine, List<LayerBase<T>> layers, IReadOnlyList<int> inputChannels, Mask2FormerNetworkConfiguration c)
+    /// <param name="dropout">The encoder layers' dropout rate in training (Mask DINO's; 0 for none).</param>
+    public MSDeformAttnPixelDecoder(IEngine engine, List<LayerBase<T>> layers, IReadOnlyList<int> inputChannels, Mask2FormerNetworkConfiguration c,
+        double dropout = 0.0)
     {
         _constructionEngine = engine;
         _c = c;
@@ -923,7 +925,7 @@ internal sealed class MSDeformAttnPixelDecoder<T>
         }
         _levelEmbed = Own(new DenseLayer<T>(d, biasMode: Enums.BiasMode.Never));
         for (int i = 0; i < c.EncoderLayers; i++)
-            EncoderLayers.Add(new DeformableEncoderLayer<T>(d, c.EncoderFeedForward, c.EncoderLevels, c.EncoderHeads, c.EncoderPoints));
+            EncoderLayers.Add(new DeformableEncoderLayer<T>(d, c.EncoderFeedForward, c.EncoderLevels, c.EncoderHeads, c.EncoderPoints, dropout));
         if (!c.MaskFeaturePyramid) return;
         _maskFeatures = Own(ConvolutionalLayer<T>.WithInputDepth(d, d, 1));
         _lateral = Own(ConvolutionalLayer<T>.WithInputDepth(inputChannels[0], d, 1, biasMode: Enums.BiasMode.Never));

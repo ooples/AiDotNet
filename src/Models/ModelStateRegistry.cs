@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -220,14 +220,21 @@ public static class ModelStateEnvelope
         hasFallibleCommit = false;
         isComplete = state is null || state.Count == 0;
         inner = payload;
-        if (payload.Length < TrailerLength) return () => { };
+        // Staging validates compatibility without running the resets or migrations of a load.
+        Action WithoutState()
+        {
+            state?.ValidateAbsentLayout();
+            return () => { };
+        }
+
+        if (payload.Length < TrailerLength) return WithoutState();
 
         int magic = BitConverter.ToInt32(payload, payload.Length - sizeof(int));
-        if (magic != Magic) return () => { };
+        if (magic != Magic) return WithoutState();
 
         int blockLength = BitConverter.ToInt32(payload, payload.Length - TrailerLength);
         int innerLength = payload.Length - TrailerLength - blockLength;
-        if (blockLength < 0 || innerLength < 0) return () => { };
+        if (blockLength < 0 || innerLength < 0) return WithoutState();
 
         Action commit = () => { };
         if (state is not null && state.Count > 0)
@@ -452,6 +459,9 @@ public sealed class ModelStateRegistry<T>
         // instance's previous value for state the checkpoint does not carry. Runs before every other commit of the
         // phase that restores the entry, so migrations see the payload's state rather than the instance's.
         public Func<IReadOnlyCollection<string>?, Action>? StageWhenAbsent;
+        // Refuses a payload that lacks this layout entry before anything is installed (null: such a payload migrates
+        // from version 0). Set only by RefuseLayoutsBelow, for a layout whose older versions cannot be migrated.
+        public string? AbsentRefusal;
         // Training rows can be read from it: written only when the caller asks for the training data.
         public bool HoldsTrainingRows;
 
@@ -865,10 +875,53 @@ public sealed class ModelStateRegistry<T>
     }
 
     /// <summary>
+    /// Refuses checkpoints saved with a layout older than <paramref name="oldestReadable"/> of an already-declared layout
+    /// entry, in the check that runs before the parameters are replaced, so a refused load leaves the model unchanged.
+    /// A checkpoint without the entry (with or without a declared-state block) reports version 0 and is refused too.
+    /// Other entries, and models that do not call this, keep restoring payloads without them.
+    /// </summary>
+    /// <param name="name">The name the layout version was declared under.</param>
+    /// <param name="oldestReadable">The oldest layout version this release reads, at least 1.</param>
+    /// <param name="refusal">The message of the refusal, given the checkpoint's layout version.</param>
+    internal void RefuseLayoutsBelow(string name, int oldestReadable, Func<int, string> refusal)
+    {
+        if (refusal is null) throw new ArgumentNullException(nameof(refusal));
+        if (oldestReadable < 1)
+            throw new ArgumentOutOfRangeException(nameof(oldestReadable), "The oldest readable layout version must be at least 1.");
+        foreach (var entry in _entries)
+        {
+            if (!string.Equals(entry.Name, name, StringComparison.Ordinal)) continue;
+            if (!entry.ValidateBeforeParameters)
+                throw new ArgumentException($"State '{name}' is not a layout version.", nameof(name));
+            var stage = entry.Stage;
+            entry.Stage = r =>
+            {
+                long start = r.BaseStream.Position;
+                int saved = r.ReadInt32();
+                if (saved >= 0 && saved < oldestReadable) throw new InvalidDataException(refusal(saved));
+                r.BaseStream.Position = start;
+                return stage(r);
+            };
+            entry.AbsentRefusal = refusal(0);
+            return;
+        }
+
+        throw new ArgumentException($"State '{name}' is not declared on this model.", nameof(name));
+    }
+
+    /// <summary>
     /// Runs the absent-entry migrations of a payload that has no declared-state block at all, so a checkpoint written
     /// before any state was declared is migrated like one whose block lacks the entry.
     /// </summary>
     internal void RestoreAbsentAfterParameters() => RestoreAbsent(restoreAfterParameters: null);
+
+    internal void ValidateAbsentLayout()
+    {
+        foreach (var entry in _entries)
+        {
+            if (entry.AbsentRefusal is not null) throw new InvalidDataException(entry.AbsentRefusal);
+        }
+    }
 
     /// <summary>
     /// Applies a payload without any declared-state block to one restore phase: every entry of that phase is absent,
@@ -877,6 +930,7 @@ public sealed class ModelStateRegistry<T>
     /// <param name="restoreAfterParameters">The phase: null for a single-phase restore.</param>
     internal void RestoreAbsent(bool? restoreAfterParameters)
     {
+        ValidateAbsentLayout();
         foreach (var entry in _entries)
         {
             if (entry.StageWhenAbsent is { } stage && InPhase(entry, restoreAfterParameters)) stage(null)();
@@ -3255,6 +3309,18 @@ public sealed class ModelStateRegistry<T>
             w => { var v = get(); w.Write(v is not null); if (v is not null) w.Write(v); },
             r => Assign(set, r.ReadBoolean() ? r.ReadString() : null));
 
+    // Validate constructor-owned layout at staging time, before any setters or layer writes.
+    internal void DeclareLayoutString(string name, string expected, string mismatch, string missing)
+    {
+        Add(name, w => w.Write(expected), r =>
+        {
+            if (!string.Equals(r.ReadString(), expected, StringComparison.Ordinal))
+                throw new InvalidDataException(mismatch);
+            return static () => { };
+        });
+        _entries[_entries.Count - 1].AbsentRefusal = missing;
+    }
+
     /// <summary>
     /// Declares a child model whose own state travels with this one -- an ensemble member, a base
     /// learner, a per-output head.
@@ -3486,6 +3552,13 @@ public sealed class ModelStateRegistry<T>
                 if (!entry.Required || present.Contains(entry.Name)) continue;
                 if (restoreAfterParameters.HasValue && entry.RestoreAfterParameters != restoreAfterParameters.Value) continue;
                 throw MissingState(entry);
+            }
+
+            // A layout older than the oldest readable one is refused in every phase, the before-parameters one included.
+            foreach (var entry in _entries)
+            {
+                if (entry.AbsentRefusal is not null && !present.Contains(entry.Name))
+                    throw new InvalidDataException(entry.AbsentRefusal);
             }
 
             // Entries the payload predates install their absent meaning (a layout-version migration), after every

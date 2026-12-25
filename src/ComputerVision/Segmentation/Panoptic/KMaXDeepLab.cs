@@ -798,14 +798,18 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         if (image is null) throw new ArgumentNullException(nameof(image));
         var batched = image.Rank == 4 ? image : AddBatchDimension(image);
         if (batched.Shape[0] != 1) throw new ArgumentException("SegmentPanoptic takes a single image.", nameof(image));
-        var (classLogits, maskLogits, h, w) = RunInEvaluationMode(() => Heads(batched));
-        int clusters = classLogits.Shape[1]; // an ONNX graph may decode a different query count than the options
-        var classProbabilities = Engine.Reshape(Engine.TensorSoftmax(classLogits, 2), new[] { clusters, _numClasses + 1 });
-        var maskProbabilities = Engine.Reshape(SoftmaxOverClusters(maskLogits), new[] { clusters, h, w });
-        var settings = new Common.KMaXPanopticSettings(
-            _options.ClassThresholdThing, _options.ClassThresholdStuff, _options.PixelConfidenceThreshold,
-            _options.OverlapThreshold, _options.ReorderClassWeight, _options.ReorderMaskWeight);
-        return Common.MaskClassificationOps.MergeKMaX(classProbabilities, maskProbabilities, ThingClassFlags(), settings);
+        // The post-processing runs under the same gradient suppression as the heads, so a caller's tape records none of it.
+        return RunInEvaluationMode(() =>
+        {
+            var (classLogits, maskLogits, h, w) = Heads(batched);
+            int clusters = classLogits.Shape[1]; // an ONNX graph may decode a different query count than the options
+            var classProbabilities = Engine.Reshape(Engine.TensorSoftmax(classLogits, 2), new[] { clusters, _numClasses + 1 });
+            var maskProbabilities = Engine.Reshape(SoftmaxOverClusters(maskLogits), new[] { clusters, h, w });
+            var settings = new Common.KMaXPanopticSettings(
+                _options.ClassThresholdThing, _options.ClassThresholdStuff, _options.PixelConfidenceThreshold,
+                _options.OverlapThreshold, _options.ReorderClassWeight, _options.ReorderMaskWeight);
+            return Common.MaskClassificationOps.MergeKMaX(classProbabilities, maskProbabilities, ThingClassFlags(), settings);
+        });
     }
 
     private bool[] ThingClassFlags()

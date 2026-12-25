@@ -1191,6 +1191,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             };
         }
 
+        y = PredictionTargetOf(model, y);
         var predictions = PredictForEvaluation(model, X);
         // This split does not drive fitness. Keep the candidate scores, but count pairs only on demand.
         if (SurvivalStats.TryScore(model, X, y, predictions, deferConcordance: true) is { } survivalSet)
@@ -1298,6 +1299,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             };
         }
 
+        y = PredictionTargetOf(model, y);
         var predictions = PredictForEvaluation(model, X);
         if (SurvivalStats.TryScore(model, X, y, predictions) is { } survivalSet)
         {
@@ -1484,6 +1486,13 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             return (tensor.Rank == 1 ? tensor : tensor.Reshape([tensor.Length])).AsVector();
         return ConversionsHelper.ConvertToVector<T, TOutput>(values);
     }
+
+    /// <summary>The part of a target that <paramref name="model"/>'s predictions are scored against
+    /// (<see cref="IPredictionTargetProjection{T}"/>); the target itself for other models.</summary>
+    private static TOutput PredictionTargetOf(IFullModel<T, TInput, TOutput>? model, TOutput y)
+        => model is IPredictionTargetProjection<T> projection && y is Tensor<T> target
+            ? (TOutput)(object)projection.PredictionTarget(target)
+            : y;
 
     private static bool TryGetAlignedVectorsForOptimizer(
         TOutput actualOutput,

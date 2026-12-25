@@ -62,7 +62,7 @@ internal sealed class CascadeMaskRCNNHead<T> : CvParameterModule<T>
         if (boxHeadDimension < 1) throw new ArgumentOutOfRangeException(nameof(boxHeadDimension));
         _numClasses = numClasses;
         _channels = channels;
-        _rpn = new RPN<T>(_channels, _channels);
+        _rpn = new RPN<T>(_channels, _channels, null, null, null, objectnessLogits: 1); // detectron2 StandardRPNHead
         _boxAlign = new RoIAlign<T>(BoxRoiSize, samplingRatio: 2);
         _maskHead = new MaskHead<T>(_channels, numClasses, MaskResolution);
         _maskAlign = new RoIAlign<T>(_maskHead.RoiSize, samplingRatio: 2);
@@ -331,5 +331,67 @@ internal sealed class CascadeMaskRCNNHead<T> : CvParameterModule<T>
         }
 
         return engine.TensorConcatenate(pasted, 0);
+    }
+
+    /// <summary>
+    /// The instance targets of a per-pixel instance-id map (detectron2's panoptic annotations as the instance branch
+    /// reads them): each instance's box (x1, y1, x2, y2; the end exclusive), its class (the majority of
+    /// <paramref name="classMap"/> over its pixels, which a panoptic annotation holds constant per segment) and its
+    /// mask <c>[M, 1, H, W]</c>, in increasing id order.
+    /// </summary>
+    /// <param name="instanceIds">Instance ids <c>[H, W]</c>; <c>0</c> is no instance.</param>
+    /// <param name="classMap">Instance classes <c>[H, W]</c> in <c>[0, numClasses)</c>.</param>
+    /// <param name="numClasses">The number of instance classes.</param>
+    internal static (List<double[]> Boxes, List<int> Classes, Tensor<T> Masks) TargetsFromInstanceIds(
+        Tensor<T> instanceIds, Tensor<T> classMap, int numClasses)
+    {
+        if (instanceIds is null) throw new ArgumentNullException(nameof(instanceIds));
+        if (classMap is null) throw new ArgumentNullException(nameof(classMap));
+        if (instanceIds.Rank != 2 || classMap.Rank != 2 || !instanceIds.Shape.ToArray().SequenceEqual(classMap.Shape.ToArray()))
+            throw new ArgumentException("The instance-id and class maps must both be [H, W].", nameof(classMap));
+        var engine = AiDotNetEngine.Current;
+        int h = instanceIds.Shape[0], w = instanceIds.Shape[1], hw = h * w;
+        var (rowOfPixel, m) = InstanceRows(engine.Reshape(instanceIds, new[] { hw }).Cast<int>().ToArray());
+        if (m == 0) return (new List<double[]>(), new List<int>(), new Tensor<T>(new[] { 0, 1, h, w }));
+        var classes = engine.Reshape(classMap, new[] { hw }).Cast<int>();
+        if (engine.TensorSum(engine.TensorGreaterEqual(classes, Tensor<int>.CreateDefault(new[] { hw }, 0))) != hw
+            || engine.TensorSum(engine.TensorGreaterEqual(classes, Tensor<int>.CreateDefault(new[] { hw }, numClasses))) != 0)
+            throw new ArgumentException($"Instance classes must lie in [0, {numClasses}).", nameof(classMap));
+
+        // Majority class per instance: one histogram over (instance row, class) pairs; background pixels are in row m.
+        var rows = new Tensor<int>(rowOfPixel, new[] { hw });
+        var joint = engine.TensorAdd(engine.TensorMultiplyScalar(rows, numClasses), classes);
+        var histogram = engine.Reshape(engine.TensorBinCount(joint, (m + 1) * numClasses), new[] { m + 1, numClasses });
+        int[] goldClasses = engine.TensorArgMax(engine.TensorSlice(histogram, new[] { 0, 0 }, new[] { m, numClasses }), 1).ToArray();
+
+        var masks = engine.TensorSlice(
+            engine.TensorTranspose(engine.TensorOneHot<T>(rows, m + 1)), new[] { 0, 0 }, new[] { m, hw });  // [M, HW]
+        var grid = engine.Reshape(masks, new[] { m, h, w });
+        var occupiedRows = engine.ReduceMax(grid, new[] { 2 }, false);                                 // [M, H]
+        var occupiedColumns = engine.ReduceMax(grid, new[] { 1 }, false);                              // [M, W]
+        int[] top = engine.TensorArgMax(occupiedRows, 1).ToArray();
+        int[] bottomGap = engine.TensorArgMax(engine.TensorFlip(occupiedRows, new[] { 1 }), 1).ToArray();
+        int[] left = engine.TensorArgMax(occupiedColumns, 1).ToArray();
+        int[] rightGap = engine.TensorArgMax(engine.TensorFlip(occupiedColumns, new[] { 1 }), 1).ToArray();
+        var boxes = new List<double[]>(m);
+        for (int i = 0; i < m; i++) boxes.Add(new double[] { left[i], top[i], w - rightGap[i], h - bottomGap[i] });
+        return (boxes, goldClasses.ToList(), engine.Reshape(masks, new[] { m, 1, h, w }));
+    }
+
+    /// <summary>
+    /// The instance row of every pixel, <c>0 .. M - 1</c> in increasing id order and <c>M</c> for no instance (an id of
+    /// 0 or below), with <c>M</c>: ids may be arbitrarily large, so nothing is sized by them.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Host renumbering of sparse instance ids through a dictionary.")]
+    private static (int[] RowOfPixel, int Count) InstanceRows(int[] ids)
+    {
+        var present = new SortedSet<int>();
+        foreach (int id in ids)
+            if (id > 0) present.Add(id);
+        var rowOfId = new Dictionary<int, int>(present.Count);
+        foreach (int id in present) rowOfId[id] = rowOfId.Count;
+        var rows = new int[ids.Length];
+        for (int i = 0; i < ids.Length; i++) rows[i] = ids[i] > 0 ? rowOfId[ids[i]] : present.Count;
+        return (rows, present.Count);
     }
 }
