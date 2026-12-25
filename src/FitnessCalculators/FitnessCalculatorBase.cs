@@ -180,8 +180,25 @@ public abstract class FitnessCalculatorBase<T, TInput, TOutput> : IPreferredData
     /// </summary>
     private protected virtual bool AppliesToSurvival => GetType().Assembly != typeof(SurvivalStats).Assembly;
 
+    private static bool TryAccuracy(DataSetStats<T, TInput, TOutput> dataSet, out double accuracy)
+    {
+        accuracy = 0.0;
+        if (dataSet.Actual is not Vector<T> { Length: > 0 } actual || dataSet.Predicted is not Vector<T> predicted
+            || predicted.Length != actual.Length) return false;
+        var right = Evaluation.EvaluationTensorOps<T>.EqualMask(
+            AiDotNetEngine.Current.TensorSubtract(Tensor<T>.FromVector(predicted), Tensor<T>.FromVector(actual)), MathHelper.GetNumericOperations<T>().Zero);
+        accuracy = (double)Evaluation.EvaluationTensorOps<T>.Count(right) / actual.Length;
+        return true;
+    }
+
     private T Score(DataSetStats<T, TInput, TOutput> dataSet)
     {
+        // Nobody chose this calculator. How far a wrong class label is from the right one means nothing.
+        if (IsDefault && dataSet.HoldsClassLabels && TryAccuracy(dataSet, out double accuracy))
+        {
+            return _numOps.FromDouble(_isHigherScoreBetter ? accuracy : 1.0 - accuracy);
+        }
+
         if (dataSet.SurvivalStats is not SurvivalStats survival || AppliesToSurvival)
         {
             return GetFitnessScore(dataSet);
