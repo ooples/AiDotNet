@@ -233,11 +233,98 @@ jobs:
           path: paper-fidelity-report
           retention-days: 30
 
+  # The reference tests carry Category=ModelDone, which the sweep does not run.
+  model-evidence:
+    name: Run the tests the model records rest on
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Setup .NET 10.0
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Download build output
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
+        with:
+          name: paper-fidelity-build
+          path: .
+
+      - name: Restore dependencies
+        run: dotnet restore tests/AiDotNet.Tests/AiDotNetTests.csproj
+
+      - name: Run the tests
+        shell: pwsh
+        env:
+          AIDOTNET_LICENSE_KEY: ${{ secrets.AIDOTNET_LICENSE_KEY }}
+        run: |
+          ./.github/scripts/harden-xunit-runner.ps1 -RunnerJson 'tests/AiDotNet.Tests/bin/Release/net10.0/xunit.runner.json'
+          ./tools/ModelDone/Invoke-ModelDoneTests.ps1 -ResultsDirectory artifacts/model-done -RecordDirectory 'verification/'
+          exit $LASTEXITCODE
+
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
+        with:
+          name: model-evidence
+          path: artifacts/model-done
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # Every enrolled model against the eight points of the definition of done (issue #3182). Gaps are reported, not failed.
+  scoreboard:
+    name: Model scoreboard
+    needs: [sweep, model-evidence]
+    if: always() && needs.model-evidence.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Download the sweep's results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
+        with:
+          pattern: paper-fidelity-results-*
+          path: evidence/sweep
+
+      - name: Download the reference tests' results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
+        with:
+          name: model-evidence
+          path: evidence/reference
+
+      - name: Build the scoreboard
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ./tools/ModelDone/Update-ModelRecords.ps1 -EvidenceDirectory evidence -ScoreboardDirectory model-scoreboard `
+            -SummaryFile $env:GITHUB_STEP_SUMMARY
+          exit $LASTEXITCODE
+
+      - name: Upload the scoreboard
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
+        with:
+          name: model-scoreboard
+          path: model-scoreboard
+          retention-days: 90
+
   # As heavy-timeout-nightly.yml: a failed scheduled run opens or updates a tracking issue and a green one closes
   # it. A manual dispatch never touches the issue.
   notify:
     name: Report the nightly result
-    needs: [build, sweep, report]
+    needs: [build, sweep, report, model-evidence, scoreboard]
     if: always() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
@@ -250,6 +337,8 @@ jobs:
           BUILD_RESULT: ${{ needs.build.result }}
           SWEEP_RESULT: ${{ needs.sweep.result }}
           REPORT_RESULT: ${{ needs.report.result }}
+          EVIDENCE_RESULT: ${{ needs.model-evidence.result }}
+          SCOREBOARD_RESULT: ${{ needs.scoreboard.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         shell: bash
         run: |
@@ -257,13 +346,13 @@ jobs:
           title='Paper Fidelity (nightly) is failing'
           existing=$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
             --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)
-          if [ "$BUILD_RESULT/$SWEEP_RESULT/$REPORT_RESULT" = "success/success/success" ]; then
+          if [ "$BUILD_RESULT/$SWEEP_RESULT/$REPORT_RESULT/$EVIDENCE_RESULT/$SCOREBOARD_RESULT" = "success/success/success/success/success" ]; then
             if [ -n "$existing" ]; then
               gh issue close "$existing" --comment "The nightly passed: $RUN_URL"
             fi
             exit 0
           fi
-          body="Build: **$BUILD_RESULT**. Sweep: **$SWEEP_RESULT**. Report: **$REPORT_RESULT**. $RUN_URL"
+          body="Build: **$BUILD_RESULT**. Sweep: **$SWEEP_RESULT**. Report: **$REPORT_RESULT**. Reference tests: **$EVIDENCE_RESULT**. Scoreboard: **$SCOREBOARD_RESULT**. $RUN_URL"
           if [ "$REPORT_RESULT" = "success" ]; then
             body="$body
 

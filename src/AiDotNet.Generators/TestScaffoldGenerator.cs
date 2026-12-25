@@ -2956,6 +2956,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             if (string.Equals(assemblyName, "AiDotNetTests", System.StringComparison.Ordinal))
             {
                 EmitDiffusionComponentSeedInvariantTests(spc);
+                EmitModelInventory(spc, compilation);
             }
         });
     }
