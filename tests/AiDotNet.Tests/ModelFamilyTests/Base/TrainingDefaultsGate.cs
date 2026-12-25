@@ -23,6 +23,11 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// same value, or when TrainingDefaults.tsv records it with a source. Anything else is a gap.
 /// </para>
 /// <para>
+/// A model's optimizer is named with its learning rate and with every setting that is not the optimizer's own default.
+/// Those defaults are the same for all models, so <see cref="OptimizerDefaultsTests"/> checks them once per optimizer. The
+/// rate stays with the model: its paper decides whether the optimizer's default is right for it.
+/// </para>
+/// <para>
 /// A model that can be built without any argument is read as its constructor leaves it. A network needs an architecture
 /// and the fixture's is a small one with settings of its own, so there the options are read as they ship: a value that
 /// only a network's constructor writes into its options is not covered, and neither is one inside a training loop.
@@ -57,7 +62,8 @@ internal static class TrainingDefaultsGate
         {
             // The declaration is a source for the values it states only; the others need one of their own.
             settings["Optimizer"] = DescribeOptimizer(optimizer, optimizerOptions, stated.Contains);
-            settings["OptimizerSettingsWithoutDeclaration"] = DescribeOptimizer(optimizer, optimizerOptions, name => !stated.Contains(name));
+            string others = DescribeOptimizer(optimizer, optimizerOptions, name => !stated.Contains(name));
+            if (!others.EndsWith("()", StringComparison.Ordinal)) settings["OptimizerSettingsWithoutDeclaration"] = others;
             declared.Add("Optimizer");
         }
         else
@@ -77,6 +83,18 @@ internal static class TrainingDefaultsGate
         var declared = new HashSet<string>(StringComparer.Ordinal);
         AddOptions(options, OptionsWithoutArguments(model.GetType()), _ => true, settings, declared);
         Check(fixture, testMethod, model.GetType(), settings, declared);
+    }
+
+    /// <summary>Checks what an optimizer uses when a model says nothing about it.</summary>
+    internal static void CheckOptimizer(Type fixture, string testMethod, Type optimizer, object shipped)
+    {
+        var settings = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (string name in OptimizerSettings)
+        {
+            if (Setting(shipped, name) is { } text) settings[name] = text;
+        }
+
+        Check(fixture, testMethod, optimizer, settings, new HashSet<string>(StringComparer.Ordinal));
     }
 
     private static ModelOptions? OptionsOf(object model) => model switch
@@ -181,18 +199,24 @@ internal static class TrainingDefaultsGate
 
     private static string DescribeOptimizer(object optimizer, object options, Func<string, bool> include)
     {
+        object? shipped = Shipped(options.GetType());
         var parts = new List<string>();
         foreach (string name in OptimizerSettings.Where(include))
         {
-            var property = options.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public)
-                .Where(p => p.Name == name && p.CanRead && p.GetIndexParameters().Length == 0)
-                .OrderByDescending(p => InheritanceDepth(p.DeclaringType)).FirstOrDefault();
-            if (property is null) continue;
-            string? text = Describe(property.GetValue(options));
-            if (text is not null) parts.Add(name + "=" + text);
+            if (Setting(options, name) is not { } text) continue;
+            if (name is "InitialLearningRate" or "LearningRate" || shipped is null || Setting(shipped, name) != text)
+                parts.Add(name + "=" + text);
         }
 
         return SimpleName(optimizer.GetType()) + "(" + string.Join(", ", parts) + ")";
+    }
+
+    private static string? Setting(object options, string name)
+    {
+        var property = options.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public)
+            .Where(p => p.Name == name && p.CanRead && p.GetIndexParameters().Length == 0)
+            .OrderByDescending(p => InheritanceDepth(p.DeclaringType)).FirstOrDefault();
+        return property is null ? null : Describe(property.GetValue(options));
     }
 
     private static int InheritanceDepth(Type? type)
