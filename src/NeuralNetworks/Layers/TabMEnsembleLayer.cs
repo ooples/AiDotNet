@@ -45,7 +45,7 @@ public partial class TabMEnsembleLayer<T> : LayerBase<T>, IShapeContract
     private readonly bool _useBias;
     private readonly double _rankInitScale;
     private readonly int _featureEmbeddingDimension;
-    private bool _earlierLayout;
+    private readonly bool _earlierLayout;
 
     private int _numFeatures = -1;
     private bool _built;
@@ -76,6 +76,28 @@ public partial class TabMEnsembleLayer<T> : LayerBase<T>, IShapeContract
         bool useBias = true,
         double rankInitScale = 0,
         int featureEmbeddingDimension = 0)
+        : this(numFeatures, hiddenDimensions, outputDim, numMembers, dropoutRate, useBias, rankInitScale,
+            featureEmbeddingDimension, earlierLayout: false)
+    {
+    }
+
+    /// <summary>Creates the layer with everything that a copy or a saved file needs to rebuild it.</summary>
+    /// <param name="numFeatures">Number of input features.</param>
+    /// <param name="hiddenDimensions">Hidden layer widths of the MLP.</param>
+    /// <param name="outputDim">Output dimension.</param>
+    /// <param name="numMembers">Number of ensemble members (k).</param>
+    /// <param name="dropoutRate">The part of each hidden layer's outputs that is dropped while training.</param>
+    /// <param name="useBias">Whether each member adds a bias in every layer.</param>
+    /// <param name="rankInitScale">Half width of the noise around the paper's starting scalings.</param>
+    /// <param name="featureEmbeddingDimension">Width of a learned linear embedding per feature; 0 for none.</param>
+    /// <param name="earlierLayout">
+    /// Whether to build the layer as earlier versions did, with one output layer and one bias shared by all members, so that
+    /// weights saved by them fit and give the same answers.
+    /// </param>
+    internal TabMEnsembleLayer(
+        [LayerState] int numFeatures, [LayerState] int[] hiddenDimensions, [LayerState] int outputDim, [LayerState] int numMembers,
+        [LayerState] double dropoutRate, [LayerState] bool useBias, [LayerState] double rankInitScale,
+        [LayerState] int featureEmbeddingDimension, [LayerState] bool earlierLayout)
         : base(new[] { numFeatures }, new[] { outputDim })
     {
         if (numFeatures <= 0) throw new ArgumentOutOfRangeException(nameof(numFeatures));
@@ -92,6 +114,7 @@ public partial class TabMEnsembleLayer<T> : LayerBase<T>, IShapeContract
         _useBias = useBias;
         _rankInitScale = rankInitScale;
         _featureEmbeddingDimension = featureEmbeddingDimension;
+        _earlierLayout = earlierLayout;
 
         BuildComponents(numFeatures);
     }
@@ -160,7 +183,7 @@ public partial class TabMEnsembleLayer<T> : LayerBase<T>, IShapeContract
             _ensembleLayers[l] = _earlierLayout
                 ? new BatchEnsembleLayer<T>(dims[l], dims[l + 1], _numMembers)
                 : new BatchEnsembleLayer<T>(dims[l], dims[l + 1], _numMembers, _useBias, _rankInitScale,
-                    signColumns: l == 0 ? Math.Max(1, embedding) : 0, ownWeights: l == _ensembleLayers.Length - 1);
+                    signColumns: l == 0 ? Math.Max(1, embedding) : 0, ownWeights: l == _ensembleLayers.Length - 1, sharedBias: false);
             RegisterSubLayer(_ensembleLayers[l]);
         }
 
@@ -185,16 +208,6 @@ public partial class TabMEnsembleLayer<T> : LayerBase<T>, IShapeContract
 
     /// <summary>Whether this layer came from a file saved before each member had its own output weights.</summary>
     internal bool HasEarlierLayout => _earlierLayout;
-
-    /// <summary>
-    /// Rebuilds the layer as earlier versions built it, with one output layer and one bias shared by all members, so that
-    /// weights saved by them fit and give the same answers.
-    /// </summary>
-    internal void UseEarlierLayout()
-    {
-        _earlierLayout = true;
-        BuildComponents(_numFeatures);
-    }
 
     /// <summary>The mean over the members of <c>[batch * members, columns]</c>.</summary>
     internal Tensor<T> AverageMembers(Tensor<T> answers)

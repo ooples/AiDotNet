@@ -35336,3 +35336,10 @@ AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.TabMEnsembleLayer(int numFea
 override AiDotNet.NeuralNetworks.Tabular.TabMNetwork<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.NeuralNetworks.Tabular.TabMNetwork<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTabMLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.TabMOptions<T>? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+override AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.ReturnPooledParameters() -> void
+override AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+override AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.ZeroGrad() -> void
+virtual AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!

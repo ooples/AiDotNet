@@ -279,6 +279,10 @@ public class TabularBackboneReferenceIssue3046Tests
         // Per layer: weights, one bias, and two scalings for each of the 3 members.
         Assert.Equal((12 + 4 + 9 + 12) + (8 + 2 + 12 + 6), earlier.ParameterCount);
         Assert.Equal("Shared", earlier.GetMetadata()["MemberOutputs"]);
+        var x = Sine(new[] { 4, 3 }, 1.0, 1.1);
+        var copy = (TabMEnsembleLayer<double>)earlier.Clone();
+        Assert.True(copy.HasEarlierLayout);
+        Assert.Equal(earlier.Forward(x).ToArray(), copy.Forward(x).ToArray());
 
         var current = new TabMEnsembleLayer<double>(3, new[] { 4 }, 2, 3, featureEmbeddingDimension: 2);
         var again = (TabMEnsembleLayer<double>)DeserializationHelper.CreateLayerFromType<double>("TabMEnsembleLayer`1", new[] { 3 }, new[] { 2 },

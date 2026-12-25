@@ -167,7 +167,8 @@ public abstract partial class TabMBase<T>
                 Options.UseBias,
                 Options.RankInitScale,
                 signColumns: _hiddenLayers.Count > 0 ? 0 : Options.UseFeatureEmbeddings ? Options.FeatureEmbeddingDimension : 1,
-                ownWeights: false);
+                ownWeights: false,
+                sharedBias: false);
 
             _hiddenLayers.Add(layer);
             prevDim = hiddenDim;
@@ -184,7 +185,7 @@ public abstract partial class TabMBase<T>
 
     /// <summary>The output layer: separate weights for each member, as in the paper.</summary>
     private protected BatchEnsembleLayer<T> CreateMemberHead(int outputDimension)
-        => new(GetLastHiddenDim(), outputDimension, Options.NumEnsembleMembers, Options.UseBias, scaleNoise: 0, signColumns: 0, ownWeights: true);
+        => new(GetLastHiddenDim(), outputDimension, Options.NumEnsembleMembers, Options.UseBias, rankInitScale: 0, signColumns: 0, ownWeights: true, sharedBias: false);
 
     /// <summary>Repeats each row of a target for every member: <c>[batch * members, columns]</c>.</summary>
     private protected Tensor<T> RepeatForMembers(Tensor<T> target, int columns)

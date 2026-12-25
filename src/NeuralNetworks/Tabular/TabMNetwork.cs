@@ -139,7 +139,7 @@ public partial class TabMNetwork<T> : TabularNeuralNetworkBase<T>
 
     // The ensemble whose members answer and learn on their own. Null for custom layers, and for files saved when the
     // members shared one output layer: those were trained on the averaged answer and keep answering that way.
-    private TabMEnsembleLayer<T>? SeparateMembers
+    private TabMEnsembleLayer<T>? SeparateMembers()
         => Layers.Count > 0 && Layers[0] is TabMEnsembleLayer<T> { HasEarlierLayout: false } ensemble ? ensemble : null;
 
     // Every member's answer after the output activation: probabilities are averaged, not scores.
@@ -152,7 +152,7 @@ public partial class TabMNetwork<T> : TabularNeuralNetworkBase<T>
 
     /// <inheritdoc/>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => SeparateMembers is { } ensemble ? ensemble.AverageMembers(MemberAnswers(ensemble, input)) : base.ForwardForTraining(input);
+        => SeparateMembers() is { } ensemble ? ensemble.AverageMembers(MemberAnswers(ensemble, input)) : base.ForwardForTraining(input);
 
     /// <inheritdoc/>
     /// <remarks>
@@ -161,7 +161,7 @@ public partial class TabMNetwork<T> : TabularNeuralNetworkBase<T>
     /// </remarks>
     protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
     {
-        if (SeparateMembers is not { } ensemble || DefaultLossFunction is not LossFunctionBase<T> loss) return null;
+        if (SeparateMembers() is not { } ensemble || DefaultLossFunction is not LossFunctionBase<T> loss) return null;
 
         int batch = input.Rank == 1 ? 1 : input.Shape[0];
         return
@@ -174,7 +174,7 @@ public partial class TabMNetwork<T> : TabularNeuralNetworkBase<T>
         ];
     }
 
-    private protected override bool AccumulatesDeclaredObjective => SeparateMembers is not null;
+    private protected override bool AccumulatesDeclaredObjective => SeparateMembers() is not null;
 
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
@@ -182,7 +182,7 @@ public partial class TabMNetwork<T> : TabularNeuralNetworkBase<T>
 
         return Accelerate(input, () =>
         {
-            if (SeparateMembers is { } ensemble) return ensemble.AverageMembers(MemberAnswers(ensemble, input));
+            if (SeparateMembers() is { } ensemble) return ensemble.AverageMembers(MemberAnswers(ensemble, input));
 
             Tensor<T> currentOutput = input;
             foreach (var layer in Layers)

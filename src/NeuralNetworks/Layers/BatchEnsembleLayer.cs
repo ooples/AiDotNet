@@ -129,6 +129,9 @@ public partial class BatchEnsembleLayer<T> : LayerBase<T>, IShapeContract
 
     /// <summary>Construction state: the 'rankInitScale' the layer was built with.</summary>
     private readonly double _rankInitScale;
+    private readonly int _signColumns;
+    private readonly bool _ownWeights;
+    private readonly bool _sharedBias = true;
 
     /// <summary>
     /// Initializes a new instance of the BatchEnsembleLayer class.
@@ -187,14 +190,19 @@ public partial class BatchEnsembleLayer<T> : LayerBase<T>, IShapeContract
     /// <param name="outputDim">The number of output columns.</param>
     /// <param name="numMembers">The number of members.</param>
     /// <param name="useBias">Whether each member adds its own bias.</param>
-    /// <param name="scaleNoise">The half width of the uniform noise added to the scalings, which otherwise start at 1 or -1.</param>
+    /// <param name="rankInitScale">The half width of the uniform noise added to the scalings, which otherwise start at 1 or -1.</param>
     /// <param name="signColumns">The number of input columns that share one random starting sign; 0 starts every input scaling at 1.</param>
     /// <param name="ownWeights">Whether each member has its own weights, without scalings, as in TabM's output layer.</param>
+    /// <param name="sharedBias">Whether the members share one bias, as layers from the public constructor do.</param>
     internal BatchEnsembleLayer(
-        int inputDim, int outputDim, int numMembers, bool useBias, double scaleNoise, int signColumns, bool ownWeights)
+        [LayerState] int inputDim, [LayerState] int outputDim, [LayerState] int numMembers, [LayerState] bool useBias,
+        [LayerState] double rankInitScale, [LayerState] int signColumns, [LayerState] bool ownWeights, [LayerState] bool sharedBias)
         : base([inputDim], [outputDim])
     {
-        _rankInitScale = scaleNoise;
+        _rankInitScale = rankInitScale;
+        _signColumns = signColumns;
+        _ownWeights = ownWeights;
+        _sharedBias = sharedBias;
         _inputDim = inputDim;
         _outputDim = outputDim;
         _numMembers = numMembers;
@@ -206,7 +214,7 @@ public partial class BatchEnsembleLayer<T> : LayerBase<T>, IShapeContract
         start.InitializeWeights(_weights, inputDim, outputDim);
         if (useBias)
         {
-            _bias = new Tensor<T>([numMembers, outputDim]);
+            _bias = new Tensor<T>(sharedBias ? new[] { outputDim } : new[] { numMembers, outputDim });
             start.InitializeBiases(_bias);
         }
 
@@ -219,10 +227,10 @@ public partial class BatchEnsembleLayer<T> : LayerBase<T>, IShapeContract
         {
             if (signColumns > 0 && column % inputDim % signColumns == 0) sign = random.Next(2) == 0 ? -1 : 1;
             column++;
-            return sign + ((random.NextDouble() * 2 - 1) * scaleNoise);
+            return sign + ((random.NextDouble() * 2 - 1) * rankInitScale);
         });
         _sVectors = new Tensor<T>([numMembers, outputDim]);
-        ConversionsHelper.FillFromSamples(_sVectors.AsWritableSpan(), () => 1 + ((random.NextDouble() * 2 - 1) * scaleNoise));
+        ConversionsHelper.FillFromSamples(_sVectors.AsWritableSpan(), () => 1 + ((random.NextDouble() * 2 - 1) * rankInitScale));
     }
 
     /// <summary>
