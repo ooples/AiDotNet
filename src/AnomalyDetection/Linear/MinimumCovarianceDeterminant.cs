@@ -151,7 +151,7 @@ internal static class MinimumCovarianceDeterminant
         }
         else
         {
-            (rawLocation, rawCovariance) = FastMcd(data, h, starts, owner);
+            (rawLocation, rawCovariance) = FastMcd(data, h, starts);
             supportMean = rawLocation;
         }
 
@@ -178,7 +178,7 @@ internal static class MinimumCovarianceDeterminant
         // Consistency correction (MinCovDet.correct_covariance): the raw covariance times c(h / n), so the raw
         // squared distances are divided by it
         var rawDistances = AnomalyTensorOps.MahalanobisSquared(AnomalyTensorOps.SubtractRow(data, rawLocation),
-            AnomalyTensorOps.InvertCovariance(rawCovariance, owner));
+            AnomalyTensorOps.PseudoInvertCovariance(rawCovariance));
         var corrected = engine.TensorDivideScalar(rawDistances, numOps.FromDouble(ConsistencyFactor(d, (double)h / n)));
 
         // Reweighting (MinCovDet.reweight_covariance): the rows whose corrected squared distance is below the
@@ -187,6 +187,12 @@ internal static class MinimumCovarianceDeterminant
         int kept = (int)Math.Round(numOps.ToDouble(engine.TensorSum(engine.TensorLessThan(corrected, cutoff))));
         var keptRows = engine.TensorSlice(AnomalyTensorOps.StableOrder(corrected, descending: false), new[] { 0 }, new[] { kept });
         var (location, reweighted) = MeanCovariance(data, keptRows);
+        if (!numOps.GreaterThan(engine.TensorMaxValue(LinalgDispatch<T>.Diagonal(reweighted)), numOps.Zero))
+        {
+            throw new InvalidOperationException(
+                $"{owner}: all rows are equal, so there is no variance to measure rows against.");
+        }
+
         if (assumeCentered)
         {
             reweighted = AboutZero(reweighted, location);
@@ -235,7 +241,7 @@ internal static class MinimumCovarianceDeterminant
     // scikit-learn's fast_mcd for n <= 500: the random h-subsets refined by two C-steps, the 10 with the smallest
     // covariance determinant refined until the determinant stops decreasing (at most 30 C-steps), and the one
     // with the smallest determinant kept (the first on ties).
-    private static (Tensor<T> location, Tensor<T> covariance) FastMcd<T>(Tensor<T> data, int h, int[][] starts, string owner)
+    private static (Tensor<T> location, Tensor<T> covariance) FastMcd<T>(Tensor<T> data, int h, int[][] starts)
     {
         int trials = starts.Length;
         if (trials == 0)
@@ -251,7 +257,7 @@ internal static class MinimumCovarianceDeterminant
         {
             var (location, covariance) = MeanCovariance(data, Tensor<int>.FromVector(Vector<int>.Wrap(starts[trial]), new[] { h }));
             (locations[trial], covariances[trial], logDets[trial]) =
-                CSteps(data, h, location, covariance, LogDeterminant(covariance), 2, owner);
+                CSteps(data, h, location, covariance, LogDeterminant(covariance), 2);
         }
 
         var ranked = Enumerable.Range(0, trials).OrderBy(i => logDets[i]).Take(RefinedCount).ToArray();
@@ -260,8 +266,8 @@ internal static class MinimumCovarianceDeterminant
         foreach (int candidate in ranked)
         {
             // From initial estimates the first C-step is always taken (scikit-learn's _c_step)
-            var (location, covariance) = MeanCovariance(data, NearestSupport(data, h, locations[candidate], covariances[candidate], owner));
-            var (refinedLocation, refinedCovariance, logDet) = CSteps(data, h, location, covariance, LogDeterminant(covariance), 30, owner);
+            var (location, covariance) = MeanCovariance(data, NearestSupport(data, h, locations[candidate], covariances[candidate]));
+            var (refinedLocation, refinedCovariance, logDet) = CSteps(data, h, location, covariance, LogDeterminant(covariance), 30);
             if (best is null || logDet < bestLogDet)
             {
                 best = (refinedLocation, refinedCovariance);
@@ -276,11 +282,11 @@ internal static class MinimumCovarianceDeterminant
     // lowers the covariance determinant, at most maxSteps times. A singular covariance (log-determinant
     // -infinity) cannot be lowered and stops the search.
     private static (Tensor<T> location, Tensor<T> covariance, double logDet) CSteps<T>(
-        Tensor<T> data, int h, Tensor<T> location, Tensor<T> covariance, double logDet, int maxSteps, string owner)
+        Tensor<T> data, int h, Tensor<T> location, Tensor<T> covariance, double logDet, int maxSteps)
     {
         for (int step = 0; step < maxSteps && !double.IsNegativeInfinity(logDet); step++)
         {
-            var (nextLocation, nextCovariance) = MeanCovariance(data, NearestSupport(data, h, location, covariance, owner));
+            var (nextLocation, nextCovariance) = MeanCovariance(data, NearestSupport(data, h, location, covariance));
             double nextLogDet = LogDeterminant(nextCovariance);
             if (!(nextLogDet < logDet))
             {
@@ -294,10 +300,10 @@ internal static class MinimumCovarianceDeterminant
     }
 
     // The h rows with the smallest squared Mahalanobis distance to (location, covariance), by index on ties.
-    private static Tensor<int> NearestSupport<T>(Tensor<T> data, int h, Tensor<T> location, Tensor<T> covariance, string owner)
+    private static Tensor<int> NearestSupport<T>(Tensor<T> data, int h, Tensor<T> location, Tensor<T> covariance)
     {
         var distances = AnomalyTensorOps.MahalanobisSquared(AnomalyTensorOps.SubtractRow(data, location),
-            AnomalyTensorOps.InvertCovariance(covariance, owner));
+            AnomalyTensorOps.PseudoInvertCovariance(covariance));
         return Engine.TensorSlice(AnomalyTensorOps.StableOrder(distances, descending: false), new[] { 0 }, new[] { h });
     }
 
@@ -338,7 +344,7 @@ internal static class MinimumCovarianceDeterminant
     }
 
     // Mean and maximum-likelihood covariance (divisor = number of rows, scikit-learn's empirical_covariance)
-    // of the selected rows. No ridge: a singular covariance is reported by InvertCovariance.
+    // of the selected rows. No ridge: a singular covariance is inverted by its pseudo-inverse.
     private static (Tensor<T> mean, Tensor<T> covariance) MeanCovariance<T>(Tensor<T> data, Tensor<int> indices)
     {
         var engine = Engine;

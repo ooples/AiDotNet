@@ -191,6 +191,8 @@ public partial class AdaptiveRandomForestClassifier<T> : ClassifierBase<T>, IOnl
 
         SamplesSeen++;
 
+        int splitFeatures = FeaturesPerSplit();
+
         // Update each tree in the ensemble
         foreach (var member in _ensemble)
         {
@@ -268,11 +270,11 @@ public partial class AdaptiveRandomForestClassifier<T> : ClassifierBase<T>, IOnl
             {
                 var selectedFeatures = ExtractSelectedFeatures(features, member.SelectedFeatures);
                 for (int w = 0; w < sampleWeight; w++)
-                    member.Tree.PartialFit(selectedFeatures, label);
+                    member.Tree.PartialFit(selectedFeatures, label, splitFeatures);
                 if (member.InWarning && member.BackgroundTree is not null)
                 {
                     for (int w = 0; w < sampleWeight; w++)
-                        member.BackgroundTree.PartialFit(selectedFeatures, label);
+                        member.BackgroundTree.PartialFit(selectedFeatures, label, splitFeatures);
                 }
             }
         }
@@ -316,7 +318,7 @@ public partial class AdaptiveRandomForestClassifier<T> : ClassifierBase<T>, IOnl
 
         // After batch training, grow every member's tree from the batch. In streaming mode trees split as
         // GracePeriod is reached; a batch with fewer samples than that leaves each tree a single leaf. Each tree
-        // is grown on its own feature subset, which is what keeps the members different here: the Poisson
+        // draws the features of every split itself, which is what keeps the members different here: the Poisson
         // resampling of the streaming pass decides what a tree has seen, not how a batch is replayed to it.
         if (x.Rows == 0)
         {
@@ -343,7 +345,8 @@ public partial class AdaptiveRandomForestClassifier<T> : ClassifierBase<T>, IOnl
             }
 
             member.Tree.GrowBatch(
-                new Vector<double>(subset).AsTensor().Cast<T>().Reshape(x.Rows, selected.Length).ToMatrix(), y);
+                new Vector<double>(subset).AsTensor().Cast<T>().Reshape(x.Rows, selected.Length).ToMatrix(), y,
+                FeaturesPerSplit());
         }
     }
 
@@ -420,20 +423,18 @@ public partial class AdaptiveRandomForestClassifier<T> : ClassifierBase<T>, IOnl
         return _knownClasses[winningClass];
     }
 
+    // How many features each split chooses from.
+    private int FeaturesPerSplit() => _options.NumFeaturesPerTree > 0
+        ? Math.Min(_options.NumFeaturesPerTree, NumFeatures)
+        : Math.Max(1, (int)Math.Sqrt(NumFeatures));
+
     private void InitializeEnsemble()
     {
-        int numFeaturesToSelect = Math.Max(1, (int)Math.Sqrt(NumFeatures));
-        if (_options.NumFeaturesPerTree > 0)
-        {
-            numFeaturesToSelect = Math.Min(_options.NumFeaturesPerTree, NumFeatures);
-        }
-
         for (int t = 0; t < _options.NumTrees; t++)
         {
-            // Select random subset of features
-            var allFeatures = Enumerable.Range(0, NumFeatures).ToArray();
-            Shuffle(allFeatures);
-            var selectedFeatures = allFeatures.Take(numFeaturesToSelect).ToArray();
+            // Every tree sees all features and draws a few of them for each leaf (RFTreeTrain in Gomes et al., 2017). One
+            // draw for the whole tree hid most features from it. Forests saved by earlier releases keep their draw.
+            var selectedFeatures = Enumerable.Range(0, NumFeatures).ToArray();
 
             var member = new TreeMember
             {
@@ -516,15 +517,6 @@ public partial class AdaptiveRandomForestClassifier<T> : ClassifierBase<T>, IOnl
         } while (p > L);
 
         return k - 1;
-    }
-
-    private void Shuffle(int[] array)
-    {
-        for (int i = array.Length - 1; i > 0; i--)
-        {
-            int j = _random.Next(i + 1);
-            (array[i], array[j]) = (array[j], array[i]);
-        }
     }
 
     private int GetOrCreateClassIndex(T label)

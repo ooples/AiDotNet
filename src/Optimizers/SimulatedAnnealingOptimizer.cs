@@ -141,6 +141,7 @@ public partial class SimulatedAnnealingOptimizer<T, TInput, TOutput> : Optimizer
     /// </remarks>
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
+        Random = StartRun();
         ValidationHelper<T>.ValidateInputData(inputData);
 
         InitializeAdaptiveParameters();

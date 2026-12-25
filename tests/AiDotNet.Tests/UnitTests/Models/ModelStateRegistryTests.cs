@@ -161,6 +161,156 @@ public sealed class ModelStateRegistryTests
         Assert.Equal("checkpoint", restored.Label);
     }
 
+    [Fact]
+    public void Options_WithArrays_RoundTripAsCopies()
+    {
+        var source = new ArrayOptions
+        {
+            Numbers = new[] { 1.5, -2.0 }, Counts = new[] { 3, 4 }, Switches = new[] { true, false },
+            Days = new[] { DayOfWeek.Friday, DayOfWeek.Monday }, Names = new[] { "a", string.Empty },
+            Nested = new[] { new[] { 1 }, Array.Empty<int>() },
+        };
+        var restored = RoundTripOptions(source, new ArrayOptions(), out var commit, out bool hasFallibleCommit);
+        commit();
+
+        Assert.False(hasFallibleCommit);
+        Assert.Equal(source.Numbers, restored.Numbers);
+        Assert.NotSame(source.Numbers, restored.Numbers);
+        Assert.Equal(source.Counts, restored.Counts);
+        Assert.Equal(source.Switches, restored.Switches);
+        Assert.Equal(source.Days, restored.Days);
+        Assert.Equal(source.Names, restored.Names);
+        Assert.Equal(source.Nested, restored.Nested);
+    }
+
+    [Fact]
+    public void Options_KeepANullArrayApartFromAnEmptyOne()
+    {
+        var live = new ArrayOptions { Numbers = new[] { 9.0 }, Names = new[] { "live" } };
+        var restored = RoundTripOptions(new ArrayOptions { Numbers = null, Names = Array.Empty<string>() }, live, out var commit, out _);
+        commit();
+        Assert.Null(restored.Numbers);
+        Assert.Empty(Assert.IsType<string[]>(restored.Names));
+    }
+
+    [Fact]
+    public void Options_OfAFileWithoutArrays_KeepTheLiveArraysAndSaySo()
+    {
+        var live = new ArrayOptions { Numbers = new[] { 9.0 } };
+        string notice = NoticeOf(() => RoundTrip(new PlainOptions { Label = "checkpoint" }, live));
+        Assert.Equal("checkpoint", live.Label);
+        Assert.Equal(new[] { 9.0 }, live.Numbers);
+        Assert.Contains(nameof(ArrayOptions.Numbers), notice);
+    }
+
+    [Fact]
+    public void Options_LeaveOutMarkedSettings_AndNameThem()
+    {
+        var source = new ArrayOptions { RowNumbers = new[] { 5 }, Marked = "saved model", Dates = new[] { DateTime.MinValue } };
+        var live = new ArrayOptions { RowNumbers = new[] { 1 } };
+        string notice = NoticeOf(() => RoundTrip(source, live));
+        Assert.Equal(new[] { 1 }, live.RowNumbers);
+        Assert.Null(live.Marked);
+        Assert.Null(live.Dates);
+        Assert.Contains(nameof(ArrayOptions.RowNumbers), notice);
+        Assert.Contains(nameof(ArrayOptions.Marked), notice);
+        Assert.Contains(nameof(ArrayOptions.Dates), notice);
+        Assert.DoesNotContain(nameof(ArrayOptions.Counts), notice);
+    }
+
+    private sealed class UnmarkedOptions
+    {
+        public int[]? RowNumbers { get; set; }
+        public string? Marked { get; set; }
+    }
+
+    [Fact]
+    public void Options_ExcludeNullSettingsOnBothWriteAndRead()
+    {
+        // Use different types so a reader-side guard cannot hide a writer that emits OptionNull.
+        var saved = new ArrayOptions();
+        var target = new UnmarkedOptions { RowNumbers = new[] { 4 }, Marked = "live" };
+        string notice = NoticeOf(() => RoundTrip(saved, target));
+        Assert.Equal(new[] { 4 }, target.RowNumbers);
+        Assert.Equal("live", target.Marked);
+        Assert.Contains(nameof(ArrayOptions.RowNumbers), notice);
+        Assert.Contains(nameof(ArrayOptions.Marked), notice);
+
+        // Older files could carry a null for a setting excluded by the destination.
+        var live = new ArrayOptions { RowNumbers = new[] { 7 }, Marked = "configured" };
+        RoundTrip(new UnmarkedOptions(), live);
+        Assert.Equal(new[] { 7 }, live.RowNumbers);
+        Assert.Equal("configured", live.Marked);
+    }
+
+    [Fact]
+    public void Options_DeclaredTwice_RestoreTheSharedArrayOnce()
+    {
+        var source = new ArrayOptions { Numbers = new[] { 2.0, 3.0 } };
+        var live = new ArrayOptions { Numbers = new[] { 1.0 } };
+        ModelStateRegistry<double> Registry(ArrayOptions options)
+        {
+            var registry = new ModelStateRegistry<double>();
+            registry.DeclareOptions("base", () => options);
+            registry.DeclareOptions("own", () => options);
+            return registry;
+        }
+
+        using var payload = Write(Registry(source));
+        using var reader = new BinaryReader(payload, System.Text.Encoding.UTF8, leaveOpen: true);
+        Registry(live).ReadAll(reader);
+        Assert.Equal(source.Numbers, live.Numbers);
+        Assert.Equal(payload.Length, payload.Position);
+    }
+
+    private static void RoundTrip<TSource, TLive>(TSource source, TLive live)
+        where TSource : class where TLive : class
+    {
+        var writing = new ModelStateRegistry<double>();
+        writing.DeclareOptions("options", () => source);
+        using var payload = Write(writing);
+        var reading = new ModelStateRegistry<double>();
+        reading.DeclareOptions("options", () => live);
+        using var reader = new BinaryReader(payload, System.Text.Encoding.UTF8, leaveOpen: true);
+        reading.ReadAll(reader);
+    }
+
+    private static string NoticeOf(Action action)
+    {
+        using var text = new StringWriter();
+        using var listener = new System.Diagnostics.TextWriterTraceListener(text);
+        System.Diagnostics.Trace.Listeners.Add(listener);
+        try
+        {
+            action();
+            listener.Flush();
+        }
+        finally
+        {
+            System.Diagnostics.Trace.Listeners.Remove(listener);
+        }
+
+        return text.ToString();
+    }
+
+    public sealed class ArrayOptions
+    {
+        public string Label { get; set; } = string.Empty;
+        public double[]? Numbers { get; set; }
+        public int[]? Counts { get; set; }
+        public bool[]? Switches { get; set; }
+        public DayOfWeek[]? Days { get; set; }
+        public string[]? Names { get; set; }
+        public int[][]? Nested { get; set; }
+        public DateTime[]? Dates { get; set; }
+
+        [AiDotNet.Attributes.NotSavedWithModel]
+        public int[]? RowNumbers { get; set; }
+
+        [AiDotNet.Attributes.NotSavedWithModel]
+        public string? Marked { get; set; }
+    }
+
     private static TOptions RoundTripOptions<TOptions>(
         TOptions source, TOptions destination, out Action commit, out bool hasFallibleCommit)
         where TOptions : class
@@ -351,6 +501,82 @@ public sealed class ModelStateRegistryTests
         Assert.Equal(new[] { 3.0 }, required!.ToArray());
         Assert.Null(unmarked);
         Assert.Throws<ArgumentException>(() => reader.RequiredInPayload("undeclared"));
+    }
+
+    [Fact]
+    public void ChildList_WithAnUnreadableMember_LeavesTheListAsItWas()
+    {
+        var first = new NumberModel { Value = 7 };
+        var second = new NumberModel { Value = 8 };
+        var children = new List<IModelSerializer> { first, second };
+        using var payload = WriteChildren(new OtherNumberModel { Value = 1 }, new OtherNumberModel { Value = OtherNumberModel.Unreadable });
+
+        Assert.Throws<InvalidDataException>(() => ReadChildren(payload, children));
+
+        Assert.Equal(new IModelSerializer[] { first, second }, children);
+        Assert.Equal(7, first.Value);
+        Assert.Equal(8, second.Value);
+    }
+
+    [Fact]
+    public void ChildList_WithMembersOfAnotherType_ReplacesThemAndLeavesTheOldOnesUsable()
+    {
+        var kept = new NumberModel { Value = 7 };
+        var replaced = new NumberModel { Value = 8 };
+        var children = new List<IModelSerializer> { kept, replaced, new NumberModel() };
+        using var payload = WriteChildren(new NumberModel { Value = 1 }, new OtherNumberModel { Value = 2 });
+
+        ReadChildren(payload, children);
+
+        Assert.Equal(2, children.Count);
+        Assert.Same(kept, children[0]);
+        Assert.Equal(1, kept.Value);
+        Assert.Equal(2, Assert.IsType<OtherNumberModel>(children[1]).Value);
+        Assert.False(replaced.Disposed);
+        Assert.Equal(8, replaced.Value);
+    }
+
+    private static MemoryStream WriteChildren(params IModelSerializer[] children)
+    {
+        var registry = new ModelStateRegistry<double>();
+        registry.DeclareChildList("children", () => children.ToList());
+        return Write(registry);
+    }
+
+    private static void ReadChildren(MemoryStream payload, List<IModelSerializer> children)
+    {
+        var registry = new ModelStateRegistry<double>();
+        registry.DeclareChildList("children", () => children);
+        using var reader = new BinaryReader(payload, System.Text.Encoding.UTF8, leaveOpen: true);
+        registry.ReadAll(reader);
+    }
+
+    private class NumberModel : IModelSerializer, IDisposable
+    {
+        public int Value { get; set; }
+
+        public bool Disposed { get; private set; }
+
+        public byte[] Serialize() => BitConverter.GetBytes(Value);
+
+        public virtual void Deserialize(byte[] data) => Value = BitConverter.ToInt32(data, 0);
+
+        public void SaveModel(string filePath) => throw new NotSupportedException();
+
+        public void LoadModel(string filePath) => throw new NotSupportedException();
+
+        public void Dispose() => Disposed = true;
+    }
+
+    private sealed class OtherNumberModel : NumberModel
+    {
+        public const int Unreadable = -1;
+
+        public override void Deserialize(byte[] data)
+        {
+            base.Deserialize(data);
+            if (Value == Unreadable) throw new InvalidDataException("This member cannot be read.");
+        }
     }
 
     private static MemoryStream Write(ModelStateRegistry<double> registry)

@@ -36,9 +36,13 @@ namespace AiDotNet.Audio.SpeechRecognition;
 /// - Transformer encoder: Captures long-range dependencies in speech
 /// - CTC head: Aligns speech to text (Connectionist Temporal Classification)
 ///
-/// Two ways to use this class:
+/// Three ways to use this class:
 /// 1. ONNX Mode: Load pretrained Wav2Vec2 models for fast inference
 /// 2. Native Mode: Train your own speech recognition model from scratch
+/// 3. Pre-training: Learn from recordings without transcripts, by setting <see cref="Wav2Vec2ModelOptions.Pretraining"/>
+///
+/// <c>ExtractEmbeddings</c>, <c>ExtractLayerFeatures</c> and <c>ExtractWeightedFeatures</c> return the encoder's
+/// representations of a recording, for use in other models.
 ///
 /// ONNX Mode Example:
 /// <code>
@@ -68,15 +72,22 @@ namespace AiDotNet.Audio.SpeechRecognition;
 [ModelCategory(ModelCategory.FoundationModel)]
 [ModelTask(ModelTask.SpeechRecognition)]
 [ModelTask(ModelTask.FeatureExtraction)]
+[ModelTask(ModelTask.Embedding)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("wav2vec 2.0: A Framework for Self-Supervised Learning of Speech Representations", "https://arxiv.org/abs/2006.11477", Year = 2020, Authors = "Alexei Baevski, Henry Zhou, Abdelrahman Mohamed, Michael Auli")]
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 5e-4,
+                Schedule = LearningRateSchedulerType.LinearWarmup, WarmupFraction = 0.08,
+                PostWarmupDecay = LinearWarmupScheduler.DecayMode.Linear, MinLearningRate = 0, MaxGradientNorm = 0,
+                Source = "Baevski et al. 2020, Sec. 4.2 (pre-training): Adam, warmup over the first 8% of updates to a peak of 5e-4 for BASE "
+                       + "(3e-4 for LARGE), then linear decay. fairseq's wav2vec2_base_librispeech.yaml sets no clip_norm.")]
 [PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-4, Beta1 = 0.9, Beta2 = 0.98, Epsilon = 1e-8,
                 Schedule = LearningRateSchedulerType.TriStage, WarmupFraction = 0.1, HoldFraction = 0.4, MinLearningRate = 5e-6,
                 Phase = TrainingPhase.FineTuning, MaxGradientNorm = 0,
                 Source = "The authors' base_960h.yaml (fairseq, examples/wav2vec/config/finetuning): Adam (0.9, 0.98), eps 1e-8, lr 1e-4, "
                        + "tri-stage phases 0.1/0.4/0.5, warmup from 0.01 of the peak and exponential decay to 0.05.")]
-public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>
+public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>, IAudioFoundationModel<T>,
+    ITrainingObjectiveProvider<T>
 {
     private readonly Wav2Vec2ModelOptions _options;
 
@@ -96,7 +107,17 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
 
     /// <inheritdoc />
     /// <remarks>True when the encoder's LayerDrop is positive: a skipped layer is not stepped that step.</remarks>
-    private protected override bool TrainingForwardSkipsLayersPerStep => _stack is not null && _stack.Network.Configuration.LayerDrop > 0;
+    private protected override bool TrainingForwardSkipsLayersPerStep => Encoder is { } encoder && encoder.Configuration.LayerDrop > 0;
+
+    // Pre-training's network (transformers' Wav2Vec2ForPreTraining): an encoder of its own and the quantizer, no CTC head.
+    private Audio.Foundations.Wav2Vec2Network<T>? _pretrainingEncoder;
+    private Audio.Foundations.Wav2Vec2Pretraining<T>? _pretraining;
+
+    private Audio.Foundations.Wav2Vec2Network<T>? Encoder => _stack?.Network ?? _pretrainingEncoder;
+
+    /// <summary>The loss terms of the last pre-training step.</summary>
+    internal (double Contrastive, double Diversity, double FeaturePenalty) LastPretrainingLosses { get; private set; }
+
     private readonly Random _random;
 
     #endregion
@@ -169,7 +190,13 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
     /// <inheritdoc />
     /// <remarks>fairseq's fine-tuning does not clip gradients (<c>clip_norm</c> 0). An optimizer given to the constructor
     /// can still clip.</remarks>
-    public override double MaxGradNormValue => 0.0;
+    public override double MaxGradNormValue => _options?.MaxGradNorm ?? 0.0;
+
+    /// <inheritdoc />
+    public int EmbeddingDimension => _options.HiddenDim;
+
+    /// <inheritdoc />
+    public int NumLayers => _options.NumTransformerLayers;
 
     #endregion
 
@@ -315,10 +342,13 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         // Initialize training components — CTC for ASR (see ONNX ctor for
         // rationale). Wav2Vec2's variable-length frame-vs-character alignment
         // can't be expressed by plain cross-entropy.
-        _optimizer = optimizer ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, phase: TrainingPhase.FineTuning,
+        _optimizer = optimizer
+            ?? (_options.Pretraining is { } objective
+                ? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: objective.LearningRate)
+                : PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, phase: TrainingPhase.FineTuning,
             learningRateOverride: _options.LearningRate,
             learningRateSchedulerOverride: FineTuningSchedule(_options.LearningRate,
-                new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>().MaxIterations));
+                new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>().MaxIterations)));
         _lossFunction = lossFunction ?? new CTCLoss<T>(numClasses: _vocabSize, blankIndex: 0);
 
         InitializeNativeLayers();
@@ -347,17 +377,48 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
     {
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
             throw new ArgumentException("Wav2Vec2Model builds the wav2vec 2.0 network; custom layers in the architecture are not supported.");
+        if (_options.Pretraining is { } objective)
+        {
+            var layers = new List<LayerBase<T>>();
+            _pretrainingEncoder = new Audio.Foundations.Wav2Vec2Network<T>(Engine, layers, _options.ToConfiguration());
+            _pretraining = new Audio.Foundations.Wav2Vec2Pretraining<T>(Engine, layers, objective.ToConfiguration(), _options.FeatureEncoderDim, _options.HiddenDim);
+            var random = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
+            _pretrainingEncoder.InitializeLikeReference(random);
+            _pretraining.InitializeLikeReference(random);
+            Layers.Clear();
+            Layers.AddRange(layers);
+            return;
+        }
+
         _stack = new Audio.Foundations.Wav2Vec2CtcStack<T>(Engine, _options.ToConfiguration(), _vocabSize, _options.Seed ?? 42);
         Layers.Clear();
         Layers.AddRange(_stack.Layers);
     }
 
-    /// <summary>Loads a transformers <c>Wav2Vec2ForCTC</c> state dict (<c>wav2vec2.*</c> and <c>lm_head.*</c>).</summary>
+    /// <summary>Loads a transformers <c>Wav2Vec2ForCTC</c> state dict (<c>wav2vec2.*</c> and <c>lm_head.*</c>), or a
+    /// <c>Wav2Vec2ForPreTraining</c> one when <see cref="Wav2Vec2ModelOptions.Pretraining"/> is set.</summary>
     public void LoadTorchWeights(Func<string, int[], double[]> read) => LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource.From(read));
+
+    /// <summary>Loads a bare transformers Wav2Vec2Model checkpoint for embedding extraction.</summary>
+    /// <param name="read">Reads unprefixed encoder tensors by name and shape.</param>
+    /// <remarks>The CTC and pretraining heads retain their existing weights.</remarks>
+    public void LoadEncoderWeights(Func<string, int[], double[]> read)
+    {
+        ThrowIfDisposed();
+        var encoder = Encoder ?? throw new InvalidOperationException("Weights load into the native network.");
+        encoder.LoadTorchWeights(read);
+    }
 
     /// <summary>Loads a transformers <c>Wav2Vec2ForCTC</c> state dict straight from <paramref name="source"/>.</summary>
     internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
     {
+        if (_pretraining is not null && _pretrainingEncoder is not null)
+        {
+            _pretrainingEncoder.LoadTorchWeights(source.WithPrefix("wav2vec2."));
+            _pretraining.LoadTorchWeights(source);
+            return;
+        }
+
         if (_stack is null) throw new InvalidOperationException("Weights load into the native network.");
         _stack.LoadTorchWeights(source, "wav2vec2.");
     }
@@ -387,6 +448,8 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
     public TranscriptionResult<T> Transcribe(Tensor<T> audio, string? language = null, bool? includeTimestamps = null)
     {
         ThrowIfDisposed();
+        if (_options.Pretraining is not null)
+            throw new NotSupportedException("A model built with Pretraining options learns representations and has no transcription head. Leave Pretraining unset to transcribe.");
         var logits = WindowedLogits(Resample(Engine.Reshape(audio, new[] { audio.Length })));
         var (text, confidence, words) = Decode(logits);
         return new TranscriptionResult<T>
@@ -443,6 +506,146 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
 
     #endregion
 
+    #region IAudioFoundationModel Implementation
+
+    /// <inheritdoc />
+    /// <remarks>The last encoder layer's representations, <c>[frames, HiddenDim]</c> for a waveform (batched input keeps
+    /// its batch axis). In ONNX mode, the file's own output, so export the encoder without its head.</remarks>
+    public Tensor<T> ExtractEmbeddings(Tensor<T> audio)
+    {
+        ThrowIfDisposed();
+        if (!_useNativeMode) return Predict(audio);
+        var waveform = PreprocessAudio(audio);
+        return Unbatch(audio, Encode(waveform).Hidden);
+    }
+
+    /// <inheritdoc />
+    public Task<Tensor<T>> ExtractEmbeddingsAsync(Tensor<T> audio, CancellationToken cancellationToken = default)
+        => Task.Run(() => ExtractEmbeddings(audio), cancellationToken);
+
+    /// <inheritdoc />
+    /// <remarks>Layer <c>i</c>'s output (negative indices count from the last).</remarks>
+    public Tensor<T> ExtractLayerFeatures(Tensor<T> audio, int layerIndex = -1)
+    {
+        ThrowIfDisposed();
+        int target = layerIndex < 0 ? NumLayers + layerIndex : layerIndex;
+        if (target < 0 || target >= NumLayers)
+            throw new ArgumentOutOfRangeException(nameof(layerIndex),
+                $"Layer index {layerIndex} is out of range. Valid range: [{-NumLayers}, {NumLayers - 1}].");
+        var waveform = PreprocessAudio(audio);
+        return Unbatch(audio, EncoderLayer(Encode(waveform), target));
+    }
+
+    /// <inheritdoc />
+    /// <remarks>The encoder layers' outputs, each times its weight, added up; equal weights when none are given.</remarks>
+    public Tensor<T> ExtractWeightedFeatures(Tensor<T> audio, T[]? layerWeights = null)
+    {
+        ThrowIfDisposed();
+        if (layerWeights is not null && layerWeights.Length != NumLayers)
+            throw new ArgumentException($"Give one weight per encoder layer ({NumLayers}).", nameof(layerWeights));
+        var waveform = PreprocessAudio(audio);
+        var output = Encode(waveform);
+        T Weight(int layer) => layerWeights is null ? NumOps.FromDouble(1.0 / NumLayers) : layerWeights[layer];
+        var sum = Engine.TensorMultiplyScalar(EncoderLayer(output, 0), Weight(0));
+        for (int i = 1; i < NumLayers; i++)
+            sum = Engine.TensorAdd(sum, Engine.TensorMultiplyScalar(EncoderLayer(output, i), Weight(i)));
+        return Unbatch(audio, sum);
+    }
+
+    // State zero is the positional embedding. Stable-layer-norm encoders normalize the final
+    // layer after recording its state, so Hidden is the representation exposed to the head.
+    private Tensor<T> EncoderLayer(Audio.Foundations.Wav2Vec2Network<T>.Output output, int index)
+        => index == NumLayers - 1 ? output.Hidden : output.LayerStates[index + 1];
+
+    private Audio.Foundations.Wav2Vec2Network<T>.Output Encode(Tensor<T> waveform)
+    {
+        if (Encoder is null) throw new NotSupportedException("An ONNX file gives only its own output; layer features need the native network.");
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return Encoder.Forward(Encoder.PadToReceptiveField(waveform), training: false, _random);
+    }
+
+    private Tensor<T> Unbatch(Tensor<T> waveform, Tensor<T> x)
+        => waveform.Rank == 1 ? Engine.Reshape(x, new[] { x.Shape[1], x.Shape[2] }) : x;
+
+    #endregion
+
+    #region Pre-training
+
+    /// <summary>
+    /// One self-supervised step (Baevski et al. 2020, Sec. 3.2 and 4.2): spans of the latent features are masked, and the
+    /// model learns to pick each masked step's quantized latent out of distractors, with the codebook diversity loss and
+    /// the feature encoder's activation penalty. It reads no target.
+    /// </summary>
+    private bool Pretrain(Tensor<T> input)
+    {
+        if (Encoder is null || _pretraining is null) throw new InvalidOperationException("The native network is not initialized.");
+        var network = Encoder;
+        var pretraining = _pretraining;
+        var waveformShape = input.Rank == 1 ? new[] { 1, input.Length }
+            : input.Rank == 2 ? input.Shape.ToArray() : new[] { input.Shape[0], input.Length / input.Shape[0] };
+        int batch = waveformShape[0], frames = network.Frames(waveformShape[1]);
+        var stepMask = pretraining.Configuration.MaskProbability > 0
+            ? network.DrawPretrainingMask(batch, frames, pretraining.Configuration.MaskProbability, _random)
+            : new bool[batch, frames];
+        var stepNegatives = pretraining.SampleNegatives(stepMask, _random);
+        using var outputs = AiDotNet.Tensors.Engines.Autodiff.RetainedOutputCapture<T>.Begin();
+        TrainWithCustomObjective(input, input, (stepInput, _) =>
+        {
+            var output = network.Forward(stepInput, training: true, _random, mask: stepMask,
+                featureGradientScale: pretraining.Configuration.FeatureGradientScale);
+            var losses = pretraining.Loss(output, stepNegatives, training: true, _random);
+            if (AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>())
+            {
+                AiDotNet.Tensors.Engines.Autodiff.GradientRecording.RetainOutput(
+                    "wav2vec2-contrastive", Engine.TensorAddScalar(Engine.StopGradient(losses.Contrastive), NumOps.Zero));
+                AiDotNet.Tensors.Engines.Autodiff.GradientRecording.RetainOutput(
+                    "wav2vec2-diversity", Engine.TensorAddScalar(Engine.StopGradient(losses.Diversity), NumOps.Zero));
+                AiDotNet.Tensors.Engines.Autodiff.GradientRecording.RetainOutput(
+                    "wav2vec2-feature-penalty", Engine.TensorAddScalar(Engine.StopGradient(losses.FeaturePenalty), NumOps.Zero));
+            }
+            return losses.Total;
+        }, _optimizer);
+        outputs.Complete();
+        LastPretrainingLosses = (
+            NumOps.ToDouble(outputs.Get("wav2vec2-contrastive")[0]),
+            NumOps.ToDouble(outputs.Get("wav2vec2-diversity")[0]),
+            NumOps.ToDouble(outputs.Get("wav2vec2-feature-penalty")[0]));
+        pretraining.AfterUpdate();
+        return true;
+    }
+
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind
+        => _options.Pretraining is null ? TrainingObjectiveKind.Supervised : TrainingObjectiveKind.SelfSupervised;
+
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <inheritdoc />
+    /// <remarks>Pre-training is scored without dropout, with a mask and distractors drawn from a fixed seed, so the score
+    /// depends only on the input and the weights. Transcription is scored as it is trained: label ids by the CTC loss
+    /// of the rule below, any other target by the model's loss function.</remarks>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        if (Encoder is null) throw new InvalidOperationException("The native network is not initialized.");
+        if (_pretraining is null)
+        {
+            var logits = PredictCore(input);
+            return (LearningRuleTakesStep(input, target)
+                ? TranscriptLoss(logits, Transcripts(input, target))
+                : LossFunction.ComputeTapeLoss(logits, target))[0];
+        }
+        var random = Tensors.Helpers.RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 2);
+        var waveform = PreprocessAudio(input);
+        if (waveform.Rank == 1) waveform = Engine.Reshape(waveform, new[] { 1, waveform.Length });
+        int batch = waveform.Shape[0], frames = Encoder.Frames(waveform.Shape[1]);
+        double rate = _pretraining.Configuration.MaskProbability;
+        var mask = rate > 0 ? Encoder.DrawPretrainingMask(batch, frames, rate, random) : new bool[batch, frames];
+        var output = Encoder.Forward(waveform, training: false, random, mask: mask);
+        return _pretraining.Loss(output, _pretraining.SampleNegatives(mask, random), training: false, random).Total[0];
+    }
+
+    #endregion
+
     #region AudioNeuralNetworkBase Implementation
 
     /// <summary>
@@ -484,7 +687,7 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
     }
 
     // One frame's step in samples: the product of the feature encoder's strides.
-    private int FrameStep => _stack?.Network.Configuration.ConvStrides.Aggregate(1, (product, stride) => product * stride) ?? 320;
+    private int FrameStep => Encoder?.Configuration.ConvStrides.Aggregate(1, (product, stride) => product * stride) ?? 320;
 
     // The logits [frames, vocabulary] of one 16 kHz recording, window by window (transformers' chunk_iter and
     // rescale_stride, with a stride of a sixth of the window at each side).
@@ -549,15 +752,25 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
     }
 
     // CTC logits: [frames, vocab] for a waveform [samples], [batch, frames, vocab] for [batch, samples].
+    // A pre-training model has no head and returns the representations, one HiddenDim-wide row per frame.
     private Tensor<T> RunModel(Tensor<T> waveform, bool training = false)
     {
+        if (_pretrainingEncoder is not null) return Unbatch(waveform, _pretrainingEncoder.Forward(waveform, training, _random).Hidden);
         if (_stack is null) throw new InvalidOperationException("The native network is not initialized.");
         return _stack.Run(waveform, training, _random, training && _options.FreezeFeatureEncoder, _options.FinalDropout);
     }
 
     /// <inheritdoc/>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => RunModel(PreprocessAudio(input), training: true);
+        => RunModel(PreprocessAudio(input), training: IsTrainingMode);
+
+    /// <inheritdoc />
+    // Supervised models with ordinary prediction inputs use this path for epoch selection.
+    // A transcript row is a sequence of ids, not a per-frame target for the generic loss.
+    private protected override T HeldOutObjective(Tensor<T> input, Tensor<T> target, ILossFunction<T> loss)
+        => !LearningRuleTakesStep(input, target) ? base.HeldOutObjective(input, target, loss)
+            : _pretraining is not null ? ((ITrainingObjectiveProvider<T>)this).EvaluateTrainingObjective(input, target)
+            : EvaluateOnTrainingForward(input, logits => TranscriptLoss(logits, Transcripts(input, target)));
 
     /// <inheritdoc />
     /// <remarks>
@@ -572,7 +785,18 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
     /// </remarks>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> target)
     {
+        if (_pretraining is not null) return Pretrain(PreprocessAudio(input));
         if (!_useNativeMode || _stack is null || target.Rank != input.Rank || target.Rank > 2) return false;
+        // Decode label IDs outside the trace. The labels are host-side metadata for CTC.
+        var labels = Transcripts(input, target);
+        TrainWithCustomLossCore(input, logits => TranscriptLoss(logits, labels), _optimizer,
+            clipCustomObjective: EffectiveMaxGradNormValue > 0.0);
+        return true;
+    }
+
+    // The label ids of every row, without the padding.
+    private int[][] Transcripts(Tensor<T> input, Tensor<T> target)
+    {
         int rows = target.Rank == 1 ? 1 : target.Shape[0];
         if (input.Rank == 2 && input.Shape[0] != rows)
             throw new ArgumentException($"The CTC targets have {rows} rows for {input.Shape[0]} waveforms.", nameof(target));
@@ -582,29 +806,31 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         foreach (int label in ids)
             if (label == 0 || label >= _vocabSize)
                 throw new ArgumentException($"CTC label {label} is the blank or outside the {_vocabSize}-symbol vocabulary.", nameof(target));
-        var labels = Enumerable.Range(0, rows).Select(r => ids.Skip(r * perRow).Take(perRow).Where(id => id > 0).ToArray()).ToArray();
-        TrainWithCustomLoss(input, logits =>
-        {
-            if (logits.Rank == 2) logits = Engine.Reshape(logits, new[] { 1, logits.Shape[0], logits.Shape[1] });
-            int frames = logits.Shape[1];
-            var timeMajor = Engine.TensorPermute(Engine.TensorLogSoftmax(logits, axis: -1), new[] { 1, 0, 2 });
-            // An utterance without an alignment is scored on an empty transcript and then weighted zero.
-            var scored = labels.Select(row => CTCLoss<T>.HasAlignment(row, row.Length, frames) ? row : Array.Empty<int>()).ToArray();
-            var all = scored.SelectMany(row => row).ToArray();
-            var perUtterance = Engine.TensorCTCLoss(timeMajor, new Tensor<int>(all, new[] { all.Length }),
-                Enumerable.Repeat(frames, rows).ToArray(), scored.Select(row => row.Length).ToArray(), 0);
-            if (scored.Where((row, r) => row.Length != labels[r].Length).Any())
-                perUtterance = Engine.TensorMultiply(perUtterance, new Tensor<double>(
-                    scored.Select((row, r) => row.Length == labels[r].Length ? 1.0 : 0.0).ToArray(), new[] { rows }).Cast<T>());
-            return Engine.ReduceMean(perUtterance, new[] { 0 }, keepDims: false);
-        }, _optimizer);
-        return true;
+        return Enumerable.Range(0, rows).Select(r => ids.Skip(r * perRow).Take(perRow).Where(id => id > 0).ToArray()).ToArray();
+    }
+
+    // The mean CTC loss of the utterances.
+    private Tensor<T> TranscriptLoss(Tensor<T> logits, int[][] labels)
+    {
+        int rows = labels.Length;
+        if (logits.Rank == 2) logits = Engine.Reshape(logits, new[] { 1, logits.Shape[0], logits.Shape[1] });
+        int frames = logits.Shape[1];
+        var timeMajor = Engine.TensorPermute(Engine.TensorLogSoftmax(logits, axis: -1), new[] { 1, 0, 2 });
+        // An utterance without an alignment is scored on an empty transcript and then weighted zero.
+        var scored = labels.Select(row => CTCLoss<T>.HasAlignment(row, row.Length, frames) ? row : Array.Empty<int>()).ToArray();
+        var all = scored.SelectMany(row => row).ToArray();
+        var perUtterance = Engine.TensorCTCLoss(timeMajor, new Tensor<int>(all, new[] { all.Length }),
+            Enumerable.Repeat(frames, rows).ToArray(), scored.Select(row => row.Length).ToArray(), 0);
+        if (scored.Where((row, r) => row.Length != labels[r].Length).Any())
+            perUtterance = Engine.TensorMultiply(perUtterance, new Tensor<double>(
+                scored.Select((row, r) => row.Length == labels[r].Length ? 1.0 : 0.0).ToArray(), new[] { rows }).Cast<T>());
+        return Engine.ReduceMean(perUtterance, new[] { 0 }, keepDims: false);
     }
 
     /// <inheritdoc />
     // The condition under which the rule above takes the step.
     private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> target)
-        => _useNativeMode && _stack is not null && target.Rank == input.Rank && target.Rank <= 2;
+        => _pretraining is not null || (_useNativeMode && _stack is not null && target.Rank == input.Rank && target.Rank <= 2);
 
     /// <inheritdoc />
     /// <remarks>With <see cref="Wav2Vec2ModelOptions.FreezeFeatureEncoder"/> the convolutional feature encoder's

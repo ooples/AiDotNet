@@ -214,6 +214,9 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
     /// </remarks>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
+        // Every fit starts its own stream from the seed in the options, so one seed always gives the same model.
+        _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
         _trees.Clear();
         // System.Random is not thread-safe and the trees are grown in parallel: each tree's seed is drawn here, in
         // order, and the tree samples from its own generator. A seeded fit is then the same on every run.

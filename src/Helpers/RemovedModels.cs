@@ -13,6 +13,15 @@ internal static class RemovedModels
         ["GeminiVision"] = "GeminiChatClient<T>",
         ["GrokVision"] = "OpenAIChatClient<T> with xAI's endpoint",
         ["Gpt4VisionNeuralNetwork"] = "OpenAIChatClient<T>",
+        ["AutoIntBase"] = "AutoIntNetwork<T>",
+        ["AutoIntClassifier"] = "AutoIntNetwork<T>",
+        ["AutoIntRegression"] = "AutoIntNetwork<T>",
+        ["FTTransformerBase"] = "FTTransformerNetwork<T>",
+        ["FTTransformerClassifier"] = "FTTransformerNetwork<T>",
+        ["FTTransformerRegression"] = "FTTransformerNetwork<T>",
+        ["GANDALFBase"] = "GANDALFNetwork<T>",
+        ["GANDALFClassifier"] = "GANDALFNetwork<T>",
+        ["GANDALFRegression"] = "GANDALFNetwork<T>",
     };
 
     /// <summary>What to do about a saved model of a removed class, or null when the class is not one of those.</summary>

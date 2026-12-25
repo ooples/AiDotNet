@@ -53,7 +53,10 @@ internal sealed partial class GroundingDinoNetwork<T>
                 $"model.input_proj_vision.{level}.0.bias", new[] { d, inputs, k, k });
             InputNorms[level].LoadAffine(source, $"model.input_proj_vision.{level}.1.weight", $"model.input_proj_vision.{level}.1.bias");
         }
-        TorchParameters.Linear(LevelEmbedding, 1, c.Levels * d, source, "model.level_embed", new[] { c.Levels, d });
+        if (LevelEmbedding is not null)
+            TorchParameters.Linear(LevelEmbedding, 1, c.Levels * d, source, "model.level_embed", new[] { c.Levels, d });
+        // The part of Grounding DINO 1.5 Edge without a public counterpart has names of its own.
+        ScaleFusion?.LoadTorchWeights(source, "model.scale_fusion.");
         TorchParameters.Linear(QueryEmbedding, 1, c.Queries * d, source, "model.query_position_embeddings.weight", new[] { c.Queries, d });
         for (int i = 0; i < EncoderLayers.Count; i++)
         {
@@ -75,7 +78,8 @@ internal sealed partial class GroundingDinoNetwork<T>
             Linear(e.TextFc2, $"{n}.text_enhancer_layer.fc2", half, d);
             Norm(e.TextNormBefore, $"{n}.text_enhancer_layer.layer_norm_before", d);
             Norm(e.TextNormAfter, $"{n}.text_enhancer_layer.layer_norm_after", d);
-            Deform(e.ImageAttention, $"{n}.deformable_layer.self_attn");
+            if (e.ImageAttention is not null) Deform(e.ImageAttention, $"{n}.deformable_layer.self_attn");
+            if (e.ImageSelfAttention is not null) Attention(e.ImageSelfAttention, $"{n}.image_layer.self_attn");
             Norm(e.ImageNorm, $"{n}.deformable_layer.self_attn_layer_norm", d);
             Linear(e.ImageFc1, $"{n}.deformable_layer.fc1", d, c.EncoderFfn);
             Linear(e.ImageFc2, $"{n}.deformable_layer.fc2", c.EncoderFfn, d);
@@ -108,7 +112,9 @@ internal sealed partial class GroundingDinoNetwork<T>
     /// ones): linear layers N(0, 0.02²) with zero bias; LayerNorm and GroupNorm unit; deformable offsets zero with the
     /// per-head ray bias, attention weights zero, value/output projections Xavier-uniform; the fusion projections
     /// Xavier-uniform and its gates 1e-4; every box head's last layer zero; the level embedding N(0, 1); embeddings
-    /// N(0, 0.02²); the input projections' convolutions Xavier-uniform with zero bias (the official DINO init).
+    /// N(0, 0.02²); the input projections' convolutions Xavier-uniform with zero bias (the official DINO init). An
+    /// EfficientViT backbone and the cross-scale fusion start as their official code leaves them: PyTorch's default
+    /// convolutions, U(±1/√fan-in), and unit batch norms.
     /// </summary>
     public void InitializeLikeReference(Random random)
     {
@@ -120,11 +126,22 @@ internal sealed partial class GroundingDinoNetwork<T>
             double bound = Math.Sqrt(6.0 / ((double)shape[1] * receptive + (double)shape[0] * receptive));
             return Enumerable.Range(0, count).Select(_ => (2 * random.NextDouble() - 1) * bound).ToArray();
         }
+        double convolutionBound = 0;
         LoadTorchWeights((name, shape) =>
         {
             int count = shape.Aggregate(1, (a, s) => a * s);
             var values = new double[count];
             bool weight = name.EndsWith(".weight", StringComparison.Ordinal);
+            if (name.StartsWith("model.scale_fusion.", StringComparison.Ordinal)
+                || (c.EfficientVit is not null && name.StartsWith("model.backbone.", StringComparison.Ordinal)))
+            {
+                if (name.Contains(".norm."))
+                    return weight || name.EndsWith("running_var", StringComparison.Ordinal) ? Enumerable.Repeat(1.0, count).ToArray() : values;
+                // A convolution's bias is read right after its weight, whose fan-in it shares.
+                if (weight) convolutionBound = 1.0 / Math.Sqrt(shape[1] * shape[2] * shape[3]);
+                for (int i = 0; i < count; i++) values[i] = (2 * random.NextDouble() - 1) * convolutionBound;
+                return values;
+            }
             if (name.Contains("norm") || name.Contains("LayerNorm") || Regex(name, "input_proj_vision.", ".1."))
             {
                 if (weight) for (int i = 0; i < count; i++) values[i] = 1.0;

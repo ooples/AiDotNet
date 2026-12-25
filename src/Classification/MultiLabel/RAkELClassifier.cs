@@ -100,7 +100,7 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
     /// Random instance for reproducibility.
     /// </summary>
     private readonly int? _seed;
-    private Random _random = null!;
+    private Random _random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
 
     /// <summary>
     /// Creates a new RAkEL classifier.

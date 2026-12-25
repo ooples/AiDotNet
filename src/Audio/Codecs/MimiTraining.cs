@@ -22,7 +22,8 @@ internal sealed class MimiTraining<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private const int PoolKernel = 8, PoolStride = 4;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _sampleRate;
     private readonly double _distillationWeight;
 
@@ -30,7 +31,7 @@ internal sealed class MimiTraining<T>
         double distillationWeight, int[] discriminatorWindows, int discriminatorFilters, List<LayerBase<T>> discriminatorLayers,
         List<LayerBase<T>> distillationLayers, List<LayerBase<T>> wavLmLayers)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _sampleRate = sampleRate;
         _distillationWeight = distillationWeight;
         Discriminator = new MultiScaleStftDiscriminator<T>(engine, discriminatorWindows, discriminatorFilters, new[] { 1, 2, 4 }, 3, 9, 0.3,

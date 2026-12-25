@@ -79,8 +79,9 @@ public partial class LoOPDetector<T> : AnomalyDetectorBase<T>
         AllowForRounding();
     }
 
-    private readonly int _k;
-    private readonly double _lambda;
+    // Not readonly: a saved detector keeps its settings
+    private int _k;
+    private double _lambda;
     private DistanceMetricType _metric;
     [Buffer]
     private Matrix<T>? _trainingData;

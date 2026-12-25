@@ -37,9 +37,10 @@ namespace AiDotNet.Document.GraphBased;
 /// - Joint optimization of OCR and IE
 /// - Strong performance on receipts and forms
 ///
-/// Example usage:
+/// The default native head scores entity types only. Form extraction requires a custom
+/// or ONNX head that also outputs confidence, key and value character logits and a box per row.
 /// <code>
-/// var model = new TRIE&lt;float&gt;(architecture);
+/// var model = new TRIE&lt;float&gt;(architectureWithReadingHead);
 /// var result = model.ExtractFormFields(documentImage);
 /// </code>
 /// </para>
@@ -238,21 +239,18 @@ public partial class TRIE<T> : DocumentNeuralNetworkBase<T>, IFormUnderstanding<
     #region IFormUnderstanding Implementation
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">The output lacks the text recognition and box columns required to read form fields.</exception>
     public FormFieldResult<T> ExtractFormFields(Tensor<T> documentImage)
     {
         return ExtractFormFields(documentImage, 0.5);
     }
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">The output lacks the text recognition and box columns required to read form fields.</exception>
     public FormFieldResult<T> ExtractFormFields(Tensor<T> documentImage, double confidenceThreshold)
     {
-        ValidateImageShape(documentImage);
         var startTime = DateTime.UtcNow;
-
-        var preprocessed = PreprocessDocument(documentImage);
-        var output = _useNativeMode ? Forward(preprocessed) : RunOnnxInference(preprocessed);
-
-        var fields = ParseFormFields(output, confidenceThreshold);
+        var fields = ParseFormFields(EncodeDocument(documentImage), confidenceThreshold);
 
         return new FormFieldResult<T>
         {
@@ -269,25 +267,17 @@ public partial class TRIE<T> : DocumentNeuralNetworkBase<T>, IFormUnderstanding<
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// TRIE (Zhang et al. 2020) extracts entities from text reading; it has no checkbox head, so it detects no
-    /// checkboxes. It used to return one fabricated "Sample checkbox" with a constant 0.8 confidence.
-    /// </remarks>
+    /// <exception cref="NotSupportedException">Always: TRIE (Zhang et al. 2020) has no checkbox head.</exception>
     public IEnumerable<CheckboxResult<T>> DetectCheckboxes(Tensor<T> documentImage)
     {
-        ValidateImageShape(documentImage);
-        return Array.Empty<CheckboxResult<T>>();
+        throw new NotSupportedException("TRIE has no checkbox head, so it cannot tell whether a page has checkboxes.");
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// TRIE has no signature head, so it detects no signatures. It used to return one fabricated result with a
-    /// constant 0.7 confidence.
-    /// </remarks>
+    /// <exception cref="NotSupportedException">Always: TRIE (Zhang et al. 2020) has no signature head.</exception>
     public IEnumerable<SignatureResult<T>> DetectSignatures(Tensor<T> documentImage)
     {
-        ValidateImageShape(documentImage);
-        return Array.Empty<SignatureResult<T>>();
+        throw new NotSupportedException("TRIE has no signature head, so it cannot tell whether a page has signatures.");
     }
 
     /// <summary>
@@ -449,19 +439,17 @@ public partial class TRIE<T> : DocumentNeuralNetworkBase<T>, IFormUnderstanding<
     }
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">Always: this network scores no pixels.</exception>
     public Tensor<T> GetHeatmap()
     {
-        return Tensor<T>.CreateDefault([ImageSize, ImageSize], NumOps.Zero);
+        throw new NotSupportedException("TRIE has no text map: this network does not score pixels.");
     }
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">Always: this network scores no pixels.</exception>
     public Tensor<T> GetProbabilityMap(Tensor<T> image)
     {
-        ValidateImageShape(image);
-        var preprocessed = PreprocessDocument(image);
-        var output = _useNativeMode ? Forward(preprocessed) : RunOnnxInference(preprocessed);
-
-        return Tensor<T>.CreateDefault([ImageSize, ImageSize], NumOps.Zero);
+        throw new NotSupportedException("TRIE has no text map: this network does not score pixels.");
     }
 
     /// <summary>
