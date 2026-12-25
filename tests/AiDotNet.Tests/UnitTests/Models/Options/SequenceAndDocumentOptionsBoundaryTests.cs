@@ -34,18 +34,18 @@ public sealed class SequenceAndDocumentOptionsBoundaryTests
             MaxSequenceLength = 105, VocabSize = 106, HiddenDim = 107, NumHeads = 108,
             NumLayers = 109, NumEncoderLayers = 110, NumDecoderLayers = 111,
             VisionDim = 112, VisionLayers = 113, BackboneChannels = 114, NumClasses = 115,
-            EncoderLayerCount = 116,
+            Seed = 116,
         };
         var copied = Assert.IsType<DocumentNeuralNetworkOptions>(CopyConstructor().Invoke(new object[] { source }));
         Assert.NotSame(source, copied);
         foreach (var property in typeof(DocumentNeuralNetworkOptions).GetProperties(BindingFlags.Public | BindingFlags.Instance)
                      .Where(property => property.DeclaringType == typeof(DocumentNeuralNetworkOptions)))
             Assert.Equal(property.GetValue(source), property.GetValue(copied));
-        Assert.Equal(source.EncoderLayerCount, copied.EncoderLayerCount);
+        Assert.Equal(source.Seed, copied.Seed);
         copied.ImageSize = 201;
-        copied.EncoderLayerCount = 202;
+        copied.Seed = 202;
         Assert.Equal(101, source.ImageSize);
-        Assert.Equal(116, source.EncoderLayerCount);
+        Assert.Equal(116, source.Seed);
     }
 
     [Fact]
