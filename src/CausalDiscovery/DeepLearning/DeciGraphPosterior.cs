@@ -59,22 +59,67 @@ internal sealed class DeciGraphPosterior
         return new GraphSample(Graph(gates), gates, slopes);
     }
 
-    /// <summary>The most probable graph under q.</summary>
-    public double[] Mode() => Graph(_logits.Select(logit => logit > 0 ? 1.0 : 0.0).ToArray());
+    /// <summary>The existence logits, then the orientation logits, of which only those with i &lt; j are used.</summary>
+    internal double[] Logits => _logits;
 
-    /// <summary>The entropy of q.</summary>
+    /// <summary>
+    /// The most probable graph under q: for every pair the most probable of i -> j, j -> i and no edge. That can be no edge
+    /// although both variables of an edge are more likely 1 than 0.
+    /// </summary>
+    public double[] Mode()
+    {
+        var graph = new double[_d * _d];
+        for (int i = 0; i < _d; i++)
+        {
+            for (int j = i + 1; j < _d; j++)
+            {
+                var (forward, reverse, absent) = LogProbabilities(i, j);
+                if (forward > absent && forward >= reverse) graph[(i * _d) + j] = 1;
+                else if (reverse > absent) graph[(j * _d) + i] = 1;
+            }
+        }
+
+        return graph;
+    }
+
+    /// <summary>
+    /// The entropy of q over graphs, H(q(G)): that of the three outcomes of every pair. The entropy of the Bernoulli
+    /// variables would be larger, since several of their values give the same graph.
+    /// </summary>
     public double Entropy()
     {
         double sum = 0;
-        for (int k = 0; k < _logits.Length; k++)
+        for (int i = 0; i < _d; i++)
         {
-            if (!IsUsed(k)) continue;
-            double p = 1 / (1 + Math.Exp(-Math.Abs(_logits[k])));
-            sum += (Math.Log(1 + Math.Exp(-Math.Abs(_logits[k]))) * p)
-                + ((1 - p) * (Math.Abs(_logits[k]) + Math.Log(1 + Math.Exp(-Math.Abs(_logits[k])))));
+            for (int j = i + 1; j < _d; j++)
+            {
+                var (forward, reverse, absent) = LogProbabilities(i, j);
+                sum -= (Math.Exp(forward) * forward) + (Math.Exp(reverse) * reverse) + (Math.Exp(absent) * absent);
+            }
         }
 
         return sum;
+    }
+
+    /// <summary>The gradient of <see cref="Entropy"/> with respect to the logits.</summary>
+    internal double[] EntropyGradient()
+    {
+        var gradient = new double[_logits.Length];
+        for (int i = 0; i < _d; i++)
+        {
+            for (int j = i + 1; j < _d; j++)
+            {
+                // The probabilities of the outcomes sum to 1, so dH = -sum_c log(p_c) dp_c.
+                var (forward, reverse, absent) = LogProbabilities(i, j);
+                int there = (i * _d) + j, back = (j * _d) + i, pair = (_d * _d) + there;
+                double pThere = Sigmoid(_logits[there]), pBack = Sigmoid(_logits[back]), points = Sigmoid(_logits[pair]);
+                gradient[there] = pThere * (1 - pThere) * points * (absent - forward);
+                gradient[back] = pBack * (1 - pBack) * (1 - points) * (absent - reverse);
+                gradient[pair] = points * (1 - points) * ((pThere * (absent - forward)) - (pBack * (absent - reverse)));
+            }
+        }
+
+        return gradient;
     }
 
     /// <summary>Adds the gradient of the loss with respect to one drawn graph to that of the logits.</summary>
@@ -101,13 +146,12 @@ internal sealed class DeciGraphPosterior
     {
         _steps++;
         double rate = learningRate * Math.Sqrt(1 - Math.Pow(0.999, _steps)) / (1 - Math.Pow(0.9, _steps));
+        var entropyGradient = EntropyGradient();
         for (int k = 0; k < _logits.Length; k++)
         {
             if (!IsUsed(k)) continue;
 
-            // dH/dlogit = -logit p (1 - p).
-            double p = 1 / (1 + Math.Exp(-_logits[k]));
-            double gradient = _gradient[k] + (entropyWeight * _logits[k] * p * (1 - p));
+            double gradient = _gradient[k] - (entropyWeight * entropyGradient[k]);
             _mean[k] = (0.9 * _mean[k]) + (0.1 * gradient);
             _square[k] = (0.999 * _square[k]) + (0.001 * gradient * gradient);
             _logits[k] -= rate * _mean[k] / (Math.Sqrt(_square[k]) + 1e-8);
@@ -117,7 +161,8 @@ internal sealed class DeciGraphPosterior
     }
 
     /// <summary>
-    /// h(G) = tr(exp(G∘G)) - d (Eq. 5), which is zero only for acyclic graphs, and its gradient 2 G∘exp(G∘G)^T.
+    /// h(G) = tr(exp(G∘G)) - d (Eq. 5), which is zero only for acyclic graphs, and its gradient 2 G∘exp(G∘G)^T. A cycle of
+    /// k edges adds 1/(k-1)!, which rounds to nothing for a long one: a penalty for training, not a test for cycles.
     /// </summary>
     public static double Cyclicity(double[] graph, int d, double[]? gradient = null)
     {
@@ -157,6 +202,20 @@ internal sealed class DeciGraphPosterior
                 gradient[(i * d) + j] = 2 * graph[(i * d) + j] * sum[(j * d) + i];
         return trace;
     }
+
+    /// <summary>The logarithms of the probabilities of i -> j, of j -> i and of no edge between the two.</summary>
+    private (double Forward, double Reverse, double Absent) LogProbabilities(int i, int j)
+    {
+        double there = _logits[(i * _d) + j], back = _logits[(j * _d) + i], orientation = _logits[(_d * _d) + (i * _d) + j];
+        double points = LogSigmoid(orientation), pointsBack = LogSigmoid(-orientation);
+        double notThere = points + LogSigmoid(-there), notBack = pointsBack + LogSigmoid(-back);
+        double absent = Math.Max(notThere, notBack) + Math.Log(1 + Math.Exp(-Math.Abs(notThere - notBack)));
+        return (points + LogSigmoid(there), pointsBack + LogSigmoid(back), absent);
+    }
+
+    private static double Sigmoid(double logit) => 1 / (1 + Math.Exp(-logit));
+
+    private static double LogSigmoid(double logit) => Math.Min(logit, 0) - Math.Log(1 + Math.Exp(-Math.Abs(logit)));
 
     private bool IsUsed(int k)
     {

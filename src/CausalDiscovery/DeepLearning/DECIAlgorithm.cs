@@ -106,17 +106,26 @@ public class DECIAlgorithm<T> : DeepCausalBase<T>
     /// </summary>
     /// <param name="options">
     /// <see cref="CausalDiscoveryOptions.MaxEpochs"/> or <see cref="CausalDiscoveryOptions.MaxIterations"/>, the most rounds
-    /// of the penalty schedule (default 100), <see cref="CausalDiscoveryOptions.InnerIterations"/>, the most steps of a round
-    /// (default 1000; the paper allows 6000 for its thousands of samples, with which the networks fit the noise of a few
-    /// hundred), <see cref="CausalDiscoveryOptions.LearningRate"/> (default 0.01),
-    /// <see cref="CausalDiscoveryOptions.HiddenUnits"/> (default 128), <see cref="CausalDiscoveryOptions.MaxPenalty"/>
-    /// (default 1e13) and <see cref="CausalDiscoveryOptions.Seed"/> (default 42) are used.
+    /// of the penalty schedule (default 100), after which a graph that still has a cycle is an error,
+    /// <see cref="CausalDiscoveryOptions.InnerIterations"/>, the most steps of a round (default 1000; the paper allows 6000 for
+    /// its thousands of samples, with which the networks fit the noise of a few hundred),
+    /// <see cref="CausalDiscoveryOptions.LearningRate"/> (default 0.01), <see cref="CausalDiscoveryOptions.HiddenUnits"/>
+    /// (default 128, at least 2), <see cref="CausalDiscoveryOptions.MaxPenalty"/> (default 1e13) and
+    /// <see cref="CausalDiscoveryOptions.Seed"/> (default 42) are used.
     /// </param>
     public DECIAlgorithm(CausalDiscoveryOptions? options = null)
     {
         HiddenUnits = 128;
         LearningRate = 0.01;
+        if (options?.HiddenUnits is < 2)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), options.HiddenUnits,
+                "HiddenUnits must be at least 2 for DECI: layer normalization turns a single unit into a constant.");
+        }
+
         ApplyDeepOptions(options);
+        if (MaxEpochs <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), MaxEpochs, "MaxEpochs (or MaxIterations) must be greater than 0.");
         _seed = options?.Seed ?? 42;
         if (options?.MaxPenalty.HasValue == true) _maxPenalty = MaxPenaltyValue;
         if (options?.InnerIterations is not { } steps) return;
@@ -127,7 +136,7 @@ public class DECIAlgorithm<T> : DeepCausalBase<T>
 
     /// <inheritdoc/>
     /// <exception cref="InvalidOperationException">
-    /// The graph still has a cycle at the largest penalty, which means that the steps of a round were too few.
+    /// The graph still has a cycle after the last round or at the largest penalty.
     /// </exception>
     protected override Matrix<T> DiscoverStructureCore(Matrix<T> data)
     {
@@ -141,19 +150,23 @@ public class DECIAlgorithm<T> : DeepCausalBase<T>
         double alpha = 0, rho = 1;
         Optimize(samples, d, network, posterior, alpha, rho, random, WarmUpSteps, movePosterior: false);
         double before = ExpectedCyclicity(posterior, d);
+        double[] mode;
         for (int round = 1; ; round++)
         {
             Optimize(samples, d, network, posterior, alpha, rho, random, _innerSteps, movePosterior: true);
             double after = ExpectedCyclicity(posterior, d);
-            bool acyclic = DeciGraphPosterior.Cyclicity(posterior.Mode(), d) == 0;
-
-            // The rounds only limit how long the posterior is refined: a cyclic graph is not a result.
-            if (acyclic && (after < CyclicityTolerance || round >= MaxEpochs)) break;
-            if (alpha >= _maxPenalty || rho >= _maxPenalty)
+            bool isLast = round >= MaxEpochs || alpha >= _maxPenalty || rho >= _maxPenalty;
+            if (isLast || after < CyclicityTolerance)
             {
-                if (acyclic) break;
-                throw new InvalidOperationException(
-                    $"DECI's graph still has a cycle at the largest penalty after {round} rounds. Increase InnerIterations.");
+                mode = posterior.Mode();
+                if (!HasCycle(mode.Select(edge => edge != 0).ToArray(), d)) break;
+                if (isLast)
+                {
+                    throw new InvalidOperationException(
+                        $"DECI did not converge: after {round} rounds, with a limit of {MaxEpochs} rounds and a largest penalty " +
+                        $"of {_maxPenalty:G3}, its graph still has a cycle. Increase MaxEpochs (or MaxIterations), " +
+                        "InnerIterations or MaxPenalty.");
+                }
             }
 
             if (after < 0.65 * before) alpha += rho * after;
@@ -161,7 +174,6 @@ public class DECIAlgorithm<T> : DeepCausalBase<T>
             before = after;
         }
 
-        var mode = posterior.Mode();
         var marks = new EdgeEndpoint[d, d];
         for (int i = 0; i < d; i++)
         {

@@ -185,18 +185,6 @@ public class DiBSAlgorithm<T> : BayesianCausalBase<T>
     /// </summary>
     private static double AlphaSlope(int d) => 0.2 * Math.Pow(10, Math.Max(0, Math.Min(1, (d - 10) / 10.0)));
 
-    private static bool HasCycle(bool[] graph, int d)
-    {
-        var edges = new bool[d, d];
-        for (int i = 0; i < d; i++)
-            for (int j = 0; j < d; j++)
-                edges[i, j] = graph[(i * d) + j];
-        for (int i = 0; i < d; i++)
-            for (int j = 0; j < d; j++)
-                if (edges[i, j] && HasDirectedPath(edges, j, i)) return true;
-        return false;
-    }
-
     /// <summary>
     /// The SVGD direction of all particles (Liu &amp; Wang 2016, eq. 8):
     /// (1/M) sum_l [k(Z_l, Z_k) grad_l + grad_{Z_l} k(Z_l, Z_k)] with k = exp(-||Z_l - Z_k||^2 / c).
