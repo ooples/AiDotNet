@@ -8,6 +8,7 @@ using AiDotNet.Audio.MusicAnalysis;
 using AiDotNet.Audio.SourceSeparation;
 using AiDotNet.Audio.Speaker;
 using AiDotNet.ComputerVision.Segmentation.Common;
+using AiDotNet.ComputerVision.Segmentation.Interactive;
 using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
 using AiDotNet.Enums;
@@ -161,6 +162,12 @@ public sealed class CompiledStepsFollowTheirBatchTests
         ["PerceptualLoss`1"] = new[]
         {
             new Setup("features", Perceptual, Outputs, Array.Empty<int>(), batch => Target(Layout.Values, batch)),
+        },
+        ["SegGPTInContextLoss`1"] = new[]
+        {
+            // The wide quadratic range keeps the targets in the gradient; beyond it only the sign of the error is.
+            new Setup("canvas", () => new SegGPTInContextLoss<double>(patchSize: 1, beta: 10), 8, Image,
+                batch => Fill(new[] { Rows, 2, 2, 2 }, i => Wave(i, batch))),
         },
         ["SwinUNETRDiceCrossEntropyLoss`1"] = new[]
         {
