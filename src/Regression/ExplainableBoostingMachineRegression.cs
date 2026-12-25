@@ -150,16 +150,22 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     private protected override bool SupportsSoftTree => true;
 
     /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("ExplainableBoostingMachineRegression._interactionPairs", () => _interactionPairs = Array.Empty<int>());
+        state.ResetWhenAbsent("ExplainableBoostingMachineRegression._interactionMatrices", () => _interactionMatrices = new List<Matrix<T>>());
+    }
+
+    /// <inheritdoc/>
     private protected override void RestoreEarlierVersion()
     {
         // MaxInteractionBins was the number of pairs, not the bins per feature in a pair.
         int pairs = _options.MaxInteractionBins;
         _options.MaxInteractionBins = new ExplainableBoostingMachineOptions().MaxInteractionBins;
         _options.MaxInteractions = Math.Max(0, pairs);
-        _interactionPairs = Array.Empty<int>();
-        _interactionMatrices = new List<Matrix<T>>();
-        // With these settings that version always fitted a pair, and it saved none.
-        _interactionTermsNotInFile = _options.DetectInteractions && pairs > 0 && _numFeatures > 1;
+        // With these settings those versions always fitted a pair, and 0.236.1 and earlier saved none.
+        _interactionTermsNotInFile = _interactionMatrices.Count == 0 && _options.DetectInteractions && pairs > 0 && _numFeatures > 1;
     }
 
     /// <summary>

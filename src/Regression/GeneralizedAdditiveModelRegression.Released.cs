@@ -18,7 +18,12 @@ public partial class GeneralizedAdditiveModel<T>
     [Buffer]
     private List<Vector<T>>? _trainingKnots;
 
-    private bool IsReleasedModel => _trainingKnots is { Count: > 0 } && _coefficients.Length > 0;
+    private bool IsReleasedModel => _coefficients.Length > 0 && (_trainingKnots is { Count: > 0 } || HasEarlierSplines);
+
+    // A later file has the B-splines of this version, but Degree + 1 more of them, and their coefficients behind the intercept.
+    private bool HasEarlierSplines => _trainingKnots is not { Count: > 0 } && _coefficients.Length > 0 && _lowest.Length > 0;
+
+    private int EarlierSplines => _options.NumSplines + _options.Degree + 1;
 
     /// <inheritdoc />
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
@@ -40,6 +45,12 @@ public partial class GeneralizedAdditiveModel<T>
     // The sum of a feature's absolute coefficients, as those releases reported it.
     private Vector<T> ReleasedImportances()
     {
+        if (HasEarlierSplines)
+        {
+            var sizes = Engine.Abs(_coefficients.GetSubVector(1, _lowest.Length * EarlierSplines));
+            return Engine.ReduceSum(new Tensor<T>(new[] { _lowest.Length, EarlierSplines }, sizes), new[] { 1 }, keepDims: false).ToVector();
+        }
+
         var knots = _trainingKnots ?? new List<Vector<T>>();
         var sums = new T[knots.Count];
         int first = 1;
@@ -54,6 +65,7 @@ public partial class GeneralizedAdditiveModel<T>
 
     private Vector<T> PredictReleased(Matrix<T> input)
     {
+        if (HasEarlierSplines) return PredictEarlierSplines(input);
         if (_trainingKnots is not { } knots) throw new InvalidOperationException("The model has no saved knots.");
         if (input.Columns != knots.Count)
         {
@@ -91,5 +103,18 @@ public partial class GeneralizedAdditiveModel<T>
         }
 
         return basis.Multiply(_coefficients);
+    }
+
+    private Vector<T> PredictEarlierSplines(Matrix<T> input)
+    {
+        RequireColumns(input);
+        int columns = input.Columns * EarlierSplines;
+        if (_coefficients.Length != 1 + columns)
+            throw new InvalidDataException("The saved GAM coefficient count does not match its splines.");
+
+        double[] design = Design(input, _lowest.AsTensor().Cast<double>().ToArray(), _highest.AsTensor().Cast<double>().ToArray(),
+            EarlierSplines);
+        var effects = ToMatrix(design, input.Rows, columns).Multiply(_coefficients.GetSubVector(1, columns));
+        return Engine.Add(effects, Engine.Fill(input.Rows, _coefficients[0]));
     }
 }

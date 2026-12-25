@@ -124,9 +124,19 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     /// </remarks>
     private protected override bool SupportsSoftTree => true;
 
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("M5ModelTree._leafModels", () => _leafModels = new List<Vector<T>>());
+    }
+
     /// <summary>The models of 0.236.1 and earlier sat on the leaves; this version keeps them in leaf order.</summary>
     private protected override void RestoreEarlierVersion()
     {
+        // Files from after 0.236.1 can lack the header too, but have the models in leaf order: they need no change.
+        if (_leafModels.Count > 0) return;
+
         var leaves = new Dictionary<DecisionTreeNode<T>, int>();
         NumberLeaves(Root, leaves);
         _leafModels = leaves.OrderBy(leaf => leaf.Value).Select(leaf =>

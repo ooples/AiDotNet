@@ -418,6 +418,65 @@ public class TreeRegressionReferenceTests
         Assert.Equal(10, options.MaxInteractions);
     }
 
+    // A payload from before the header, which still had the state of today: version 1 put a marker and its number in front.
+    private static byte[] WithoutHeader(byte[] file) => file.Skip(2 * sizeof(int)).ToArray();
+
+    /// <summary>A file without a header can hold the leaf models already. Rebuilding them gave each leaf its mean.</summary>
+    [Fact]
+    public void M5_model_tree_keeps_the_leaf_models_of_a_file_without_header()
+    {
+        var x = new Matrix<double>(60, 1);
+        for (int i = 0; i < x.Rows; i++) x[i, 0] = 0.1 * i;
+        double[] line = Enumerable.Range(0, x.Rows).Select(i => 2 * x[i, 0] + 1).ToArray();
+        var trained = new M5ModelTree<double>();
+        trained.Train(x, new Vector<double>(line));
+        AssertClose(line, trained.Predict(x), 1e-6, "trained");
+
+        var loaded = new M5ModelTree<double>();
+        loaded.Deserialize(WithoutHeader(trained.Serialize()));
+        AssertClose(line, loaded.Predict(x), 1e-6, "loaded");
+        var again = new M5ModelTree<double>();
+        again.Deserialize(loaded.Serialize());
+        AssertClose(line, again.Predict(x), 1e-6, "saved again");
+    }
+
+    /// <summary>A file without a header can hold the pairs already. Only one that lacks them cannot predict.</summary>
+    [Fact]
+    public void Explainable_boosting_keeps_the_pairs_of_a_file_without_header()
+    {
+        // The sign of a product: only the pair explains it.
+        var x = new Matrix<double>(196, 2);
+        for (int i = 0; i < x.Rows; i++)
+        {
+            x[i, 0] = i % 14 - 6.5;
+            x[i, 1] = i / 14 - 6.5;
+        }
+
+        double[] target = Enumerable.Range(0, x.Rows).Select(i => (double)Math.Sign(x[i, 0] * x[i, 1])).ToArray();
+        ExplainableBoostingMachineRegression<double> New()
+            => new(new ExplainableBoostingMachineOptions { DetectInteractions = true, Seed = 1 });
+        var trained = New();
+        trained.Train(x, new Vector<double>(target));
+        var expected = trained.Predict(x).ToArray();
+        int signs = Enumerable.Range(0, x.Rows).Count(i => expected[i] * target[i] > 0);
+        Assert.True(signs > 180, $"The pair gave the sign of {signs} of {x.Rows} rows.");
+
+        var loaded = New();
+        loaded.Deserialize(WithoutHeader(trained.Serialize()));
+        var again = New();
+        again.Deserialize(loaded.Serialize());
+        foreach (var model in new[] { loaded, again })
+        {
+            Assert.Equal(expected, model.Predict(x).ToArray());
+            Assert.Single(model.InteractionTerms);
+        }
+
+        // The pairs of an earlier model must not stand in for those a file lacks.
+        loaded.Deserialize(Unzip(Reference.Value.Released["ExplainableBoostingMachineRegression/pairs"].File));
+        Assert.Empty(loaded.InteractionTerms);
+        Assert.Throws<InvalidOperationException>(() => loaded.Predict(ReleasedInputs()));
+    }
+
     private static IFullModel<double, Matrix<double>, Vector<double>> CreateReleased(string name) => name.Split('/')[0] switch
     {
         "AdaBoostClassifier" => new AdaBoostClassifier<double>(),

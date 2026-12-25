@@ -546,12 +546,14 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
 
     /// <summary>The values of all splines of all features, row by row.</summary>
     private double[] Design(Matrix<T> x, double[] lowest, double[] highest)
+        => Design(x, lowest, highest, _options.NumSplines);
+
+    private double[] Design(Matrix<T> x, double[] lowest, double[] highest, int splines)
     {
         double[] values = Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
         if (values.Any(value => double.IsNaN(value) || double.IsInfinity(value)))
             throw new ArgumentException("Feature values must be finite.", nameof(x));
         int features = x.Columns;
-        int splines = _options.NumSplines;
         var design = new double[x.Rows * features * splines];
         for (int i = 0; i < x.Rows; i++)
         {
@@ -568,14 +570,18 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     private Matrix<T> Basis(Matrix<T> input)
     {
         RequireTrained();
+        RequireColumns(input);
+        double[] design = Design(input, _lowest.AsTensor().Cast<double>().ToArray(), _highest.AsTensor().Cast<double>().ToArray());
+        return ToMatrix(design, input.Rows, input.Columns * _options.NumSplines);
+    }
+
+    private void RequireColumns(Matrix<T> input)
+    {
         if (input.Columns != FeatureCount)
         {
             throw new ArgumentException(
                 $"The model was trained on {FeatureCount} features, but the input has {input.Columns}.", nameof(input));
         }
-
-        double[] design = Design(input, _lowest.AsTensor().Cast<double>().ToArray(), _highest.AsTensor().Cast<double>().ToArray());
-        return ToMatrix(design, input.Rows, input.Columns * _options.NumSplines);
     }
 
     private void RequireTrained()
@@ -583,7 +589,7 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
         if (IsReleasedModel)
         {
             throw new InvalidOperationException(
-                "The model was saved by release 0.237.1 or earlier, which kept only what its predictions need. Train it again.");
+                "The model was saved by an earlier version, which kept only what its predictions need. Train it again.");
         }
 
         if (_lowest.Length == 0) throw new InvalidOperationException("GeneralizedAdditiveModel must be trained before it is used.");
