@@ -7559,29 +7559,16 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "EdgeConvChannels = new[] { 8, 8 }, ClassifierChannels = new[] { 8 }, " +
                     "UseDropout = false, DropoutRate = 0.0, LearningRate = 0.001 })";
             }
-            else if (model.ClassName == "DistilBERTNER" && model.TypeParameterCount == 1)
+            else if ((model.ClassName is "DistilBERTNER" or "ELECTRANER") && model.TypeParameterCount == 1)
             {
-                // Pin only the generated smoke architecture's initialization stream. This tiny,
-                // randomly initialized encoder uses a conservative public fine-tuning-rate override;
-                // the generated iteration contract below compares the established post-warmup points.
+                // A small random encoder with a fixed initialization, trained at TransformerNEROptions' own default rate
+                // like ClinicalBERTNER's fixture. A rate of 1e-6 moves each weight by at most 5.4e-5 in 60 steps, so
+                // whether the loss fell by 1% depended on the scale of the initial weights.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
                     "inputSize: 32, outputSize: 9) { RandomSeed = 1337 }, WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { " +
                     "HiddenDimension = 32, NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
-                    "NumLabels = 9, MaxSequenceLength = 32, DropoutRate = 0.0, LearningRate = 0.000001 }))";
-            }
-            else if (model.ClassName == "ELECTRANER" && model.TypeParameterCount == 1)
-            {
-                // The production ELECTRA fine-tuning default remains 5e-5. This generated fixture
-                // is a tiny randomly initialized encoder rather than a pretrained checkpoint;
-                // at 1e-5 the Linux runner reaches a zero-loss floor by step 2 and AdamW rebounds
-                // by step 5. Use the conservative public override already proven by the sibling
-                // bounded transformer fixture; the production/paper-facing default stays unchanged.
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.OneDimensional, taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
-                    "inputSize: 32, outputSize: 9) { RandomSeed = 1337 }, WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { " +
-                    "HiddenDimension = 32, NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
-                    "NumLabels = 9, MaxSequenceLength = 32, DropoutRate = 0.0, LearningRate = 0.000001 }))";
+                    "NumLabels = 9, MaxSequenceLength = 32, DropoutRate = 0.0, LearningRate = 5e-5 }))";
             }
             else if (model.ClassName == "FinBERTTone" && model.TypeParameterCount == 1)
             {
@@ -19212,13 +19199,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // paper-scale Forecasting foundation models use: enough to clear the
             // first-step Adam warm-up and still show the net monotonic decrease, with
             // headroom under contention. Weights stay paper-faithful.
-            // DistilBERT and ELECTRA use the generated fixture's stable 1e-6 fine-tuning
-            // rate. Both decrease loss reliably but need more than 20 very cheap bounded-
-            // model steps to clear the strict 1% gate (ELECTRA measured 2.510281 ->
-            // 2.497799 at step 20 under the exact 4-core/16-GB Linux runner profile).
-            // Keep the invariant's full 1% requirement and extend the observation window
-            // instead of weakening its threshold or raising the rate back into the
-            // already-confirmed step-2-to-step-5 rebound.
+            // DistilBERT and ELECTRA keep 60 steps: their small fixtures train them in milliseconds.
             sb.AppendLine(model.ClassName is "DistilBERTNER" or "ELECTRANER"
                 ? "    protected override int MemorizationTaskIterations => 60;"
                 : "    protected override int MemorizationTaskIterations => 20;");
