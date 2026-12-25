@@ -26,7 +26,6 @@ public class MobileNetV2Options : ModelHyperparameterOptions
 
         MaxGradNorm = other.MaxGradNorm;
         Seed = other.Seed;
-        EncoderLayerCount = other.EncoderLayerCount;
         DisableFusedOptimizerStep = other.DisableFusedOptimizerStep;
     }
 
