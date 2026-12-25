@@ -212,6 +212,19 @@ public abstract partial class NeuralNetworkBase<T>
         }
     }
 
+    /// <summary>
+    /// Refuses a first step that would change weights before its optimizer can say that its schedule is missing.
+    /// </summary>
+    private void RefuseMissingSchedule()
+    {
+        if (_externalStepOptimizer is not null || BaseTrainOptimizerTakesPrecedence && !HasMissingSchedule(_baseTrainOptimizer)) return;
+        foreach (var (_, _, optimizer) in NamedOptimizers())
+            if (HasMissingSchedule(optimizer)) optimizer.BeginSavedSchedule();
+
+        static bool HasMissingSchedule(object? optimizer)
+            => optimizer is GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> { LearningRateScheduler: MissingSchedule };
+    }
+
     private bool IsConfiguredByCaller(object optimizer)
         => _baseTrainOptimizerExplicitlyConfigured && ReferenceEquals(_baseTrainOptimizer, optimizer);
 

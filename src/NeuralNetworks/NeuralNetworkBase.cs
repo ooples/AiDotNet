@@ -16126,6 +16126,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private void ApplyLsuvInitOnce(Tensor<T> input)
     {
         if (_lsuvInitDone || !LsuvInitEnabled || input.Length == 0 || _distributedCoordinator is { WorldSize: > 1 }) return;
+        RefuseMissingSchedule();
         _lsuvInitDone = true;
         if (Layers is null || Layers.Count == 0) return;
 
