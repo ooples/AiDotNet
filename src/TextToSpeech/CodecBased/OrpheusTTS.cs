@@ -67,6 +67,8 @@ public partial class OrpheusTTS<T> : TtsModelBase<T>, ICodecTts<T>
     private LlamaNetwork<T>? _lm;
     private Snac<T>? _codec;
     private ByteLevelBpeTokenizer? _tokenizer;
+    // The loaded tokenizer.json, saved with the model.
+    private string? _tokenizerJson;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
 
     private readonly List<LayerBase<T>> _lmLayers = new();
@@ -158,18 +160,29 @@ public partial class OrpheusTTS<T> : TtsModelBase<T>, ICodecTts<T>
     internal IReadOnlyList<LayerBase<T>> LanguageModelLayers => _lmLayers;
     internal IReadOnlyList<LayerBase<T>> CodecLayers => _codecLayers;
 
-    /// <summary>The language model's tokenizer: Llama 3's with Orpheus's audio tokens, or one read by
-    /// <see cref="LoadTokenizer"/>.</summary>
-    internal ByteLevelBpeTokenizer Tokenizer => _tokenizer ??= OrpheusTokens.Tokenizer;
+    /// <summary>The language model's tokenizer, read by <see cref="LoadTokenizer"/>.</summary>
+    internal ByteLevelBpeTokenizer Tokenizer
+    {
+        get
+        {
+            if (_tokenizerJson is null) throw Llama3Tokenizers.NotLoaded("OrpheusTTS", "canopylabs/orpheus-3b-0.1-ft",
+                ", or set OrpheusTTSOptions.Voice to null and pass Predict the token ids of \"voice: text\"");
+            // A restored model holds the text only; it is read on first use.
+            return _tokenizer is not null && ReferenceEquals(_tokenizer.Json, _tokenizerJson) ? _tokenizer : _tokenizer = ByteLevelBpeTokenizer.FromJson(_tokenizerJson);
+        }
+    }
 
-    /// <summary>Reads the language model's tokenizer from a Hugging Face <c>tokenizer.json</c> (a fine-tune's own).</summary>
+    /// <summary>Reads the language model's tokenizer from the release's Hugging Face <c>tokenizer.json</c>. It is saved and
+    /// cloned with the model.</summary>
     public void LoadTokenizer(string path)
     {
         var tokenizer = ByteLevelBpeTokenizer.FromJson(File.ReadAllText(path));
         if (tokenizer.VocabularySize > _options.VocabSize)
             throw new InvalidDataException($"The tokenizer has {tokenizer.VocabularySize} tokens; the model's vocabulary is {_options.VocabSize}.");
-        if (tokenizer.TokenId("<custom_token_0>") != OrpheusTokens.FirstCustomToken || tokenizer.TokenId("<|begin_of_text|>") != Llama3Tokenizers.BeginOfText)
+        if (!Llama3Tokenizers.Places(tokenizer, "<custom_token_0>", OrpheusTokens.FirstCustomToken)
+            || !Llama3Tokenizers.Places(tokenizer, "<|begin_of_text|>", Llama3Tokenizers.BeginOfText))
             throw new InvalidDataException("The tokenizer does not place Orpheus's tokens where the model expects them.");
+        _tokenizerJson = tokenizer.Json;
         _tokenizer = tokenizer;
     }
 
@@ -297,6 +310,8 @@ public partial class OrpheusTTS<T> : TtsModelBase<T>, ICodecTts<T>
         if (NumOps.LessThan(Engine.TensorMinValue(input), NumOps.Zero)
             || NumOps.ToDouble(Engine.TensorMaxValue(input)) >= _options.VocabSize)
             throw new ArgumentOutOfRangeException(nameof(input), $"Token ids lie in [0, {_options.VocabSize}).");
+        // Without a voice to put in front, the ids are the prompt's text as they are.
+        if (_tokenizerJson is null && _options.Voice is null) return AudioOf(Generate(OrpheusTokens.Prompt(RoundedIds(input))));
         return AudioOf(Generate(OrpheusTokens.Prompt(Tokenizer, TextOf(input), _options.Voice)));
     }
 
@@ -572,16 +587,12 @@ internal static class OrpheusTokens
     /// <summary>The tokenizer's size, 156,940.</summary>
     public const int VocabularySize = FirstCustomToken + CustomTokens + 1;
 
-    private static readonly Lazy<ByteLevelBpeTokenizer> TokenizerInstance = new(() => Llama3Tokenizers.Create(
-        Enumerable.Range(0, CustomTokens).Select(i => ($"<custom_token_{i}>", FirstCustomToken + i, false))
-            .Append(("<|audio|>", FirstCustomToken + CustomTokens, true))), isThreadSafe: true);
-
-    /// <summary>Orpheus's tokenizer (canopylabs/orpheus-3b-0.1-ft's).</summary>
-    public static ByteLevelBpeTokenizer Tokenizer => TokenizerInstance.Value;
-
     private static IEnumerable<int> Human(ByteLevelBpeTokenizer tokenizer, string text, string? voice) =>
+        Human(tokenizer.Encode(voice is null ? text : $"{voice}: {text}"));
+
+    private static IEnumerable<int> Human(IEnumerable<int> text) =>
         new[] { StartOfHuman, Llama3Tokenizers.BeginOfText }
-            .Concat(tokenizer.Encode(voice is null ? text : $"{voice}: {text}"))
+            .Concat(text)
             .Concat(new[] { EndOfText, EndOfHuman, StartOfAi, StartOfSpeech });
 
     /// <summary>The package's prompt as the model receives it: <c>_format_prompt</c>'s start of human, the text's ids
@@ -589,6 +600,9 @@ internal static class OrpheusTokens
     /// that vLLM tokenizes again with a <c>&lt;|begin_of_text|&gt;</c> in front.</summary>
     public static int[] Prompt(ByteLevelBpeTokenizer tokenizer, string text, string? voice) =>
         new[] { Llama3Tokenizers.BeginOfText }.Concat(Human(tokenizer, text, voice)).ToArray();
+
+    /// <summary>The same prompt around a text given as token ids.</summary>
+    public static int[] Prompt(IEnumerable<int> text) => new[] { Llama3Tokenizers.BeginOfText }.Concat(Human(text)).ToArray();
 
     /// <summary>The training sequence (<c>create_input_ids</c>): the prompt, the frames' tokens, end of speech, end of AI.</summary>
     public static int[] TrainingSequence(ByteLevelBpeTokenizer tokenizer, string text, string? voice, IReadOnlyList<int[]> frames) =>

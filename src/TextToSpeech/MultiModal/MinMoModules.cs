@@ -14,13 +14,14 @@ namespace AiDotNet.TextToSpeech.MultiModal;
 internal sealed class FunAsrEncoderLayer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _width, _heads;
 
     public FunAsrEncoderLayer(IEngine engine, List<LayerBase<T>> layers, int width, int heads, int feedForward, Random initialization)
     {
         if (width % heads != 0) throw new ArgumentException("The width must divide by the heads.");
-        _engine = engine;
+        _constructionEngine = engine;
         _width = width;
         _heads = heads;
         TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T> { layers.Add(layer); return layer; }
@@ -103,12 +104,13 @@ internal sealed class FunAsrEncoderLayer<T>
 /// </summary>
 internal sealed class MinMoInputProjector<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public MinMoInputProjector(IEngine engine, List<LayerBase<T>> layers, int encoderWidth, int downsample, int feedForward, int llmWidth,
         int transformerLayers, int heads, Random initialization)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         EncoderWidth = encoderWidth;
         Downsample = downsample;
         TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T> { layers.Add(layer); return layer; }

@@ -42,12 +42,13 @@ internal sealed class Sam2VideoTracker<T>
 {
     private const double NoObjectScore = -1024.0;
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Sam2Network<T> _net;
 
     public Sam2VideoTracker(IEngine engine, Sam2Network<T> network)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _net = network;
         if (network.Configuration.Memory is null) throw new ArgumentException("SAM 2 tracking needs the video modules.", nameof(network));
     }

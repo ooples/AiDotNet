@@ -45,9 +45,8 @@ namespace AiDotNet.ComputerVision.Segmentation.InstanceSegmentation;
 /// upsampled bilinearly and cropped to the box.
 /// </para>
 /// <para>
-/// <b>Training:</b> <see cref="TrainInstances"/> trains with ultralytics' segmentation loss
-/// (<c>v8SegmentationLoss</c>): task-aligned assignment, BCE classes, CIoU and distribution focal box losses, and
-/// per-instance mask BCE over the prototypes. <c>Train</c> fits the prediction tensor to a target of the same shape
+/// <b>Training:</b> <see cref="TrainInstances"/> is not available in this version and throws a
+/// <see cref="NotSupportedException"/>. <c>Train</c> fits the prediction tensor to a target of the same shape
 /// with the configured loss.
 /// </para>
 /// <para><b>Reference:</b> Wang, Yeh, Liao, "YOLOv9: Learning What You Want to Learn Using Programmable Gradient Information", ECCV 2024.</para>
@@ -202,6 +201,7 @@ public partial class YOLOv9Seg<T> : Common.InstanceSegmentationBase<T>
     /// <param name="input">Images <c>[B, C, H, W]</c> scaled to [0, 1], with sides that are multiples of 32.</param>
     /// <param name="targets">Per image, its objects: class, normalized box and mask over the input (an empty list for
     /// an image with none). Masks are reduced to a quarter of the image, as ultralytics trains them.</param>
+    /// <exception cref="NotSupportedException">The training loss is not available in this version.</exception>
     public void TrainInstances(Tensor<T> input, IReadOnlyList<IReadOnlyList<InstanceSegmentationTrainingTarget<T>>> targets)
     {
         if (!_useNativeMode) throw new InvalidOperationException("Training is not supported in ONNX mode.");

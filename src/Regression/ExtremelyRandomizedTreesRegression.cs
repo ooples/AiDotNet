@@ -286,7 +286,7 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
         var predictions = new List<Vector<T>>(_trees.Count);
         foreach (var tree in _trees)
         {
-            predictions.Add(await Task.Run(() => tree.Predict(input)).ConfigureAwait(false));
+            predictions.Add(await ParallelProcessingHelper.Run(() => tree.Predict(input)).ConfigureAwait(false));
         }
 
         var engine = AiDotNetEngine.Current;

@@ -80,7 +80,8 @@ internal sealed class ZonosCache<T>
 internal sealed class ZonosNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Norm(BiasFreeLinearLayer<T> Weight, BiasFreeLinearLayer<T> Bias);
 
@@ -96,7 +97,7 @@ internal sealed class ZonosNetwork<T>
 
     public ZonosNetwork(IEngine engine, List<LayerBase<T>> layers, ZonosConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Hidden % c.Heads != 0 || c.Heads % c.KeyValueHeads != 0) throw new ArgumentException("The width must divide by the heads, and the heads by the key-value heads.", nameof(configuration));

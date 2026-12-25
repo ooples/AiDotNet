@@ -124,13 +124,14 @@ internal static class FlowMatchingTts
 /// <summary>Sinusoidal (256) of 1000 t → Linear → SiLU → Linear (TimestepEmbedding).</summary>
 internal sealed class FlowTimestepEmbedding<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly DenseLayer<T> _first;
     private readonly DenseLayer<T> _second;
 
     public FlowTimestepEmbedding(IEngine engine, List<LayerBase<T>> layers, int dim)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _first = FlowMatchingTts.Linear(layers, SinusoidalWidth, dim);
         _second = FlowMatchingTts.Linear(layers, dim, dim);
     }
@@ -146,14 +147,15 @@ internal sealed class FlowTimestepEmbedding<T>
 /// </summary>
 internal sealed class FlowTextEmbedding<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly EmbeddingLayer<T> _embedding;
     private readonly List<ConvNeXtV2Block<T>> _blocks = new();
     private readonly int _dim;
 
     public FlowTextEmbedding(IEngine engine, List<LayerBase<T>> layers, int vocabulary, int dim, int convLayers, int convMultiplier)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = dim;
         _embedding = FlowMatchingTts.Own(layers, TorchStart<T>.Embedding(vocabulary + 1, dim));
         for (int i = 0; i < convLayers; i++)
@@ -191,7 +193,8 @@ internal sealed class FlowTextEmbedding<T>
 /// Mish), added residually (InputEmbedding, ConvPositionEmbedding).</summary>
 internal sealed class FlowInputEmbedding<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly DenseLayer<T> _projection;
     private readonly GroupedConv1DLayer<T> _conv1;
     private readonly GroupedConv1DLayer<T> _conv2;
@@ -200,7 +203,7 @@ internal sealed class FlowInputEmbedding<T>
     /// <param name="inputs">The width of [x; cond; text]: twice the mel channels plus the text width.</param>
     public FlowInputEmbedding(IEngine engine, List<LayerBase<T>> layers, int inputs, int dim, int kernelSize = 31, int groups = 16)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = dim;
         _projection = FlowMatchingTts.Linear(layers, inputs, dim);
         _conv1 = FlowMatchingTts.Own(layers, new GroupedConv1DLayer<T>(dim, dim, kernelSize, groups, kernelSize / 2));
@@ -221,7 +224,8 @@ internal sealed class FlowInputEmbedding<T>
 /// <c>ropeHeads</c> heads (all when null), and dropout on the output (Attention + AttnProcessor).</summary>
 internal sealed class FlowSelfAttention<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly DenseLayer<T> _query;
     private readonly DenseLayer<T> _key;
     private readonly DenseLayer<T> _value;
@@ -233,7 +237,7 @@ internal sealed class FlowSelfAttention<T>
 
     public FlowSelfAttention(IEngine engine, List<LayerBase<T>> layers, int dim, int heads, int headDim, double dropout, int? ropeHeads)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _heads = heads;
         _headDim = headDim;
         _ropeHeads = ropeHeads ?? heads;
@@ -273,14 +277,15 @@ internal sealed class FlowSelfAttention<T>
 /// <summary>Linear → GELU (tanh) → dropout → Linear (FeedForward).</summary>
 internal sealed class FlowFeedForward<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly DenseLayer<T> _in;
     private readonly DenseLayer<T> _out;
     private readonly DropoutLayer<T>? _dropout;
 
     public FlowFeedForward(IEngine engine, List<LayerBase<T>> layers, int dim, int inner, double dropout)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _in = FlowMatchingTts.Linear(layers, dim, inner);
         _out = FlowMatchingTts.Linear(layers, inner, dim);
         if (dropout > 0) _dropout = FlowMatchingTts.Own(layers, new DropoutLayer<T>(dropout));
@@ -300,7 +305,8 @@ internal sealed class FlowFeedForward<T>
 /// </summary>
 internal sealed class FlowDiTBlock<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly DenseLayer<T> _modulation;
     private readonly FlowSelfAttention<T> _attention;
     private readonly FlowFeedForward<T> _feedForward;
@@ -308,7 +314,7 @@ internal sealed class FlowDiTBlock<T>
 
     public FlowDiTBlock(IEngine engine, List<LayerBase<T>> layers, int dim, int heads, int headDim, int ffInner, double dropout, int? ropeHeads)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = dim;
         _modulation = FlowMatchingTts.Linear(layers, dim, 6 * dim, zero: true);
         _attention = new FlowSelfAttention<T>(engine, layers, dim, heads, headDim, dropout, ropeHeads);

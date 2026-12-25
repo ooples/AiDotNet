@@ -99,18 +99,42 @@ internal sealed class SuppliedLayersBackbone<T> : IMultiScaleBackbone<T>
     /// </summary>
     private (Tensor<T> Output, List<Tensor<T>> Maps) Run(Tensor<T> image)
     {
-        var training = InferenceMode.IsActive
-            ? _layers.Take(_count).OfType<LayerBase<T>>().Where(layer => layer.InTrainingMode).ToList()
-            : new List<LayerBase<T>>();
-        foreach (var layer in training) layer.SetTrainingMode(false);
+        var modes = InferenceMode.IsActive ? Modes() : new List<(LayerBase<T> Layer, bool Training)>();
+        foreach (var (layer, training) in modes)
+            if (training) layer.SetTrainingMode(false);
         try
         {
             return FeaturePyramidOps.RunAndTapStages(_layers, 0, _count, image);
         }
         finally
         {
-            foreach (var layer in training) layer.SetTrainingMode(true);
+            // Parents first: a parent's call resets its children, whose own recorded modes are applied after it.
+            foreach (var (layer, training) in modes) layer.SetTrainingMode(training);
         }
+    }
+
+    /// <summary>
+    /// The training mode of every layer in the supplied tree (sub-layers included, since a child's mode may differ from
+    /// its parent's), parents before their children; empty when no layer is in training mode.
+    /// </summary>
+    private List<(LayerBase<T> Layer, bool Training)> Modes()
+    {
+        var modes = new List<(LayerBase<T> Layer, bool Training)>();
+        var seen = new HashSet<LayerBase<T>>();   // layers keep reference equality
+        var stack = new Stack<ILayer<T>>();
+        for (int i = _count - 1; i >= 0; i--) stack.Push(_layers[i]);
+        bool anyTraining = false;
+        while (stack.Count > 0)
+        {
+            if (stack.Pop() is not LayerBase<T> layer || !seen.Add(layer)) continue;
+            modes.Add((layer, layer.InTrainingMode));
+            anyTraining |= layer.InTrainingMode;
+            var children = layer.GetSubLayers();
+            for (int i = children.Count - 1; i >= 0; i--) stack.Push(children[i]);
+        }
+
+        if (!anyTraining) modes.Clear();
+        return modes;
     }
 
     private static int Side(int size, int stride) => (size + stride - 1) / stride;

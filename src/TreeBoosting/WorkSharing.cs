@@ -1,5 +1,6 @@
 using System.Runtime.ExceptionServices;
 using System.Threading;
+using AiDotNet.Helpers;
 
 namespace AiDotNet.TreeBoosting;
 
@@ -24,9 +25,13 @@ internal sealed class WorkSharing
         _body = body;
     }
 
-    /// <summary>The number of threads a limit allows; -1 stands for every processor.</summary>
+    /// <summary>
+    /// The number of threads a limit allows; -1 stands for every processor. Always 1 on platforms without threads
+    /// (WebAssembly), whatever the limit.
+    /// </summary>
     public static int Threads(ParallelOptions limit)
-        => limit.MaxDegreeOfParallelism > 0 ? limit.MaxDegreeOfParallelism : Environment.ProcessorCount;
+        => ParallelProcessingHelper.RunsOnCallingThread ? 1
+            : limit.MaxDegreeOfParallelism > 0 ? limit.MaxDegreeOfParallelism : Environment.ProcessorCount;
 
     /// <summary>Calls <paramref name="body"/> once for each number below <paramref name="count"/> and waits for all.</summary>
     /// <param name="count">The number of pieces.</param>
@@ -42,7 +47,8 @@ internal sealed class WorkSharing
         }
 
         var work = new WorkSharing(count, body);
-        for (int i = 0; i < helpers; i++) ThreadPool.UnsafeQueueUserWorkItem(state => (state as WorkSharing)?.Take(), work);
+        // With the caller's execution context: a body may read the engine that is selected in it.
+        for (int i = 0; i < helpers; i++) ThreadPool.QueueUserWorkItem(state => (state as WorkSharing)?.Take(), work);
         work.Take();
         // A helper that starts late finds nothing left, so only pieces already begun are waited for.
         work._finished.Wait();

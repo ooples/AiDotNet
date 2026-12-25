@@ -191,8 +191,7 @@ internal sealed class DinoGroupNorm<T> : CvParameterModule<T>
 
 /// <summary>
 /// The reference <c>DeformableTransformerEncoderLayer</c> (post-norm): deformable self-attention over the
-/// multi-scale tokens, then a ReLU feed-forward block, each with a residual and LayerNorm. DINO trains
-/// without dropout.
+/// multi-scale tokens, then a ReLU feed-forward block, each with a residual and LayerNorm.
 /// </summary>
 internal sealed class DeformableEncoderLayer<T> : CvParameterModule<T>
 {
@@ -202,8 +201,13 @@ internal sealed class DeformableEncoderLayer<T> : CvParameterModule<T>
     private readonly DetrLinear<T> _linear2;
     private readonly LayerNorm<T> _norm2;
 
-    public DeformableEncoderLayer(int dModel, int feedForward, int numLevels, int numHeads, int numPoints)
+    // After the attention, inside the feed-forward block and after it.
+    private readonly List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>> _dropouts = new();
+
+    public DeformableEncoderLayer(int dModel, int feedForward, int numLevels, int numHeads, int numPoints, double dropout = 0.0)
     {
+        if (dropout > 0)
+            for (int i = 0; i < 3; i++) _dropouts.Add(new AiDotNet.NeuralNetworks.Layers.DropoutLayer<T>(dropout));
         _selfAttention = new MultiScaleDeformableAttention<T>(dModel, numLevels, numHeads, numPoints);
         _norm1 = new LayerNorm<T>(dModel, 1e-5);
         _linear1 = new DetrLinear<T>(dModel, feedForward);
@@ -216,13 +220,17 @@ internal sealed class DeformableEncoderLayer<T> : CvParameterModule<T>
     /// <summary>The layer's LayerNorms, in forward order.</summary>
     internal IEnumerable<LayerNorm<T>> Norms() { yield return _norm1; yield return _norm2; }
 
+    internal IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>> Dropouts() => _dropouts;
+
+    private Tensor<T> Drop(int index, Tensor<T> x) => _dropouts.Count == 0 ? x : _dropouts[index].Forward(x);
+
     public Tensor<T> Forward(Tensor<T> source, Tensor<T> position, Tensor<T> referencePoints, int[][] spatialShapes, int[] levelStarts)
     {
         var engine = AiDotNetEngine.Current;
         var attended = _selfAttention.Forward(engine.TensorAdd(source, position), referencePoints, source, spatialShapes, levelStarts);
-        var x = _norm1.Forward(engine.TensorAdd(source, attended));
-        var ffn = _linear2.Forward(engine.ReLU(_linear1.Forward(x)));
-        return _norm2.Forward(engine.TensorAdd(x, ffn));
+        var x = _norm1.Forward(engine.TensorAdd(source, Drop(0, attended)));
+        var ffn = _linear2.Forward(Drop(1, engine.ReLU(_linear1.Forward(x))));
+        return _norm2.Forward(engine.TensorAdd(x, Drop(2, ffn)));
     }
 
     public void Write(BinaryWriter writer)
@@ -273,6 +281,9 @@ internal sealed class DeformableDecoderLayer<T> : CvParameterModule<T>
     private readonly DetrLinear<T> _linear2;
     private readonly LayerNorm<T> _norm3;
 
+    // After each of the three blocks, inside the feed-forward block, and on the attention weights.
+    private readonly List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>> _dropouts = new();
+
     /// <summary>Creates a deformable decoder layer: self-attention, multi-scale deformable cross-attention and a FFN.</summary>
     /// <param name="dModel">The model width.</param>
     /// <param name="feedForward">The FFN hidden width.</param>
@@ -284,7 +295,9 @@ internal sealed class DeformableDecoderLayer<T> : CvParameterModule<T>
     /// including the FFN and the attention output. False for RT-DETR, which keeps the torch defaults:
     /// nn.Linear init for the FFN, and nn.MultiheadAttention's out_proj with zero bias.
     /// </param>
-    public DeformableDecoderLayer(int dModel, int feedForward, int numLevels, int numHeads, int numPoints, bool transformerWideXavier = true)
+    /// <param name="dropout">The dropout rate of every place the reference layer has one.</param>
+    public DeformableDecoderLayer(int dModel, int feedForward, int numLevels, int numHeads, int numPoints, bool transformerWideXavier = true,
+        double dropout = 0.0)
     {
         _dModel = dModel;
         _numHeads = numHeads;
@@ -309,7 +322,13 @@ internal sealed class DeformableDecoderLayer<T> : CvParameterModule<T>
             _linear2.XavierUniformWeight();
         }
         _norm3 = new LayerNorm<T>(dModel, 1e-5);
+        if (dropout > 0)
+            for (int i = 0; i < 5; i++) _dropouts.Add(new AiDotNet.NeuralNetworks.Layers.DropoutLayer<T>(dropout));
     }
+
+    internal IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>> Dropouts() => _dropouts;
+
+    private Tensor<T> Drop(int index, Tensor<T> x) => _dropouts.Count == 0 ? x : _dropouts[index].Forward(x);
 
     /// <summary>The deformable cross-attention (test access for controlled-weight fixtures).</summary>
     internal MultiScaleDeformableAttention<T> CrossAttention => _crossAttention;
@@ -330,19 +349,32 @@ internal sealed class DeformableDecoderLayer<T> : CvParameterModule<T>
         int batch = target.Shape[0], queries = target.Shape[1], headDim = _dModel / _numHeads;
 
         var withPosition = engine.TensorAdd(target, queryPosition);
-        Tensor<T> Heads(Tensor<T> x) => engine.TensorPermute(engine.Reshape(x, new[] { batch, queries, _numHeads, headDim }), new[] { 0, 2, 1, 3 });
-        var context = engine.ScaledDotProductAttention(
-            Heads(_query.Forward(withPosition)), Heads(_key.Forward(withPosition)), Heads(_value.Forward(target)),
-            attendMask, 1.0 / Math.Sqrt(headDim), out _);
-        var merged = engine.Reshape(engine.TensorPermute(context, new[] { 0, 2, 1, 3 }), new[] { batch, queries, _dModel });
-        var x = _norm2.Forward(engine.TensorAdd(target, _selfOutput.Forward(merged)));
+        Tensor<T> merged;
+        if (_dropouts.Count == 0)
+        {
+            Tensor<T> Heads(Tensor<T> x) => engine.TensorPermute(engine.Reshape(x, new[] { batch, queries, _numHeads, headDim }), new[] { 0, 2, 1, 3 });
+            var context = engine.ScaledDotProductAttention(
+                Heads(_query.Forward(withPosition)), Heads(_key.Forward(withPosition)), Heads(_value.Forward(target)),
+                attendMask, 1.0 / Math.Sqrt(headDim), out _);
+            merged = engine.Reshape(engine.TensorPermute(context, new[] { 0, 2, 1, 3 }), new[] { batch, queries, _dModel });
+        }
+        else
+        {
+            merged = CvTensorOps<T>.MultiHeadAttention(_query.Forward(withPosition), _key.Forward(withPosition), _value.Forward(target),
+                _numHeads, 1.0 / Math.Sqrt(headDim), scoreBias: attendMask is null ? null : ScoreBias(attendMask), weightTransform: weights => Drop(4, weights));
+        }
+        var x = _norm2.Forward(engine.TensorAdd(target, Drop(0, _selfOutput.Forward(merged))));
 
         var crossed = _crossAttention.Forward(engine.TensorAdd(x, queryPosition), referenceBoxes, memory, spatialShapes, levelStarts);
-        x = _norm1.Forward(engine.TensorAdd(x, crossed));
+        x = _norm1.Forward(engine.TensorAdd(x, Drop(1, crossed)));
 
-        var ffn = _linear2.Forward(engine.ReLU(_linear1.Forward(x)));
-        return _norm3.Forward(engine.TensorAdd(x, ffn));
+        var ffn = _linear2.Forward(Drop(3, engine.ReLU(_linear1.Forward(x))));
+        return _norm3.Forward(engine.TensorAdd(x, Drop(2, ffn)));
     }
+
+    // Scores this low have no weight after the softmax.
+    private static Tensor<T> ScoreBias(Tensor<bool> attendMask)
+        => new Tensor<double>(Array.ConvertAll(attendMask.ToArray(), attend => attend ? 0.0 : -1e30), attendMask.Shape.ToArray()).Cast<T>();
 
     public void Write(BinaryWriter writer)
     {

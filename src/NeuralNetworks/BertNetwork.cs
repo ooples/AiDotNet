@@ -39,7 +39,8 @@ internal sealed record BertConfiguration
 internal sealed class BertNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _owned = new();
     private readonly List<DropoutLayer<T>> _dropouts = new();
 
@@ -49,7 +50,7 @@ internal sealed class BertNetwork<T>
 
     public BertNetwork(IEngine engine, List<LayerBase<T>> layers, BertConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Hidden % c.Heads != 0) throw new ArgumentException("The width must divide by the head count.", nameof(configuration));
@@ -81,6 +82,10 @@ internal sealed class BertNetwork<T>
     }
 
     public BertConfiguration Configuration { get; }
+
+    /// <summary>The layers this network built (the ones it added to its owner's list), for an owner that trains them at
+    /// their own learning rate.</summary>
+    internal IReadOnlyList<LayerBase<T>> OwnedLayers => _owned;
 
     /// <summary>Whether dropout is active. A new network starts in inference mode.</summary>
     public bool Training
@@ -261,6 +266,18 @@ internal sealed class BertNetwork<T>
             Linear(layer.Output, $"{n}.output.dense", c.Intermediate, h);
             Norm(layer.OutputNorm, $"{n}.output.LayerNorm");
         }
+    }
+
+    /// <summary>Copies the weights of <paramref name="source"/>, a network of the same configuration, into this network's
+    /// own tensors; the two share no storage.</summary>
+    internal void CopyWeightsFrom(BertNetwork<T> source)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        if (!source.Configuration.Equals(Configuration))
+            throw new ArgumentException("The networks have different configurations.", nameof(source));
+        // Allocates every lazily sized layer.
+        LoadTorchWeights((_, shape) => new double[shape.Aggregate(1, (a, s) => a * s)]);
+        for (int i = 0; i < _owned.Count; i++) _owned[i].CopyTrainableParametersFrom(source._owned[i].GetTrainableParameters());
     }
 
     /// <summary>BERT's initialization (Hugging Face <c>_init_weights</c>): N(0, 0.02²) weights and embeddings, zero biases,

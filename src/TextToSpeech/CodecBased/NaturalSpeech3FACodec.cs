@@ -26,7 +26,8 @@ internal sealed record FACodecFactors<T>(int[,] Codes, Tensor<T>[] Groups, Tenso
 internal sealed class FACodecModel<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly FACodecConfiguration _c;
     private double[,]? _melBasis;
     private double[]? _melWindow;
@@ -34,7 +35,7 @@ internal sealed class FACodecModel<T>
     public FACodecModel(IEngine engine, FACodecConfiguration c, Random random, List<LayerBase<T>> encoderLayers, List<LayerBase<T>> decoderLayers,
         List<LayerBase<T>> headLayers, List<LayerBase<T>> redecoderLayers)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = c;
         int d = c.Dim;
         Encoder = new FACodecEncoder<T>(engine, encoderLayers, c);

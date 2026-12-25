@@ -16,7 +16,8 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 internal sealed class GptSoVitsCfmSynthesizer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     /// <summary>The normalized mel's range: <c>norm_spec</c> maps log-mels in [−12, 2] to [−1, 1].</summary>
     public const double SpecMin = -12, SpecMax = 2;
@@ -31,7 +32,7 @@ internal sealed class GptSoVitsCfmSynthesizer<T>
         if (!c.IsCfm) throw new ArgumentException($"{c.Version} synthesizes with the GAN (GptSoVitsSynthesizer).", nameof(configuration));
         if (c.Gin != c.MrteChannels) throw new ArgumentException("MRTE adds the style vector, so its width must equal gin.", nameof(configuration));
         if (dit.TextDim != bridgeChannels) throw new ArgumentException($"The DiT reads the bridge's {bridgeChannels}-channel features.", nameof(dit));
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = c;
         SslProjection = new NormedConv1DLayer<T>(c.SslDim, c.SslDim, c.SemanticRate25Hz ? 2 : 1, c.SemanticRate25Hz ? 2 : 1, 1, 1, 0, false,
             ConvolutionNormalization.None);

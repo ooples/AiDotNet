@@ -19,7 +19,8 @@ internal sealed class EmaTeacher<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly IReadOnlyList<(Func<Vector<T>> Read, Action<Vector<T>> Write)> _student;
     private Vector<T>[]? _teacher;
 
@@ -32,7 +33,7 @@ internal sealed class EmaTeacher<T>
     public EmaTeacher(
         IEngine engine, IReadOnlyList<(Func<Vector<T>> Read, Action<Vector<T>> Write)> student, double momentum)
     {
-        _engine = engine ?? throw new ArgumentNullException(nameof(engine));
+        _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         _student = student ?? throw new ArgumentNullException(nameof(student));
         if (!(momentum >= 0 && momentum <= 1)) throw new ArgumentOutOfRangeException(nameof(momentum), "The momentum must lie in [0, 1].");
         Momentum = momentum;

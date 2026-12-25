@@ -285,14 +285,15 @@ internal static class TextEmbeddingClassifier
 /// </remarks>
 internal sealed class TextSpaceClassifierHead<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private Tensor<T> _classEmbeddings;
 
     /// <summary>Creates the head over <paramref name="classEmbeddings"/> <c>[E, C]</c>; its two layers are uninitialized
     /// until <see cref="Initialize"/>.</summary>
     internal TextSpaceClassifierHead(IEngine engine, int inputDim, Tensor<T> classEmbeddings)
     {
-        _engine = engine ?? throw new ArgumentNullException(nameof(engine));
+        _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         if (classEmbeddings is null) throw new ArgumentNullException(nameof(classEmbeddings));
         if (classEmbeddings.Rank != 2) throw new ArgumentException("The class embeddings must be [E, C].", nameof(classEmbeddings));
         InputDim = inputDim;

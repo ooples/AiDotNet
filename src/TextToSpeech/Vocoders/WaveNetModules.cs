@@ -68,7 +68,8 @@ internal sealed class TransposedUpsampler<T>
 internal sealed class WaveNetNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly int _classes;
     private readonly int _gate;
@@ -85,7 +86,7 @@ internal sealed class WaveNetNetwork<T>
     public WaveNetNetwork(IEngine engine, Random initialization, int classes, int melChannels, int residual, int gate, int skip,
         int layers, int cycle, int kernel, int[] upsampleScales)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _classes = classes;
         _gate = gate;
         _kernel = kernel;

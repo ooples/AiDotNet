@@ -50,11 +50,12 @@ internal static class StyleTts2Ops
 /// </summary>
 internal sealed class StyleTts2AdaInResBlock<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public StyleTts2AdaInResBlock(IEngine engine, List<LayerBase<T>> layers, int channels, int kernel, int[] dilations, int styleDim)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         foreach (int d in dilations)
         {
             First.Add(StyleTtsOps.Own(layers, StyleTtsOps.WeightNormConv<T>(channels, channels, kernel, dilation: d)));
@@ -109,13 +110,14 @@ internal sealed class StyleTts2AdaInResBlock<T>
 internal sealed class StyleTts2Source<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private const int Harmonics = 9;
     private const double SineAmplitude = 0.1, NoiseStd = 0.003, VoicedThreshold = 10.0;
 
     public StyleTts2Source(IEngine engine, List<LayerBase<T>> layers, int sampleRate, int upsampleScale)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         SampleRate = sampleRate;
         UpsampleScale = upsampleScale;
         Merge = StyleTtsOps.Own(layers, StyleTtsOps.Linear<T>(1));
@@ -216,7 +218,8 @@ public enum StyleTts2DecoderType
 internal sealed class StyleTts2Generator<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly StyleTts2DecoderType _type;
     private readonly int[] _rates;
     private readonly int _fft;
@@ -226,7 +229,7 @@ internal sealed class StyleTts2Generator<T>
     public StyleTts2Generator(IEngine engine, List<LayerBase<T>> layers, StyleTts2DecoderType type, int styleDim, int[] kernels,
         int[] rates, int initialChannels, int[][] dilations, int[] upsampleKernels, int istftFft, int istftHop, int sampleRate)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _type = type;
         _rates = rates;
         _fft = istftFft;
@@ -387,13 +390,14 @@ internal sealed class StyleTts2Generator<T>
 /// </summary>
 internal sealed class StyleTts2Decoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public StyleTts2Decoder(IEngine engine, List<LayerBase<T>> layers, StyleTts2DecoderType type, int dimIn, int styleDim,
         int bottleneck, int residualDim, int[] kernels, int[] rates, int initialChannels, int[][] dilations, int[] upsampleKernels,
         int istftFft, int istftHop, int sampleRate)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Encode = new StyleTtsAdaInResBlock<T>(engine, layers, dimIn + 2, bottleneck, styleDim, false);
         for (int i = 0; i < 3; i++) Decode.Add(new StyleTtsAdaInResBlock<T>(engine, layers, bottleneck + residualDim + 2, bottleneck, styleDim, false));
         Decode.Add(new StyleTtsAdaInResBlock<T>(engine, layers, bottleneck + residualDim + 2, initialChannels, styleDim, true));

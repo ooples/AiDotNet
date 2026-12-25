@@ -357,9 +357,57 @@ jobs:
           dotnet build src/AiDotNet.Generators/AiDotNet.Generators.csproj -c Release
           dotnet build tests/AiDotNet.Tests/AiDotNetTests.csproj -c Release -f net10.0 -m:4
 
-      # Overloads resolve differently on .NET Framework, so code that compiles for net10.0 can still break there.
-      - name: Build the library (Release, net471)
-        run: dotnet build src/AiDotNet.csproj -c Release -f net471 -m:4
+  # The compatibility build of a full run (build-compat), on a draft: net471 compiles, and the package is validated against
+  # the released one. Marking a pull request ready must not be the first time either is tried.
+  draft-compat:
+    name: Draft compat check
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true }}
+    timeout-minutes: 45
+    env:
+      MSBUILDDISABLENODEREUSE: '1'
+      UseSharedCompilation: 'false'
+    permissions:
+      contents: read
+    concurrency:
+      group: draft-compat-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL || true
+          sudo rm -rf /usr/share/swift /usr/local/share/boost /usr/local/share/chromium || true
+
+      - name: Setup .NET 10.0
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Cache NuGet packages
+        # Hosted-runner cache archives store paths relative to the workspace (../../../../.nuget). On a
+        # self-hosted layout such as /opt/actions-runner/<name>/_work they resolve to a missing directory,
+        # tar fails on every file and the job dies. Self-hosted runners keep ~/.nuget on disk anyway.
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/Directory.Build.props') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+
+      - name: Set up pinned Tensors validation feed
+        uses: ./.github/actions/setup-tensors-validation
+        with:
+          artifact-token: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && secrets.AUTOFIX_PAT || '' }}
+
+      # The same command as build-compat; its comments explain the switches.
+      - name: Build (Release, compat frameworks)
+        run: |
+          dotnet build src/AiDotNet.Generators/AiDotNet.Generators.csproj -c Release
+          dotnet build -c Release -m:1 -p:RunAnalyzers=false -p:CompatBuildOnly=true -p:CompatNet471Only=true
 
   build:
     name: Build

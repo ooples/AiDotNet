@@ -13,11 +13,12 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 internal sealed class CosyVoice3Flow<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public CosyVoice3Flow(IEngine engine, List<LayerBase<T>> layers, CosyVoice3Options options, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Options = options;
         TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T> { layers.Add(layer); return layer; }
         double Uniform(int fanIn) => (2 * random.NextDouble() - 1) / Math.Sqrt(fanIn);

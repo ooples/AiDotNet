@@ -69,11 +69,12 @@ internal sealed class FACodecActivation<T>
 /// to the input; all convolutions weight-normalized.</summary>
 internal sealed class FACodecResidualUnit<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public FACodecResidualUnit(IEngine engine, List<LayerBase<T>> owner, int dim, int dilation)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Act1 = new FACodecActivation<T>(engine, owner, dim);
         Conv1 = XCodec2.WeightNormConv(owner, dim, dim, 7, 1, dilation, 3 * dilation);
         Act2 = new FACodecActivation<T>(engine, owner, dim);
@@ -171,14 +172,15 @@ internal sealed class FACodecEncoder<T>
 /// </summary>
 internal sealed class FACodecDecoderStack<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly NormedConv1DLayer<T> _first, _last;
     private readonly List<(FACodecActivation<T> Act, NormedConv1DLayer<T> Up, FACodecResidualUnit<T>[] Units)> _blocks = new();
     private readonly FACodecActivation<T> _act;
 
     public FACodecDecoderStack(IEngine engine, List<LayerBase<T>> owner, int input, int initial, int[] rates)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _first = XCodec2.WeightNormConv(owner, input, initial, 7, 1, 1, 3);
         int channels = initial;
         foreach (int s in rates)
@@ -229,7 +231,8 @@ internal sealed class FACodecDecoderStack<T>
 /// </summary>
 internal sealed class FACodecPredictor<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly FACodecResidualUnit<T>[] _units;
     private readonly FACodecActivation<T> _act;
     private readonly int _input, _output;
@@ -237,7 +240,7 @@ internal sealed class FACodecPredictor<T>
 
     public FACodecPredictor(IEngine engine, List<LayerBase<T>> owner, Random random, int input, int output, int heads, bool global = false)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _input = input;
         _output = output;
         _global = global;

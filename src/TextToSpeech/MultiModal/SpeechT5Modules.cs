@@ -107,12 +107,13 @@ internal static class SpeechT5Ops
 internal sealed class SpeechT5Attention<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _d, _heads;
 
     public SpeechT5Attention(IEngine engine, List<LayerBase<T>> layers, Random random, int d, int heads)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _d = d;
         _heads = heads;
         // fairseq's MultiheadAttention: Xavier-uniform with gain 1/√2 for the q, k, v projections, plain for the output.
@@ -217,7 +218,8 @@ internal sealed class SpeechT5Attention<T>
 /// </summary>
 internal sealed class SpeechT5Encoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SpeechT5Configuration _c;
 
     internal sealed record Layer(SpeechT5Attention<T> Attention, LayerNormalizationLayer<T> AttentionNorm, DenseLayer<T> Fc1, DenseLayer<T> Fc2,
@@ -225,7 +227,7 @@ internal sealed class SpeechT5Encoder<T>
 
     public SpeechT5Encoder(IEngine engine, List<LayerBase<T>> layers, SpeechT5Configuration c, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = c;
         for (int i = 0; i < c.EncoderLayers; i++)
             Layers.Add(new Layer(new SpeechT5Attention<T>(engine, layers, random, c.Hidden, c.Heads), IndexTtsOps.LayerNorm(layers, c.Hidden),
@@ -290,7 +292,8 @@ internal sealed class SpeechT5Encoder<T>
 /// GELU feed-forward, with no final norm; the decoder's own relative-position table is built but never applied.</summary>
 internal sealed class SpeechT5Decoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SpeechT5Configuration _c;
 
     internal sealed record Layer(SpeechT5Attention<T> SelfAttention, LayerNormalizationLayer<T> SelfNorm, SpeechT5Attention<T> CrossAttention,
@@ -305,7 +308,7 @@ internal sealed class SpeechT5Decoder<T>
 
     public SpeechT5Decoder(IEngine engine, List<LayerBase<T>> layers, SpeechT5Configuration c, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = c;
         for (int i = 0; i < c.DecoderLayers; i++)
             Layers.Add(new Layer(new SpeechT5Attention<T>(engine, layers, random, c.Hidden, c.Heads), IndexTtsOps.LayerNorm(layers, c.Hidden),
@@ -369,12 +372,13 @@ internal sealed class SpeechT5Decoder<T>
 /// <summary>ESPnet's <c>ScaledPositionalEncoding</c>: <c>x + α · PE</c> with a learned α, then dropout.</summary>
 internal sealed class SpeechT5ScaledPositions<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _d;
 
     public SpeechT5ScaledPositions(IEngine engine, List<LayerBase<T>> layers, int d)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _d = d;
         Alpha = IndexTtsOps.Values(layers, new[] { 1.0 });
     }
@@ -402,12 +406,13 @@ internal sealed class SpeechT5ScaledPositions<T>
 /// </summary>
 internal sealed class SpeechT5SpeechDecoderPrenet<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SpeechT5Configuration _c;
 
     public SpeechT5SpeechDecoderPrenet(IEngine engine, List<LayerBase<T>> layers, SpeechT5Configuration c, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = c;
         for (int i = 0; i < c.PrenetLayers; i++)
             Prenet.Add(IndexTtsOps.Linear(engine, layers, random, i == 0 ? c.MelChannels : c.PrenetUnits, c.PrenetUnits));
@@ -453,12 +458,13 @@ internal sealed class SpeechT5SpeechDecoderPrenet<T>
 /// </summary>
 internal sealed class SpeechT5SpeechDecoderPostnet<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SpeechT5Configuration _c;
 
     public SpeechT5SpeechDecoderPostnet(IEngine engine, List<LayerBase<T>> layers, SpeechT5Configuration c, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = c;
         FeatureOut = IndexTtsOps.Linear(engine, layers, random, c.Hidden, c.MelChannels * c.ReductionFactor);
         ProbabilityOut = IndexTtsOps.Linear(engine, layers, random, c.Hidden, c.ReductionFactor);

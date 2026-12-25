@@ -129,7 +129,7 @@ public partial class MGLDVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjectiv
         _useNativeMode = true;
         ScaleFactor = o.ScaleFactor;
         NumFrames = o.NumFrames;
-        _random = o.Seed is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
+        _random = (o.Seed ?? UsedSeed) is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
         InitializeLayers();
     }
 

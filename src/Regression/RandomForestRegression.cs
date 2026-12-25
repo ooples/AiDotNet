@@ -185,7 +185,7 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
         var columns = DecisionTreeRegression<T>.ToColumns(x);
         var target = DecisionTreeRegression<T>.ToDoubles(y);
 
-        var treeTasks = Enumerable.Range(0, _options.NumberOfTrees).Select(i => Task.Run(() =>
+        var treeTasks = Enumerable.Range(0, _options.NumberOfTrees).Select(i => ParallelProcessingHelper.Run(() =>
         {
             var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(seeds[i]));
             tree.TrainOnColumns(columns, target, bootstrapSamples[i]);
@@ -225,7 +225,7 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
         var divisor = NumOps.FromDouble(_trees.Count);
         const int RowsPerBlock = 64;
         int blocks = (input.Rows + RowsPerBlock - 1) / RowsPerBlock;
-        if (blocks > 1 && (long)input.Rows * _trees.Count >= ParallelPredictionWork)
+        if (blocks > 1 && !ParallelProcessingHelper.RunsOnCallingThread && (long)input.Rows * _trees.Count >= ParallelPredictionWork)
         {
             await Task.Run(() => System.Threading.Tasks.Parallel.For(0, blocks, b =>
                 PredictRows(input, result, b * RowsPerBlock, Math.Min(input.Rows, (b + 1) * RowsPerBlock), divisor)))
@@ -335,7 +335,7 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
     protected override async Task CalculateFeatureImportancesAsync(int numFeatures)
     {
         // Calculate importances in parallel for each tree
-        var importanceTasks = _trees.Select(tree => Task.Run(() =>
+        var importanceTasks = _trees.Select(tree => ParallelProcessingHelper.Run(() =>
             new Vector<T>(Enumerable.Range(0, numFeatures).Select(tree.GetFeatureImportance))));
 
         var allImportances = await ParallelProcessingHelper.ProcessTasksInParallel(importanceTasks).ConfigureAwait(false);

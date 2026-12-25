@@ -1,6 +1,5 @@
 using AiDotNet.Attributes;
 using AiDotNet.Audio.Effects;
-using AiDotNet.Audio.Resampling;
 using AiDotNet.Audio.Whisper;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -27,7 +26,7 @@ namespace AiDotNet.TextToSpeech.Latest;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>Inference is the release's (bytedance/MegaTTS3, <c>tts/infer_cli.py</c> and <c>tts/frontend_function.py</c>), with
-/// WeTextProcessing's normalizers, langdetect, librosa's soxr resampling and pyloudnorm ported; training is the paper's,
+/// WeTextProcessing's normalizers, langdetect and pyloudnorm ported; training is the paper's,
 /// which the release does not include: rectified flow on the latent's masked target region, sparse alignment anchors, and
 /// the prompt and text dropped for classifier-free guidance.</para>
 /// <para><b>For Beginners:</b> give MegaTTS 3 a few seconds of someone speaking (<see cref="TtsModelBase{T}.Voice"/>'s
@@ -327,7 +326,7 @@ public partial class MegaTTS3<T> : TtsModelBase<T>, IEndToEndTts<T>
         Array.Resize(ref wav, wav.Length + 12000);
         double loudness = LoudnessMeter.IntegratedLoudness(wav, o.SampleRate);
         // align(): Whisper's log-mel of the recording at 16 kHz.
-        var (phones, tones, mel2ph) = Aligner.Align(SoxrResampler.LibrosaResample(wav, o.SampleRate, 16000));
+        var (phones, tones, mel2ph) = Aligner.Align(AudioHelper<double>.ResampleSamples(wav, o.SampleRate, 16000));
         int latentFrames = mel2ph.Length / VaeStride;
         Tensor<T> latent;
         if (PromptLatent is not null)

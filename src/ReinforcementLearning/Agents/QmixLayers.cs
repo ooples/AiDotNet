@@ -200,6 +200,9 @@ internal sealed partial class QmixMixingLayer<T> : LayerBase<T>, IShapeContract
 
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
+        // One transition without a batch axis, as ComputeGradients of the agent passes it.
+        bool single = input.Rank == 1;
+        if (single) input = Engine.Reshape(input, new[] { 1, input.Shape[0] });
         if (input.Rank != 2 || input.Shape[1] != _agents + _stateSize)
             throw new ArgumentException(
                 $"Expected [batch, {_agents} agent Q-values + {_stateSize} state], got [{string.Join(", ", input.Shape.ToArray())}].", nameof(input));
@@ -211,7 +214,7 @@ internal sealed partial class QmixMixingLayer<T> : LayerBase<T>, IShapeContract
         var hidden = Engine.ELU(Engine.TensorAdd(Engine.TensorBatchMatMul(qs, w1), b1), 1.0);
         var wFinal = Engine.Reshape(Engine.TensorAbs(Chain(_hyperWFinal, s)), new[] { batch, _embed, 1 });
         var v = Engine.Reshape(_v2.Forward(_v1.Forward(s)), new[] { batch, 1, 1 });
-        return Engine.Reshape(Engine.TensorAdd(Engine.TensorBatchMatMul(hidden, wFinal), v), new[] { batch, 1 });
+        return Engine.Reshape(Engine.TensorAdd(Engine.TensorBatchMatMul(hidden, wFinal), v), single ? new[] { 1 } : new[] { batch, 1 });
     }
 
     // (layer, fan-in, outputs, pymarl's name) for every linear layer.

@@ -57,13 +57,14 @@ internal sealed record WhisperSpeechVqConfiguration
 internal sealed class WhisperSpeechVq<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Random _random;
 
     public WhisperSpeechVq(IEngine engine, List<LayerBase<T>> layers, WhisperSpeechVqConfiguration configuration, OpenAiWhisperNetwork<T> whisper,
         Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _random = random;
         Configuration = configuration;
         Whisper = whisper;

@@ -22,12 +22,12 @@ public sealed class NormedConvSpectralTrajectoryTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void NonconvergedFloatStateUsesModernParametrizationOrder(bool compiled) => CheckNonconvergedState<float>(compiled, 3e-6);
+    public void NonconvergedFloatStateUsesTheSpectralNormHookOrder(bool compiled) => CheckNonconvergedState<float>(compiled, 3e-6);
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void NonconvergedDoubleStateUsesModernParametrizationOrder(bool compiled) => CheckNonconvergedState<double>(compiled, 1e-12);
+    public void NonconvergedDoubleStateUsesTheSpectralNormHookOrder(bool compiled) => CheckNonconvergedState<double>(compiled, 1e-12);
 
     private static void CheckNonconvergedState<T>(bool compiled, double tolerance)
     {
@@ -52,8 +52,9 @@ public sealed class NormedConvSpectralTrajectoryTests
                 for (int i = 0; i < values.Length; i++) field[i] = ops.FromDouble(values[i]);
                 engine.InvalidatePersistentTensor(field);
             }
-            // W=[[1,2],[3,-1]], oldv=[0,1]: newu=[2,-1]/sqrt(5), newv=[-1,5]/sqrt(26).
-            // Reversing the iteration instead produces newu=[5,1]/sqrt(26), so convergence cannot hide the error.
+            // The order of torch.nn.utils.spectral_norm, which HiFi-GAN's released code uses.
+            // W=[[1,2],[3,-1]], oldu=[1,0]: newv=[1,2]/sqrt(5), newu=[5,1]/sqrt(26).
+            // Reversing the iteration instead produces newu=[2,-1]/sqrt(5), so convergence cannot hide the error.
             double sigma = Math.Sqrt(26.0 / 5.0);
             double loss;
             if (compiled)
@@ -69,9 +70,9 @@ public sealed class NormedConvSpectralTrajectoryTests
             }
             else loss = ops.ToDouble(engine.ReduceSum(layer.Kernel(), null, false)[0]);
             Close(new[] { 5 / sigma }, new[] { loss }, tolerance, "nonconverged/loss");
-            Close(new[] { 2 / Math.Sqrt(5), -1 / Math.Sqrt(5) }, Field("_u").ToArray().Select(ops.ToDouble).ToArray(),
+            Close(new[] { 5 / Math.Sqrt(26), 1 / Math.Sqrt(26) }, Field("_u").ToArray().Select(ops.ToDouble).ToArray(),
                 tolerance, "nonconverged/u");
-            Close(new[] { -1 / Math.Sqrt(26), 5 / Math.Sqrt(26) }, Field("_v").ToArray().Select(ops.ToDouble).ToArray(),
+            Close(new[] { 1 / Math.Sqrt(5), 2 / Math.Sqrt(5) }, Field("_v").ToArray().Select(ops.ToDouble).ToArray(),
                 tolerance, "nonconverged/v");
         }
         finally { AiDotNetEngine.Current = previous; }
@@ -192,8 +193,8 @@ public sealed class NormedConvSpectralTrajectoryTests
 
         private double Forward(double[] input, double target, double[] gradient)
         {
-            U = Normalize(Enumerable.Range(0, 3).Select(r => Enumerable.Range(0, 6).Sum(c => Weight[r * 6 + c] * V[c])).ToArray());
             V = Normalize(Enumerable.Range(0, 6).Select(c => Enumerable.Range(0, 3).Sum(r => U[r] * Weight[r * 6 + c])).ToArray());
+            U = Normalize(Enumerable.Range(0, 3).Select(r => Enumerable.Range(0, 6).Sum(c => Weight[r * 6 + c] * V[c])).ToArray());
             double sigma = Enumerable.Range(0, 18).Sum(i => U[i / 6] * Weight[i] * V[i % 6]);
             var kernelGradient = new double[18];
             double loss = 0;

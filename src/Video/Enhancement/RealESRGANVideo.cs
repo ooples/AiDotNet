@@ -151,7 +151,7 @@ public partial class RealESRGANVideo<T> : VideoSuperResolutionBase<T>
             return;
         }
         _generator = new RrdbNetBlock<T>(Layers, _options.NumFeatures, _options.NumRRDBBlocks, _options.GrowthChannels);
-        var random = _options.Seed is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
+        var random = (_options.Seed ?? UsedSeed) is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
         _discriminator = new SpectralNormUNetDiscriminator<T>(Layers, _options.DiscriminatorChannels, random);
         // A zero perceptual weight leaves the 20M-parameter VGG19 out entirely rather than carrying it unused.
         if (_options.PerceptualWeight > 0) _vgg = new Vgg19PerceptualBlock<T>(Layers);

@@ -1061,7 +1061,8 @@ internal sealed record DEVAFrameFeatures<T>(Tensor<T> Image, Tensor<T> F4, Tenso
 /// <summary>DEVA's temporal propagation network (see <see cref="DEVAPropagationConfiguration"/>).</summary>
 internal sealed class DEVAPropagationNetwork<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly AiDotNet.ComputerVision.Detection.Backbones.ResNet<T> _keyEncoder;
     private readonly AiDotNet.ComputerVision.Detection.Backbones.ResNet<T> _valueEncoder;
     private readonly ConvolutionalLayer<T> _keyProjection;
@@ -1083,7 +1084,7 @@ internal sealed class DEVAPropagationNetwork<T>
     /// <param name="random">The owner's seeded stream, which seeds the key and value encoders' initialization.</param>
     public DEVAPropagationNetwork(IEngine engine, List<LayerBase<T>> layers, DEVAPropagationConfiguration c, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = c;
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
         {

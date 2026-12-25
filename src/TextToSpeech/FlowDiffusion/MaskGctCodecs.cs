@@ -60,7 +60,8 @@ internal static class MaskGctLoad
 internal sealed class MaskGctSemanticCodec<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly VocosGenerator<T> _encoder;
     private readonly DenseLayer<T> _project;
     private readonly FactorizedVectorQuantizerLayer<T> _quantizer;
@@ -69,7 +70,7 @@ internal sealed class MaskGctSemanticCodec<T>
 
     public MaskGctSemanticCodec(IEngine engine, List<LayerBase<T>> owner, int hidden, int dim, int intermediate, int layers, int codes, int codeDim, Random initialization)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _hidden = hidden;
         _dim = dim;
         _intermediate = intermediate;
@@ -156,7 +157,8 @@ internal sealed class MaskGctSemanticCodec<T>
 internal sealed class MaskGctAcousticCodec<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers;
     private readonly DacEncoder<T> _encoder;
     private readonly FactorizedVectorQuantizerLayer<T> _quantizer;
@@ -166,7 +168,7 @@ internal sealed class MaskGctAcousticCodec<T>
     public MaskGctAcousticCodec(IEngine engine, List<LayerBase<T>> owner, int encoderDim, int[] strides, int latent, int quantizers, int codes, int codeDim,
         int vocosDim, int vocosIntermediate, int vocosLayers, int fft, int hop, Random initialization)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _layers = owner;
         _latent = latent;
         _quantizers = quantizers;
