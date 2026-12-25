@@ -283,13 +283,12 @@ public partial class FireRedTTS<T> : TtsModelBase<T>, ICodecTts<T>
     private static NotSupportedException TextUnavailable() =>
         UnavailableTextStep.Error("FireRedTTS's text normalization and tokenization", PassTokenIds);
 
-    /// <summary>The release's text pieces (<c>text_split</c>; its dropped last piece kept unless
-    /// <see cref="FireRedTTSOptions.ReleaseTextSplit"/>).</summary>
+    /// <summary>The release's text pieces (<c>text_split</c>).</summary>
     /// <exception cref="NotSupportedException">Always: the text splitter is not available in this version.</exception>
     public IReadOnlyList<string> SplitText(string text)
     {
         if (text is null) throw new ArgumentNullException(nameof(text));
-        throw UnavailableTextStep.Error($"FireRedTTS's text splitting (ReleaseTextSplit = {_options.ReleaseTextSplit})", PassTokenIds);
+        throw UnavailableTextStep.Error("FireRedTTS's text splitting", PassTokenIds);
     }
 
     /// <summary>The token ids of a text piece (normalized, language-tagged, tokenized; <c>VoiceBpeTokenizer.encode</c>).</summary>
