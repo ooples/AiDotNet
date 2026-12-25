@@ -224,6 +224,9 @@ public partial class AlignTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITraining
         return IdTensor(ids);
     }
 
+    /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => true;
+
     /// <summary>
     /// Inference (§3.3): the character-side blocks encode the text, the duration predictor sets each character's
     /// length, the length regulator expands, and the mel-side blocks produce the spectrogram.

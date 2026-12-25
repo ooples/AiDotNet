@@ -245,6 +245,9 @@ public partial class MinMo<T> : TtsModelBase<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is Qwen2.5 token ids; the result is the speech MinMo makes of their text.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {

@@ -359,6 +359,9 @@ public partial class SpeechT5<T> : TtsModelBase<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is the text's token ids (ending in the end token); the result is the 16 kHz speech
     /// in the voice's x-vector: the generated spectrogram through HiFi-GAN.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

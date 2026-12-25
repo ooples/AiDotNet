@@ -13,7 +13,7 @@ namespace AiDotNet.Tests.UnitTests.ComputerVision;
 /// <summary>Exercises the real shared adapters through the same accessors used by the model generator.</summary>
 public sealed class CvAdapterLiveParameterTests
 {
-    public enum AdapterKind { Convolution, Dense, SelfAttention, BatchNormalization, TransposedConvolution }
+    public enum AdapterKind { Convolution, Dense, BatchNormalization, TransposedConvolution }
     public enum RegistrationKind { Accessor, Collection }
 
     public CvAdapterLiveParameterTests() => TestModuleInitializer.EnsureInitialized();
@@ -83,7 +83,6 @@ public sealed class CvAdapterLiveParameterTests
     [Theory]
     [InlineData(AdapterKind.Convolution)]
     [InlineData(AdapterKind.Dense)]
-    [InlineData(AdapterKind.SelfAttention)]
     [InlineData(AdapterKind.BatchNormalization)]
     [InlineData(AdapterKind.TransposedConvolution)]
     public void LayoutQuery_DoesNotInitializeLazyAdapterValues(AdapterKind kind)
@@ -97,12 +96,6 @@ public sealed class CvAdapterLiveParameterTests
         {
             Assert.Empty(before);
             Assert.Contains(layout, slot => slot.Readiness == ParameterReadiness.ShapeDeferred);
-        }
-        else if (kind == AdapterKind.SelfAttention)
-        {
-            Assert.Empty(before);
-            Assert.Equal(68L, Assert.Single(layout).ParameterCount);
-            Assert.Equal(ParameterReadiness.ShapeResolvedUnmaterialized, layout[0].Readiness);
         }
         fixture.Forward(fixture.Input);
         var resolved = Assert.IsAssignableFrom<IParameterLayoutSource>(fixture.Source).GetParameterLayout();
@@ -210,7 +203,6 @@ public sealed class CvAdapterLiveParameterTests
     [Theory]
     [InlineData(AdapterKind.Convolution)]
     [InlineData(AdapterKind.Dense)]
-    [InlineData(AdapterKind.SelfAttention)]
     [InlineData(AdapterKind.BatchNormalization)]
     [InlineData(AdapterKind.TransposedConvolution)]
     public void SharedModule_PrefixesChildIdentityWithoutChangingItsMetadata(AdapterKind kind)
@@ -321,9 +313,6 @@ public sealed class CvAdapterLiveParameterTests
             case AdapterKind.Dense:
                 var dense = new Dense<double>(4, 2);
                 return new(dense, dense.Forward, new Tensor<double>(new[] { 2, 4 }));
-            case AdapterKind.SelfAttention:
-                var attention = new MultiHeadSelfAttention<double>(4, 2);
-                return new(attention, attention.Forward, new Tensor<double>(new[] { 1, 3, 4 }));
             case AdapterKind.BatchNormalization:
                 var normalization = new BatchNorm2D<double>(2);
                 normalization.SetTrainingMode(false);

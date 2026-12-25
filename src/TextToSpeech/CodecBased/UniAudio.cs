@@ -262,6 +262,9 @@ public partial class UniAudio<T> : TtsModelBase<T>, ICodecTts<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperPipeline;
+
+    /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         ThrowIfDisposed();

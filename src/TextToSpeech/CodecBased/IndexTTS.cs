@@ -377,6 +377,9 @@ public partial class IndexTTS<T> : TtsModelBase<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is the text's token ids; the result is the speech at 24 kHz in the voice's
     /// timbre (the release's <c>infer</c>: per segment, mel codes by beam search, long silences shrunk, BigVGAN of their
     /// latents; the segments joined and the end faded).</remarks>

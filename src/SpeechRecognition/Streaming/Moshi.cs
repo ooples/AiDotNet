@@ -174,6 +174,9 @@ public partial class Moshi<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>,
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => true;
+
+    /// <inheritdoc />
     /// <remarks>The transcript's Helium ids of a 24 kHz recording.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {

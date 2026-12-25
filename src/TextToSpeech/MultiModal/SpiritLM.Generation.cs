@@ -123,6 +123,9 @@ public partial class SpiritLM<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is the text's token ids; the result is the 16 kHz speech SpiritLM writes after
     /// it.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

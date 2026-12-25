@@ -334,6 +334,9 @@ public partial class DiTToTTS<T> : TtsModelBase<T>, IEndToEndTts<T>
         return new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), new[] { rows, columns });
     }
 
+    /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperModel;
+
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {

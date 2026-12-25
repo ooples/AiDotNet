@@ -476,6 +476,9 @@ public abstract partial class CosyVoiceBase<T> : TtsModelBase<T>, ICodecTts<T>
     protected virtual Tensor<T> VocoderDecode(Tensor<T> mel, Tensor<T> source) => Hift.Decode(mel, source);
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is text token ids (<see cref="PreprocessText"/>); the waveform <c>[samples]</c>
     /// comes from the language model's tokens, the flow's mel and HiFT, each sampled from a generator seeded by
     /// <see cref="CosyVoiceFamilyOptions.SamplingSeed"/>.</remarks>

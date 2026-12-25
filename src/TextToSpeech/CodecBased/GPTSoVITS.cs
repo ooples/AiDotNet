@@ -584,6 +584,9 @@ public partial class GPTSoVITS<T> : TtsModelBase<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is one sentence's phone ids (zero BERT features); the result is its audio at
     /// <see cref="TtsModelOptions.SampleRate"/> followed by the pause.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

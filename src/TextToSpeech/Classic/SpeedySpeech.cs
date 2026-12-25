@@ -302,6 +302,9 @@ public partial class SpeedySpeech<T> : TtsModelBase<T>, IAcousticModel<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks>Returns the log-mel spectrogram, de-standardized with the dataset statistics the targets were
     /// standardized with.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

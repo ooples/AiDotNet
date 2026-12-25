@@ -338,6 +338,9 @@ public partial class Zonos<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is phoneme ids (<see cref="PreprocessText"/>); the waveform spoken from them.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {

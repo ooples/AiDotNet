@@ -344,6 +344,9 @@ public partial class E3TTS<T> : TtsModelBase<T>, IEndToEndTts<T>
         return Engine.TensorSlice(waveform, new[] { 0 }, new[] { MathPolyfill.Clamp(last, 1, length) });
     }
 
+    /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperModel;
+
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {

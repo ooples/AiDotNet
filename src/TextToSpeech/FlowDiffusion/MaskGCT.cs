@@ -369,6 +369,9 @@ public partial class MaskGCT<T> : TtsModelBase<T>, ICodecTts<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is the target text's phone ids; the 24 kHz speech the release's pipeline makes of
     /// them in the voice's (<c>maskgct_inference</c>, returning the target's audio).</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

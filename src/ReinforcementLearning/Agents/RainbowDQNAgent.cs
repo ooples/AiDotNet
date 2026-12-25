@@ -160,7 +160,7 @@ public partial class RainbowDQNAgent<T> : DeepQAgentBase<T>
     /// <summary>With noisy networks a fresh draw of the noise decides the action, which is how the agent explores.</summary>
     private protected override Vector<T> TrainingActionValues(Vector<T> state)
         => _options.UseNoisyNetworks
-            ? QValues(EvaluateWithNoise(OnlineNetwork, Tensor<T>.FromVector(state, [1, state.Length]))).ToVector()
+            ? QValues(EvaluateWithNoise(OnlineNetwork, StateRow(state))).ToVector()
             : ActionValues(state);
 
     /// <inheritdoc/>

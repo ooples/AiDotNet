@@ -261,6 +261,9 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         return Shaped(input, Medians(Rows(input, nameof(input)), steps), steps);
     }
 
+    /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => true;
+
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input) => Forecast(input, quantiles: null);
 

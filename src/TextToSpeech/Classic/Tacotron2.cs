@@ -372,6 +372,9 @@ public partial class Tacotron2<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainin
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks>Synthesis (§2.2): encode, decode autoregressively until the stop token fires, add the post-net residual;
     /// <c>[1, frames, mel]</c>. The pre-net dropout is drawn from the sampling seed, so a model synthesizes the same
     /// output for the same text.</remarks>

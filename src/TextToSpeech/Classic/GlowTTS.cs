@@ -236,6 +236,9 @@ public partial class GlowTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainingO
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks>Inference (§3.1): durations ⌈exp(log d̂) · length scale⌉, the prior means expanded by them, a sample
     /// <c>z = μ + T · ε</c> at temperature T (0.333 by default), and the decoder run in reverse.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

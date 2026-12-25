@@ -246,6 +246,9 @@ public partial class StepAudio<T> : TtsModelBase<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is the text's Step-1 token ids (no &lt;s&gt;), placed as they are in the TTS prompt's
     /// human turn; the result is their speech in <see cref="SpeakerVoice"/>.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

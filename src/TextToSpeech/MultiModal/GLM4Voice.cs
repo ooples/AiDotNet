@@ -545,6 +545,9 @@ public partial class GLM4Voice<T> : TtsModelBase<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is the text's token ids; the result is that text read aloud at 22.05 kHz.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {

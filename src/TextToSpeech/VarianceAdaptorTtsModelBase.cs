@@ -96,6 +96,9 @@ public abstract class VarianceAdaptorTtsModelBase<T> : TtsModelBase<T>
             throw new ObjectDisposedException(GetType().FullName ?? GetType().Name);
     }
 
+    /// <summary>The variance adaptor rounds the durations it predicts, and those decide how many frames follow.</summary>
+    internal override bool ChoosesNextStepWhilePredicting => Layers.Any(layer => layer is VarianceAdaptorLayer<T>);
+
     /// <inheritdoc />
     /// <remarks>An unconditioned model runs its layers front to back (the adaptor uses its own predictions). A model
     /// with acoustic conditioning runs the encoder, adds its inference-time conditions, and runs the adaptor and the
