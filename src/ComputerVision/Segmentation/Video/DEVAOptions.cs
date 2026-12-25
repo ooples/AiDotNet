@@ -70,7 +70,6 @@ public class DEVAOptions : SegmentationModelOptions
     /// only turn an image into feature maps and DEVA should add its own decoders; choose WholeNetwork when your layers
     /// already produce the class scores.</para>
     /// </remarks>
-    [AiDotNet.Attributes.OptionBehaviourExempt("Read only when the architecture supplies its own layers; the generated fixtures build the paper's network.")]
     public AiDotNet.Enums.CustomLayerRole CustomLayerRole { get; set; } = AiDotNet.Enums.CustomLayerRole.WholeNetwork;
 
     /// <summary>A network configuration that replaces the one the options select (reduced widths for tests).</summary>
