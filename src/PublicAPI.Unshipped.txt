@@ -30120,6 +30120,11 @@ AiDotNet.Enums.SeasonalComponent.Auto = 0 -> AiDotNet.Enums.SeasonalComponent
 AiDotNet.Enums.SeasonalComponent.Additive = 1 -> AiDotNet.Enums.SeasonalComponent
 AiDotNet.Enums.SeasonalComponent.Multiplicative = 2 -> AiDotNet.Enums.SeasonalComponent
 AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.Seasonality.set -> void
+AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Target.get -> AiDotNet.Enums.ForecastTarget
+AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Target.set -> void
+AiDotNet.Enums.ForecastTarget
+AiDotNet.Enums.ForecastTarget.ChangeFromLastValue = 1 -> AiDotNet.Enums.ForecastTarget
+AiDotNet.Enums.ForecastTarget.Value = 0 -> AiDotNet.Enums.ForecastTarget
 AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Trend.set -> void
 AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Trend.get -> AiDotNet.Enums.AutoRegressiveTrend
 override AiDotNet.TimeSeries.GARCHModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!

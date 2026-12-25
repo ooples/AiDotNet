@@ -101,6 +101,30 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     public AiDotNet.Enums.AutoRegressiveTrend Trend { get; set; } = AiDotNet.Enums.AutoRegressiveTrend.Auto;
 
     /// <summary>
+    /// Gets or sets what a forecasting network learns of a series: its values, or their distance from the last value it reads.
+    /// </summary>
+    /// <value>
+    /// The target. When it is not set, a series model made from a network uses the target set on the network's own options;
+    /// without one it is <see cref="AiDotNet.Enums.ForecastTarget.Value"/>.
+    /// </value>
+    /// <remarks>
+    /// <para>It applies to a forecasting network used as a series model (<c>AsTimeSeriesModel</c>). Every other time series
+    /// model learns the values, and refuses to train with another target. Data given to a network as tensors is
+    /// used as it is.</para>
+    /// <para><b>For Beginners:</b> If your series climbs above everything it reached in training, try
+    /// <see cref="AiDotNet.Enums.ForecastTarget.ChangeFromLastValue"/>.</para>
+    /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Read only by a forecasting network used as a series model, whose own tests cover it; every other time series model refuses to train with a target other than Value, and a network trained on tensors gets targets the caller prepared.")]
+    public AiDotNet.Enums.ForecastTarget Target
+    {
+        get => ConfiguredTarget ?? AiDotNet.Enums.ForecastTarget.Value;
+        set => ConfiguredTarget = value;
+    }
+
+    /// <summary>The target that was set, or null when it was left to the default.</summary>
+    internal AiDotNet.Enums.ForecastTarget? ConfiguredTarget { get; set; }
+
+    /// <summary>
     /// Gets or sets the seasonal period of the time series data.
     /// </summary>
     /// <value>The seasonal period, defaulting to 0 (no seasonality).</value>
@@ -250,12 +274,11 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     /// contract.
     /// </para>
     /// <para>
-    /// <b>Scope:</b> this monitors the <i>training</i> loss reported by the model, so it detects a
-    /// plateau — it cannot detect overfitting, for which held-out loss must be monitored instead
-    /// (training loss keeps falling while validation loss rises). Validation-based stopping needs a
-    /// held-out split evaluated mid-training, which the current contract prevents because
-    /// prediction requires a fully trained model; it is tracked separately rather than implied
-    /// here.
+    /// <b>Scope:</b> a forecasting network used as a series model (<c>AsTimeSeriesModel</c>) watches its
+    /// loss on the latest part of the series, which it does not learn from, and then trains from
+    /// scratch on all of it for the best number of epochs. Every other model monitors the
+    /// <i>training</i> loss it reports, so it detects a plateau, not overfitting (training loss keeps
+    /// falling while the loss on unseen data rises).
     /// </para>
     /// <para><b>For Beginners:</b> Early stopping ends training when the model stops getting
     /// better, instead of always running a fixed number of passes, which saves time and avoids
@@ -337,6 +360,7 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
         LagOrder = other.LagOrder;
         IncludeTrend = other.IncludeTrend;
         Trend = other.Trend;
+        ConfiguredTarget = other.ConfiguredTarget;
         SeasonalPeriod = other.SeasonalPeriod;
         AutocorrelationCorrection = other.AutocorrelationCorrection;
         ModelType = other.ModelType;
