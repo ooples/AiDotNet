@@ -123,6 +123,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
                 _declaredStateRegistered = true;
                 RegisterGeneratedState(_declaredState);
                 RegisterLegacyParameterVectorReaders(_declaredState);
+                RegisterEarlierStateReaders(_declaredState);
                 RegisterState(_declaredState);
             }
             return _declaredState;
@@ -145,6 +146,12 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
             state.ReadOnlyFromLegacyPayloads(name);
         }
     }
+
+    /// <summary>Declares, for reading only, entries of earlier files that this model now keeps in another form.</summary>
+    private protected virtual void RegisterEarlierStateReaders(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+    }
+
     /// <summary>
     /// Replaces the loss this model trains against, for the models that can accept one.
     /// </summary>

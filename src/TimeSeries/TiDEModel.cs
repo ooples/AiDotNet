@@ -280,9 +280,8 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
     private static double[] Ones(int length) => Enumerable.Repeat(1.0, length).ToArray();
 
     /// <summary>Also reads the input statistics of files that hold them as tensors.</summary>
-    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    private protected override void RegisterEarlierStateReaders(AiDotNet.Models.ModelStateRegistry<T> state)
     {
-        base.RegisterState(state);
         const string means = "TiDEModel._inputMeans", stds = "TiDEModel._inputStds";
         state.Declare(means, () => Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(_windowMeans)), saved => _windowMeans = saved is null ? _windowMeans : ArimaEstimation.ToDoubles(saved.ToVector()));
         state.ReadOnlyFromLegacyPayloads(means);
