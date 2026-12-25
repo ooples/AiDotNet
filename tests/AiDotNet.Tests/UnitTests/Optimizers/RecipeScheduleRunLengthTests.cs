@@ -67,6 +67,41 @@ public class RecipeScheduleRunLengthTests
         }
     }
 
+    /// <summary>
+    /// Every recipe that declares a warmup gets one before the run's length is known, also a Noam schedule whose model width
+    /// is not known: UniAudio lost its warmup that way.
+    /// </summary>
+    [Fact]
+    public void UnknownLength_EveryDeclaredWarmupIsApplied()
+    {
+        using var network = new NeuralNetwork<double>(Architecture());
+        var without = new List<string>();
+        int warmups = 0;
+        foreach (var type in typeof(PaperOptimizerAttribute).Assembly.GetTypes())
+        {
+            foreach (PaperOptimizerAttribute recipe in type.GetCustomAttributes(typeof(PaperOptimizerAttribute), inherit: false))
+            {
+                if (recipe.WarmupSteps <= 1) continue;
+
+                // A recipe that names no optimizer only documents the model; nothing is built from it.
+                if (recipe.Optimizer == OptimizerKind.Unspecified) continue;
+
+                // Chameleon states no decay rate and builds its optimizer itself, so the factory never gets its recipe.
+                if (recipe.Schedule == LearningRateSchedulerType.Exponential && double.IsNaN(recipe.DecayRate)) continue;
+                if (PaperOptimizerFactory.CreateFromRecipe<double, Tensor<double>, Tensor<double>>(network, recipe)
+                    is not GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>> optimizer) continue;
+                warmups++;
+                var schedule = optimizer.LearningRateScheduler;
+                double first = schedule?.CurrentLearningRate ?? double.NaN;
+                for (int step = 0; step < 5; step++) schedule?.Step();
+                if (!(schedule?.CurrentLearningRate > first)) without.Add($"{type.Name} ({recipe.Schedule}, {recipe.ScheduleStepMode})");
+            }
+        }
+
+        Assert.True(warmups > 50, $"Only {warmups} recipes with a warmup were found.");
+        Assert.True(without.Count == 0, $"{without.Count} of {warmups} have no warmup: {string.Join("; ", without)}");
+    }
+
     /// <summary>Training again goes on from the step reached, on the longer schedule, without a second warmup.</summary>
     [Fact]
     public void ASecondRun_ContinuesTheSchedule()

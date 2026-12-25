@@ -1133,7 +1133,12 @@ internal static class PaperOptimizerFactory
         if (runLength <= 0 && DependsOnRunLength(recipe, warmupSteps))
         {
             bool noam = recipe.Schedule == LearningRateSchedulerType.Noam;
-            if (noam && modelDimension <= 0) return Unexpressible(recipe);
+            if (noam && modelDimension <= 0)
+            {
+                // Its peak cannot be computed, but the declared warmup still applies, up to the recipe's own rate.
+                Unexpressible(recipe);
+                noam = false;
+            }
             double peak = noam ? 1.0 / Math.Sqrt((double)modelDimension * recipe.WarmupSteps) : baseRate;
 
             // These two ramp up by themselves, so they declare no separate warmup.
