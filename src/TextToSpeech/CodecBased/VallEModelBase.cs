@@ -478,6 +478,9 @@ public abstract partial class VallEModelBase<T> : TtsModelBase<T>, ICodecTts<T>
     // ---------------------------------------------------------------- synthesis
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks>
     /// <paramref name="input"/> is the framed phoneme sequence (<see cref="PreprocessText"/>); the output is the
     /// waveform <c>[samples]</c> of the new frames.

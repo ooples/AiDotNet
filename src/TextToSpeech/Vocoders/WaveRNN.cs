@@ -53,6 +53,9 @@ namespace AiDotNet.TextToSpeech.Vocoders;
                 Source = "The paper states no optimizer (500k steps, Sec. 3.1); fatchord/WaveRNN hparams.py: Adam at 1e-4, batch 32, gradient norm clipped to 4.")]
 public partial class WaveRNN<T> : SegmentVocoderBase<T>
 {
+    /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
     private WaveRnnCore<T>? _core;
     private TacotronSpectrogram? _features;
     private Tensor<T>? _mask;

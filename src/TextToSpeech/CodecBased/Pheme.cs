@@ -593,6 +593,9 @@ public partial class Pheme<T> : TtsModelBase<T>, ITtsModel<T>
     // ---------------------------------------------------------------- synthesis
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks>
     /// <paramref name="input"/> is Pheme's framed token sequence (<see cref="PreprocessText"/>); the output is the
     /// 16 kHz waveform <c>[samples]</c>. With a voice's transcript (<see cref="TtsVoice{T}.ReferenceTokens"/>), its
