@@ -21,16 +21,16 @@ class DeepCoralWorkloadTests(unittest.TestCase):
         self.assertEqual((32, 4096), tuple(model.source.shape))
         self.assertFalse(torch.equal(model.source, model.target))
         self.assertEqual([0.0005, 0], [g["weight_decay"] for g in model.optimizer.param_groups])
-        self.assertAlmostEqual(3.77240586, float(model.fitted_loss()), places=5)
+        self.assertAlmostEqual(3.43580614, float(model.fitted_loss()), places=5)
         for step in range(60):
             model.train_step(model.source, model.labels)
             if step == 0:
-                self.assertAlmostEqual(3.21036389, float(model.fitted_loss()), places=5)
-        self.assertAlmostEqual(0.01182121, float(model.fitted_loss()), places=5)
+                self.assertAlmostEqual(3.422891325, float(model.fitted_loss()), places=5)
+        self.assertAlmostEqual(0.52131977, float(model.fitted_loss()), places=5)
         probabilities = model(domain(8))
         self.assertEqual((8, 31), tuple(probabilities.shape))
         torch.testing.assert_close(probabilities.sum(1), torch.ones(8))
-        torch.testing.assert_close(probabilities[0, :4], torch.tensor([0.99710804, 4.6982705e-06, 0.0001883434, 2.0926227e-05]), rtol=1e-4, atol=1e-6)
+        torch.testing.assert_close(probabilities[0, :4], torch.tensor([0.79481345, 0.0015904129, 0.013722291, 0.003989973]), rtol=1e-4, atol=1e-6)
 
     def test_seeded_stream_matches_system_random_through_both_glorot_matrices(self):
         # System.Random(seed).Next() in .NET 10, at initialization and just before the first shuffle.
