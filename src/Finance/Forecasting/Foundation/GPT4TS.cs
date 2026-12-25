@@ -456,8 +456,9 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
         int batch = series.Shape[0];
         if (_task == TimeSeriesFoundationModelTask.Classification)
         {
-            mean = new Vector<T>(0);
-            std = new Vector<T>(0);
+            // Nothing was normalized: a mean of zero and a scale of one.
+            mean = new Tensor<T>(new[] { batch, 1 });
+            std = Engine.TensorFullLike(mean, NumOps.One);
             return Engine.Reshape(series, new[] { batch, _contextLength * _numFeatures });
         }
 

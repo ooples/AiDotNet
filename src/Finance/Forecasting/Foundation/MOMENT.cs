@@ -730,7 +730,6 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
         var scored = RowsToSeries(hidden, _numFeatures);
         if (known is not null) scored = Engine.TensorMultiply(scored, known);
 
-        var statistics = new[] { rows.Shape[0], 1 };
         var loss = LossFunction;
         var perHiddenValue = NumOps.FromDouble((double)NumPatches / hiddenPatches);
         var shape = (int[])input._shape.Clone();
@@ -739,7 +738,7 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
             new AiDotNet.Training.TrainingObjective<T>(
                 new[]
                 {
-                    normalized, new Tensor<T>(statistics, mean), new Tensor<T>(statistics, std), scored,
+                    normalized, mean, std, scored,
                     Engine.TensorMultiply(target, scored),
                 },
                 data =>
