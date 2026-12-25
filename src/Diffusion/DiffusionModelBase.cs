@@ -303,16 +303,27 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         throw new NotSupportedException($"{GetType().Name} cannot predict noise from a timestep tensor.");
 
     /// <summary>
-    /// The optimizer a fused step trains with, built before the first step. A model with lazy layers resolves
-    /// them first with one forward outside the tape, since an empty parameter set cannot be planned.
+    /// The optimizer a fused step trains with, built before the first step. The plan trains the weights that exist when
+    /// it is built, and a lazy layer allocates its own in its first forward, so one forward outside the tape runs first.
+    /// It runs even when some weights exist: a DiT has its blocks' weights from the start but not its patch embedding or
+    /// output layer, and a plan without those trained nothing.
     /// </summary>
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? PrepareFusedDenoising(
         Tensor<T> noisySample, int[] timesteps, bool isBatched, Tensor<T> input, Tensor<T> expectedOutput)
     {
-        if (_trainingOptimizer is null && CollectTrainableParameters().Length == 0)
+        if (!_lazyWeightsAllocated)
         {
-            using var noGrad = new NoGradScope<T>();
-            PredictTrainingNoise(noisySample, timesteps, isBatched, input, expectedOutput);
+            // Not a step: it draws nothing. One element is enough, since no weight's shape depends on the batch.
+            bool single = isBatched && noisySample.Shape[0] > 1;
+            using (new NoGradScope<T>())
+            using (InferenceMode.Enter())
+            using (AiDotNet.Training.CompiledStepRandom<T>.SuppressDraws())
+            {
+                PredictTrainingNoise(single ? noisySample.Slice(0, 0, 1) : noisySample,
+                    single ? new[] { timesteps[0] } : timesteps, isBatched, input, expectedOutput);
+            }
+            InvalidateTrainableParametersCache();
+            _lazyWeightsAllocated = true;
         }
 
         return CollectTrainableParameters().Length == 0 ? null : GetOrCreateTrainingOptimizer();
@@ -447,6 +458,9 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     /// invalidate via InvalidateTrainableParametersCache.
     /// </summary>
     private Tensor<T>[]? _cachedTrainableParameters;
+
+    // Whether a forward has run since the layers were last replaced, so that every lazy layer has its weights.
+    [AiDotNet.Attributes.Scratch] private bool _lazyWeightsAllocated;
 
     // #1706: set once the noise predictor's lazy weights have been materialized OUTSIDE the
     // transient per-Generate denoise arena (see the warmup in Generate). Stops the first Generate
@@ -1962,6 +1976,12 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         Tensor<T>[]? trainedTensors = null;
         IReadOnlyList<Tensor<T>> TrainedTensors()
         {
+            // Read after the forward: a list taken before it lacks the weights a lazy layer allocated there.
+            if (!_lazyWeightsAllocated)
+            {
+                InvalidateTrainableParametersCache();
+                _lazyWeightsAllocated = true;
+            }
             trainedTensors = CollectTrainableParameters();
             if (trainedTensors.Length == 0)
             {
@@ -2716,6 +2736,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     protected void InvalidateTrainableParametersCache()
     {
         _cachedTrainableParameters = null;
+        _lazyWeightsAllocated = false;
     }
 
     private static void CollectLayerParameters(object root, List<Tensor<T>> allParams)

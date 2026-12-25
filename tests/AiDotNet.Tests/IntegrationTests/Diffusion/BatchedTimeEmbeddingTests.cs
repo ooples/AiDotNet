@@ -16,7 +16,7 @@ public class BatchedTimeEmbeddingTests
         "UNet", "UNetClassLabel", "DiT", "UViT", "FlagDiT", "VideoUNet",
     };
 
-    private static (NoisePredictorBase<double> Predictor, int[] SampleShape) Create(string name) => name switch
+    internal static (NoisePredictorBase<double> Predictor, int[] SampleShape) Create(string name) => name switch
     {
         "UNet" => (new UNetNoisePredictor<double>(inputChannels: 4, outputChannels: 4, baseChannels: 8,
             channelMultipliers: [1, 2], numResBlocks: 1, attentionResolutions: [1], contextDim: 0, numHeads: 2,
@@ -34,7 +34,7 @@ public class BatchedTimeEmbeddingTests
         "VideoUNet" => (new VideoUNetPredictor<double>(inputChannels: 2, outputChannels: 2, baseChannels: 8,
             channelMultipliers: new[] { 1 }, numResBlocks: 1, attentionResolutions: new int[0], numTemporalLayers: 1,
             contextDim: 0, numHeads: 1, supportsImageConditioning: false, inputHeight: 4, inputWidth: 4,
-            numFrames: 3, clipTokenLength: 1), [2, 3, 4, 4]),
+            numFrames: 3, clipTokenLength: 1, seed: 42), [2, 3, 4, 4]),
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
 
