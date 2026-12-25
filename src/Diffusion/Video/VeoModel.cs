@@ -115,7 +115,7 @@ namespace AiDotNet.Diffusion.Video;
 [ModelTask(ModelTask.VideoToVideo)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Veo: High-Fidelity Video Generation", "https://deepmind.google/technologies/veo/")]
+[ResearchPaper("Veo: High-Fidelity Video Generation", "https://deepmind.google/technologies/veo/")]
 public partial class VeoModel<T> : VideoDiffusionModelBase<T>
 {
     /// <inheritdoc />

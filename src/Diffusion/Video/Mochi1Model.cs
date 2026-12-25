@@ -104,7 +104,7 @@ namespace AiDotNet.Diffusion.Video;
 [ModelTask(ModelTask.TextToVideo)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Mochi 1: A New SOTA in Open-Source Video Generation", "https://github.com/genmoai/mochi")]
+[ResearchPaper("Mochi 1: A New SOTA in Open-Source Video Generation", "https://github.com/genmoai/mochi")]
 public partial class Mochi1Model<T> : VideoDiffusionModelBase<T>
 {
     /// <inheritdoc />
@@ -368,11 +368,11 @@ public partial class Mochi1Model<T> : VideoDiffusionModelBase<T>
     /// The checkpoint's noise process (genmo/mochi-1-preview (diffusers MochiPipeline): FlowMatchEulerDiscreteScheduler, a rectified flow with velocity prediction).
     /// </summary>
     private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
-        {
-            TrainTimesteps = 1000,
-            BetaStart = 0.0001,
-            BetaEnd = 0.02,
-            BetaSchedule = BetaSchedule.Linear,
-            PredictionType = DiffusionPredictionType.VPrediction
-        };
+    {
+        TrainTimesteps = 1000,
+        BetaStart = 0.0001,
+        BetaEnd = 0.02,
+        BetaSchedule = BetaSchedule.Linear,
+        PredictionType = DiffusionPredictionType.VPrediction
+    };
 }
