@@ -221,6 +221,12 @@ public static class AudioHelper<T>
 
         // Convert to tensor
         int bytesPerSample = bitsPerSample / 8;
+        if (channels <= 0 || bytesPerSample <= 0 || sampleRate <= 0)
+        {
+            throw new InvalidDataException(
+                $"Invalid WAV header: {channels} channels, {bitsPerSample} bits per sample, {sampleRate} samples per second.");
+        }
+
         int numSamples = audioData.Length / (channels * bytesPerSample);
         var tensor = new Tensor<T>(new[] { 1, channels, numSamples });
         var span = tensor.AsWritableSpan();
