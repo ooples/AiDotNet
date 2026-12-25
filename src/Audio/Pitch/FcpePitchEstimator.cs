@@ -24,7 +24,8 @@ namespace AiDotNet.Audio.Pitch;
 internal sealed class FcpePitchEstimator<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly double[,] _melBasis;
 
     public const int SampleRate = 16000, FftSize = 1024, Hop = 160;
@@ -34,7 +35,7 @@ internal sealed class FcpePitchEstimator<T>
     public FcpePitchEstimator(IEngine engine, List<LayerBase<T>> layers, int mels = 128, int hidden = 512, int layerCount = 6, int bins = 360,
         double f0Min = 32.70, double f0Max = 1975.5)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Mels = mels;
         Hidden = hidden;
         Bins = bins;

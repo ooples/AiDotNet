@@ -236,6 +236,43 @@ public class AIMPaperFidelityTests
         }
     }
 
+    /// <summary>AIM and PrivBayes refuse a declared range that has no finite width, but only for numeric columns.</summary>
+    [Theory]
+    [InlineData(double.NaN, 1.0)]
+    [InlineData(0.0, double.NaN)]
+    [InlineData(0.0, double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity, 1.0)]
+    [InlineData(-double.MaxValue, double.MaxValue)]
+    public void DeclaredRange_MustBeFinite(double low, double high)
+    {
+        var data = new Matrix<double>(24, 2);
+        for (int i = 0; i < data.Rows; i++)
+        {
+            data[i, 0] = i / 24.0;
+            data[i, 1] = i % 2;
+        }
+        var columns = new List<ColumnMetadata>
+        {
+            new("Value", ColumnDataType.Continuous, columnIndex: 0),
+            new("Group", ColumnDataType.Categorical, new[] { "0", "1" }, columnIndex: 1),
+        };
+        void FitAim(double[] lower, double[] upper) => new AIMGenerator<double>(new AIMOptions<double>
+        {
+            Seed = 1, NumIterations = 2, DomainLowerBounds = new Vector<double>(lower), DomainUpperBounds = new Vector<double>(upper),
+        }).Fit(data, columns, 1);
+        void FitPrivBayes(double[] lower, double[] upper) => new BayesianNetworkSynthGenerator<double>(new BayesianNetworkSynthOptions<double>
+        {
+            Seed = 1, DomainLowerBounds = new Vector<double>(lower), DomainUpperBounds = new Vector<double>(upper),
+        }).Fit(data, columns, 1);
+
+        foreach (var fit in new Action<double[], double[]>[] { FitAim, FitPrivBayes })
+        {
+            Assert.Contains("Column 0", Assert.Throws<ArgumentException>(() => fit([low, 0.0], [high, 0.0])).Message);
+            // The bounds of a categorical column have no meaning.
+            fit([0.0, low], [1.0, high]);
+        }
+    }
+
     /// <summary>The copy constructor copies every setting and gives the copy its own bound vectors.</summary>
     [Fact]
     public void BayesianNetworkSynthOptions_CopyConstructorCopiesEverySetting()

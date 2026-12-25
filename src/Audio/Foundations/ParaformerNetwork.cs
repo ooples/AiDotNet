@@ -87,7 +87,8 @@ internal sealed class ParaformerNetwork<T> : ILayerAliasOwner<T>
         => LayerAliasGraph.Rebind(this, previousLayers, replacementLayers);
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly ParaformerConfiguration _o;
 
     internal sealed record SanBlock(LayerNormalizationLayer<T> Norm1, DenseLayer<T> Query, DenseLayer<T> Key, DenseLayer<T> Value, DenseLayer<T> Output,
@@ -96,7 +97,7 @@ internal sealed class ParaformerNetwork<T> : ILayerAliasOwner<T>
 
     public ParaformerNetwork(IEngine engine, List<LayerBase<T>> layers, ParaformerConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _o = configuration;
         int d = _o.Width;
         if (d % _o.Heads != 0) throw new ArgumentException("The width must divide by the heads.", nameof(configuration));

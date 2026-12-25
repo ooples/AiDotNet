@@ -261,6 +261,12 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
     private IRegularization<T, TInput, TOutput> _regularization = new L2Regularization<T, TInput, TOutput>();
 
     /// <summary>
+    /// Sets another default than L2, for a method whose documented default differs. It does not count as chosen by the caller.
+    /// </summary>
+    private protected void UseDefaultRegularization(IRegularization<T, TInput, TOutput> regularization)
+        => _regularization = regularization;
+
+    /// <summary>
     /// True when a caller assigned <see cref="Regularization"/> rather than leaving the default L2. A network's own
     /// training step (<c>Train</c>, the fused compiled step) applies only an explicitly chosen regularization: the
     /// implicit default is weight decay the caller never asked for, and under Adam even a 0.01 L2 term becomes a

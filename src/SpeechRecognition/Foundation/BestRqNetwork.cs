@@ -50,7 +50,8 @@ internal sealed record BestRqConfiguration
 internal sealed class BestRqNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly BestRqConfiguration _o;
     private readonly MelSpectrogram<T> _mel;
     private readonly int _subsampledBins;
@@ -61,7 +62,7 @@ internal sealed class BestRqNetwork<T>
 
     public BestRqNetwork(IEngine engine, List<LayerBase<T>> layers, BestRqConfiguration options, Random quantizerRandom)
     {
-        _engine = engine ?? throw new ArgumentNullException(nameof(engine));
+        _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         _o = options ?? throw new ArgumentNullException(nameof(options));
         if (quantizerRandom is null) throw new ArgumentNullException(nameof(quantizerRandom));
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>

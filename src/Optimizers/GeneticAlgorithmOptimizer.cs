@@ -92,7 +92,9 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
                 modelFactory,
                 // The evolution is what fits the parameters, so by default it is scored on the training rows. Scored on the
                 // validation rows it never saw the training rows, and the validation score was one it had been fitted to.
-                fitnessCalculator ?? new MeanSquaredErrorFitnessCalculator<T, TInput, TOutput>(DataSetType.Training) { IsDefault = true });
+                fitnessCalculator ?? (FitnessCalculator is DefaultFitnessCalculator<T, TInput, TOutput>
+                    ? new MeanSquaredErrorFitnessCalculator<T, TInput, TOutput>(DataSetType.Training) { IsDefault = true }
+                    : FitnessCalculator));
 
             var parameters = _geneticAlgorithm.GetGeneticParameters();
             parameters.CrossoverOperator = "Blend";
@@ -103,7 +105,22 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
             _geneticAlgorithm = geneticAlgorithm;
         }
 
+        // HPO and early stopping must interpret the same raw scores as evolution.
+        FitnessCalculator = _geneticAlgorithm.GetFitnessCalculator();
         InitializeAdaptiveParameters();
+    }
+
+    /// <inheritdoc/>
+    internal override Action UseFitnessCalculator(IFitnessCalculator<T, TInput, TOutput> calculator)
+    {
+        var previous = _geneticAlgorithm.GetFitnessCalculator();
+        var restore = base.UseFitnessCalculator(calculator);
+        _geneticAlgorithm.SetFitnessCalculator(calculator);
+        return () =>
+        {
+            restore();
+            _geneticAlgorithm.SetFitnessCalculator(previous);
+        };
     }
 
     /// <summary>
@@ -138,6 +155,9 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
         _currentMutationRate = NumOps.FromDouble(_geneticOptions.MutationRate);
     }
 
+    /// <summary>Puts the adapted crossover and mutation rates back to the configured ones.</summary>
+    private protected override void ResetSolverState() => InitializeAdaptiveParameters();
+
     /// <summary>
     /// Performs the main optimization process using the genetic algorithm.
     /// </summary>
@@ -158,6 +178,9 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
     /// <returns>The result of the optimization process.</returns>
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
+        // First, because the rates below are the ones it puts back.
+        Random = StartRun();
+
         // Initialize genetic algorithm parameters
         var geneticParams = _geneticAlgorithm.GetGeneticParameters();
         geneticParams.PopulationSize = _geneticOptions.PopulationSize;
@@ -168,19 +191,16 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
 
         _geneticAlgorithm.ConfigureGeneticParameters(geneticParams);
 
-        Random = StartRunSeed();
-        _geneticAlgorithm.UseSeed(UsedSeed!.Value);
+        if (UsedSeed is int runSeed) _geneticAlgorithm.UseSeed(runSeed);
+        _geneticAlgorithm.BeginSearch();
 
         // Let the genetic algorithm handle the evolutionary process
         // MaxGenerations is the evolution's budget (MaxIterations, the generic optimizer cap, used to stand in for it).
-        var evolutionStats = _geneticAlgorithm.Evolve(
-            _geneticOptions.MaxGenerations,
-            inputData.XTrain,
-            inputData.YTrain,
-            inputData.XValidation,
-            inputData.YValidation,
-            // Lets an observer (a training callback, a cancelled build) stop the evolution after any generation.
+        FitnessCalculator = _geneticAlgorithm.GetFitnessCalculator();
+        // The observer (a training callback, a cancelled build) can stop the evolution after any generation.
+        var evolutionStats = _geneticAlgorithm.Evolve(_geneticOptions.MaxGenerations, inputData,
             stats => !ObserveEpoch(stats.Generation - 1, stats.BestFitness));
+        _geneticAlgorithm.EndSearch();
 
         // Convert the result to optimization result format
         var bestIndividual = _geneticAlgorithm.GetBestIndividual();
@@ -190,6 +210,7 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
         // SelectedFeatures, evaluation data, and data subsets
         var bestStepData = EvaluateSolution(model, inputData);
         bestStepData.FitnessScore = bestIndividual.GetFitness();
+        TakeScoresAsTheyAre();
 
         // Transfer fitness history and iteration count from the genetic algorithm
         FitnessList.Clear();

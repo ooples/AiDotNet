@@ -210,7 +210,8 @@ internal sealed record UninextHeadConfiguration(int TextDim, int FusionDim, int 
 /// </remarks>
 internal sealed class MaskDinoNetwork<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<ILayer<T>> _heads;
     private readonly List<LayerBase<T>> _builtBackboneLayers;
     private readonly PromptRetrievalHead<T>[] _retrieval = Array.Empty<PromptRetrievalHead<T>>();
@@ -225,7 +226,7 @@ internal sealed class MaskDinoNetwork<T>
     public MaskDinoNetwork(IEngine engine, List<LayerBase<T>> layers, MaskDinoNetworkConfiguration configuration, Random random,
         Tensor<T>? classEmbeddings = null, IMultiScaleBackbone<T>? suppliedBackbone = null)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         int d = configuration.Dim;
         if (d % configuration.DecoderHeads != 0 || d % configuration.Pixel.EncoderHeads != 0)

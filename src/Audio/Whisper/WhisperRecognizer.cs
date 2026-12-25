@@ -11,7 +11,8 @@ namespace AiDotNet.Audio.Whisper;
 internal sealed class WhisperRecognizer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     private readonly IWhisperNetwork<T> _model;
 
@@ -25,7 +26,7 @@ internal sealed class WhisperRecognizer<T>
     public WhisperRecognizer(IEngine engine, IWhisperNetwork<T> model, int seed, bool translateToEnglish = false, int beamSize = 1,
         int? sampleLength = null)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _model = model;
         Transcriber = new OpenAiWhisperTranscriber<T>(engine, model) { TranslateToEnglish = translateToEnglish, BeamSize = beamSize, SampleLength = sampleLength };
         Seed = seed;

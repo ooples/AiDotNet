@@ -208,6 +208,7 @@ public class TapePathAlgorithmFidelityTests
                 InitialLearningRate = Lr,
                 Rho = 2.0,
                 UseAdaptiveLearningRate = false,
+                Regularization = new L2Regularization<double, Matrix<double>, Vector<double>>(),
             });
 
         var p = new Vector<double>(new[] { 0.7 });

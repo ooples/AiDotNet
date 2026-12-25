@@ -1,249 +1,258 @@
+using AiDotNet.Enums;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
-/// Configuration options for FT-Transformer, a Feature Tokenizer + Transformer for tabular data.
+/// Settings of the FT-Transformer, a transformer that treats every column of a table as a token.
 /// </summary>
 /// <typeparam name="T">The numeric type.</typeparam>
 /// <remarks>
 /// <para>
-/// FT-Transformer applies the transformer architecture to tabular data by treating each feature
-/// as a token. It tokenizes numerical and categorical features into embeddings and processes
-/// them with standard transformer encoder layers.
+/// Reference: Gorishniy et al. 2021, "Revisiting Deep Learning Models for Tabular Data". The defaults are those of the
+/// authors' <c>rtdl_revisiting_models</c> package for its three-block model.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> FT-Transformer is a way to use the powerful Transformer architecture
-/// (the technology behind ChatGPT) on traditional tabular data like spreadsheets.
-///
-/// Key concepts:
-/// - **Feature Tokenization**: Each column in your data becomes a "token" (like words in text)
-/// - **[CLS] Token**: A special token added to aggregate information for the final prediction
-/// - **Self-Attention**: Allows the model to learn relationships between different features
-/// - **No Manual Feature Engineering**: The model learns which features interact automatically
-///
-/// Advantages:
-/// - Captures complex feature interactions through attention
-/// - Works well with both numerical and categorical features
-/// - Often outperforms gradient boosting on larger datasets
-/// - Provides attention weights for interpretability
-///
-/// Example usage:
-/// <code>
-/// var options = new FTTransformerOptions&lt;double&gt;
-/// {
-///     EmbeddingDimension = 192,
-///     NumHeads = 8,
-///     NumLayers = 3,
-///     FeedForwardMultiplier = 4
-/// };
-/// var model = new FTTransformerClassifier&lt;double&gt;(numFeatures: 10, numClasses: 3, options);
-/// </code>
-/// </para>
-/// <para>
-/// Reference: "Revisiting Deep Learning Models for Tabular Data" (Gorishniy et al., NeurIPS 2021)
+/// <b>For Beginners:</b> Each column becomes a vector, and attention lets the columns look at each other. The defaults work
+/// for most tables. For a larger or smaller model the authors change these together:
+/// <list type="table">
+/// <listheader><term>NumLayers</term><description>EmbeddingDimension, AttentionDropoutRate, FeedForwardDropoutRate</description></listheader>
+/// <item><term>1</term><description>96, 0.1, 0.0</description></item>
+/// <item><term>2</term><description>128, 0.15, 0.05</description></item>
+/// <item><term>3</term><description>192, 0.2, 0.1</description></item>
+/// <item><term>4</term><description>256, 0.25, 0.15</description></item>
+/// <item><term>5</term><description>320, 0.3, 0.2</description></item>
+/// <item><term>6</term><description>384, 0.35, 0.25</description></item>
+/// </list>
 /// </para>
 /// </remarks>
-public class FTTransformerOptions<T> : RiskModelOptions<T>
+public class FTTransformerOptions<T> : TabularNetworkOptions
 {
-    /// <summary>
-    /// Gets or sets the embedding dimension for feature tokens.
-    /// </summary>
-    /// <value>The embedding dimension, defaulting to 192.</value>
+    /// <summary>Initializes the settings with the authors' defaults.</summary>
+    public FTTransformerOptions()
+    {
+        // The authors train without gradient clipping.
+        MaxGradNorm = 0.0;
+    }
+
+    /// <summary>Copies every setting of another instance.</summary>
+    /// <param name="other">The settings to copy.</param>
+    public FTTransformerOptions(FTTransformerOptions<T> other) : base(other)
+    {
+        EmbeddingDimension = other.EmbeddingDimension;
+        NumHeads = other.NumHeads;
+        NumLayers = other.NumLayers;
+        FeedForwardMultiplier = other.FeedForwardMultiplier;
+        FeedForwardActivation = other.FeedForwardActivation;
+        AttentionDropoutRate = other.AttentionDropoutRate;
+        FeedForwardDropoutRate = other.FeedForwardDropoutRate;
+        ResidualDropoutRate = other.ResidualDropoutRate;
+        UsePreLayerNorm = other.UsePreLayerNorm;
+        LayerNormEpsilon = other.LayerNormEpsilon;
+        EmbeddingInitScale = other.EmbeddingInitScale;
+        UseNumericalBias = other.UseNumericalBias;
+        UseCategoricalBias = other.UseCategoricalBias;
+        KeyValueCompressionRatio = other.KeyValueCompressionRatio;
+        ShareKeyValueCompression = other.ShareKeyValueCompression;
+        LearningRate = other.LearningRate;
+        WeightDecay = other.WeightDecay;
+    }
+
+    /// <summary>Gets or sets the width of a column's token; a multiple of <see cref="NumHeads"/>.</summary>
+    /// <value>Defaults to 192.</value>
     /// <remarks>
-    /// <para>
-    /// This determines the size of the embedding vector for each feature token.
-    /// Must be divisible by NumHeads.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> The embedding dimension is how much information each feature
-    /// can carry after being converted to a vector.
-    ///
-    /// Common values: 64, 128, 192, 256, 384
-    /// - Small datasets (&lt;10K rows): 64-128
-    /// - Medium datasets (10K-100K): 128-256
-    /// - Large datasets (&gt;100K): 192-384
-    ///
-    /// Must be divisible by the number of attention heads.
-    /// </para>
+    /// <para><b>For Beginners:</b> The transformer represents each column by this many numbers. The default width
+    /// splits evenly across eight heads, giving 24 numbers per head.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(192, Source = "Gorishniy et al. 2021, 'Revisiting Deep Learning Models for Tabular Data', default FT-Transformer (rtdl make_default)")]
     public int EmbeddingDimension { get; set; } = 192;
 
-    /// <summary>
-    /// Gets or sets the number of attention heads.
-    /// </summary>
-    /// <value>The number of attention heads, defaulting to 8.</value>
+    /// <summary>Gets or sets the number of attention heads, each of which can follow a different relation between columns.</summary>
+    /// <value>Defaults to 8.</value>
     /// <remarks>
-    /// <para>
-    /// Multi-head attention allows the model to jointly attend to information
-    /// from different representation subspaces at different positions.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> Attention heads are like different "experts" that look
-    /// at the relationships between features from different perspectives.
-    ///
-    /// - More heads: Can capture more diverse relationships (but EmbeddingDimension must be divisible by NumHeads)
-    /// - Common values: 4, 6, 8, 12
-    ///
-    /// For example, one head might focus on correlations between age and income,
-    /// while another focuses on geographic features.
-    /// </para>
+    /// <para><b>For Beginners:</b> Each head looks for its own relationships among the columns. Increasing the
+    /// head count splits the same token width into smaller parts.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(8, Source = "Gorishniy et al. 2021, 'Revisiting Deep Learning Models for Tabular Data', default FT-Transformer (rtdl make_default)")]
     public int NumHeads { get; set; } = 8;
 
-    /// <summary>
-    /// Gets or sets the number of transformer encoder layers.
-    /// </summary>
-    /// <value>The number of layers, defaulting to 3.</value>
+    /// <summary>Gets or sets the number of transformer blocks.</summary>
+    /// <value>Defaults to 3.</value>
     /// <remarks>
-    /// <para>
-    /// More layers allow the model to learn more complex feature interactions,
-    /// but increase computation and risk of overfitting.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> Each layer processes the features again, allowing
-    /// the model to build up more complex understanding.
-    ///
-    /// - 2-3 layers: Good starting point for most datasets
-    /// - 4-6 layers: For very complex feature interactions
-    /// - More layers: Risk overfitting on smaller datasets
-    ///
-    /// Start with 3 layers and increase if underfitting.
-    /// </para>
+    /// <para><b>For Beginners:</b> Each block gives columns another chance to exchange information. Start with
+    /// three and try fewer if training is slow or the model memorizes the data.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(3, Source = "Gorishniy et al. 2021, 'Revisiting Deep Learning Models for Tabular Data', default FT-Transformer (rtdl make_default)")]
     public int NumLayers { get; set; } = 3;
 
     /// <summary>
-    /// Gets or sets the feed-forward network dimension multiplier.
+    /// Gets or sets the feed-forward width after the activation as a multiple of <see cref="EmbeddingDimension"/>.
     /// </summary>
-    /// <value>The multiplier, defaulting to 4.</value>
+    /// <value>Defaults to 4/3, the authors' value for ReGLU. Use 2 for about the same size with ReLU or GELU.</value>
     /// <remarks>
-    /// <para>
-    /// The feed-forward network dimension is EmbeddingDimension * FeedForwardMultiplier.
-    /// A value of 4 is standard in transformer architectures.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This controls the "width" of the internal processing
-    /// in each transformer layer.
-    ///
-    /// FeedForwardDim = EmbeddingDimension × FeedForwardMultiplier
-    ///
-    /// - Standard value: 4 (from original Transformer paper)
-    /// - Lower (2-3): Faster but less capacity
-    /// - Higher (6-8): More capacity but slower
-    /// </para>
+    /// <para><b>For Beginners:</b> This factor scales the hidden width inside each block. For example, a
+    /// multiplier of 2 with 192 numbers per token gives 384 hidden values.</para>
     /// </remarks>
-    public int FeedForwardMultiplier { get; set; } = 4;
+    [AiDotNet.Attributes.PaperDefault(4.0 / 3.0, Source = "Gorishniy et al. 2021, 'Revisiting Deep Learning Models for Tabular Data', default FT-Transformer (rtdl make_default)")]
+    public double FeedForwardMultiplier { get; set; } = 4.0 / 3.0;
 
-    /// <summary>
-    /// Gets the feed-forward network dimension.
-    /// </summary>
-    /// <value>EmbeddingDimension times FeedForwardMultiplier.</value>
-    public int FeedForwardDimension => EmbeddingDimension * FeedForwardMultiplier;
-
-    /// <summary>
-    /// Gets or sets the dropout rate for attention and feed-forward layers.
-    /// </summary>
-    /// <value>The dropout rate, defaulting to 0.1.</value>
+    /// <summary>Gets the feed-forward width after the activation.</summary>
+    /// <value>The product of <see cref="EmbeddingDimension"/> and <see cref="FeedForwardMultiplier"/>,
+    /// rounded down to a whole number. The default width is 256.</value>
     /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Dropout randomly turns off parts of the network during
-    /// training to prevent overfitting.
-    ///
-    /// - 0.0: No dropout (may overfit)
-    /// - 0.1: Light dropout (good default)
-    /// - 0.2-0.3: Heavier dropout for small datasets
-    /// </para>
+    /// <para><b>For Beginners:</b> This width is calculated for you. Change the token width or multiplier to
+    /// adjust it. Gated activations first produce twice this many values and combine them in pairs.</para>
     /// </remarks>
-    public double DropoutRate { get; set; } = 0.1;
+    public int FeedForwardDimension => (int)(EmbeddingDimension * FeedForwardMultiplier);
+
+    /// <summary>Gets or sets the activation of the feed-forward network.</summary>
+    /// <value>Defaults to ReGLU.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> ReGLU and GEGLU use one part of the layer output to control how much of the
+    /// other part passes through. ReLU and GELU act on each value directly.</para>
+    /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(TabularFeedForwardActivation.ReGLU, Source = "Gorishniy et al. 2021, 'Revisiting Deep Learning Models for Tabular Data', default FT-Transformer (rtdl make_default)")]
+    public TabularFeedForwardActivation FeedForwardActivation { get; set; } = TabularFeedForwardActivation.ReGLU;
+
+    /// <summary>Gets or sets the dropout on the attention weights.</summary>
+    /// <value>Defaults to 0.2.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> At 0.2 the model randomly drops about a fifth of the attention weights during
+    /// training, encouraging it to use several relationships. Zero disables this step.</para>
+    /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(0.2, Source = "Gorishniy et al. 2021, 'Revisiting Deep Learning Models for Tabular Data', default FT-Transformer (rtdl make_default)")]
+    public double AttentionDropoutRate { get; set; } = 0.2;
+
+    /// <summary>Gets or sets the dropout after the feed-forward activation.</summary>
+    /// <value>Defaults to 0.1.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> This temporarily hides a fraction of the hidden values inside each block
+    /// during training. Smaller rates keep more information on each step.</para>
+    /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(0.1, Source = "Gorishniy et al. 2021, 'Revisiting Deep Learning Models for Tabular Data', default FT-Transformer (rtdl make_default)")]
+    public double FeedForwardDropoutRate { get; set; } = 0.1;
+
+    /// <summary>Gets or sets the dropout on what each part of a block adds to its input.</summary>
+    /// <value>Defaults to 0.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Each block adds a correction to what it received. This rate drops part of that
+    /// correction during training while preserving the direct input path.</para>
+    /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(0.0, Source = "Gorishniy et al. 2021, 'Revisiting Deep Learning Models for Tabular Data', default FT-Transformer (rtdl make_default)")]
+    public double ResidualDropoutRate { get; set; }
 
     /// <summary>
-    /// Gets or sets whether to use layer normalization before attention (Pre-LN) or after (Post-LN).
+    /// Gets or sets whether a block normalizes what each part reads (true) or its sum with the input (false).
     /// </summary>
-    /// <value>True to use Pre-LN; false for Post-LN. Defaults to true.</value>
+    /// <value>Defaults to true. The first block then has no attention norm, which the authors call crucial.</value>
     /// <remarks>
-    /// <para>
-    /// Pre-LN (layer norm before attention) tends to be more stable during training.
-    /// This is the recommended setting and was used in the original FT-Transformer.
-    /// </para>
+    /// <para><b>For Beginners:</b> Normalization keeps the features on similar scales. The default applies it
+    /// before each operation and skips it before the first attention step.</para>
     /// </remarks>
     public bool UsePreLayerNorm { get; set; } = true;
 
-    /// <summary>
-    /// Gets or sets the epsilon value for layer normalization numerical stability.
-    /// </summary>
-    /// <value>The epsilon value, defaulting to 1e-6.</value>
-    public double LayerNormEpsilon { get; set; } = 1e-6;
+    /// <summary>Gets or sets the epsilon of every layer norm.</summary>
+    /// <value>Defaults to 1e-5, PyTorch's value.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> This small positive number keeps normalization stable when the features have
+    /// almost identical values.</para>
+    /// </remarks>
+    public double LayerNormEpsilon { get; set; } = 1e-5;
 
     /// <summary>
-    /// Gets or sets the initialization scale multiplier for feature-token embeddings (Gorishniy et al. 2021 §3.1:
-    /// unit scale <c>1.0</c> initializes weights, biases and [CLS] uniformly in <c>[-1/sqrt(d), 1/sqrt(d)]</c>).
+    /// Gets or sets the scale of the initial tokens, which are uniform in <c>[-s/sqrt(d), s/sqrt(d)]</c>.
     /// </summary>
-    /// <value>The embedding initialization scale multiplier, defaulting to 1.0.</value>
+    /// <value>Defaults to 1.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> This sets the spread of the starting token values. Doubling the scale doubles
+    /// the range of possible starting values.</para>
+    /// </remarks>
     public double EmbeddingInitScale { get; set; } = 1.0;
 
-    /// <summary>
-    /// Gets or sets whether to use a bias term in the numerical feature embedding.
-    /// </summary>
-    /// <value>True to use bias; false otherwise. Defaults to true.</value>
+    /// <summary>Gets or sets whether each numeric column adds a trainable vector of its own.</summary>
+    /// <value>Defaults to true.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A numeric value of zero produces only this column's learned offset. The offset
+    /// can help the model tell which column a zero came from.</para>
+    /// </remarks>
     public bool UseNumericalBias { get; set; } = true;
 
-    /// <summary>
-    /// Gets or sets the categorical feature cardinalities (number of unique values per categorical feature).
-    /// </summary>
-    /// <value>An array of cardinalities for each categorical feature, or null if no categorical features.</value>
+    /// <summary>Gets or sets whether each categorical column adds a trainable vector of its own.</summary>
+    /// <value>Defaults to true.</value>
     /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> If you have categorical features (like "red", "green", "blue"),
-    /// specify how many unique values each one has.
-    ///
-    /// Example: If you have two categorical features:
-    /// - Color with 3 values: red, green, blue
-    /// - Size with 4 values: XS, S, M, L
-    /// Then: CategoricalCardinalities = [3, 4]
-    ///
-    /// Leave null or empty if all features are numerical.
-    /// </para>
+    /// <para><b>For Beginners:</b> This adds a shared offset to all categories of the same column. For example,
+    /// every colour can share a signal identifying the colour column.</para>
     /// </remarks>
-    public int[]? CategoricalCardinalities { get; set; }
+    public bool UseCategoricalBias { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the weight decay (L2 regularization) coefficient.
+    /// Gets or sets the share of tokens the attention's keys and values are compressed to (Linformer), between 0 and 1.
     /// </summary>
-    /// <value>The weight decay, defaulting to 1e-5.</value>
+    /// <value>Defaults to null, no compression. It saves time and memory on tables with hundreds of columns.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> On wide tables, a ratio of 0.5 lets each column attend to about half as many
+    /// summaries. Choose a fraction strictly between zero and one, or leave it unset to keep every token.</para>
+    /// </remarks>
+    public double? KeyValueCompressionRatio { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether keys and values share one compression matrix when <see cref="KeyValueCompressionRatio"/> is set.
+    /// </summary>
+    /// <value>Defaults to false, the authors' "headwise" sharing; true is their "key-value" sharing.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> With compression enabled, sharing lets the same weights combine the columns
+    /// for both matching and reading information. It reduces the number of learned weights.</para>
+    /// </remarks>
+    public bool ShareKeyValueCompression { get; set; }
+
+    /// <summary>Gets or sets the learning rate of the default AdamW optimizer.</summary>
+    /// <value>Defaults to 1e-4.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> This controls how much the optimizer can change the weights on each step. A
+    /// smaller positive value can make unstable training smoother.</para>
+    /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(1e-4, Source = "Gorishniy et al. 2021, 'Revisiting Deep Learning Models for Tabular Data', default FT-Transformer (rtdl make_default)")]
+    public double LearningRate { get; set; } = 1e-4;
+
+    /// <summary>
+    /// Gets or sets the weight decay of the default AdamW optimizer. The tokens, the biases and
+    /// the norms of the blocks are never decayed.
+    /// </summary>
+    /// <value>Defaults to 1e-5.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A positive value gently shrinks eligible weights during training. This may
+    /// reduce overfitting. Zero switches off weight decay.</para>
+    /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(1e-5, Source = "Gorishniy et al. 2021, 'Revisiting Deep Learning Models for Tabular Data', default FT-Transformer (rtdl make_default)")]
     public double WeightDecay { get; set; } = 1e-5;
 
-    /// <summary>
-    /// Gets or sets whether to use ReGLU activation in the feed-forward network.
-    /// </summary>
-    /// <value>True to use ReGLU; false to use standard GELU. Defaults to true.</value>
-    /// <remarks>
-    /// <para>
-    /// ReGLU (Rectified Gated Linear Unit) often improves transformer performance
-    /// on tabular data. It multiplies the output of a ReLU with a linear gating mechanism.
-    /// </para>
-    /// </remarks>
-    public bool UseReGLU { get; set; } = true;
-
-    /// <summary>
-    /// Creates a copy of the options.
-    /// </summary>
-    /// <returns>A new FTTransformerOptions&lt;double&gt; instance with the same values.</returns>
-    public FTTransformerOptions<T> Clone()
+    /// <inheritdoc/>
+    public override void Validate(int columnCount)
     {
-        return new FTTransformerOptions<T>
-        {
-            EmbeddingDimension = EmbeddingDimension,
-            NumHeads = NumHeads,
-            NumLayers = NumLayers,
-            FeedForwardMultiplier = FeedForwardMultiplier,
-            DropoutRate = DropoutRate,
-            UsePreLayerNorm = UsePreLayerNorm,
-            LayerNormEpsilon = LayerNormEpsilon,
-            EmbeddingInitScale = EmbeddingInitScale,
-            UseNumericalBias = UseNumericalBias,
-            CategoricalCardinalities = CategoricalCardinalities?.ToArray(),
-            WeightDecay = WeightDecay,
-            UseReGLU = UseReGLU,
-            MaxGradNorm = MaxGradNorm
-        };
+        base.Validate(columnCount);
+        Require(EmbeddingDimension, nameof(EmbeddingDimension));
+        Require(NumHeads, nameof(NumHeads));
+        Require(NumLayers, nameof(NumLayers));
+        if (EmbeddingDimension % NumHeads != 0)
+            throw new ArgumentException($"EmbeddingDimension ({EmbeddingDimension}) must be divisible by NumHeads ({NumHeads}).");
+        Require(FeedForwardMultiplier, nameof(FeedForwardMultiplier));
+        if (!Enum.IsDefined(typeof(TabularFeedForwardActivation), FeedForwardActivation))
+            throw new ArgumentOutOfRangeException(nameof(FeedForwardActivation), FeedForwardActivation,
+                "Choose a defined tabular feed-forward activation.");
+        Require(FeedForwardDimension, nameof(FeedForwardDimension));
+        RequireRate(AttentionDropoutRate, nameof(AttentionDropoutRate));
+        RequireRate(FeedForwardDropoutRate, nameof(FeedForwardDropoutRate));
+        RequireRate(ResidualDropoutRate, nameof(ResidualDropoutRate));
+        Require(LayerNormEpsilon, nameof(LayerNormEpsilon));
+        Require(EmbeddingInitScale, nameof(EmbeddingInitScale));
+        Require(LearningRate, nameof(LearningRate));
+        RequireNonNegative(WeightDecay, nameof(WeightDecay));
+        if (KeyValueCompressionRatio is double ratio && !(ratio > 0 && ratio < 1))
+            throw new ArgumentException($"KeyValueCompressionRatio is {ratio}, but it must be between 0 and 1, or null for no compression.");
+        if (ShareKeyValueCompression && KeyValueCompressionRatio is null)
+            throw new ArgumentException("ShareKeyValueCompression needs KeyValueCompressionRatio to be set.");
     }
+
+    /// <summary>Creates a copy of the settings.</summary>
+    /// <returns>A new instance with the same values.</returns>
+    public FTTransformerOptions<T> Clone() => new(this);
 }

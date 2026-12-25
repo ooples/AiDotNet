@@ -90,6 +90,8 @@ public partial class ParticleSwarmOptimizer<T, TInput, TOutput> : OptimizerBase<
     /// <returns>An optimization result containing the best solution found and associated metrics.</returns>
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
+        Random = StartRun();
+        InitializeAdaptiveParameters();
         // Initialize particles using InitializeRandomSolution
         var swarm = new List<IFullModel<T, TInput, TOutput>>();
         for (int i = 0; i < _psoOptions.SwarmSize; i++)
