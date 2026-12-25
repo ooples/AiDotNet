@@ -768,7 +768,7 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
     private Tensor<T> DrawHiddenPatches(int rows, int count, out Tensor<T> visible)
     {
         // With a seed the masks are reproducible but still differ from step to step.
-        var random = _options.Seed is int seed
+        var random = (_options.Seed ?? UsedSeed) is int seed
             ? RandomHelper.CreateSeededRandom(unchecked(seed + _maskDraws++))
             : RandomHelper.CreateSecureRandom();
         var hidden = new Tensor<T>(new[] { rows, _contextLength });

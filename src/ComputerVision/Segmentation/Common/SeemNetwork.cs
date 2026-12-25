@@ -195,7 +195,8 @@ internal sealed record SeemConfiguration
 internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     /// <inheritdoc />
     public void RebindLayerAliases(IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> previousLayers, IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> replacementLayers)
@@ -229,7 +230,7 @@ internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
         if (c.ConvDim % 2 != 0 || c.HiddenDim % 2 != 0) throw new ArgumentException("Sine positions need even widths.", nameof(configuration));
         if (c.Queries < c.SpatialQueries || c.SpatialQueries < 1 || c.DecoderLayers < 1 || c.EncoderLayers < 0 || c.Classes < 1)
             throw new ArgumentException("The decoder needs at least one layer, the spatial queries and one class.", nameof(configuration));
-        _engine = engine;
+        _constructionEngine = engine;
         LayerBase<T> Own(LayerBase<T> layer)
         {
             layers.Add(layer);

@@ -38,11 +38,12 @@ internal sealed record KaniSpeakerEmbedderConfiguration
 internal sealed class KaniSpeakerEmbedder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public KaniSpeakerEmbedder(IEngine engine, List<LayerBase<T>> layers, KaniSpeakerEmbedderConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         WavLm = new WavLmNetwork<T>(engine, layers, configuration.WavLm);
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>

@@ -195,6 +195,15 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
     /// </summary>
     private static ITimeSeriesModel<T> CreateErrorModel(TimeSeriesRegressionOptions<T> options)
     {
+        // The design already holds the linear trend. An error model with a trend of its own would fit it twice, so it gets
+        // what Trend = Auto with IncludeTrend gives it.
+        if (options.Trend == AutoRegressiveTrend.ConstantAndLinear)
+        {
+            options = TimeSeriesRegressionOptions<T>.CopyForModel(options);
+            options.Trend = AutoRegressiveTrend.Auto;
+            options.IncludeTrend = true;
+        }
+
         var model = TimeSeriesModelFactory<T, Matrix<T>, Vector<T>>.CreateModel(options.ModelType, options);
         if (model is AiDotNet.TimeSeries.TimeSeriesModelBase<T> component) component.IsCombinedComponent = true;
         return model;

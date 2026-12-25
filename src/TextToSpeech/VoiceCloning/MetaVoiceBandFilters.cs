@@ -6,14 +6,15 @@ namespace AiDotNet.TextToSpeech.VoiceCloning;
 /// Replicate padding and telescoping low-pass differences preserve the complete input.</summary>
 internal sealed class MetaVoiceBandFilters<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private Tensor<T> _filters;
     private readonly int _bands, _half;
 
     public MetaVoiceBandFilters(IEngine engine, int bands = 32, int sampleRate = 24000)
     {
         if (bands < 2 || sampleRate <= 0) throw new ArgumentOutOfRangeException(nameof(bands));
-        _engine = engine; _bands = bands;
+        _constructionEngine = engine; _bands = bands;
         double highMel = 2595 * Math.Log10(1 + sampleRate / 1400.0);
         var cutoffs = Enumerable.Range(1, bands - 1)
             .Select(i => 700 * (Math.Pow(10, highMel * i / bands / 2595) - 1) / sampleRate).ToArray();

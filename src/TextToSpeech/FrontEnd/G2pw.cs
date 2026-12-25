@@ -46,11 +46,12 @@ internal sealed record G2pwConfiguration
 internal sealed class G2pwModel<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public G2pwModel(IEngine engine, List<LayerBase<T>> layers, G2pwConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         Bert = new BertNetwork<T>(engine, layers, c.Bert);

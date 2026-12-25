@@ -67,6 +67,7 @@ public class RecurrentConsumerDispatchTests
             int b = q.Shape[0], steps = q.Shape[1], width = q.Shape[2], d = width / heads, hb = b * heads;
             var ops = MathHelper.GetNumericOperations<T>();
             var state = new Tensor<T>(new[] { hb, d, d }); var norm = new Tensor<T>(new[] { hb, d, 1 });
+            var stabilizer = new Tensor<T>(new[] { hb, 1, 1 });
             var outputs = new List<Tensor<T>>();
             for (int t = 0; t < steps; t++)
             {
@@ -75,8 +76,11 @@ public class RecurrentConsumerDispatchTests
                 var qc = Col(q); var kc = TensorMultiplyScalar(Col(k), ops.FromDouble(1 / Math.Sqrt(d))); var vc = Col(v);
                 state = TensorAdd(TensorMultiply(state, Gate(fg)), TensorMultiply(BatchMatMul(vc, TensorPermute(kc, new[] { 0, 2, 1 })), Gate(ig)));
                 norm = TensorAdd(TensorMultiply(norm, Gate(fg)), TensorMultiply(kc, Gate(ig)));
-                var denom = TensorMax(TensorAbs(BatchMatMul(TensorPermute(norm, new[] { 0, 2, 1 }), qc)),
-                    Tensor<T>.CreateDefault(new[] { hb, 1, 1 }, ops.One));
+                // The official parallel_stabilized_simple divides by max(|n~ q|, exp(-m)) + 1e-6 on states scaled by exp(-m),
+                // m_t = max(m_{t-1} + log f_t, log i_t). On these unscaled states that is max(|n q|, 1) + 1e-6 exp(m_t).
+                stabilizer = TensorMax(TensorMultiply(stabilizer, Gate(fg)), Gate(ig));
+                var denom = TensorAdd(TensorMax(TensorAbs(BatchMatMul(TensorPermute(norm, new[] { 0, 2, 1 }), qc)),
+                    Tensor<T>.CreateDefault(new[] { hb, 1, 1 }, ops.One)), TensorMultiplyScalar(stabilizer, ops.FromDouble(1e-6)));
                 var h = TensorDivide(TensorMultiply(BatchMatMul(state, qc), Gate(og)), TensorTile(denom, new[] { 1, d, 1 }));
                 outputs.Add(Reshape(h, new[] { b, 1, width }));
             }

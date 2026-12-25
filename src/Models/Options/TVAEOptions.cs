@@ -55,7 +55,6 @@ public class TVAEOptions<T> : SyntheticDataGeneratorOptions<T>
 
         MaxGradNorm = other.MaxGradNorm;
         Seed = other.Seed;
-        EncoderLayerCount = other.EncoderLayerCount;
         NumFeatures = other.NumFeatures;
         ConfidenceLevel = other.ConfidenceLevel;
         TimeHorizon = other.TimeHorizon;

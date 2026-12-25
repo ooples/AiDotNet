@@ -197,7 +197,7 @@ public partial class ODISE<T> : ODISESegmentation<T>
     private static ODISESegmentationOptions SegmentationOptions(ODISEOptions o) => new()
     {
         NumClasses = o.NumClasses, Seed = o.Seed, DropRate = o.DropRate, MaxGradNorm = o.MaxGradNorm,
-        EncoderLayerCount = o.EncoderLayerCount, IgnoreIndex = o.IgnoreIndex, ClassNames = o.ClassNames?.ToArray(),
+        IgnoreIndex = o.IgnoreIndex, ClassNames = o.ClassNames?.ToArray(),
         NumQueries = o.NumQueries, HiddenDimension = o.PixelEmbeddingDimension, DecoderLayers = o.NumDecoderLayers,
         DecoderFeedForwardDimension = o.FeedForwardDimension,
     };

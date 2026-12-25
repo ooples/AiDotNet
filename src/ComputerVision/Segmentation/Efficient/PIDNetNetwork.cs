@@ -63,7 +63,8 @@ internal sealed class PIDNetNetwork<T> : ILayerAliasOwner<T>
     public void RebindLayerAliases(IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> previousLayers, IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> replacementLayers)
         => LayerAliasGraph.RebindFixedGraph(this, previousLayers, replacementLayers, "PIDNet");
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<ConvolutionalLayer<T>> _convolutions = new();
     private readonly List<BatchNormalizationLayer<T>> _norms = new();
 
@@ -91,7 +92,7 @@ internal sealed class PIDNetNetwork<T> : ILayerAliasOwner<T>
         var c = configuration;
         if (c.Channels <= 0 || c.Classes <= 0 || c.Planes <= 0 || c.M <= 0 || c.N <= 0 || c.PpmPlanes <= 0 || c.HeadPlanes <= 0)
             throw new ArgumentOutOfRangeException(nameof(configuration), "Every PIDNet width and depth must be positive.");
-        _engine = engine;
+        _constructionEngine = engine;
         int p = c.Planes;
 
         _stem1 = Conv(layers, c.Channels, p, 3, stride: 2, bias: true);

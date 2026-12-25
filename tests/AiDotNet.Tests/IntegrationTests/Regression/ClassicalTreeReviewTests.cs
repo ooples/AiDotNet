@@ -3,11 +3,16 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Classification.Boosting;
+using AiDotNet.Deployment.Export;
+using AiDotNet.Deployment.Export.Onnx;
+using AiDotNet.Deployment.Mobile.CoreML;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TreeBoosting;
+using Microsoft.ML.OnnxRuntime;
+using Microsoft.ML.OnnxRuntime.Tensors;
 using Xunit;
 
 namespace AiDotNet.Tests.IntegrationTests.Regression;
@@ -134,7 +139,7 @@ public class ClassicalTreeReviewTests
             NumberOfIterations = 1, MinSamplesLeaf = 1
         });
         model.Train(new Matrix<long>(2, 1), new Vector<long>(labels));
-        Assert.Equal(labels, model.ClassLabels!.ToArray());
+        Assert.Equal(labels, model.ClassLabels?.ToArray());
     }
 
     [Theory]
@@ -186,5 +191,66 @@ public class ClassicalTreeReviewTests
         Assert.Equal(0.0, SoftSplit.LeftWeight(1, 1, 0, false));
         Assert.Equal(1.0, SoftSplit.LeftWeight(1, 1, 0, false, inclusive: true));
         Assert.Equal(1.0, SoftSplit.LeftWeight(double.PositiveInfinity, double.PositiveInfinity, 1, false, inclusive: true));
+    }
+
+    /// <summary>The limits from growing the tree lie between -1 and 1 for this loss, whatever the scale of the targets.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public void MedianRenewalWithAConstraintFollowsLargeTargets(int direction)
+    {
+        const int rows = 400;
+        var x = new Matrix<double>(rows, 1);
+        var y = new Vector<double>(rows);
+        for (int i = 0; i < rows; i++)
+        {
+            x[i, 0] = i;
+            y[i] = direction * 1000.0 * (i / 50);
+        }
+
+        var model = new HistGradientBoostingRegression<double>(new HistGradientBoostingOptions
+        {
+            Loss = HistGradientBoostingLoss.AbsoluteError, MonotonicConstraints = new[] { direction },
+        });
+        model.Train(x, y);
+        double[] predictions = model.Predict(x).ToArray();
+        for (int i = 1; i < rows; i++) Assert.True(direction * (predictions[i] - predictions[i - 1]) >= -1e-9, $"row {i}");
+        Assert.True(predictions.Select((value, i) => Math.Abs(value - y[i])).Average() < 100);
+    }
+
+    [Fact]
+    public void ParametersThatEndInsideATreeAreRefused()
+    {
+        // Two nodes were announced and are there, but the second is a split without children.
+        var parameters = new Vector<double>(new double[] { 2, 0, 0, 0, 0, 0, 0, 0, 0 });
+        Assert.Throws<ArgumentException>(() => new DecisionTreeRegression<double>().WithParameters(parameters));
+    }
+
+    [Theory]
+    [InlineData(0.0f)]
+    [InlineData(10.0f)]
+    public void ExportedTreesSendMissingValuesWhereTheSplitLearned(float missingTarget)
+    {
+        var x = new Matrix<double>(12, 1);
+        var y = new Vector<double>(12);
+        for (int i = 0; i < 12; i++)
+        {
+            x[i, 0] = i < 10 ? i : double.NaN;
+            y[i] = i < 5 ? 0 : i < 10 ? 10 : missingTarget;
+        }
+
+        var tree = new DecisionTreeRegression<double>(new DecisionTreeOptions { MaxDepth = 1, Seed = 1 });
+        tree.Train(x, y);
+        byte[] onnx = new OnnxModelExporter<double, Matrix<double>, Vector<double>>().ExportToBytes(tree, new ExportConfiguration());
+        using var session = new InferenceSession(onnx);
+        var rows = new DenseTensor<float>(new[] { float.NaN, 1f, 8f }, new[] { 3, 1 });
+        using var results = session.Run(new[] { NamedOnnxValue.CreateFromTensor(session.InputMetadata.Keys.Single(), rows) });
+        Assert.Equal(new[] { missingTarget, 0f, 10f }, results.Single().AsTensor<float>().ToArray());
+
+        // Core ML's tree node keeps the direction in field 14; written only here, as tag 0x70 and the flag.
+        byte[] coreMl = new CoreMLExporter<double, Matrix<double>, Vector<double>>().ExportToBytes(tree, new ExportConfiguration());
+        string hex = BitConverter.ToString(coreMl);
+        Assert.Contains(missingTarget == 0 ? "-70-01" : "-70-00", hex);
+        Assert.DoesNotContain(missingTarget == 0 ? "-70-00" : "-70-01", hex);
     }
 }

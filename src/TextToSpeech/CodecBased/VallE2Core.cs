@@ -45,13 +45,14 @@ internal sealed record VallE2Configuration(
 /// </remarks>
 internal sealed class VallE2Core<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private const int EndText = 2, BeginCodes = 1;
 
     public VallE2Core(IEngine engine, List<LayerBase<T>> arLayers, List<LayerBase<T>> narLayers, VallE2Configuration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         var c = Configuration = configuration;
         int d = c.ModelDim;
         var stack = new VallETransformerConfiguration(d, c.Heads, c.Layers, c.FeedForwardDim, c.Dropout, AdaptiveNorm: false);

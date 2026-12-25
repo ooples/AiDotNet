@@ -13,11 +13,12 @@ namespace AiDotNet.TextToSpeech.MultiModal;
 /// </summary>
 internal sealed class LlamaOmniAdaptor<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public LlamaOmniAdaptor(IEngine engine, List<LayerBase<T>> layers, int encoderDim, int downsample, int hidden, int outputDim, Random initialization)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         EncoderDim = encoderDim;
         Downsample = downsample;
         Hidden = hidden;
@@ -79,11 +80,12 @@ internal sealed record LlamaOmniDecoderConfiguration(int LanguageModelWidth, int
 internal sealed class LlamaOmniSpeechDecoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public LlamaOmniSpeechDecoder(IEngine engine, List<LayerBase<T>> layers, LlamaOmniDecoderConfiguration configuration, Random initialization)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         double Uniform(int fanIn) => (2 * initialization.NextDouble() - 1) / Math.Sqrt(fanIn);

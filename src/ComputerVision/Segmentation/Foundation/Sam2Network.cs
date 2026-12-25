@@ -158,7 +158,8 @@ internal sealed record Sam2Configuration
 internal sealed partial class Sam2Network<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Block(LayerNormalizationLayer<T> Norm1, DenseLayer<T> Qkv, DenseLayer<T> Projection, DenseLayer<T>? Shortcut,
         LayerNormalizationLayer<T> Norm2, DenseLayer<T> Mlp1, DenseLayer<T> Mlp2, int Dim, int DimOut, int Heads, int Window, bool PoolQuery);
@@ -171,7 +172,7 @@ internal sealed partial class Sam2Network<T>
 
     public Sam2Network(IEngine engine, List<LayerBase<T>> layers, Sam2Configuration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T>

@@ -63,13 +63,14 @@ internal sealed record Sam2TrainingSettings
 internal sealed class Sam2VideoTraining<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Sam2Network<T> _net;
     private readonly Sam2TrainingSettings _settings;
 
     public Sam2VideoTraining(IEngine engine, Sam2Network<T> network, Sam2TrainingSettings settings)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _net = network;
         _settings = settings;
     }

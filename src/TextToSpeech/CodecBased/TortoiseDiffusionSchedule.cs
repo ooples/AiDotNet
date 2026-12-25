@@ -3,14 +3,15 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 /// <summary>TorToiSe's linear-beta, learned-range Gaussian diffusion, including spaced DDPM transitions.</summary>
 internal sealed class TortoiseDiffusionSchedule<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _steps, _channels;
     private readonly double[] _alpha;
     private static readonly INumericOperations<T> Num = TortoiseOps<T>.NumOps;
 
     internal TortoiseDiffusionSchedule(IEngine engine, int steps, int channels)
     {
-        _engine = engine; _steps = steps; _channels = channels;
+        _constructionEngine = engine; _steps = steps; _channels = channels;
         _alpha = new double[steps]; double product = 1;
         for (int i = 0; i < steps; i++)
         {

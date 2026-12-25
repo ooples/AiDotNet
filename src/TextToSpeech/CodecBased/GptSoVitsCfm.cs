@@ -48,7 +48,8 @@ internal sealed record GptSoVitsDiTConfiguration(int Dim = 1024, int Depth = 22,
 internal sealed class GptSoVitsDiT<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly float[] _textPositions;
     private const int TextPositionRows = 4096;
 
@@ -69,7 +70,7 @@ internal sealed class GptSoVitsDiT<T>
 
     public GptSoVitsDiT(IEngine engine, List<LayerBase<T>> layers, GptSoVitsDiTConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         int inner = c.Heads * c.HeadDim;
@@ -452,11 +453,12 @@ internal sealed class GptSoVitsDiT<T>
 internal sealed class GptSoVitsCfm<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public GptSoVitsCfm(IEngine engine, GptSoVitsDiT<T> estimator, bool v5)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Estimator = estimator;
         IsV5 = v5;
     }
@@ -572,14 +574,15 @@ internal sealed class GptSoVitsCfm<T>
 /// </summary>
 internal sealed class GptSoVitsMaskedEncoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _hidden;
     private readonly List<NormedConv1DLayer<T>> _in = new(), _resSkip = new();
 
     public GptSoVitsMaskedEncoder(IEngine engine, List<LayerBase<T>> layers, int inChannels, int outChannels, int hidden, int kernel,
         int dilationRate, int count, int gin)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _hidden = hidden;
         Pre = MeloOps.Conv(layers, inChannels, hidden, 1);
         Condition = MeloOps.WeightNormConv(layers, gin, 2 * hidden * count, 1);

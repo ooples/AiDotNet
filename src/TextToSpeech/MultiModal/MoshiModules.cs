@@ -43,7 +43,8 @@ internal sealed record MoshiTransformerConfiguration
 internal sealed class MoshiTransformer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Layer(BiasFreeLinearLayer<T> Norm1, BiasFreeLinearLayer<T>[] InProj, BiasFreeLinearLayer<T>[] OutProj,
         BiasFreeLinearLayer<T> Norm2, BiasFreeLinearLayer<T>[] GateIn, BiasFreeLinearLayer<T>[] GateOut);
@@ -57,7 +58,7 @@ internal sealed class MoshiTransformer<T>
 
     public MoshiTransformer(IEngine engine, List<LayerBase<T>> layers, MoshiTransformerConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Dim % c.Heads != 0 || (c.Dim / c.Heads) % 2 != 0) throw new ArgumentException("The width must divide into heads of even width.");

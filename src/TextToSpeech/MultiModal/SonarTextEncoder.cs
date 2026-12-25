@@ -70,14 +70,15 @@ internal sealed class SonarTextTokenizer
 internal sealed class SonarTextEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Layer(LayerNormalizationLayer<T> AttentionNorm, DenseLayer<T> Query, DenseLayer<T> Key, DenseLayer<T> Value, DenseLayer<T> Output,
         LayerNormalizationLayer<T> FeedForwardNorm, DenseLayer<T> FeedForwardIn, DenseLayer<T> FeedForwardOut);
 
     public SonarTextEncoder(IEngine engine, List<LayerBase<T>> layers, SonarTextEncoderConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Width % c.Heads != 0) throw new ArgumentException($"The width {c.Width} must divide into {c.Heads} heads.");

@@ -499,6 +499,10 @@ public class CurriculumLearner<T, TInput, TOutput> : ICurriculumLearner<T, TInpu
     {
         // Use the model's default loss function - convert TOutput to Vector<T>
         var prediction = _baseModel.Predict(input);
+        if (_baseModel.DefaultLossFunction is AiDotNet.Interfaces.ITensorSampleLoss<T> tensorLoss &&
+            prediction is Tensor<T> predictedTensor && expectedOutput is Tensor<T> targetTensor)
+            return tensorLoss.Score(predictedTensor, targetTensor);
+
         var predictionVector = ConversionsHelper.ConvertToVector<T, TOutput>(prediction);
         var expectedVector = ConversionsHelper.ConvertToVector<T, TOutput>(expectedOutput);
         return _baseModel.DefaultLossFunction.CalculateLoss(predictionVector, expectedVector);

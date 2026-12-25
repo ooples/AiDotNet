@@ -29,7 +29,7 @@ internal sealed class ClassAggregationLayer<T>
     {
         if (factory is null) throw new ArgumentNullException(nameof(factory));
         if (hidden % heads != 0) throw new ArgumentException("The hidden width must divide by the head count.", nameof(heads));
-        _engine = factory.Engine;
+        _constructionEngine = factory.Engine;
         Hidden = hidden; GuidanceDim = guidance; Heads = heads; Pooling = pooling; PadLength = padLength;
         Query = factory.Linear(hidden + guidance, hidden);
         Key = factory.Linear(hidden + guidance, hidden);
@@ -45,7 +45,8 @@ internal sealed class ClassAggregationLayer<T>
         }
     }
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal int Hidden { get; }
     internal int GuidanceDim { get; }

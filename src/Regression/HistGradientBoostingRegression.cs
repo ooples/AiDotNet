@@ -57,6 +57,10 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
     [Scratch]
     private BoostedTreeModel? _model;
 
+    // Filled only while a file of 0.236.1 or earlier loads.
+    [Scratch]
+    private readonly BoostedModelBinding.EarlierForest _earlier = new();
+
     // Prediction must keep using the objective of the successful fit, even when the options change.
     [Scratch]
     private HistGradientBoostingLoss? _fittedLoss;
@@ -174,17 +178,19 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
 
         state.DeclareInt32("fitted-loss", () => (int)(_fittedLoss ?? _options.Loss), RestoreLoss);
         state.ResetWhenAbsent("fitted-loss", () => RestoreLoss((int)_options.Loss));
+        BoostedModelBinding.DeclareEarlier(state, "HistGradientBoostingRegression", _earlier, classifier: false);
         BoostedModelBinding.Declare(state, GetType(), () => _model, model => _model = model,
             () => _options.CategoricalFeatures, value => _options.CategoricalFeatures = value,
             () => _options.MonotonicConstraints, value => _options.MonotonicConstraints = value,
-            () => _options.InteractionConstraints, value => _options.InteractionConstraints = value);
+            () => _options.InteractionConstraints, value => _options.InteractionConstraints = value,
+            _earlier, () => _options.LearningRate, () => _options.UseSoftTree = false, classifier: false);
     }
 
     /// <summary>The parameters are the starting scores, then every leaf value in tree order.</summary>
     protected override void RegisterComponents()
     {
         base.RegisterComponents();
-        RegisterParameterComponent(BoostedModelBinding.Parameters<T>(GetType(), () => _model, model => _model = model));
+        RegisterParameterComponent(BoostedModelBinding.Parameters<T>(GetType(), () => _model, model => _model = model, _earlier));
     }
 
     private BoostingObjective Objective(double[] targets, HistGradientBoostingLoss loss)

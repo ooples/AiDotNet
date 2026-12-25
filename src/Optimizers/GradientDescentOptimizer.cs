@@ -62,7 +62,7 @@ public partial class GradientDescentOptimizer<T, TInput, TOutput> : GradientBase
     /// <summary>
     /// The regularization technique used to prevent overfitting.
     /// </summary>
-    private readonly IRegularization<T, TInput, TOutput> _regularization;
+    private IRegularization<T, TInput, TOutput> _regularization;
 
     /// <summary>
     /// Initializes a new instance of the GradientDescentOptimizer class.
@@ -112,6 +112,10 @@ public partial class GradientDescentOptimizer<T, TInput, TOutput> : GradientBase
     {
         _regularization = _gdOptions.Regularization ?? CreateRegularization(_gdOptions);
     }
+
+    /// <inheritdoc />
+    private protected override void ResetSolverState()
+        => _regularization = _gdOptions.Regularization ?? CreateRegularization(_gdOptions);
 
     // ApplyMomentum uses the configured coefficient throughout; it does not follow the adaptive one.
     private protected override double TrainingLoopMomentum => GradientOptions.InitialMomentum;

@@ -97,7 +97,8 @@ internal sealed class SoundStormCore<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SoundStormCoreConfiguration _c;
     private readonly List<LayerBase<T>> _layers;
 
@@ -129,7 +130,7 @@ internal sealed class SoundStormCore<T>
     /// </summary>
     public SoundStormCore(IEngine engine, List<LayerBase<T>> layers, SoundStormCoreConfiguration configuration, Func<double> normal)
     {
-        _engine = engine ?? throw new ArgumentNullException(nameof(engine));
+        _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         _layers = layers ?? throw new ArgumentNullException(nameof(layers));
         _c = configuration ?? throw new ArgumentNullException(nameof(configuration));
         if (normal is null) throw new ArgumentNullException(nameof(normal));

@@ -31,7 +31,7 @@ public class ExplainableBoostingMachineRegressionTests : RegressionModelTestBase
     /// available to the fixture generator, so the boosting rule is checked by hand on a case small enough to follow.
     /// </summary>
     /// <remarks>
-    /// One feature with four distinct values and MinSamplesPerBin = 1 gives one bin per value (edges at 1, 2, 3). The
+    /// One feature with four distinct values and room for a bin per value gives edges halfway between them (0.5, 1.5, 2.5). The
     /// intercept is mean(y) = 4, so the residuals start at (-3, -2, -1, 6). Each round fits a tree of at most three leaves
     /// to the bins' residuals, grown best-first by squared-error gain, and moves every bin by lr times its leaf's mean
     /// residual (lr = 0.5):
@@ -48,7 +48,10 @@ public class ExplainableBoostingMachineRegressionTests : RegressionModelTestBase
             NumberOfOuterIterations = 3,
             NumberOfInnerIterations = 1,
             LearningRate = 0.5,
-            MinSamplesPerBin = 1,
+            MinSamplesLeaf = 1,
+            MaxLeaves = 3,
+            SmoothingRounds = 0,
+            GreedyRatio = 0,
             SubsampleRatio = 1.0,
             CyclicTraining = true,
             DetectInteractions = false,
@@ -57,10 +60,10 @@ public class ExplainableBoostingMachineRegressionTests : RegressionModelTestBase
         });
         model.Train(new Matrix<double>(new double[,] { { 0 }, { 1 }, { 2 }, { 3 } }), new Vector<double>(new double[] { 1, 2, 3, 10 }));
 
-        var predictions = model.Predict(new Matrix<double>(new double[,] { { 0 }, { 1 }, { 2 }, { 3 }, { 0.5 }, { 2.7 } }));
+        var predictions = model.Predict(new Matrix<double>(new double[,] { { 0 }, { 1 }, { 2 }, { 3 }, { 0.4 }, { 2.7 } }));
 
-        // 0.5 falls in the first bin (below edge 1) and 2.7 in the third (edges 2 <= x < 3).
-        var expected = new[] { 1.46875, 2.21875, 3.0625, 9.25, 1.46875, 3.0625 };
+        // Unseen values take the bin of the nearest seen one: 0.4 that of 0, and 2.7 that of 3.
+        var expected = new[] { 1.46875, 2.21875, 3.0625, 9.25, 1.46875, 9.25 };
         for (int i = 0; i < expected.Length; i++)
         {
             Assert.Equal(expected[i], predictions[i], 12);

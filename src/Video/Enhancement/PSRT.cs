@@ -162,7 +162,7 @@ public partial class PSRT<T> : VideoSuperResolutionBase<T>, ITrainingObjectivePr
 
         if (_options.EmbedDim % _options.NumHeads != 0)
             throw new InvalidOperationException("EmbedDim must divide into NumHeads.");
-        var random = _options.Seed.HasValue ? RandomHelper.CreateSeededRandom(_options.Seed.Value) : RandomHelper.CreateSecureRandom();
+        var random = (_options.Seed ?? UsedSeed) is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
         _backbone = new PsrtBackbone<T>(Layers, _options.MidChannels, _options.EmbedDim, _options.Depths, _options.NumHeads,
             new[] { PsrtAlignmentFrames, _options.WindowSize, _options.WindowSize }, _options.MlpRatio, _options.DropPathRate, random);
     }

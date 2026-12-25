@@ -44,7 +44,8 @@ internal sealed record GlmSpeechTokenizerConfiguration
 internal sealed class GlmSpeechTokenizer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly GlmSpeechTokenizerConfiguration _c;
 
     internal sealed class Attention
@@ -70,7 +71,7 @@ internal sealed class GlmSpeechTokenizer<T>
     public GlmSpeechTokenizer(IEngine engine, List<LayerBase<T>> layers, GlmSpeechTokenizerConfiguration configuration, Random random,
         bool withTrainingStack)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = configuration;
         var c = configuration;
         if (c.QuantizePosition < c.PoolingPosition) throw new ArgumentException("The quantizer runs at or after the pooling.", nameof(configuration));

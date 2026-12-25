@@ -35,7 +35,6 @@ public class FastDVDNetOptions : VideoHyperparameterOptions
             throw new ArgumentNullException(nameof(other));
 
         Seed = other.Seed;
-        EncoderLayerCount = other.EncoderLayerCount;
         LearningRate = other.LearningRate;
         NumInputFrames = other.NumInputFrames;
     }
