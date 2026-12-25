@@ -68,7 +68,7 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
             SchedulerStepMode = SchedulerStepMode.StepPerEpoch,
         });
 
-    private static FeedForwardNeuralNetwork<float> Network(Adam own, int outputs = 1)
+    private static FeedForwardNeuralNetwork<float> Network(Adam own, int outputs = 1, ILossFunction<float>? loss = null)
     {
         var architecture = new NeuralNetworkArchitecture<float>(
             InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: Inputs, outputSize: outputs,
@@ -78,7 +78,7 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
                 new DenseLayer<float>(8, activationFunction: new ReLUActivation<float>()),
                 new DenseLayer<float>(outputs, activationFunction: new IdentityActivation<float>()),
             });
-        var network = new FeedForwardNeuralNetwork<float>(architecture, optimizer: own, lossFunction: new MeanSquaredErrorLoss<float>());
+        var network = new FeedForwardNeuralNetwork<float>(architecture, optimizer: own, lossFunction: loss ?? new MeanSquaredErrorLoss<float>());
         var weights = network.GetParameters();
         var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(7);
         for (int i = 0; i < weights.Length; i++) weights[i] = (float)(random.NextDouble() * 0.6 - 0.3);
@@ -510,20 +510,23 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task ATrainingThatReachesNoWeight_IsRefused()
     {
-        // Rows without a channel axis: the U-Net of DDPM does not run on them, so no weight gets a gradient.
-        var rows = new Tensor<float>(new[] { 10, 8 });
-        for (int i = 0; i < rows.Length; i++) rows[i] = i % 7 - 3;
-        var model = new DDPMModel<float>(
-            options: new DiffusionModelOptions<float> { OptimizerFactory = () => Optimizer(epochs: 1) },
-            unet: new UNetNoisePredictor<float>(inputChannels: 3, outputChannels: 3, baseChannels: 32,
-                channelMultipliers: new[] { 1 }, numResBlocks: 1, attentionResolutions: Array.Empty<int>(),
-                contextDim: 0, numHeads: 1, inputHeight: 8, seed: 1),
-            seed: 2);
+        // The loss never reads the prediction, so no weight gets a gradient.
+        var (x, y) = Data();
+        var model = Network(Optimizer(epochs: 1), loss: new LossOfTheTargetOnly());
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => new Builder().ConfigureModel(model)
-            .ConfigureDataLoader(DataLoaders.FromTensors(rows, rows)).BuildAsync());
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync());
 
-        Assert.Contains("DDPMModel was not trained", error.Message, StringComparison.Ordinal);
+        Assert.Contains("was not trained: none of its weights got a gradient", error.Message, StringComparison.Ordinal);
+    }
+
+    private sealed class LossOfTheTargetOnly : MeanSquaredErrorLoss<float>
+    {
+        public override Tensor<float> ComputeTapeLoss(Tensor<float> predicted, Tensor<float> target)
+        {
+            var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+            return engine.ReduceSum(engine.TensorMultiply(target, target), null);
+        }
     }
 
     [Fact]

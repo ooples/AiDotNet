@@ -3387,6 +3387,12 @@ public sealed class ModelStateRegistry<T>
                     child.Deserialize(bytes);
                     children.Add(child);
                 }
+
+                // A model that was trained with more members than the file holds kept the rest, and predicted with them.
+                if (!children.IsReadOnly)
+                {
+                    while (children.Count > count) children.RemoveAt(children.Count - 1);
+                }
             }));
 
     /// <summary>Rebuilds a child from the type name saved beside its bytes.</summary>
