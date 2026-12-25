@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Configuration;
@@ -220,7 +221,15 @@ public class PredictInBatchesByDefaultTests
             AssertClose(input, NeuralNetworkBase<float>.PredictBatches(input, 32, Predict), 0f);
 
         Assert.Equal(lastFails ? 2 : 3, outputs.Count);
-        Assert.All(outputs, output => Assert.ThrowsAny<ObjectDisposedException>(() => output.Clone()));
+        Assert.All(outputs, output => Assert.True(IsDisposed(output)));
+    }
+
+    private static bool IsDisposed(Tensor<float> tensor)
+    {
+        for (var type = tensor.GetType(); type is not null; type = type.BaseType)
+            if (type.GetField("_disposed", BindingFlags.Instance | BindingFlags.NonPublic) is { } field)
+                return Assert.IsType<bool>(field.GetValue(tensor));
+        throw new InvalidOperationException("A tensor no longer records its disposal in a field named _disposed.");
     }
 
     // Splits by hand and predicts through Predict, as an override may.
@@ -277,7 +286,8 @@ public class PredictInBatchesByDefaultTests
     private static TransformerArchitecture<float> SmallTransformer() => new(
         inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.SequenceClassification,
         numEncoderLayers: 1, numDecoderLayers: 0, numHeads: 2, modelDimension: 8, feedForwardDimension: 16,
-        inputSize: 4, outputSize: 5, dropoutRate: 0.0, maxSequenceLength: 4, vocabularySize: 5);
+        inputSize: 4, outputSize: 5, dropoutRate: 0.0, maxSequenceLength: 4, vocabularySize: 5,
+        sequencePooling: SequencePoolingMode.MeanPool);
 
     // Its rows influence each other, which the layers do not show.
     private sealed class RowMixingTransformer : Transformer<float>

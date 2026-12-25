@@ -144,7 +144,8 @@ public sealed class MapElitesAutoML<T, TInput, TOutput> :
                 inputs,
                 targets,
                 validationInputs,
-                validationTargets);
+                validationTargets,
+                cancellationToken);
             var variation = new MapElitesVariation(definition, _options);
             int seedCount = Math.Min(TrialLimit, Math.Max(_options.InitialPopulationSize, definition.ModelTypes.Count));
             MapElitesGenome[] seeds = CreateSeeds(definition, seedCount, _options.Seed);
@@ -211,6 +212,8 @@ public sealed class MapElitesAutoML<T, TInput, TOutput> :
             EvolutionRunResult<MapElitesGenome> result = await engine
                 .RunAsync(seeds, cancellationToken)
                 .ConfigureAwait(false);
+            // The engine's clock runs out beside the search's, and may end the run before the last trial is recorded.
+            await task.LastTrial.ConfigureAwait(false);
 
             _archive = Array.AsReadOnly(result.Islands
                 .SelectMany(island => island.Entries)
@@ -622,6 +625,7 @@ public sealed class MapElitesAutoML<T, TInput, TOutput> :
         private readonly TOutput _trainTargets;
         private readonly TInput _validationInputs;
         private readonly TOutput _validationTargets;
+        private readonly CancellationToken _callerCancellation;
 
         public MapElitesTask(
             MapElitesAutoML<T, TInput, TOutput> owner,
@@ -631,7 +635,8 @@ public sealed class MapElitesAutoML<T, TInput, TOutput> :
             TInput trainInputs,
             TOutput trainTargets,
             TInput validationInputs,
-            TOutput validationTargets)
+            TOutput validationTargets,
+            CancellationToken callerCancellation)
         {
             _owner = owner;
             _definition = definition;
@@ -640,6 +645,7 @@ public sealed class MapElitesAutoML<T, TInput, TOutput> :
             _trainTargets = trainTargets;
             _validationInputs = validationInputs;
             _validationTargets = validationTargets;
+            _callerCancellation = callerCancellation;
             VersionHash = EvolutionHash.Combine(new[] { "automl-map-elites-task-v1", definition.VersionHash });
             EvaluatorVersionHash = EvolutionHash.Combine(new[]
             {
@@ -650,6 +656,9 @@ public sealed class MapElitesAutoML<T, TInput, TOutput> :
                 owner.ComputeEvaluationPolicyHash()
             });
         }
+
+        /// <summary>The trial that started last, which has recorded itself when it ends.</summary>
+        internal Task LastTrial { get; private set; } = Task.CompletedTask;
 
         public string Id => "automl-map-elites";
         public string VersionHash { get; }
@@ -680,14 +689,18 @@ public sealed class MapElitesAutoML<T, TInput, TOutput> :
 
             MapElitesGenome genome = candidate.CanonicalGenome.Genome;
             int historyCount = _owner.GetTrialHistory().Count;
-            double score = await _owner.ExecuteTrialAsync(
+            // The engine's token also ends at the time limit, which a trial would take for a cancel by the caller and not
+            // record. The search's own limit stops the trial.
+            Task<double> trial = _owner.ExecuteTrialAsync(
                 genome.ModelType,
                 genome.ToTrialParameters(),
                 _trainInputs,
                 _trainTargets,
                 _validationInputs,
                 _validationTargets,
-                cancellationToken).ConfigureAwait(false);
+                _callerCancellation);
+            LastTrial = trial;
+            double score = await trial.ConfigureAwait(false);
 
             List<TrialResult> history = _owner.GetTrialHistory();
             if (history.Count <= historyCount || !history[history.Count - 1].Success ||

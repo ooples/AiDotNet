@@ -154,6 +154,10 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
         }
     }
 
+    // A forecaster reads [samples, time steps, features], and takes a table for one window.
+    private static Tensor<T> OneFeaturePerStep(Tensor<T> table)
+        => table.Rank == 2 ? table.Reshape(new[] { table.Shape[0], table.Shape[1], 1 }) : table;
+
     /// <summary>
     /// Runs the AutoML search loop.
     /// </summary>
@@ -168,6 +172,10 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
     /// <para>
     /// <b>For Beginners:</b> AutoML repeatedly tries candidate models until
     /// it runs out of time or reaches the trial limit.
+    /// </para>
+    /// <para>
+    /// Without an architecture, a forecasting search reads a two-dimensional table as one feature per time step. The
+    /// forecaster it returns takes <c>[samples, time steps, 1]</c>.
     /// </para>
     /// <para>An instance runs one search at a time; use one instance per search to run several at once.</para>
     /// </remarks>
@@ -190,6 +198,7 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
             if (!_architectureGiven) TakeShapeFrom(inputs, targets);
 
             var deadline = BeginSearch(timeLimit);
+            bool tableOfWindows = !_architectureGiven && _options.Domain == FinancialDomain.Forecasting && inputs.Rank == 2;
             int trialCount = 0;
 
             while (DateTime.UtcNow < deadline && trialCount < TrialLimit)
@@ -207,7 +216,12 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
                     throw new InvalidOperationException("AutoML trial parameters must include a ModelType entry.");
                 }
 
-                _ = await ExecuteTrialAsync(modelType, parameters, inputs, targets, validationInputs, validationTargets, cancellationToken).ConfigureAwait(false);
+                bool asWindows = tableOfWindows && !FinancialModelFactory<T>.ReadsRows(modelType);
+                _ = await ExecuteTrialAsync(
+                    modelType, parameters,
+                    asWindows ? OneFeaturePerStep(inputs) : inputs, targets,
+                    asWindows ? OneFeaturePerStep(validationInputs) : validationInputs, validationTargets,
+                    cancellationToken).ConfigureAwait(false);
                 trialCount++;
             }
 
