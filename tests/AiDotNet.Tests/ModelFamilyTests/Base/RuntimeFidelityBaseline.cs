@@ -1548,7 +1548,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.NER.SequenceLabeling.CNNBiLSTMCRF`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NER.SequenceLabeling.CNNBiLSTMCRF`1::LearningRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NER.SequenceLabeling.CNNBiLSTMCRF`1::NumLabels", OptionSensitivityOutcome.NoValidPerturbation },
-            { "AiDotNet.NER.SequenceLabeling.CNNBiLSTMCRF`1::Seed", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NER.SequenceLabeling.CNNBiLSTMCRF`1::Variant", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NER.TransformerBased.BLINKNER`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NER.TransformerBased.BLINKNER`1::EndLearningRate", OptionSensitivityOutcome.NoValidPerturbation },

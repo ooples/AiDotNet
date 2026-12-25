@@ -50,6 +50,15 @@ public static class ModelStateEnvelope
     private const int Magic = unchecked((int)0xA1D057A7);
     private const int TrailerLength = sizeof(int) * 2;
 
+    /// <summary>Whether a payload ends with a declared-state block.</summary>
+    /// <param name="payload">The whole payload.</param>
+    internal static bool HasState(byte[] payload)
+    {
+        if (payload.Length < TrailerLength || BitConverter.ToInt32(payload, payload.Length - sizeof(int)) != Magic) return false;
+        int blockLength = BitConverter.ToInt32(payload, payload.Length - TrailerLength);
+        return blockLength >= 0 && blockLength <= payload.Length - TrailerLength;
+    }
+
     /// <summary>Appends the declared state to a payload, or returns it unchanged when none exists.</summary>
     /// <typeparam name="T">The model's numeric type.</typeparam>
     /// <param name="state">The model's declared state.</param>
@@ -3518,6 +3527,36 @@ public sealed class ModelStateRegistry<T>
             foreach (var commit in commits) commit();
         };
     }
+
+    /// <summary>Declares matrices keyed by a pair of numbers, such as the joint effect of two features.</summary>
+    internal void DeclarePairs(
+        string name, Func<Dictionary<(int, int), Matrix<T>>?> get, Action<Dictionary<(int, int), Matrix<T>>?> set)
+        => Add(name,
+            w =>
+            {
+                var pairs = get();
+                if (pairs is null) { w.Write(-1); return; }
+                w.Write(pairs.Count);
+                foreach (var pair in pairs)
+                {
+                    w.Write(pair.Key.Item1);
+                    w.Write(pair.Key.Item2);
+                    WriteMatrix(w, pair.Value);
+                }
+            },
+            r =>
+            {
+                int count = r.ReadInt32();
+                if (count < 0) return Assign(set, null);
+                var pairs = new Dictionary<(int, int), Matrix<T>>();
+                for (int i = 0; i < count; i++)
+                {
+                    var key = (r.ReadInt32(), r.ReadInt32());
+                    pairs.Add(key, ReadMatrix(r) ?? throw new InvalidDataException($"State '{name}' has no matrix for pair {key}."));
+                }
+
+                return Assign(set, pairs);
+            });
 
     private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
 

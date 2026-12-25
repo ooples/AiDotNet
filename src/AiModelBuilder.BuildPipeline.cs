@@ -7050,14 +7050,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         }
 #pragma warning restore CS8604
 
-                        // Survival trials use 1 minus concordance. Score also handles searches that maximize.
-                        if ((trialResult.ValidationResult.SurvivalStats?.ConcordanceIndex is not null
-                            ? trialResult.ValidationResult.SurvivalStats
-                            : trialResult.TrainingResult.SurvivalStats) is { } survivalScores)
-                        {
-                            return Score(numOps.FromDouble(survivalScores.Loss));
-                        }
-
+                        // The validation error, or the training error without validation rows. Neither is a failed trial.
                         return Score(TrialError(trialResult, XVal, yVal, XTrain, yTrain, convertedX.Columns));
                     }
                     finally
@@ -7119,21 +7112,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
                 }
 
-                // The final training uses the winning values. The configured optimizer gets them too, because the rest of
-                // the build reads its options.
+                // The configured optimizer itself does the final training with the winning values, as it does without a
+                // search. A copy would leave it, and a network that owns it, without the steps and moments of that training.
                 if (bestHyperparameters is not null)
                 {
                     ApplyTrialHyperparameters(finalOptimizer.GetOptions(), bestHyperparameters);
-                    finalOptimizer = CreateSearchedOptimizer(finalOptimizer, model, bestHyperparameters);
-                    // Direct steps, batch sizing and checkpoints must all see the same live optimizer.
-                    // Leave the adopted optimizer's restore callback in place for ReleaseModelOptimizer.
-                    _optimizer = finalOptimizer;
-                    if (_trainsWithModelOptimizer && !ReferenceEquals(optimizer, finalOptimizer)
-                        && model is NeuralNetworks.NeuralNetworkBase<T> winningNetwork
-                        && finalOptimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> winningOptimizer)
-                    {
-                        winningNetwork.SetBaseTrainOptimizer(winningOptimizer);
-                    }
+                    if (finalOptimizer is OptimizerBase<T, TInput, TOutput> searched) searched.RestartWithItsOptions();
+                    else finalOptimizer.Reset();
+                    finalOptimizer.SetModel(model);
                 }
                 else
                 {

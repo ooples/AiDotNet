@@ -2122,7 +2122,18 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     }
 
     /// <summary>
-    /// Clears what a second-order or splitting method remembers from its earlier steps (curvature, directions, duals).
+    /// Starts over with the present values of its options, for a caller that changed them after construction. What an
+    /// optimizer derives from its options once, such as a regularizer, is derived again.
+    /// </summary>
+    internal void RestartWithItsOptions()
+    {
+        UpdateOptions(GetOptions());
+        Reset();
+    }
+
+    /// <summary>
+    /// Clears what a second-order or splitting method remembers from its earlier steps (curvature, directions, duals), and
+    /// derives again what a method takes from its options.
     /// </summary>
     private protected virtual void ResetSolverState()
     {

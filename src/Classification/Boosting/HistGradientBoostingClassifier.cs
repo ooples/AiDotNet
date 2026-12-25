@@ -61,6 +61,10 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
     [Scratch]
     private BoostedTreeModel? _model;
 
+    // Filled only while a file of 0.236.1 or earlier loads.
+    [Scratch]
+    private readonly BoostedModelBinding.EarlierForest _earlier = new();
+
     /// <summary>Creates the classifier.</summary>
     /// <param name="options">The settings, or null for the defaults.</param>
     public HistGradientBoostingClassifier(HistGradientBoostingClassifierOptions<T>? options = null)
@@ -150,17 +154,19 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
     protected override void RegisterState(ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
+        BoostedModelBinding.DeclareEarlier(state, "HistGradientBoostingClassifier", _earlier, classifier: true);
         BoostedModelBinding.Declare(state, GetType(), () => _model, model => _model = model,
             () => _options.CategoricalFeatures, value => _options.CategoricalFeatures = value,
             () => _options.MonotonicConstraints, value => _options.MonotonicConstraints = value,
-            () => _options.InteractionConstraints, value => _options.InteractionConstraints = value);
+            () => _options.InteractionConstraints, value => _options.InteractionConstraints = value,
+            _earlier, () => _options.LearningRate, () => _options.UseSoftTree = false, classifier: true);
     }
 
     /// <summary>The parameters are the starting scores, then every leaf value in tree order.</summary>
     protected override void RegisterComponents()
     {
         base.RegisterComponents();
-        RegisterParameterComponent(BoostedModelBinding.Parameters<T>(GetType(), () => _model, model => _model = model));
+        RegisterParameterComponent(BoostedModelBinding.Parameters<T>(GetType(), () => _model, model => _model = model, _earlier));
     }
 
     // The caller may tune the threshold between predictions. Use one checked value for the entire batch.

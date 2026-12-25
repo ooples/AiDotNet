@@ -226,7 +226,7 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <inheritdoc/>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
-        return await Task.Run(() => Predict(input)).ConfigureAwait(false);
+        return await ParallelProcessingHelper.Run(() => Predict(input)).ConfigureAwait(false);
     }
 
     /// <summary>

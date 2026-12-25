@@ -120,7 +120,6 @@ public class SavedModelLibraryTests : IDisposable
         ["SurvivalAnalysis.NelsonAalenEstimator"] = EventTimes,
         ["SurvivalAnalysis.RandomSurvivalForest"] = EventTimes,
         ["SurvivalAnalysis.WeibullAFT"] = EventTimes,
-        ["Classification.Boosting.HistGradientBoostingClassifier"] = Thresholds,
         ["Regression.AdaBoostR2Regression"] = Thresholds,
         ["Regression.DecisionTreeRegression"] = Thresholds,
         ["Regression.ExplainableBoostingMachineRegression"] = Thresholds,

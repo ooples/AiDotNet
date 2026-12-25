@@ -9465,8 +9465,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         Tensor<T> lossForBackward,
         IReadOnlyList<Tensor<T>> selectedParameters)
     {
+        // An armed probe (tests only) asks about tensors outside the selection, so only then every gradient is computed.
         var probe = TapeReachabilityProbe<T>.Current;
-        var allGrads = tape.ComputeGradients(lossForBackward, sources: null);
+        var allGrads = tape.ComputeGradients(lossForBackward, probe is null ? selectedParameters : null);
         probe?.Record(this, allGrads);
         var filtered = new Dictionary<Tensor<T>, Tensor<T>>(
             selectedParameters.Count,
@@ -10010,10 +10011,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
         else
         {
+            var probe = TapeReachabilityProbe<T>.Current;
             var allGrads = creditGrads
                 ?? (stepTape ?? throw new InvalidOperationException("GradientTape is required when creditGrads is null."))
-                    .ComputeGradients(lossForBackward, sources: null);
-            TapeReachabilityProbe<T>.Current?.Record(this, allGrads);
+                    .ComputeGradients(lossForBackward, probe is null ? selectedParameters : null);
+            probe?.Record(this, allGrads);
             for (int i = 0; i < selectedParameters.Count; i++)
             {
                 var param = selectedParameters[i];
@@ -18431,6 +18433,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         return result;
     }
 
+    // A compiled plan keeps the storage of the weights it only reads. After a clone, those still share their storage with
+    // the copy, and the first write moves them to storage of their own: a plan that reads a discriminator its own step
+    // doesn't train would keep the old weights, which AiDotNet.Tensors refuses since 0.157.0. Training writes these
+    // weights anyway, so they get their own storage before a plan is built.
+    internal void OwnTrainableWeights()
+    {
+        foreach (var weight in CollectModelTrainableTensors())
+            if (weight.HasPendingCopyOnWritePeer) weight.EnsureOwnedForDeviceWrite();
+    }
+
     private T TrainCustomTapeStepCore(
         Tensor<T> input,
         Tensor<T> target,
@@ -18517,6 +18529,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 SetTrainingMode(wasTraining);
             }
         }
+
+        if (!session.IsCommitted) OwnTrainableWeights();
 
         // A probe may need gradients outside the trained set (for example SAC's critics). Widen the
         // ordinary eager tape's sources only. Keep the optimizer, selection and joint clip identical.
