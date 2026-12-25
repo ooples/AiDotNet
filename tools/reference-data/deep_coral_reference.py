@@ -5,7 +5,8 @@ paper's formulas. The gradients come from autograd, not from the paper's closed 
 
 A one-hidden-layer ReLU network is trained on all source and target rows at once, so the row order does not matter:
 cross-entropy on the source plus lambda times the CORAL loss of the logits, with weight decay on the weights and SGD with
-momentum. The initial weights are Glorot-uniform draws of .NET's seeded System.Random, reproduced below, because AiDotNet's
+momentum. As in AiDotNet, the network sees standardized columns: each less its mean and divided by its (population)
+standard deviation over the source and target rows together. The initial weights are Glorot-uniform draws of .NET's seeded System.Random, reproduced below, because AiDotNet's
 Fit draws them itself. Everything runs in float64 and is recorded in
 tests/AiDotNet.Tests/TransferLearning/ReferenceData/deep_coral_reference.json. Default: verify; --write: regenerate.
 """
@@ -83,6 +84,12 @@ def forward(weights, x):
     return torch.relu(x @ hidden_weights + hidden_bias) @ output_weights + output_bias
 
 
+def standardized(x, target):
+    rows = torch.cat([x, target])
+    mean, deviation = rows.mean(0), rows.std(0, unbiased=False)
+    return (x - mean) / deviation, (target - mean) / deviation
+
+
 def objective(weights, x, labels, target):
     source_logits = forward(weights, x)
     alignment = coral(source_logits, forward(weights, target))
@@ -105,6 +112,7 @@ def main():
     weights = [hidden, torch.zeros(HIDDEN, dtype=torch.float64), glorot(HIDDEN, CLASSES, random), torch.zeros(CLASSES, dtype=torch.float64)]
     velocity = [torch.zeros_like(w) for w in weights]
     data = dict(config=CONFIG, x=x.tolist(), labels=labels.tolist(), target=target.tolist())
+    x, target = standardized(x, target)
     for step in range(CONFIG["steps"]):
         weights = [w.detach().requires_grad_() for w in weights]
         loss, _ = objective(weights, x, labels, target)
