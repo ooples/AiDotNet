@@ -50,14 +50,15 @@ internal sealed class Qwen3AsrNetwork<T>
             "<tool_response>", "</tool_response>", "<think>", "</think>", "<|audio_start|>", "<|audio_end|>", "<tts_pad>",
             "<tts_text_bos>", "<tts_text_eod>", "<tts_text_bos_single>", "<non_speech>", "<|audio_pad|>",
         }.Concat(Enumerable.Range(1, 27).Select(i => $"<blank{i}>")).Concat(new[] { "<asr_text>" })));
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Block(LayerNormalizationLayer<T> AttentionNorm, DenseLayer<T> Query, DenseLayer<T> Key, DenseLayer<T> Value,
         DenseLayer<T> Output, LayerNormalizationLayer<T> FeedForwardNorm, DenseLayer<T> FeedForward1, DenseLayer<T> FeedForward2);
 
     public Qwen3AsrNetwork(IEngine engine, Qwen3AsrConfiguration configuration, List<LayerBase<T>> layers, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Mels != 80 && c.Mels != 128) throw new ArgumentException("The Whisper log-mel front end has 80 or 128 bands.", nameof(configuration));

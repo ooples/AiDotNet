@@ -21,7 +21,8 @@ internal sealed class SmartEditQueryTransformer<T>
     private const int CrossAttentionFrequency = 2;
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _width, _heads, _sourceWidth;
     private readonly List<DropoutLayer<T>> _dropouts = new();
     private readonly DropoutLayer<T>? _inputDropout;
@@ -40,7 +41,7 @@ internal sealed class SmartEditQueryTransformer<T>
         int sourceWidth, double dropout)
     {
         if (width % heads != 0) throw new ArgumentException($"The width {width} must divide by the {heads} heads.", nameof(heads));
-        _engine = engine;
+        _constructionEngine = engine;
         QueryCount = queries;
         _width = width;
         _heads = heads;

@@ -653,7 +653,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Audio.Fingerprinting.PeakNetFPOptions",
             "AiDotNet.Audio.Foundations.HuBERTOptions",
             "AiDotNet.Audio.Foundations.MERTOptions",
-            "AiDotNet.Audio.Foundations.Wav2Vec2Options",
             "AiDotNet.Audio.Foundations.WavLMOptions",
             "AiDotNet.Audio.Generation.ACEStepOptions",
             "AiDotNet.Audio.Generation.AudioLMOptions",

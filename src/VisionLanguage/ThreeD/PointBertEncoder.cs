@@ -39,7 +39,8 @@ internal sealed class PointBertEncoder<T>
 {
     private const int FirstWidth = 128, PointWidth = 256, SecondWidth = 512, PositionWidth = 128;
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     private sealed record Block(LayerNormalizationLayer<T> Norm1, BiasFreeLinearLayer<T> Qkv, DenseLayer<T> Project,
         LayerNormalizationLayer<T> Norm2, DenseLayer<T> Fc1, DenseLayer<T> Fc2);
@@ -52,7 +53,7 @@ internal sealed class PointBertEncoder<T>
 
     public PointBertEncoder(IEngine engine, List<LayerBase<T>> layers, PointBertConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Channels < 3) throw new ArgumentException("A point needs its three coordinates.", nameof(configuration));

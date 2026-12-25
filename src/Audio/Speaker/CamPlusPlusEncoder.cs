@@ -41,7 +41,8 @@ internal sealed class CamPlusPlusEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private const double Epsilon = 1e-5;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _owned = new();
 
     internal sealed record ResBlock(BiasFreeLinearLayer<T> Conv1, BatchNormalizationLayer<T> Norm1, BiasFreeLinearLayer<T> Conv2,
@@ -54,7 +55,7 @@ internal sealed class CamPlusPlusEncoder<T>
 
     public CamPlusPlusEncoder(IEngine engine, List<LayerBase<T>> layers, CamPlusPlusConfiguration configuration, Random initialization)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.FeatureDim % 8 != 0) throw new ArgumentException("The feature dimension must be a multiple of 8.", nameof(configuration));

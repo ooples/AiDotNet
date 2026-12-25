@@ -19,13 +19,14 @@ internal sealed class StreamingParaformerEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private const int SampleRate = 16000, FrameLength = 400, FrameShift = 160;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly KaldiFbank<T> _fbank;
 
     public StreamingParaformerEncoder(IEngine engine, List<LayerBase<T>> layers, SanmEncoderConfiguration configuration, Random initialization)
     {
         if (configuration.TpBlocks != 0) throw new ArgumentException("Paraformer's streaming encoder has no tp blocks.", nameof(configuration));
-        _engine = engine;
+        _constructionEngine = engine;
         Encoder = new SanmEncoder<T>(engine, layers, configuration, initialization);
         _fbank = new KaldiFbank<T>(engine, SampleRate, configuration.Mels, WindowType.Hamming);
     }

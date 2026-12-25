@@ -214,14 +214,15 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
         => LayerAliasGraph.Rebind(this, previousLayers, replacementLayers);
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly ConformerAsrConfiguration _o;
     private readonly MelSpectrogram<T> _mel;
     private readonly int _subsampledBins;
 
     public ConformerAsrNetwork(IEngine engine, List<LayerBase<T>> layers, ConformerAsrConfiguration options)
     {
-        _engine = engine ?? throw new ArgumentNullException(nameof(engine));
+        _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         _o = options ?? throw new ArgumentNullException(nameof(options));
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
         {

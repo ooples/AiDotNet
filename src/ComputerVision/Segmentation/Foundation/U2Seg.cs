@@ -473,7 +473,8 @@ internal sealed record U2SegConfiguration
 /// </summary>
 internal sealed class U2SegNetwork<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<(ConvolutionalLayer<T> Conv, BatchNormalizationLayer<T> Norm)> _lateral = new();
     private readonly List<(ConvolutionalLayer<T> Conv, BatchNormalizationLayer<T> Norm)> _output = new();
     private readonly List<List<(ConvolutionalLayer<T> Conv, GroupNormalizationLayer<T> Norm)>> _semantic = new();
@@ -485,7 +486,7 @@ internal sealed class U2SegNetwork<T>
     public U2SegNetwork(IEngine engine, List<LayerBase<T>> layers, U2SegConfiguration configuration, Random random,
         Common.IMultiScaleBackbone<T>? suppliedBackbone = null)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         Backbone = suppliedBackbone ?? Common.MultiScaleBackbones.Create(engine, layers, configuration.Backbone, random);
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>

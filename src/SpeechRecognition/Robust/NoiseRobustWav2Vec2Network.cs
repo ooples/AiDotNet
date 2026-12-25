@@ -14,7 +14,8 @@ namespace AiDotNet.SpeechRecognition.Robust;
 internal sealed class NoiseRobustWav2Vec2Network<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     /// <summary>Builds the network.</summary>
     /// <param name="engine">The engine every layer runs on.</param>
@@ -27,7 +28,7 @@ internal sealed class NoiseRobustWav2Vec2Network<T>
     public NoiseRobustWav2Vec2Network(IEngine engine, Wav2Vec2Configuration configuration, Wav2Vec2PretrainingConfiguration pretraining,
         int vocabSize, int reconstructionHidden, double reconstructionWeight, int seed)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         ReconstructionWeight = reconstructionWeight;
         Stack = new Wav2Vec2CtcStack<T>(engine, configuration, vocabSize, seed);
         var layers = new List<LayerBase<T>>(Stack.Layers);
