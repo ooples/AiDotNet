@@ -26499,7 +26499,81 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             validatedCopy._chainValidatedFromTrace = true;
         }
 
+        if (copy is NeuralNetworkBase<T> maskedCopy)
+            GiveCopyItsOwnMaskedOptimizers(maskedCopy);
+
         return copy;
+    }
+
+    /// <summary>
+    /// Gives <paramref name="copy"/> its own optimizer wherever its optimizer has parameter masks, with
+    /// <see cref="AdamWOptimizerOptions{T, TInput, TOutput}.MaskParameters"/> naming the copy's tensors.
+    /// </summary>
+    /// <remarks>
+    /// The masks find a parameter's entries by the tensor itself, and a copy trains tensors of its own. An optimizer still
+    /// naming this network's tensors refuses the copy's first step. This runs after the weights are installed, which can
+    /// replace the tensors the copy was constructed with.
+    /// </remarks>
+    private void GiveCopyItsOwnMaskedOptimizers(NeuralNetworkBase<T> copy)
+    {
+        const System.Reflection.BindingFlags Flags = System.Reflection.BindingFlags.Instance
+            | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
+        if (ReferenceEquals(copy, this) || copy.GetType() != GetType()) return;
+
+        Dictionary<Tensor<T>, Tensor<T>>? counterparts = null;
+        var replacements = new Dictionary<object, object>(TensorReferenceComparer<object>.Instance);
+        for (var type = GetType(); type is not null && type != typeof(object); type = type.BaseType)
+        {
+            foreach (var field in type.GetFields(Flags))
+            {
+                if (field.FieldType.IsValueType
+                    || field.GetValue(this) is not AdamWOptimizer<T, Tensor<T>, Tensor<T>> own
+                    || field.GetValue(copy) is not AdamWOptimizer<T, Tensor<T>, Tensor<T>> copied
+                    || own.GetOptions() is not AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> { MaskParameters: { } named })
+                    continue;
+
+                counterparts ??= CounterpartsIn(copy);
+                var renamed = new Tensor<T>[named.Count];
+                bool complete = true;
+                for (int i = 0; i < renamed.Length && complete; i++)
+                {
+                    complete = counterparts.TryGetValue(named[i], out var counterpart) && counterpart.Length == named[i].Length;
+                    if (complete && counterpart is not null) renamed[i] = counterpart;
+                }
+
+                // Masks over tensors this network does not train (a caller's own) stay as they are.
+                if (!complete) continue;
+
+                if (!replacements.TryGetValue(copied, out var optimizer))
+                {
+                    // Sharing this network's optimizer would also share its step count.
+                    optimizer = ReferenceEquals(own, copied) ? AiDotNet.Models.CloneEngine.RebuildOptimizer(own, copy) : copied;
+                    if (((AdamWOptimizer<T, Tensor<T>, Tensor<T>>)optimizer).GetOptions()
+                        is AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> options)
+                        options.MaskParameters = renamed;
+                    replacements[copied] = optimizer;
+                }
+
+                field.SetValue(copy, optimizer);
+            }
+        }
+    }
+
+    /// <summary>Each trained tensor of this network with the tensor at its place in <paramref name="copy"/>.</summary>
+    private Dictionary<Tensor<T>, Tensor<T>> CounterpartsIn(NeuralNetworkBase<T> copy)
+    {
+        var pairs = new Dictionary<Tensor<T>, Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
+        Pair(CollectModelTrainableTensors(), copy.CollectModelTrainableTensors());
+        // A model may train a selection of its layers' parameters while its masks name all of them.
+        Pair(Training.TapeTrainingStep<T>.CollectParameters(Layers, -1), Training.TapeTrainingStep<T>.CollectParameters(copy.Layers, -1));
+        return pairs;
+
+        void Pair(IReadOnlyList<Tensor<T>> own, IReadOnlyList<Tensor<T>> copied)
+        {
+            if (own.Count != copied.Count) return;
+            for (int i = 0; i < own.Count; i++)
+                pairs[own[i]] = copied[i];
+        }
     }
 
     private IFullModel<T, Tensor<T>, Tensor<T>> DeepCopyRestoredInInferenceMode()

@@ -55,7 +55,7 @@ namespace AiDotNet.Diffusion.Video;
 [ModelTask(ModelTask.ImageToVideo)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Kling 2.6", "https://klingai.com")]
+[ResearchPaper("Kling 2.6", "https://klingai.com")]
 public partial class Kling26Model<T> : VideoDiffusionModelBase<T>
 {
     /// <inheritdoc />
