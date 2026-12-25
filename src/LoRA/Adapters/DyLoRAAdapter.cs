@@ -272,20 +272,23 @@ public partial class DyLoRAAdapter<T> : LoRAAdapterBase<T>
     /// </remarks>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        // Select rank for this forward pass
-        int activeRank = IsTrainingMode
-            ? _activeRanks[_random.Next(_activeRanks.Length)]  // Random rank during training
-            : _currentDeploymentRank;                          // Fixed rank during inference
-
-        // Record the active rank
-        _cachedActiveRank = activeRank;
+        // Training draws a rank per step (nested dropout) as a 0/1 mask over the rank components, through
+        // CompiledStepRandom: a compiled training step draws a new rank on every replay instead of training every batch
+        // with the first step's. Inference uses the fixed deployment rank.
+        Tensor<T>? trainingRankMask = null;
+        if (IsTrainingMode)
+            trainingRankMask = AiDotNet.Training.CompiledStepRandom<T>.Draw(new[] { _maxRank }, FillRandomRankMask);
+        else
+            _cachedActiveRank = _currentDeploymentRank;
 
         // Forward through base layer
         Tensor<T> baseOutput = _baseLayer.Forward(input);
 
         // LoRA output using only the first activeRank components. The masked factors are built
         // from the live LoRA tensors, so a gradient tape sees zero derivatives above activeRank.
-        Tensor<T> loraOutput = ForwardWithRank(input, activeRank);
+        Tensor<T> loraOutput = trainingRankMask is null
+            ? ForwardWithRank(input, _currentDeploymentRank)
+            : ForwardWithRankMask(input, trainingRankMask);
 
         // Sum the outputs
         Tensor<T> result = Engine.TensorAdd(baseOutput, loraOutput);
@@ -334,6 +337,31 @@ public partial class DyLoRAAdapter<T> : LoRAAdapterBase<T>
             [Tensor<T>.CreateDefault([rank, outputSize], NumOps.One), new Tensor<T>([_maxRank - rank, outputSize])], 0);
 
         // input * A_sub * B_sub * scaling
+        return _loraLayer.ForwardWithFactors(
+            input, Engine.TensorMultiply(fullA, maskA), Engine.TensorMultiply(fullB, maskB));
+    }
+
+    // Draws this step's rank from ActiveRanks and writes its mask: 1 for the first 'rank' components, 0 above.
+    private void FillRandomRankMask(Tensor<T> mask)
+    {
+        int rank = _activeRanks[_random.Next(_activeRanks.Length)];
+        _cachedActiveRank = rank;
+        var values = new double[mask.Length];
+        for (int r = 0; r < rank && r < values.Length; r++) values[r] = 1.0;
+        AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(values, mask.AsWritableSpan());
+    }
+
+    // ForwardWithRank with the rank given as a [maxRank] 0/1 mask (the first 'rank' entries 1): A's columns and B's rows
+    // above the rank are multiplied by zero, so they add exact zeros and receive zero gradient.
+    private Tensor<T> ForwardWithRankMask(Tensor<T> input, Tensor<T> rankMask)
+    {
+        var factors = _loraLayer.GetTrainableParameters();
+        Tensor<T> fullA = factors[0];
+        Tensor<T> fullB = factors[1];
+        int inputSize = fullA.Shape[0];
+        int outputSize = fullB.Shape[1];
+        var maskA = Engine.TensorTile(Engine.Reshape(rankMask, new[] { 1, _maxRank }), new[] { inputSize, 1 });
+        var maskB = Engine.TensorTile(Engine.Reshape(rankMask, new[] { _maxRank, 1 }), new[] { 1, outputSize });
         return _loraLayer.ForwardWithFactors(
             input, Engine.TensorMultiply(fullA, maskA), Engine.TensorMultiply(fullB, maskB));
     }

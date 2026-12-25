@@ -272,9 +272,11 @@ public partial class ModulatedConv2DLayer<T> : LayerBase<T>, IShapeContract
 
         if (UseNoise)
         {
-            var noise = _noise ?? Tensor<T>.FromVector(
-                Engine.GenerateGaussianNoise<T>(batch * height * width, NumOps.Zero, NumOps.One, Random.Next()),
-                [batch, 1, height, width]);
+            // Per-pixel noise drawn through CompiledStepRandom: a compiled training step draws new noise on every replay
+            // instead of adding the first step's noise to every batch.
+            var noise = _noise ?? AiDotNet.Training.CompiledStepRandom<T>.Draw([batch, 1, height, width], drawn =>
+                Tensor<T>.FromVector(Engine.GenerateGaussianNoise<T>(drawn.Length, NumOps.Zero, NumOps.One, Random.Next()),
+                    drawn._shape).AsSpan().CopyTo(drawn.AsWritableSpan()));
             var scaledNoise = Engine.TensorMultiply(
                 Engine.TensorTile(noise, new[] { 1, OutputChannels, 1, 1 }),
                 Engine.TensorTile(Engine.Reshape(_noiseStrength, new[] { 1, OutputChannels, 1, 1 }), new[] { batch, 1, height, width }));

@@ -370,15 +370,10 @@ public partial class NoisyDenseLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     internal (Tensor<T> EpsilonW, Tensor<T> EpsilonB) SampleFactorisedNoise()
     {
-        // Sample raw Gaussian vectors. RNG is intrinsically scalar; we
-        // populate two Tensor<T>s in one pass per side.
-        var rawIn = new Tensor<T>([_inputSize, 1]);
-        for (int i = 0; i < _inputSize; i++)
-            rawIn[i, 0] = NumOps.FromDouble(SampleStandardNormal());
-
-        var rawOut = new Tensor<T>([1, _outputSize]);
-        for (int j = 0; j < _outputSize; j++)
-            rawOut[0, j] = NumOps.FromDouble(SampleStandardNormal());
+        // Sample raw Gaussian vectors through CompiledStepRandom, so a compiled training step resamples them on every
+        // replay (one resample per minibatch, as the paper asks) instead of keeping the first step's noise.
+        var rawIn = SampleStandardNormal([_inputSize, 1]);
+        var rawOut = SampleStandardNormal([1, _outputSize]);
 
         // Signed-sqrt transform f(x) = sign(x) · √|x|. Engine ops:
         //   f(x) = sign(x) · sqrt(|x|) = sign(x) · sqrt(x · sign(x))
@@ -419,22 +414,13 @@ public partial class NoisyDenseLayer<T> : LayerBase<T>, IShapeContract
         return Engine.TensorMultiply(sign, sqrtAbs);
     }
 
-    private double SampleStandardNormal()
-    {
-        // Box-Muller transform; one of the two outputs is discarded for clarity.
-        // Guard the two _rng calls with a lock — System.Random is not
-        // thread-safe and modern training frameworks (DataParallel, RLlib
-        // workers, etc.) can call Forward concurrently on the same layer.
-        // Without the lock, racing NextDouble calls can corrupt the RNG's
-        // internal state and break reproducibility.
-        double u1, u2;
-        lock (_rngLock)
+    private Tensor<T> SampleStandardNormal(int[] shape)
+        // System.Random is not thread-safe and training frameworks (DataParallel, RLlib workers) can call Forward
+        // concurrently on the same layer: every draw from _rng, eager or replayed, holds the lock.
+        => AiDotNet.Training.CompiledStepRandom<T>.Draw(shape, raw =>
         {
-            u1 = 1.0 - _rng.NextDouble();
-            u2 = 1.0 - _rng.NextDouble();
-        }
-        return Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
-    }
+            lock (_rngLock) AiDotNet.Training.CompiledStepRandom<T>.FillStandardNormal(raw, _rng);
+        });
 
     /// <inheritdoc/>
     /// <remarks>

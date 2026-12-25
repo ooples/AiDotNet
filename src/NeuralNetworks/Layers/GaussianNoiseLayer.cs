@@ -239,11 +239,13 @@ public partial class GaussianNoiseLayer<T> : LayerBase<T>, IShapeContract
     /// </para>
     /// </remarks>
     private Tensor<T> GenerateNoise(int[] shape)
-    {
-        // Use Engine to generate Gaussian noise in a vectorized manner
-        var noiseVector = Engine.GenerateGaussianNoise(new Tensor<T>(shape).Length, _mean, _standardDeviation);
-        return new Tensor<T>(shape, noiseVector);
-    }
+        // Drawn through CompiledStepRandom: a compiled training step draws new noise on every replay instead of adding the
+        // first step's noise to every batch. Eagerly it is the same vectorized draw as before.
+        => AiDotNet.Training.CompiledStepRandom<T>.Draw(shape, noise =>
+        {
+            var values = new Tensor<T>(noise._shape, Engine.GenerateGaussianNoise(noise.Length, _mean, _standardDeviation));
+            values.AsSpan().CopyTo(noise.AsWritableSpan());
+        });
 
     /// <summary>
     /// Resets the internal state of the layer.

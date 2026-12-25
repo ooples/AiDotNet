@@ -622,12 +622,10 @@ public partial class FactorVAE<T> : FinancialModelBase<T>, IFactorModel<T>
     {
         // Box-Muller from the seeded RNG keeps sampling reproducible for a given seed: per element the draws
         // u1 = 1 - U, then u2 = U, in master's order, filled interleaved; the transform runs on the engine.
+        // Drawn through CompiledStepRandom, so a compiled training step draws new uniforms on every replay instead of
+        // sampling every batch with the first step's epsilon.
         int count = mean.Length;
-        var uniforms = new Tensor<T>(new[] { 2 * count });
-        for (int k = 0; k < 2 * count; k++)
-        {
-            uniforms[k] = NumOps.FromDouble(k % 2 == 0 ? 1.0 - _random.NextDouble() : _random.NextDouble());
-        }
+        var uniforms = AiDotNet.Training.CompiledStepRandom<T>.Draw(new[] { 2 * count }, FillBoxMullerUniforms);
 
         var pairs = Engine.Reshape(uniforms, new[] { count, 2 });
         var u1 = Engine.Reshape(Engine.TensorSlice(pairs, new[] { 0, 0 }, new[] { count, 1 }), new[] { count });
@@ -639,6 +637,15 @@ public partial class FactorVAE<T> : FinancialModelBase<T>, IFactorModel<T>
         var stdDev = Engine.TensorExp(
             Engine.TensorMultiplyScalar(logVariance, NumOps.FromDouble(0.5)));
         return Engine.TensorAdd(mean, Engine.TensorMultiply(stdDev, epsilon));
+    }
+
+    // The Box-Muller uniforms in master's order: per element u1 = 1 - U, then u2 = U, interleaved.
+    private void FillBoxMullerUniforms(Tensor<T> uniforms)
+    {
+        var draws = new double[uniforms.Length];
+        for (int k = 0; k < draws.Length; k++)
+            draws[k] = k % 2 == 0 ? 1.0 - _random.NextDouble() : _random.NextDouble();
+        AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(draws, uniforms.AsWritableSpan());
     }
 
     /// <summary>

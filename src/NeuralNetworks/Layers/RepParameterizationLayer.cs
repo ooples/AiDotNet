@@ -356,13 +356,10 @@ public partial class RepParameterizationLayer<T> : LayerBase<T>, IShapeContract
                     gradEngine));
     }
 
+    // Drawn through CompiledStepRandom: a compiled training step draws a new epsilon on every replay instead of
+    // reparameterizing every batch with the first step's sample.
     private Tensor<T> StandardNormal(int[] shape)
-    {
-        var noise = new Tensor<T>(shape);
-        var span = noise.AsWritableSpan();
-        for (int i = 0; i < span.Length; i++) span[i] = NumOps.FromDouble(Random.NextGaussian());
-        return noise;
-    }
+        => AiDotNet.Training.CompiledStepRandom<T>.StandardNormal(shape, Random);
 
     /// <summary>
     /// Resets the internal state of the reparameterization layer.
