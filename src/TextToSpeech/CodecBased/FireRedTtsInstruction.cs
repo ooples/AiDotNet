@@ -1,5 +1,5 @@
 using System.Text;
-using AiDotNet.TextToSpeech.FrontEnd;
+using AiDotNet.Tokenization.Algorithms;
 
 namespace AiDotNet.TextToSpeech.CodecBased;
 
@@ -52,12 +52,12 @@ internal static class FireRedTtsInstruction
         return marked;
     }
 
-    /// <summary>A piece's token ids and their labels (the marked characters this piece holds taken from the queue).</summary>
-    public static (int[] Ids, int[]? Labels) Encode(FireRedTtsTokenizer tokenizer, string piece, Queue<(char Character, int Label)> marked)
+    /// <summary>A normalized piece's token ids and their labels (the marked characters this piece holds taken from the queue).</summary>
+    public static (int[] Ids, int[]? Labels) Encode(TiktokenEncoding encoding, string normalized, string language,
+        Queue<(char Character, int Label)> marked)
     {
-        var (normalized, language) = FireRedTtsTextNormalizer.Normalize(PythonText.Strip(piece));
         string text = "[" + language + "]" + normalized;
-        var ids = tokenizer.Encoding.Encode(text);
+        var ids = encoding.Encode(text);
         var spans = new List<(int Start, int End, int Label)>();
         int from = 2 + language.Length;
         while (marked.Count > 0)
@@ -75,7 +75,7 @@ internal static class FireRedTtsInstruction
         int offset = 0;
         for (int i = 0; i < ids.Length; i++)
         {
-            int end = offset + tokenizer.Encoding.ByteLength(ids[i]);
+            int end = offset + encoding.ByteLength(ids[i]);
             foreach (var (s, e, label) in spans)
                 if (s < end && e > offset) labels[i] = label;
             offset = end;

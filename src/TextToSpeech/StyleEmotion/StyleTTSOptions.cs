@@ -41,8 +41,18 @@ public enum StyleTtsTrainingStage
 /// <para><b>For Beginners:</b> These options set the sizes of StyleTTS's networks, its audio features and how it is
 /// trained. The defaults reproduce the paper.</para>
 /// </remarks>
-public abstract class StyleTtsBaseOptions : ModelOptions
+public abstract class StyleTtsBaseOptions : ModelOptions, AiDotNet.Models.ISavedOptionsUpgrade
 {
+    /// <summary>A file that does not name <see cref="MelFilterSampleRate"/> was trained on bands laid out for the recordings'
+    /// own sample rate.</summary>
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        if (savedNames is null) throw new ArgumentNullException(nameof(savedNames));
+        if (savedNames.Contains(nameof(MelFilterSampleRate))) return;
+        MelFilterSampleRate = SampleRate;
+        if (this is StyleTTSOptions first && !savedNames.Contains(nameof(StyleTTSOptions.WavePadding))) first.WavePadding = 0;
+    }
+
     /// <summary>Audio sample rate in Hz.</summary>
     public int SampleRate { get; set; } = 22050;
     /// <summary>Mel frequency channels.</summary>
@@ -91,6 +101,7 @@ public abstract class StyleTtsBaseOptions : ModelOptions
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
         WindowLength = other.WindowLength;
+        MelFilterSampleRate = other.MelFilterSampleRate;
         MelMean = other.MelMean;
         MelStd = other.MelStd;
         StyleDim = other.StyleDim;
@@ -111,6 +122,12 @@ public abstract class StyleTtsBaseOptions : ModelOptions
 
     /// <summary>The analysis window, in samples (1200).</summary>
     public int WindowLength { get; set; } = 1200;
+
+    /// <summary>The sample rate the mel bands are laid out for (16,000, up to 8,000 Hz). The released code leaves it at
+    /// torchaudio's default although its recordings have 24,000 Hz, so its text aligner, pitch extractor and models are
+    /// trained on bands that lie 1.5 times as high in the recording. Set it to <see cref="SampleRate"/> for bands at their
+    /// nominal frequencies.</summary>
+    public int MelFilterSampleRate { get; set; } = 16000;
 
     /// <summary>The log mel spectrogram's normalization mean (−4).</summary>
     public double MelMean { get; set; } = -4.0;
@@ -211,6 +228,7 @@ public class StyleTTSOptions : StyleTtsBaseOptions
         Objective = other.Objective;
         R1Weight = other.R1Weight;
         MaxStretch = other.MaxStretch;
+        WavePadding = other.WavePadding;
     }
 
     /// <summary>The loss weighting (the paper's).</summary>
@@ -223,4 +241,7 @@ public class StyleTTSOptions : StyleTtsBaseOptions
     /// <summary>The largest relative time stretch of the prosody stage's augmentation (0.25: scales from 0.75 to 1.25,
     /// §III-B).</summary>
     public double MaxStretch { get; set; } = 0.25;
+
+    /// <summary>Zero samples added on each side of every training recording, as the released data loader does (5000).</summary>
+    public int WavePadding { get; set; } = 5000;
 }

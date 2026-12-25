@@ -16,23 +16,9 @@ public class STLDecompositionTests : TimeSeriesModelTestBase
 
     public override string? Reference => "statsmodels.tsa.seasonal.STL(period=12, robust=False)";
 
-    // statsmodels' STL defaults for period 12: seasonal window 7, trend window 23 (the smallest odd integer
-    // >= 1.5 * 12 / (1 - 1.5 / 7)), low-pass window 13 (the smallest odd integer > 12), local-linear loess
-    // everywhere, every jump 1, five inner passes (fit()'s default without robustness) and no outer passes.
+    // The defaults are statsmodels': seasonal window 7, trend window 23, low-pass window 13, five inner passes.
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(TimeSeriesReferenceFixture.ReferenceCase reference)
-        => new STLDecomposition<double>(new STLDecompositionOptions<double>
-        {
-            SeasonalPeriod = 12,
-            SeasonalLoessWindow = 7,
-            TrendLoessWindow = 23,
-            LowPassFilterWindowSize = 13,
-            SeasonalDegree = 1,
-            TrendDegree = 1,
-            SeasonalJump = 1,
-            TrendJump = 1,
-            InnerLoopPasses = 5,
-            AlgorithmType = AiDotNet.Enums.AlgorithmTypes.STLAlgorithmType.Standard,
-        });
+        => new STLDecomposition<double>(new STLDecompositionOptions<double> { SeasonalPeriod = 12 });
 
     protected override IReadOnlyDictionary<string, double[]> ReferenceOutputs(
         IFullModel<double, Matrix<double>, Vector<double>> model, TimeSeriesReferenceFixture.ReferenceCase reference)
@@ -126,7 +112,7 @@ public class STLDecompositionTests : TimeSeriesModelTestBase
             .SetValue(cancelled, source.Token);
         typeof(STLDecomposition<double>)
             .GetMethod("RunCleveland", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
-            .Invoke(cancelled, new object[] { y, 3 });
+            .Invoke(cancelled, new object[] { y, true });
 
         Xunit.Assert.Equal(onePass.GetTrend().ToArray(), cancelled.GetTrend().ToArray());
         Xunit.Assert.Equal(onePass.GetSeasonal().ToArray(), cancelled.GetSeasonal().ToArray());

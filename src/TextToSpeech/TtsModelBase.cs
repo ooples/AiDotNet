@@ -275,55 +275,27 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
     }
 
     /// <summary>
-    /// Converts text to the token tensor the model's first layer reads, one token per character.
+    /// Converts text to the token ids the model reads, with the symbols and the cleaning of its official implementation.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// The input domain the network declares decides the encoding. A model whose first layer is an embedding
-    /// declares integer token indices in <c>[min, max)</c>; each character becomes <c>min + code % (max - min)</c>,
-    /// so every token is a valid row of that embedding (character input, which FastSpeech 2 notes its method
-    /// applies to directly, Ren et al. 2021 §2.2 fn. 2). A model with a continuous front end gets character codes
-    /// scaled by 1/128, the encoding these models used before tokenization moved here.
-    /// </para>
-    /// <para>Text longer than the model's maximum text length is truncated.</para>
+    /// <para>Text longer than the model's maximum text length is truncated. A symbol the model's table lacks is left out, or
+    /// read as the table's unknown symbol, and reported once through <see cref="System.Diagnostics.Trace"/>.</para>
     /// </remarks>
+    /// <exception cref="NotSupportedException">This model cannot read text as it is configured; give it token ids.</exception>
     protected virtual Tensor<T> PreprocessText(string text)
     {
         Guard.NotNull(text);
-        int length = Math.Min(text.Length, MaxTextTokens);
-        if (length <= 0)
+        if (text.Length == 0 || MaxTextTokens <= 0)
             throw new ArgumentException("Text must contain at least one character.", nameof(text));
-
-        var domain = GetInputDomain(new[] { length });
-        bool integerIndices = domain.IsResolved && domain.Kind == LayerInputDomainKind.IntegerIndices;
-        if (!integerIndices) return ScaledCharacterCodes(Engine, text, length);
-        int range = Math.Max(1, domain.MaxExclusive - domain.MinInclusive);
-        var codes = new int[length];
-        for (int i = 0; i < length; i++)
-            codes[i] = domain.MinInclusive + text[i] % range;
-        return new Tensor<int>(codes, new[] { length }).Cast<T>();
+        var ids = ReadText(text) ?? throw new NotSupportedException($"{GetType().Name.Split('`')[0]} has no text front end in this configuration, "
+            + "so it cannot turn text into the token ids it was trained on. Give the token ids to Predict.");
+        if (ids.Count == 0)
+            throw new ArgumentException("The text has no symbol that the model's symbol table contains.", nameof(text));
+        return new Tensor<int>(ids.ToArray(), new[] { ids.Count }).Cast<T>();
     }
 
-    /// <summary>
-    /// The first <paramref name="length"/> character codes of <paramref name="text"/> scaled by 1/128, <c>[length]</c>.
-    /// Each code c is formed as ⌊c / 128⌋ + (c mod 128) / 128: both parts are exact in every T and their sum rounds once,
-    /// so a code above a narrow T's range (Half's 65,504; U+FFFD is 65,533) is never cast to infinity before the scaling.
-    /// </summary>
-    internal static Tensor<T> ScaledCharacterCodes(AiDotNet.Tensors.Engines.IEngine engine, string text, int length)
-    {
-        Guard.NotNull(engine);
-        Guard.NotNull(text);
-        var whole = new int[length];
-        var fraction = new int[length];
-        for (int i = 0; i < length; i++)
-        {
-            whole[i] = text[i] >> 7;
-            fraction[i] = text[i] & 127;
-        }
-        var ops = MathHelper.GetNumericOperations<T>();
-        return engine.TensorAdd(new Tensor<int>(whole, new[] { length }).Cast<T>(),
-            engine.TensorDivideScalar(new Tensor<int>(fraction, new[] { length }).Cast<T>(), ops.FromDouble(128.0)));
-    }
+    /// <summary>The token ids of <paramref name="text"/>, or null when the model has no text front end.</summary>
+    private protected virtual List<int>? ReadText(string text) => null;
 
     /// <summary>Longest text, in tokens, the model reads.</summary>
     protected virtual int MaxTextTokens =>
@@ -409,8 +381,19 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
             throw new ArgumentException(
                 $"{GetType().Name} reads the speaker from a recording; set {nameof(sample.SpeakerReference)} or {nameof(sample.Audio)}.",
                 nameof(sample));
+        if (sample.Audio is not null && sample.Mel is null && !_toldOfOlderMel && Options is IMelHistory { TrainedOnOlderMel: true })
+        {
+            _toldOfOlderMel = true;
+            System.Diagnostics.Trace.TraceWarning(
+                $"This {GetType().Name} was loaded from a file of release 0.236 or older, which trained on another mel spectrogram than the "
+                + "official code. Recordings are now read as the official code reads them, so further training moves the model to that mel. "
+                + "Train it again from the start, load official weights, or supply the mel yourself.");
+        }
         return TrainOnSample(sample);
     }
+
+    [AiDotNet.Attributes.Scratch]
+    private bool _toldOfOlderMel;
 
     /// <summary>Codebooks per frame of the codec tokens this model trains on (0 for a model that does not).</summary>
     public virtual int CodecTokenCodebooks => 0;
@@ -516,9 +499,9 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
         }
         else
         {
-            if (magnitude is null)
+            if (audio is null || magnitude is null)
                 throw new ArgumentException("Supply the recording or its mel spectrogram.", nameof(sample));
-            mel = spectrogram.LogMelOfMagnitude(magnitude);
+            mel = TargetMel(audio, magnitude, spectrogram);
         }
         int frames = mel.Shape[0];
 
@@ -537,6 +520,25 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
             pitch is null ? null : AlignToFrames(pitch, frames),
             energy is null ? null : AlignToFrames(energy, frames),
             linear);
+    }
+
+    /// <summary>The log-mel target <c>[frames, MelChannels]</c> of a recording: Tacotron 2's here. A model whose reference
+    /// code computes another one, or is spoken by a vocoder that reads another one, computes that.</summary>
+    private protected virtual Tensor<T> TargetMel(Tensor<T> audio, Tensor<T> magnitude, TacotronSpectrogram spectrogram)
+        => spectrogram.LogMelOfMagnitude(magnitude);
+
+    /// <summary>Frames <c>[count, columns]</c> of silence for the end of a log spectrogram: the logarithm of its floor. Zeros
+    /// would be frames of magnitude 1, louder than speech.</summary>
+    private protected Tensor<T> SilentFrames(int count, int columns, double floor = 1e-5)
+        => Engine.TensorAddScalar(new Tensor<T>(new[] { count, columns }), NumOps.FromDouble(Math.Log(floor)));
+
+    /// <summary>HiFi-GAN's log mel <c>[frames, MelChannels]</c> (its <c>mel_spectrogram</c>, which BigVGAN and Matcha-TTS
+    /// share): (FFT − hop) / 2 reflected samples on each side, <c>√(power + 1e-9)</c>, librosa's filters.</summary>
+    private protected Tensor<T> HiFiGanMel(Tensor<T> audio, double minFrequency, double maxFrequency)
+    {
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return new AiDotNet.TextToSpeech.Vocoders.DifferentiableMel<T>(Engine, SampleRate, TargetFftSize, HopSize, TargetWindowSize,
+            MelChannels, minFrequency, Math.Min(maxFrequency, SampleRate / 2.0)).Forward(audio);
     }
 
     /// <summary>Analysis window length, in samples, of the spectrograms the targets are computed with.</summary>
@@ -1128,4 +1130,17 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
         }
         base.Dispose(disposing);
     }
+}
+
+/// <summary>Options that remember that their model comes from a file of a release that trained on another mel spectrogram.</summary>
+internal interface IMelHistory : AiDotNet.Models.IPendingOptionsMigration
+{
+    /// <summary>Whether the loaded weights belong to the older mel spectrogram.</summary>
+    bool TrainedOnOlderMel { get; }
+}
+
+internal static class MelHistory
+{
+    /// <summary>What a file names when its weights still belong to the older mel spectrogram, so that saving it again keeps the notice.</summary>
+    internal const string OlderNote = "TrainedOnOlderMel";
 }

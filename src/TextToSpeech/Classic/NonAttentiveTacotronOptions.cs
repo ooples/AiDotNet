@@ -12,8 +12,21 @@ namespace AiDotNet.TextToSpeech.Classic;
 /// </para>
 /// <para><b>For Beginners:</b> These options configure the NonAttentiveTacotron model. Default values follow the original paper settings.</para>
 /// </remarks>
-public class NonAttentiveTacotronOptions : AcousticModelOptions
+public class NonAttentiveTacotronOptions : AcousticModelOptions, IMelHistory, AiDotNet.Models.ISavedOptionsUpgrade
 {
+    private bool _trainedOnOlderMel;
+
+    bool IMelHistory.TrainedOnOlderMel => _trainedOnOlderMel;
+
+    string? AiDotNet.Models.IPendingOptionsMigration.PendingMigrationKey => _trainedOnOlderMel ? MelHistory.OlderNote : null;
+
+    /// <summary>A file that does not name <see cref="MelMaxFrequency"/> was trained on the mel spectrogram of an older release.</summary>
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        if (savedNames is null) throw new ArgumentNullException(nameof(savedNames));
+        _trainedOnOlderMel = !savedNames.Contains(nameof(MelMaxFrequency)) || savedNames.Contains(MelHistory.OlderNote);
+    }
+
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
@@ -38,6 +51,10 @@ public class NonAttentiveTacotronOptions : AcousticModelOptions
         DurationLossWeight = other.DurationLossWeight;
         WindowSize = other.WindowSize;
         DurationScale = other.DurationScale;
+        MelMinFrequency = other.MelMinFrequency;
+        MelMaxFrequency = other.MelMaxFrequency;
+        _trainedOnOlderMel = other._trainedOnOlderMel;
+        MelLogOffset = other.MelLogOffset;
     }
 
     /// <summary>Creates the paper's configuration.</summary>
@@ -138,4 +155,42 @@ public class NonAttentiveTacotronOptions : AcousticModelOptions
 
     /// <summary>Gets or sets the pace control applied to predicted durations (1; §4.2 divides durations by a factor).</summary>
     public double DurationScale { get; set; } = 1.0;
+
+    private double _melMinFrequency = 20;
+    private double _melMaxFrequency = 12000;
+
+    /// <summary>Gets or sets the finite lower limit of the mel bands in Hz (20).</summary>
+    public double MelMinFrequency
+    {
+        get => _melMinFrequency;
+        set => _melMinFrequency = FiniteFrequency(value, nameof(MelMinFrequency));
+    }
+
+    /// <summary>Gets or sets the finite upper limit in Hz (12,000). The filter bank caps it at half the sample rate.</summary>
+    public double MelMaxFrequency
+    {
+        get => _melMaxFrequency;
+        set => _melMaxFrequency = FiniteFrequency(value, nameof(MelMaxFrequency));
+    }
+
+    private static double FiniteFrequency(double value, string name)
+    {
+        if (double.IsNaN(value) || double.IsInfinity(value))
+            throw new ArgumentOutOfRangeException(name, value, "Mel frequency limits must be finite.");
+        return value;
+    }
+
+    private double _melLogOffset = 0.001;
+
+    /// <summary>Gets or sets the finite positive offset added to each mel value before its logarithm (0.001).</summary>
+    public double MelLogOffset
+    {
+        get => _melLogOffset;
+        set
+        {
+            if (!(value > 0.0) || double.IsInfinity(value))
+                throw new ArgumentOutOfRangeException(nameof(MelLogOffset), "The mel logarithm offset must be finite and positive.");
+            _melLogOffset = value;
+        }
+    }
 }

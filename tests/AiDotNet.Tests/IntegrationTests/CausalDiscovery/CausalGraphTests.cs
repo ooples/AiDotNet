@@ -1,4 +1,8 @@
+using System;
 using AiDotNet.CausalDiscovery;
+using AiDotNet.Enums;
+using AiDotNet.Serialization;
+using Newtonsoft.Json;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Models.Options;
 using Xunit;
@@ -13,6 +17,55 @@ namespace AiDotNet.Tests.IntegrationTests.CausalDiscovery;
 /// </summary>
 public class CausalGraphTests
 {
+    [Fact]
+    public void MarkedZeroWeights_RoundTripWithoutTurningAbsentPairsIntoEdges()
+    {
+        var graph = new CausalGraph<double>(new Matrix<double>(4, 4), ["A", "B", "C", "D"]);
+        Assert.Empty(graph.GetEdges());
+        graph.SetDirectedEdge(1, 0, 0.0);
+        graph.SetUndirectedEdge(1, 2, 0.0);
+        graph.SetDirectedEdge(1, 3, -2.0);
+        var settings = new JsonSerializerSettings { Converters = JsonConverterRegistry.GetAllConverters() };
+        var json = JsonConvert.SerializeObject(graph, settings);
+        var restored = Assert.IsType<CausalGraph<double>>(JsonConvert.DeserializeObject<CausalGraph<double>>(json, settings));
+
+        Assert.Equal(CausalGraphKind.Cpdag, restored.Kind);
+        Assert.Equal(4, restored.EdgeCount);
+        Assert.Equal(new[] { 1 }, restored.GetParents(0));
+        Assert.Equal(new[] { 2 }, restored.GetNeighbors(1));
+        Assert.False(restored.HasEdge(0, 1));
+        Assert.False(restored.HasEdge(0, 2));
+        Assert.Equal(new[] { ("B", "A", 0.0), ("B", "C", 0.0), ("B", "D", -2.0), ("C", "B", 0.0) },
+            restored.GetNamedEdges());
+        Assert.Equal((1, 3, -2.0), Assert.Single(restored.GetEdges(0.1)));
+        CausalDiscoveryTestHelper.AssertGraphAPIConsistency(restored);
+    }
+
+    [Fact]
+    public void ErrorIndependence_SkipsSelfWeightsAndChecksAllObservationsForVariation()
+    {
+        var graph = new CausalGraph<double>(new Matrix<double>(new double[,] { { 1, 0 }, { 0, 0 } }), ["a", "b"]);
+        var data = new Matrix<double>(200, 2);
+        Assert.Equal(1.0, graph.GetErrorIndependencePValues(data)[0, 1]);
+        for (int i = 100; i < 200; i++) data[i, 0] = data[i, 1] = i % 2 == 0 ? 1 : -1;
+        var observed = graph.GetErrorIndependencePValues(data);
+        Assert.InRange(observed[0, 1], 0.0, 0.001);
+        Assert.Equal(observed[0, 1], observed[1, 0]);
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.MaxValue)]
+    public void ErrorIndependence_RejectsNonFiniteResiduals(double weight)
+    {
+        var graph = new CausalGraph<double>(new Matrix<double>(2, 2), ["a", "b"]);
+        graph.SetDirectedEdge(0, 1, weight);
+        var data = new Matrix<double>(6, 2);
+        data[0, 0] = 2;
+        var error = Assert.Throws<InvalidOperationException>(() => graph.GetErrorIndependencePValues(data));
+        Assert.Contains("residual", error.Message);
+    }
+
     private static Matrix<double> CreateSmallAdjacency()
     {
         // 3x3 adjacency: X0 -> X1, X1 -> X2
@@ -285,21 +338,13 @@ public class CausalGraphTests
     }
 
     [Fact]
-    public void CausalGraph_InterventionalFallback_FloatLargeMeanKeepsUnitSlope()
+    public void CausalGraph_InterventionalDistribution_CyclicGraphThrows()
     {
-        // A Cyclic graph (directed cycle X -> Y -> Z -> X) uses the regression fallback. Observations x = [10000, 10001],
-        // y = [0, 1] give the exact fit y = x - 10000, so do(x = 10002) yields samples of 2. In float,
-        // sum(x^2) - n mean(x)^2 cancels to the 1e-10 guard and inflates the slope; the
-        // centered moments keep it at 1.
-        var adj = new Matrix<float>(new float[,] { { 0f, 1f, 0f }, { 0f, 0f, 1f }, { 1f, 0f, 0f } });
-        var graph = new CausalGraph<float>(adj, ["X", "Y", "Z"]);
-        var data = new Matrix<float>(new float[,] { { 10000f, 0f, 0f }, { 10001f, 1f, 0f } });
-
-        var dist = graph.ComputeInterventionalDistribution(0, 10002f, 1, data);
-
-        Assert.Equal(2, dist.SampleCount);
-        foreach (double sample in dist.Samples)
-            Assert.Equal(2.0, sample, 2);
+        // A regression of the target on the intervened variable used to stand in for the effect.
+        var adj = new Matrix<double>(new double[,] { { 0, 1, 0 }, { 0, 0, 1 }, { 1, 0, 0 } });
+        var graph = new CausalGraph<double>(adj, ["X", "Y", "Z"]);
+        Assert.Throws<InvalidOperationException>(
+            () => graph.ComputeInterventionalDistribution(0, 1.0, 1, new Matrix<double>(3, 3)));
     }
 
     #endregion

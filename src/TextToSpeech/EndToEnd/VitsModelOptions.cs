@@ -98,6 +98,8 @@ public abstract class VitsModelOptions : EndToEndTtsOptions
         LengthScale = other.LengthScale;
         SamplingSeed = other.SamplingSeed;
         _nativeGeometryReady = true;
+        TextSymbols = (string[]?)other.TextSymbols?.Clone();
+        TextPhonemizer = other.TextPhonemizer;
     }
 
     /// <summary>Creates the shared VITS configuration.</summary>
@@ -226,4 +228,22 @@ public abstract class VitsModelOptions : EndToEndTtsOptions
 
     /// <summary>Gets or sets the seed of the training draws and the synthesis noise, for repeatable runs.</summary>
     public int SamplingSeed { get; set; }
+
+    /// <summary>The symbols the model reads, in the order of their ids; null for the model's official table.
+    /// <see cref="TtsModelOptions.VocabSize"/> must be their number; Piper's may be larger.</summary>
+    /// <remarks>A binary model file does not hold this table: set it again on the options a model is loaded with.</remarks>
+    public string[]? TextSymbols { get; set; }
+
+    /// <summary>Turns text into the phonemes the model was trained on. Speaking text needs it; token ids do not.</summary>
+    /// <remarks>
+    /// <para>VITS and VITS 2 were trained with a phonemizer for US English with stress marks, keeping the punctuation; the text it gets is in ASCII and lower case, with abbreviations in words. Piper gives it the text unchanged, for the language of the voice.</para>
+    /// <para>The function is not saved with a model: set it again after loading one.</para>
+    /// <para><b>For Beginners:</b> This model reads sounds, not letters. Connect a phonemizer that is installed on your
+    /// computer, for example by starting its program and returning what it prints:</para>
+    /// <code>
+    /// options.TextPhonemizer = text =&gt; RunMyPhonemizer(text);   // "hello" -&gt; "həlˈoʊ"
+    /// </code>
+    /// </remarks>
+    [Newtonsoft.Json.JsonIgnore]
+    public Func<string, string>? TextPhonemizer { get; set; }
 }

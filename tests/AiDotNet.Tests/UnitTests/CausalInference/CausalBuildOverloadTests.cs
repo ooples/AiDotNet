@@ -1,7 +1,24 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using AiDotNet.AutoML;
 using AiDotNet.CausalInference;
+using AiDotNet.CrossValidators;
+using AiDotNet.Enums;
+using AiDotNet.Evaluation.Metrics.Regression;
+using AiDotNet.ExperimentTracking;
+using AiDotNet.HyperparameterOptimization;
+using AiDotNet.Interfaces;
+using AiDotNet.Models;
+using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
 using AiDotNet.Regression;
+using AiDotNet.SurvivalAnalysis;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.TrainingMonitoring;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.CausalInference;
@@ -231,4 +248,348 @@ public class CausalBuildOverloadTests
             Assert.Equal(b[i], a[i]);
         }
     }
+
+    /// <summary>
+    /// Every fold learns from its own rows' treatment. Without it, a model reads the first covariate as the treatment:
+    /// silently when that covariate is 0 or 1, as here, and with an error otherwise.
+    /// </summary>
+    [Theory]
+    [InlineData("TLearner", true)]
+    [InlineData("TLearner", false)]
+    [InlineData("DoublyRobustEstimator", true)]
+    [InlineData("InverseProbabilityWeighting", true)]
+    public void CrossValidation_TrainsEveryFoldWithItsOwnTreatment(string model, bool firstCovariateIsBinary)
+    {
+        CausalModelBase<double> Create() => model switch
+        {
+            "TLearner" => new TLearner<double>(),
+            "DoublyRobustEstimator" => new DoublyRobustEstimator<double>(randomSeed: 42),
+            _ => new InverseProbabilityWeighting<double>(randomSeed: 42)
+        };
+
+        const int rows = 60;
+        var random = new Random(3);
+        var covariates = new Matrix<double>(rows, 2);
+        var treatment = new Vector<int>(rows);
+        var outcome = new Vector<double>(rows);
+        for (int i = 0; i < rows; i++)
+        {
+            covariates[i, 0] = firstCovariateIsBinary ? random.Next(2) : random.NextDouble() * 10;
+            covariates[i, 1] = random.NextDouble();
+            treatment[i] = random.Next(2);
+            outcome[i] = covariates[i, 0] + 5 * treatment[i] + random.NextDouble();
+        }
+
+        var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(Create())
+            .ConfigureCrossValidation(new KFoldCrossValidator<double, Matrix<double>, Vector<double>>(
+                new CrossValidationOptions { NumberOfFolds = 3 }))
+            .Build(covariates, treatment, outcome);
+
+        var folds = result.CrossValidationResult?.FoldResults;
+        Assert.NotNull(folds);
+        Assert.Equal(3, folds.Count);
+        foreach (var fold in folds)
+        {
+            var own = fold.TrainingIndices;
+            Assert.NotNull(own);
+            var ownCovariates = new Matrix<double>(own.Length, 2);
+            var ownTreatment = new Vector<double>(own.Length);
+            var ownOutcome = new Vector<double>(own.Length);
+            for (int i = 0; i < own.Length; i++)
+            {
+                ownCovariates[i, 0] = covariates[own[i], 0];
+                ownCovariates[i, 1] = covariates[own[i], 1];
+                ownTreatment[i] = treatment[own[i]];
+                ownOutcome[i] = outcome[own[i]];
+            }
+
+            var direct = Create();
+            direct.Fit(ownCovariates, ownTreatment, ownOutcome);
+            Assert.Equal(direct.Predict(covariates).ToArray(), fold.Predict(covariates).ToArray());
+        }
+    }
+
+    /// <summary>
+    /// A causal model predicts effects, not outcomes, so an error against the outcomes means nothing: reading one says so
+    /// instead of returning a number.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Scores_DoNotExistAndSayWhy(bool predictsTheChanceOfTreatment)
+    {
+        CausalModelBase<double> Create() => predictsTheChanceOfTreatment
+            ? new InverseProbabilityWeighting<double>(randomSeed: 42)
+            : new DoublyRobustEstimator<double>(randomSeed: 42);
+
+        MissingScoreChecks.HasNoScores(
+            Create, builder => builder.Build(LargerCovariates(), LargerTreatment(), LargerOutcome()),
+            LargerCovariates(), LargerOutcome(), "EstimateATE");
+    }
+
+    [Fact]
+    public void Scores_StillExistForARegression()
+    {
+        var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new MultipleRegression<double>())
+            .ConfigureCrossValidation(new KFoldCrossValidator<double, Matrix<double>, Vector<double>>(
+                new CrossValidationOptions { NumberOfFolds = 3 }))
+            .ConfigureDataLoader(AiDotNet.Data.Loaders.DataLoaders.FromMatrixVector(LargerCovariates(), LargerOutcome()))
+            .BuildAsync().GetAwaiter().GetResult();
+
+        Assert.Null(result.Evaluation.TestSet.NoScoreReason);
+        Assert.True(result.Evaluation.TestSet.ErrorStats.RMSE > 0);
+        var crossValidation = result.CrossValidationResult;
+        Assert.NotNull(crossValidation);
+        Assert.Null(crossValidation.NoScoreReason);
+        Assert.True(crossValidation.RMSEStats.Mean > 0);
+
+        var set = result.Evaluation.TestSet;
+        var json = JObject.Parse(JsonConvert.SerializeObject(new DataSetStats<double, Matrix<double>, Vector<double>>
+        {
+            ErrorStats = set.ErrorStats
+        }));
+        Assert.Equal(set.ErrorStats.RMSE, json["ErrorStats"]?["RMSE"]?.Value<double>());
+        Assert.Null(json["NoScoreReason"]);
+
+        var loaded = new AiModelBuilder<double, Matrix<double>, Vector<double>>().DeserializeModel(result.Serialize());
+        Assert.Equal(set.ErrorStats.RMSE, loaded.Evaluation.TestSet.ErrorStats.RMSE);
+        Assert.Equal(set.PredictionStats.R2, loaded.Evaluation.TestSet.PredictionStats.R2);
+        Assert.Equal(crossValidation.RMSEStats.Mean, loaded.CrossValidationResult?.RMSEStats.Mean);
+    }
+
+    [Theory]
+    [InlineData(typeof(TLearner<double>))]
+    [InlineData(typeof(InverseProbabilityWeighting<double>))]
+    public void AutoML_RefusesAModelTypeWithoutScores(Type modelType)
+    {
+        var search = new RandomSearchAutoML<double, Matrix<double>, Vector<double>>();
+
+        var error = Assert.Throws<NotSupportedException>(
+            () => search.SetCandidateModels(new List<Type> { typeof(MultipleRegression<double>), modelType }));
+
+        Assert.Contains(modelType.Name.Split('`')[0], error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("MultipleRegression", error.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Every fold learns from its own rows' events. Without them, a model reads the first covariate as the event:
+    /// silently when that covariate is 0 or 1, and with an error otherwise.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CrossValidation_TrainsEverySurvivalFoldWithItsOwnEvents(bool firstCovariateIsBinary)
+    {
+        const int rows = 60;
+        var random = new Random(5);
+        var features = new Matrix<double>(rows, 2);
+        var times = new Vector<double>(rows);
+        var events = new Vector<int>(rows);
+        for (int i = 0; i < rows; i++)
+        {
+            features[i, 0] = firstCovariateIsBinary ? random.Next(2) : random.NextDouble() * 10;
+            features[i, 1] = random.NextDouble();
+            times[i] = 1 + random.NextDouble() * 20;
+            events[i] = random.Next(3) == 0 ? 0 : 1;
+        }
+
+        var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new CoxProportionalHazards<double>())
+            .ConfigureCrossValidation(new KFoldCrossValidator<double, Matrix<double>, Vector<double>>(
+                new CrossValidationOptions { NumberOfFolds = 3 }))
+            .Build(features, times, events);
+
+        var folds = result.CrossValidationResult?.FoldResults;
+        Assert.NotNull(folds);
+        Assert.Equal(3, folds.Count);
+        foreach (var fold in folds)
+        {
+            var own = fold.TrainingIndices;
+            Assert.NotNull(own);
+            var ownFeatures = new Matrix<double>(own.Length, 2);
+            var ownTimes = new Vector<double>(own.Length);
+            var ownEvents = new Vector<int>(own.Length);
+            for (int i = 0; i < own.Length; i++)
+            {
+                ownFeatures[i, 0] = features[own[i], 0];
+                ownFeatures[i, 1] = features[own[i], 1];
+                ownTimes[i] = times[own[i]];
+                ownEvents[i] = events[own[i]];
+            }
+
+            var direct = new CoxProportionalHazards<double>();
+            direct.FitSurvival(ownFeatures, ownTimes, ownEvents);
+            Assert.Equal(direct.Predict(features).ToArray(), fold.Predict(features).ToArray());
+        }
+    }
+
+    private const int LargerRows = 60;
+
+    private static Matrix<double> LargerCovariates()
+    {
+        var random = new Random(11);
+        var x = new Matrix<double>(LargerRows, 2);
+        for (int i = 0; i < LargerRows; i++)
+        {
+            x[i, 0] = random.NextDouble() * 10;
+            x[i, 1] = random.NextDouble();
+        }
+
+        return x;
+    }
+
+    private static Vector<int> LargerTreatment()
+    {
+        var random = new Random(12);
+        return new Vector<int>(Enumerable.Range(0, LargerRows).Select(_ => random.Next(2)).ToArray());
+    }
+
+    private static Vector<double> LargerOutcome()
+    {
+        var random = new Random(13);
+        var x = LargerCovariates();
+        var treatment = LargerTreatment();
+        return new Vector<double>(Enumerable.Range(0, LargerRows)
+            .Select(i => x[i, 0] + 5 * treatment[i] + random.NextDouble()).ToArray());
+    }
+}
+
+/// <summary>What must hold for every model whose predictions cannot be compared with its targets.</summary>
+internal static class MissingScoreChecks
+{
+    /// <param name="create">Makes the untrained model.</param>
+    /// <param name="build">Builds with the model's own three inputs.</param>
+    /// <param name="advice">What the reason must name as the thing to use instead.</param>
+    internal static void HasNoScores(
+        Func<IFullModel<double, Matrix<double>, Vector<double>>> create,
+        Func<IAiModelBuilder<double, Matrix<double>, Vector<double>>,
+            AiModelResult<double, Matrix<double>, Vector<double>>> build,
+        Matrix<double> x, Vector<double> y, string advice)
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "aidotnet-no-scores-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var tracker = new ExperimentTracker<double>(Path.Combine(folder, "runs"));
+            var monitor = new TrainingMonitor<double>();
+            var epochs = new List<TrainingProgress<double>>();
+            var ends = new EndRecorder();
+            var health = new HealthMonitorCallback<double>();
+            var result = build(Builder(create())
+                .ConfigureCrossValidation(new KFoldCrossValidator<double, Matrix<double>, Vector<double>>(
+                    new CrossValidationOptions { NumberOfFolds = 3 }))
+                .ConfigureRegressionMetric(new MAEMetric<double>())
+                .ConfigureExperimentTracker(tracker)
+                .ConfigureTrainingMonitor(monitor)
+                .ConfigureTrainingCallback(health)
+                .ConfigureTrainingCallback(ends)
+                .ConfigureTrainingCallback(progress =>
+                {
+                    epochs.Add(progress);
+                    return true;
+                }));
+
+            AssertNoScores(result, advice);
+
+            // On rows given afterwards.
+            var fresh = result.GetDataSetStats(x, y);
+            AssertThrows(() => fresh.ErrorStats, advice);
+            AssertThrows(() => fresh.PredictionStats, advice);
+            Assert.Equal(x.Rows, fresh.Predicted.Length);
+
+            // A configured metric is reported as missing.
+            Assert.Contains(result.TrainingNotices, notice => notice.IndexOf(advice, StringComparison.Ordinal) >= 0);
+            Assert.Empty(result.ConfiguredMetrics);
+
+            // The logs hold the reason and no made-up numbers.
+            var epoch = Assert.Single(epochs);
+            foreach (var progress in new[] { epoch, Assert.Single(ends.Ends) })
+            {
+                Assert.DoesNotContain("loss", progress.Metrics.Keys);
+                Assert.Contains(advice, progress.NoLossReason ?? string.Empty, StringComparison.Ordinal);
+
+                // Never taken as the best loss, whichever one it is compared with.
+                Assert.True(double.IsNaN(progress.Loss));
+            }
+
+            Assert.Null(health.AbortReason);
+            var run = Assert.Single(tracker.ListExperiments().SelectMany(e => tracker.ListRuns(e.ExperimentId)));
+            Assert.Empty(run.GetMetrics());
+            Assert.Contains(advice, run.GetParameters()["no_score_reason"].ToString() ?? string.Empty, StringComparison.Ordinal);
+
+            // As JSON, from memory and from both ways to save.
+            var json = JObject.Parse(JsonConvert.SerializeObject(new DataSetStats<double, Matrix<double>, Vector<double>>
+            {
+                NoScoreReason = result.Evaluation.TrainingSet.NoScoreReason
+            }));
+            Assert.Contains(advice, json["NoScoreReason"]?.Value<string>() ?? string.Empty, StringComparison.Ordinal);
+
+            AssertNoScores(Builder(create()).DeserializeModel(result.Serialize()), advice);
+            string file = Path.Combine(folder, "result.aimodel");
+            result.SaveModel(file);
+            AssertNoScores(AiModelResult<double, Matrix<double>, Vector<double>>.LoadModel(file, _ => create()), advice);
+
+            // A search would have to rank by the score.
+            var space = new HyperparameterSearchSpace();
+            space.AddContinuous("LearningRate", 0.001, 0.1);
+            var refused = Assert.Throws<NotSupportedException>(() => build(Builder(create())
+                .ConfigureHyperparameterOptimizer(
+                    new RandomSearchOptimizer<double, Matrix<double>, Vector<double>>(maximize: false, seed: 1), space, 2)));
+            Assert.Contains(advice, refused.Message, StringComparison.Ordinal);
+            Assert.Contains(create().GetType().Name.Split('`')[0], refused.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    private sealed class EndRecorder : ITrainingCallback<double>
+    {
+        public List<TrainingProgress<double>> Ends { get; } = new();
+
+        public void OnTrainBegin(TrainingProgress<double> progress)
+        {
+        }
+
+        public bool OnEpochEnd(TrainingProgress<double> progress) => true;
+
+        public void OnTrainEnd(TrainingProgress<double> progress) => Ends.Add(progress);
+    }
+
+    private static IAiModelBuilder<double, Matrix<double>, Vector<double>> Builder(
+        IFullModel<double, Matrix<double>, Vector<double>> model)
+        => new AiModelBuilder<double, Matrix<double>, Vector<double>>().ConfigureModel(model);
+
+    private static void AssertNoScores(AiModelResult<double, Matrix<double>, Vector<double>> result, string advice)
+    {
+        foreach (var set in new[] { result.Evaluation.TrainingSet, result.Evaluation.ValidationSet, result.Evaluation.TestSet })
+        {
+            Assert.Contains(advice, set.NoScoreReason ?? string.Empty, StringComparison.Ordinal);
+            AssertThrows(() => set.ErrorStats, advice);
+            AssertThrows(() => set.PredictionStats, advice);
+        }
+
+        var crossValidation = result.CrossValidationResult;
+        Assert.NotNull(crossValidation);
+        Assert.Contains(advice, crossValidation.NoScoreReason ?? string.Empty, StringComparison.Ordinal);
+        AssertThrows(() => crossValidation.R2Stats, advice);
+        AssertThrows(() => crossValidation.RMSEStats, advice);
+        AssertThrows(() => crossValidation.MAEStats, advice);
+        AssertThrows(() => crossValidation.GetMetricStats(MetricType.RMSE), advice);
+        Assert.Contains(advice, crossValidation.GenerateReport(), StringComparison.Ordinal);
+        Assert.Equal(3, crossValidation.FoldResults.Count);
+        foreach (var fold in crossValidation.FoldResults)
+        {
+            Assert.Contains(advice, fold.NoScoreReason ?? string.Empty, StringComparison.Ordinal);
+            AssertThrows(() => fold.TrainingErrors, advice);
+            AssertThrows(() => fold.ValidationErrors, advice);
+            AssertThrows(() => fold.ValidationPredictionStats, advice);
+        }
+    }
+
+    private static void AssertThrows(Func<object> read, string advice)
+        => Assert.Contains(advice, Assert.Throws<InvalidOperationException>(() => { read(); }).Message, StringComparison.Ordinal);
 }

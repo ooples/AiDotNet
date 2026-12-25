@@ -20,6 +20,11 @@ namespace AiDotNet.Regression;
 /// solution using matrix decomposition methods such as SVD (Singular Value Decomposition).
 /// </para>
 /// <para>
+/// Use it for measurements with noise of similar size in the inputs and the target, not for general prediction. When
+/// some inputs are nearly linear combinations of others, it can fit that relation instead of the target and predict
+/// worse than the mean: on scikit-learn's diabetes data the error is several times that of predicting the mean.
+/// </para>
+/// <para>
 /// For Beginners:
 /// Orthogonal regression is useful when you're not sure which variable is dependent and which is independent,
 /// or when both variables have measurement errors. Think of it as finding the line that's as close as possible
@@ -67,7 +72,7 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
     /// Initializes a new instance of the OrthogonalRegression class with the specified options and regularization.
     /// </summary>
     /// <param name="options">Configuration options for the orthogonal regression model. If null, default options will be used.</param>
-    /// <param name="regularization">Regularization method to prevent overfitting. If null, no regularization will be applied.</param>
+    /// <param name="regularization">An L2 penalty on the coefficients, or null for plain total least squares.</param>
     /// <remarks>
     /// <para>
     /// The constructor initializes the model with either the provided options or default settings.
@@ -77,6 +82,13 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
     /// This constructor sets up the orthogonal regression model with your specified settings or uses
     /// default settings if none are provided. Regularization is an optional technique to prevent the model
     /// from becoming too complex and overfitting to the training data.
+    /// </para>
+    /// <para>
+    /// With an L2 penalty of strength k the model minimizes 1/2 ||y - Xb||^2 / (1 + ||b||^2) + k/2 ||b||^2, the Tikhonov
+    /// form of total least squares (Beck and Ben-Tal 2006). The penalty applies to the coefficients of the variables as
+    /// fitted, so to the standardized ones when <see cref="OrthogonalRegressionOptions{T}.ScaleVariables"/> is set, and
+    /// never to the intercept. Where collinear features leave the solution undetermined, it is sought among the combinations
+    /// of the training rows, the usual choice for total least squares. Training refuses other penalties.
     /// </para>
     /// </remarks>
     public OrthogonalRegression(OrthogonalRegressionOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
@@ -93,14 +105,10 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
     /// <remarks>
     /// <para>
     /// This method performs the following steps:
-    /// 1. Applies regularization to the input matrix
-    /// 2. Centers the data by subtracting the mean from each feature and the target
-    /// 3. Optionally scales the variables to have unit variance
-    /// 4. Computes the augmented matrix [X y]
-    /// 5. Uses matrix decomposition to find the solution
-    /// 6. Rescales the solution and normalizes it
-    /// 7. Extracts the coefficients and intercept
-    /// 8. Applies regularization to the coefficients
+    /// 1. Centers the data by subtracting the mean from each feature and the target
+    /// 2. Optionally scales the variables to have unit variance
+    /// 3. Finds the solution from the singular vectors of the augmented matrix [X y], or, with an L2 penalty, from those of X
+    /// 4. Maps the coefficients back to the units of the data and computes the intercept
     /// </para>
     /// <para>
     /// For Beginners:
@@ -110,10 +118,18 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
     /// distance from all points. The result is a set of coefficients that define this line or plane.
     /// </para>
     /// </remarks>
+    /// <exception cref="NotSupportedException">The configured regularization is not an L2 penalty.</exception>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         int n = x.Rows;
         int p = x.Columns;
+        var (l1, l2) = GetPenalty();
+        if (l1 > 0.0)
+        {
+            throw new NotSupportedException(
+                $"{nameof(OrthogonalRegression<T>)} supports L2 regularization only; {Regularization.GetType().Name} adds an " +
+                "L1 penalty. Use L2Regularization, or a Lasso or Elastic Net regression.");
+        }
 
         // Center the data
         var xTensor = Tensor<T>.FromMatrix(x);
@@ -130,9 +146,11 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
         T scaleY = NumOps.One;
         if (_options.ScaleVariables)
         {
-            // Per-column standard deviation; a zero-deviation column is left unscaled (divided by 1)
+            // Penalized TLS uses sample standard deviations. A common scaling changes the size of the
+            // residual relative to the penalty, even though it cancels in the unpenalized fit.
+            T correction = l2 > 0.0 && n > 1 ? NumOps.FromDouble((double)n / (n - 1)) : NumOps.One;
             var columnVariances = new Vector<T>(centeredX.Transpose().GetRows().Select(column => column.Variance()));
-            scaleX = Engine.Sqrt(columnVariances);
+            scaleX = Engine.Sqrt(Engine.Multiply(columnVariances, correction));
             var scaleTensor = Tensor<T>.FromVector(scaleX);
             var divisors = Engine.TensorWhere(
                 Engine.TensorEquals(scaleTensor, NumOps.Zero),
@@ -143,12 +161,21 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
                 Engine.TensorBroadcastTo(divisors.Reshape(new[] { 1, p }), new[] { n, p })).ToMatrix();
 
             // Scale Y as well to keep the augmented matrix in consistent units
-            T yVariance = centeredY.Variance();
+            T yVariance = NumOps.Multiply(centeredY.Variance(), correction);
             scaleY = NumOps.Sqrt(yVariance);
             if (!NumOps.Equals(scaleY, NumOps.Zero))
             {
                 centeredY = Engine.Divide(centeredY, scaleY);
             }
+        }
+
+        if (l2 > 0.0)
+        {
+            var penalized = PenalizedTotalLeastSquares.Fit(
+                Tensor<T>.FromMatrix(centeredX).Cast<double>().ToMatrix(), centeredY.AsTensor().Cast<double>().ToVector(), l2);
+            Coefficients = Unscale(new Vector<double>(penalized).AsTensor().Cast<T>().ToVector(), scaleX, scaleY);
+            Intercept = NumOps.Subtract(meanY, Coefficients.DotProduct(meanX));
+            return;
         }
 
         // Total Least Squares via SVD of the augmented matrix [X | y]
@@ -175,15 +202,12 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
             T vLast = vt[lastRow, p];
             if (NumOps.GreaterThan(NumOps.Abs(vLast), NumOps.FromDouble(1e-14)))
             {
-                T zeroVarianceTol = NumOps.FromDouble(1e-14);
-
                 // TLS coefficient in scaled space: -v_j / v_last, unscaled by scaleY / scaleX[j].
                 // Zero-variance feature: scaleX[j] ~ 0 means the column is constant and contributes no
                 // information; its coefficient is 0 rather than an Inf/NaN.
                 var scaledCoeffs = Engine.Divide(
                     Engine.Multiply(vt.GetRow(lastRow).GetSubVector(0, p), NumOps.Negate(NumOps.One)), vLast);
-                var tlsCoeffs = ZeroWhereConstant(
-                    Engine.Multiply(scaledCoeffs, Engine.Divide(Engine.Fill(p, scaleY), scaleX)), scaleX, zeroVarianceTol);
+                var tlsCoeffs = Unscale(scaledCoeffs, scaleX, scaleY);
 
                 Coefficients = tlsCoeffs;
                 Intercept = NumOps.Subtract(meanY, tlsCoeffs.DotProduct(meanX));
@@ -211,22 +235,19 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
         xTx = Engine.MatrixAdd(xTx, Matrix<T>.CreateDiagonal(Engine.Fill(xTx.Rows, NumOps.FromDouble(1e-8))));
         var xTy = centeredX.Transpose().Multiply(centeredY);
         var ridge = xTx.Inverse().Multiply(xTy);
-        T zeroVarianceTol = NumOps.FromDouble(1e-14);
-
-        // Zero-variance unscale guard: see the matching note in
-        // ComputeTLS for why constant columns must yield zero coefficient.
-        var unscaled = Engine.Multiply(Engine.Divide(ridge.GetSubVector(0, p), scaleX), scaleY);
-        return ZeroWhereConstant(unscaled, scaleX, zeroVarianceTol);
+        return Unscale(ridge.GetSubVector(0, p), scaleX, scaleY);
     }
 
     /// <summary>
-    /// Replaces coefficients[j] with 0 wherever |scaleX[j]| is below <paramref name="tolerance"/>.
+    /// Map coefficients to the original units. Mask constant columns before dividing by their scale.
     /// </summary>
-    private Vector<T> ZeroWhereConstant(Vector<T> coefficients, Vector<T> scaleX, T tolerance)
+    private Vector<T> Unscale(Vector<T> coefficients, Vector<T> scaleX, T scaleY)
     {
-        return Engine.TensorWhere(
-            Engine.TensorLessThan(Engine.TensorAbs(Tensor<T>.FromVector(scaleX)), tolerance),
-            Tensor<T>.FromVector(Engine.FillZero<T>(coefficients.Length)),
-            Tensor<T>.FromVector(coefficients)).ToVector();
+        var scales = Tensor<T>.FromVector(scaleX);
+        var constant = Engine.TensorLessThan(Engine.TensorAbs(scales), NumOps.FromDouble(1e-14));
+        var divisors = Engine.TensorWhere(constant, Tensor<T>.FromVector(Engine.Fill(scaleX.Length, NumOps.One)), scales);
+        var active = Engine.TensorWhere(constant, Tensor<T>.FromVector(Engine.FillZero<T>(coefficients.Length)),
+            Tensor<T>.FromVector(coefficients));
+        return Engine.Multiply(Engine.Divide(active.ToVector(), divisors.ToVector()), scaleY);
     }
 }

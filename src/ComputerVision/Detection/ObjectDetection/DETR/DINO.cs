@@ -84,7 +84,9 @@ public partial class DINO<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
         bool fiveScale = options.Size == ModelSize.XLarge;
         Backbone = options.Size is ModelSize.Large or ModelSize.XLarge
             ? new SwinTransformer<T>(new SwinTransformerOptions { Variant = SwinVariant.SwinLarge })
-            : new ResNet<T>(options: new ResNetBackboneOptions { Variant = ResNetBackboneSelection.Resolve(options.Backbone) });
+            : new ResNet<T>(options: new ResNetBackboneOptions { Variant = ResNetBackboneSelection.ResolveOptional(options.Backbone, "DINO") });
+        if (options.Size is ModelSize.Large or ModelSize.XLarge && options.Backbone is { } named)
+            throw new ArgumentException($"DINO at size {options.Size} is defined on Swin-L and cannot be built on {named}.", nameof(options));
         _backboneTaps = fiveScale ? new[] { 0, 1, 2, 3 } : new[] { 1, 2, 3 };
         var channels = _backboneTaps.Select(tap => Backbone.OutputChannels[tap]).ToArray();
 
@@ -235,7 +237,7 @@ public partial class DINO<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
         // The reference PostProcess: every (query, class) pair scored by its own sigmoid, no NMS (see
         // EffectiveNmsThreshold).
         var detections = DetrHeads<T>.TopKSigmoid(outputs[0], outputs[1], imageWidth, imageHeight, confidenceThreshold, ClassNames);
-        var kept = ApplyNms(detections, EffectiveNmsThreshold(nmsThreshold)); return kept.Count > Options.MaxDetections ? kept.Take(Options.MaxDetections).ToList() : kept;
+        var kept = ApplyNms(detections, EffectiveNmsThreshold(nmsThreshold)); return kept.Count > MaxDetections ? kept.Take(MaxDetections).ToList() : kept;
     }
 
     /// <inheritdoc/>

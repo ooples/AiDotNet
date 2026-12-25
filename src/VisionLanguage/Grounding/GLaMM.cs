@@ -223,11 +223,11 @@ public partial class GLaMM<T> : VisionLanguageModelBase<T>, IGroundedConversatio
     }
 
     /// <summary>CLIPImageProcessor: the shorter side resized to the CLIP side (bicubic), centre-cropped, normalized.</summary>
-    private Tensor<T> GlobalInput(Tensor<T> image)
+    internal Tensor<T> GlobalInput(Tensor<T> image)
     {
         int h = image.Shape[2], w = image.Shape[3], side = _options.ClipImageSize;
         int newH = h <= w ? side : (int)(side * (double)h / w), newW = h <= w ? (int)(side * (double)w / h) : side;
-        var resized = SpatialResampling.ResizeBicubicAntialias(Engine, image, newH, newW);
+        var resized = VisualPixels<T>.ResizeScaled(Engine, image, newH, newW);
         int top = (int)((newH - side) / 2.0), left = (int)((newW - side) / 2.0);
         var cropped = Engine.TensorSlice(resized, new[] { 0, 0, top, left }, new[] { image.Shape[0], 3, side, side });
         var mean = new Tensor<T>(new[] { 1, 3, 1, 1 }, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(ClipMean)));
@@ -395,10 +395,11 @@ public partial class GLaMM<T> : VisionLanguageModelBase<T>, IGroundedConversatio
         return (ids, labels, batch, masks);
     }
 
-    /// <summary>GLaMM's loss on a sample (the official model_forward): CE + 2 BCE + 0.5 DICE.</summary>
-    private Tensor<T> Loss(Tensor<T> image, List<int> ids, int[] labels, IReadOnlyList<double[]>? regions, Tensor<T>? masks)
+    /// <summary>GLaMM's loss on a sample (the official model_forward): CE + 2 BCE + 0.5 DICE. The caller makes
+    /// <paramref name="globalInput"/>, because Pillow's rounding resize runs outside a compiled step.</summary>
+    private Tensor<T> Loss(Tensor<T> image, Tensor<T> globalInput, List<int> ids, int[] labels, IReadOnlyList<double[]>? regions, Tensor<T>? masks)
     {
-        var (features, levels) = Network.EncodeGlobal(GlobalInput(image));
+        var (features, levels) = Network.EncodeGlobal(globalInput);
         var imageFeatures = Engine.Reshape(features, new[] { features.Shape[1], features.Shape[2] });
         var (embeddings, _, fullLabels) = Network.Multimodal(ids, labels, imageFeatures, RegionFeatures(levels, regions), Tokenizer.BboxId);
         var (hidden, logits) = Network.Llm.ForwardWithLogits(embeddings);
@@ -422,7 +423,8 @@ public partial class GLaMM<T> : VisionLanguageModelBase<T>, IGroundedConversatio
     {
         ThrowIfDisposed();
         var (ids, labels, image, masks) = Supervision(sample);
-        TrainWithCustomObjective(image, image, (x, _) => Loss(x, ids, labels, sample.Regions, masks), _optimizer);
+        var globalInput = GlobalInput(image);
+        TrainWithCustomObjective(image, image, (x, _) => Loss(x, globalInput, ids, labels, sample.Regions, masks), _optimizer);
     }
 
     /// <summary>GLaMM's loss on a sample, without training (LoRA dropout off).</summary>
@@ -431,7 +433,7 @@ public partial class GLaMM<T> : VisionLanguageModelBase<T>, IGroundedConversatio
         ThrowIfDisposed();
         var (ids, labels, image, masks) = Supervision(sample);
         using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
-        return Loss(image, ids, labels, sample.Regions, masks)[0];
+        return Loss(image, GlobalInput(image), ids, labels, sample.Regions, masks)[0];
     }
 
     /// <summary>GLaMM trains on conversations with masks, which a tensor target cannot carry.</summary>

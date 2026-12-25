@@ -3089,13 +3089,21 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates a default Radial Basis Function (RBF) neural network layer configuration.
+    /// Creates default radial basis function (RBF) network layers that require standardized inputs.
     /// </summary>
     /// <param name="architecture">The neural network architecture specification.</param>
     /// <param name="hiddenSize">The size of the hidden layer. If set to 0 or negative, a default size will be calculated.</param>
     /// <param name="rbfFunction">The radial basis function to use. If null, a default Gaussian RBF will be used.</param>
     /// <returns>A collection of layers configured for RBF network processing.</returns>
     /// <remarks>
+    /// <para>
+    /// <b>Standardize features before using these layers.</b> Fit a scaler on the training set to give each varying
+    /// feature mean zero and unit variance. Apply the same transformation at prediction time. These layers
+    /// initialize centers independently of the data and use a width of the square root of the input dimension.
+    /// Unscaled inputs far from the centers can make every Gaussian response round to zero, so only the output
+    /// bias learns. For a scaling example and an opt-in alternative that uses training rows as centers, see
+    /// <see cref="AiDotNet.NeuralNetworks.RadialBasisFunctionNetwork{T}"/>.
+    /// </para>
     /// <para>
     /// <b>For Beginners:</b> A Radial Basis Function (RBF) Network is a special type of neural network that uses
     /// "distance" to make predictions. Instead of gradually learning patterns through weights like standard
@@ -3114,6 +3122,13 @@ public static partial class LayerHelper<T>
         NeuralNetworkArchitecture<T> architecture,
         int hiddenSize = 0,
         IRadialBasisFunction<T>? rbfFunction = null)
+        => CreateRBFNetworkLayers(architecture, hiddenSize, rbfFunction, useTrainingExamplesAsCenters: false);
+
+    internal static IEnumerable<ILayer<T>> CreateRBFNetworkLayers(
+        NeuralNetworkArchitecture<T> architecture,
+        int hiddenSize,
+        IRadialBasisFunction<T>? rbfFunction,
+        bool useTrainingExamplesAsCenters)
     {
         var inputShape = architecture.GetInputShape();
         int inputSize = inputShape[0];
@@ -3137,7 +3152,13 @@ public static partial class LayerHelper<T>
             // Input layer defines the expected input shape for the network.
             new InputLayer<T>(inputSize),
             // RBF Layer
-            new RBFLayer<T>(inputSize, hiddenSize, rbf),
+            useTrainingExamplesAsCenters
+                ? new RBFLayer<T>(inputSize, hiddenSize, rbf,
+                    centerInitialization: RbfCenterInitialization.FromFirstTrainingBatch)
+                : new RBFLayer<T>(inputSize, hiddenSize, rbf,
+                    initializationStrategy: new NormalInitializationStrategy<T>(standardDeviation: 1),
+                    widthInitialization: RbfWidthInitialization.StandardizedInput,
+                    centerInitialization: RbfCenterInitialization.AsInitialized),
             // Output Layer (Dense)
             new DenseLayer<T>(outputSize, new IdentityActivation<T>() as IActivationFunction<T>),
         };
@@ -29694,7 +29715,7 @@ public static partial class LayerHelper<T>
         double dropoutRate = 0.1,
         int maxSequenceLength = 1000)
     {
-        yield return new EmbeddingLayer<T>(vocabSize, encoderDim);
+        yield return AiDotNet.TextToSpeech.TorchStart<T>.Embedding(vocabSize, encoderDim);
         yield return new PositionalEncodingLayer<T>(maxSequenceLength, encoderDim);
         for (int i = 0; i < numLayers; i++)
             yield return new FeedForwardTransformerBlock<T>(encoderDim, numHeads, filterSize, firstKernelSize, secondKernelSize, dropoutRate);

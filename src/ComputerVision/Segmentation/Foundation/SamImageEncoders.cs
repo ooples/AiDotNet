@@ -97,6 +97,10 @@ internal abstract class SamImageEncoder<T>
     /// <summary>The encoder's configuration; structured pruning narrows its widths.</summary>
     public SamConfiguration Configuration { get; protected set; }
 
+    /// <summary>The layers by depth for a layer-wise learning-rate decay: the embeddings, then each block. Empty for an
+    /// encoder that is not a ViT.</summary>
+    public virtual IReadOnlyList<IReadOnlyList<LayerBase<T>>> DepthGroups => Array.Empty<IReadOnlyList<LayerBase<T>>>();
+
     /// <summary>The embedding of a preprocessed batch.</summary>
     public abstract Tensor<T> Encode(Tensor<T> preprocessed);
 
@@ -346,6 +350,25 @@ internal sealed partial class SamViTImageEncoder<T> : SamImageEncoder<T>
     public ConvolutionalLayer<T> PatchProjection { get; }
     public BiasFreeLinearLayer<T> PositionTable { get; }
     public List<EncoderBlock> Blocks { get; } = new();
+
+    /// <remarks>The neck is left out, so it trains at the full rate.</remarks>
+    public override IReadOnlyList<IReadOnlyList<LayerBase<T>>> DepthGroups
+    {
+        get
+        {
+            var groups = new List<IReadOnlyList<LayerBase<T>>> { new LayerBase<T>[] { PatchProjection, PositionTable } };
+            foreach (var block in Blocks)
+            {
+                var layers = new List<LayerBase<T>>
+                    { block.Norm1, block.Qkv, block.Projection, block.Norm2, block.Mlp1, block.Mlp2 };
+                if (block.RelativeHeight is not null) layers.Add(block.RelativeHeight);
+                if (block.RelativeWidth is not null) layers.Add(block.RelativeWidth);
+                groups.Add(layers);
+            }
+
+            return groups;
+        }
+    }
 
     /// <summary>The position table's rows: the patch grid (SAM), or the pretraining grid plus a class token (EfficientSAM).</summary>
     private int PositionRows => _plain ? PretrainGrid * PretrainGrid + 1 : Configuration.Grid * Configuration.Grid;
