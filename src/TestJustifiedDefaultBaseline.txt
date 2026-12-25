@@ -35,7 +35,6 @@
 1	AiDotNet.NeuralNetworks.NeuralNetwork`1.ctor
 1	AiDotNet.NeuralNetworks.NeuralTuringMachine`1.SupportsFusedCompiledTraining
 1	AiDotNet.NeuralNetworks.SpiralNet`1.ctor
-1	AiDotNet.NeuralNetworks.Tabular.FTTransformerNetwork`1.ctor
 1	AiDotNet.NeuralNetworks.Word2Vec`1.ctor
 1	AiDotNet.Optimizers.PaperOptimizerFactory.BuildScheduler
 1	AiDotNet.ReinforcementLearning.Agents.Dreamer.DreamerAgent`1.UnseededInitializationBase
