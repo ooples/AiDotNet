@@ -98,7 +98,7 @@ internal sealed class AvHubertNetwork<T>
         AudioMaskEmbedding = Own(new BiasFreeLinearLayer<T>(1, _c.FilterbankBins * _c.StackedFrames));
         FusionNorm = Own(new LayerNormalizationLayer<T>(2 * _c.EncoderDim));
         FusionProjection = Linear(_c.EncoderDim);
-        Encoder = new PreNormTransformerEncoder<T>(_engine, layers, _c.EncoderDim, _c.Layers, _c.Heads, _c.FeedForwardDim);
+        Encoder = new PreNormTransformerEncoder<T>(_constructionEngine, layers, _c.EncoderDim, _c.Layers, _c.Heads, _c.FeedForwardDim);
         FinalProjection = Linear(_c.FinalDim);
         ClusterEmbeddings = Own(new BiasFreeLinearLayer<T>(_c.FinalDim, _c.Clusters));
         CtcHead = Linear(_c.VocabSize);

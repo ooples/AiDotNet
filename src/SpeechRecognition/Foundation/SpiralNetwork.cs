@@ -92,7 +92,7 @@ internal sealed class SpiralNetwork<T>
                 convs.Add(new Convolution(Linear(channels), Own(new LayerNormalizationLayer<T>(channels)), kernel, stride,
                     Relu: i < convolutions.Length - 1));
             }
-            var transformer = new PreNormTransformerEncoder<T>(_engine, layers, convolutions[^1].Channels, count, heads, feedForward,
+            var transformer = new PreNormTransformerEncoder<T>(_constructionEngine, layers, convolutions[^1].Channels, count, heads, feedForward,
                 _c.PositionalConvKernel, _c.PositionalConvGroups);
             return new Block(convs, transformer, layerDrop);
         }

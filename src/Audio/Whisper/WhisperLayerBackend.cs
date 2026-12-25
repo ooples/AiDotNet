@@ -6,7 +6,8 @@ namespace AiDotNet.Audio.Whisper;
 /// </summary>
 internal sealed class WhisperLayerBackend<T> : IWhisperNetwork<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Func<Tensor<T>, Tensor<T>> _encode;
     private readonly Func<Tensor<T>, Tensor<T>, Tensor<T>> _decode;
 
@@ -14,7 +15,7 @@ internal sealed class WhisperLayerBackend<T> : IWhisperNetwork<T>
     /// <param name="decode">Maps token ids <c>[1, tokens]</c> and features to logits <c>[1, tokens, vocabulary]</c>.</param>
     public WhisperLayerBackend(IEngine engine, WhisperDimensions dimensions, Func<Tensor<T>, Tensor<T>> encode, Func<Tensor<T>, Tensor<T>, Tensor<T>> decode)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Dimensions = dimensions;
         _encode = encode;
         _decode = decode;
