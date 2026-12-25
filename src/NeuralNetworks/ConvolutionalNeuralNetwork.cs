@@ -117,7 +117,7 @@ public partial class ConvolutionalNeuralNetwork<T> : ImageClassifierModelLayoutB
         // Issue #1332 cluster 6.
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
             this,
-            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { UseAMSGrad = true, InitialLearningRate = _options.LearningRate, EnableGradientClipping = false });
+            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { UseAMSGrad = true, EnableGradientClipping = false, InitialLearningRate = _options.LearningRate });
         _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
 
         InitializeLayers();

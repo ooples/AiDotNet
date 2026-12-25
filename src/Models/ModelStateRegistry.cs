@@ -738,8 +738,8 @@ public sealed class ModelStateRegistry<T>
     /// <summary>Writes how <paramref name="model"/> was constructed, so a loader can build one from the file alone.</summary>
     internal void DeclareConstruction(object model)
     {
-        Add(ModelStateEnvelope.ConstructionEntry, writer => CloneEngine.WriteConstruction(writer, model), _ => NoOp);
-        _entries[_entries.Count - 1].Informational = true;
+        Add(ModelStateEnvelope.ConstructionEntry, writer => CloneEngine.WriteConstruction(writer, model), _ => NoOp)
+            .Informational = true;
     }
 
     private Entry Add(
