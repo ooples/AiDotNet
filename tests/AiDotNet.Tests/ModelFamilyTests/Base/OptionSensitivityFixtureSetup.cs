@@ -113,6 +113,7 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.TextToSpeech.TtsModelBase<T> && option is "TextCleaner" or "UsePronunciationDictionary" ? "tts-text-ids"
             : network is AiDotNet.TextToSpeech.Classic.FastSpeech<T> && option == "DurationScale" ? "fastspeech-duration-scale"
             : network is AiDotNet.PointCloud.Models.PointNetPlusPlus<T> && option == "DropoutRate" ? "pointnetpp-dropout"
+            : network is AiDotNet.PhysicsInformed.PINNs.MultiScalePINN<T> && option == "ManualScaleWeights" ? "multiscale-solve"
             : network is AiDotNet.TextToSpeech.MultiModal.LlamaOmni<T> && option == "LearningRate" ? "llama-omni-text-stage"
             : network is AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T> && option == "LearningRate" ? "concerto-pretraining"
             : network is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech<T> && option == "AddBlank" ? "natural-phoneme-frontend"
@@ -1839,6 +1840,12 @@ internal static class OptionSensitivityFixtureSetup
     private static bool TryTrainOptionCore<T>(INeuralNetworkModel<T> network, Tensor<T> input, string option)
     {
         if (ForecasterOptionFixture.TryTrain(network, input, option)) return true;
+        if (network is AiDotNet.PhysicsInformed.PINNs.MultiScalePINN<T> multiScale && option == "ManualScaleWeights")
+        {
+            // The weights scale the equation's residuals, which only Solve trains on.
+            multiScale.Solve(epochs: 1, verbose: false);
+            return true;
+        }
         if (network is AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T> concerto && option == "LearningRate")
         {
             // The rate belongs to self-supervised pretraining, not to the supervised step on the fixture's labels.

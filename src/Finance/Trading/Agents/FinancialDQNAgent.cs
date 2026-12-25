@@ -126,11 +126,17 @@ public partial class FinancialDQNAgent<T> : TradingAgentBase<T>, IGradientComput
 
         EnsureDqnLayers(architecture, options);
 
-        _qNetwork = new NeuralNetwork<T>(architecture, lossFunction: TradingOptions.LossFunction ?? new MeanSquaredErrorLoss<T>());
+        // The network's default optimizer (Adam with AMSGrad) at the options' rate instead of the network's own.
+        _qNetwork = new NeuralNetwork<T>(architecture,
+            new AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(null, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                UseAMSGrad = true,
+                InitialLearningRate = NumOps.ToDouble(options.LearningRate),
+            }),
+            TradingOptions.LossFunction ?? new MeanSquaredErrorLoss<T>());
         _targetNetwork = new NeuralNetwork<T>(architecture.CloneForModelConstruction(), lossFunction: TradingOptions.LossFunction ?? new MeanSquaredErrorLoss<T>());
         Networks.Add(_qNetwork);
         Networks.Add(_targetNetwork);
-        UseConfiguredLearningRate(_qNetwork);
         ReplayBuffer = new UniformReplayBuffer<T, Vector<T>, Vector<T>>(options.ReplayBufferSize, options.Seed, sampleWithReplacement: true);
         UpdateTargetNetwork();
     }

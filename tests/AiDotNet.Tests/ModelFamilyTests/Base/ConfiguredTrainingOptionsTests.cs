@@ -38,13 +38,17 @@ public class DefaultOptimizerRateTests
             AssertRate(forced is null
                     ? new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>().InitialLearningRate
                     : new Adam8BitOptimizerOptions<double, Tensor<double>, Tensor<double>>().InitialLearningRate,
-                new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
-                    NeuralNetworkTaskType.Regression, inputSize: 4, outputSize: 1)), forced);
+                new NeRFWithoutARate(), forced);
         }
         finally
         {
             for (int i = 0; i < names.Length; i++) Environment.SetEnvironmentVariable(names[i]!, before[i]);
         }
+    }
+
+    private sealed class NeRFWithoutARate : NeRF<double>
+    {
+        private protected override double? DefaultBaseOptimizerLearningRate => null;
     }
 
     private static void AssertRate(double expected, IOwnTrainingSetup<double> model, string? forced)

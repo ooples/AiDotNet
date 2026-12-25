@@ -1689,7 +1689,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.PhysicsInformed.ScientificML.HamiltonianNeuralNetwork`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.PhysicsInformed.ScientificML.LagrangianNeuralNetwork`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.PhysicsInformed.ScientificML.UniversalDifferentialEquation`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.PointCloud.Models.PointNetPlusPlus`1::DropoutRate", OptionSensitivityOutcome.OptionsNotHeld },
             { "AiDotNet.ReinforcementLearning.Agents.A3C.A3CAgent`1::BatchSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ReinforcementLearning.Agents.A3C.A3CAgent`1::EpsilonDecay", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ReinforcementLearning.Agents.A3C.A3CAgent`1::EpsilonEnd", OptionSensitivityOutcome.Insensitive },
