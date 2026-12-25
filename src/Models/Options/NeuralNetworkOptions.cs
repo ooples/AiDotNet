@@ -26,5 +26,19 @@ public class NeuralNetworkOptions : ModelOptions
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
     public NeuralNetworkOptions(NeuralNetworkOptions other) : base(other)
     {
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
     }
+
+    /// <summary>
+    /// Whether the options' gradient-norm bound was assigned, by the caller or by an options type that states its own,
+    /// rather than left at the library's default. A network keeps an assigned bound even when it equals the default,
+    /// while the default gives way to a supplied optimizer that clips more loosely.
+    /// </summary>
+    internal bool MaxGradNormWasSet { get; private protected set; }
+
+    /// <summary>
+    /// Takes <see cref="MaxGradNormWasSet"/> from the options this instance was cloned from: the clone assigned every
+    /// property, which would mark an untouched default as chosen.
+    /// </summary>
+    internal void CopyMaxGradNormOriginFrom(NeuralNetworkOptions source) => MaxGradNormWasSet = source.MaxGradNormWasSet;
 }

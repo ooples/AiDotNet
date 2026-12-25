@@ -37,6 +37,7 @@ public class VoxelCNNOptions : VoxelModelOptions
         NumConvBlocks = other.NumConvBlocks;
         BaseFilters = other.BaseFilters;
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
     }
 
     /// <summary>

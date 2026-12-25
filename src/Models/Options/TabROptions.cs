@@ -299,7 +299,7 @@ public class TabROptions<T> : RiskModelOptions<T>
     /// </summary>
     public TabROptions<T> Clone()
     {
-        return new TabROptions<T>
+        var clone = new TabROptions<T>
         {
             NumNeighbors = NumNeighbors,
             EmbeddingDimension = EmbeddingDimension,
@@ -325,5 +325,7 @@ public class TabROptions<T> : RiskModelOptions<T>
             WeightDecay = WeightDecay,
             MaxGradNorm = MaxGradNorm
         };
+        clone.CopyMaxGradNormOriginFrom(this);
+        return clone;
     }
 }

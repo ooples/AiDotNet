@@ -34,6 +34,7 @@ public class MedSegDiffV2Options : SegmentationModelOptions, IMedSegDiffV2Settin
 
         Seed = other.Seed;
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
