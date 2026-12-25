@@ -8,7 +8,8 @@ namespace AiDotNet.TextToSpeech.VoiceCloning;
 /// <summary>OpenVoice's masked, speaker-conditioned, weight-normalized WaveNet residual/skip stack.</summary>
 internal sealed class OpenVoiceWaveNet<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _hidden, _conditionChannels, _kernel;
     private readonly List<NormedConv1DLayer<T>> _inputs = new(), _residuals = new();
     private readonly NormedConv1DLayer<T> _condition;
@@ -19,7 +20,7 @@ internal sealed class OpenVoiceWaveNet<T>
     {
         if (hidden <= 0 || kernel <= 0 || kernel % 2 == 0 || count <= 0 || conditionChannels <= 0)
             throw new ArgumentOutOfRangeException(nameof(hidden));
-        _engine = engine; _hidden = hidden; _conditionChannels = conditionChannels; _kernel = kernel;
+        _constructionEngine = engine; _hidden = hidden; _conditionChannels = conditionChannels; _kernel = kernel;
         _condition = Add(conditionChannels, 2 * hidden * count, 1);
         for (int i = 0; i < count; i++)
         {

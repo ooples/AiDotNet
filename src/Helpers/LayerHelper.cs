@@ -9952,8 +9952,10 @@ public static partial class LayerHelper<T>
             {
                 yield return new SwinPatchMergingLayer<T>(currentDim, gridH, gridW);
                 currentDim *= 2; // Channels double after each merge
-                gridH /= 2;
-                gridW /= 2;
+                // An odd side is padded before the merge (transformers DonutSwinPatchMerging.maybe_pad), so the next
+                // grid rounds up, as DonutSwinStage's (height + 1) // 2 does.
+                gridH = (gridH + 1) / 2;
+                gridW = (gridW + 1) / 2;
             }
         }
 
@@ -25803,72 +25805,13 @@ public static partial class LayerHelper<T>
 
     #endregion
 
-    #region SAMHQ Layers
-
-    /// <summary>
-    /// Creates the ViT encoder layers for SAM-HQ (High-Quality Segment Anything).
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateSAMHQEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-
-        // Patch embedding: 16x16 non-overlapping patches
-        yield return new ConvolutionalLayer<T>(channelDims[0], 16, 16, 0, relu);
-
-        // ViT transformer blocks
-        int patchH = inputHeight / 16;
-        int patchW = inputWidth / 16;
-        for (int i = 0; i < depths[0]; i++)
-        {
-            yield return new BatchNormalizationLayer<T>();
-            yield return new ConvolutionalLayer<T>(channelDims[0], 1, 1, 0, relu);
-        }
-    }
-
-    /// <summary>
-    /// Creates the HQ mask decoder layers for SAM-HQ.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateSAMHQDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight = 16, int featureWidth = 16)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
-
-    #endregion
-
     #region MaskDINO Layers
 
     /// <summary>
     /// Creates the backbone encoder layers for Mask DINO.
     /// </summary>
     // MaskDINO (Li et al. 2023) uses a ResNet-50 / Swin backbone — paper-faithful ResNet bottleneck.
-    public static IEnumerable<ILayer<T>> CreateMaskDINOEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-        => CreateResNetBottleneckEncoderLayers(inputChannels, inputHeight, inputWidth, channelDims, depths);
 
-    /// <summary>
-    /// Creates the mask decoder layers for Mask DINO.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateMaskDINODecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight = 16, int featureWidth = 16)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
 
     #endregion
 
@@ -25878,74 +25821,7 @@ public static partial class LayerHelper<T>
     /// Creates the backbone encoder layers for MixedQueryTransformer.
     /// </summary>
     // MixedQueryTransformer uses a ResNet-50 backbone — paper-faithful ResNet bottleneck.
-    public static IEnumerable<ILayer<T>> CreateMixedQueryTransformerEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-        => CreateResNetBottleneckEncoderLayers(inputChannels, inputHeight, inputWidth, channelDims, depths);
 
-    /// <summary>
-    /// Creates the query-meld decoder layers for MixedQueryTransformer.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateMixedQueryTransformerDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight = 16, int featureWidth = 16)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
-
-    #endregion
-
-    #region U2Seg Layers
-
-    /// <summary>
-    /// Creates the Swin-T encoder layers for U2Seg (unsupervised segmentation).
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateU2SegEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        int h = inputHeight, w = inputWidth;
-
-        for (int stage = 0; stage < 4; stage++)
-        {
-            int inCh = stage == 0 ? inputChannels : channelDims[stage - 1];
-            int outCh = channelDims[stage];
-            int stride = stage == 0 ? 4 : 2;
-            int kernel = stage == 0 ? 7 : 3;
-            int pad = stage == 0 ? 3 : 1;
-
-            yield return new ConvolutionalLayer<T>(outCh, kernel, stride, pad, relu);
-            h = (h + 2 * pad - kernel) / stride + 1;
-            w = (w + 2 * pad - kernel) / stride + 1;
-
-            for (int d = 0; d < depths[stage]; d++)
-            {
-                yield return new BatchNormalizationLayer<T>();
-                yield return new ConvolutionalLayer<T>(outCh, 3, 1, 1, relu);
-            }
-        }
-    }
-
-    /// <summary>
-    /// Creates the mask decoder layers for U2Seg.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateU2SegDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight = 16, int featureWidth = 16)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
 
     #endregion
 
@@ -25956,25 +25832,7 @@ public static partial class LayerHelper<T>
     /// </summary>
     // UNINEXT (Yan et al. 2023) uses a ResNet-50 / Swin backbone — build the paper-faithful ResNet
     // bottleneck backbone from the [256,512,1024,2048] / [3,4,6,3] defaults.
-    public static IEnumerable<ILayer<T>> CreateUNINEXTEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-        => CreateResNetBottleneckEncoderLayers(inputChannels, inputHeight, inputWidth, channelDims, depths);
 
-    /// <summary>
-    /// Creates the query-based decoder layers for UNINEXT.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateUNINEXTDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight = 16, int featureWidth = 16)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
 
     #endregion
 
@@ -25993,25 +25851,7 @@ public static partial class LayerHelper<T>
     /// Creates encoder layers for the SegGPT model.
     /// </summary>
     // SegGPT (Wang et al. 2023) backbone — paper-faithful ResNet bottleneck (ViT variants build elsewhere).
-    public static IEnumerable<ILayer<T>> CreateSegGPTEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-        => CreateResNetBottleneckEncoderLayers(inputChannels, inputHeight, inputWidth, channelDims, depths);
 
-    /// <summary>
-    /// Creates decoder layers for the SegGPT model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateSegGPTDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
 
     #endregion
     #region UniVS Layers
@@ -26168,58 +26008,6 @@ public static partial class LayerHelper<T>
 
         // === Head: linear probe Linear(sum(enc_channels), num_classes), per-point logits ===
         yield return new DenseLayer<T>(numClasses, (IActivationFunction<T>?)null);
-    }
-
-    #endregion
-    #region RepViTSAM Layers
-
-    /// <summary>
-    /// Creates encoder layers for the RepViTSAM model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateRepViTSAMEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-    {
-        var identity = (IActivationFunction<T>)new IdentityActivation<T>();
-        var gelu = (IActivationFunction<T>)new GELUActivation<T>();
-
-        // RepViT's patch embedding is two 3x3 stride-2 Conv-BN layers with GELU
-        // between them, not a 7x7 stride-4 ReLU convolution.
-        int stemChannels = System.Math.Max(1, channelDims[0] / 2);
-        yield return new ConvolutionalLayer<T>(stemChannels, 3, 2, 1, identity);
-        yield return new BatchNormalizationLayer<T>(stemChannels) { Layout = BatchNormDataLayout.ChannelsFirst };
-        yield return new ActivationLayer<T>(gelu);
-        yield return new ConvolutionalLayer<T>(channelDims[0], 3, 2, 1, identity);
-        yield return new BatchNormalizationLayer<T>(channelDims[0]) { Layout = BatchNormDataLayout.ChannelsFirst };
-        int inC = channelDims[0];
-        for (int stage = 0; stage < channelDims.Length; stage++)
-        {
-            int outC = channelDims[stage];
-            for (int d = 0; d < depths[stage]; d++)
-            {
-                int stride = stage > 0 && d == 0 ? 2 : 1;
-                bool useSE = stage == 0
-                    ? d == 0
-                    : d > 0 && d < depths[stage] - 1 && d % 2 == 1;
-                yield return new RepViTBlockLayer<T>(inC, outC, stride, useSE);
-                inC = outC;
-            }
-        }
-    }
-
-    /// <summary>
-    /// Creates decoder layers for the RepViTSAM model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateRepViTSAMDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
     }
 
     #endregion

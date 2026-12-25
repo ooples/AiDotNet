@@ -31,8 +31,11 @@ namespace AiDotNet.SurvivalAnalysis;
 /// - Managing trained model state
 /// </para>
 /// </remarks>
-public abstract partial class SurvivalModelBase<T> : IRowIndicatorModel, IRecordsUsedSeed, ISurvivalModel<T>, IConfigurableModel<T>, IModelShape, IParameterizable<T, Matrix<T>, Vector<T>>, IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>
+public abstract partial class SurvivalModelBase<T> : IRowIndicatorModel, IRecordsUsedSeed, ISurvivalModel<T>, IConfigurableModel<T>, IModelShape, IParameterizable<T, Matrix<T>, Vector<T>>, IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>, IDirectFitModel
 {
+    /// <inheritdoc/>
+    public virtual bool FitsInTrain => true;
+
     /// <summary>
     /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
     /// </summary>

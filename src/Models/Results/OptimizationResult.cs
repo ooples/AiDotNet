@@ -806,7 +806,8 @@ public class OptimizationResult<T, TInput, TOutput>
             {
                 NoScoreReason = NoScoreReason,
                 ActualBasicStats = ActualBasicStats ?? BasicStats<T>.Empty(),
-                PredictedBasicStats = PredictedBasicStats ?? BasicStats<T>.Empty()
+                PredictedBasicStats = PredictedBasicStats ?? BasicStats<T>.Empty(),
+                SurvivalStats = SurvivalStats
             };
             if (NoScoreReason is null)
             {

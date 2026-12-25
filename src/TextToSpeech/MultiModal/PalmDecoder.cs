@@ -44,7 +44,8 @@ internal sealed record PalmConfiguration
 internal sealed class PalmDecoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly PalmConfiguration _c;
 
     internal sealed class Block
@@ -57,7 +58,7 @@ internal sealed class PalmDecoder<T>
 
     public PalmDecoder(IEngine engine, List<LayerBase<T>> layers, PalmConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = configuration;
         var c = configuration;
         if (c.HeadDim % 2 != 0) throw new ArgumentException("Rotary positions need an even head width.", nameof(configuration));

@@ -66,12 +66,13 @@ internal sealed record GlmVoiceDecoderConfiguration(CosyVoiceFlowConfiguration F
 internal sealed class GlmVoiceDecoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public GlmVoiceDecoder(IEngine engine, List<LayerBase<T>> flowLayers, List<LayerBase<T>> hiftLayers, GlmVoiceDecoderConfiguration configuration,
         Random initialization)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         if (configuration.Hift.UpsampleScale != configuration.Flow.HopSize)
             throw new ArgumentException($"HiFT gives {configuration.Hift.UpsampleScale} samples per mel frame; the flow's hop is {configuration.Flow.HopSize}.",

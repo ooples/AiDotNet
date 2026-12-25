@@ -13,7 +13,8 @@ namespace AiDotNet.TextToSpeech.StyleEmotion;
 internal sealed class TorchaudioResample<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _orig;
     private readonly int _new;
     private readonly int _width;
@@ -21,7 +22,7 @@ internal sealed class TorchaudioResample<T>
 
     public TorchaudioResample(IEngine engine, int originalRate, int newRate, int lowpassFilterWidth = 6, double rolloff = 0.99)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         int gcd = Gcd(originalRate, newRate);
         _orig = originalRate / gcd;
         _new = newRate / gcd;
@@ -68,14 +69,15 @@ internal sealed class TorchaudioResample<T>
 internal sealed class StyleTts2Losses<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<(CenteredComplexStft<T> Stft, Tensor<T> Mel)> _resolutions = new();
     private readonly TorchaudioResample<T> _resample;
     private const double MelMean = -4.0, MelStd = 4.0, TprTau = 0.04;
 
     public StyleTts2Losses(IEngine engine, int sampleRate, int slmSampleRate)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         // STFTLoss: torchaudio MelSpectrogram(sample_rate 24000, n_fft, win_length, hop_length, Hann) with its defaults —
         // 128 HTK mel bins from 0 to the Nyquist frequency, power 2, centred with reflect padding.
         foreach (var (fft, hop, window) in new[] { (1024, 120, 600), (2048, 240, 1200), (512, 50, 240) })

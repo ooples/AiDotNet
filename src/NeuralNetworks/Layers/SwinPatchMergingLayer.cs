@@ -135,13 +135,12 @@ public partial class SwinPatchMergingLayer<T> : LayerBase<T>, IShapeContract
     /// <inheritdoc />
     /// <remarks>
     /// <para>
-    /// Hand-written because the sequence axis shrinks. From <c>ForwardTraced</c>:
-    /// <c>newH = h / 2</c>, <c>newW = w / 2</c>, <c>newSeqLen = newH * newW</c>, and the final
-    /// <c>Engine.Reshape(flatOut, [batch, newSeqLen, _outputDim])</c>. Since <c>h * w == seqLen</c> and
-    /// the forward accepts only grids in which BOTH are even - it throws
-    /// otherwise - <c>newSeqLen</c> is exactly <c>seqLen / 4</c> for every input this layer accepts.
-    /// That makes <c>Scaled(Time, 1, 4)</c> exact rather than approximate, and its refusal to divide
-    /// unevenly mirrors the layer's own "spatial dimensions must be even" guard.
+    /// Hand-written because the sequence axis shrinks. From <c>ForwardTraced</c>: an odd side is padded by one
+    /// zero row or column, so <c>newH = (h + 1) / 2</c>, <c>newW = (w + 1) / 2</c>, <c>newSeqLen = newH * newW</c>.
+    /// With a constructor grid the token count is fixed, so the output length is the constant
+    /// <c>Fixed(newH * newW)</c> (exact for odd sides too). Without one the map is square, and
+    /// <c>Scaled(Time, 1, 4)</c> is exact for every even side; its refusal to divide unevenly marks the odd squares,
+    /// whose padded length the ratio cannot express.
     /// </para>
     /// <para>
     /// The feature axis is <c>Fixed(_outputDim)</c>, not <c>Scaled(Features, 2)</c>, even though
@@ -155,10 +154,13 @@ public partial class SwinPatchMergingLayer<T> : LayerBase<T>, IShapeContract
     {
         if (inputRank != 3 || _outputDim <= 0) return null;
 
+        var time = InputHeight > 0
+            ? AxisRelation.Fixed(((InputHeight + 1) / 2) * ((InputWidth + 1) / 2))
+            : AxisRelation.Scaled(TensorAxis.Time, 1, 4);
         return new[]
         {
             new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)),
-            new OutputAxisContract(TensorAxis.Time, AxisRelation.Scaled(TensorAxis.Time, 1, 4)),
+            new OutputAxisContract(TensorAxis.Time, time),
             new OutputAxisContract(TensorAxis.Features, AxisRelation.Fixed(_outputDim)),
         };
     }
@@ -167,8 +169,8 @@ public partial class SwinPatchMergingLayer<T> : LayerBase<T>, IShapeContract
     /// Performs the forward pass, merging 2x2 patches.
     /// </summary>
     /// <param name="input">Input tensor of shape [batch, seqLen, dim] where seqLen = H*W.</param>
-    /// <returns>Output tensor of shape [batch, seqLen/4, dim*2].</returns>
-    /// <exception cref="ArgumentException">Thrown if the sequence cannot form two even spatial dimensions.</exception>
+    /// <returns>Output tensor of shape [batch, ceil(H/2) * ceil(W/2), dim*2].</returns>
+    /// <exception cref="ArgumentException">Thrown if the sequence does not match the layer's token map.</exception>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
         int batch = input.Shape[0];
@@ -179,12 +181,17 @@ public partial class SwinPatchMergingLayer<T> : LayerBase<T>, IShapeContract
         // 8 x 12 map as 12 x 8).
         var (h, w) = SwinTokenGrid.Resolve(seqLen, InputHeight, InputWidth, nameof(SwinPatchMergingLayer<T>));
 
-        // Validate dimensions are even
+        // An odd side is padded with one zero row (bottom) or column (right) before the 2 x 2 merge, as the Swin
+        // backbones of the detection and segmentation reference code do (Mask2Former's D2SwinTransformer
+        // PatchMerging: F.pad(x, (0, 0, 0, W % 2, 0, H % 2)); transformers SwinPatchMerging.maybe_pad), so a
+        // 2 x 3 map merges to 1 x 2. The padded zeros pass through the merge's LayerNorm like any other input.
         if (h % 2 != 0 || w % 2 != 0)
         {
-            throw new ArgumentException(
-                $"Swin patch merging requires even spatial dimensions; got height={h}, width={w}.",
-                nameof(input));
+            var grid = Engine.Reshape(input, [batch, h, w, dim]);
+            grid = Engine.PadNd(grid, [0, 0, 0, w % 2, 0, h % 2], AiDotNet.Tensors.Engines.PadMode.Constant, NumOps.Zero);
+            h += h % 2;
+            w += w % 2;
+            input = Engine.Reshape(grid, [batch, h * w, dim]);
         }
 
         _cachedBatch = batch;

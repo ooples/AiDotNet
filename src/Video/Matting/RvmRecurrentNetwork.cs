@@ -39,7 +39,8 @@ internal sealed class RvmRecurrentNetwork<T>
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly ILayer<T>[][] _encoder;
     private readonly ConvolutionalLayer<T> _asppConv;
     private readonly BatchNormalizationLayer<T> _asppNorm;
@@ -55,7 +56,7 @@ internal sealed class RvmRecurrentNetwork<T>
 
     internal RvmRecurrentNetwork(IEngine engine, IReadOnlyList<ILayer<T>> layers)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         if (layers.Count != LayerCount)
             throw new InvalidOperationException(
                 $"RVM binds {LayerCount} layers in LayerHelper.CreateDefaultRVMLayers order; the network has {layers.Count}.");

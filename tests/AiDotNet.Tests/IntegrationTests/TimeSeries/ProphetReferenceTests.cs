@@ -496,6 +496,26 @@ public class ProphetReferenceTests
         Assert.Equal(upper.ToArray(), loaded.PredictWithIntervals(rows).UpperBound.ToArray());
     }
 
+    /// <summary>Format 2 had no origin of the time axis, so every value after it would be read one place too early.</summary>
+    [Fact]
+    public void A_model_saved_in_state_format_2_is_refused()
+    {
+        var x = new Matrix<double>(40, 1);
+        var y = new Vector<double>(40);
+        for (int i = 0; i < 40; i++) (x[i, 0], y[i]) = (i, 3 + 0.5 * i);
+        var model = new ProphetModel<double, Matrix<double>, Vector<double>>();
+        model.Train(x, y);
+        byte[] saved = model.Serialize();
+        byte[] marker = BitConverter.GetBytes(ProphetModel<double, Matrix<double>, Vector<double>>.StateFormatMarker);
+        int at = Enumerable.Range(0, saved.Length - 8).Single(i => saved.Skip(i).Take(4).SequenceEqual(marker));
+        BitConverter.GetBytes(2).CopyTo(saved, at + 4);
+
+        Exception error = Assert.ThrowsAny<Exception>(
+            () => new ProphetModel<double, Matrix<double>, Vector<double>>().Deserialize(saved));
+        while (error.InnerException is { } inner) error = inner;
+        Assert.Contains("state format 2", error.Message);
+    }
+
     [Theory]
     [InlineData("DE", "DEU")]
     [InlineData("US", "USA")]
@@ -657,5 +677,45 @@ public class ProphetReferenceTests
         var years = new ProphetModel<double, Matrix<double>, Vector<double>>(
             new ProphetOptions<double, Matrix<double>, Vector<double>> { CountryHolidays = "US" });
         Assert.Contains("1970", Assert.Throws<ArgumentException>(() => years.Train(Days(n, 0.0), WeeklySeries(n, 5))).Message);
+    }
+
+    [Fact]
+    public void A_first_month_that_is_missing_does_not_move_the_forecast()
+    {
+        // Months are not evenly spaced, so the forecast steps on from the first row by the usual distance.
+        double[] days = Enumerable.Range(0, 48).Select(month => new DateTime(2020, 1, 1).AddMonths(month).ToOADate()).ToArray();
+        var x = new Matrix<double>(48, 1);
+        for (int i = 0; i < 48; i++) x[i, 0] = days[i];
+        ProphetModel<double, Matrix<double>, Vector<double>> Fitted(Vector<double> y)
+        {
+            var trained = new ProphetModel<double, Matrix<double>, Vector<double>>();
+            trained.Train(x, y);
+            return trained;
+        }
+
+        Vector<double> series = WeeklySeries(48, 10);
+        series[0] = double.NaN;
+        var model = Fitted(series);
+        var next = new Matrix<double>(1, 1);
+        next[0, 0] = days[0] + 48 * 31.0;
+
+        Assert.Equal(model.Predict(next)[0], model.Forecast(series, 1)[0]);
+        var restored = new ProphetModel<double, Matrix<double>, Vector<double>>();
+        restored.Deserialize(model.Serialize());
+        Assert.Equal(model.Predict(next)[0], restored.Forecast(series, 1)[0]);
+    }
+
+    [Fact]
+    public void Training_without_anomaly_detection_drops_a_computed_threshold()
+    {
+        var options = new ProphetOptions<double, Matrix<double>, Vector<double>> { EnableAnomalyDetection = true };
+        var model = new ProphetModel<double, Matrix<double>, Vector<double>>(options);
+        model.Train(Days(60, 0.0), WeeklySeries(60, 5));
+        Assert.True(model.GetAnomalyThreshold() > 0);
+
+        options.EnableAnomalyDetection = false;
+        model.Train(Days(60, 0.0), WeeklySeries(60, 5));
+        options.EnableAnomalyDetection = true;
+        Assert.Throws<InvalidOperationException>(() => model.GetAnomalyThreshold());
     }
 }

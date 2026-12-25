@@ -53,9 +53,10 @@ internal sealed class GroundingSetLoss<T>
     internal static double CostEpsilon(INumericOperations<T> numOps)
         => numOps.ToDouble(numOps.FromDouble(ReferenceCostEpsilon)) > 0 ? ReferenceCostEpsilon : HalfSmallestNormal;
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
-    public GroundingSetLoss(IEngine engine) => _engine = engine ?? throw new ArgumentNullException(nameof(engine));
+    public GroundingSetLoss(IEngine engine) => _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
 
     public double ClassCost { get; init; } = 1.0;
     public double BoxCost { get; init; } = 5.0;

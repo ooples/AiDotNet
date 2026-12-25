@@ -14,7 +14,8 @@ internal sealed class OpenVoiceTrainingGraph<T>
     internal sealed record Utterance(Tensor<T> Tokens, Tensor<T> Audio, Tensor<T> Spectrum, Tensor<T> ReferenceSpectrum,
         int Frames, int SegmentFrames);
     internal sealed record Draw(Tensor<T> Noise, int SegmentStart);
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly OpenVoiceNative<T> _native;
     private readonly OpenVoiceTrainingOptions _options;
     private readonly OpenVoiceIpaPrior<T> _prior;
@@ -60,7 +61,7 @@ internal sealed class OpenVoiceTrainingGraph<T>
             options.MelMaxFrequency <= 0 || options.MelMaxFrequency > sampleRate / 2.0 || options.MelLossWeight < 0 ||
             options.FeatureMatchingWeight < 0 || options.KlWeight <= 0)
             throw new ArgumentException("Invalid OpenVoice waveform training configuration.", nameof(options));
-        _engine = engine; _native = native; _options = options;
+        _constructionEngine = engine; _native = native; _options = options;
         _prior = new OpenVoiceIpaPrior<T>(engine, options.IpaVocabularySize, hidden, native.LatentChannels,
             options.IpaFilterChannels, options.IpaHeads, options.IpaLayers, options.IpaKernel, options.IpaDropout);
         _discriminators = new HiFiGanDiscriminators<T>(engine, new[] { 2, 3, 5, 7, 11 }, 1,

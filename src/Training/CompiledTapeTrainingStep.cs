@@ -904,11 +904,12 @@ public static partial class CompiledTapeTrainingStep<T>
     }
 
     // The clip and the coefficients of the running plan are updated only after every invariant passed.
+    // With adoptCoefficients false, changed coefficients are refused like any other changed setting.
     private static bool TryPreflightOptimizer(OptimizerContract current, double clip, bool updateClip,
-        bool newSelectionLifecycle = false)
+        bool newSelectionLifecycle = false, bool adoptCoefficients = true)
     {
         if (_configuredPlan is null) return true;
-        if (CurrentState.optimizerContract is { } running && !running.Configuration.Equals(current.Configuration)
+        if (adoptCoefficients && CurrentState.optimizerContract is { } running && !running.Configuration.Equals(current.Configuration)
             && running.MatchesExceptCoefficients(current, compareParameters: !newSelectionLifecycle))
             TryChangePlanCoefficients(running.WithCoefficientsOf(current));
         if (CurrentState.optimizerContract is not { } configured || !configured.Matches(current, compareParameters: !newSelectionLifecycle))
@@ -974,8 +975,17 @@ public static partial class CompiledTapeTrainingStep<T>
                 config.MomentStorage == AiDotNet.Enums.OptimizerMomentStorage.Int8Blockwise ? config.Int8MomentBlockSize : 0,
                 config.Int8MinQuantizedLength, config.Extras,
                 l2, l2AfterClip && l2 > 0, groupPolicy: groupPolicy);
+            // A declared break continues the committed optimizer, so its settings must be the plan's. Only an optimizer
+            // that adapts its own momentum or rho may differ; a beta changed from outside is refused.
+            bool adaptsItself = config.Type switch
+            {
+                AiDotNet.Tensors.Engines.Compilation.OptimizerType.SGDMomentum => request.Optimizer.GetOptions().UseAdaptiveMomentum,
+                AiDotNet.Tensors.Engines.Compilation.OptimizerType.AdaDelta => request.Optimizer.GetOptions()
+                    is AiDotNet.Models.Options.AdaDeltaOptimizerOptions<T, Tensor<T>, Tensor<T>> { UseAdaptiveRho: true },
+                _ => false,
+            };
             if (_configuredPlan is not AiDotNet.Tensors.Engines.Compilation.CompiledTrainingPlan<T>
-                || !TryPreflightOptimizer(contract, clip, updateClip: false))
+                || !TryPreflightOptimizer(contract, clip, updateClip: false, adoptCoefficients: adaptsItself))
             {
                 _lastFallbackException ??= new InvalidOperationException("A declared graph break requires a configured optimizer.");
                 return false;
@@ -992,7 +1002,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 if (gradients.TryGetValue(parameter, out var gradient) && gradient is not null)
                     trained[parameter] = gradient;
             request.OnGradients?.Invoke(trained);
-            if (!TryPreflightOptimizer(contract, clip, updateClip: true)
+            if (!TryPreflightOptimizer(contract, clip, updateClip: true, adoptCoefficients: adaptsItself)
                 || !TryApplyGradientsThroughConfiguredPlan(trained, contract.Groups, effectiveSchedule, config.LearningRate)) return false;
             CurrentState.closureState?.RecordOutsidePlanStep(request.GraphBreakReason);
             if (CurrentState.closureState is { } closure)
@@ -2072,8 +2082,19 @@ public static partial class CompiledTapeTrainingStep<T>
                 CompiledOpShapeCache? tracedShapes;
                 bool trainsItsOwnStep;
                 string? tracedReason;
-                using (probeDraws is null ? null : CompiledStepRandom<T>.ReplayDraws(probeDraws))
-                    traced = CompileClosurePlan(objective, parameters, out tracedGuard, out tracedLeaves, out tracedShapes, out trainsItsOwnStep, out tracedReason);
+                try
+                {
+                    using (probeDraws is null ? null : CompiledStepRandom<T>.ReplayDraws(probeDraws))
+                        traced = CompileClosurePlan(objective, parameters, out tracedGuard, out tracedLeaves, out tracedShapes, out trainsItsOwnStep, out tracedReason);
+                }
+                catch (Exception ex) when (configured is not null)
+                {
+                    // Only this step's trace failed. The configured plan holds the optimizer's moments and has not run,
+                    // so it stays: the caller's general failure path would drop it, and the moments with it.
+                    Fd($"closure objective could not be compiled for this step: {ex.GetType().Name}: {ex.Message}");
+                    _lastFallbackException = ex;
+                    return false;
+                }
                 if (tracedGuard is null && !trainsItsOwnStep)
                 {
                     traced.Dispose();
@@ -3311,6 +3332,8 @@ public static partial class CompiledTapeTrainingStep<T>
             distNet.SetLastLossFromStepper(globalLossT);
             distCoord.BeginBackwardStep(parameters, rankWeight);
 
+            // Before the exchange, which can scale and reduce the plan's gradients in place.
+            bool reaches = LossReachesAWeight(distCoord, plan, parameters, input, target, forward, computeLoss);
             var gradMap = PopulateDistributedPlanGradients(distCoord, parameters, plan.Gradients);
             distNet.MarkDistributedMutationStarted();
             bool stepped = distCoord.SynchronizeUnscaleClipAndStep(
@@ -3323,7 +3346,8 @@ public static partial class CompiledTapeTrainingStep<T>
                 regularizeGradients: null,
                 distNet.MaxGradNormValue,
                 ctx => ApplyCompiledSgdContextUpdate(ctx, learningRate, engine),
-                distNet.InvalidateLayerWeightCaches);
+                distNet.InvalidateLayerWeightCaches,
+                reaches);
             if (stepped)
                 distNet.FinalizeDistributedStepPostUpdate(null);
 
@@ -3417,6 +3441,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 lossValue = RunDistributedCompiledUpdate(distNet, distCoord, idlePlan, parameters, eagerOptimizer,
                     fusedConfig, mixedPrecision, maxGradNorm, localTokens: 0, verifyDistributedReplay, distributedEagerReplayLoss,
                     distributedReplayTolerance, onGradients);
+                distCoord.RecordWhetherAWeightWasReached(reachedHere: false);
                 CurrentState.planOptimizerStep = -2;
                 _fusedStepCount++;
                 return true;
@@ -3540,6 +3565,8 @@ public static partial class CompiledTapeTrainingStep<T>
                     lossValue = RunDistributedCompiledUpdate(distNet, distCoord, plan, parameters, eagerOptimizer,
                         fusedConfig, mixedPrecision, maxGradNorm, tokens, verifyDistributedReplay, distributedEagerReplayLoss,
                         distributedReplayTolerance, onGradients);
+                    distCoord.RecordWhetherAWeightWasReached(
+                        LossReachesAWeight(distCoord, plan, parameters, input, target, forward, computeLoss));
                     _configuredPlan = plan;
                     CurrentState.planOptimizerStep = -2;
                     _fusedStepCount++;
@@ -3573,6 +3600,8 @@ public static partial class CompiledTapeTrainingStep<T>
             distNet.SetLastLossFromStepper(globalLossT);
             distCoord.BeginBackwardStep(parameters, rankWeight);
 
+            // Before the exchange, which can scale and reduce the plan's gradients in place.
+            bool reaches = LossReachesAWeight(distCoord, plan, parameters, input, target, forward, computeLoss);
             var gradMap = PopulateDistributedPlanGradients(distCoord, parameters, plan.Gradients);
             distNet.MarkDistributedMutationStarted();
             bool stepped = distCoord.SynchronizeUnscaleClipAndStep(
@@ -3585,7 +3614,8 @@ public static partial class CompiledTapeTrainingStep<T>
                 distNet.GetDistributedOptimizerRegularizer(eagerOptimizer),
                 maxGradNorm,
                 ctx => distNet.ExecuteDistributedOptimizerContextStep(ctx, eagerOptimizer, parameters),
-                distNet.InvalidateLayerWeightCaches);
+                distNet.InvalidateLayerWeightCaches,
+                reaches);
             if (stepped)
                 distNet.FinalizeDistributedStepPostUpdate(eagerOptimizer);
 
@@ -3830,6 +3860,27 @@ public static partial class CompiledTapeTrainingStep<T>
         Array.Copy(targetShape, 0, compositeKey, inputShape.Length + 1, targetShape.Length);
         CurrentState.cachedCompositeShapeKey = compositeKey;
         return compositeKey;
+    }
+
+    // A plan has a buffer of zeros for a weight its loss does not reach, so only the eager tape can tell that from a zero
+    // gradient. Asked only while no rank has reached a weight and every gradient of this step is zero.
+    private static bool LossReachesAWeight(
+        DistributedTraining.DistributedTapeCoordinator<T> distCoord,
+        ICompiledTrainingPlan<T> plan,
+        Tensor<T>[] parameters,
+        Tensor<T> input,
+        Tensor<T> target,
+        Func<Tensor<T>, Tensor<T>> forward,
+        Func<Tensor<T>, Tensor<T>, Tensor<T>> computeLoss)
+    {
+        if (distCoord.AGradientReachedAWeight) return true;
+        if (plan.Gradients is { } planned && FusedTrainingSession<T>.AnyGradientNonZero(planned)) return true;
+
+        using var noDraws = CompiledStepRandom<T>.SuppressDraws();
+        using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>();
+        var loss = computeLoss(forward(input), target);
+        var gradients = tape.ComputeGradients(loss, parameters);
+        return parameters.Any(gradients.ContainsKey);
     }
 
     private static Dictionary<Tensor<T>, Tensor<T>> PopulateDistributedPlanGradients(

@@ -1505,6 +1505,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new OperationCanceledException("The build was cancelled.", error, cancellationToken);
         }
 
+        if (eagerSteps.StepsOfTrainingWithoutGradient is > 0 and var steps)
+        {
+            // The model is the caller's and stays usable; only the result's hold on the engine ends here.
+            result.ReleaseModelEngine();
+            throw new InvalidOperationException(
+                $"{(_model is null ? "The model" : ModelName(_model))} was not trained: none of its weights got a gradient in {steps} training steps. Check " +
+                "that the training rows have the shape the model expects, and that not all of its weights are frozen.");
+        }
+
         result.EagerTrainingReason = eagerSteps.Reason;
         result.EagerTrainingStepCount = eagerSteps.StepCount;
         return result;

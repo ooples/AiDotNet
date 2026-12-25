@@ -32,7 +32,8 @@ internal sealed record FireRedTtsFlowConfiguration(int MelChannels, int Codebook
 internal sealed class FireRedTtsFlow<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Func<int, Tensor<T>> _codebook;
 
     internal sealed record Block(LayerNormalizationLayer<T> NormAttention, DenseLayer<T> Query, DenseLayer<T> Key, DenseLayer<T> Value,
@@ -47,7 +48,7 @@ internal sealed class FireRedTtsFlow<T>
     public FireRedTtsFlow(IEngine engine, List<LayerBase<T>> layers, FireRedTtsFlowConfiguration configuration, Func<int, Tensor<T>> codebook,
         Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _codebook = codebook;
         Configuration = configuration;
         var c = configuration;

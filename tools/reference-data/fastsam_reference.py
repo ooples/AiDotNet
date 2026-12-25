@@ -98,7 +98,12 @@ def predictor_reference(model, size):
         preds = model(img)
         raw = predictor.postprocess(preds, img, [orig])
         before = raw[0].boxes.xyxy.clone()
+        before_confidence = raw[0].boxes.conf.clone()
+        before_masks = raw[0].masks.data.clone()
         everything = predictor.finalize_results(raw)[0]
+        # Only the coordinates should change. Refuse to pair a box with another detection's mask.
+        if not torch.equal(before_confidence, everything.boxes.conf) or not torch.equal(before_masks, everything.masks.data):
+            raise AssertionError("finalize_results changed the order or contents of the detections")
         snapped = int((everything.boxes.xyxy != before).any(1).sum())
         full = int((everything.boxes.xyxy == torch.tensor([0, 0, size, size], dtype=before.dtype)).all(1).sum())
         masks = everything.masks.data.cpu().numpy() > 0.5
@@ -115,6 +120,7 @@ def predictor_reference(model, size):
     assert snapped > 0 and full > 0 and 0 < len(everything) < MAX_DET, "the fixture must exercise every rule"
     return {
         "confidence_threshold": CONF, "iou_threshold": IOU, "max_detections": MAX_DET,
+        "unsnapped_boxes": before.flatten().tolist(),
         "boxes": [float(v) for box in everything.boxes.xyxy.tolist() for v in box],
         "confidences": [float(v) for v in everything.boxes.conf.tolist()],
         "masks": [packed(m) for m in masks],

@@ -9,14 +9,15 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 /// <summary>The normalized linear-mel and bounded log-mel channels of the released codec critic.</summary>
 internal sealed class UniAudioCriticSpectrogram<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _fft, _hop, _bins;
     private readonly Tensor<T> _cos, _sin, _mel;
 
     internal UniAudioCriticSpectrogram(IEngine engine, int sampleRate, int hop)
     {
         if (sampleRate <= 0 || hop <= 0) throw new ArgumentOutOfRangeException(nameof(hop));
-        _engine = engine; _hop = hop; _fft = 4 * hop; _bins = _fft / 2 + 1;
+        _constructionEngine = engine; _hop = hop; _fft = 4 * hop; _bins = _fft / 2 + 1;
         var cos = new double[_fft * _bins];
         var sin = new double[_fft * _bins];
         var mel = new double[_bins * _bins];
@@ -76,13 +77,14 @@ internal sealed class UniAudioCriticSpectrogram<T>
 /// <summary>The original seven weight-normalized convolutions, including reflection padding and pre-activation.</summary>
 internal sealed class UniAudioFrequencyDiscriminator<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Conv2DLayer<T>[] _convolutions;
 
     internal UniAudioFrequencyDiscriminator(IEngine engine, List<LayerBase<T>> owner, int hiddenChannels)
     {
         if (hiddenChannels < 32 || hiddenChannels % 32 != 0) throw new ArgumentOutOfRangeException(nameof(hiddenChannels));
-        _engine = engine;
+        _constructionEngine = engine;
         int[] widths = [2, hiddenChannels / 32, hiddenChannels / 16, hiddenChannels / 8,
             hiddenChannels / 4, hiddenChannels / 2, hiddenChannels, 1];
         _convolutions = new Conv2DLayer<T>[7];
@@ -160,7 +162,8 @@ internal sealed record UniAudioCriticOutput<T>(Tensor<T>[] Scores, Tensor<T>[][]
 /// <summary>UniAudio's mel-based least-squares GAN and full/sub-band spectral reconstruction objective.</summary>
 internal sealed class UniAudioCodecGan<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly UniAudioCodecTrainingOptions _options;
     private readonly UniAudioCriticSpectrogram<T>[] _spectrograms;
     private readonly UniAudioFrequencyDiscriminator<T>[] _critics;
@@ -170,7 +173,7 @@ internal sealed class UniAudioCodecGan<T>
 
     internal UniAudioCodecGan(IEngine engine, int sampleRate, UniAudioCodecTrainingOptions options)
     {
-        _engine = engine; _options = options;
+        _constructionEngine = engine; _options = options;
         if (options.DiscriminatorHops.Length == 0 || options.DiscriminatorHops.Length != options.DiscriminatorChannels.Length)
             throw new ArgumentException("Each mel critic requires a hop and hidden width.", nameof(options));
         _spectrograms = options.DiscriminatorHops.Select(hop => new UniAudioCriticSpectrogram<T>(engine, sampleRate, hop)).ToArray();

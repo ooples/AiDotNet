@@ -50,7 +50,11 @@ public sealed class TwoStageDetectionLoss<T>
     internal TwoStageDetectionLossOptions Options => _options;
 
     /// <summary>Builds the region proposal loss for one image.</summary>
-    /// <param name="objectness">Raw two-way logits [anchors, 2]; index 1 is "object".</param>
+    /// <param name="objectness">Raw two-way logits [anchors, 2] (softmax cross-entropy; index 1 is "object"), or one
+    /// logit per anchor [anchors, 1] (detectron2's sigmoid binary cross-entropy, with detectron2's normalisation: both
+    /// terms summed over the sampled anchors and divided by <see cref="TwoStageDetectionLossOptions.RpnBatchSizePerImage"/>,
+    /// plain L1 on the box deltas, weight 1.0 unless <see cref="TwoStageDetectionLossOptions.RpnRegressionWeight"/> is
+    /// set).</param>
     /// <param name="deltas">Raw box deltas [anchors, 4].</param>
     /// <param name="anchors">Anchors in input pixels (corner format), aligned with the logits.</param>
     /// <param name="gold">Object boxes in input pixels, as (x1, y1, x2, y2).</param>
@@ -65,8 +69,8 @@ public sealed class TwoStageDetectionLoss<T>
         if (gold is null) throw new ArgumentNullException(nameof(gold));
         if (random is null) throw new ArgumentNullException(nameof(random));
         int count = anchors.Count;
-        if (objectness.Rank != 2 || objectness.Shape[0] != count || objectness.Shape[1] != 2)
-            throw new ArgumentException("Objectness must be [anchors, 2].", nameof(objectness));
+        if (objectness.Rank != 2 || objectness.Shape[0] != count || objectness.Shape[1] is not (1 or 2))
+            throw new ArgumentException("Objectness must be [anchors, 2] or [anchors, 1].", nameof(objectness));
         if (deltas.Rank != 2 || deltas.Shape[0] != count || deltas.Shape[1] != 4)
             throw new ArgumentException("Deltas must be [anchors, 4].", nameof(deltas));
         if (anchorsPerLocation < 1) throw new ArgumentOutOfRangeException(nameof(anchorsPerLocation));
@@ -118,17 +122,31 @@ public sealed class TwoStageDetectionLoss<T>
 
         var rows = positives.Concat(negatives).ToArray();
         var classes = positives.Select(_ => 1).Concat(negatives.Select(_ => 0)).ToArray();
-        var classification = engine.TensorMultiplyScalar(CrossEntropySum(objectness, rows, classes, 2),
-            NumOps.FromDouble(1.0 / sampled));
+        // One logit x: binary cross-entropy with logits is the two-way cross-entropy of the logits (0, x), since
+        // log softmax(0, x) = (log sigmoid(-x), log sigmoid(x)).
+        var twoWay = objectness.Shape[1] == 2 ? objectness
+            : engine.TensorConcatenate(new[] { engine.TensorMultiplyScalar(objectness, NumOps.Zero), objectness }, 1);
+        // detectron2's StandardRPNHead (the one-logit mode) sums both terms over the sampled anchors and divides by
+        // batch_size_per_image * num_images (one image here), with smooth_l1_beta 0 (plain L1) and loss weights 1.0;
+        // Ren et al.'s two-way head divides the classification by the sample and the regression by N_reg (locations).
+        bool detectron2 = objectness.Shape[1] == 1;
+        var classification = engine.TensorMultiplyScalar(CrossEntropySum(twoWay, rows, classes, 2),
+            NumOps.FromDouble(1.0 / (detectron2 ? _options.RpnBatchSizePerImage : sampled)));
         if (positives.Count == 0)
             return engine.TensorAdd(classification, ZeroConnected(deltas));
 
         var targets = new T[positives.Count * 4];
         for (int i = 0; i < positives.Count; i++)
             WriteDeltas(targets, i * 4, anchorBoxes[positives[i]], gold[match[positives[i]]]);
+        var predicted = CvTensorOps<T>.Select(deltas, positives.ToArray(), 0);
+        var target = new Tensor<T>(targets, new[] { positives.Count, 4 });
+        if (detectron2)
+            return engine.TensorAdd(classification, engine.TensorMultiplyScalar(
+                engine.ReduceSum(engine.TensorAbs(engine.TensorSubtract(predicted, target)), null),
+                NumOps.FromDouble((_options.ConfiguredRpnRegressionWeight ?? 1.0) / _options.RpnBatchSizePerImage)));
+
         double locations = Math.Max(1.0, count / (double)anchorsPerLocation);
-        var regression = engine.TensorMultiplyScalar(
-            SmoothL1Sum(CvTensorOps<T>.Select(deltas, positives.ToArray(), 0), new Tensor<T>(targets, new[] { positives.Count, 4 })),
+        var regression = engine.TensorMultiplyScalar(SmoothL1Sum(predicted, target),
             NumOps.FromDouble(_options.RpnRegressionWeight / locations));
         return engine.TensorAdd(classification, regression);
     }

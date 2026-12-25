@@ -12,11 +12,12 @@ namespace AiDotNet.ComputerVision.Segmentation;
 internal sealed class TransposedConvolution2x2<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public TransposedConvolution2x2(IEngine engine, Func<LayerBase<T>, LayerBase<T>> own, int inputs, int outputs)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Inputs = inputs;
         Outputs = outputs;
         Weight = (BiasFreeLinearLayer<T>)own(new BiasFreeLinearLayer<T>(inputs, 4 * outputs));

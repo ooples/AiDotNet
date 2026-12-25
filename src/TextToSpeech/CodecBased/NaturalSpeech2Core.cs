@@ -46,7 +46,8 @@ internal sealed record Ns2Configuration
 internal sealed class NaturalSpeech2Core<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Ns2Configuration _c;
     private double[] _pitchBins;
     private Tensor<T> _pitchBoundaries;
@@ -54,7 +55,7 @@ internal sealed class NaturalSpeech2Core<T>
     public NaturalSpeech2Core(IEngine engine, Ns2Configuration c, Random random, List<LayerBase<T>> priorLayers, List<LayerBase<T>> promptLayers,
         List<LayerBase<T>> denoiserLayers)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = c;
         int h = c.Hidden;
         PhonemeEncoder = new Ns2TransformerEncoder<T>(engine, priorLayers, random, c.Vocab, h, c.Heads, c.EncoderFilter, c.EncoderKernel, c.EncoderLayers,

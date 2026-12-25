@@ -127,7 +127,8 @@ internal static class HaarWavelet
 internal sealed class DiffWaveNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly int _channels;
     private readonly int _steps;
@@ -152,7 +153,7 @@ internal sealed class DiffWaveNetwork<T>
         if (labelClasses > 0 && melConditioned)
             throw new ArgumentException("A DiffWave is conditioned on a mel spectrogram or on a label, not both.", nameof(labelClasses));
         _labelClasses = labelClasses;
-        _engine = engine;
+        _constructionEngine = engine;
         _channels = channels;
         _steps = steps;
         _frequencyAware = frequencyAware;
