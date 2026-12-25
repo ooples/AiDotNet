@@ -88,6 +88,9 @@ public sealed class DeepARCovariateTests
     public void The_covariate_actually_moves_the_forecast()
     {
         var options = CovOptions();
+        // At 60 epochs about one random start in a hundred has not learned the direction yet; at 240 none of 20 seeds failed.
+        options.Epochs = 240;
+        options.Seed = 1;
         var model = new DeepARModel<double>(options);
         var (x, y, cov) = CovariateDrivenSeries(160);
         model.Train(x, y);
