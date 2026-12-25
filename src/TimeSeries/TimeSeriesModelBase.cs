@@ -891,7 +891,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     private const int MaxCheckpointTensorRank = 32;
 
     /// <inheritdoc />
-    public void Train(Matrix<T> x, Vector<T> y) => Train(x, y, CancellationToken.None);
+    public void Train(Matrix<T> x, Vector<T> y) => Train(x, y, BuildCancellation.Token);
 
     public void Train(Matrix<T> x, Vector<T> y, CancellationToken callerToken)
     {

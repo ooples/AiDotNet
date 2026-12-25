@@ -2195,6 +2195,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// <summary>The epoch, counted from 1, of the solution the last run returns; null when none was recorded.</summary>
     internal int? ReturnedEpoch { get; private set; }
 
+    /// <summary>Why early stopping ended the last run, or null when it did not.</summary>
+    internal string? EarlyStopReason { get; set; }
+
     /// <summary>
     /// Makes the next evaluated step the best solution regardless of earlier ones, so best-epoch tracking starts over.
     /// Structured pruning calls this after its last pruning: a snapshot from before it is a different (unpruned)
@@ -2597,6 +2600,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             _earlyStopHistoryFloor = recorded;
         }
 
+        EarlyStopReason = null;
         _historyHoldsLosses = isLoss;
         if (_bestChanged) ReturnedEpoch = iteration + 1;
         _bestChanged = false;
@@ -2629,6 +2633,10 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
                 return true; // Observer requested an early stop
             }
         }
+
+        // The build was cancelled, possibly in the middle of this epoch. Processes that train together agree on a stop
+        // elsewhere.
+        if (DataParallel is null && BuildCancellation.Token.IsCancellationRequested) return true;
 
         // Divergence guard — ALWAYS on, independent of any configured observer. A non-finite live fitness means
         // the optimization has blown up (NaN/Inf gradients/loss); stop now so the run returns the best FINITE
@@ -2666,6 +2674,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
                 return false; // keep training at the lower learning rate
             }
 
+            EarlyStopReason =
+                $"early stopping at epoch {iteration}: the score has not improved for {threshold?.Patience ?? Options.EarlyStoppingPatience} epochs";
             return true; // Signal to stop the optimization
         }
 

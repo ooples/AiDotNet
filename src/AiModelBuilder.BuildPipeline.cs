@@ -5596,6 +5596,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 lossSum = AddLossScalars(lossSum, neuralNetwork.GetLastLoss());
                 batches++;
                 iterations++;
+                // Processes that train together must all take the same number of batches.
+                if (processes is null && BuildCancellation.Token.IsCancellationRequested) break;
             }
 
             T meanLoss = numOps.Divide(lossSum, numOps.FromDouble(Math.Max(1, batches)));
@@ -7219,6 +7221,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // dispatch throws (federated trainer.Train, finalOptimizer.Optimize, a batch await foreach, etc.).
         bool earlyStopTriggered = false;
         string? stopReason = null;
+        string? ownStopReason = null;
+        if (UnwrapOptimizer(finalOptimizer) is { } stoppingOptimizer) stoppingOptimizer.EarlyStopReason = null;
         // The non-streaming monitor session is normally closed (with final metrics) far below; if the
         // dispatch throws we never reach that, so track completion and close the session in the finally.
         bool trainingDispatchCompleted = false;
@@ -7767,6 +7771,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 _returnedEpoch = optimizerEpoch;
             }
 
+            // Stops that no callback, monitor or token asked for: the model or the optimizer ended the run itself.
+            ownStopReason = model is TimeSeries.TimeSeriesModelBase<T> series
+                ? series.TrainingStopReason
+                : (trainingOptimizer as OptimizerBase<T, TInput, TOutput>)?.EarlyStopReason;
+
             trainingDispatchCompleted = true;
         }
         finally
@@ -7780,6 +7789,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     earlyStopTriggered = epochBridge.EarlyStopTriggered;
                     stopReason = epochBridge.StopReason;
+                }
+
+                if (!earlyStopTriggered && ownStopReason is not null)
+                {
+                    earlyStopTriggered = true;
+                    stopReason = ownStopReason;
+                }
+
+                if (epochBridge is not null)
+                {
                     InvokeTrainingCallbacksEnd(
                         epochBridge.LastEpoch, totalPlannedEpochs, epochBridge.LastLoss, epochBridge.Elapsed, epochBridge.NoLossReason);
                 }
