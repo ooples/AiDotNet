@@ -28,14 +28,12 @@ public class LLaVANeXTOptions : InstructionTunedVLMOptions
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
-        ArchitectureType = other.ArchitectureType;
         ImageMean = other.ImageMean;
         ImageStd = other.ImageStd;
         ModelPath = other.ModelPath;
         OnnxOptions = other.OnnxOptions;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
-        InstructionArchitectureType = other.InstructionArchitectureType;
         ProjectionDim = other.ProjectionDim;
         LanguageModelName = other.LanguageModelName;
         MaxVisualTokens = other.MaxVisualTokens;
@@ -56,8 +54,6 @@ public class LLaVANeXTOptions : InstructionTunedVLMOptions
     public LLaVANeXTOptions()
     {
         // llava-hf/llava-v1.6-mistral-7b-hf: CLIP ViT-L/14 at 336 px and Mistral-7B-Instruct-v0.2.
-        InstructionArchitectureType = InstructionTunedArchitectureType.MLPProjection;
-        ArchitectureType = GenerativeArchitectureType.CausalMultimodal;
         VisionDim = 1024;
         DecoderDim = 4096;
         ProjectionDim = 4096;

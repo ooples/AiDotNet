@@ -36,7 +36,6 @@ public class GenerativeVLMOptions : ModelOptions, AiDotNet.Optimizers.IModelTrai
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
-        ArchitectureType = other.ArchitectureType;
         ImageMean = other.ImageMean;
         ImageStd = other.ImageStd;
         ModelPath = other.ModelPath;
@@ -74,10 +73,6 @@ public class GenerativeVLMOptions : ModelOptions, AiDotNet.Optimizers.IModelTrai
 
     /// <summary>Gets or sets the dropout rate.</summary>
     public double DropoutRate { get; set; } = 0.1;
-
-    /// <summary>Gets or sets the generative architecture type.</summary>
-    public GenerativeArchitectureType ArchitectureType { get; set; } =
-        GenerativeArchitectureType.EncoderDecoder;
 
     /// <summary>Gets or sets the per-channel image normalization mean.</summary>
     public double[] ImageMean { get; set; } = [0.48145466, 0.4578275, 0.40821073];

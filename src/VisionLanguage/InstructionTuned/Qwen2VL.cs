@@ -265,8 +265,6 @@ public partial class Qwen2VL<T> : VisualChatModelBase<T>, IVisualEncoder<T>
             throw new ArgumentException($"ImageSize is not used by Qwen2-VL, which reads images at their own size: set {nameof(options.MinPixels)} and {nameof(options.MaxPixels)}.", nameof(options));
         if (options.ProjectionDim != defaults.ProjectionDim)
             throw new ArgumentException("ProjectionDim is not used by Qwen2-VL: its merger is VisionDim times the joined patches wide.", nameof(options));
-        if (options.ArchitectureType != defaults.ArchitectureType || options.InstructionArchitectureType != defaults.InstructionArchitectureType)
-            throw new ArgumentException("The architecture type of Qwen2-VL cannot be changed: it is a decoder behind an MLP merger.", nameof(options));
     }
 
     /// <inheritdoc/>

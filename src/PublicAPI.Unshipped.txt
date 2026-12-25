@@ -15183,6 +15183,10 @@ override AiDotNet.VisionLanguage.VisualChatModelBase<T>.ResolveLazyLayerShapes()
 *REMOVED*AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.MaxImageTiles.set -> void
 *REMOVED*AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.EnableMRoPE.get -> bool
 *REMOVED*AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.EnableMRoPE.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.ArchitectureType.get -> AiDotNet.VisionLanguage.Encoders.GenerativeArchitectureType
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.ArchitectureType.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InstructionTunedVLMOptions.InstructionArchitectureType.get -> AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InstructionTunedVLMOptions.InstructionArchitectureType.set -> void
 *REMOVED*AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.NumResamplerHeads.get -> int
 *REMOVED*AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.NumResamplerHeads.set -> void
 *REMOVED*AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.NumResamplerLayers.get -> int

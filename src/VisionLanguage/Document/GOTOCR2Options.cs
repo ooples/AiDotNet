@@ -45,7 +45,6 @@ public class GOTOCR2Options : DocumentVLMOptions
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
-        ArchitectureType = other.ArchitectureType;
         ImageMean = other.ImageMean;
         ImageStd = other.ImageStd;
         ModelPath = other.ModelPath;
@@ -184,7 +183,7 @@ public class GOTOCR2Options : DocumentVLMOptions
             throw new ArgumentException($"MaxOutputTokens is not used by GOT-OCR2: set {nameof(MaxGenerationLength)}.", nameof(MaxOutputTokens));
         if (MaxPages != defaults.MaxPages)
             throw new ArgumentException("MaxPages is not used by GOT-OCR2: ReadPages takes any number that fits in MaxSequenceLength.", nameof(MaxPages));
-        if (IsOcrFree != defaults.IsOcrFree || ArchitectureType != defaults.ArchitectureType)
-            throw new ArgumentException("GOT-OCR2 always reads the image itself, without another OCR step, and its architecture type is fixed.", nameof(IsOcrFree));
+        if (IsOcrFree != defaults.IsOcrFree)
+            throw new ArgumentException("GOT-OCR2 always reads the image itself, without another OCR step.", nameof(IsOcrFree));
     }
 }

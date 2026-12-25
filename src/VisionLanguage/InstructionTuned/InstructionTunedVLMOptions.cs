@@ -33,23 +33,17 @@ public class InstructionTunedVLMOptions : GenerativeVLMOptions
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
-        ArchitectureType = other.ArchitectureType;
         ImageMean = other.ImageMean;
         ImageStd = other.ImageStd;
         ModelPath = other.ModelPath;
         OnnxOptions = other.OnnxOptions;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
-        InstructionArchitectureType = other.InstructionArchitectureType;
         ProjectionDim = other.ProjectionDim;
         LanguageModelName = other.LanguageModelName;
         MaxVisualTokens = other.MaxVisualTokens;
         SystemPrompt = other.SystemPrompt;
     }
-
-    /// <summary>Gets or sets the instruction-tuned architecture type.</summary>
-    public InstructionTunedArchitectureType InstructionArchitectureType { get; set; } =
-        InstructionTunedArchitectureType.MLPProjection;
 
     /// <summary>Gets or sets the MLP projection hidden dimension (for MLP connector models).</summary>
     public int ProjectionDim { get; set; } = 4096;

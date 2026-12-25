@@ -244,8 +244,6 @@ public partial class LLaVANeXT<T> : VisualChatModelBase<T>, IVisualEncoder<T>
         var defaults = new LLaVANeXTOptions();
         if (options.NumHeads != defaults.NumHeads)
             throw new ArgumentException($"NumHeads is not used by LLaVA-NeXT: set {nameof(options.VisionNumHeads)} and {nameof(options.DecoderNumHeads)}.", nameof(options));
-        if (options.ArchitectureType != defaults.ArchitectureType || options.InstructionArchitectureType != defaults.InstructionArchitectureType)
-            throw new ArgumentException("The architecture type of LLaVA-NeXT cannot be changed: it is a decoder behind an MLP projector.", nameof(options));
     }
 
     /// <inheritdoc/>
