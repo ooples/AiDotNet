@@ -83,6 +83,21 @@ public class RecipeScheduleRunLengthTests
         Assert.Equal(1e-5, optimizer.GetCurrentLearningRate(), 12);
     }
 
+    /// <summary>A caller's schedule on a recipe's optimizer keeps its own length, also when it has the recipe's type.</summary>
+    [Fact]
+    public void ACallersSchedule_IsNotFitted()
+    {
+        var optimizer = Optimizer("WarmCosine");
+        optimizer.BeginTrainingRun(200, epochs: 2);
+        Assert.IsType<LinearWarmupScheduler>(optimizer.LearningRateScheduler);
+
+        var own = new LinearWarmupScheduler(1e-3, 4, 10);
+        CallersSchedule.Mark(own);
+        optimizer.SetLearningRateScheduler(own);
+        optimizer.BeginTrainingRun(200, epochs: 2);
+        Assert.Same(own, optimizer.LearningRateScheduler);
+    }
+
     /// <summary>
     /// A run shorter than a Noam schedule's 4000 warmup steps, or of unknown length, shortens the warmup and keeps the
     /// paper's peak rate. The formula alone would raise it by the square root of the shortening.

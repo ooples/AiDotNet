@@ -3041,6 +3041,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 $"'{_optimizer.GetType().Name}' has no learning rate to schedule.");
         }
 
+        LearningRateSchedulers.CallersSchedule.Mark(_configuredLearningRateScheduler);
         gradientOptions.LearningRateScheduler = _configuredLearningRateScheduler;
 
         // The optimizer copied its scheduler out of the options when it was constructed, so the assignment

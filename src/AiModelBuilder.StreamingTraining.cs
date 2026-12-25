@@ -1224,6 +1224,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             int restoredSchedulerStep = gradientOptimizer.LearningRateScheduler is LearningRateSchedulerBase restored
                 ? restored.CurrentStep
                 : checked((int)globalStep);
+            LearningRateSchedulers.CallersSchedule.Mark(configuredScheduler);
             FastForwardScheduler(configuredScheduler, restoredSchedulerStep);
             gradientOptimizer.SetLearningRateScheduler(configuredScheduler);
         }

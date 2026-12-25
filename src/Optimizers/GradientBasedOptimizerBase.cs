@@ -3610,6 +3610,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     internal void BeginTrainingRun(long steps, long epochs)
     {
         if (ScheduleForRun is null || _learningRateScheduler is not LearningRateSchedulerBase current) return;
+        // A loaded network can have a caller's schedule on the optimizer its recipe made.
+        if (CallersSchedule.Is(current)) return;
         long added = _schedulerStepMode == SchedulerStepMode.StepPerEpoch ? epochs : steps;
         if (added <= 0) return;
 
