@@ -200,6 +200,9 @@ internal sealed partial class QmixMixingLayer<T> : LayerBase<T>, IShapeContract
 
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
+        // One sample without a batch axis, as an agent's vector gradients pass it.
+        if (input.Rank == 1 && input.Shape[0] == _agents + _stateSize)
+            return Engine.Reshape(ForwardTraced(Engine.Reshape(input, new[] { 1, input.Shape[0] })), new[] { 1 });
         if (input.Rank != 2 || input.Shape[1] != _agents + _stateSize)
             throw new ArgumentException(
                 $"Expected [batch, {_agents} agent Q-values + {_stateSize} state], got [{string.Join(", ", input.Shape.ToArray())}].", nameof(input));
