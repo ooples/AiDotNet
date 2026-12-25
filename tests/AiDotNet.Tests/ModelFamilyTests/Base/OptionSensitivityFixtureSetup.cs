@@ -13,7 +13,7 @@ internal static class OptionSensitivityFixtureSetup
         "DurationMode" or "DurationSteps" or "DurationGuidance" or "DurationHeads";
 
     private static bool IsMaskGctSamplingOption(string option) => option is
-        "TextToSemanticSteps" or "TextToSemanticTemperature" or "SemanticToAcousticTemperature" or "SamplingSeed";
+        "TextToSemanticSteps" or "TextToSemanticTemperature" or "SemanticToAcousticTemperature" or "SemanticToAcousticSteps" or "SamplingSeed";
 
     internal static (int[] Semantic, int[,]? Acoustic) MaskGctSampling<T>(
         AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> mask, bool includeAcoustic)
@@ -200,6 +200,7 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.TextToSpeech.CodecBased.FishSpeechBase<T> && IsFishScheduleOption(option) ? "fish-training-schedule"
             : network is AiDotNet.Audio.Effects.DAC<T> && option == "QuantizerDropout" ? "dac-quantizer-dropout"
             : network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> && option == "SemanticToAcousticTemperature" ? "maskgct-acoustic-temperature"
+            : network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> && option == "SemanticToAcousticSteps" ? "maskgct-acoustic-steps"
             : network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> && IsMaskGctSamplingOption(option) ? "maskgct-token-sampling"
             : network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> && option == "DurationGuidance" ? "maskgct-prompted-duration"
 
@@ -1261,7 +1262,7 @@ internal static class OptionSensitivityFixtureSetup
         long fingerprint = observe(network, ObservationInput(network, input, option));
         if (network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> mask && IsMaskGctSamplingOption(option))
         {
-            var (semantic, codes) = MaskGctSampling(mask, option == "SemanticToAcousticTemperature");
+            var (semantic, codes) = MaskGctSampling(mask, option is "SemanticToAcousticTemperature" or "SemanticToAcousticSteps");
             fingerprint = OptionSensitivityHarness.Combine(fingerprint,
                 OptionSensitivityHarness.Fingerprint(semantic.Select(code => (double)code)));
             if (codes is not null)
@@ -2764,7 +2765,12 @@ internal static class OptionSensitivityFixtureSetup
         if (options is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCTOptions guidanceMask && option == "GuidanceRescale")
             guidanceMask.Guidance = 2.5;
         if (options is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCTOptions acousticMask && option == "SemanticToAcousticHeads")
+        {
             acousticMask.CurrentStage = AiDotNet.TextToSpeech.FlowDiffusion.MaskGctStage.FirstAcousticLayer;
+            // The redrawn adaptive norms start near zero: at width 16 attention moves the hidden states by less than a
+            // float32 rounding step, so the heads cannot show. The text-to-semantic branch has 192 for the same reason.
+            acousticMask.HiddenDim = 192;
+        }
         if (options is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCTOptions durationMask && IsMaskGctDurationOption(option))
         {
             durationMask.TargetDurationSeconds = null;
