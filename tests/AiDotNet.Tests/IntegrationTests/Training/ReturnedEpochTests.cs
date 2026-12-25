@@ -12,6 +12,7 @@ using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.LossFunctions;
+using AiDotNet.Models;
 using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
@@ -272,6 +273,53 @@ public sealed class ReturnedEpochTests
         Assert.InRange(returned, 1, GoodEpochs);
         Assert.Equal(outputs[returned - 1], Outputs(network));
         Assert.NotEqual(outputs[Epochs - 1], Outputs(network));
+        Assert.Empty(result.TrainingNotices);
+    }
+
+    // Counts its calls and calls every epoch worse, or better, than the one before.
+    private sealed class OrderedCalculator(bool improves)
+        : AiDotNet.FitnessCalculators.FitnessCalculatorBase<float, Tensor<float>, Tensor<float>>(isHigherScoreBetter: true)
+    {
+        public List<int> ScoredRows { get; } = new();
+
+        protected override float GetFitnessScore(DataSetStats<float, Tensor<float>, Tensor<float>> dataSet)
+        {
+            Assert.Equal(dataSet.Actual.Shape[0], dataSet.Predicted.Shape[0]);
+            ScoredRows.Add(dataSet.Actual.Shape[0]);
+            return improves ? ScoredRows.Count : -ScoredRows.Count;
+        }
+    }
+
+    /// <summary>
+    /// Streaming training compared its epochs by the validation loss whatever calculator was configured. In the first
+    /// case the learning rate jumps after the third epoch, so the loss alone would return an earlier one than the last.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task StreamingTraining_ReturnsTheEpochTheCalculatorPrefers(bool improves, bool onOptimizer)
+    {
+        var calculator = new OrderedCalculator(improves);
+        var optimizer = Optimizer(Epochs, diverges: improves);
+        if (onOptimizer) optimizer = new Adam(null, new AdamOptions
+        {
+            InitialLearningRate = 0.02, BatchSize = BatchSize, UseAdaptiveLearningRate = false, UseEarlyStopping = false,
+            MaxIterations = Epochs, FitnessCalculator = calculator,
+        });
+        var scores = new List<float>();
+        IAiModelBuilder<float, Tensor<float>, Tensor<float>> builder = ((Builder)new Builder()
+            .ConfigureModel(new PlainNetwork(optimizer)))
+            .ConfigureTrainingCallback(progress => { scores.Add(progress.Metrics["score"]); return true; });
+        if (!onOptimizer) builder = builder.ConfigureFitnessCalculator(calculator);
+
+        var result = await Build(builder, streaming: true);
+
+        Assert.Equal(improves ? Epochs : 1, result.ReturnedEpoch);
+        // All validation rows together, once per epoch.
+        Assert.Equal(System.Linq.Enumerable.Repeat(Rows, Epochs), calculator.ScoredRows);
+        Assert.Equal(Epochs, scores.Count);
         Assert.Empty(result.TrainingNotices);
     }
 
