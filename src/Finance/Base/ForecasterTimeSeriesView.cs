@@ -16,7 +16,8 @@ namespace AiDotNet.Finance.Base;
 /// <remarks>
 /// Unless the network reads raw values, the series is taken less its fitted trend, standardized with the mean and population standard deviation of the
 /// training series, and cut into every window of the network's input length plus its horizon. The network trains on them
-/// with its own optimizer, schedule, epochs and batch size, and forecasts are mapped back.
+/// with its own optimizer, schedule, epochs and batch size, and forecasts are mapped back. A saved view contains the training
+/// series and covariates, because its forecasts continue them.
 /// </remarks>
 [ModelMetadataExempt]
 internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<T>, IQuantileTimeSeriesModel<T>, IDirectFitModel,
