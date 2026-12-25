@@ -149,7 +149,7 @@ public class Elementwise02RegressionTests
     }
 
     // RWKV-v7 reference init: w0 = -6 + 6 n/(C-1) + 0.5 + 2.5 zigzag, k_k = 0.71 - 0.1 linear,
-    // v0 = 0.73 - 0.4 linear, x_g = 1 - (n/C)^0.2, each evaluated in double and rounded to T once.
+    // v0 = 0.73 - 0.4 linear, 1 - x_g = (n/C)^0.2, each evaluated in double and rounded to T once.
     [Fact]
     public void Rwkv7_FloatInitRamps_AreRoundedOnceFromDouble()
     {
@@ -160,6 +160,16 @@ public class Elementwise02RegressionTests
             var expected = ReadField<Tensor<double>>(wide, name).Cast<float>().ToArray();
             Assert.Equal(expected, ReadField<Tensor<float>>(narrow, name).ToArray());
         }
+    }
+
+    // RWKV-LM's model.py: x_g = 1 - (n/C)^0.2 and xg = x + (shift(x) - x) * x_g, so x_g is the previous token's share.
+    // The block keeps the current token's share.
+    [Fact]
+    public void Rwkv7_GateMix_StartsWithTheReferencesShareOfThePreviousToken()
+    {
+        var current = ReadField<Tensor<double>>(new RWKV7Block<double>(4, 16, 4), "_timeMixG").ToArray();
+        for (int n = 0; n < current.Length; n++)
+            Assert.Equal(1.0 - Math.Pow(n / 16.0, 0.2), 1.0 - current[n], 12);
     }
 
     // S4D-Lin: Im(A_n) = pi (n + 1). Rounding pi to float before the product is off by an ulp at n = 4.
