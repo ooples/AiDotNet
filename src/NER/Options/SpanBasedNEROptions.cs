@@ -113,17 +113,6 @@ public class SpanBasedNEROptions : ModelOptions
     }
 
     /// <summary>
-    /// Number of layers in each boundary FFNN that produces the span start/end representations.
-    /// </summary>
-    /// <remarks>
-    /// Yu et al.'s released configuration (juntaoy/biaffine-ner, experiments.conf) sets
-    /// <c>ffnn_depth = 2</c> alongside <c>ffnn_size = 150</c>. A single layer halves the depth of
-    /// the transformation that separates a token's start role from its end role, which is the
-    /// distinction the two separate FFNNs exist to draw.
-    /// </remarks>
-    public int FfnnDepth { get; set; } = 2;
-
-    /// <summary>
     /// Multiplicative learning-rate decay applied every <see cref="DecayFrequency"/> steps.
     /// </summary>
     /// <remarks>
@@ -284,7 +273,6 @@ public class SpanBasedNEROptions : ModelOptions
         UseNegativeSampling = other.UseNegativeSampling;
         Variant = other.Variant;
         ModelPath = other.ModelPath;
-        FfnnDepth = other.FfnnDepth;
         DecayRate = other.DecayRate;
         DecayFrequency = other.DecayFrequency;
         OnnxOptions = new OnnxModelOptions(other.OnnxOptions);
