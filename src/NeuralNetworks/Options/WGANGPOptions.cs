@@ -21,7 +21,6 @@ public class WGANGPOptions : GanOptions
             throw new ArgumentNullException(nameof(other));
 
         Seed = other.Seed;
-        EncoderLayerCount = other.EncoderLayerCount;
         LearningRate = other.LearningRate;
         Beta1 = other.Beta1;
         Beta2 = other.Beta2;

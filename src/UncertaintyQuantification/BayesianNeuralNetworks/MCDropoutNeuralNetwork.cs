@@ -80,7 +80,7 @@ public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator
     /// Gal and Ghahramani (2016) apply dropout before every weight layer and keep it on at test time. Unless the
     /// layers already hold <see cref="MCDropoutLayer{T}"/> instances, the network inserts one at
     /// <see cref="MCDropoutNeuralNetworkOptions.DropoutRate"/> after every activation that a weight layer follows.
-    /// When <see cref="NeuralNetworkOptions.EncoderLayerCount"/> is set, the first that many layers form a
+    /// When <see cref="MCDropoutNeuralNetworkOptions.EncoderLayerCount"/> is set, the first that many layers form a
     /// deterministic encoder and only the layers after it are sampled (the partial Bayesian network of Kendall et al.
     /// 2017, Bayesian SegNet).
     /// </para>

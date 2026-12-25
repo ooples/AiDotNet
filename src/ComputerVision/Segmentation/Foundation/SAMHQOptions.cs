@@ -54,6 +54,11 @@ public class SAMHQOptions : SegmentationModelOptions
         FocalAlpha = other.FocalAlpha;
     }
 
+    /// <summary>Gets or sets the ViT's number of blocks; null (the default) takes <see cref="ModelSize"/>'s.</summary>
+    /// <value>The number of blocks, or null (the default) for the selected model size's.</value>
+    /// <remarks><para><b>For Beginners:</b> More blocks let the encoder look at the picture in more steps, but take longer.</para></remarks>
+    public int? EncoderLayerCount { get; set; }
+
     /// <summary>The ViT width; null takes <see cref="ModelSize"/>'s (768, 1024, 1280).</summary>
     /// <value>Feature width or null for the selected model size.</value>
     /// <remarks><para><b>For Beginners:</b> Wider tokens carry more information per image patch.</para></remarks>
@@ -128,7 +133,7 @@ public class SAMHQOptions : SegmentationModelOptions
     /// <exception cref="ArgumentException">
     /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not 1 (HQ-SAM predicts class-agnostic masks for a
     /// prompt), when <see cref="SegmentationModelOptions.DropRate"/> is not 0 (HQ-SAM has no dropout), when
-    /// <c>EncoderLayerCount</c> (the ViT's block count; null takes <see cref="ModelSize"/>'s) is not positive, when
+    /// <see cref="EncoderLayerCount"/> (the ViT's block count; null takes <see cref="ModelSize"/>'s) is not positive, when
     /// <c>MaxGradNorm</c> (default 0, no clipping, as sam-hq trains) is negative, or an encoder or loss setting is out of
     /// range.
     /// </exception>

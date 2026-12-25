@@ -11,7 +11,7 @@ namespace AiDotNet.Serving.Models;
 /// This allows any model with a Predict method to be served via the REST API.
 /// </summary>
 /// <typeparam name="T">The numeric type used by the model</typeparam>
-public class ServableModelWrapper<T> : IServableModel<T>, IServableModelInferenceOptions, IServableGenerativeModel<T>, System.IDisposable
+public class ServableModelWrapper<T> : IServableModel<T>, IServableModelInferenceOptions, IServableIncrementalGenerativeModel<T>, System.IDisposable
 {
     private readonly Func<Vector<T>, Vector<T>> _predictFunc;
     private readonly Func<Matrix<T>, Matrix<T>>? _predictBatchFunc;
@@ -912,7 +912,80 @@ public class ServableModelWrapper<T> : IServableModel<T>, IServableModelInferenc
     /// The shared batcher's cumulative speculative-decoding acceptance rate (fraction of drafted tokens
     /// accepted), or null when speculation has not run. Exposed for serving-layer telemetry.
     /// </summary>
-    internal double? SpeculationAcceptanceRate => _sharedBatcher?.SpeculationAcceptanceRate;
+    public double? SpeculationAcceptanceRate => _sharedBatcher?.SpeculationAcceptanceRate;
+
+    /// <inheritdoc/>
+    public System.Threading.Tasks.Task<AiDotNet.Serving.ContinuousBatching.GenerationResult<T>> GenerateIncrementalAsync(
+        AiDotNet.Serving.ContinuousBatching.GenerationRequest<T> request,
+        System.Threading.CancellationToken cancellationToken = default)
+        => RunGenerationAsync(request, cancellationToken);
+
+    /// <inheritdoc/>
+    public async System.Collections.Generic.IAsyncEnumerable<int> StreamGenerationAsync(
+        AiDotNet.Serving.ContinuousBatching.GenerationRequest<T> request,
+        int eosTokenId,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] System.Threading.CancellationToken cancellationToken = default)
+    {
+        Guard.NotNull(request);
+        var batcher = EnsureBatcher();
+        if (batcher is null)
+        {
+            yield break;
+        }
+
+        // Backed by an unbounded Channel<int> so the ASP.NET request thread is released between tokens
+        // rather than blocked on a synchronous BlockingCollection.
+        var channel = System.Threading.Channels.Channel.CreateUnbounded<int>(
+            new System.Threading.Channels.UnboundedChannelOptions
+            {
+                SingleReader = true,
+                SingleWriter = false
+            });
+
+        cancellationToken.ThrowIfCancellationRequested();
+        using var lifetime = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var onToken = request.OnTokenGenerated;
+        request.OnTokenGenerated = token =>
+        {
+            channel.Writer.TryWrite(token);
+            onToken?.Invoke(token);
+        };
+
+        async Task ProduceAsync()
+        {
+            try
+            {
+                var result = await batcher.GenerateAsync(request, lifetime.Token).ConfigureAwait(false);
+                if (result.FinishReason == AiDotNet.Serving.ContinuousBatching.StopReason.Error)
+                    throw new InvalidOperationException(result.Error ?? "Text generation failed.");
+                channel.Writer.TryComplete();
+            }
+            catch (Exception ex)
+            {
+                channel.Writer.TryComplete(ex);
+            }
+        }
+
+        var producer = ProduceAsync();
+        try
+        {
+            await foreach (var token in channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (token == eosTokenId || (request.StopTokenIds is { } stopTokenIds && stopTokenIds.Contains(token)))
+                    yield break;
+                yield return token;
+            }
+        }
+        finally
+        {
+            try { await lifetime.CancelAsync().ConfigureAwait(false); }
+            finally
+            {
+                await producer.ConfigureAwait(false);
+                request.OnTokenGenerated = onToken;
+            }
+        }
+    }
 
     /// <summary>
     /// Submits a request to the shared batcher and streams generated token ids as they are produced. The

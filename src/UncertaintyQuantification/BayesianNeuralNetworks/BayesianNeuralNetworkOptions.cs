@@ -41,6 +41,17 @@ public class BayesianNeuralNetworkOptions : ModelHyperparameterOptions
     public int? TrainingSetSize { get; set; }
 
     /// <summary>
+    /// Gets or sets how many layers, counted from the input, use the mean of their weights instead of
+    /// samples. Null (the default) or 0 samples every Bayesian layer.
+    /// </summary>
+    /// <value>The number of layers without sampling, or null (the default) for none.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The first layers can work as a normal network that reads the input, so that only the
+    /// layers after them express uncertainty.</para>
+    /// </remarks>
+    public int? EncoderLayerCount { get; set; }
+
+    /// <summary>
     /// Throws when a value on this instance cannot produce a working model.
     /// </summary>
     /// <exception cref="ArgumentException">
