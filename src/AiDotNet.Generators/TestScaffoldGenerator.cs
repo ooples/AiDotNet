@@ -8467,7 +8467,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Foundation.U2SegOptions { " +
-                    "NumClasses = 4, ArchitectureOverride = new AiDotNet.ComputerVision.Segmentation.Foundation.U2SegConfiguration { " +
+                    "NumClasses = 4, NumInstanceClasses = 0, ArchitectureOverride = new AiDotNet.ComputerVision.Segmentation.Foundation.U2SegConfiguration { " +
                     "Backbone = AiDotNet.ComputerVision.Segmentation.Common.MultiScaleBackboneConfiguration.ResNet(new[] { 2, 2, 2, 2 }, bottleneck: false), " +
                     "FpnDim = 16, SemanticDim = 8, Groups = 4, SemanticClasses = 4, InstanceClasses = 0 } })";
             }

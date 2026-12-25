@@ -2952,6 +2952,13 @@ internal static class OptionSensitivityFixtureSetup
         if (options is AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions tiled && option == "MaxVisualTokens")
             tiled.MaxVisualTokens = 52;
         if (option == "MaxGenerationLength") PrepareVisualAnswer(options);
+        // The compact U2Seg leaves the cascade mask head out; the head reads 256-channel levels.
+        if (options is AiDotNet.ComputerVision.Segmentation.Foundation.U2SegOptions { ArchitectureOverride: { } compact } u2seg
+            && option == "NumInstanceClasses")
+        {
+            u2seg.NumInstanceClasses = 2;
+            u2seg.ArchitectureOverride = compact with { FpnDim = 256 };
+        }
         if (options is AiDotNet.NER.Options.SpanBasedNEROptions spans)
         {
             // The compact sentence has fewer than 100 spans without an entity, and training takes fewer than 100 steps.
