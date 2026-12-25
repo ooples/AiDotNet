@@ -7254,7 +7254,9 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         var values = new T[count];
         if (withValues && !TryReadNumericValuesInBulk(reader, values))
         {
-            for (int i = 0; i < count; i++) values[i] = NumOps.FromDouble(reader.ReadDouble());
+            var doubles = new double[count];
+            for (int i = 0; i < count; i++) doubles[i] = reader.ReadDouble();
+            values = ConversionsHelper.FromDoubles<T>(doubles);
         }
         SetParameters(Vector<T>.FromArray(values));
         if (count > 0) OnParameterValuesChanged();
