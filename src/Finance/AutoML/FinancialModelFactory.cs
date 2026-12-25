@@ -99,6 +99,13 @@ internal sealed class FinancialModelFactory<T>
         _sequenceFeatures = window.InputWidth;
     }
 
+    /// <summary>Whether the model reads a row of features per sample instead of a window of time steps.</summary>
+    internal static bool ReadsRows(Type modelType)
+    {
+        var type = modelType.IsGenericType ? modelType.GetGenericTypeDefinition() : modelType;
+        return type == typeof(NeuralVaR<>) || type == typeof(TabNet<>) || type == typeof(TabTransformer<>);
+    }
+
     private NeuralNetworkArchitecture<T> RowArchitectureFor(Type modelType) => _rowArchitecture
         ?? throw new NotSupportedException(
             $"'{modelType.Name}' reads one row of features per sample, and these samples are windows of {_sequenceLength} " +

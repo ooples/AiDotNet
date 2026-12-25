@@ -53,6 +53,7 @@ public class AutoMLTimeLimitTests
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Run(search, TimeSpan.FromSeconds(2)));
 
         Assert.Contains("stopped at the time limit", error.Message);
+        Assert.DoesNotContain("of which 0 stopped", error.Message);
         Assert.Contains(search.GetTrialHistory(), t => !t.Success);
         Assert.DoesNotContain(search.GetTrialHistory(), t => t.Success);
     }

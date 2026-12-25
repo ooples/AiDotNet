@@ -92,6 +92,7 @@ public class FinancialAutoMLTests
     [Theory]
     [InlineData(typeof(AiDotNet.Finance.Forecasting.Transformers.PatchTST<>), FinancialDomain.Forecasting, new[] { 8, 1 }, 1)]
     [InlineData(typeof(AiDotNet.Finance.Forecasting.Transformers.PatchTST<>), FinancialDomain.Forecasting, new[] { 8 }, 1)]
+    [InlineData(typeof(AiDotNet.Finance.Forecasting.Neural.DeepAR<>), FinancialDomain.Forecasting, new[] { 8 }, 1)]
     [InlineData(typeof(AiDotNet.Finance.Forecasting.Transformers.PatchTST<>), FinancialDomain.Forecasting, new[] { 8, 1 }, 3)]
     [InlineData(typeof(AiDotNet.Finance.Forecasting.Transformers.ITransformer<>), FinancialDomain.Forecasting, new[] { 12, 3 }, 1)]
     [InlineData(typeof(AiDotNet.Finance.Forecasting.Transformers.PatchTST<>), FinancialDomain.Forecasting, new[] { 6, 6 }, 1)]
@@ -120,7 +121,8 @@ public class FinancialAutoMLTests
             Assert.Equal(InputType.OneDimensional, model.Architecture.InputType);
         }
 
-        var predictions = best.Predict(Inputs(4));
+        // A forecaster takes windows, also when it was searched on a table.
+        var predictions = best.Predict(forecasts && sample.Length == 1 ? Filled(4, sample[0], 1) : Inputs(4));
         Assert.Equal(4, predictions.Shape[0]);
         Assert.Equal(4 * outputs * (forecasts ? features : 1), predictions.Length);
         Assert.All(predictions.ToArray(), v => Assert.False(double.IsNaN(v)));
