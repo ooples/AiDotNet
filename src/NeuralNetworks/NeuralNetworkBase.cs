@@ -15390,6 +15390,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     protected virtual IEnumerable<GeneratedAdditionalLayerGroup> GetGeneratedAdditionalLayerGroups()
         => System.Linq.Enumerable.Empty<GeneratedAdditionalLayerGroup>();
 
+    /// <summary>Whether files of earlier versions hold this group although no forward pass ever ran its layers. A load reads
+    /// past such a group instead of refusing the file.</summary>
+    private protected virtual bool IsUnusedSavedLayerGroup(string stableId) => false;
+
     /// <summary>Generated live layer views owned by nested neural networks.</summary>
     protected virtual IEnumerable<ILayer<T>?> GetGeneratedNestedNetworkLayerViews()
         => System.Linq.Enumerable.Empty<ILayer<T>?>();
@@ -25849,7 +25853,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 });
             }
 
-            if (!byId.TryGetValue(stableId, out var targetGroup))
+            if (!byId.TryGetValue(stableId, out var targetGroup) && IsUnusedSavedLayerGroup(stableId)) continue;
+            if (targetGroup is null)
                 throw new InvalidDataException($"Serialized auxiliary-layer group '{stableId}' is not declared by {GetType().Name}.");
 
             var current = IndependentLayers(targetGroup);
