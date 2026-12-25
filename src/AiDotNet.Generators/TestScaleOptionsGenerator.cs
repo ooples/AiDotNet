@@ -648,9 +648,7 @@ public class TestScaleOptionsGenerator : IIncrementalGenerator
                     if (property.DeclaredAccessibility != Accessibility.Public
                         || property.SetMethod is not { DeclaredAccessibility: Accessibility.Public }
                         || property.IsStatic
-                        || property.Type is not INamedTypeSymbol nullable
-                        || nullable.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T
-                        || nullable.TypeArguments[0].SpecialType != SpecialType.System_Int32) continue;
+                        || !IsIntOrNullableInt(property.Type)) continue;
                     var value = DeclaredTestScaleValue(property);
                     if (value is null) continue;
                     sb.AppendLine($"        (typeof({typeOfArgument}), \"{property.Name}\", {value.Value}),");
@@ -1069,6 +1067,11 @@ public class TestScaleOptionsGenerator : IIncrementalGenerator
     private const string NotScaledAttributeName = "AiDotNet.Attributes.NotScaledAttribute";
 
     /// <summary>Whether a property carries [NotScaled]: a size fixed by the data it indexes (a tokenizer's vocabulary).</summary>
+    private static bool IsIntOrNullableInt(ITypeSymbol type)
+        => type.SpecialType == SpecialType.System_Int32
+            || (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
+                && nullable.TypeArguments[0].SpecialType == SpecialType.System_Int32);
+
     /// <summary>The value a [TestScaleValue] on the property (or one it overrides) declares, if any.</summary>
     private static int? DeclaredTestScaleValue(IPropertySymbol property)
     {
