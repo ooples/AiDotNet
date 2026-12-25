@@ -89,13 +89,8 @@ public class TabMClassifier<T> : TabMBase<T>
 
         _numClasses = numClasses;
 
-        // Classification head: BatchEnsemble layer to class logits
-        _classificationHead = new BatchEnsembleLayer<T>(
-            GetLastHiddenDim(),
-            numClasses,
-            Options.NumEnsembleMembers,
-            Options.UseBias,
-            Options.RankInitScale);
+        // Classification head: one output layer per member, to class logits
+        _classificationHead = CreateMemberHead(numClasses);
     }
 
     /// <summary>
@@ -123,11 +118,10 @@ public class TabMClassifier<T> : TabMBase<T>
     {
         var memberLogits = Forward(features);
 
-        // Average logits across members first, then softmax
-        var avgLogits = AverageMemberOutputs(memberLogits, _numClasses);
+        // Average the members' probabilities, as the paper does
 
         // Apply softmax
-        var probabilities = ApplySoftmax(avgLogits);
+        var probabilities = AverageMemberOutputs(ApplySoftmax(memberLogits), _numClasses);
 
         return probabilities;
     }
@@ -167,10 +161,10 @@ public class TabMClassifier<T> : TabMBase<T>
     public T TrainStep(Tensor<T> features, int[] targets, T learningRate)
     {
         int batchSize = features.Shape[0];
-        var labels = TabularTraining.OneHotTargets<T>(Vector<int>.Wrap(targets), batchSize, _numClasses);
+        var labels = RepeatForMembers(TabularTraining.OneHotTargets<T>(Vector<int>.Wrap(targets), batchSize, _numClasses), _numClasses);
         var epsilon = NumOps.FromDouble(1e-15);
         return TrainWithTape(
-            () => TabularTraining.CrossEntropyObjective(PredictProbabilities(features), labels, epsilon),
+            () => TabularTraining.CrossEntropyObjective(ApplySoftmax(Forward(features)), labels, epsilon),
             learningRate);
     }
 

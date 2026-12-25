@@ -131,7 +131,7 @@ public partial class EasyEnsembleClassifier<T> : ClassifierBase<T>
     /// <summary>
     /// Random number generator.
     /// </summary>
-    private readonly Random _random;
+    private Random _random;
 
     /// <summary>
     /// Whether to use soft voting (probability averaging) vs hard voting.
@@ -189,9 +189,8 @@ public partial class EasyEnsembleClassifier<T> : ClassifierBase<T>
         _samplingStrategy = samplingStrategy;
         _softVoting = softVoting;
         _subClassifiers = [];
-        _random = seed.HasValue
-            ? RandomHelper.CreateSeededRandom(seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        Options.Seed = seed;
+        _random = AiDotNet.Helpers.FitSeed.Start(seed, out _);
     }
 
     /// <summary>
@@ -217,6 +216,10 @@ public partial class EasyEnsembleClassifier<T> : ClassifierBase<T>
         {
             throw new ArgumentException("Number of samples must match number of labels.");
         }
+
+        // Every fit starts its own stream from the seed in the options, so one seed always gives the same model.
+        _random = AiDotNet.Helpers.FitSeed.Start(Options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
 
         NumFeatures = x.Columns;
         ClassLabels = ExtractClassLabels(y);

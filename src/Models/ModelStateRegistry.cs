@@ -2598,28 +2598,64 @@ public sealed class ModelStateRegistry<T>
                     children = new List<TChild>(count);
                     set(children);
                 }
+                // A clone or an ensemble with other default members holds too few members, or members of another
+                // type: the recorded type is built for those. Members of the same type are loaded in place.
+                var payloads = new List<byte[]>();
+                var fresh = new List<TChild?>();
                 for (int i = 0; i < count; i++)
                 {
                     string typeName = carriesTypes ? r.ReadString() : string.Empty;
                     int length = r.ReadInt32();
                     var bytes = r.ReadBytes(length);
-                    if (length == 0 || children is null) continue;
+                    if (bytes.Length != length)
+                        throw new InvalidDataException($"Member {i + 1} of {count} in the saved state '{name}' is truncated.");
 
-                    // GROW THE LIST. Restoring in place is right when the parent rebuilt its children
-                    // first, and silently wrong the moment it did not: a CLONE is constructed empty, so
-                    // `i < children.Count` was false for every child and the whole payload was read and
-                    // dropped. RandomForest, ExtremelyRandomizedTrees and AdaBoostR2 all round-tripped
-                    // through Serialize and Deserialize perfectly and still cloned into a forest with no
-                    // trees, which is exactly the silent loss this work exists to remove -- the bytes
-                    // were there, and nothing was listening.
-                    while (children.Count <= i)
+                    // Members to add or replace are complete before the list changes.
+                    TChild? member = null;
+                    if (children is not null && (typeName.Length > 0 || length > 0))
                     {
-                        children.Add(CreateChild<TChild>(name, typeName));
+                        var present = i < children.Count ? children[i] : null;
+                        if (present is null || (typeName.Length > 0 && !IsOfRecordedType(present.GetType(), typeName)))
+                        {
+                            member = CreateChild<TChild>(name, typeName);
+                            if (length > 0) member.Deserialize(bytes);
+                        }
                     }
 
-                    children[i]?.Deserialize(bytes);
+                    payloads.Add(bytes);
+                    fresh.Add(member);
                 }
+
+                if (children is null) return;
+                for (int i = 0; i < count && i < children.Count; i++)
+                    if (fresh[i] is null && payloads[i].Length > 0) children[i]?.Deserialize(payloads[i]);
+
+                for (int i = 0; i < count; i++)
+                {
+                    if (fresh[i] is { } member)
+                    {
+                        if (i < children.Count) children[i] = member;
+                        else children.Add(member);
+                    }
+                    else if (i >= children.Count)
+                    {
+                        ((System.Collections.IList)children).Add(null); // An empty place was saved.
+                    }
+                }
+
+                // Members beyond the saved ones are not part of the saved model.
+                if (carriesTypes && children.Count > count) children.RemoveRange(count, children.Count - count);
             })).Live = get;
+
+    private static bool IsOfRecordedType(Type type, string typeName)
+        => string.Equals(PlainName(TypeKey(type)), PlainName(typeName), StringComparison.Ordinal);
+
+    // A type name without versions, and with one name for the core library of every runtime.
+    private static string PlainName(string typeName)
+        => System.Text.RegularExpressions.Regex.Replace(
+                typeName, @", Version=[^,\]]+, Culture=[^,\]]+, PublicKeyToken=[^,\]]+", string.Empty,
+                System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1))
+            .Replace("System.Private.CoreLib", "mscorlib");
 
     /// <summary>Builds an empty child for a restored list to fill.</summary>
     /// <param name="name">The state name, for the error message when it cannot be built.</param>

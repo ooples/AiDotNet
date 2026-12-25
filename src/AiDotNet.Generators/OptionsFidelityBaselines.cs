@@ -196,7 +196,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.CrossformerOptions<T>.LossFunction",
             "AiDotNet.Models.Options.CrossformerOptions<T>.RouterTopK",
             "AiDotNet.Models.Options.CrossformerOptions<T>.UsePreNorm",
-            "AiDotNet.Models.Options.DARTClassifierOptions<T>.NormalizationType",
             "AiDotNet.Models.Options.DARTClassifierOptions<T>.SplitCriterion",
             "AiDotNet.Models.Options.DARTClassifierOptions<T>.Verbose",
             "AiDotNet.Models.Options.DARTClassifierOptions<T>.VerboseEval",

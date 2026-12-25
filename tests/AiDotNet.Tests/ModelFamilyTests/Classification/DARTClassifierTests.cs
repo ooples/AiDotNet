@@ -8,7 +8,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 
 public class DARTClassifierTests : ClassificationModelTestBase
 {
-    protected override string Reference => "lightgbm.LGBMClassifier(boosting_type='dart', n_estimators=100, learning_rate=0.1, drop_rate=0.1, max_depth=3, num_leaves=8, min_child_samples=1, verbose=-1)";
+    protected override string Reference => "lightgbm.LGBMClassifier(boosting_type='dart', n_estimators=100, learning_rate=0.1, drop_rate=0.1, xgboost_dart_mode=True, max_depth=3, num_leaves=8, min_child_samples=1, verbose=-1)";
 
     // LightGBM's DART drops each tree with probability drop_rate scaled by its weight (uniform_drop=false), skips
     // dropout in half the rounds (skip_drop=0.5) and drops at most 50 trees (max_drop=50); AiDotNet's defaults keep

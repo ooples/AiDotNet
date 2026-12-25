@@ -258,8 +258,36 @@ public partial class LocallyWeightedRegression<T> : NonLinearRegressionBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        // Each row is its own weighted least-squares fit, so rows are solved one at a time.
-        return new Vector<T>(input.GetRows().Select(PredictSingle));
+        if (input is null) throw new ArgumentNullException(nameof(input));
+
+        // Fail fast if the model hasn't been trained yet
+        if (_xTrain.Rows == 0 || _yTrain.Length == 0)
+        {
+            throw new InvalidOperationException("Call Train() before Predict().");
+        }
+
+        if (input.Columns != _xTrain.Columns)
+        {
+            throw new ArgumentException($"The model was trained on {_xTrain.Columns} columns; got {input.Columns}.", nameof(input));
+        }
+
+        if (input.Rows == 0) return new Vector<T>(0);
+        if (_options.DecompositionType != MatrixDecompositionType.Cholesky || _xTrain.Columns == 0)
+        {
+            return new Vector<T>(input.GetRows().Select(FitFromDesign));
+        }
+
+        // Each row is its own weighted least-squares fit.
+        int columns = input.Columns, size = columns + 1;
+        var (solutions, outcomes) = LocalLinearFit.Solve(Doubles(Tensor<T>.FromMatrix(input)), Doubles(Tensor<T>.FromMatrix(_xTrain)),
+            Doubles(Tensor<T>.FromVector(_yTrain)), columns, FixedBandwidth(), Neighbours(_xTrain.Rows),
+            MinimumStabilityStrength, ZeroWeightTolerance);
+        return new Vector<T>(Enumerable.Range(0, input.Rows).Select(row => outcomes[row] switch
+        {
+            LocalLinearFit.Outcome.NoWeight => _yTrain.Mean(),
+            LocalLinearFit.Outcome.Singular => FitFromDesign(input.GetRow(row)),
+            _ => Answer(new Vector<double>(solutions.AsSpan(row * size, size).ToArray()).AsTensor().Cast<T>().ToVector(), input.GetRow(row))
+        }));
     }
 
     /// <summary>
@@ -290,15 +318,15 @@ public partial class LocallyWeightedRegression<T> : NonLinearRegressionBase<T>
     /// </para>
     /// </remarks>
     protected override T PredictSingle(Vector<T> input)
+        => Predict(new Matrix<T>(new[] { input }))[0];
+
+    private static double[] Doubles(Tensor<T> values) => values.Contiguous().Cast<double>().ToArray();
+
+    // The fit of one row from the weighted rows themselves: for the other decompositions, and where the normal equations are singular.
+    private T FitFromDesign(Vector<T> input)
     {
         // Compute weights for each training point
         var weights = ComputeWeights(input);
-
-        // Fail fast if the model hasn't been trained yet
-        if (_xTrain.Rows == 0 || _yTrain.Length == 0)
-        {
-            throw new InvalidOperationException("Call Train() before Predict().");
-        }
 
         // If all weights are zero (query point is outside bandwidth of all training data),
         // fall back to the global mean of y to avoid NaN from a zero-weight solve.
@@ -315,7 +343,10 @@ public partial class LocallyWeightedRegression<T> : NonLinearRegressionBase<T>
         var sqrtWeights = engine.Sqrt(weights);
         // Add intercept column to training data for bias term
         var xWithIntercept = _xTrain.AddConstantColumn(NumOps.One);
-        var weightedX = sqrtWeights.CreateDiagonal().Multiply(xWithIntercept);
+        var weightedX = engine.TensorMultiply(
+            Tensor<T>.FromMatrix(xWithIntercept),
+            engine.TensorBroadcastTo(new Tensor<T>(new[] { sqrtWeights.Length, 1 }, sqrtWeights),
+                new[] { xWithIntercept.Rows, xWithIntercept.Columns })).ToMatrix();
         var weightedY = _yTrain.PointwiseMultiply(sqrtWeights);
 
         // Solve the weighted least squares problem exactly. A ridge added "for stability" used to move every
@@ -338,6 +369,11 @@ public partial class LocallyWeightedRegression<T> : NonLinearRegressionBase<T>
             coefficients = RegressionEngineOps2.SolveLeastSquares(weightedX, weightedY);
         }
 
+        return Answer(coefficients, input);
+    }
+
+    private T Answer(Vector<T> coefficients, Vector<T> input)
+    {
         // Apply regularization to coefficients (shrinkage) if regularization is configured
         if (Regularization != null)
         {
@@ -347,7 +383,7 @@ public partial class LocallyWeightedRegression<T> : NonLinearRegressionBase<T>
         // Make prediction: AddConstantColumn puts intercept at index 0
         // coefficients[0] is intercept, coefficients[1..p] are feature weights
         T intercept = coefficients[0]; // intercept (first column)
-        return NumOps.Add(intercept, engine.DotProduct(input, RegressionEngineOps2.Slice(coefficients, 1, input.Length)));
+        return NumOps.Add(intercept, AiDotNetEngine.Current.DotProduct(input, RegressionEngineOps2.Slice(coefficients, 1, input.Length)));
     }
 
     /// <summary>
@@ -406,19 +442,23 @@ public partial class LocallyWeightedRegression<T> : NonLinearRegressionBase<T>
         // wins where it is set -- Bandwidth is kept as an escape hatch, per the design -- but both
         // values travel in the payload, so a restored model predicts from the neighbourhood it was
         // fitted with rather than from whatever the options object degraded to.
-        var bandwidth = _bandwidth > 0 ? _bandwidth : _options.Bandwidth;
+        double bandwidth = FixedBandwidth();
         if (bandwidth > 0) return NumOps.FromDouble(bandwidth);
         if (distances.Length == 0) return NumOps.FromDouble(MinimumStabilityStrength);
-
-        var configured = _span > 0 ? _span : _options.Span;
-        double span = configured > 0 ? configured : 0.75;
-        int q = (int)Math.Floor(span * distances.Length);
-        q = Math.Max(1, Math.Min(q, distances.Length));
-
         // Only the q-th smallest is needed, but n is the training-set size and a sort here is clearer
         // than a selection algorithm at this scale; revisit if a profile says otherwise.
         var (ordered, _) = AiDotNetEngine.Current.TensorSort(Tensor<T>.FromVector(distances));
-        return ordered[q - 1];
+        return ordered[Neighbours(distances.Length) - 1];
+    }
+
+    private double FixedBandwidth() => _bandwidth > 0 ? _bandwidth : _options.Bandwidth;
+
+    // How many of the training rows a local fit reaches.
+    private int Neighbours(int rows)
+    {
+        var configured = _span > 0 ? _span : _options.Span;
+        double span = configured > 0 ? configured : 0.75;
+        return Math.Max(1, Math.Min((int)Math.Floor(span * rows), rows));
     }
 
 

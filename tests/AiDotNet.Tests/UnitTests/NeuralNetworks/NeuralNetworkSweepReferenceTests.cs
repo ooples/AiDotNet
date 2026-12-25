@@ -183,7 +183,6 @@ public class NeuralNetworkSweepReferenceTests
             NumEnsembleMembers = 1,
             HiddenDimensions = new[] { 4 },
             DropoutRate = 0,
-            UseLayerNorm = false,
             UseFeatureEmbeddings = false
         };
         var model = new TabMClassifier<Half>(2, 2, options);

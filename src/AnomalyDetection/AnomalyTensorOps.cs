@@ -829,22 +829,9 @@ internal static class AnomalyTensorOps
     /// </exception>
     internal static Tensor<T> InvertCovariance<T>(Tensor<T> covariance, string estimator)
     {
-        var engine = Engine;
-        var numOps = MathHelper.GetNumericOperations<T>();
         int p = covariance.Shape[0];
-        double epsilon = typeof(T) == typeof(float) ? 1.1920928955078125e-7 : 2.220446049250313e-16;
-
-        var (factor, info) = LinalgDispatch<T>.CholeskyEx(covariance);
-        bool singular = info.ToArray()[0] != 0;
-        if (!singular)
-        {
-            var squaredPivots = engine.TensorSquare(LinalgDispatch<T>.Diagonal(factor));
-            T tolerance = numOps.Multiply(engine.TensorMaxValue(LinalgDispatch<T>.Diagonal(covariance)),
-                numOps.FromDouble(p * epsilon));
-            singular = !numOps.GreaterThan(engine.TensorMinValue(squaredPivots), tolerance);
-        }
-
-        if (singular)
+        var factor = PositiveDefiniteFactor(covariance);
+        if (factor is null)
         {
             throw new InvalidOperationException(
                 $"{estimator}: the {p} x {p} covariance matrix is singular (not positive definite to working precision), " +
@@ -853,6 +840,51 @@ internal static class AnomalyTensorOps
         }
 
         return LinalgDispatch<T>.CholeskyInverse(factor);
+    }
+
+    /// <summary>
+    /// The inverse of a covariance matrix, or its Moore-Penrose pseudo-inverse when it is singular, as scikit-learn's
+    /// MinCovDet takes it (scipy.linalg.pinvh: eigenvalues up to p * machine epsilon times the largest count as zero).
+    /// Directions without variance then add nothing to a Mahalanobis distance. All zero for a zero matrix.
+    /// </summary>
+    /// <param name="covariance">A symmetric p x p covariance matrix.</param>
+    internal static Tensor<T> PseudoInvertCovariance<T>(Tensor<T> covariance)
+    {
+        var factor = PositiveDefiniteFactor(covariance);
+        if (factor is not null)
+        {
+            return LinalgDispatch<T>.CholeskyInverse(factor);
+        }
+
+        var engine = Engine;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int p = covariance.Shape[0];
+        var (values, vectors) = SymmetricEigenDescending(covariance);
+        T tolerance = numOps.Multiply(engine.TensorMaxValue(engine.TensorAbs(values)), numOps.FromDouble(p * MachineEpsilon<T>()));
+        var kept = engine.TensorGreaterThan(values, tolerance);
+        var inverse = engine.TensorMultiply(kept, engine.TensorReciprocal(
+            engine.TensorWhere(kept, values, Tensor<T>.CreateOnes(new[] { p }))));
+        return engine.TensorMatMul(engine.TensorTranspose(vectors), MultiplyColumn(vectors, inverse));
+    }
+
+    private static double MachineEpsilon<T>() => typeof(T) == typeof(float) ? 1.1920928955078125e-7 : 2.220446049250313e-16;
+
+    /// <summary>The Cholesky factor, or null when the matrix is not positive definite to working precision.</summary>
+    internal static Tensor<T>? PositiveDefiniteFactor<T>(Tensor<T> covariance)
+    {
+        var engine = Engine;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var (factor, info) = LinalgDispatch<T>.CholeskyEx(covariance);
+        bool singular = info.ToArray()[0] != 0;
+        if (!singular)
+        {
+            var squaredPivots = engine.TensorSquare(LinalgDispatch<T>.Diagonal(factor));
+            T tolerance = numOps.Multiply(engine.TensorMaxValue(LinalgDispatch<T>.Diagonal(covariance)),
+                numOps.FromDouble(covariance.Shape[0] * MachineEpsilon<T>()));
+            singular = !numOps.GreaterThan(engine.TensorMinValue(squaredPivots), tolerance);
+        }
+
+        return singular ? null : factor;
     }
 
     /// <summary>

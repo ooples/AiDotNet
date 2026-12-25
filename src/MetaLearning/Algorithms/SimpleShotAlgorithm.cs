@@ -30,7 +30,7 @@ namespace AiDotNet.MetaLearning.Algorithms;
 /// <para><b>For Beginners:</b> SimpleShot is the "surprisingly effective baseline":
 ///
 /// **How it works:**
-/// 1. Train a feature extractor normally (no episodic training needed)
+/// 1. Train a feature extractor on the raw features, without the normalization below
 /// 2. For each new task:
 ///    a. Extract features from all support examples
 ///    b. Normalize features (L2 or centered L2)
@@ -49,8 +49,8 @@ namespace AiDotNet.MetaLearning.Algorithms;
 /// </para>
 /// <para><b>Algorithm - SimpleShot:</b>
 /// <code>
-/// # Training (standard, no episodes needed)
-/// Train f_theta on base classes with standard cross-entropy
+/// # Training: cross-entropy on the raw features, scored by squared distance to the class means
+/// Train f_theta on episodes of the base classes
 ///
 /// # For each few-shot task:
 ///     # 1. Extract features
@@ -139,13 +139,13 @@ public partial class SimpleShotAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T
     /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        string normalization = _simpleShotOptions.NormalizationType;
-        string metric = _simpleShotOptions.DistanceMetric;
-        var mean = _featureMean.Clone();
+        // The features are normalized and compared by the chosen metric only when a task is answered (Wang et al.,
+        // 2019). Training uses the raw features, and squared distances to the class means are linear class scores.
+        // Trained through the normalization the scores lie between -4 and 0, or -1 and 1 for the cosine: the
+        // cross-entropy then stays large and keeps pulling, however well the classes are separated.
         var (loss, _) = MetaTrainThroughHead(
             taskBatch, _simpleShotOptions.OuterLearningRate, Array.Empty<Vector<T>>(),
-            _ => (support, query) => Head(support, query, metric),
-            embed: rows => Normalize(rows, normalization, mean));
+            _ => (support, query) => Head(support, query, "euclidean"));
         UpdateFeatureMean(taskBatch);
         return loss;
     }
