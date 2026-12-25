@@ -50,7 +50,6 @@ namespace AiDotNet.NeuralNetworks.Tabular;
 public class NODERegression<T> : NODEBase<T>
 {
     private readonly int _outputDimension;
-    private readonly FullyConnectedLayer<T> _regressionHead;
 
     /// <summary>
     /// Gets the output dimension.
@@ -67,7 +66,7 @@ public class NODERegression<T> : NODEBase<T>
         int numFeatures,
         int outputDimension = 1,
         NODEOptions<T>? options = null)
-        : base(numFeatures, options)
+        : base(numFeatures, outputDimension, options ?? new NODEOptions<T>())
     {
         if (outputDimension < 1)
         {
@@ -75,16 +74,6 @@ public class NODERegression<T> : NODEBase<T>
         }
 
         _outputDimension = outputDimension;
-
-        // Regression head maps from tree output to predictions
-        _regressionHead = new FullyConnectedLayer<T>(
-            TreeOutputDimension,
-            outputDimension,
-            // Identity, stated rather than left to the default. Passing null here reads as "no
-            // activation", but FullyConnectedLayer resolves null to ReLU, so this regression head
-            // could only ever emit non-negative values: measured at 0.00012 from a fresh model and
-            // exactly 0 once any parameter vector was restored into it.
-            new IdentityActivation<T>());
     }
 
     /// <summary>
@@ -92,14 +81,7 @@ public class NODERegression<T> : NODEBase<T>
     /// </summary>
     /// <param name="features">Input features [batch_size, num_features].</param>
     /// <returns>Predicted values [batch_size, output_dim].</returns>
-    public Tensor<T> Forward(Tensor<T> features)
-    {
-        var backboneOutput = ForwardBackbone(features);
-
-        var predictions = _regressionHead.Forward(backboneOutput);
-
-        return predictions;
-    }
+    public Tensor<T> Forward(Tensor<T> features) => ForwardBackbone(features);
 
     /// <summary>
     /// Makes predictions (alias for Forward).
@@ -140,6 +122,7 @@ public class NODERegression<T> : NODEBase<T>
     /// </summary>
     public T TrainStep(Tensor<T> features, Tensor<T> targets, T learningRate)
     {
+        StartTreesFrom(features);
         return TrainWithTape(
             () => TabularTraining.MeanSquaredErrorObjective(Forward(features), targets),
             learningRate);
@@ -163,23 +146,5 @@ public class NODERegression<T> : NODEBase<T>
         var predictions = Predict(features);
         var mse = ComputeMSELoss(predictions, targets);
         return NumOps.Sqrt(mse);
-    }
-
-    /// <summary>
-    /// Updates all parameters.
-    /// </summary>
-    public override void UpdateParameters(T learningRate)
-    {
-        base.UpdateParameters(learningRate);
-        _regressionHead.UpdateParameters(learningRate);
-    }
-
-    /// <summary>
-    /// Resets internal state.
-    /// </summary>
-    public override void ResetState()
-    {
-        base.ResetState();
-        _regressionHead.ResetState();
     }
 }

@@ -121,7 +121,7 @@ public class NeuralNetworkSweepReferenceTests
         var logits = new double[n];
         logits[0] = 4;
 
-        var output = NODEBase<Half>.Entmax15(HalfTensor(new[] { 1, n }, logits)).ToArray();
+        var output = Entmax15<Half>.Forward(AiDotNet.Tensors.Engines.AiDotNetEngine.Current, HalfTensor(new[] { 1, n }, logits)).ToArray();
 
         Assert.Equal(1.0, (double)output[0], 6);
         for (int i = 1; i < n; i++) Assert.Equal(0.0, (double)output[i]);

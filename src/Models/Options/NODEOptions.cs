@@ -65,20 +65,24 @@ public class NODEOptions<T> : RiskModelOptions<T>
     public int TreeDepth { get; set; } = 6;
 
     /// <summary>
-    /// Gets or sets the output dimension for each tree.
+    /// Gets or sets the number of values each tree holds, the authors' <c>tree_dim</c>.
     /// </summary>
-    /// <value>The output dimension, defaulting to 3.</value>
+    /// <value>The number of values, defaulting to 3, as in the authors' regression examples. A number below the model's number of
+    /// outputs is raised to it.</value>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Each leaf stores a vector of this size.
-    /// Larger values give more expressiveness but cost more memory.
+    /// The answer is the average of the trees' first values, one per output. The authors use the other values as inputs of
+    /// further layers of trees. These models have one layer, so the other values don't change the answer.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> Each leaf stores a list of this many numbers. Larger lists cost more memory.
     /// </para>
     /// </remarks>
     public int TreeOutputDimension { get; set; } = 3;
 
     // FeatureSelectionDimension was declared here and never read. NODE's feature selection is a
-    // direct [TreeDepth, NumFeatures] weight matrix that entmax is taken over
-    // (NODEBase._featureSelectionWeights) -- exactly as in Popov et al. 2019. There is no hidden
+    // direct weight per split and feature that entmax is taken over
+    // (ObliviousTreesLayer._choiceLogits) -- exactly as in Popov et al. 2019. There is no hidden
     // projection in that path for a hidden dimension to describe.
 
     /// <summary>
@@ -96,10 +100,15 @@ public class NODEOptions<T> : RiskModelOptions<T>
     public double EntmaxAlpha { get; set; } = 1.5;
 
     /// <summary>
-    /// Gets or sets the temperature for soft tree splits.
+    /// Gets or sets the factor on the temperatures the tree splits start with.
     /// </summary>
-    /// <value>The temperature, defaulting to 1.0.</value>
+    /// <value>The factor, defaulting to 1.0, as the authors.</value>
     /// <remarks>
+    /// <para>
+    /// Every split has its own temperature. It starts from the first training rows, times this factor, and is then trained.
+    /// <see cref="AiDotNet.NeuralNetworks.Tabular.NODERegression{T}"/> and
+    /// <see cref="AiDotNet.NeuralNetworks.Tabular.NODEClassifier{T}"/> read it.
+    /// </para>
     /// <para>
     /// <b>For Beginners:</b> Controls how "hard" the split decisions are:
     /// - Lower temperature → sharper, more discrete splits
@@ -121,34 +130,23 @@ public class NODEOptions<T> : RiskModelOptions<T>
     public bool UseBatchNorm { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the initialization scale for tree parameters.
+    /// Gets or sets the standard deviation the trees' answers start with.
     /// </summary>
-    /// <value>The initialization scale, defaulting to 0.01.</value>
-    public double InitScale { get; set; } = 0.01;
+    /// <value>The standard deviation, defaulting to 1.0, as the authors.</value>
+    public double InitScale { get; set; } = 1.0;
 
     /// <summary>
     /// Gets or sets whether to use feature preprocessing before trees.
     /// </summary>
-    /// <value>True to use preprocessing; false otherwise. Defaults to true.</value>
+    /// <value>True to use preprocessing; false otherwise. Defaults to false, because the authors' network has no layer
+    /// before the trees.</value>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> Preprocessing transforms raw features before the trees,
     /// which can help with features that have different scales or distributions.
     /// </para>
     /// </remarks>
-    public bool UseFeaturePreprocessing { get; set; } = true;
-
-    // MLPHiddenDimensions was declared here and never read. Both heads are a single linear
-    // projection from TreeOutputDimension -- NODEClassifier._classificationHead and the regression
-    // equivalent -- so there is no multi-layer head for hidden dimensions to describe, and the
-    // property's own default (empty, "direct output from trees") is what the model always does.
-    //
-    // The unblock, if a head is wanted later: NODEBase already has the mechanism for it.
-    // GetExtraTrainableLayers discovers a subclass's parameter-bearing fields automatically, so a
-    // List<FullyConnectedLayer<T>> on each subclass would be registered, counted and checkpointed
-    // without touching the base. What makes it more than a wiring is that the head has to be
-    // threaded through both subclasses AND their dual XNetwork implementations, and through the
-    // manual parameter-update path rather than a tape.
+    public bool UseFeaturePreprocessing { get; set; } = false;
 
     /// <summary>
     /// Gets the number of leaf nodes per tree.

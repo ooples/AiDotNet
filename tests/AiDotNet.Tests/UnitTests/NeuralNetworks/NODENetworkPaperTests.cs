@@ -25,7 +25,7 @@ public class NODENetworkPaperTests
 {
     private static readonly Lazy<JsonElement> Fixture = Load("node_reference.json");
 
-    private static NODEOptions<double> Small(int trees = 3, int depth = 2) => new() { NumTrees = trees, TreeDepth = depth, MaxGradNorm = 0, Seed = 3 };
+    private static NODEOptions<double> Small(int trees = 3, int depth = 2, int treeDim = 3) => new() { TreeOutputDimension = treeDim, NumTrees = trees, TreeDepth = depth, MaxGradNorm = 0, Seed = 3 };
 
     private static NODENetwork<double> Network(NeuralNetworkTaskType task, int columns, int outputs, NODEOptions<double> options, double rate = 1e-2)
         => new(new NeuralNetworkArchitecture<double>(InputType.OneDimensional, task, inputSize: columns, outputSize: outputs), options,
@@ -61,7 +61,7 @@ public class NODENetworkPaperTests
         int trees = reference.GetProperty("trees").GetInt32(), depth = reference.GetProperty("depth").GetInt32();
         var task = reference.GetProperty("task").GetString() == "regression"
             ? NeuralNetworkTaskType.Regression : NeuralNetworkTaskType.MultiClassClassification;
-        var network = Network(task, columns, outputs, Small(trees, depth), Fixture.Value.GetProperty("rate").GetDouble());
+        var network = Network(task, columns, outputs, Small(trees, depth, reference.GetProperty("tree_dim").GetInt32()), Fixture.Value.GetProperty("rate").GetDouble());
         var x = new Tensor<double>([rows, columns], new Vector<double>(Values(reference.GetProperty("x"))));
         var target = new Tensor<double>([rows, outputs], new Vector<double>(Values(reference.GetProperty("target"))));
         var weights = Values(reference.GetProperty("weights"));
@@ -79,13 +79,54 @@ public class NODENetworkPaperTests
 
         network.SetParameters(new Vector<double>(weights));
         AssertClose(Values(reference.GetProperty("output")), network.Predict(x).ToVector().ToArray(), 1e-10, "output");
-        foreach (double loss in Values(reference.GetProperty("losses")))
+        var losses = Values(reference.GetProperty("losses"));
+        for (int step = 0; step < losses.Length; step++)
         {
             network.Train(x, target);
-            Assert.Equal(loss, network.GetLastLoss(), 8);
+            Assert.Equal(losses[step], network.GetLastLoss(), 8);
+            if (step == 0) AssertClose(Values(reference.GetProperty("afterOne")), network.GetParameters().ToArray(), 1e-8, "weights after one step");
         }
         AssertClose(Values(reference.GetProperty("after")), network.GetParameters().ToArray(), 1e-7, "weights after three steps");
         AssertClose(Values(reference.GetProperty("outputAfter")), network.Predict(x).ToVector().ToArray(), 1e-7, "output after three steps");
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task RegressionAndClassifier_TakeTheAuthorsGradientStep(int index)
+    {
+        await Task.Yield();
+        var reference = Fixture.Value.GetProperty("cases")[index];
+        int rows = Fixture.Value.GetProperty("rows").GetInt32();
+        int columns = reference.GetProperty("columns").GetInt32(), outputs = reference.GetProperty("outputs").GetInt32();
+        var options = Small(reference.GetProperty("trees").GetInt32(), reference.GetProperty("depth").GetInt32(),
+            reference.GetProperty("tree_dim").GetInt32());
+        var x = new Tensor<double>([rows, columns], new Vector<double>(Values(reference.GetProperty("x"))));
+        var target = new Tensor<double>([rows, outputs], new Vector<double>(Values(reference.GetProperty("target"))));
+        var weights = Values(reference.GetProperty("weights"));
+
+        // Plain gradient descent, so the step shows the gradients themselves.
+        const double rate = 0.1;
+        double[] after;
+        if (index == 0)
+        {
+            var model = new NODERegression<double>(columns, outputs, options);
+            model.SetParameters(new Vector<double>(weights));
+            AssertClose(Values(reference.GetProperty("output")), model.Predict(x).ToVector().ToArray(), 1e-10, "output");
+            model.TrainStep(x, target, rate);
+            after = model.GetParameters().ToArray();
+        }
+        else
+        {
+            var model = new NODEClassifier<double>(columns, outputs, options);
+            model.SetParameters(new Vector<double>(weights));
+            AssertClose(Values(reference.GetProperty("output")), model.PredictProbabilities(x).ToVector().ToArray(), 1e-10, "output");
+            model.TrainStep(x, new Vector<int>(Enumerable.Range(0, rows).Select(row => row % outputs).ToArray()), rate);
+            after = model.GetParameters().ToArray();
+        }
+
+        var gradients = after.Select((value, i) => (weights[i] - value) / rate).ToArray();
+        AssertClose(Values(reference.GetProperty("gradients")), gradients, 1e-9, "gradients");
     }
 
     [Fact(Timeout = 60000)]

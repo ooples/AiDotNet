@@ -23,6 +23,11 @@ namespace AiDotNet.NeuralNetworks.Layers;
 /// are never replaced, and a network saved before its first training step still starts from data later.
 /// </para>
 /// <para>
+/// A tree can hold more values than the layer answers with (the authors' <c>tree_dim</c>). The authors average only the first
+/// ones; the others are inputs of the next layer of trees when several are stacked. This layer is the only one, so its extra
+/// values don't change the answer and get no gradient, as in the authors' network with one layer.
+/// </para>
+/// <para>
 /// <b>For Beginners:</b> Each tree asks a few questions such as "is this mix of columns above a threshold?". The threshold
 /// says where the line is, the temperature how sharp it is. Both are learned.
 /// </para>
@@ -40,6 +45,10 @@ internal sealed partial class ObliviousTreesLayer<T> : LayerBase<T>, IShapeContr
     private readonly int _numTrees;
     private readonly int _treeDepth;
     private readonly int _outputCount;
+    private readonly int _treeOutputCount;
+    private readonly double _entmaxAlpha;
+    private readonly double _startTemperature;
+    private readonly double _answerScale;
 
     // One row per split, the splits of a tree side by side: [trees * depth, features].
     [TrainableParameter(Role = PersistentTensorRole.Weights)]
@@ -52,38 +61,58 @@ internal sealed partial class ObliviousTreesLayer<T> : LayerBase<T>, IShapeContr
     private readonly Tensor<T> _logTemperatures;  // [trees * depth]
 
     [TrainableParameter(Role = PersistentTensorRole.Weights)]
-    private readonly Tensor<T> _answers;          // [trees * 2^depth, outputs]
+    private readonly Tensor<T> _answers;          // [trees * 2^depth, values per tree]
 
     /// <summary>Creates the trees.</summary>
     /// <param name="numFeatures">The number of columns.</param>
     /// <param name="numTrees">The number of trees.</param>
     /// <param name="treeDepth">The number of splits in every tree.</param>
-    /// <param name="outputCount">The number of values each tree answers with.</param>
+    /// <param name="outputCount">The number of values the layer answers with.</param>
+    /// <param name="treeOutputCount">The number of values each tree holds, at least <paramref name="outputCount"/>.</param>
+    /// <param name="entmaxAlpha">The choice and split functions: 1 softmax and sigmoid, 1.5 entmax, 2 sparsemax.</param>
+    /// <param name="startTemperature">Multiplies the temperatures the data gives at the start; 1 as the authors.</param>
+    /// <param name="answerScale">The standard deviation of the answers at the start; 1 as the authors.</param>
     public ObliviousTreesLayer(
         [LayerState] int numFeatures,
         [LayerState] int numTrees,
         [LayerState] int treeDepth,
-        [LayerState] int outputCount)
+        [LayerState] int outputCount,
+        [LayerState] int treeOutputCount,
+        [LayerState] double entmaxAlpha = 1.5,
+        [LayerState] double startTemperature = 1.0,
+        [LayerState] double answerScale = 1.0)
         : base(new[] { numFeatures }, new[] { outputCount })
     {
         if (numFeatures <= 0) throw new ArgumentOutOfRangeException(nameof(numFeatures));
         if (numTrees <= 0) throw new ArgumentOutOfRangeException(nameof(numTrees));
         if (treeDepth <= 0 || treeDepth > 30) throw new ArgumentOutOfRangeException(nameof(treeDepth), treeDepth, "Must be from 1 to 30.");
         if (outputCount <= 0) throw new ArgumentOutOfRangeException(nameof(outputCount));
+        if (treeOutputCount < outputCount)
+            throw new ArgumentOutOfRangeException(nameof(treeOutputCount), treeOutputCount, "Every tree needs a value for each output.");
+        if (entmaxAlpha != 1.0 && entmaxAlpha != 1.5 && entmaxAlpha != 2.0)
+            throw new ArgumentOutOfRangeException(nameof(entmaxAlpha), entmaxAlpha, "Must be 1, 1.5 or 2.");
+        if (!(startTemperature > 0) || double.IsInfinity(startTemperature))
+            throw new ArgumentOutOfRangeException(nameof(startTemperature), startTemperature, "Must be a positive number.");
+        if (!(answerScale >= 0) || double.IsInfinity(answerScale))
+            throw new ArgumentOutOfRangeException(nameof(answerScale), answerScale, "Must be 0 or a positive number.");
         _numFeatures = numFeatures;
         _numTrees = numTrees;
         _treeDepth = treeDepth;
         _outputCount = outputCount;
+        _treeOutputCount = treeOutputCount;
+        _entmaxAlpha = entmaxAlpha;
+        _startTemperature = startTemperature;
+        _answerScale = answerScale;
 
         int splits = checked(numTrees * treeDepth);
         _choiceLogits = new Tensor<T>(new[] { splits, numFeatures });
         _thresholds = new Tensor<T>(new[] { splits });
         _logTemperatures = new Tensor<T>(new[] { splits });
-        _answers = new Tensor<T>(new[] { checked(numTrees * (1 << treeDepth)), outputCount });
+        _answers = new Tensor<T>(new[] { checked(numTrees * (1 << treeDepth)), treeOutputCount });
 
         var random = RandomSeed.HasValue ? RandomHelper.CreateSeededRandom(RandomSeed.Value) : RandomHelper.CreateSecureRandom();
         Engine.TensorUniformInPlace(_choiceLogits, 0.0, 1.0, random.Next());
-        Engine.TensorNormalInPlace(_answers, 0.0, 1.0, random.Next());
+        Engine.TensorNormalInPlace(_answers, 0.0, answerScale, random.Next());
         RegisterTrainableParameter(_choiceLogits, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_thresholds, PersistentTensorRole.Biases);
         RegisterTrainableParameter(_logTemperatures, PersistentTensorRole.Weights);
@@ -130,8 +159,8 @@ internal sealed partial class ObliviousTreesLayer<T> : LayerBase<T>, IShapeContr
             int below = (int)position;
             thresholds[split] = sorted[below] + (position - below) * (sorted[Math.Min(below + 1, count - 1)] - sorted[below]);
             double distance = Math.Max(sorted[count - 1] - thresholds[split], thresholds[split] - sorted[0]);
-            // Rows that are all equal here say nothing about the scale; the temperature stays 1.
-            logTemperatures[split] = distance > 0 ? Math.Log(distance + 1e-6) : 0.0;
+            // Rows that are all equal here say nothing about the scale of the data.
+            logTemperatures[split] = Math.Log(distance > 0 ? distance * _startTemperature + 1e-6 : _startTemperature);
         }
 
         ConversionsHelper.FromDoubles<T>(thresholds, _thresholds.AsWritableSpan());
@@ -144,7 +173,7 @@ internal sealed partial class ObliviousTreesLayer<T> : LayerBase<T>, IShapeContr
     internal Tensor<T> ColumnWeights()
     {
         using var noGrad = new NoGradScope<T>();
-        return Engine.ReduceMean(Entmax15<T>.Forward(Engine, _choiceLogits), new[] { 0 }, keepDims: false);
+        return Engine.ReduceMean(ChoiceWeights(), new[] { 0 }, keepDims: false);
     }
 
     /// <inheritdoc/>
@@ -155,9 +184,24 @@ internal sealed partial class ObliviousTreesLayer<T> : LayerBase<T>, IShapeContr
             new OutputAxisContract(TensorAxis.Features, AxisRelation.Fixed(_outputCount)),
         };
 
+    // The columns each split looks at: every row adds up to 1.
+    private Tensor<T> ChoiceWeights()
+        => _entmaxAlpha == 1.0 ? Engine.Softmax(_choiceLogits, -1)
+            : _entmaxAlpha == 2.0 ? Engine.Sparsemax(_choiceLogits, -1)
+            : Entmax15<T>.Forward(Engine, _choiceLogits);
+
+    // The same function for the two sides of a split, value by value: the share that goes right.
+    private Tensor<T> ShareToRight(Tensor<T> logits)
+    {
+        if (_entmaxAlpha == 1.0) return Engine.Sigmoid(logits);
+        if (_entmaxAlpha == 1.5) return Entmax15<T>.Entmoid(Engine, logits);
+        var half = NumOps.FromDouble(0.5);
+        return Engine.TensorClamp(Engine.TensorAddScalar(Engine.TensorMultiplyScalar(logits, half), half), NumOps.Zero, NumOps.One);
+    }
+
     // The mix of columns each split looks at: [rows, trees * depth].
     private Tensor<T> ChosenValues(Tensor<T> table)
-        => Engine.TensorMatMul(table, Engine.TensorTranspose(Entmax15<T>.Forward(Engine, _choiceLogits)));
+        => Engine.TensorMatMul(table, Engine.TensorTranspose(ChoiceWeights()));
 
     /// <inheritdoc/>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
@@ -168,7 +212,7 @@ internal sealed partial class ObliviousTreesLayer<T> : LayerBase<T>, IShapeContr
         var table = Engine.Reshape(input, new[] { rows, _numFeatures });
         var distances = Engine.TensorSubtract(ChosenValues(table), Engine.Reshape(_thresholds, new[] { 1, splits }));
         var sharpness = Engine.Reshape(Engine.TensorExp(Engine.TensorNegate(_logTemperatures)), new[] { 1, splits });
-        var toRight = Entmax15<T>.Entmoid(Engine, Engine.TensorMultiply(distances, sharpness));
+        var toRight = ShareToRight(Engine.TensorMultiply(distances, sharpness));
 
         // One row per table row and tree. Every path splits in two that stay side by side: left, then right.
         int trees = rows * _numTrees;
@@ -186,7 +230,8 @@ internal sealed partial class ObliviousTreesLayer<T> : LayerBase<T>, IShapeContr
 
         // The product adds up the answers of all trees.
         var leaves = Engine.Reshape(paths, new[] { rows, _numTrees * (1 << _treeDepth) });
-        return Engine.TensorMultiplyScalar(Engine.TensorMatMul(leaves, _answers), NumOps.FromDouble(1.0 / _numTrees));
+        var answers = _treeOutputCount == _outputCount ? _answers : Engine.TensorNarrow(_answers, dim: 1, start: 0, length: _outputCount);
+        return Engine.TensorMultiplyScalar(Engine.TensorMatMul(leaves, answers), NumOps.FromDouble(1.0 / _numTrees));
     }
 
     /// <inheritdoc/>

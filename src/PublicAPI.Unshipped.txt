@@ -35841,3 +35841,7 @@ override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.ResetState
 override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.SupportsTraining.get -> bool
 override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
 override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.NODEClassifier<T>.ResetState() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.NODEClassifier<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.NODERegression<T>.ResetState() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.NODERegression<T>.UpdateParameters(T learningRate) -> void

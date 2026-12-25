@@ -17323,7 +17323,8 @@ public static partial class LayerHelper<T>
     /// <param name="numFeatures">Number of input features.</param>
     /// <param name="numTrees">Number of oblivious decision trees.</param>
     /// <param name="treeDepth">Depth of each tree.</param>
-    /// <param name="treeOutputDim">Not used: every tree answers with <paramref name="outputSize"/> values, which are averaged.</param>
+    /// <param name="treeOutputDim">The number of values per tree, raised to <paramref name="outputSize"/> if it is smaller. The
+    /// first <paramref name="outputSize"/> of them are averaged over the trees.</param>
     /// <param name="outputSize">Final output size.</param>
     /// <param name="useBatchNorm">Whether to use batch normalization.</param>
     /// <param name="dropoutRate">Dropout rate for regularization.</param>
@@ -17338,9 +17339,9 @@ public static partial class LayerHelper<T>
         bool useBatchNorm = true,
         double dropoutRate = 0.0)
     {
-        // Popov et al. 2019: every tree sees the whole row and answers with one value per output, and the network's answer is
-        // the average of the trees, without a trained layer behind them.
-        yield return new ObliviousTreesLayer<T>(numFeatures, numTrees, treeDepth, outputSize);
+        // Popov et al. 2019: every tree sees the whole row, and the network's answer is the average of the trees' first
+        // outputSize values, without a trained layer behind them.
+        yield return new ObliviousTreesLayer<T>(numFeatures, numTrees, treeDepth, outputSize, Math.Max(treeOutputDim, outputSize));
 
         // Classification converts the averaged scores to probabilities. Regression uses them directly.
         var activation = GetTabularOutputActivation(architecture);

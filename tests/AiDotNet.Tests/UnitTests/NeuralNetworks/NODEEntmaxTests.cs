@@ -29,7 +29,7 @@ public class NODEEntmaxTests
             0.0, 0.0, 0.0
         }));
 
-        var y = NODEBase<double>.Entmax15(logits);
+        var y = Entmax15<double>.Forward(AiDotNetEngine.Current, logits);
 
         double tau = -0.25 - Math.Sqrt(0.875 / 3.0);
         double[] expected =
@@ -51,7 +51,7 @@ public class NODEEntmaxTests
     {
         var x = new Tensor<double>(new[] { 6 }, new Vector<double>(new[] { 0.0, 1.0, -1.0, 3.0, -2.5, 2.0 }));
 
-        var y = NODEBase<double>.Entmoid15(x);
+        var y = Entmax15<double>.Entmoid(AiDotNetEngine.Current, x);
 
         // a = 1: t = (1 + sqrt(7)) / 2, y- = (t - 1)^2 / 4
         double negative = Math.Pow((1.0 + Math.Sqrt(7.0)) / 2.0 - 1.0, 2) / 4.0;
@@ -63,7 +63,7 @@ public class NODEEntmaxTests
         Assert.Equal(1.0, y[5], 12);
 
         // Two-class consistency: entmoid15(x) = entmax15([x, 0])[0]
-        var pair = NODEBase<double>.Entmax15(new Tensor<double>(new[] { 1, 2 }, new Vector<double>(new[] { 1.0, 0.0 })));
+        var pair = Entmax15<double>.Forward(AiDotNetEngine.Current, new Tensor<double>(new[] { 1, 2 }, new Vector<double>(new[] { 1.0, 0.0 })));
         Assert.Equal(pair[0], y[1], 12);
     }
 
@@ -77,7 +77,7 @@ public class NODEEntmaxTests
 
         double Objective(double[] values)
         {
-            var y = NODEBase<double>.Entmax15(new Tensor<double>(new[] { 1, 4 }, new Vector<double>(values)));
+            var y = Entmax15<double>.Forward(AiDotNetEngine.Current, new Tensor<double>(new[] { 1, 4 }, new Vector<double>(values)));
             return Enumerable.Range(0, 4).Sum(i => c[i] * y[i]);
         }
 
@@ -86,7 +86,7 @@ public class NODEEntmaxTests
         using (var tape = new GradientTape<double>())
         {
             var loss = engine.ReduceSum(
-                engine.TensorMultiply(NODEBase<double>.Entmax15(input), weights), new[] { 0, 1 }, false);
+                engine.TensorMultiply(Entmax15<double>.Forward(AiDotNetEngine.Current, input), weights), new[] { 0, 1 }, false);
             gradient = tape.ComputeGradients(loss, new[] { input })[input];
         }
 

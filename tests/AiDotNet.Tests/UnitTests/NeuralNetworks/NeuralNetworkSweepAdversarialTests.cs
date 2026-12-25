@@ -502,21 +502,26 @@ public class NeuralNetworkSweepAdversarialTests
     }
 
     [Fact]
-    public void NODELeafPathBits_Half_DeepTreesRouteEveryLeafByItsBinaryId()
+    public void NODETrees_Half_DeepTreesRouteEveryRowByItsSplits()
     {
         // At depth 12 there are 4096 leaves; Half holds integers exactly only up to 2048, so leaf ids computed in
-        // T collapse (2049 -> 2048) and route leaves down the wrong branch.
+        // T collapse (2049 -> 2048) and would route rows to the wrong leaf.
         const int depth = 12;
-        var bits = NODEBase<Half>.LeafPathBits(depth);
+        const int leaves = 1 << depth;
+        var layer = new AiDotNet.NeuralNetworks.Layers.ObliviousTreesLayer<Half>(depth, 1, depth, 1, 1);
+        var parameters = new Vector<Half>(depth * depth + 2 * depth + leaves);
+        for (int d = 0; d < depth; d++) parameters[d * depth + d] = (Half)10;   // split d looks at column d only
+        for (int leaf = 0; leaf < leaves; leaf++) parameters[depth * depth + 2 * depth + leaf] = (Half)(leaf % 97);
+        layer.SetParameters(parameters);
 
-        Assert.Equal(new[] { depth, 1 << depth }, bits.Shape.ToArray());
-        for (int leaf = 0; leaf < 1 << depth; leaf++)
-        {
+        int[] rows = { 0, 1, 2047, 2048, 2049, 2050, 3001, 4093, 4095 };
+        var input = new Tensor<Half>(new[] { rows.Length, depth });
+        for (int row = 0; row < rows.Length; row++)
             for (int d = 0; d < depth; d++)
-            {
-                double expected = (leaf >> (depth - 1 - d)) & 1;
-                Assert.Equal(expected, (double)bits[d, leaf]);
-            }
-        }
+                input[row, d] = (Half)(((rows[row] >> (depth - 1 - d)) & 1) == 1 ? 3 : -3);
+
+        var output = layer.Forward(input);
+
+        for (int row = 0; row < rows.Length; row++) Assert.Equal(rows[row] % 97, (double)output[row, 0]);
     }
 }

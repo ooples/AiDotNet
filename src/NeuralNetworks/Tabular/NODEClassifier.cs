@@ -50,7 +50,6 @@ namespace AiDotNet.NeuralNetworks.Tabular;
 public class NODEClassifier<T> : NODEBase<T>
 {
     private readonly int _numClasses;
-    private readonly FullyConnectedLayer<T> _classificationHead;
 
     /// <summary>
     /// Gets the number of output classes.
@@ -67,7 +66,7 @@ public class NODEClassifier<T> : NODEBase<T>
         int numFeatures,
         int numClasses,
         NODEOptions<T>? options = null)
-        : base(numFeatures, options)
+        : base(numFeatures, numClasses, options ?? new NODEOptions<T>())
     {
         if (numClasses < 2)
         {
@@ -75,12 +74,6 @@ public class NODEClassifier<T> : NODEBase<T>
         }
 
         _numClasses = numClasses;
-
-        // Classification head maps from tree output to class logits
-        _classificationHead = new FullyConnectedLayer<T>(
-            TreeOutputDimension,
-            numClasses,
-            (IActivationFunction<T>?)null);
     }
 
     /// <summary>
@@ -88,14 +81,7 @@ public class NODEClassifier<T> : NODEBase<T>
     /// </summary>
     /// <param name="features">Input features [batch_size, num_features].</param>
     /// <returns>Class logits [batch_size, num_classes].</returns>
-    public Tensor<T> Forward(Tensor<T> features)
-    {
-        var backboneOutput = ForwardBackbone(features);
-
-        var logits = _classificationHead.Forward(backboneOutput);
-
-        return logits;
-    }
+    public Tensor<T> Forward(Tensor<T> features) => ForwardBackbone(features);
 
     /// <summary>
     /// Predicts class probabilities using softmax.
@@ -132,6 +118,7 @@ public class NODEClassifier<T> : NODEBase<T>
     /// </summary>
     public T TrainStep(Tensor<T> features, Vector<int> targets, T learningRate)
     {
+        StartTreesFrom(features);
         int batchSize = features.Shape[0];
         var labels = TabularTraining.OneHotTargets<T>(targets, batchSize, _numClasses);
         var epsilon = NumOps.FromDouble(1e-15);
@@ -153,23 +140,5 @@ public class NODEClassifier<T> : NODEBase<T>
     private Tensor<T> ApplySoftmax(Tensor<T> logits)
     {
         return Engine.Softmax(logits, -1);
-    }
-
-    /// <summary>
-    /// Updates all parameters.
-    /// </summary>
-    public override void UpdateParameters(T learningRate)
-    {
-        base.UpdateParameters(learningRate);
-        _classificationHead.UpdateParameters(learningRate);
-    }
-
-    /// <summary>
-    /// Resets internal state.
-    /// </summary>
-    public override void ResetState()
-    {
-        base.ResetState();
-        _classificationHead.ResetState();
     }
 }

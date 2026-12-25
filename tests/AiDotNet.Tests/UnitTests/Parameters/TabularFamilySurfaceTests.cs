@@ -115,7 +115,8 @@ public class TabularFamilySurfaceTests
     public static IEnumerable<object[]> VariantPairs()
     {
         yield return Pair("Mambular", () => new MambularRegression<double>(4), () => new MambularClassifier<double>(4, 3));
-        yield return Pair("NODE", () => new NODERegression<double>(4), () => new NODEClassifier<double>(4, 3));
+        // A NODE tree holds at least three values (the authors' tree_dim), so only more than three classes add any.
+        yield return Pair("NODE", () => new NODERegression<double>(4), () => new NODEClassifier<double>(4, 5));
         yield return Pair("SAINT", () => new SAINTRegression<double>(4), () => new SAINTClassifier<double>(4, 3));
         yield return Pair("TabDPT", () => new TabDPTRegression<double>(4), () => new TabDPTClassifier<double>(4, 3));
         yield return Pair("TabPFN", () => new TabPFNRegression<double>(4), () => new TabPFNClassifier<double>(4, 3));
@@ -314,7 +315,7 @@ public class TabularFamilySurfaceTests
         int classifierLength = classifier.GetParameters().Length;
 
         Assert.True(classifierLength > regressionLength,
-            $"{name}'s three-output classification head exposed {classifierLength} values, " +
+            $"{name}'s classification head exposed {classifierLength} values, " +
             $"but its one-output regression sibling exposed {regressionLength}. The head is absent " +
             "from the pre-forward parameter surface if those lengths do not increase.");
     }
