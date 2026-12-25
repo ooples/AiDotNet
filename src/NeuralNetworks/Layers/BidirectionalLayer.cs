@@ -326,8 +326,9 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
         // Keras's bidirectional RNNs, and this layer's own GPU path). Both reversals are tape-tracked flips: the old
         // SetSlice copy was not an autodiff node, so no gradient reached the input through the backward direction.
         var backwardOutput = _backwardLayer.Forward(ReverseTime(input));
-        // A final state drops the time dimension. Reversing [batch, hidden] would mix independent samples.
-        if (backwardOutput.Rank == input.Rank) backwardOutput = ReverseTime(backwardOutput);
+        // A final state drops the time dimension; a GRU returns an unbatched sequence with a batch axis of one.
+        // Reversing [batch, hidden] would mix independent samples.
+        if (backwardOutput.Rank >= input.Rank) backwardOutput = ReverseTime(backwardOutput);
 
         // Merge outputs
         return MergeOutputs(forwardOutput, backwardOutput);

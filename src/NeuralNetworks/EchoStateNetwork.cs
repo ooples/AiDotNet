@@ -666,10 +666,11 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
     // The sums X'X and X'Y of the states (with a constant 1) and targets seen in this training run, in double: forming
     // X'X squares the condition number.
     // They are saved, so a loaded or cloned model continues the run.
-    [Buffer]
+    // Absent until a run has seen samples; the readout works without them.
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private double[]? _stateProducts;
 
-    [Buffer]
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private double[]? _targetProducts;
 
     // True for a model of release 0.237.1 or earlier, whose readout was fitted on a state that had settled on one input.
