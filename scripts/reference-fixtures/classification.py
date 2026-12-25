@@ -551,10 +551,10 @@ spec(fixture="RidgeClassifier", aidotnet_type=T("Linear", "RidgeClassifier"),
      alternatives_reason="Cholesky and LSQR solve the same ridge system.",
      no_probabilities="scikit-learn's RidgeClassifier exposes no predict_proba.")
 spec(fixture="StackingLogisticClassifier", aidotnet_type=T("Linear", "StackingLogisticClassifier"),
-     reference="sklearn.linear_model.LogisticRegression(C=1.0, solver='lbfgs', tol=1e-10, max_iter=10000)",
+     reference="sklearn.linear_model.LogisticRegression(C=1.0, solver='newton-cholesky', tol=1e-10, max_iter=10000)",
      alternatives=["sklearn.linear_model.LogisticRegression(C=1.0, solver='newton-cg', tol=1e-10, max_iter=10000)",
-                   "sklearn.linear_model.LogisticRegression(C=1.0, solver='newton-cholesky', tol=1e-10, max_iter=10000)"],
-     alternatives_reason="Newton-CG and Newton-Cholesky minimize the same penalized log loss, which has one minimum.")
+                   "sklearn.linear_model.LogisticRegression(C=1.0, solver='lbfgs', tol=1e-10, max_iter=10000)"],
+     alternatives_reason="Newton-CG and L-BFGS minimize the same penalized log loss, which has one minimum.")
 spec(fixture="SGDClassifier", aidotnet_type=T("Linear", "SGDClassifier"),
      reference="sklearn.linear_model.SGDClassifier(loss='hinge', penalty='l2', alpha=0.0001, "
                "learning_rate='constant', eta0=0.01, max_iter=1000, tol=None)",
