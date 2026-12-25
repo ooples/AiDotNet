@@ -647,8 +647,10 @@ public class LogisticRegressionReferenceTests
         }
 
         var result = new AiModelResult<double, Matrix<double>, Vector<double>>();
-        var error = Assert.Throws<InvalidDataException>(() => result.Deserialize(unzipped.ToArray()));
+        // A result reports every failed load as InvalidOperationException, as it documents, with the model's reason inside.
+        var error = Assert.Throws<InvalidOperationException>(() => result.Deserialize(unzipped.ToArray()));
         Assert.Contains(Replacement, error.Message, StringComparison.Ordinal);
+        Assert.IsType<InvalidDataException>(error.InnerException);
     }
 
     // Files between those releases and this model: the same fit under other entry names. Built from a new file.
@@ -824,11 +826,12 @@ public class LogisticRegressionReferenceTests
     // A file with only a coefficient vector and an intercept, which is what older versions wrote for two classes, and
     // one with a state block that lacks the class count.
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AFileOfAnOlderVersion_IsRejected(bool dropWholeState)
+    [InlineData(true, "uncentred")]
+    [InlineData(false, "uncentred")]
+    [InlineData(false, "threeClass")]
+    public void AFileOfAnOlderVersion_IsRejected(bool dropWholeState, string data)
     {
-        var (x, y) = Data("uncentred");
+        var (x, y) = Data(data);
         var model = new LogisticRegression<double>();
         model.Train(x, y);
         var file = JObject.Parse(Encoding.UTF8.GetString(model.Serialize()));
