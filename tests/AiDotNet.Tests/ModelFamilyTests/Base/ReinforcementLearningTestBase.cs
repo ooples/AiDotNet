@@ -1137,6 +1137,25 @@ public abstract class ReinforcementLearningTestBase<T>
         }
     }
 
+    /// <summary>A saved agent comes back from its bytes alone, whatever sizes it was built with, with the same policy.</summary>
+    [ScaledFact(60000)]
+    public async Task SavedAgent_IsRebuiltFromItsBytesAlone()
+    {
+        await Task.Yield();
+        using var _arena = TensorArena.Create();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        using var model = CreateModel();
+        var states = Enumerable.Range(0, 5).Select(_ => CreateRandomState(rng)).ToList();
+        var expected = states.Select(state => model.Predict(state).ToArray()).ToList();
+        byte[] saved = model.Serialize();
+
+        using var payload = new System.IO.MemoryStream(saved, writable: false);
+        using var rebuilt = Assert.IsAssignableFrom<IFullModel<T, Vector<T>, Vector<T>>>(
+            AiDotNet.Helpers.ModelTypeRegistry.CreateInstance<T>(model.GetType(), payload));
+        rebuilt.Deserialize(saved);
+        for (int i = 0; i < states.Count; i++) Assert.Equal(expected[i], rebuilt.Predict(states[i]).ToArray());
+    }
+
     [ScaledFact(60000)]
     public async Task Clone_ShouldProduceSamePolicy()
     {
