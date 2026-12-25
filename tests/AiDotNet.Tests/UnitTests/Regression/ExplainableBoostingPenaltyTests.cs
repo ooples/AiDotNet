@@ -211,8 +211,9 @@ public class ExplainableBoostingPenaltyTests
         });
         model.Train(x, new Vector<double>(y));
 
+        // Not decimal places: those round both numbers, and 3.15496503 and 3.15496485 round to different fifth decimals.
         Vector<double> actual = model.Predict(x);
-        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 5);
+        for (int i = 0; i < expected.Length; i++) Assert.InRange(actual[i], expected[i] - 1e-6, expected[i] + 1e-6);
     }
 
     private static ExplainableBoostingClassifier<double> PairClassifier(int pairs, double greedyRatio, int rounds,
