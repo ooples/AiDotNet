@@ -63,6 +63,7 @@ public class WhisperOptions : AudioNeuralNetworkOptions
     /// Gets or sets how many of the supplied layers form the encoder, when Architecture.Layers supplies the whole network.
     /// Null (the default) finds the first decoder layer.
     /// </summary>
+    /// <value>The number of encoder layers, or null (the default) to find the first decoder layer.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Only matters if you pass your own list of layers: the first this many listen to the audio,
     /// and the rest write the text.</para>

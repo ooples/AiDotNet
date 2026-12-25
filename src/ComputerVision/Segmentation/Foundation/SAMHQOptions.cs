@@ -55,6 +55,7 @@ public class SAMHQOptions : SegmentationModelOptions
     }
 
     /// <summary>Gets or sets the ViT's number of blocks; null (the default) takes <see cref="ModelSize"/>'s.</summary>
+    /// <value>The number of blocks, or null (the default) for the selected model size's.</value>
     /// <remarks><para><b>For Beginners:</b> More blocks let the encoder look at the picture in more steps, but take longer.</para></remarks>
     public int? EncoderLayerCount { get; set; }
 

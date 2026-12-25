@@ -52,6 +52,7 @@ public class ViTCoMerOptions : SegmentationModelOptions
     /// Architecture.Layers supplies the whole network.
     /// Null (the default) takes all of them.
     /// </summary>
+    /// <value>The number of encoder layers, or null (the default).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Only matters if you pass your own list of layers: the first this many read the image,
     /// and the rest turn what they found into the prediction.</para>

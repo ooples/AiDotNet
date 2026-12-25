@@ -77,6 +77,7 @@ public class XDecoderOptions : CustomBackboneSegmentationOptions
     /// Architecture.Layers supplies the whole network (see <c>CustomLayerRole</c>).
     /// Null (the default) takes half of them. It must be between 1 and one less than the number of layers.
     /// </summary>
+    /// <value>The number of encoder layers, or null (the default) to take half of the supplied layers.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Only matters if you pass your own list of layers: the first this many read the image,
     /// and the rest turn what they found into the prediction.</para>

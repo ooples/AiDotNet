@@ -54,6 +54,7 @@ public class MCDropoutNeuralNetworkOptions : ModelHyperparameterOptions
     /// Gets or sets how many layers, counted from the input, run without Monte Carlo dropout. Null (the default) or 0
     /// samples the whole network.
     /// </summary>
+    /// <value>The number of layers without sampling, or null (the default) for none.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> The first layers can work as a normal network that reads the input, so that only the
     /// layers after them express uncertainty (Kendall et al. 2017, Bayesian SegNet).</para>
