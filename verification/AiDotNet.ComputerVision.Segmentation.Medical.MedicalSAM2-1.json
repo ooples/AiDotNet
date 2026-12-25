@@ -19,7 +19,6 @@
       "proven": true,
       "exempt": [
         "DropRate",
-        "EncoderLayerCount",
         "IgnoreIndex",
         "MaxGradNorm",
         "NumClasses"
