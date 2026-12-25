@@ -26,6 +26,9 @@ public enum PaperFidelityCheck
     /// <summary>One step of the train, save, load and copy check (<see cref="ModelLifecycleGate"/>).</summary>
     Lifecycle,
 
+    /// <summary>A model whose predictions run uncompiled although it does not declare that (<see cref="ModelLifecycleGate"/>).</summary>
+    Uncompiled,
+
     /// <summary>One training value changed between two steps (<see cref="ChangedSettingsGate"/>).</summary>
     ChangedSettings,
 }

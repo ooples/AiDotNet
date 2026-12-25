@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using AiDotNet.Configuration;
 using AiDotNet.Data.Loaders;
@@ -22,9 +23,13 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// <remarks>
 /// <para>
 /// Answers after a reload or a copy must be identical to the last bit: the weights are the same, so a difference means
-/// something was not stored or another code path ran. A prediction that silently falls back from the compiled plan counts as
-/// a failure even when its numbers happen to agree. One row alone may differ by rounding only, because matrix kernels round
-/// differently for different batch sizes in every library.
+/// something was not stored or another code path ran. A listed failure says how bad it is: <c>Rounding</c> (last digits),
+/// <c>Different</c> (other answers) or <c>Error</c> (no answer). One row alone may differ by rounding only, because matrix
+/// kernels round differently for different batch sizes in every library.
+/// </para>
+/// <para>
+/// A prediction that falls back from the compiled plan without the model declaring it is a gap of its own kind, listed
+/// once per model with the predictor's reason. The answers are compared all the same.
 /// </para>
 /// <para>
 /// The load in a new process takes two test runs that share the directory named by <see cref="DirectoryVariable"/>: the
@@ -43,6 +48,13 @@ internal static class ModelLifecycleGate
 
     // How CompiledNeuralPredictor reports a model that chooses its next step while predicting, which no plan can repeat.
     private const string UncompiledOnPurpose = "runs uncompiled on purpose";
+
+    // How a comparison starts its text; the list of known gaps names the kind.
+    private const string RoundingOnly = "only rounding: ";
+    private const string AnswersDiffer = "other answers: ";
+
+    private static readonly Regex UncompiledReason = new(@"graph capture is not supported .*?\]? \((\w+)\)\. |: (\w+Exception): ",
+        RegexOptions.CultureInvariant | RegexOptions.Singleline);
 
     /// <summary>Whether this run only loads what an earlier run saved.</summary>
     internal static bool LoadOnly => Environment.GetEnvironmentVariable(PhaseVariable) == "load";
@@ -99,7 +111,7 @@ internal static class ModelLifecycleGate
         var run = new Run(fixture, testMethod, first.GetType(), typeof(T), prefix);
         if (LoadOnly)
         {
-            run.CompareWithSavedAnswers(path =>
+            run.CompareWithSavedAnswers<T>(path =>
                 Values<T, TOutput>(AiModelResult<T, TInput, TOutput>.LoadModel(path, _ => create()).Predict(probe)));
             run.Enforce();
             return;
@@ -139,15 +151,15 @@ internal static class ModelLifecycleGate
         {
             trained.SaveModel(path);
             var loaded = AiModelResult<T, TInput, TOutput>.LoadModel(path, _ => create());
-            return Difference(answers, Values<T, TOutput>(loaded.Predict(probe)), 0);
+            return Difference<T>(answers, Values<T, TOutput>(loaded.Predict(probe)), 0);
         }));
-        run.Attempt("SavingLeavesTheModelAlone", () => Difference(answers, Values<T, TOutput>(trained.Predict(probe)), 0));
+        run.Attempt("SavingLeavesTheModelAlone", () => Difference<T>(answers, Values<T, TOutput>(trained.Predict(probe)), 0));
         run.Attempt("Copy", () =>
         {
             if (trained.Model is not { } model) return "the result holds no model";
             var original = Values<T, TOutput>(model.Predict(probe));
             using var copy = model.DeepCopy();
-            return Difference(original, Values<T, TOutput>(copy.Predict(probe)), 0);
+            return Difference<T>(original, Values<T, TOutput>(copy.Predict(probe)), 0);
         });
         await run.AttemptAsync("TrainAfterLoad", async () =>
         {
@@ -170,8 +182,8 @@ internal static class ModelLifecycleGate
             }
             finally { File.Delete(path); }
 
-            if (Difference(fromCopy, fromLoaded, 0) is { } difference) return "a loaded model trains differently from a copy: " + difference;
-            return Difference(answers, Values<T, TOutput>(trained.Predict(probe)), 0) is { } changed
+            if (Difference<T>(fromCopy, fromLoaded, 0) is { } difference) return "a loaded model trains differently from a copy: " + difference;
+            return Difference<T>(answers, Values<T, TOutput>(trained.Predict(probe)), 0) is { } changed
                 ? "training a copy changed the original: " + changed : null;
         });
         if (singleRow is not null)
@@ -183,7 +195,7 @@ internal static class ModelLifecycleGate
                 foreach (int row in new[] { 0, rows - 1 })
                 {
                     var alone = Values<T, TOutput>(trained.Predict(singleRow(row)));
-                    if (Difference(answers.Skip(row * width).Take(width).ToArray(), alone, tolerance) is { } difference)
+                    if (Difference<T>(answers.Skip(row * width).Take(width).ToArray(), alone, tolerance) is { } difference)
                         return $"row {row}: {difference}";
                 }
 
@@ -216,7 +228,7 @@ internal static class ModelLifecycleGate
 
         if (LoadOnly)
         {
-            run.CompareWithSavedAnswers(LoadedAnswers);
+            run.CompareWithSavedAnswers<T>(LoadedAnswers);
             run.Enforce();
             return;
         }
@@ -232,12 +244,12 @@ internal static class ModelLifecycleGate
             run.Attempt("Reload", () => run.InSavedFile(path =>
             {
                 trained.SaveModel(path);
-                return Difference(answers, LoadedAnswers(path), 0);
+                return Difference<T>(answers, LoadedAnswers(path), 0);
             }));
             run.Attempt("Copy", () =>
             {
                 using var copy = (NeuralNetworkBase<T>)trained.DeepCopy();
-                return Difference(answers, Answers(copy), 0);
+                return Difference<T>(answers, Answers(copy), 0);
             });
             run.KeepForNewProcess(answers);
         }
@@ -261,9 +273,9 @@ internal static class ModelLifecycleGate
         _ => throw new NotSupportedException($"Answers of type {typeof(TOutput).Name} cannot be compared."),
     };
 
-    private static string? Difference(double[] expected, double[] actual, double tolerance)
+    private static string? Difference<T>(double[] expected, double[] actual, double tolerance)
     {
-        if (expected.Length != actual.Length) return $"{expected.Length} answers against {actual.Length}";
+        if (expected.Length != actual.Length) return $"{AnswersDiffer}{expected.Length} answers against {actual.Length}";
         int count = 0, worst = 0;
         double largest = 0;
         for (int i = 0; i < expected.Length; i++)
@@ -278,9 +290,11 @@ internal static class ModelLifecycleGate
             worst = i;
         }
 
-        return count == 0 ? null
-            : string.Format(CultureInfo.InvariantCulture, "{0} of {1} answers differ, by up to {2:E2} (answer {3}: {4:R} against {5:R})",
-                count, expected.Length, largest, worst, expected[worst], actual[worst]);
+        if (count == 0) return null;
+        // No measured model lies near the limit: rounding stays below 3e-5 of the largest answer, other answers start at 2e-4.
+        double limit = (typeof(T) == typeof(float) ? 1e-4 : 1e-9) * expected.Concat(actual).Max(Math.Abs);
+        return string.Format(CultureInfo.InvariantCulture, "{0}{1} of {2} answers differ, by up to {3:E2} (answer {4}: {5:R} against {6:R})",
+            largest <= limit ? RoundingOnly : AnswersDiffer, count, expected.Length, largest, worst, expected[worst], actual[worst]);
     }
 
     /// <summary>One model's steps and what failed in them.</summary>
@@ -293,6 +307,8 @@ internal static class ModelLifecycleGate
         private readonly string _precision;
         private readonly Dictionary<string, string> _failures = new(StringComparer.Ordinal);
         private readonly HashSet<string> _attempted = new(StringComparer.Ordinal);
+        private readonly bool _throughBuilder;
+        private string? _uncompiled;
 
         internal Run(Type fixture, string testMethod, Type modelType, Type precision, string prefix = "")
         {
@@ -301,6 +317,7 @@ internal static class ModelLifecycleGate
             _modelType = modelType;
             _model = PaperFidelityResultLog.ModelKey(modelType);
             _precision = prefix + precision.Name;
+            _throughBuilder = prefix.Length > 0;
         }
 
         internal bool HasFailed => _failures.Count > 0;
@@ -311,20 +328,29 @@ internal static class ModelLifecycleGate
         {
             string name = _precision + "." + step;
             _attempted.Add(name);
-            string? failure;
+            string? failure, kind = null;
             using (var fallbacks = new FallbackListener(_modelType))
             {
                 try { failure = await action(); }
                 // Any exception is this step's result; the test reports it by name.
-                catch (Exception error) { failure = $"{error.GetType().Name}: {error.Message}"; }
-                if (fallbacks.First is { } warning)
-                    failure = (failure is null ? string.Empty : failure + "; ") + "the compiled prediction fell back: " + warning;
+                catch (Exception error)
+                {
+                    failure = $"{error.GetType().Name}: {error.Message}";
+                    kind = ".Error";
+                }
+
+                _uncompiled ??= fallbacks.First;
                 // Recorded, but no failure: whether the model is fast enough is the speed point's question.
                 if (fallbacks.OnPurpose is { } reason && _attempted.Add(_precision + ".Compiled"))
                     PaperFidelityResultLog.Record(PaperFidelityCheck.Lifecycle, _fixture, _model, _precision + ".Compiled", "NotMeasured", reason, _testMethod);
             }
 
-            if (failure is not null) _failures[name] = failure;
+            if (failure is not null)
+            {
+                kind ??= failure.Contains(RoundingOnly) ? ".Rounding" : failure.Contains(AnswersDiffer) ? ".Different" : string.Empty;
+                _failures[name + kind] = failure;
+            }
+
             PaperFidelityResultLog.Record(PaperFidelityCheck.Lifecycle, _fixture, _model, name,
                 failure is null ? "Matches" : "Failed", failure, _testMethod);
         }
@@ -366,16 +392,41 @@ internal static class ModelLifecycleGate
             File.WriteAllLines(path + ".answers", answers.Select(value => value.ToString("R", CultureInfo.InvariantCulture)));
         }
 
-        internal void CompareWithSavedAnswers(Func<string, double[]> load)
+        internal void CompareWithSavedAnswers<T>(Func<string, double[]> load)
         {
             if (SharedFile() is not { } path)
                 throw new InvalidOperationException($"{PhaseVariable}=load needs {DirectoryVariable}.");
             if (!File.Exists(path + ".answers")) return;
             var expected = File.ReadAllLines(path + ".answers").Select(line => double.Parse(line, CultureInfo.InvariantCulture)).ToArray();
-            Attempt("NewProcess", () => Difference(expected, load(path), 0));
+            Attempt("NewProcess", () => Difference<T>(expected, load(path), 0));
         }
 
-        internal void Enforce() => ModelGateRecords.Enforce(ModelGateRecords.LifecycleGate, _model, _failures, _attempted.Contains);
+        internal void Enforce()
+        {
+            var gaps = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (_uncompiled is { } warning)
+            {
+                string entry = _precision + "." + Reason(warning);
+                // The network check predicts with the same predictor; what it lists already is not listed again.
+                string checkedAlone = $"{ModelGateRecords.UncompiledGate}|{_model}|{_precision.Substring(_precision.LastIndexOf('.') + 1)}.";
+                if (!_throughBuilder || !ModelGateRecords.Known.Any(known => known.StartsWith(checkedAlone, StringComparison.Ordinal)))
+                    gaps[entry] = warning;
+                PaperFidelityResultLog.Record(PaperFidelityCheck.Uncompiled, _fixture, _model, entry, "Failed", warning, _testMethod);
+            }
+
+            // A run that failed may have ended before it predicted, so it cannot tell that a fallback is gone.
+            ModelGateRecords.Enforce(_model,
+                (ModelGateRecords.LifecycleGate, _failures, entry => _attempted.Contains(entry) || _attempted.Contains(entry.Substring(0, entry.LastIndexOf('.')))),
+                (ModelGateRecords.UncompiledGate, gaps, entry => !HasFailed && _attempted.Count > 0 && entry.StartsWith(_precision + ".", StringComparison.Ordinal)));
+        }
+
+        private static string Reason(string warning)
+        {
+            if (warning.Contains("not value-stable")) return "InputValuesCaptured";
+            if (warning.Contains("answers differently")) return "AnswersDifferently";
+            var match = UncompiledReason.Match(warning);
+            return !match.Success ? "Unknown" : match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
+        }
     }
 
     /// <summary>Hears the warnings with which the compiled predictor announces that it answers uncompiled.</summary>

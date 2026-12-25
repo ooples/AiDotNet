@@ -27,6 +27,7 @@ internal static class ModelGateRecords
 {
     internal const string DefaultsGate = "Defaults";
     internal const string LifecycleGate = "Lifecycle";
+    internal const string UncompiledGate = "Uncompiled";
     internal const string ChangedSettingsGate = "ChangedSettings";
 
     private static readonly Lazy<HashSet<string>> s_known = new(() => new HashSet<string>(
@@ -49,13 +50,21 @@ internal static class ModelGateRecords
     /// <param name="gaps">The gaps found, each with what was observed.</param>
     /// <param name="isGone">Whether a listed entry of this model that was not found again must leave the list.</param>
     internal static void Enforce(string gate, string model, IReadOnlyDictionary<string, string> gaps, Func<string, bool> isGone)
+        => Enforce(model, (gate, gaps, isGone));
+
+    /// <summary>The same for a test that measures several gates, so that one failure does not hide the other.</summary>
+    internal static void Enforce(string model, params (string Gate, IReadOnlyDictionary<string, string> Gaps, Func<string, bool> IsGone)[] measured)
     {
-        string prefix = gate + "|" + model + "|";
-        var added = gaps.Where(gap => !s_known.Value.Contains(prefix + gap.Key))
-            .Select(gap => $"{prefix}{gap.Key}\n      {gap.Value}").ToList();
-        var stale = s_known.Value.Where(entry => entry.StartsWith(prefix, StringComparison.Ordinal))
-            .Select(entry => entry.Substring(prefix.Length))
-            .Where(entry => !gaps.ContainsKey(entry) && isGone(entry)).Select(entry => prefix + entry).ToList();
+        var added = new List<string>();
+        var stale = new List<string>();
+        foreach (var (gate, gaps, isGone) in measured)
+        {
+            string prefix = gate + "|" + model + "|";
+            added.AddRange(gaps.Where(gap => !s_known.Value.Contains(prefix + gap.Key)).Select(gap => $"{prefix}{gap.Key}\n      {gap.Value}"));
+            stale.AddRange(s_known.Value.Where(entry => entry.StartsWith(prefix, StringComparison.Ordinal))
+                .Select(entry => entry.Substring(prefix.Length))
+                .Where(entry => !gaps.ContainsKey(entry) && isGone(entry)).Select(entry => prefix + entry));
+        }
 
         var message = new StringBuilder();
         if (added.Count > 0)

@@ -46,6 +46,8 @@ A model is `Correct` when every point except speed is proven, and `Done` when sp
 - `options` stays open for a model without an options class.
 - Some models choose their next step from computed values, such as the next token, and predict uncompiled on purpose. That
   leaves the builder point alone when the answers are right. Whether they are fast enough is decided by the speed point.
+- A model that falls back to uncompiled predictions without declaring it is listed once in `ModelGateBaseline.txt` as
+  `Uncompiled`, with the reason. Its answers are compared like those of any other model.
 
 A model only gets a file in `verification/` when it has a reference test; from then on, losing a proven point fails CI.
 
