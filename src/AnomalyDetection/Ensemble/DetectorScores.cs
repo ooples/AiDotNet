@@ -36,14 +36,13 @@ internal static class DetectorScores
         var over = TooLarge(training);
         var others = Engine.TensorMaskedFill(training, Engine.TensorIsNan(training), numOps.Zero);
         others = Engine.TensorWhere(over, Tensor<T>.CreateZeros(new[] { training.Shape[0], training.Shape[1] }), others);
-        var largest = Engine.ReduceMax(others, new[] { 0 }, false).ToVector();
-        var has = Engine.ReduceMax(over, new[] { 0 }, false).ToVector();
+        double[] largest = HostDoubles.Of(Engine.ReduceMax(others, new[] { 0 }, false).ToVector());
+        double[] has = HostDoubles.Of(Engine.ReduceMax(over, new[] { 0 }, false).ToVector());
         double most = LargestCombinable<T>();
         var limits = new double[largest.Length];
         for (int d = 0; d < limits.Length; d++)
         {
-            double other = numOps.ToDouble(largest[d]);
-            if (numOps.ToDouble(has[d]) > 0.0) limits[d] = other > 0.0 ? Math.Min(10.0 * other, most) : 1.0;
+            if (has[d] > 0.0) limits[d] = largest[d] > 0.0 ? Math.Min(10.0 * largest[d], most) : 1.0;
         }
 
         return RowDistances.ToVector<T>(limits);
