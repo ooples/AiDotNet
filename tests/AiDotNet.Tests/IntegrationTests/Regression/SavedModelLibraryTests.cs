@@ -102,6 +102,7 @@ public class SavedModelLibraryTests : IDisposable
         ["TimeSeries.BayesianStructuralTimeSeriesModel"] = History,
         ["TimeSeries.DeepARModel"] = History,
         ["TimeSeries.DynamicRegressionWithARIMAErrors"] = History,
+        ["TimeSeries.ExponentialSmoothingModel"] = History,
         ["TimeSeries.GARCHModel"] = History,
         ["TimeSeries.InformerModel"] = History,
         ["TimeSeries.InterventionAnalysisModel"] = History,
@@ -122,7 +123,6 @@ public class SavedModelLibraryTests : IDisposable
         ["SurvivalAnalysis.WeibullAFT"] = EventTimes,
         ["Regression.AdaBoostR2Regression"] = Thresholds,
         ["Regression.DecisionTreeRegression"] = Thresholds,
-        ["Regression.ExplainableBoostingMachineRegression"] = Thresholds,
         ["Regression.ExtremelyRandomizedTreesRegression"] = Thresholds,
         ["Regression.IsotonicRegression"] = Thresholds,
         ["Regression.QuantileRegressionForests"] = Thresholds,
@@ -133,6 +133,7 @@ public class SavedModelLibraryTests : IDisposable
     private static readonly Dictionary<string, string> NotCheckedHere = new()
     {
         ["AutoML.AutoMLEnsembleModel"] = "is made from models that were trained before; those are checked",
+        ["Finance.Base.ForecasterTimeSeriesView"] = "is made from a forecasting network; its file has the training series",
         ["Models.VectorModel"] = "is made from given coefficients",
         ["TransferLearning.Algorithms.MappedRandomForestModel"] = "is made from a trained forest, which is on the list",
     };

@@ -677,6 +677,11 @@ public sealed class BaseClassCachingAndCompilationFacadeTests
             .GetField("_lastRoutingWeights", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
             ?.GetValue(moe);
         Assert.NotNull(weights);
+        // The loss averages the full router softmax (Fedus et al. 2021, eq. 6), not the renormalized top-K weights.
+        var probabilities = (Tensor<float>?)typeof(MixtureOfExpertsLayer<float>)
+            .GetField("_lastRouterProbabilities", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            ?.GetValue(moe);
+        Assert.NotNull(probabilities);
         int rows = weights.Shape[0];
         var tokenCounts = new double[numExperts];
         var probMass = new double[numExperts];
@@ -687,7 +692,7 @@ public sealed class BaseClassCachingAndCompilationFacadeTests
             for (int e = 0; e < numExperts; e++)
             {
                 float w = weights[r, e];
-                probMass[e] += w;
+                probMass[e] += probabilities[r, e];
                 if (w > 0f)
                 {
                     tokenCounts[e]++;

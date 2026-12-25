@@ -313,8 +313,11 @@ function Get-SelfHostedShardPlan {
 # every run's jobs) minus other runs' decisions still in flight ($Claimants), and never more than its idle runners.
 #   control jobs: an aidotnet-control slot, else a slot of the SELF_HOSTED_RUNNERS label (default aidotnet-cpu, Linux
 #                 X64 runners only), else '"ubuntu-latest"';
-#   builds:       one aidotnet-cpu slot each, in order, else '"ubuntu-latest"' (never the control runner: a build
-#                 takes 10 minutes and gigabytes of memory, and the control jobs must not wait behind it).
+#   builds:       build takes an aidotnet-build slot and build-compat an aidotnet-cpu slot, else '"ubuntu-latest"' (never
+#                 the control runner: a build takes 10 minutes and gigabytes of memory, and the control jobs must not
+#                 wait behind it). build runs every analyzer over the core assembly and ran out of memory in the 12 GB
+#                 containers of the super-servers (runs 51725727173 and 51727343376), so only runners with at least
+#                 16 GB for one job carry aidotnet-build, next to aidotnet-cpu.
 # The cpu label's count includes the shards queued for it, so while shards wait for those runners nothing else
 # takes them. Anything unreadable routes hosted.
 # Two runs that decide within the seconds before the first one's job starts can choose the same idle runner, and one job
@@ -329,7 +332,7 @@ function Get-ControlRoutingLabels {
         }
         catch { Write-Host 'SELF_HOSTED_RUNNERS is not valid JSON; control routing uses its defaults.' }
     }
-    return [pscustomobject]@{ Control = 'aidotnet-control'; Cpu = $label }
+    return [pscustomobject]@{ Control = 'aidotnet-control'; Cpu = $label; Build = 'aidotnet-build' }
 }
 
 # Online, idle, pending and free slots of one label. $LinuxX64 limits it to Linux X64 runners.
@@ -364,20 +367,30 @@ function Get-ControlRunsOn {
     return & $route 'hosted' '"ubuntu-latest"' "no self-hosted runner is free: $why"
 }
 
-# One route per build job, in order: each takes one free slot of the cpu label while any is left, then hosted.
+# One route per build job, in order. The first is the build with all analyzers: a free slot of the build label, else hosted.
+# Each of the others takes one free slot of the cpu label while any is left, then hosted.
 function Get-BuildRunsOn {
     param([string] $Config, [AllowNull()] [object[]] $Runners, [AllowNull()] [hashtable] $Pending = @{}, [int] $Claimants = 0, [int] $Count = 2)
     $labels = Get-ControlRoutingLabels -Config $Config
     $cpuValue = ConvertTo-Json -InputObject @('self-hosted', 'linux', 'x64', $labels.Cpu) -Compress
+    $buildValue = ConvertTo-Json -InputObject @('self-hosted', 'linux', 'x64', $labels.Cpu, $labels.Build) -Compress
     $why = if ($null -eq $Runners) { 'the runner list could not be read.' } elseif ($null -eq $Pending) { 'the job queue could not be read.' } else { $null }
     $free = 0
+    $large = 0
     if ($null -eq $why) {
         $cpu = Get-RunnerSlots -Runners $Runners -Label $labels.Cpu -LinuxX64 $true -Pending $Pending -Claimants $Claimants
+        $build = Get-RunnerSlots -Runners @($Runners | Where-Object { $_ -and @($_.labels | ForEach-Object { [string] $_.name }) -ccontains $labels.Cpu }) `
+            -Label $labels.Build -LinuxX64 $true -Pending $Pending -Claimants $Claimants
         $free = $cpu.Free
-        $why = "$($cpu.Describe)."
+        # A build runner is a cpu runner too: a slot that queued cpu jobs already target is not free for the build either.
+        $large = [Math]::Min($build.Free, $free)
+        $why = "$($build.Describe); $($cpu.Describe)."
     }
+    # The build takes one of the cpu slots when it gets a build runner; the others share what is left.
+    if ($large -gt 0) { $free-- }
     return @(for ($i = 0; $i -lt $Count; $i++) {
-        if ($i -lt $free) { [pscustomobject]@{ Tier = 'cpu'; Value = $cpuValue; Reason = $why } }
+        if ($i -eq 0 -and $large -gt 0) { [pscustomobject]@{ Tier = 'build'; Value = $buildValue; Reason = $why } }
+        elseif ($i -gt 0 -and $i -le $free) { [pscustomobject]@{ Tier = 'cpu'; Value = $cpuValue; Reason = $why } }
         else { [pscustomobject]@{ Tier = 'hosted'; Value = '"ubuntu-latest"'; Reason = $why } }
     })
 }
