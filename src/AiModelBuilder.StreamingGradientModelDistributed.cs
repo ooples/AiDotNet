@@ -435,6 +435,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
+    /// Keeps the rate from falling further in a streamed run whose number of updates turned out not to be known. Call it
+    /// before each update until it returns true.
+    /// </summary>
+    private bool HoldStreamingRate()
+    {
+        if (_knowledgeDistillationOptions is null && _model is NeuralNetworks.NeuralNetworkBase<T> network)
+            return network.HoldRateInsteadOfDecaying();
+        if (_knowledgeDistillationOptions is null && _model is IOwnTrainingSetup<T> own)
+            return (own.ResolveTrainingOptimizer() as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)
+                ?.HoldRateInsteadOfDecaying() ?? true;
+        return (_optimizer as Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>)?.HoldRateInsteadOfDecaying() ?? true;
+    }
+
+    /// <summary>
     /// Ends a streamed epoch, so a scheduler stepping per epoch advances: on the optimizer that steps a neural network,
     /// or on the configured one for a model the streaming loop updates itself.
     /// </summary>

@@ -3658,6 +3658,47 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             && JsonConvert.SerializeObject(fitted.GetState()) == JsonConvert.SerializeObject(current.GetState()))
             return;
 
+        ReplaceRecipeSchedule(fitted);
+    }
+
+    /// <summary>
+    /// For a run whose number of updates turned out not to be known: keeps the rate it has reached once the recipe's
+    /// schedule would fall towards an end that is no longer the run's. A warmup still goes on to its peak, and a rate that
+    /// has fallen never rises again. Before the first update it is a run of unknown length from its start.
+    /// </summary>
+    /// <returns>True when the rate is settled; false when the schedule still rises, so ask again before the next update.</returns>
+    /// <remarks>A schedule that steps per epoch, and one that falls the same way at any run length, stay as they are.</remarks>
+    internal bool HoldRateInsteadOfDecaying()
+    {
+        if (ScheduleForRun is null || !ScheduleIsRecipes || _schedulerStepMode == SchedulerStepMode.StepPerEpoch
+            || _learningRateScheduler is not LearningRateSchedulerBase current || current is ConstantLRScheduler)
+            return true;
+
+        int position = current.CurrentStep;
+        if (position == 0)
+        {
+            BeginTrainingRun(steps: 0, epochs: 0);
+            return true;
+        }
+
+        double reached = current.CurrentLearningRate;
+        double next = LearningRateSchedulerBase.IndependentCopy(current).Step();
+        if (next >= reached) return false;
+
+        if (ScheduleForRun(0) is { } anyLength)
+        {
+            for (int step = 0; step < position; step++) anyLength.Step();
+            if (anyLength.CurrentLearningRate == reached && anyLength.Step() == next) return true;
+        }
+
+        var held = new ConstantLRScheduler(reached);
+        for (int step = 0; step < position; step++) held.Step();
+        ReplaceRecipeSchedule(held);
+        return true;
+    }
+
+    private void ReplaceRecipeSchedule(ILearningRateScheduler fitted)
+    {
         // A compiled plan holds the schedule it was made with. Its moments and step count go to the next one.
         if (_fusedStateLink is { } link)
         {

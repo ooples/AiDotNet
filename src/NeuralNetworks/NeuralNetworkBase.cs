@@ -23223,6 +23223,25 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     void IOwnTrainingSetup<T>.BeginTrainingRun(long steps, long epochs) => BeginTrainingRun(steps, epochs);
 
+    /// <summary>
+    /// <see cref="GradientBasedOptimizerBase{T, TInput, TOutput}.HoldRateInsteadOfDecaying"/> for every optimizer of this
+    /// network. True when none needs another call.
+    /// </summary>
+    internal bool HoldRateInsteadOfDecaying()
+    {
+        var asked = NewReferenceSet();
+        bool settled = true;
+        Hold(ActiveStepOptimizer ?? ResolveTrainingOptimizer());
+        VisitOwnedOptimizers(Hold, network => { }, NewReferenceSet(), NewReferenceSet());
+        return settled;
+
+        void Hold(object? owned)
+        {
+            if (Unwrap(owned) is GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer && asked.Add(optimizer))
+                settled &= optimizer.HoldRateInsteadOfDecaying();
+        }
+    }
+
     // An optimizer configured for the base training step (in the model's constructor, or by an owner such as a GAN)
     // is the model's choice as much as one its Train override passes.
     bool IOwnTrainingSetup<T>.DeclaresTrainingOptimizer

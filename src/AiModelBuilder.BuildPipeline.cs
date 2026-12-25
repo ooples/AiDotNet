@@ -4169,8 +4169,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 // Fits the schedule to the updates from this epoch on. Each distillation generation restarts the optimizer,
                 // so it is a run of its own.
-                int scheduledEpochsEnd = startEpoch;
-                bool updatesAreCounted = true;
+                bool updatesAreCounted = true, rateIsSettled = false;
                 void BeginScheduledRun(int fromEpoch, long samplesDone)
                 {
                     int end = Math.Min(epochs, (fromEpoch / generationEpochs + 1) * generationEpochs);
@@ -4178,17 +4177,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     var length = Training.TrainingRunLength.Of(
                         UpdatesFor(samples), end - fromEpoch, streamingOptions?.MaxSteps - globalStep,
                         UpdatesFor(Math.Max(0, samples - samplesDone)));
-                    scheduledEpochsEnd = fromEpoch + (int)Math.Min(end - fromEpoch, length.Epochs);
                     BeginStreamingRun(updatesAreCounted ? length.Updates : 0, length.Epochs);
                 }
 
                 // A batch whose samples differ in shape takes one update per sample. How many such batches follow is not
-                // known, so neither is the number of updates; the number of epochs still is.
-                void CountUpdatesAsUnknown(int inEpoch)
+                // known, so neither is the number of updates. From then on no rate falls towards an end that is not the run's.
+                void HoldRateIfUpdatesAreUnknown()
                 {
-                    if (!updatesAreCounted) return;
-                    updatesAreCounted = false;
-                    BeginStreamingRun(0, Math.Max(0, scheduledEpochsEnd - inEpoch));
+                    if (!updatesAreCounted && !rateIsSettled) rateIsSettled = HoldStreamingRate();
                 }
 
                 // A checkpoint written after its epoch ended has nothing left of that epoch, not even its end.
@@ -4358,6 +4354,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         // the scope puts the thread back when the batch ends and before the batch awaits, so the pooled
                         // thread is not left with them for whatever runs on it next.
                         using var batchCompilation = new SuspendableCompilationScope(PushCompilationSettings);
+                        HoldRateIfUpdatesAreUnknown();
 
                         TOutput[] processedOutputs = outputs;
                         TInput[] processedInputs = inputs;
@@ -4626,9 +4623,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                     // is correctly engaged, just at a smaller per-
                                     // call batch dim.
                                     T sampleLossSum = numOps.Zero;
-                                    if (inputArray.Length > 1) CountUpdatesAsUnknown(epoch);
+                                    updatesAreCounted &= inputArray.Length <= 1;
                                     for (int i = 0; i < inputArray.Length; i++)
                                     {
+                                        HoldRateIfUpdatesAreUnknown();
                                         // Each sample is its own optimizer update, so each starts from freshly
                                         // fake-quantized weights.
                                         var sampleQatStep = streamingQat?.BeginStep(_model);
@@ -4682,8 +4680,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 }
                                 else
                                 {
-                                    if (ownInputs.Length > 1) CountUpdatesAsUnknown(epoch);
-                                    for (int i = 0; i < ownInputs.Length; i++) TrainOwn(ownInputs[i], ownTargets[i]);
+                                    updatesAreCounted &= ownInputs.Length <= 1;
+                                    for (int i = 0; i < ownInputs.Length; i++)
+                                    {
+                                        HoldRateIfUpdatesAreUnknown();
+                                        TrainOwn(ownInputs[i], ownTargets[i]);
+                                    }
                                 }
                             }
                             finally

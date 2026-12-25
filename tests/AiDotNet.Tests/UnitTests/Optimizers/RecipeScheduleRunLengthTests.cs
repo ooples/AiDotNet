@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using AiDotNet.Attributes;
 using AiDotNet.CheckpointManagement;
@@ -257,6 +258,88 @@ public class RecipeScheduleRunLengthTests
     }
 
     /// <summary>
+    /// The first batches of different shapes come after 80% of the counted updates. The rate stays where the cosine had
+    /// brought it: back at the peak it could undo a nearly finished training, and going on it would end too early.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task ABatchTrainedPerSampleLateInARun_KeepsTheRateReached()
+    {
+        const int Counted = 50, Late = 40; // 5 epochs of 10 batches
+        var model = new CosineProbe();
+        model.Paper.GetOptions().MaxIterations = 5;
+        model.Paper.GetOptions().UseEarlyStopping = false;
+        await Builder(model, Loader(40, differentShapes: true, sameShapeReads: Late * 4), new() { Seed = 3 }).BuildAsync();
+
+        Assert.True(model.Updates > Counted, $"{model.Updates} updates");
+        Assert.Equal(model.Updates, model.Rates.Count);
+        for (int step = 0; step < model.Rates.Count; step++)
+        {
+            // Two samples of a shuffled batch can still have one shape, so the change comes at update 40 or a little later.
+            double cosine = 1e-5 + 0.5 * (1e-3 - 1e-5) * (1.0 + Math.Cos(Math.PI * Math.Min(step, Counted) / Counted));
+            if (step <= Late) Assert.Equal(cosine, model.Rates[step], 12);
+            else Assert.InRange(model.Rates[step], cosine - 1e-15, model.Rates[step - 1]);
+        }
+
+        Assert.True(model.Rates[^1] > 5e-5, $"The rate went on falling to {model.Rates[^1]}.");
+        Assert.Equal(model.Rates[^10], model.Rates[^1]);
+    }
+
+    /// <summary>
+    /// Every kind of schedule, once its run's length becomes unknown, still finishes its warmup and then keeps the highest
+    /// rate it reaches from there: it neither falls nor returns to an earlier peak.
+    /// </summary>
+    [Theory]
+    [InlineData("Cosine")]
+    [InlineData("OneCycle")]
+    [InlineData("WarmLinear")]
+    [InlineData("WarmCosine")]
+    [InlineData("Polynomial")]
+    [InlineData("MultiStep")]
+    public void ALengthThatBecomesUnknown_NeverRaisesAFallenRate(string kind)
+    {
+        foreach (int from in new[] { 10, 60, 200, 259 })
+        {
+            var known = Optimizer(kind);
+            known.BeginTrainingRun(Run, epochs: 12);
+            var held = Optimizer(kind);
+            held.BeginTrainingRun(Run, epochs: 12);
+            for (int step = 0; step < from; step++)
+            {
+                known.OnBatchEnd();
+                held.OnBatchEnd();
+            }
+
+            double highest = 0.0;
+            bool settled = false;
+            for (int step = from; step < 2 * Run; step++)
+            {
+                settled = settled || held.HoldRateInsteadOfDecaying();
+                if (step < Run) highest = Math.Max(highest, known.GetCurrentLearningRate());
+                Assert.Equal(highest, held.GetCurrentLearningRate(), 12);
+                known.OnBatchEnd();
+                held.OnBatchEnd();
+            }
+        }
+    }
+
+    /// <summary>A decay that does not depend on the run's length goes on when that length becomes unknown.</summary>
+    [Fact]
+    public void ALengthThatBecomesUnknown_LeavesAFixedDecayAlone()
+    {
+        var recipe = new PaperOptimizerAttribute(OptimizerKind.AdamW)
+        {
+            LearningRate = 1e-3, Schedule = LearningRateSchedulerType.Exponential, DecayRate = 0.9, Source = "Synthetic fixture",
+        };
+        var optimizer = Assert.IsAssignableFrom<GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>>(
+            PaperOptimizerFactory.CreateFromRecipe<double, Tensor<double>, Tensor<double>>(new NeuralNetwork<double>(Architecture()), recipe));
+        optimizer.BeginTrainingRun(Run, epochs: 12);
+        for (int step = 0; step < 5; step++) optimizer.OnBatchEnd();
+        Assert.True(optimizer.HoldRateInsteadOfDecaying());
+        for (int step = 5; step < 20; step++) optimizer.OnBatchEnd();
+        Assert.Equal(1e-3 * Math.Pow(0.9, 20), optimizer.GetCurrentLearningRate(), 12);
+    }
+
+    /// <summary>
     /// A run resumed inside an epoch, with a budget that ends inside another, counts the rest of its first epoch before the
     /// later ones: from update 35 to 45 of 10 an epoch it enters two epochs, from 32 to 38 one.
     /// </summary>
@@ -419,7 +502,47 @@ public class RecipeScheduleRunLengthTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new AiDotNet.VisionLanguage.Encoders.Florence2<double>(
             architecture, new AiDotNet.VisionLanguage.Encoders.Florence2Options { MaxOutputTokens = 64, WeightDecay = value }));
 
+        using var llama = AiDotNet.Tests.TextToSpeech.LlamaOmniFixture.Tts<double>();
+        ((AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions)llama.GetOptions()).WeightDecay = value;
+        AssertRejected(llama, "StageOptimizer");
+
+        // Each of its three optimizers has a rate of its own.
+        foreach (var (build, set) in new (string, Action<AiDotNet.Video.Options.RealViformerOptions>)[]
+        {
+            ("BuildPaperOptimizer", o => o.LearningRate = value),
+            ("BuildAdversarialOptimizer", o => o.AdversarialLearningRate = value),
+            ("BuildDiscriminatorOptimizer", o => o.DiscriminatorLearningRate = value),
+        })
+        {
+            var options = new AiDotNet.Video.Options.RealViformerOptions
+            {
+                Seed = 1, NumFeatures = 8, NumBlocks = new[] { 1, 1, 1, 1 }, Heads = new[] { 1, 1, 1 }, MergeHeads = 1,
+                SqueezeFactor = 2, DiscriminatorChannels = 4, NumFrames = 2, PerceptualWeight = 0,
+            };
+            set(options);
+            using var model = new AiDotNet.Video.Enhancement.RealViformer<double>(new NeuralNetworkArchitecture<double>(
+                InputType.FourDimensional, NeuralNetworkTaskType.Regression,
+                inputFrames: 2, inputDepth: 3, inputHeight: 8, inputWidth: 8, outputSize: 3), options);
+            AssertRejected(model, build);
+        }
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new AiDotNet.Finance.Trading.Agents.FinancialDQNAgent<double>(
+            new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 4, outputSize: 3),
+            new FinancialDQNAgentOptions<double> { StateSize = 4, ActionSize = 3, LearningRate = value }));
+
         // Networks that take the default Adam at their options' rate.
+        foreach (var create in new Func<IOwnTrainingSetup<double>>[]
+        {
+            () => new AiDotNet.NeuralRadianceFields.Models.NeRF<double>(options: new() { LearningRate = value }),
+            () => new AiDotNet.PointCloud.Models.DGCNN<double>(new DGCNNOptions { LearningRate = value }),
+            () => new AiDotNet.PointCloud.Models.PointNet<double>(new PointNetOptions { LearningRate = value }),
+        })
+        {
+            var model = create();
+            using var owned = model as IDisposable;
+            Assert.Throws<ArgumentOutOfRangeException>(() => model.ResolveTrainingOptimizer());
+        }
+
         Assert.Throws<ArgumentOutOfRangeException>(() =>
         {
             using var model = new AiDotNet.NeuralRadianceFields.Models.InstantNGP<double>(new()
@@ -428,6 +551,13 @@ public class RecipeScheduleRunLengthTests
             });
             model.ResolveTrainingOptimizer();
         });
+    }
+
+    private static void AssertRejected(object model, string buildsOptimizer)
+    {
+        var build = model.GetType().GetMethod(buildsOptimizer, BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Assert.IsType<ArgumentOutOfRangeException>(
+            Assert.Throws<TargetInvocationException>(() => build.Invoke(model, null)).InnerException);
     }
 
     private static int Horizon(GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>> optimizer)
@@ -452,15 +582,19 @@ public class RecipeScheduleRunLengthTests
     }
 
     // Batches of 4 samples of shape [4], or alternately [1, 4] and [2, 4].
-    private static StreamingDataLoader<double, Tensor<double>, Tensor<double>> Loader(int samples, bool differentShapes = false)
-        => new(samples, (index, _) =>
+    private static StreamingDataLoader<double, Tensor<double>, Tensor<double>> Loader(
+        int samples, bool differentShapes = false, int sameShapeReads = 0)
+    {
+        int reads = 0;
+        return new(samples, (index, _) =>
         {
-            int rows = 1 + index % 2;
+            int rows = Interlocked.Increment(ref reads) <= sameShapeReads ? 1 : 1 + index % 2;
             var x = Enumerable.Range(0, differentShapes ? rows * 4 : 4).Select(i => Math.Sin(index + i * 0.7)).ToArray();
             return Task.FromResult(differentShapes
                 ? (new Tensor<double>(x, new[] { rows, 4 }), new Tensor<double>(new[] { rows, 1 }))
                 : (new Tensor<double>(x, new[] { 4 }), new Tensor<double>(new[] { 1 })));
         }, batchSize: 4);
+    }
 
     private static void AssertRates(
         GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>> optimizer, double[] expected, int from)
