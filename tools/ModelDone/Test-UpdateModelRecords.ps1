@@ -212,6 +212,10 @@ exit $LASTEXITCODE
     Assert-Lost 'the reference kind must fit the source of the start' 'start' { Write-Start 'paper' 'official' } 'N.T.Start claims another source'
     Assert-Lost 'an official start must name its code' 'start' { Write-Start 'official' 'official' -Code '' } 'tests/foo.json does not say where'
     Assert-Lost 'a list entry for the model is a fault' 'lists' { Write-File 'repo/src/DefectBaselines.cs' "`"global::N.A.Foo<T>`",`n" }
+    $newList = { Write-File 'repo/tests/NewBaseline.txt' "1`tDefaults|$model|Options.Rate=1`n"; Invoke-TestGit add -A }
+    Assert-Case 'a gap on a list this change introduces is not a lost point' 0 { & $newList; [void] (Invoke-Script @('-Write')) }
+    Assert-Case 'the record has to name a gap on a new list' 1 { & $newList } 'differs from what this run shows'
+    Assert-Lost 'a new list does not hide an entry on an old one' 'lists' { & $newList; Write-File 'repo/src/DefectBaselines.cs' "`"N.A.Foo<T>::Rate`",`n" }
     Assert-Lost 'a list entry for the options class is a fault' 'lists' { Write-File 'repo/src/DefectBaselines.cs' "`"N.A.FooOptions::Rate`",`n" }
     Assert-Lost 'a list entry for an inherited option is a fault' 'lists' { Write-File 'repo/src/DefectBaselines.cs' "`"N.A.BaseOptions<T>.Rate`",`n" }
     Assert-Case 'an entry for the base class as a whole is not about this model' 0 { Write-File 'repo/src/DefectBaselines.cs' "`"N.A.BaseOptions<T>`",`n" }
