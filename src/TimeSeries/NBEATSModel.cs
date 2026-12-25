@@ -372,8 +372,7 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
         // Normalize the input series to zero mean / unit variance for stable gradient flow. In double until it is
         // normalized: without its trend a series that fits in Half can pass 65504.
         ComputeNormalizationStatistics(detrended);
-        double yMean = NumOps.ToDouble(_normMean), yStd = NumOps.ToDouble(_normStd);
-        Vector<T> yNorm = ArimaEstimation.ToVector<T>(Array.ConvertAll(detrended, v => (v - yMean) / yStd));
+        Vector<T> yNorm = Normalized(detrended);
 
         // Create Adam optimizer (per Oreshkin et al. 2020) with the configured moments and epsilon.
         var adamOptions = CreateAdamOptions();
@@ -566,8 +565,7 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
         if (x.Columns >= _options.LookbackWindow)
         {
             // Multi-variate: normalize each element
-            return TimeSeriesEngineOps<T>.Standardize(
-                x.GetRow(sampleIdx).GetSubVector(0, _options.LookbackWindow), _normMean, _normStd);
+            return Normalized(ArimaEstimation.ToDoubles(x.GetRow(sampleIdx).GetSubVector(0, _options.LookbackWindow)));
         }
 
         // Univariate: use preceding normalized y values (zero before the series start)
@@ -683,22 +681,14 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
             // A nested arena per chunk: its scratch is recycled when the chunk ends without touching any arena
             // the caller has open (whose tensors may still be live).
             using var chunkArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
-            var offsets = new double[rows * lookback];
-            var nextOffsets = new double[rows];
-            for (int row = 0; row < rows; row++)
-            {
-                int end = endOf(c0 + row);
-                nextOffsets[row] = TrendOffsetAt(end);
-                for (int j = 0; j < lookback; j++) offsets[row * lookback + j] = TrendOffsetAt(end - lookback + j);
-            }
-
-            var chunk = Engine.TensorSubtract(Tensor<T>.FromMatrix(windows.GetSubMatrix(c0, 0, rows, lookback)),
-                new Tensor<T>(new[] { rows, lookback }, ArimaEstimation.ToVector<T>(offsets)));
-            var normalized = Engine.TensorDivideScalar(Engine.TensorSubtractScalar(chunk, _normMean), _normStd);
+            int[] ends = Enumerable.Range(c0, rows).Select(endOf).ToArray();
+            double[] chunk = ArimaEstimation.ToDoubles(windows.GetSubMatrix(c0, 0, rows, lookback).ToRowVector());
+            for (int k = 0; k < chunk.Length; k++) chunk[k] -= TrendOffsetAt(ends[k / lookback] - lookback + k % lookback);
+            var normalized = new Tensor<T>(new[] { rows, lookback }, Normalized(chunk));
             var outNorm = RunForwardStack(normalized); // [rows, H]
             var firstStep = Engine.StridedGather(outNorm.Contiguous().ToVector(), 0, _options.ForecastHorizon);
-            var chunkPredictions = (Vector<T>)Engine.Add(
-                TimeSeriesEngineOps<T>.Destandardize(firstStep, _normStd, _normMean), ArimaEstimation.ToVector<T>(nextOffsets));
+            var chunkPredictions = ArimaEstimation.ToVector<T>(
+                Denormalized(firstStep).Select((value, row) => value + TrendOffsetAt(ends[row])).ToArray());
             chunkPredictions.AsSpan().CopyTo(predictions.AsWritableSpan().Slice(c0, rows));
         }
     }
@@ -748,7 +738,7 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
 
     // The next value after a window that ends just before the time `end`.
     private T NextAfter(Vector<T> window, int end)
-        => NumOps.Add(HorizonAfterDetrended(WithoutTrend(window, end))[0], NumOps.FromDouble(TrendOffsetAt(end)));
+        => NumOps.FromDouble(HorizonAfterDetrended(WithoutTrend(window, end))[0] + TrendOffsetAt(end));
 
     /// <summary>
     /// Generates forecasts for multiple future time steps.
@@ -781,7 +771,11 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
     // replaced with the training tail, so every step repeated one value whatever the history).
     private protected override int DirectForecastLookback => _options.LookbackWindow;
 
-    private protected override Vector<T> ForecastWindowDirect(Vector<T> window) => ForecastHorizon(window);
+    private protected override double[] ForecastWindowDirect(double[] window)
+    {
+        int end = EndOf(window.Length);
+        return WithTrendInDouble(HorizonAfterDetrended(WithoutTrend(window, end)), end);
+    }
 
     // Predict(lookback, horizon) for any other lookback length or horizon is Forecast of the lookback.
     private protected override bool LookbackPredictIsForecast => true;
@@ -800,10 +794,10 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
     }
 
     // The horizon after a window whose fitted trend is already taken out, in the same terms.
-    private Vector<T> HorizonAfterDetrended(Vector<T> input)
+    private double[] HorizonAfterDetrended(double[] input)
     {
         // Normalize input
-        Vector<T> normalizedInput = TimeSeriesEngineOps<T>.Standardize(input, _normMean, _normStd);
+        Vector<T> normalizedInput = Normalized(input);
 
         Vector<T> residual = normalizedInput;
         Vector<T> aggregatedForecast = new Vector<T>(_options.ForecastHorizon);
@@ -818,8 +812,15 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
         }
 
         // Denormalize forecast
-        return TimeSeriesEngineOps<T>.Destandardize(aggregatedForecast, _normStd, _normMean);
+        return Denormalized(aggregatedForecast);
     }
+
+    // Both directions use the statistics as they are stored, so what rounding them to T moved cancels.
+    private Vector<T> Normalized(double[] values)
+        => TimeSeriesEngineOps<T>.StandardizeInDouble(values, NumOps.ToDouble(_normMean), NumOps.ToDouble(_normStd));
+
+    private double[] Denormalized(Vector<T> values)
+        => TimeSeriesEngineOps<T>.DestandardizeInDouble(values, NumOps.ToDouble(_normStd), NumOps.ToDouble(_normMean));
 
     /// <summary>
     /// Serializes model-specific data to the binary writer.

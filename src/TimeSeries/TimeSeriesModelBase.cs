@@ -1266,6 +1266,17 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         return Engine.TensorClamp(finite, NumOps.FromDouble(-threshold), NumOps.FromDouble(threshold)).ToVector();
     }
 
+    /// <summary><see cref="GuardPrediction"/> of every value in double, before it is rounded to T.</summary>
+    private protected double[] GuardInDouble(double[] values)
+    {
+        double threshold = GuardThreshold(-1);
+        return Array.ConvertAll(values, value => double.IsNaN(value) ? 0.0 : MathPolyfill.Clamp(value, -threshold, threshold));
+    }
+
+    /// <summary><see cref="GuardPredictions(Tensor{T}, double)"/> of values that are still in double.</summary>
+    private protected Vector<T> GuardPredictions(double[] values)
+        => GuardPredictions(Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(values)));
+
     /// <summary>
     /// Answers a one-column time-index input (the public supervised calling convention) with the model's own forecasts,
     /// for models that read a lookback window of <paramref name="window"/> values (more than one, so a one-column input
@@ -1290,6 +1301,21 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     {
         if (input == null) throw new ArgumentNullException(nameof(input), "Input features matrix cannot be null.");
         if (forecastNext == null) throw new ArgumentNullException(nameof(forecastNext));
+        Func<double[], int, double[]>? steps = forecastSteps is null
+            ? null
+            : (history, count) => ArimaEstimation.ToDoubles(forecastSteps(ArimaEstimation.ToVector<T>(history), count));
+        return TryForecastTimeIndexInDouble(input, trainingSeries, window,
+            values => NumOps.ToDouble(forecastNext(ArimaEstimation.ToVector<T>(values))), out predictions, steps, extendShortHistory);
+    }
+
+    /// <summary>
+    /// <see cref="TryForecastTimeIndex"/> for a model that scales its windows itself: they reach it in double, with the
+    /// trend taken out and nothing rounded to T yet, and its answers are rounded once, with the trend back in them.
+    /// </summary>
+    private protected bool TryForecastTimeIndexInDouble(Matrix<T> input, Vector<T> trainingSeries, int window, Func<double[], double> forecastNext,
+        out Vector<T> predictions, Func<double[], int, double[]>? forecastSteps = null, bool extendShortHistory = true)
+    {
+        if (input == null) throw new ArgumentNullException(nameof(input), "Input features matrix cannot be null.");
         predictions = new Vector<T>(0);
         if (input.Columns != 1 || window <= 1) return false;
         if (trainingSeries.Length == 0) throw new InvalidOperationException("The model must be trained before predicting.");
@@ -1298,73 +1324,69 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         int trained = trainingSeries.Length;
         int[] positions = ForecastPositions(input, trained);
         int beyond = Math.Max(positions.Max() - trained + 1, 0);
-        Vector<T> detrended = WithoutTrend(trainingSeries, trained);
-        T[] observed = detrended.ToArray();
+        double[] observed = WithoutTrend(trainingSeries, trained);
 
         // The answers in the model's own terms, by time: those inside training that were asked for, then the
         // steps past it.
-        var answers = new T[trained + beyond];
+        var answers = new double[trained + beyond];
         var asked = new bool[trained + beyond];
-        T level = NumOps.FromDouble(ArimaEstimation.ToDoubles(trainingSeries).Average());
+        double level = ArimaEstimation.ToDoubles(trainingSeries).Average();
         foreach (int position in positions)
         {
             if (position >= trained || asked[position]) continue;
             asked[position] = true;
             answers[position] = position == 0
                 ? level
-                : forecastNext(LookbackWindow(observed, position, window, extendShortHistory));
+                : forecastNext(WindowBefore(observed, position, window, extendShortHistory));
         }
 
         if (beyond > 0 && forecastSteps != null)
         {
-            T[] steps = forecastSteps(detrended, beyond).ToArray();
-            Array.Copy(steps, 0, answers, trained, beyond);
+            Array.Copy(forecastSteps(observed, beyond), 0, answers, trained, beyond);
         }
         else if (beyond > 0)
         {
-            var history = new List<T>(observed);
+            var history = new List<double>(observed);
             for (int h = 0; h < beyond; h++)
             {
-                T value = GuardPrediction(forecastNext(LookbackWindow(history, history.Count, window, extendShortHistory)));
+                double value = GuardInDouble(new[] { forecastNext(WindowBefore(history, history.Count, window, extendShortHistory)) })[0];
                 answers[trained + h] = value;
                 history.Add(value);
             }
         }
 
-        var picked = new T[positions.Length];
-        var offsets = new double[positions.Length];
-        for (int i = 0; i < positions.Length; i++)
-        {
-            picked[i] = answers[positions[i]];
-            offsets[i] = positions[i] == 0 ? 0.0 : TrendOffsetAt(positions[i]);
-        }
-
-        predictions = GuardPredictions(Engine.TensorAdd(
-            Tensor<T>.FromVector(new Vector<T>(picked)), Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(offsets))));
+        predictions = GuardPredictions(Array.ConvertAll(
+            positions, position => answers[position] + (position == 0 ? 0.0 : TrendOffsetAt(position))));
         return true;
     }
 
     /// <summary>
     /// Values at the times <c>end - count</c> to <c>end - 1</c>, counted from the first training observation, less
     /// the fitted trend of those times: what a model trained on <see cref="RemoveFittedTrend"/>'s series is
-    /// shown.
+    /// shown. They stay in double, as that series does, until the model has scaled them.
     /// </summary>
-    private protected Vector<T> WithoutTrend(Vector<T> values, int end)
+    private protected double[] WithoutTrend(Vector<T> values, int end) => WithoutTrend(ArimaEstimation.ToDoubles(values), end);
+
+    /// <summary><see cref="WithoutTrend(Vector{T}, int)"/> of values that are already in double.</summary>
+    private protected double[] WithoutTrend(double[] values, int end)
     {
-        var offsets = new double[values.Length];
-        for (int i = 0; i < offsets.Length; i++) offsets[i] = TrendOffsetAt(end - offsets.Length + i);
-        return (Vector<T>)Engine.Subtract(values, ArimaEstimation.ToVector<T>(offsets));
+        var kept = new double[values.Length];
+        for (int i = 0; i < kept.Length; i++) kept[i] = values[i] - TrendOffsetAt(end - kept.Length + i);
+        return kept;
     }
 
     /// <summary>
     /// A forecast of the times <paramref name="start"/> onward in the model's own terms, with the fitted trend
-    /// of those times put back.
+    /// of those times put back, rounded to T.
     /// </summary>
-    private protected Vector<T> WithTrend(Vector<T> forecast, int start)
+    private protected Vector<T> WithTrend(double[] forecast, int start) => ArimaEstimation.ToVector<T>(WithTrendInDouble(forecast, start));
+
+    /// <summary><see cref="WithTrend"/> before it is rounded to T.</summary>
+    private protected double[] WithTrendInDouble(double[] forecast, int start)
     {
-        var offsets = new double[forecast.Length];
-        for (int i = 0; i < offsets.Length; i++) offsets[i] = TrendOffsetAt(start + i);
-        return (Vector<T>)Engine.Add(forecast, ArimaEstimation.ToVector<T>(offsets));
+        var restored = new double[forecast.Length];
+        for (int i = 0; i < restored.Length; i++) restored[i] = forecast[i] + TrendOffsetAt(start + i);
+        return restored;
     }
 
     /// <summary>
@@ -1381,17 +1403,17 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         if (input.Columns != 1 || window <= 1) return false;
         var series = input.GetColumn(0).ToArray();
         predictions = new Vector<T>(input.Rows);
-        for (int i = 0; i < input.Rows; i++) predictions[i] = score(LookbackWindow(series, i + 1, window));
+        for (int i = 0; i < input.Rows; i++) predictions[i] = score(new Vector<T>(WindowBefore(series, i + 1, window)));
         return true;
     }
 
     /// <summary>The <paramref name="window"/> values of <paramref name="history"/> before index <paramref name="end"/>;
     /// when fewer precede it, those, extended to the left by repeating the first value unless <paramref name="extend"/>
     /// is false.</summary>
-    private static Vector<T> LookbackWindow(IReadOnlyList<T> history, int end, int window, bool extend = true)
+    private static TValue[] WindowBefore<TValue>(IReadOnlyList<TValue> history, int end, int window, bool extend = true)
     {
         if (!extend && end < window) window = end;
-        var result = new Vector<T>(window);
+        var result = new TValue[window];
         for (int t = 0; t < window; t++) result[t] = history[Math.Max(0, end - window + t)];
         return result;
     }
@@ -1407,30 +1429,31 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     /// convention), and the windows are then cut from the series itself, less its fitted trend, row <c>t</c>
     /// holding the values before observation <c>t</c>. A series shorter than two windows also trains on windows
     /// extended to the left by repeating the first value, as prediction extends a short history.
+    /// Both are in double, <c>[rows, columns]</c> and <c>[rows, 1]</c>, for the model to scale before it rounds them to T.
     /// </summary>
     /// <remarks>
     /// Without this the model regressed the series on its time index padded with zeros and was then asked to
     /// continue a history of values, which it had never seen in that place.
     /// </remarks>
-    private protected (Matrix<T> Windows, Vector<T> Targets) SeriesWindows(Matrix<T> x, Vector<T> y, int window)
+    private protected (Tensor<double> Windows, Tensor<double> Targets) SeriesWindows(Matrix<T> x, Vector<T> y, int window)
     {
         if (x.Columns != 1 || window <= 1 || y.Length < 2)
         {
             _windowSeries = Vector<T>.Empty();
             KeepSeriesAsIs();
-            return (x, y);
+            return (Tensor<T>.FromMatrix(x).Cast<double>(), Tensor<T>.FromVector(y, new[] { x.Rows, 1 }).Cast<double>());
         }
 
         _windowSeries = y.Clone();
-        Vector<T> kept = ArimaEstimation.ToVector<T>(RemoveFittedTrend(ArimaEstimation.ToDoubles(y)));
-        T[] values = kept.ToArray();
-        var rows = new List<Vector<T>>(y.Length - 1);
+        double[] kept = RemoveFittedTrend(ArimaEstimation.ToDoubles(y));
         // A window that reaches back before the series is mostly one repeated value, not a past the series ever had. On
         // 100 observations a quarter of a 24-value window's rows were such, and the fit to them flattened the forecast.
         // As in the reference pipelines, only complete windows are rows, unless too few of them determine the weights.
         int first = y.Length / 2 >= window ? window : 1;
-        for (int t = first; t < y.Length; t++) rows.Add(LookbackWindow(values, t, window));
-        return (Matrix<T>.FromRowVectors(rows), kept.GetSubVector(first, y.Length - first));
+        int count = y.Length - first;
+        double[] rows = Enumerable.Range(first, count).SelectMany(t => WindowBefore(kept, t, window)).ToArray();
+        return (new Tensor<double>(new[] { count, window }, new Vector<double>(rows)),
+            new Tensor<double>(new[] { count, 1 }, new Vector<double>(kept.Skip(first).ToArray())));
     }
 
     /// <summary>
@@ -1445,33 +1468,28 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     /// <param name="forecastBlock">For a direct multi-horizon model: the next several values after a detrended window.
     /// Times past training are then answered a block at a time, as <c>Forecast</c> does, instead of by repeating the
     /// one-step forecast.</param>
-    private protected bool TryForecastSeriesWindows(Matrix<T> input, int window, Func<Vector<T>, T> forecastNext, out Vector<T> predictions,
-        Func<Vector<T>, Vector<T>>? forecastBlock = null)
+    private protected bool TryForecastSeriesWindows(Matrix<T> input, int window, Func<double[], double> forecastNext, out Vector<T> predictions,
+        Func<double[], double[]>? forecastBlock = null)
     {
         predictions = new Vector<T>(0);
-        Func<Vector<T>, int, Vector<T>>? forecastSteps = forecastBlock is null
+        Func<double[], int, double[]>? forecastSteps = forecastBlock is null
             ? null
             : (detrended, steps) => DetrendedBlocks(detrended, steps, window, forecastBlock);
-        return _windowSeries.Length > 0 && TryForecastTimeIndex(input, _windowSeries, window, forecastNext, out predictions, forecastSteps);
+        return _windowSeries.Length > 0 && TryForecastTimeIndexInDouble(input, _windowSeries, window, forecastNext, out predictions, forecastSteps);
     }
 
     /// <summary>The <paramref name="steps"/> detrended values after <paramref name="detrended"/>, one block at a time.</summary>
-    private Vector<T> DetrendedBlocks(Vector<T> detrended, int steps, int window, Func<Vector<T>, Vector<T>> forecastBlock)
+    private double[] DetrendedBlocks(double[] detrended, int steps, int window, Func<double[], double[]> forecastBlock)
     {
-        var history = new List<T>(detrended.ToArray());
-        var result = new List<T>(steps);
-        while (result.Count < steps)
+        var history = new List<double>(detrended);
+        while (history.Count < detrended.Length + steps)
         {
-            T[] block = forecastBlock(LookbackWindow(history, history.Count, window)).ToArray();
+            double[] block = forecastBlock(WindowBefore(history, history.Count, window));
             if (block.Length == 0) throw new InvalidOperationException("A block forecast returned no values.");
-            foreach (T value in block.Take(steps - result.Count).Select(v => GuardPrediction(v)))
-            {
-                result.Add(value);
-                history.Add(value);
-            }
+            history.AddRange(GuardInDouble(block).Take(detrended.Length + steps - history.Count));
         }
 
-        return new Vector<T>(result.ToArray());
+        return history.Skip(detrended.Length).ToArray();
     }
 
     /// <summary>
@@ -1480,7 +1498,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     /// is extended to the left by repeating its first value, and the fitted trend, when there is one, is taken out
     /// of the history and put back into the forecast.
     /// </summary>
-    private protected Vector<T> ForecastFromWindows(Vector<T> history, int steps, int window, Func<Vector<T>, T> forecastNext)
+    private protected Vector<T> ForecastFromWindows(Vector<T> history, int steps, int window, Func<double[], double> forecastNext)
     {
         if (!IsTrained) throw new InvalidOperationException("The model must be trained before forecasting.");
         if (history == null) throw new ArgumentNullException(nameof(history), "History cannot be null.");
@@ -1488,15 +1506,8 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         if (steps <= 0) throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
 
         int end = EndOf(history.Length);
-        var extended = new List<T>(WithoutTrend(history, end).ToArray());
-        var forecast = new T[steps];
-        for (int h = 0; h < steps; h++)
-        {
-            forecast[h] = GuardPrediction(forecastNext(LookbackWindow(extended, extended.Count, window)));
-            extended.Add(forecast[h]);
-        }
-
-        return WithTrend(new Vector<T>(forecast), end);
+        double[] forecast = DetrendedBlocks(WithoutTrend(history, end), steps, window, values => new[] { forecastNext(values) });
+        return WithTrend(forecast, end);
     }
 
     /// <summary>
@@ -1505,7 +1516,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     /// next one reads, so a forecast longer than the block continues from the model's own forecasts. The history is
     /// treated as <see cref="ForecastFromWindows"/> treats it (extended to the left, fitted trend out and back in).
     /// </summary>
-    private protected Vector<T> ForecastBlocksFromWindows(Vector<T> history, int steps, int window, Func<Vector<T>, Vector<T>> forecastBlock)
+    private protected Vector<T> ForecastBlocksFromWindows(Vector<T> history, int steps, int window, Func<double[], double[]> forecastBlock)
     {
         if (!IsTrained) throw new InvalidOperationException("The model must be trained before forecasting.");
         if (history == null) throw new ArgumentNullException(nameof(history), "History cannot be null.");
@@ -1514,18 +1525,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         if (steps <= 0) throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
 
         int end = EndOf(history.Length);
-        var extended = new List<T>(WithoutTrend(history, end).ToArray());
-        var forecast = new List<T>(steps);
-        while (forecast.Count < steps)
-        {
-            var block = forecastBlock(LookbackWindow(extended, extended.Count, window));
-            if (block.Length == 0) throw new InvalidOperationException("A forecast block must hold at least one value.");
-            var kept = GuardPredictions(Tensor<T>.FromVector(block.GetSubVector(0, Math.Min(block.Length, steps - forecast.Count))));
-            forecast.AddRange(kept.ToArray());
-            extended.AddRange(kept.ToArray());
-        }
-
-        return WithTrend(new Vector<T>(forecast.ToArray()), end);
+        return WithTrend(DetrendedBlocks(WithoutTrend(history, end), steps, window, forecastBlock), end);
     }
 
     /// <summary>
@@ -1537,14 +1537,14 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     /// <c>Forecast</c> of the same values. For a model that fitted no trend the offsets are zero and the window
     /// reaches <paramref name="forecastNext"/> as it is.
     /// </summary>
-    private protected T NextAfterWindow(Vector<T> window, Func<Vector<T>, T> forecastNext)
+    private protected T NextAfterWindow(Vector<T> window, Func<double[], double> forecastNext)
     {
         if (window is null) throw new ArgumentNullException(nameof(window), "Input window cannot be null.");
         if (forecastNext is null) throw new ArgumentNullException(nameof(forecastNext));
         if (window.Length == 0) throw new ArgumentException("Input window cannot be empty.", nameof(window));
         int end = EndOf(window.Length);
         // Guarded in the model's own terms before the trend goes back, as ForecastFromWindows guards each step.
-        return NumOps.Add(GuardPrediction(forecastNext(WithoutTrend(window, end))), NumOps.FromDouble(TrendOffsetAt(end)));
+        return WithTrend(GuardInDouble(new[] { forecastNext(WithoutTrend(window, end)) }), end)[0];
     }
 
     /// <summary>
@@ -1566,7 +1566,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     private protected virtual int DirectForecastLookback => 0;
 
     /// <summary>The direct horizon forecast after one window of <see cref="DirectForecastLookback"/> values.</summary>
-    private protected virtual Vector<T> ForecastWindowDirect(Vector<T> window) =>
+    private protected virtual double[] ForecastWindowDirect(double[] window) =>
         throw new NotSupportedException("This model does not forecast a horizon directly from a window.");
 
     // Forecast for a model with a direct multi-step head: the last `lookback` values of the history, then its
@@ -1580,31 +1580,23 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
                 nameof(history));
         }
 
-        Vector<T> window = history.GetSubVector(history.Length - lookback, lookback);
+        double[] series = ArimaEstimation.ToDoubles(history);
+        var extended = new List<double>(series);
         // ForecastWindowDirect takes a window to end where training ended. This one ends later when the history runs past
         // the training series, and each further block ends later still: the trend fitted since then is taken out of what
         // the model reads and put back into what it answers, so it never sees a level above the one it was trained at.
         int end = EndOf(history.Length);
         double trainedOffset = TrendOffsetAt(EndOf(lookback));
-        var blocks = new List<Vector<T>>();
-        int produced = 0;
-        while (produced < steps)
+        while (extended.Count < series.Length + steps)
         {
-            T later = NumOps.FromDouble(TrendOffsetAt(end + produced) - trainedOffset);
-            Vector<T> block = ForecastWindowDirect((Vector<T>)Engine.Subtract(window, Engine.Fill(window.Length, later)));
+            double later = TrendOffsetAt(end + extended.Count - series.Length) - trainedOffset;
+            double[] block = ForecastWindowDirect(Array.ConvertAll(WindowBefore(extended, extended.Count, lookback), value => value - later));
+            if (block.Length == 0) throw new InvalidOperationException("The model produced no forecast to continue from.");
             // Guarded with the trend in it: the limit is one on the forecast itself.
-            block = GuardPredictions(Tensor<T>.FromVector((Vector<T>)Engine.Add(block, Engine.Fill(block.Length, later))));
-            int taken = Math.Min(block.Length, steps - produced);
-            if (taken <= 0) throw new InvalidOperationException("The model produced no forecast to continue from.");
-            Vector<T> kept = block.GetSubVector(0, taken);
-            blocks.Add(kept);
-            produced += taken;
-            window = taken >= lookback
-                ? kept.GetSubVector(taken - lookback, lookback)
-                : Vector<T>.Concatenate(window.GetSubVector(taken, lookback - taken), kept);
+            extended.AddRange(GuardInDouble(Array.ConvertAll(block, value => value + later)).Take(series.Length + steps - extended.Count));
         }
 
-        return Vector<T>.Concatenate(blocks.ToArray());
+        return GuardPredictions(extended.Skip(series.Length).ToArray());
     }
 
     protected virtual void ValidatePredictionInput(Matrix<T> input)

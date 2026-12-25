@@ -144,18 +144,6 @@ public partial class AutoformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossF
             RegisterParameterComponent($"autoformer.layer{i}", _layers[i]);
     }
 
-    private T Unscale(double value) => _numOps.FromDouble(value * _scaleStd + _scaleMean);
-
-    // (x - mean) / std of every element.
-    private Tensor<T> ScaleAll(Tensor<T> values)
-        => Engine.TensorDivideScalar(Engine.TensorSubtractScalar(values, _numOps.FromDouble(_scaleMean)),
-            _numOps.FromDouble(_scaleStd));
-
-    // x * std + mean of every element.
-    private Tensor<T> UnscaleAll(Tensor<T> values)
-        => Engine.TensorAddScalar(Engine.TensorMultiplyScalar(values, _numOps.FromDouble(_scaleStd)),
-            _numOps.FromDouble(_scaleMean));
-
     /// <summary>
     /// Trains the Autoformer as the reference's experiment does: the series is standardized with statistics of the
     /// training data, every window of LookbackWindow inputs and ForecastHorizon targets is a sample, and Adam minimizes the MSE of the forecast over shuffled batches (the last, incomplete batch dropped),
@@ -177,12 +165,13 @@ public partial class AutoformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossF
         // The network is trained on the series less its fitted trend (TimeSeriesRegressionOptions.Trend;
         // None leaves the series as it is): a window shows it a level and a short stretch of movement, and a
         // forecast rolled out from its own output drifted away from a series that keeps rising.
-        Vector<T> detrended = ArimaEstimation.ToVector<T>(RemoveFittedTrend(ArimaEstimation.ToDoubles(y)));
-        var series = Tensor<T>.FromVector(detrended);
-        (_scaleMean, _scaleStd) = TimeSeriesEngineOps<T>.PopulationMeanStd(detrended);
+        // It is rounded to T only once it is standardized.
+        double[] detrended = RemoveFittedTrend(ArimaEstimation.ToDoubles(y));
+        (_scaleMean, _scaleStd) = TimeSeriesEngineOps<double>.PopulationMeanStd(new Vector<double>(detrended));
         if (_scaleStd < 1e-12) _scaleStd = 1.0;
         // Every window of the scaled series: [samples, the history and then the target values of each sample].
-        var windows = Engine.TensorUnfold(ScaleAll(series), 0, lookback + horizon, 1);
+        var series = Tensor<T>.FromVector(TimeSeriesEngineOps<T>.StandardizeInDouble(detrended, _scaleMean, _scaleStd));
+        var windows = Engine.TensorUnfold(series, 0, lookback + horizon, 1);
 
         var optimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(null, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
@@ -236,54 +225,48 @@ public partial class AutoformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossF
         return (Engine.Reshape(history, new[] { count, lookback, 1 }), Engine.Reshape(target, new[] { count, horizon, 1 }));
     }
 
-    // The unscaled forecast [1, ForecastHorizon] of the steps after a history of raw values, the last LookbackWindow
+    // The unscaled forecast, ForecastHorizon values in double, of the steps after a history of raw values, the last LookbackWindow
     // of them; a shorter history is extended to the left by repeating its first value.
-    private Tensor<T> ForecastFrom(Vector<T> history) => ForecastFrom(history, Math.Max(_trainingSeries.Length, history.Length));
+    private double[] ForecastFrom(Vector<T> history) => ForecastFrom(ArimaEstimation.ToDoubles(history), Math.Max(_trainingSeries.Length, history.Length));
 
     // The same for a history whose last value is at time `end - 1`, counted from the start of training.
-    private Tensor<T> ForecastFrom(Vector<T> history, int end)
+    private double[] ForecastFrom(double[] history, int end)
         => ForecastFrom(history, new[] { 0 }, new[] { history.Length }, new[] { end });
 
-    // The unscaled forecasts [count, ForecastHorizon] of several histories in one forward pass (each window is
+    // The unscaled forecasts, ForecastHorizon values in double for each history in turn, of several histories in one forward pass (each window is
     // forecast independently).
     // History b is values[firsts[b] .. ends[b]); its window is the last LookbackWindow of them, extended to the left
     // by repeating values[firsts[b]].
     // times[b] is the time of the first forecast step of history b, counted from the start of training: the fitted
     // trend of the history's times comes out before the network sees it, and that of the forecast
     // times go back onto the forecast.
-    private Tensor<T> ForecastFrom(Vector<T> values, int[] firsts, int[] ends, int[] times)
+    private double[] ForecastFrom(double[] values, int[] firsts, int[] ends, int[] times)
     {
         int lookback = _options.LookbackWindow, count = ends.Length, horizon = _options.ForecastHorizon;
-        var positions = new int[count * lookback];
-        var removed = new double[count * lookback];
-        var restored = new double[count * horizon];
+        var observed = new double[count * lookback];
         for (int b = 0; b < count; b++)
         {
             if (ends[b] <= firsts[b]) throw new ArgumentException("Autoformer needs at least one observed value to forecast from.");
             for (int t = 0; t < lookback; t++)
             {
                 int index = Math.Max(firsts[b], ends[b] - lookback + t);
-                positions[b * lookback + t] = index;
-                removed[b * lookback + t] = TrendOffsetAt(times[b] - (ends[b] - index));
+                observed[b * lookback + t] = values[index] - TrendOffsetAt(times[b] - (ends[b] - index));
             }
-
-            for (int h = 0; h < horizon; h++) restored[b * horizon + h] = TrendOffsetAt(times[b] + h);
         }
-        var gathered = Engine.TensorIndexSelect(Tensor<T>.FromVector(values),
-            new Tensor<int>(new[] { positions.Length }, new Vector<int>(positions)), 0);
-        var window = Engine.Reshape(
-            ScaleAll(Engine.TensorSubtract(gathered, Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(removed)))), new[] { count, lookback, 1 });
+        var window = Tensor<T>.FromVector(
+            TimeSeriesEngineOps<T>.StandardizeInDouble(observed, _scaleMean, _scaleStd), new[] { count, lookback, 1 });
         using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
         // Inference takes each series' own lags and draws nothing at random (dropout is off).
         var forecast = _network.Forward(window, null, null, training: false, _random);
-        return Engine.TensorAdd(
-            UnscaleAll(Engine.Reshape(forecast, new[] { count, horizon })),
-            Engine.Reshape(Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(restored)), new[] { count, horizon }));
+        double[] unscaled = TimeSeriesEngineOps<T>.DestandardizeInDouble(forecast.Contiguous().ToVector(), _scaleStd, _scaleMean);
+        for (int b = 0; b < count; b++)
+            for (int h = 0; h < horizon; h++) unscaled[b * horizon + h] += TrendOffsetAt(times[b] + h);
+        return unscaled;
     }
 
-    // The first forecast step of every row of [count, ForecastHorizon] forecasts, as [count, 1].
-    private Tensor<T> FirstSteps(Tensor<T> forecasts)
-        => Engine.TensorSlice(forecasts, new[] { 0, 0 }, new[] { forecasts.Shape[0], 1 });
+    // The first of the ForecastHorizon steps of every history's forecast.
+    private double[] FirstSteps(double[] forecasts)
+        => forecasts.Where((_, i) => i % _options.ForecastHorizon == 0).ToArray();
 
     /// <summary>
     /// Predicts the series: with as many rows as the training series, the one-step forecast of each observation from
@@ -301,9 +284,10 @@ public partial class AutoformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossF
         int n = input.Rows;
         if (n == 0) return new Vector<T>(0);
         int trained = _trainingSeries.Length;
+        double[] series = ArimaEstimation.ToDoubles(_trainingSeries);
 
         // Nothing precedes the first observation: it gets the mean of the training series.
-        T first = GuardPrediction(_numOps.FromDouble(ArimaEstimation.ToDoubles(_trainingSeries).Average()));
+        T first = GuardPrediction(_numOps.FromDouble(series.Average()));
         if (input.Columns != 1 && n == trained)
         {
             // As many rows as training observations, of several columns: the training observations, each
@@ -311,7 +295,7 @@ public partial class AutoformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossF
             // window on its own (a window given without a time is taken to end where training ended).
             if (n == 1) return new Vector<T>(new[] { first });
             int[] rowEnds = Enumerable.Range(1, n - 1).ToArray();
-            var inSample = ForecastFrom(_trainingSeries, new int[n - 1], rowEnds, Enumerable.Repeat(trained, n - 1).ToArray());
+            var inSample = ForecastFrom(series, new int[n - 1], rowEnds, Enumerable.Repeat(trained, n - 1).ToArray());
             return Vector<T>.Concatenate(new Vector<T>(new[] { first }), GuardPredictions(FirstSteps(inSample)));
         }
 
@@ -323,7 +307,7 @@ public partial class AutoformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossF
             var firsts = Enumerable.Range(0, n).Select(i => i * columns).ToArray();
             var ends = Enumerable.Range(1, n).Select(i => i * columns).ToArray();
             var times = Enumerable.Repeat(Math.Max(trained, columns), n).ToArray();
-            return FirstSteps(ForecastFrom(input.ToRowVector(), firsts, ends, times)).ToVector();
+            return ArimaEstimation.ToVector<T>(FirstSteps(ForecastFrom(ArimaEstimation.ToDoubles(input.ToRowVector()), firsts, ends, times)));
         }
 
         // One column: each row asks about a time (ForecastPositions). A time inside training gets the first
@@ -336,7 +320,7 @@ public partial class AutoformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossF
         var oneStep = new Dictionary<int, T>();
         if (inside.Length > 0)
         {
-            T[] steps = GuardPredictions(FirstSteps(ForecastFrom(_trainingSeries, new int[inside.Length], inside, inside))).ToArray();
+            T[] steps = GuardPredictions(FirstSteps(ForecastFrom(series, new int[inside.Length], inside, inside))).ToArray();
             for (int i = 0; i < inside.Length; i++) oneStep[inside[i]] = steps[i];
         }
 
@@ -372,28 +356,27 @@ public partial class AutoformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossF
     // The `steps` values after a history that starts where training started.
     private Vector<T> Continue(Vector<T> history, int steps)
     {
-        var extended = history;
+        double[] extended = ArimaEstimation.ToDoubles(history);
         while (extended.Length - history.Length < steps)
         {
-            var forecast = GuardPredictions(ForecastFrom(extended, EndOf(history.Length) + extended.Length - history.Length));
-            int taken = Math.Min(forecast.Length, steps - (extended.Length - history.Length));
-            extended = Vector<T>.Concatenate(extended, forecast.GetSubVector(0, taken));
+            double[] forecast = GuardInDouble(ForecastFrom(extended, EndOf(history.Length) + extended.Length - history.Length));
+            extended = extended.Concat(forecast.Take(steps - (extended.Length - history.Length))).ToArray();
         }
 
-        return extended.GetSubVector(history.Length, steps);
+        return GuardPredictions(extended.Skip(history.Length).ToArray());
     }
 
     /// <summary>
     /// Predicts the value after the given history (its last LookbackWindow values).
     /// </summary>
-    public override T PredictSingle(Vector<T> input) => FirstSteps(ForecastFrom(input)).ToVector()[0];
+    public override T PredictSingle(Vector<T> input) => _numOps.FromDouble(ForecastFrom(input)[0]);
 
     /// <summary>
     /// Forecasts the ForecastHorizon values after the given history in one forward pass.
     /// </summary>
     public Vector<T> PredictMultiple(Vector<T> input)
     {
-        return ForecastFrom(input).ToVector();
+        return ArimaEstimation.ToVector<T>(ForecastFrom(input));
     }
 
     /// <inheritdoc/>

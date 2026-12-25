@@ -219,10 +219,8 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
     /// <inheritdoc />
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
-        (x, y) = SeriesWindows(x, y, _l);
-        int n = x.Rows;
-        var rows = Tensor<T>.FromMatrix(x).Cast<double>();
-        var targets = Tensor<T>.FromVector(y, new[] { n, 1 }).Cast<double>();
+        var (rows, targets) = SeriesWindows(x, y, _l);
+        int n = rows.Shape[0];
         // Fitted on the columns the window keeps: columns it discards must not move the scale of the ones it uses.
         (_xMean, _xStd) = FitScaler(RetainedColumns(rows, _l));
         (_yMean, _yStd) = FitScaler(targets);
@@ -389,16 +387,16 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
     private protected override bool LookbackPredictIsForecast => true;
 
     // The value after a window in the model's own terms (the fitted trend taken out), in the same terms.
-    private T PredictWindow(Vector<T> input)
+    private double PredictWindow(double[] input)
     {
         // Scaled first and windowed second, exactly as in training: a short row is padded (and a non-finite value
         // replaced) with zero in SCALED space, which is the training mean. Windowing first padded with raw zero,
         // which scales to -mean/std, a value training never saw in that place.
-        var raw = Tensor<T>.FromVector(input, new[] { 1, input.Length }).Cast<double>();
+        var raw = Tensor<double>.FromVector(new Vector<double>(input), new[] { 1, input.Length });
         var window = LastWindow(Scale(raw, _xMean, _xStd), _l);
         var (trend, seasonal) = Decompose(window);
-        T pred = NumOps.FromDouble(Forecast(trend, seasonal, MapsAsDouble())[0, 0] * _yStd + _yMean);
-        return NumOps.IsNaN(pred) || NumOps.IsInfinity(pred) ? NumOps.Zero : pred;
+        double pred = Forecast(trend, seasonal, MapsAsDouble())[0, 0] * _yStd + _yMean;
+        return double.IsNaN(pred) || double.IsInfinity(pred) ? 0.0 : pred;
     }
 
     /// <inheritdoc />

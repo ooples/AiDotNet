@@ -927,6 +927,17 @@ internal static class TimeSeriesEngineOps<T>
         return (mean, Math.Sqrt(variance));
     }
 
+    /// <summary>
+    /// <c>(v[i] - mean) / scale</c> in double, rounded to T once: at a level far above the changes, T (Half most of all)
+    /// has no digits left for the changes, so rounding before the level is taken out would lose them.
+    /// </summary>
+    public static Vector<T> StandardizeInDouble(double[] v, double mean, double scale)
+        => ArimaEstimation.ToVector<T>(Array.ConvertAll(v, value => (value - mean) / scale));
+
+    /// <summary><c>v[i] · scale + mean</c> in double, the inverse of <see cref="StandardizeInDouble"/>.</summary>
+    public static double[] DestandardizeInDouble(Vector<T> v, double scale, double mean)
+        => Array.ConvertAll(ArimaEstimation.ToDoubles(v), value => value * scale + mean);
+
     /// <summary>Element-wise <c>(v[i] - mean) / scale</c>.</summary>
     public static Vector<T> Standardize(Vector<T> v, T mean, T scale)
     {
