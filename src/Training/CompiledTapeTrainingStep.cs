@@ -648,7 +648,17 @@ public static partial class CompiledTapeTrainingStep<T>
             LayerSlotShapes = LayerSlots?.Select(slots => slots.Select(parameter => parameter._shape.ToArray()).ToArray()).ToArray();
         }
 
-        /// <summary>This contract with the coefficients of <paramref name="other"/>.</summary>
+        /// <summary>The unscheduled learning rate, or 0 when the plan reads a schedule.</summary>
+        internal double LearningRate => Configuration.Item2;
+
+        /// <summary>Whether both have the same coefficients; the learning rate may differ.</summary>
+        internal bool HasCoefficientsOf(OptimizerContract other)
+        {
+            var (_, _, beta1, beta2, epsilon, decay) = other.Configuration;
+            return Configuration.Equals((Configuration.Item1, Configuration.Item2, beta1, beta2, epsilon, decay));
+        }
+
+        /// <summary>This contract with the learning rate and coefficients of <paramref name="other"/>.</summary>
         internal OptimizerContract WithCoefficientsOf(OptimizerContract other) => new(this, Scheduler, other.Configuration);
 
         private OptimizerContract(OptimizerContract source, object? scheduler,
@@ -736,11 +746,11 @@ public static partial class CompiledTapeTrainingStep<T>
             => Configuration.Equals(other.Configuration) && MatchesExceptCoefficients(other, compareParameters);
 
         /// <summary>
-        /// Whether <paramref name="other"/> differs at most in the update's coefficients (beta1, beta2, epsilon, weight
-        /// decay), which leave the meaning of the optimizer state unchanged.
+        /// Whether <paramref name="other"/> differs at most in the learning rate and the update's coefficients (beta1, beta2,
+        /// epsilon, weight decay), which leave the meaning of the optimizer state unchanged.
         /// </summary>
         internal bool MatchesExceptCoefficients(OptimizerContract other, bool compareParameters = true)
-            => Configuration.Item1 == other.Configuration.Item1 && Configuration.Item2.Equals(other.Configuration.Item2)
+            => Configuration.Item1 == other.Configuration.Item1
                 && ReferenceEquals(Optimizer, other.Optimizer)
                 && ReferenceEquals(Scheduler, other.Scheduler)
                 && Equals(SchedulerMode, other.SchedulerMode)
@@ -890,28 +900,43 @@ public static partial class CompiledTapeTrainingStep<T>
     }
 
 
-    // An optimizer may change its own coefficients between steps (an adaptive momentum or rho, once per epoch). The plan
-    // goes on with the new ones and keeps its moments, step count and schedule, as the eager step does.
-    private static void TryChangePlanCoefficients(OptimizerContract contract)
+    // An optimizer may change its own coefficients between steps (an adaptive momentum or rho, once per epoch), and a
+    // trainer may set another learning rate. The plan goes on with the new values and keeps its moments and step count, as
+    // the eager step does.
+    private static void TryChangePlanCoefficients(OptimizerContract running, OptimizerContract contract)
     {
-        if (_configuredPlan is not AiDotNet.Tensors.Engines.Compilation.CompiledTrainingPlan<T> plan
-            || plan.CaptureFusedOptimizerCheckpoint() is not { IsGrouped: false } state)
+        bool rateChanged = !running.LearningRate.Equals(contract.LearningRate);
+        if (rateChanged && (double.IsNaN(contract.LearningRate) || double.IsInfinity(contract.LearningRate) || contract.LearningRate < 0.0))
             return;
-        (_, _, state.Beta1, state.Beta2, state.Epsilon, state.WeightDecay) = contract.Configuration;
-        plan.RestoreFusedOptimizerCheckpoint(state, plan.LearningRateSchedules.ToArray());
+        // SetGroupLearningRates gives a grouped plan its rates before every step, so only the contract has to follow.
+        bool planReadsRate = !(contract.Groups is not null && running.HasCoefficientsOf(contract));
+        if (planReadsRate)
+        {
+            if (_configuredPlan is not AiDotNet.Tensors.Engines.Compilation.CompiledTrainingPlan<T> plan
+                || plan.CaptureFusedOptimizerCheckpoint() is not { IsGrouped: false } state)
+                return;
+            (_, _, state.Beta1, state.Beta2, state.Epsilon, state.WeightDecay) = contract.Configuration;
+            // Rprop takes no learning rate, so its plan keeps the schedule it has.
+            var schedules = rateChanged && state.OptimizerType != AiDotNet.Tensors.Engines.Compilation.OptimizerType.Rprop
+                ? new[] { AiDotNet.Tensors.Engines.Compilation.LrSchedule.Constant(contract.LearningRate) }
+                : plan.LearningRateSchedules.ToArray();
+            plan.RestoreFusedOptimizerCheckpoint(state, schedules);
+        }
+
         CurrentState.optimizerContract = contract;
         _configuredOptimizerConfig = contract.Configuration;
     }
 
-    // The clip and the coefficients of the running plan are updated only after every invariant passed.
+    // The clip, learning rate and coefficients of the running plan are updated only after every invariant passed.
     // With adoptCoefficients false, changed coefficients are refused like any other changed setting.
     private static bool TryPreflightOptimizer(OptimizerContract current, double clip, bool updateClip,
         bool newSelectionLifecycle = false, bool adoptCoefficients = true)
     {
         if (_configuredPlan is null) return true;
-        if (adoptCoefficients && CurrentState.optimizerContract is { } running && !running.Configuration.Equals(current.Configuration)
+        if (CurrentState.optimizerContract is { } running && !running.Configuration.Equals(current.Configuration)
+            && (adoptCoefficients || running.HasCoefficientsOf(current))
             && running.MatchesExceptCoefficients(current, compareParameters: !newSelectionLifecycle))
-            TryChangePlanCoefficients(running.WithCoefficientsOf(current));
+            TryChangePlanCoefficients(running, running.WithCoefficientsOf(current));
         if (CurrentState.optimizerContract is not { } configured || !configured.Matches(current, compareParameters: !newSelectionLifecycle))
         {
             _lastFallbackException = new InvalidOperationException(
@@ -2612,8 +2637,8 @@ public static partial class CompiledTapeTrainingStep<T>
             // returns false — the caller (NeuralNetworkBase) then enforces
             // its commitment rule so state loss cannot happen silently.
             //
-            // Drift on the SAME plan (LR or beta change between steps) also
-            // returns false — reconfiguring would reset m/v.
+            // A changed learning rate or coefficient on the SAME plan was already adopted by TryPreflightOptimizer, which
+            // keeps m/v. Any other drift returns false.
             // With a schedule the plan evaluates the learning rate itself, per step, so the rate passed in is the host's view of
             // the current step and moves every step. Comparing it would report every scheduled step as drift and refuse the
             // committed plan; only a constant rate is part of the configuration.
