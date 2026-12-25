@@ -225,7 +225,7 @@ internal sealed class Data2Vec2Pretraining<T>
         LayerInitializationSeedScope.ResumeSequence(new Random(0));
         try
         {
-            _teacher = new Wav2Vec2Network<T>(_engine, _teacherLayers, _student.Configuration);
+            _teacher = new Wav2Vec2Network<T>(_constructionEngine, _teacherLayers, _student.Configuration);
             _teacher.InitializeLikeReference(new Random(0));
             Blend(0);
             return _teacher;
