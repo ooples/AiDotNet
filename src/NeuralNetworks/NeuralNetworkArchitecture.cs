@@ -29,8 +29,14 @@ namespace AiDotNet.NeuralNetworks;
 /// a network designed for text, or having layers that don't match up in size.
 /// </para>
 /// </remarks>
-public class NeuralNetworkArchitecture<T> : IConfigurationCloneable
+public class NeuralNetworkArchitecture<T> : IConfigurationCloneable, IArchitectureDescriptor
 {
+    /// <inheritdoc />
+    void IArchitectureDescriptor.WriteDescriptor(BinaryWriter writer) => WriteDescriptor(writer);
+
+    /// <inheritdoc />
+    void IArchitectureDescriptor.ReadAndRestoreDescriptor(BinaryReader reader) => ReadAndRestoreDescriptor(reader);
+
     /// <summary>
     /// Gets the optional list of predefined layers for the neural network.
     /// </summary>
@@ -1641,4 +1647,14 @@ public class NeuralNetworkArchitecture<T> : IConfigurationCloneable
             _ => throw new InvalidDataException($"Serialized architecture descriptor has unknown value kind {(byte)kind}."),
         };
     }
+}
+
+/// <summary>An architecture's scalar settings as bytes, reachable where the numeric type is not known.</summary>
+internal interface IArchitectureDescriptor
+{
+    /// <summary>Writes every scalar setting.</summary>
+    void WriteDescriptor(BinaryWriter writer);
+
+    /// <summary>Replaces every scalar setting with the written one.</summary>
+    void ReadAndRestoreDescriptor(BinaryReader reader);
 }

@@ -116,7 +116,7 @@ public class CoMoSpeechOptimizerOptionsTests
             gradients.Add(parameter, gradient);
         }
         typeof(NeuralNetworkBase<double>).GetMethod("ClipCustomObjectiveGradients", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(model, new object[] { gradients });
+            .Invoke(model, new object[] { gradients, Optimizer(model, "_optimizer") });
         foreach (var group in groups)
         {
             double squaredNorm = group.Where(gradients.ContainsKey)

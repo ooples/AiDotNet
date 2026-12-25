@@ -215,7 +215,7 @@ public class ClassicFlowNativeOptionsTests
         for (int i = 0; i < gradient.Length; i++) gradient[i] = (i % 4) switch { 0 => 6, 1 => -6, 2 => 4, _ => -4 };
         var gradients = new Dictionary<Tensor<double>, Tensor<double>> { [parameter] = gradient };
         typeof(NeuralNetworkBase<double>).GetMethod("ClipCustomObjectiveGradients", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(model, new object[] { gradients });
+            .Invoke(model, new object[] { gradients, Optimizer(model) });
         for (int i = 0; i < gradient.Length; i++)
             Assert.Equal((i % 4) switch { 0 => 5.0, 1 => -5.0, 2 => 4.0, _ => -4.0 }, gradients[parameter][i]);
     }
