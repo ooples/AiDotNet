@@ -99,7 +99,7 @@ namespace AiDotNet.Diffusion.TextToImage;
 [ModelTask(ModelTask.TextToImage)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("HiDream-I1: A High-Efficient Image Generative Foundation Model with Sparse Diffusion Transformer", "https://arxiv.org/abs/2505.22705")]
+[ResearchPaper("HiDream-I1: A High-Efficient Image Generative Foundation Model with Sparse Diffusion Transformer", "https://arxiv.org/abs/2505.22705")]
 public partial class HiDreamModel<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />
