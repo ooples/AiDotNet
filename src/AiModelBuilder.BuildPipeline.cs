@@ -5958,6 +5958,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return null;
         }
 
+        if (model is ITrainingInputContract { TrainsOnPredictInputs: false })
+        {
+            ReportMissing("The error statistics of the trained model", "it trains on other inputs than it predicts from");
+            return null;
+        }
+
         var predictions = model.Predict(dataX);
         if (SurvivalStats.TryScore(model, dataX, dataY, predictions) is { } survivalSet)
         {

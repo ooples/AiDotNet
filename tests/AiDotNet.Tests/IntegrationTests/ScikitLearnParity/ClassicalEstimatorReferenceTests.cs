@@ -37,7 +37,7 @@ public class ClassicalEstimatorReferenceTests
         _output = output;
     }
 
-    // scikit-learn Lasso(alpha=1): coef_ and intercept_
+    // scikit-learn Lasso(alpha=1, tol=1e-12): coef_ and intercept_. Its default tolerance stops 0.004 short of the first.
     private static readonly double[] LassoCoefficients =
         { 0, 0, 413.4357585598, 34.838571826, 0, 0, 0, 0, 258.1480186783, 0 };
     private const double LassoIntercept = 152.66394920775372;
@@ -72,7 +72,7 @@ public class ClassicalEstimatorReferenceTests
     {
         await Task.Yield();
         var data = ScikitLearnDefaultsParityTests.ReferenceDataset.Load("diabetes.csv");
-        var model = new LassoRegression<double>(new LassoRegressionOptions<double> { Alpha = 1.0 });
+        var model = new LassoRegression<double>(new LassoRegressionOptions<double> { Alpha = 1.0, Tolerance = 1e-12 });
         model.Train(data.TrainX, data.TrainY);
 
         AssertClose(LassoCoefficients, model.Coefficients, 1e-3, "coefficient");

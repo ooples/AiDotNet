@@ -50,7 +50,7 @@ public class LogisticRegressionTests : RegressionModelTestBase
         // (L-BFGS, 13 iterations): coef [1.6043156922792248, -0.4229598633027594, 0.4277209006713329],
         // intercept 0.6320495715983193. The maximum-likelihood fit is unique, so any solver must reach it.
         var (x, y) = OverlappingClasses();
-        var model = new LogisticRegression<double>(new LogisticRegressionOptions<double> { Alpha = 0.0, Tolerance = 1e-10 });
+        var model = new LogisticRegression<double>(new LogisticRegressionOptions<double> { Alpha = 0.0, Tolerance = 1e-12 });
 
         model.Train(x, y);
 
