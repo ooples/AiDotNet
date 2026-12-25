@@ -475,6 +475,34 @@ internal static class RegressionEngineOps2
     /// same formulas as <c>NonLinearRegressionBase.KernelFunction</c>.
     /// </summary>
     public static Matrix<T> KernelMatrix<T>(Matrix<T> left, Matrix<T> right, NonLinearRegressionOptions options)
+        => InRowBlocks(left, right, rows => KernelMatrixOf(rows, right, options));
+
+    /// <summary>Entries of a pairwise matrix that are worked out at once.</summary>
+    private const long PairwiseEntriesPerBlock = 1L << 22;
+
+    /// <summary>
+    /// A matrix with a row per row of <paramref name="left"/> and a column per row of <paramref name="right"/>. A large
+    /// one is worked out a block of rows at a time, so the intermediate results of <paramref name="compute"/>, each as
+    /// large as what it returns, do not multiply the memory the matrix itself takes.
+    /// </summary>
+    internal static Matrix<T> InRowBlocks<T>(Matrix<T> left, Matrix<T> right, Func<Matrix<T>, Matrix<T>> compute)
+    {
+        if ((long)left.Rows * right.Rows <= PairwiseEntriesPerBlock) return compute(left);
+
+        var result = new Matrix<T>(left.Rows, right.Rows);
+        int blockRows = (int)Math.Max(1L, PairwiseEntriesPerBlock / right.Rows);
+        for (int start = 0; start < left.Rows; start += blockRows)
+        {
+            BuildCancellation.ThrowIfRequested();
+            int count = Math.Min(blockRows, left.Rows - start);
+            compute(left.GetSubMatrix(start, 0, count, left.Columns)).AsSpan()
+                .CopyTo(result.AsWritableSpan().Slice(start * right.Rows, count * right.Rows));
+        }
+
+        return result;
+    }
+
+    private static Matrix<T> KernelMatrixOf<T>(Matrix<T> left, Matrix<T> right, NonLinearRegressionOptions options)
     {
         if (left.Rows == 0 || right.Rows == 0)
         {

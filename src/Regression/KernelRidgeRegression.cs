@@ -72,7 +72,8 @@ public partial class KernelRidgeRegression<T> : NonLinearRegressionBase<T>
     }
 
     /// <summary>
-    /// The Gram matrix (kernel matrix) that represents pairwise similarities between all training points.
+    /// Empty: the Gram matrix has an entry per pair of training rows and is needed only for the solve, so a trained model
+    /// does not hold it. The field stays because the files of earlier versions carry the matrix.
     /// </summary>
     [Buffer]
     private Matrix<T> _gramMatrix;
@@ -204,22 +205,22 @@ public partial class KernelRidgeRegression<T> : NonLinearRegressionBase<T>
         }
 
         // Compute the Gram matrix
-        _gramMatrix = KernelMatrix(X, X);
+        var gram = KernelMatrix(X, X);
 
         // Add ridge penalty to the diagonal (LambdaKRR is the primary regularization for KRR)
-        _gramMatrix = engine.MatrixAdd(_gramMatrix, Matrix<T>.CreateDiagonal(engine.Fill(n, NumOps.FromDouble(Options.LambdaKRR))));
+        GaussianProcesses.GaussianProcessEngineOps.AddToDiagonalInPlace(gram, NumOps.FromDouble(Options.LambdaKRR));
 
         // Add additional regularization strength if specified
         var regularizationStrength = Regularization?.GetOptions().Strength ?? 0.0;
         if (regularizationStrength > 0)
         {
-            T regTerm = NumOps.FromDouble(regularizationStrength);
-            _gramMatrix = engine.MatrixAdd(_gramMatrix, Matrix<T>.CreateDiagonal(engine.Fill(n, regTerm)));
+            GaussianProcesses.GaussianProcessEngineOps.AddToDiagonalInPlace(gram, NumOps.FromDouble(regularizationStrength));
         }
 
         // Solve (K + λI)a = y_centered
         BuildCancellation.ThrowIfRequested();
-        _dualCoefficients = MatrixSolutionHelper.SolveLinearSystem(_gramMatrix, yCentered, Options.DecompositionType);
+        _dualCoefficients = MatrixSolutionHelper.SolveLinearSystem(gram, yCentered, Options.DecompositionType);
+        _gramMatrix = Matrix<T>.Empty();
 
         // Store X as support vectors for prediction
         SupportVectors = X;
