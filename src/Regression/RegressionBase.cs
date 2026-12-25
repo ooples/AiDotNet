@@ -1375,7 +1375,7 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
     {
         // ComputeGradients returns only coefficients and the optional intercept, so with fitted buffers in the registry
         // (which ParameterCount includes) it is shorter than ParameterCount. A step must leave those buffers intact.
-        int expected = AdditionalParameterRegistry.HasComponents ? ExpectedParameterCount : ParameterCount;
+        long expected = AdditionalParameterRegistry.HasComponents ? ExpectedParameterCount : ParameterCount;
         if (gradients.Length != expected)
         {
             throw new ArgumentException($"Expected {expected} gradients, but got {gradients.Length}", nameof(gradients));
