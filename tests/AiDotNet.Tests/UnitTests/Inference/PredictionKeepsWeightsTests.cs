@@ -129,7 +129,7 @@ public class PredictionKeepsWeightsTests
 
         using var copy = (NeuralNetworkBase<T>)network.DeepCopy();
         Assert.Throws<TensorShapeMismatchException>(() => copy.Predict(wider));
-        Assert.Equal(expected, copy.Predict(input).ToArray());
+        AssertClose(expected, copy.Predict(input).ToArray());
 
         using var loaded = (NeuralNetworkBase<T>)Call(fixture, "CreateNetwork");
         loaded.Deserialize(network.Serialize());
@@ -166,7 +166,9 @@ public class PredictionKeepsWeightsTests
         {
             var (_, network, width) = Create<T>(model);
             if (network.ResolveTrainingOptimizer() is IOptimizer<T, Tensor<T>, Tensor<T>> optimizer) optimizer.GetOptions().MaxIterations = 2;
-            int outputs = network.Predict(Input<T>(1, 1, width)).Shape[1];
+            var (_, other, _) = Create<T>(model);
+            int outputs = other.Predict(Input<T>(1, 1, width)).Shape[1];
+            other.Dispose();
             var result = new AiModelBuilder<T, Tensor<T>, Tensor<T>>()
                 .ConfigureDataLoader(AiDotNet.Data.Loaders.DataLoaders.FromTensors(Input<T>(1, rows, width), Input<T>(2, rows, outputs)))
                 .ConfigureModel(network)
@@ -243,7 +245,12 @@ public class PredictionKeepsWeightsTests
     private static void AssertClose<T>(T[] expected, T[] actual)
     {
         Assert.Equal(expected.Length, actual.Length);
-        for (int i = 0; i < expected.Length; i++) Assert.Equal(Convert.ToDouble(expected[i]), Convert.ToDouble(actual[i]), 4);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            // Rounding of single precision, which depends on how many rows are multiplied at once.
+            double value = Convert.ToDouble(expected[i]);
+            Assert.InRange(Convert.ToDouble(actual[i]), value - 1e-5 * Math.Max(1, Math.Abs(value)), value + 1e-5 * Math.Max(1, Math.Abs(value)));
+        }
     }
 
     // A layer as someone could write it outside the library: it builds itself again for every new width.

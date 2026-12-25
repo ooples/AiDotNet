@@ -251,6 +251,8 @@ public partial class TabMEnsembleLayer<T> : LayerBase<T>, IShapeContract
             current = _ensembleLayers[l].ForwardExpanded(current);
         }
 
+        // TabMNetwork calls this directly, past Forward, which would note it.
+        if (!IsInferringShapes) WeightsInUse = true;
         return current;
     }
 
