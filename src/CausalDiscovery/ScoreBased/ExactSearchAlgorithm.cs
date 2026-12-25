@@ -150,7 +150,9 @@ public class ExactSearchAlgorithm<T> : ScoreBasedBase<T>
                 int predecessors = s & ~(1 << v); // S \ {v}
                 double candidateScore = dp[predecessors] + bestLocalScore[v, predecessors];
 
-                if (candidateScore > dp[s])
+                // Orderings of one Markov equivalence class score the same up to rounding: the first one wins, so the
+                // result does not depend on the units of the data.
+                if (candidateScore > dp[s] + 1e-10 * (1 + Math.Abs(candidateScore)))
                 {
                     dp[s] = candidateScore;
                     lastInOrder[s] = v;
