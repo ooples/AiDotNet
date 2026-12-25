@@ -635,6 +635,7 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
             Predicted = predictions,
             Features = X,
             Actual = y,
+            HoldsClassLabels = Optimizers.OptimizerBase<T, TInput, TOutput>.PredictsClassLabels(model),
             IsDataProvided = true
         };
     }

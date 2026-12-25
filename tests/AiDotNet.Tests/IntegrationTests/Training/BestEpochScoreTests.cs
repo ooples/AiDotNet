@@ -875,6 +875,43 @@ public class TabularBuildTests
         }
     }
 
+    /// <summary>
+    /// Trials of a classifier were compared by the squared difference of class labels, so that taking class 9 for class 0
+    /// counted 81 times as much as taking 1 for 0. The labels have nothing to do with the inputs, so there are errors.
+    /// </summary>
+    [Theory(Timeout = 300000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASearch_JudgesAClassifierByItsWrongLabels_UnlessACalculatorIsChosen(bool choosesCalculator)
+    {
+        const int rows = 200;
+        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(11);
+        var x = new Matrix<double>(rows, 2);
+        var y = new Vector<double>(rows);
+        for (int i = 0; i < rows; i++)
+        {
+            (x[i, 0], x[i, 1]) = (random.NextDouble(), random.NextDouble());
+            y[i] = random.Next(3) switch { 0 => 0.0, 1 => 1.0, _ => 9.0 };
+        }
+
+        var space = new HyperparameterSearchSpace();
+        space.AddCategorical("max_iterations", 2, 3);
+        var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
+        builder.ConfigureHyperparameterOptimizer(
+            new GridSearchOptimizer<double, Matrix<double>, Vector<double>>(maximize: false), space, 2);
+        if (choosesCalculator)
+            builder.ConfigureFitnessCalculator(new MeanSquaredErrorFitnessCalculator<double, Matrix<double>, Vector<double>>());
+
+        var result = await builder
+            .ConfigureModel(new RandomForestClassifier<double>(new RandomForestClassifierOptions<double> { Seed = 7 }))
+            .ConfigureDataLoader(new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(x, y))
+            .BuildAsync();
+
+        var best = result.HyperparameterOptimizationResult?.BestTrial ?? throw new InvalidOperationException("No trial finished.");
+        if (choosesCalculator) Assert.True(best.ObjectiveValue > 1.0, $"The squared error was {best.ObjectiveValue}.");
+        else Assert.InRange(best.ObjectiveValue, 0.01, 1.0);
+    }
+
     /// <summary>The ensembles that train their member trees on shared columns, with their default options and a seed.</summary>
     private static IFullModel<double, Matrix<double>, Vector<double>> ColumnTrainedEnsemble(string name, int? seed) => name switch
     {
