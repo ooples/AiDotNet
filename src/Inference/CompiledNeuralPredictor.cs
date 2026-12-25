@@ -656,9 +656,8 @@ internal sealed class CompiledNeuralPredictor<T>
                     return new[] { expected };
                 }
 
-                if (TryCreateReversedProbe(input, out var probe))
+                if (TryCreateReversedProbe(input, out var probe) && TryPredictProbe(probe, out var probeReference))
                 {
-                    var probeReference = CaptureCompatiblePredict(_model, probe);
                     AiDotNetEngine.Current.TensorCopy(probe, staged);
                     var probeReplayed = plan.Execute();
                     double probeDiscrepancy = MaxAbsoluteDifference(probeReplayed, probeReference);
@@ -861,6 +860,22 @@ internal sealed class CompiledNeuralPredictor<T>
 
             return _graphDerivedStamp is not { } graphStamp
                 || (AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheSettings.IsEnabled && graphStamp.IsCurrent());
+        }
+    }
+
+    // Reversed values need not be an input the model accepts: in rows of a token id and a box, a coordinate lands in the
+    // id's place. The plan is then checked on the next input that differs.
+    private bool TryPredictProbe(Tensor<T> probe, out Tensor<T> reference)
+    {
+        try
+        {
+            reference = CaptureCompatiblePredict(_model, probe);
+            return true;
+        }
+        catch (AiDotNet.NeuralNetworks.InputContractViolationException)
+        {
+            reference = probe;
+            return false;
         }
     }
 

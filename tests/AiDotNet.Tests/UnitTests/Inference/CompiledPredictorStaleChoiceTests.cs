@@ -65,10 +65,12 @@ public class CompiledPredictorStaleChoiceTests
         {
             var answer = predictor.Predict(new[] { rows[k] })[0].ToArray();
             Assert.Equal(expected[k].Length, answer.Length);
-            for (int i = 0; i < answer.Length; i++) Assert.Equal(expected[k][i], answer[i], 4);
+            for (int i = 0; i < answer.Length; i++) Assert.InRange(answer[i], expected[k][i] - 5e-5f, expected[k][i] + 5e-5f);
         }
 
-        Assert.DoesNotContain(trace.Lines, line => line.Contains("JIT disabled for ") || line.Contains("JIT fallback for "));
+        // Joined, so that a failure shows the whole reason.
+        string uncompiled = string.Join("\n", trace.Lines.Where(line => line.Contains("JIT disabled for ") || line.Contains("JIT fallback for ")).Distinct());
+        Assert.True(uncompiled.Length == 0, uncompiled);
     }
 
     [Fact]
