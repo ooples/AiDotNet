@@ -55,10 +55,11 @@ def value(name, shape, gain=1.0):
 
 
 def fill(model, gain=1.0, skip=()):
-    """Fills every floating-point parameter and buffer of the model from value(), by its state-dict name."""
+    """Fills every floating-point parameter and buffer of the model from value(), by its state-dict name. A shifted
+    window's attn_mask buffer keeps its values: they follow from the grid (0 or -100), no checkpoint learns them."""
     with torch.no_grad():
         for key, tensor in list(model.named_parameters()) + list(model.named_buffers()):
-            if tensor.dtype.is_floating_point and not any(key.startswith(s) for s in skip):
+            if tensor.dtype.is_floating_point and not key.endswith("attn_mask") and not any(key.startswith(s) for s in skip):
                 tensor.copy_(value(key, list(tensor.shape), gain))
 
 

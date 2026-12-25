@@ -124,6 +124,17 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
                 .ToList();
         }
 
+        if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(OptimizationResult<,,>))
+        {
+            var best = properties.First(p => p.PropertyName == "BestSolution");
+            if (best.ValueProvider is { } inner)
+            {
+                // Declared as object, so the JSON can hold the reference where the model would be.
+                best.PropertyType = typeof(object);
+                best.ValueProvider = new BestSolutionProvider(inner);
+            }
+        }
+
         // SerializedModelData holds the diffusion weights. JSON cannot reconstruct injected networks
         // from their public properties. LoadModel(filePath, modelFactory) supplies them, and a
         // factory-free restore must report incompatible dimensions instead of guessing a network.
@@ -175,6 +186,37 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
     private static bool ImplementsRawGeneric(Type type, Type rawInterface) =>
         type.GetInterfaces().Append(type).Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == rawInterface);
 
+
+    /// <summary>
+    /// Writes a network as its type only. Its state is saved as its own bytes, and most networks have no constructor the
+    /// JSON library could call.
+    /// </summary>
+    private sealed class BestSolutionProvider : IValueProvider
+    {
+        private readonly IValueProvider _inner;
+
+        public BestSolutionProvider(IValueProvider inner) => _inner = inner;
+
+        public object? GetValue(object target)
+        {
+            object? value = _inner.GetValue(target);
+            return value is not null && IsOrDerivesFromRawGeneric(value.GetType(), typeof(NeuralNetworkBase<>))
+                ? SavedNetworkReference.To(value.GetType())
+                : value;
+        }
+
+        public void SetValue(object target, object? value)
+        {
+            if (value is SavedNetworkReference reference)
+            {
+                target.GetType().GetProperty("SavedNetwork", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                    ?.SetValue(target, reference);
+                return;
+            }
+
+            _inner.SetValue(target, value);
+        }
+    }
 
     /// <summary>
     /// Refuses to save a transformer's field that loading could not restore. The JSON library would fail on some of
