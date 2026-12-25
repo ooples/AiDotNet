@@ -45,9 +45,10 @@ public partial class PCADetector<T> : AnomalyDetectorBase<T>
 {
     private readonly int? _nComponents;
     private readonly int? _nSelectedComponents;
-    private readonly bool _weighted;
-    private readonly bool _standardize;
-    private readonly bool _projectionDistance;
+    // Not readonly: a saved detector keeps its settings
+    private bool _weighted;
+    private bool _standardize;
+    private bool _projectionDistance;
     [Buffer]
     private Vector<T>? _mean;
     [Buffer]

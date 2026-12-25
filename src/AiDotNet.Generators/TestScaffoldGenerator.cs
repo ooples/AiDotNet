@@ -12276,7 +12276,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions { PatchSize = 7, VisionDim = 16, VisionNumHeads = 2, " +
                     "VisionFfnDim = 32, NumVisionLayers = 2, DecoderDim = 32, DecoderNumHeads = 4, DecoderNumKeyValueHeads = 2, " +
                     "DecoderFfnDim = 64, NumDecoderLayers = 2, RotarySections = new[] { 2, 1, 1 }, VocabSize = 32, " +
-                    "MaxSequenceLength = 256, MinPixels = 196, MaxPixels = 1568 })";
+                    "MaxSequenceLength = 256, MinPixels = 196, MaxPixels = 1568 }) { TrainOnFirstTokenScores = true }";
             }
             else if (model.ClassName == "LLaVANeXT" && model.TypeParameterCount == 1)
             {
@@ -12288,7 +12288,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions { ImageSize = 28, PatchSize = 7, VisionDim = 16, " +
                     "VisionNumHeads = 2, VisionFfnDim = 32, NumVisionLayers = 2, ProjectionDim = 32, DecoderDim = 32, " +
                     "DecoderNumHeads = 4, DecoderNumKeyValueHeads = 2, DecoderFfnDim = 64, NumDecoderLayers = 2, " +
-                    "VocabSize = 32, MaxSequenceLength = 256, ImageGridPinpoints = new[] { new[] { 28, 56 }, new[] { 56, 28 } } })";
+                    "VocabSize = 32, MaxSequenceLength = 256, ImageGridPinpoints = new[] { new[] { 28, 56 }, new[] { 56, 28 } } }) { TrainOnFirstTokenScores = true }";
             }
             else if (model.ClassName == "VideoLLaMA2" && model.TypeParameterCount == 1)
             {
@@ -13556,7 +13556,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumVisionLayers = 2, NumHeads = 2, VisionMlpDim = 32, WindowSize = 4, GlobalAttentionEvery = 2, NeckChannels = 8, " +
                     "DecoderDim = 16, NumDecoderLayers = 1, DecoderHeads = 2, DecoderKeyValueHeads = 1, DecoderFeedForwardDim = 32, " +
                     "VocabSize = 64, MaxSequenceLength = 160, " +
-                    "MaxGenerationLength = 4, DropoutRate = 0.0 })";
+                    "MaxGenerationLength = 4, DropoutRate = 0.0 }) { TrainOnFirstTokenScores = true }";
             }
             else if ((model.ClassName is "Surya" or "MPLUGDocOwl" or "MPLUGDocOwl15"
                           or "MPLUGDocOwl2" or "TextMonkey" or "UReader" or "DocPedia")
@@ -16962,6 +16962,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine();
                 sb.AppendLine("    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<double> CreateRandomTargetTensor(int[] shape, System.Random rng)");
                 sb.AppendLine("    {");
+                // AlignTTS aligns every token with at least one frame; its untrained durations can give fewer frames.
+                if (model.ClassName == "AlignTTS")
+                    sb.AppendLine("        if (shape[shape.Length - 2] < InputShape[0]) { shape = (int[])shape.Clone(); shape[shape.Length - 2] = InputShape[0]; }");
                 sb.AppendLine("        var tensor = new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(shape);");
                 sb.AppendLine("        for (int i = 0; i < tensor.Length; i++)");
                 sb.AppendLine($"            tensor[i] = {(useFloat ? "(float)" : string.Empty)}rng.NextDouble();");
@@ -17036,7 +17039,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                         sb.AppendLine("    protected override int InputSensitivityWarmUpSteps => 2;");
                     int memorizationSteps = model.ClassName is "E2TTS" or "F5TTS" ? E2TtsMemorizationIterations
 
-                        : naturalSpeechWarmup || model.ClassName == "NonAttentiveTacotron" ? PastWarmupTtsIterations
+                        : naturalSpeechWarmup || model.ClassName is "NonAttentiveTacotron" or "GlowTTS" ? PastWarmupTtsIterations
 
                         // VoiceFlow trains at its reference 5e-5 and fell 5.4866 -> 5.4382 (0.88 %) in one step.
 
@@ -17061,8 +17064,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                         sb.AppendLine("    protected override bool MemorizationTaskUsesDeterministicEvalLoss => true;");
                     }
                     else if (model.ClassName is "FastSpeech2" or "PromptTTS" or "AdaSpeech" or "AdaSpeech2"
-                             or "PortaSpeech" or "ProDiff" or "VoiceFlow" or "E2TTS" or "F5TTS")
+                             or "PortaSpeech" or "ProDiff" or "VoiceFlow" or "E2TTS" or "F5TTS" or "GlowTTS")
                     {
+                        // Glow-TTS trains with dropout too: over twelve steps of its published warm-up the training loss wandered
+                        // between 1.36 and 2.48 while the deterministic objective fell on every step, 1.452 -> 1.421.
                         // E2 TTS and F5-TTS draw a fresh infilling span, noise and flow time every step, so their training
                         // loss is one draw too; the objective at seeded draws is deterministic.
                         // FastSpeech 2's variance predictors train with dropout 0.5 (Ren et al. 2021, App. A), so
@@ -17605,6 +17610,19 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 {
                     sb.AppendLine("    protected override int[] InputShape => new[] { 8, 80 };");
                     sb.AppendLine("    protected override int[] OutputShape => new[] { 8, 1 };");
+                }
+                if (model.ClassName == "AlignTTS")
+                {
+                    // AlignTTS aligns every one of the eight characters to at least one mel frame. The probes size their targets
+                    // from the warm-up synthesis, whose untrained duration predictor may give fewer frames than characters (7
+                    // for 8), a recording this text cannot have. Targets get at least one frame per character.
+                    string scalarType = useFloat ? "float" : "double";
+                    sb.AppendLine($"    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<{scalarType}> CreateRandomTargetTensor(int[] shape, System.Random rng)");
+                    sb.AppendLine("    {");
+                    sb.AppendLine("        var spoken = (int[])shape.Clone();");
+                    sb.AppendLine("        if (spoken.Length >= 2) spoken[spoken.Length - 2] = System.Math.Max(spoken[spoken.Length - 2], 8);");
+                    sb.AppendLine("        return base.CreateRandomTargetTensor(spoken, rng);");
+                    sb.AppendLine("    }");
                 }
                 // Deep end-to-end TTS (VITS / NaturalSpeech / flow-matching): the encoder+
                 // flow+decoder stack's loss oscillates over the default 50->200-iter window,
