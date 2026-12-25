@@ -764,6 +764,9 @@ public partial class SPEARTTS<T> : TtsModelBase<T>, ICodecTts<T>
     // ---------------------------------------------------------------- synthesis
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks>
     /// <paramref name="input"/> is the text as S1's phoneme ids (<see cref="PreprocessText"/>); the output is the
     /// waveform <c>[samples]</c>. S1 reads the text with beam search; S2 samples the acoustic tokens at
