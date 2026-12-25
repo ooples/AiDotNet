@@ -1868,6 +1868,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.NaturalSpeechOptionControlTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.Pix2StructOptionControlTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.OptimizerOptionControlTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.ConfiguredTrainingOptionsTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.SavedTrainingExamplesTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.LossCompatibleTargetProjectionTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.ArenaResidencyTests.|

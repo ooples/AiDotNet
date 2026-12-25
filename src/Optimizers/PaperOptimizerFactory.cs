@@ -454,11 +454,12 @@ internal static class PaperOptimizerFactory
             // paper's decay the way PyTorch's weight_decay applies it: g + λθ before the update, which is explicit L2
             // regularization of strength λ. These declarations used to be dropped without a report: 43 recipes,
             // ResNet's 1e-4 among them.
-            if (recipe.WeightDecay > 0 && NativeWeightDecay(options) is null)
-                options.Regularization = new AiDotNet.Regularization.L2Regularization<T, TInput, TOutput>(new RegularizationOptions
-                {
-                    Type = RegularizationType.L2, Strength = recipe.WeightDecay, L1Ratio = 0.0,
-                });
+            // Set by property, not per optimizer: Adafactor has the setting but no case above, so its decay reached
+            // neither the setting nor the L2 term.
+            if (!double.IsNaN(recipe.WeightDecay) && NativeWeightDecay(options) is { } nativeDecay)
+                nativeDecay.SetValue(options, recipe.WeightDecay);
+            else
+                ApplyCoupledWeightDecay<T, TInput, TOutput, TOptions>(options, recipe.WeightDecay);
 
             ReportUnsupportedElements(recipe);
             ScaleToConfiguredRun(options, recipe, scaleLearningRateToBatch, batchSizeOverride);
@@ -919,6 +920,23 @@ internal static class PaperOptimizerFactory
             ? l2.GetOptions().Strength : 0.0;
         if (Math.Abs(applied - declared) <= declared * 1e-9) return;
         mismatches.Add($"the paper states WeightDecay {declared:G6} but this model applies {applied:G6}");
+    }
+
+    /// <summary>
+    /// Gives an optimizer without a weight-decay setting of its own (Adam, SGD) the decay a model's options configure, as
+    /// L2 regularization of the same strength. 0 or an unset (NaN) value adds nothing.
+    /// </summary>
+    internal static TOptions ApplyCoupledWeightDecay<T, TInput, TOutput, TOptions>(TOptions options, double weightDecay)
+        where TOptions : GradientBasedOptimizerOptions<T, TInput, TOutput>
+    {
+        if (double.IsNaN(weightDecay) || weightDecay == 0) return options;
+        if (double.IsInfinity(weightDecay) || weightDecay < 0)
+            throw new ArgumentOutOfRangeException(nameof(weightDecay), weightDecay, "Weight decay must be finite and not negative.");
+        options.Regularization = new AiDotNet.Regularization.L2Regularization<T, TInput, TOutput>(new RegularizationOptions
+        {
+            Type = RegularizationType.L2, Strength = weightDecay, L1Ratio = 0.0,
+        });
+        return options;
     }
 
     internal static IReadOnlyList<TrainingRecipeReport> ReportsFor(object? model)

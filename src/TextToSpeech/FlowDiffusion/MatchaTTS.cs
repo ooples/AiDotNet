@@ -120,11 +120,11 @@ public partial class MatchaTTS<T> : TtsModelBase<T>, IEndToEndTts<T>, IAcousticM
         base.HiddenDim = _options.HiddenDim;
         MaxGradNorm = NumOps.FromDouble(_options.GradientClipNorm);
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            PaperOptimizerFactory.ApplyCoupledWeightDecay<T, Tensor<T>, Tensor<T>, AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>>(new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
                 InitialLearningRate = _options.LearningRate,
                 UseAdaptiveLearningRate = false,
-            });
+            }, _options.WeightDecay));
         InitializeLayers();
     }
 

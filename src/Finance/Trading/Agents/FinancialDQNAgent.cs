@@ -130,6 +130,7 @@ public partial class FinancialDQNAgent<T> : TradingAgentBase<T>, IGradientComput
         _targetNetwork = new NeuralNetwork<T>(architecture.CloneForModelConstruction(), lossFunction: TradingOptions.LossFunction ?? new MeanSquaredErrorLoss<T>());
         Networks.Add(_qNetwork);
         Networks.Add(_targetNetwork);
+        UseConfiguredLearningRate(_qNetwork);
         ReplayBuffer = new UniformReplayBuffer<T, Vector<T>, Vector<T>>(options.ReplayBufferSize, options.Seed, sampleWithReplacement: true);
         UpdateTargetNetwork();
     }

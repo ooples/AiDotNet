@@ -111,6 +111,7 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.Audio.AudioGen.AudioGenModel<T> && option == "MaxTextLength" ? "audiogen-prompt-budget"
             : network is AiDotNet.TextToSpeech.VoiceCloning.Chatterbox<T> && option == "Watermark" ? "chatterbox-published-perth"
             : network is AiDotNet.TextToSpeech.TtsModelBase<T> && option is "TextCleaner" or "UsePronunciationDictionary" ? "tts-text-ids"
+            : network is AiDotNet.TextToSpeech.Classic.FastSpeech<T> && option == "DurationScale" ? "fastspeech-duration-scale"
             : network is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech<T> && option == "AddBlank" ? "natural-phoneme-frontend"
             : network is AiDotNet.TextToSpeech.Vocoders.WaveGlow<T> && option == "SegmentSamples" ? "waveglow-recording-crop"
             : network is AiDotNet.TextToSpeech.Vocoders.UnivNet<T> && option == "SegmentSize" ? "univnet-recording-crop"
@@ -913,8 +914,10 @@ internal static class OptionSensitivityFixtureSetup
             return AiDotNet.Tests.Video.Upscale4KOptionFixture.Observe(agent);
         if (network is AiDotNet.TextToSpeech.TtsModelBase<T> reader && option is "TextCleaner" or "UsePronunciationDictionary")
             // These shape the ids a text becomes; Predict(Tensor) already receives ids.
-            return OptionSensitivityHarness.Fingerprint(reader.TextToTokens("Dr. Smith's  caf\u00e9 has 2 rooms")
+            return OptionSensitivityHarness.Fingerprint(reader.TextToTokens("Dr. Smith's  house has 2 rooms")
                 .Select(AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble));
+        if (network is AiDotNet.TextToSpeech.Classic.FastSpeech<T> fastSpeech && option == "DurationScale")
+            return ObserveDurationScale(fastSpeech);
         if (network is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech<T> naturalFrontend && option == "AddBlank")
             // This is the actual text preprocessing path; Predict(Tensor) already receives phoneme IDs.
             // A punctuation token is phonemized without loading the optional eSpeak library.
@@ -1700,6 +1703,7 @@ internal static class OptionSensitivityFixtureSetup
         : network is AiDotNet.TextToSpeech.VoiceCloning.Chatterbox<T> && option == "Watermark" ? 0
         : network is AiDotNet.TextToSpeech.CodecBased.SPEARTTS<T> && SpearOptionFixture.Handles(option) ? 0
         : network is AiDotNet.TextToSpeech.Latest.OuteTTS<T> && OuteOptionFixture.Handles(option) ? 0
+        : network is AiDotNet.TextToSpeech.Classic.FastSpeech<T> && option == "DurationScale" ? 0
         : network is AiDotNet.Video.Enhancement.Upscale4KAgent<T> && option == "RollbackThreshold" ? 0
         : network is AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLab<T> && KMaXSemanticAtrousOptionFixture.Handles(option) ? 0
         // Graph, inference and dropout probes already observe their native path directly; reserve the
@@ -2240,6 +2244,24 @@ internal static class OptionSensitivityFixtureSetup
             SetOption(options, "DeepHiddenDimensions", new[] { 8 });
             SetOption(options, "UseDeepBatchNorm", true);
         }
+    }
+
+    /// <summary>The frames FastSpeech's length regulator expands four phonemes to. An untrained duration predictor stays
+    /// near zero frames, which no scale changes, so its output bias is set to predict five each.</summary>
+    private static long ObserveDurationScale<T>(AiDotNet.TextToSpeech.Classic.FastSpeech<T> model)
+    {
+        var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        var adaptor = model.VarianceAdaptor;
+        var predictor = adaptor.GetSubLayers().OfType<AiDotNet.NeuralNetworks.Layers.VariancePredictorLayer<T>>().First();
+        var hidden = new Tensor<T>(new[] { 4, predictor.InputSize });
+        adaptor.SetTrainingMode(false);
+        adaptor.Forward(hidden);                    // sizes the projection
+        var projection = predictor.GetSubLayers().OfType<AiDotNet.NeuralNetworks.Layers.DenseLayer<T>>().Single();
+        var weights = projection.GetParameters();
+        for (int i = 0; i < weights.Length; i++) weights[i] = ops.Zero;
+        weights[weights.Length - 1] = ops.FromDouble(Math.Log(6.0));
+        projection.SetParameters(weights);
+        return OptionSensitivityHarness.Fingerprint(new[] { (double)adaptor.Forward(hidden).Shape[0] });
     }
 
     internal static void PrepareOptions(AiDotNet.Models.Options.ModelOptions options, string option)

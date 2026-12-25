@@ -23164,6 +23164,24 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     void IOwnTrainingSetup<T>.EndTrainingEpoch(T epochLoss) => EndTrainingEpoch(epochLoss);
 
+    /// <summary>The learning rate the model's own options configure for the default optimizer, or null when they
+    /// configure none.</summary>
+    /// <remarks>
+    /// A model that builds no optimizer trains with the default one, which knows nothing of the model's options: a model
+    /// with a <c>LearningRate</c> option returns it here. An optimizer the user supplies ignores it.
+    /// </remarks>
+    private protected virtual double? DefaultOptimizerLearningRate => null;
+
+    private TOptions AtConfiguredRate<TOptions>(TOptions options)
+        where TOptions : Models.Options.GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>>
+    {
+        if (DefaultOptimizerLearningRate is not { } rate) return options;
+        if (double.IsNaN(rate) || double.IsInfinity(rate) || rate <= 0.0)
+            throw new InvalidOperationException($"{GetType().Name} needs a finite, positive learning rate, but its options set {rate}.");
+        options.InitialLearningRate = rate;
+        return options;
+    }
+
     protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
     {
         if (BaseTrainOptimizerTakesPrecedence && _baseTrainOptimizer is { } preferred) return preferred;
@@ -23182,16 +23200,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // keeps only one parameter's moments at full precision at a time, so the resident state stays at the
         // compressed width. AIDOTNET_ADAM8BIT=1 / AIDOTNET_BF16_ADAM=1 force a rung for testing; =0 pins it off.
         if (ShouldUseEightBitOptimizer())
-            return _baseTrainOptimizer = new Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>(this);
+            return _baseTrainOptimizer = new Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>(this,
+                AtConfiguredRate(new Models.Options.Adam8BitOptimizerOptions<T, Tensor<T>, Tensor<T>>()));
 
         if (ShouldUseBFloat16Optimizer())
             return _baseTrainOptimizer = new Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>(
                 this,
-                new Models.Options.Adam8BitOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                AtConfiguredRate(new Models.Options.Adam8BitOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
                     UseBFloat16MomentStorage = true,
                     UseAMSGrad = false,
-                });
+                }));
 
         // Standard Adam with AMSGrad pinned OFF locally (not relying on the
         // AdamOptimizerOptions default) so the fused compiled-training kernel can map
@@ -23199,7 +23218,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // fast path must not silently regress.
         return _baseTrainOptimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
             this,
-            new Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { UseAMSGrad = false });
+            AtConfiguredRate(new Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { UseAMSGrad = false }));
     }
 
     /// <summary>

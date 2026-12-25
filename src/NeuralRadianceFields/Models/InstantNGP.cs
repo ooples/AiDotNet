@@ -203,6 +203,9 @@ public partial class InstantNGP<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBa
 
 
     /// <inheritdoc />
+    private protected override double? DefaultOptimizerLearningRate => _options.LearningRate;
+
+    /// <inheritdoc />
     public override bool SupportsTraining => true;
 
     public InstantNGP()
