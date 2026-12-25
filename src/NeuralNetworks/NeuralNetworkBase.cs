@@ -10860,7 +10860,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // optimizer's per-parameter state (Adam m/v) advances exactly
             // once for the logical full batch, matching PyTorch's grad-
             // accum pattern.
-            var optimizer = GetOrCreateBaseOptimizer();
+            var optimizer = PreferredBaseOptimizer();
             var paramsList = CollectModelTrainableTensors();
 
             // Mirror TrainWithTape's pre-step global gradient-norm clipping
@@ -22774,7 +22774,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             for (int i = 0; i < members.Count; i++)
             {
                 var network = members[i].Network;
-                var optimizer = members[i].Optimizer ?? network.GetOrCreateBaseOptimizer();
+                var optimizer = members[i].Optimizer ?? network.PreferredBaseOptimizer();
                 memberOptimizers[i] = optimizer;
                 if (optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> { RegularizesAfterClip: true })
                     continue;
@@ -23160,7 +23160,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// itself, such as a GAN's generator and discriminator, the first of them, whose options declare its epochs.
     /// </summary>
     internal IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> ResolveTrainingOptimizer()
-        => FirstOfSeveralOwnOptimizers() ?? GetOrCreateBaseOptimizer();
+        => FirstOfSeveralOwnOptimizers() ?? PreferredBaseOptimizer();
+
+    // The order in which Train chooses. A family that overrides GetOrCreateBaseOptimizer only supplies its default there:
+    // asked first, it hid the optimizer the model was given, so a build set the options of the wrong one, a batch run in
+    // parts stepped with it, and a copy or a loaded model went on with it.
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> PreferredBaseOptimizer()
+        => (BaseTrainOptimizerTakesPrecedence ? _baseTrainOptimizer : TrainingOptimizer ?? _baseTrainOptimizer)
+            ?? GetOrCreateBaseOptimizer();
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? FirstOfSeveralOwnOptimizers()
     {
