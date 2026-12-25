@@ -301,6 +301,9 @@ public partial class Dia<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is a script's byte ids (<see cref="PreprocessText"/>); the waveform
     /// <see cref="Synthesize"/> makes of it.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

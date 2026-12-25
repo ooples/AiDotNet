@@ -234,6 +234,9 @@ public partial class TransformerTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITr
     private Tensor<T> Refine(Tensor<T> mel) => Engine.TensorAdd(mel, _postnet!.Forward(mel));
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks>Autoregressive inference: from the all-zero first frame, each step decodes the frames so far and appends
     /// the last prediction, until the stop token's probability exceeds 0.5 or <see cref="TransformerTTSOptions.MaxDecoderSteps"/>;
     /// the post-net then refines the whole spectrogram.</remarks>

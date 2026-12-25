@@ -21050,6 +21050,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     }
 
     /// <summary>
+    /// Whether <see cref="Predict"/> reads values the network has just computed and decides from them, in ordinary code,
+    /// what to run next: which token was chosen, how many frames follow, when to stop.
+    /// </summary>
+    /// <remarks>
+    /// A compiled plan records the operations of one run, so it would repeat the first input's choices for every other
+    /// input. Such a model always predicts uncompiled.
+    /// </remarks>
+    internal virtual bool ChoosesNextStepWhilePredicting => false;
+
+    /// <summary>
     /// Whether the training forward's structure is computed on the host from each batch (a point cloud's voxels,
     /// neighbourhoods and orders), so that a plan can replay it only when <see cref="StageCompiledTrainingStep"/> has
     /// computed it before the step. Such a model never takes the plain compiled path, which would keep the first batch's.
