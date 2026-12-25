@@ -1610,6 +1610,22 @@ public sealed class ForecasterHalfPrecisionTests
         AssertClose(name, expected, actual);
     }
 
+    [Fact]
+    public void CovariatesOfTheView_AreScaledInDouble()
+    {
+        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        var view = View<Half>();
+        // Half would round this mean to 60,032.
+        view.GetType().GetField("_covariateMeans", hidden)!.SetValue(view, new[] { 60017.0 });
+        view.GetType().GetField("_covariateDeviations", hidden)!.SetValue(view, new[] { 10.0 });
+        var covariates = new Matrix<Half>(2, 1);
+        covariates[0, 0] = (Half)60000;
+        covariates[1, 0] = (Half)60032;
+        var scaled = (Matrix<Half>)view.GetType().GetMethod("Standardized", hidden)!.Invoke(view, new object[] { covariates })!;
+        Assert.Equal((Half)(-1.7), scaled[0, 0]);
+        Assert.Equal((Half)1.5, scaled[1, 0]);
+    }
+
     /// <summary>Files written while TiDE kept its statistics as tensors open with the same answers.</summary>
     [Fact]
     public void TiDE_ReadsStatisticsSavedAsTensors()

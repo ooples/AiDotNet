@@ -286,13 +286,14 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
 
     private Matrix<T> Standardized(Matrix<T> covariates)
     {
-        var values = Tensor<T>.FromMatrix(covariates);
+        // In double, like the series: a mean rounded to T would shift every value.
+        var values = Tensor<T>.FromMatrix(covariates).Cast<double>();
         int count = covariates.Columns;
-        var means = Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(_covariateMeans));
-        var deviations = Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(_covariateDeviations));
+        var means = Tensor<double>.FromVector(new Vector<double>(_covariateMeans));
+        var deviations = Tensor<double>.FromVector(new Vector<double>(_covariateDeviations));
         return Engine.TensorDivide(
             Engine.TensorSubtract(values, Engine.TensorTile(Engine.Reshape(means, new[] { 1, count }), new[] { covariates.Rows, 1 })),
-            Engine.TensorTile(Engine.Reshape(deviations, new[] { 1, count }), new[] { covariates.Rows, 1 })).ToMatrix();
+            Engine.TensorTile(Engine.Reshape(deviations, new[] { 1, count }), new[] { covariates.Rows, 1 })).Cast<T>().ToMatrix();
     }
 
     private KnownCovariates Trained => new(_covariates, 0);
