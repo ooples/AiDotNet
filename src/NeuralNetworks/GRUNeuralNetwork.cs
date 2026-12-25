@@ -106,7 +106,6 @@ public partial class GRUNeuralNetwork<T> : SequenceModelLayoutBase<T>
         base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType),
              (options ??= new GRUOptions()).MaxGradNorm)
     {
-        options ??= new GRUOptions();
         options.Validate();
         // Default to AMSGrad-mode Adam (Reddi, Kale, Kumar 2018). GRU's
         // recurrent through-gate Jacobian doesn't decay as quickly as
@@ -130,7 +129,8 @@ public partial class GRUNeuralNetwork<T> : SequenceModelLayoutBase<T>
                 new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
                     UseAMSGrad = true,
-                    InitialLearningRate = options.LearningRate
+                    InitialLearningRate = options.LearningRate,
+                    EnableGradientClipping = false
                 }));
         _options = options;
         Options = _options;

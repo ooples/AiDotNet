@@ -10,9 +10,9 @@ namespace AiDotNet.NeuralNetworks.Layers;
 /// <summary>
 /// TabM ensemble MLP (Gorishniy et al. 2024, "TabM: Advancing Tabular Deep Learning with
 /// Parameter-Efficient Ensembling"): an MLP whose linear layers are <see cref="BatchEnsembleLayer{T}"/>
-/// (k members sharing one weight matrix via per-member rank-1 r/s adapters). The input is tiled once
-/// across the k members, each member runs through the full MLP, and the per-member predictions are
-/// averaged into a single output.
+/// (k members sharing one weight matrix via per-member rank-1 r/s adapters) and whose output layer has separate
+/// weights for each member. The input is tiled once across the k members, each member runs through the full MLP, and
+/// the per-member predictions are averaged into a single output.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -41,10 +41,20 @@ public partial class TabMEnsembleLayer<T> : LayerBase<T>, IShapeContract
     private readonly int[] _hiddenDimensions;
     private readonly int _outputDim;
     private readonly int _numMembers;
+    private readonly double _dropoutRate;
+    private readonly bool _useBias;
+    private readonly double _rankInitScale;
+    private readonly int _featureEmbeddingDimension;
+    private readonly bool _earlierLayout;
 
     private int _numFeatures = -1;
     private bool _built;
     private BatchEnsembleLayer<T>[]? _ensembleLayers;
+    private DropoutLayer<T>[] _dropoutLayers = Array.Empty<DropoutLayer<T>>();
+
+    // [features, embedding]: each feature times its own learned row; null when the features are used directly.
+    [TrainableParameter(Role = PersistentTensorRole.Weights)]
+    private Tensor<T>? _featureEmbeddings;
 
     /// <summary>
     /// Initializes a new <see cref="TabMEnsembleLayer{T}"/>.
@@ -52,21 +62,59 @@ public partial class TabMEnsembleLayer<T> : LayerBase<T>, IShapeContract
     /// <param name="numFeatures">Number of input features.</param>
     /// <param name="hiddenDimensions">Hidden layer widths of the MLP.</param>
     /// <param name="outputDim">Output dimension (per-member prediction width, averaged at the end).</param>
-    /// <param name="numMembers">Number of ensemble members (k).</param>
+    /// <param name="numMembers">Number of ensemble members (k); 32 in the paper.</param>
+    /// <param name="dropoutRate">The part of each hidden layer's outputs that is dropped while training.</param>
+    /// <param name="useBias">Whether each member adds a bias in every layer.</param>
+    /// <param name="rankInitScale">Half width of the noise around the paper's starting scalings; 0 starts as in the paper.</param>
+    /// <param name="featureEmbeddingDimension">Width of a learned linear embedding per feature; 0 uses the features directly.</param>
     public TabMEnsembleLayer(
         int numFeatures,
         int[] hiddenDimensions,
         int outputDim,
-        int numMembers = 8)
+        int numMembers = 32,
+        double dropoutRate = 0,
+        bool useBias = true,
+        double rankInitScale = 0,
+        int featureEmbeddingDimension = 0)
+        : this(numFeatures, hiddenDimensions, outputDim, numMembers, dropoutRate, useBias, rankInitScale,
+            featureEmbeddingDimension, earlierLayout: false)
+    {
+    }
+
+    /// <summary>Creates the layer with everything that a copy or a saved file needs to rebuild it.</summary>
+    /// <param name="numFeatures">Number of input features.</param>
+    /// <param name="hiddenDimensions">Hidden layer widths of the MLP.</param>
+    /// <param name="outputDim">Output dimension.</param>
+    /// <param name="numMembers">Number of ensemble members (k).</param>
+    /// <param name="dropoutRate">The part of each hidden layer's outputs that is dropped while training.</param>
+    /// <param name="useBias">Whether each member adds a bias in every layer.</param>
+    /// <param name="rankInitScale">Half width of the noise around the paper's starting scalings.</param>
+    /// <param name="featureEmbeddingDimension">Width of a learned linear embedding per feature; 0 for none.</param>
+    /// <param name="earlierLayout">
+    /// Whether to build the layer as earlier versions did, with one output layer and one bias shared by all members, so that
+    /// weights saved by them fit and give the same answers.
+    /// </param>
+    internal TabMEnsembleLayer(
+        [LayerState] int numFeatures, [LayerState] int[] hiddenDimensions, [LayerState] int outputDim, [LayerState] int numMembers,
+        [LayerState] double dropoutRate, [LayerState] bool useBias, [LayerState] double rankInitScale,
+        [LayerState] int featureEmbeddingDimension, [LayerState] bool earlierLayout)
         : base(new[] { numFeatures }, new[] { outputDim })
     {
         if (numFeatures <= 0) throw new ArgumentOutOfRangeException(nameof(numFeatures));
         if (outputDim <= 0) throw new ArgumentOutOfRangeException(nameof(outputDim));
         if (numMembers <= 0) throw new ArgumentOutOfRangeException(nameof(numMembers));
+        if (!(dropoutRate >= 0 && dropoutRate < 1)) throw new ArgumentOutOfRangeException(nameof(dropoutRate));
+        if (!(rankInitScale >= 0)) throw new ArgumentOutOfRangeException(nameof(rankInitScale));
+        if (featureEmbeddingDimension < 0) throw new ArgumentOutOfRangeException(nameof(featureEmbeddingDimension));
 
         _hiddenDimensions = hiddenDimensions ?? Array.Empty<int>();
         _outputDim = outputDim;
         _numMembers = numMembers;
+        _dropoutRate = dropoutRate;
+        _useBias = useBias;
+        _rankInitScale = rankInitScale;
+        _featureEmbeddingDimension = featureEmbeddingDimension;
+        _earlierLayout = earlierLayout;
 
         BuildComponents(numFeatures);
     }
@@ -116,20 +164,39 @@ public partial class TabMEnsembleLayer<T> : LayerBase<T>, IShapeContract
         if (_built && _ensembleLayers is not null)
         {
             foreach (var l in _ensembleLayers) UnregisterSubLayer(l);
+            foreach (var l in _dropoutLayers) UnregisterSubLayer(l);
         }
 
         _numFeatures = numFeatures;
 
         // Layer widths: [numFeatures, hidden..., outputDim].
-        var dims = new List<int> { numFeatures };
+        int embedding = _featureEmbeddingDimension;
+        var dims = new List<int> { embedding > 0 ? numFeatures * embedding : numFeatures };
         dims.AddRange(_hiddenDimensions);
         dims.Add(_outputDim);
 
         _ensembleLayers = new BatchEnsembleLayer<T>[dims.Count - 1];
         for (int l = 0; l < _ensembleLayers.Length; l++)
         {
-            _ensembleLayers[l] = new BatchEnsembleLayer<T>(dims[l], dims[l + 1], _numMembers);
+            // As in the paper: random signs in the first layer make the members different, and only the last layer has
+            // separate weights for each member.
+            _ensembleLayers[l] = _earlierLayout
+                ? new BatchEnsembleLayer<T>(dims[l], dims[l + 1], _numMembers)
+                : new BatchEnsembleLayer<T>(dims[l], dims[l + 1], _numMembers, _useBias, _rankInitScale,
+                    signColumns: l == 0 ? Math.Max(1, embedding) : 0, ownWeights: l == _ensembleLayers.Length - 1, sharedBias: false);
             RegisterSubLayer(_ensembleLayers[l]);
+        }
+
+        _dropoutLayers = _dropoutRate > 0
+            ? _hiddenDimensions.Select(_ => new DropoutLayer<T>(_dropoutRate)).ToArray()
+            : Array.Empty<DropoutLayer<T>>();
+        foreach (var dropout in _dropoutLayers) RegisterSubLayer(dropout);
+
+        if (embedding > 0)
+        {
+            var random = RandomSeed.HasValue ? RandomHelper.CreateSeededRandom(RandomSeed.Value) : RandomHelper.CreateSecureRandom();
+            _featureEmbeddings = new Tensor<T>(new[] { numFeatures, embedding });
+            new Initialization.TorchDefaultInitializationStrategy<T>(random).InitializeWeights(_featureEmbeddings, embedding, embedding);
         }
 
         ResolveShapes(new[] { numFeatures }, new[] { _outputDim });
@@ -137,7 +204,26 @@ public partial class TabMEnsembleLayer<T> : LayerBase<T>, IShapeContract
     }
 
     /// <inheritdoc/>
-    protected override Tensor<T> ForwardTraced(Tensor<T> input)
+    protected override Tensor<T> ForwardTraced(Tensor<T> input) => AverageMembers(ForwardMembers(input));
+
+    /// <summary>Whether this layer came from a file saved before each member had its own output weights.</summary>
+    internal bool HasEarlierLayout => _earlierLayout;
+
+    /// <summary>The mean over the members of <c>[batch * members, columns]</c>.</summary>
+    internal Tensor<T> AverageMembers(Tensor<T> answers)
+        => Engine.ReduceMean(
+            Engine.Reshape(answers, new[] { answers.Shape[0] / _numMembers, _numMembers, answers.Shape[1] }), new[] { 1 }, keepDims: false);
+
+    /// <summary>Repeats each row of a target for every member, in the order of <see cref="ForwardMembers"/>.</summary>
+    internal Tensor<T> RepeatForMembers(Tensor<T> target, int batch)
+    {
+        int columns = target.Length / batch;
+        var tiled = Engine.TensorTile(Engine.Reshape(target, new[] { batch, 1, columns }), new[] { 1, _numMembers, 1 });
+        return Engine.Reshape(tiled, target.Rank == 1 ? new[] { batch * _numMembers } : new[] { batch * _numMembers, columns });
+    }
+
+    /// <summary>The answer of every member, <c>[batch * members, outputDim]</c>; member m of row b is row b * members + m.</summary>
+    internal Tensor<T> ForwardMembers(Tensor<T> input)
     {
         int features = input.Shape[input.Rank - 1];
         if (!_built || _numFeatures != features)
@@ -147,6 +233,13 @@ public partial class TabMEnsembleLayer<T> : LayerBase<T>, IShapeContract
 
         int batch = input.Rank == 1 ? 1 : input.Shape[0];
         var x = Engine.Reshape(input, new[] { batch, _numFeatures });
+        if (_featureEmbeddings is not null)
+        {
+            int embedding = _featureEmbeddingDimension;
+            var values = Engine.TensorTile(Engine.Reshape(x, new[] { batch, _numFeatures, 1 }), new[] { 1, 1, embedding });
+            var rows = Engine.TensorTile(Engine.Reshape(_featureEmbeddings, new[] { 1, _numFeatures, embedding }), new[] { batch, 1, 1 });
+            x = Engine.Reshape(Engine.TensorMultiply(values, rows), new[] { batch, _numFeatures * embedding });
+        }
 
         // First layer tiles the batch across members ([batch, F] -> [batch*k, h0]); subsequent
         // layers run member-aware on the already-expanded batch with a ReLU between layers.
@@ -154,11 +247,11 @@ public partial class TabMEnsembleLayer<T> : LayerBase<T>, IShapeContract
         for (int l = 1; l < _ensembleLayers.Length; l++)
         {
             current = Engine.ReLU(current);
+            if (_dropoutLayers.Length > 0) current = _dropoutLayers[l - 1].Forward(current);
             current = _ensembleLayers[l].ForwardExpanded(current);
         }
 
-        // Average the k members' predictions into the final [batch, outputDim].
-        return _ensembleLayers[_ensembleLayers.Length - 1].AverageMembers(current);
+        return current;
     }
 
     /// <inheritdoc/>
@@ -181,6 +274,11 @@ public partial class TabMEnsembleLayer<T> : LayerBase<T>, IShapeContract
         m["OutputDim"] = _outputDim.ToString(inv);
         m["NumMembers"] = _numMembers.ToString(inv);
         m["HiddenDimensions"] = string.Join(",", _hiddenDimensions);
+        m["DropoutRate"] = _dropoutRate.ToString("R", inv);
+        m["UseBias"] = _useBias.ToString(inv);
+        m["RankInitScale"] = _rankInitScale.ToString("R", inv);
+        m["FeatureEmbeddingDimension"] = _featureEmbeddingDimension.ToString(inv);
+        m["MemberOutputs"] = _earlierLayout ? "Shared" : "Separate";
         return m;
     }
 }

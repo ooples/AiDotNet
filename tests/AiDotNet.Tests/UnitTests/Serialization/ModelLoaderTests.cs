@@ -298,12 +298,42 @@ public class ModelLoaderTests
     [InlineData("ClaudeVision`1", "AnthropicChatClient")]
     [InlineData("AiDotNet.VisionLanguage.Proprietary.GeminiVision`1[[System.Double]]", "GeminiChatClient")]
     [InlineData("GrokVision", "OpenAIChatClient")]
+    [InlineData("FTTransformerClassifier`1", "FTTransformerNetwork")]
+    [InlineData("AutoIntRegression`1", "AutoIntNetwork")]
+    [InlineData("GANDALFClassifier`1", "GANDALFNetwork")]
     public void ARemovedModel_IsNamedWithItsReplacement(string savedName, string replacement)
     {
         string? advice = RemovedModels.Advice(savedName);
 
         Assert.Contains(replacement, advice);
         Assert.Contains("trained again", advice);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task LoadFromBytes_FileOfARemovedModel_NamesTheReplacement()
+    {
+        await Task.Yield();
+        // The class is gone, so the file is written under a name of the same length and renamed afterwards.
+        byte[] file = ModelFileHeader.WrapWithHeader(
+            new byte[] { 1, 2 }, new XANDALFClassifier(), new[] { 4 }, new[] { 1 }, SerializationFormat.Binary);
+        byte[] written = System.Text.Encoding.UTF8.GetBytes(nameof(XANDALFClassifier));
+        int renamed = 0;
+        for (int i = 0; i + written.Length <= file.Length; i++)
+        {
+            if (!file.AsSpan(i, written.Length).SequenceEqual(written)) continue;
+            file[i] = (byte)'G';
+            renamed++;
+        }
+        Assert.True(renamed > 0);
+
+        var error = Assert.Throws<InvalidOperationException>(() => ModelLoader.LoadFromBytes<double>(file));
+
+        Assert.Contains("GANDALFNetwork<T>", error.Message);
+        Assert.Contains("trained again", error.Message);
+    }
+
+    private sealed class XANDALFClassifier : StubModelSerializer
+    {
     }
 
     [Theory]
