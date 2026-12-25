@@ -112,6 +112,7 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.TextToSpeech.VoiceCloning.Chatterbox<T> && option == "Watermark" ? "chatterbox-published-perth"
             : network is AiDotNet.TextToSpeech.TtsModelBase<T> && option is "TextCleaner" or "UsePronunciationDictionary" ? "tts-text-ids"
             : network is AiDotNet.TextToSpeech.Classic.FastSpeech<T> && option == "DurationScale" ? "fastspeech-duration-scale"
+            : network is AiDotNet.PointCloud.Models.PointNetPlusPlus<T> && option == "DropoutRate" ? "pointnetpp-dropout"
             : network is AiDotNet.TextToSpeech.MultiModal.LlamaOmni<T> && option == "LearningRate" ? "llama-omni-text-stage"
             : network is AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T> && option == "LearningRate" ? "concerto-pretraining"
             : network is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech<T> && option == "AddBlank" ? "natural-phoneme-frontend"
@@ -217,6 +218,7 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.VisionLanguage.Grounding.GLaMM<T> && option == "TokenizerPieces" ? "glamm-unloaded-tokenizer"
             : network is AiDotNet.VisionLanguage.ThreeD.PointLLM<T> && option == "VocabSize" ? "pointllm-unloaded-tokenizer"
             : network is AiDotNet.VisionLanguage.ThreeD.PointLLM<T> && option == "MaxGenerationLength" ? "pointllm-answer"
+            : network is AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<T> && option is "MaxGenerationLength" or "MaxSequenceLength" or "MaxVisualTokens" ? "llava-next-" + option
             : network is AiDotNet.TextToSpeech.Latest.IndexTTS2<T> && option is "EmotionGroupSizes" or "EmotionMode" ? "index-emotion-table"
             : network is AiDotNet.TextToSpeech.Latest.IndexTTS2<T> && option == "LatentFusionProbability" ? "index-latent-fusion"
             : network is AiDotNet.TextToSpeech.Latest.IndexTTS2<T> && IsIndexFlowOption(option) ? "index-semantic-to-mel"
@@ -1523,6 +1525,13 @@ internal static class OptionSensitivityFixtureSetup
             return OptionSensitivityHarness.Combine(fingerprint,
                 OptionSensitivityHarness.Fingerprint(trimmed.Select(value => ops.ToDouble(value))));
         }
+        if (network is AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<T> llavaNext && option is "MaxGenerationLength" or "MaxSequenceLength")
+        {
+            // Both bound the written answer: one directly, the other by the room the prompt leaves in the context.
+            var answer = llavaNext.AnswerAlternatives(new[] { input }, "What is this?", 1)[0];
+            return OptionSensitivityHarness.Combine(fingerprint,
+                OptionSensitivityHarness.Fingerprint(answer.Tokens.Select(token => (double)token.Id).Append(answer.TokenCount)));
+        }
         if (network is AiDotNet.VisionLanguage.ThreeD.PointLLM<T> pointLlm && option == "MaxGenerationLength")
         {
             // Predict encodes the cloud. MaxGenerationLength bounds the number of decoding rows.
@@ -2682,6 +2691,21 @@ internal static class OptionSensitivityFixtureSetup
             concertoOptions.IntraModalUpcastLevel = Math.Min(concertoOptions.IntraModalUpcastLevel, concertoOptions.EncoderChannels.Length - 1);
             concertoOptions.CrossModalUpcastLevel = Math.Min(concertoOptions.CrossModalUpcastLevel, concertoOptions.EncoderChannels.Length - 1);
         }
+        if (options is AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions llavaNextOptions)
+        {
+            // The fixture's image needs exactly 52 visual tokens at its best resolution; one fewer selects the next.
+            if (option == "MaxVisualTokens") llavaNextOptions.MaxVisualTokens = 52;
+            if (option is "MaxGenerationLength" or "MaxSequenceLength")
+            {
+                llavaNextOptions.Tokenizer = new AiDotNet.Tests.VisionLanguage.VisualChatReference.CharacterPieces(
+                    new[] { "<unk>", "<s>", "</s>", "<image>", "\n" }, "</s>");
+                llavaNextOptions.VocabSize = 100;
+                if (option == "MaxGenerationLength") llavaNextOptions.MaxGenerationLength = 8;
+            }
+        }
+        // The fixture trains without dropout, which leaves its rate nothing to act on.
+        if (options is AiDotNet.Models.Options.PointNetPlusPlusOptions pointNet && option == "DropoutRate")
+            pointNet.UseDropout = true;
         if (options is AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions omniOptions)
         {
             // The CTC weight scales the speech loss only in the release's joint stage; top-p applies only when sampling.
@@ -3178,7 +3202,7 @@ internal static class OptionSensitivityFixtureSetup
     /// <returns>Whether any field was emptied.</returns>
     internal static bool UseConstructorDefaults(object model)
     {
-        var parameters = model.GetType().GetConstructors().SelectMany(constructor => constructor.GetParameters()).ToArray();
+        var constructors = model.GetType().GetConstructors().Select(constructor => constructor.GetParameters()).ToArray();
         bool emptied = false;
         for (var type = model.GetType(); type is not null; type = type.BaseType)
         {
@@ -3188,8 +3212,12 @@ internal static class OptionSensitivityFixtureSetup
                 if (!field.FieldType.IsInterface
                     || !(field.FieldType.Name.StartsWith("IGradientBasedOptimizer", StringComparison.Ordinal)
                         || field.FieldType.Name.StartsWith("ILossFunction", StringComparison.Ordinal))) continue;
-                var accepting = parameters.Where(parameter => parameter.ParameterType == field.FieldType).ToArray();
-                if (!accepting.Any(parameter => parameter.IsOptional)) continue;
+                var accepting = constructors.Where(parameters => parameters.Any(parameter => parameter.ParameterType == field.FieldType)).ToArray();
+                // APNet2 has no optional parameter for it, but an overload with only the options.
+                if (accepting.Length == 0
+                    || !accepting.Any(parameters => parameters.Any(parameter => parameter.ParameterType == field.FieldType && parameter.IsOptional))
+                    && !constructors.Except(accepting).Any(parameters => parameters.Any(parameter =>
+                        typeof(AiDotNet.Models.Options.ModelOptions).IsAssignableFrom(parameter.ParameterType)))) continue;
                 if (field.GetValue(model) is null) continue;
                 field.SetValue(model, null);
                 emptied = true;
@@ -3201,6 +3229,9 @@ internal static class OptionSensitivityFixtureSetup
 
     internal static void Prepare<T>(INeuralNetworkModel<T> network)
     {
+        // The rebuild copies the constructor's arguments, not a file loaded afterwards.
+        if (network is AiDotNet.TextToSpeech.CodecBased.OrpheusTTS<T> orpheusText)
+            AiDotNet.Tests.TextToSpeech.SmallLlamaTokenizer.Load(orpheusText);
         if (network is AiDotNet.TextToSpeech.EndToEnd.VITS<T> or AiDotNet.TextToSpeech.EndToEnd.Piper<T>
             or AiDotNet.TextToSpeech.EndToEnd.VITS2<T>
             && ((AiDotNet.TextToSpeech.TtsModelBase<T>)network).GetOptions() is AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions vits

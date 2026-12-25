@@ -242,17 +242,21 @@ internal static class PaperOptimizerFactory
         {
             if (optionsType.GetConstructor(Type.EmptyTypes) is null) return (null, null);
             object bare = Activator.CreateInstance(optionsType)!;
-            return (ReadNumber(bare, nameof(IModelTrainingDefaults.LearningRate)), ReadNumber(bare, nameof(IModelTrainingDefaults.WeightDecay)));
+            return TrainingNumbers(bare);
         });
+        var configured = TrainingNumbers(options);
 
-        double? Changed(string name, double? start, bool positive)
-            => start is { } value && ReadNumber(options, name) is { } current && !current.Equals(value)
-                ? Valid(current, name, positive)
-                : null;
+        static double? Changed(string name, double? start, double? now, bool positive)
+            => start is { } value && now is { } current && !current.Equals(value) ? Valid(current, name, positive) : null;
 
-        return (Changed(nameof(IModelTrainingDefaults.LearningRate), initial.LearningRate, positive: true),
-            Changed(nameof(IModelTrainingDefaults.WeightDecay), initial.WeightDecay, positive: false));
+        return (Changed(nameof(IModelTrainingDefaults.LearningRate), initial.LearningRate, configured.LearningRate, positive: true),
+            Changed(nameof(IModelTrainingDefaults.WeightDecay), initial.WeightDecay, configured.WeightDecay, positive: false));
     }
+
+    private static (double? LearningRate, double? WeightDecay) TrainingNumbers(object options)
+        => options is IConfiguredTrainingOptions typed
+            ? (typed.LearningRate, typed.WeightDecay)
+            : (ReadNumber(options, nameof(IModelTrainingDefaults.LearningRate)), ReadNumber(options, nameof(IModelTrainingDefaults.WeightDecay)));
 
     private static double? ReadNumber(object options, string name)
         => options.GetType().GetProperties().FirstOrDefault(property => property.Name == name
