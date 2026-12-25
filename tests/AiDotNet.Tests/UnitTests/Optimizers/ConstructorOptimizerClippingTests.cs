@@ -232,6 +232,7 @@ public sealed class ConstructorOptimizerClippingTests : IDisposable
                 {
                     EmbeddingDimension = 6, HiddenDimension = 8, NumLSTMLayers = 1, NumLabels = 5, MaxSequenceLength = 8,
                     LabelNames = new[] { "O", "A", "B", "C", "D" }, DropoutRate = 0.0, UseCRF = useCrf, LearningRate = LearningRate,
+                    Seed = 7, // The size of the gradient depends on the starting weights.
                 });
             var tokens = new Tensor<double>(new[] { 8, 6 });
             var labels = new Tensor<double>(new[] { 8 });
