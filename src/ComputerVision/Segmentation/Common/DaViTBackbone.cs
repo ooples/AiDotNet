@@ -86,7 +86,8 @@ internal sealed record DaViTConfiguration
 /// </remarks>
 internal sealed class DaViTBackbone<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Random _random;
 
     /// <summary>A spatial or channel block: its depthwise position convolutions, pre-norms, attention and MLP.</summary>
@@ -99,7 +100,7 @@ internal sealed class DaViTBackbone<T>
     /// <summary>Builds the backbone; its layers are added through <paramref name="add"/>.</summary>
     internal DaViTBackbone(IEngine engine, Func<LayerBase<T>, LayerBase<T>> add, DaViTConfiguration configuration, Random random)
     {
-        _engine = engine ?? throw new ArgumentNullException(nameof(engine));
+        _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         if (add is null) throw new ArgumentNullException(nameof(add));
         var c = Configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         _random = random ?? throw new ArgumentNullException(nameof(random));

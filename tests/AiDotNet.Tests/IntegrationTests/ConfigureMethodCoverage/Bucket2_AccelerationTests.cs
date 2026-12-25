@@ -46,7 +46,9 @@ public class Bucket2_AccelerationTests : ConfigureMethodTestBase
     [Trait("category", "integration-configure-method")]
     public async Task ConfigureMixedPrecision_Default_RetainsAccuracy()
     {
-        var (features, labels) = MakeMemorizationSet();
+        // Several rows per class: the build holds rows out and returns the epoch that predicts those best, so with one
+        // row per class it would be scored on classes it never trained on.
+        var (features, labels) = MakeMemorizationSet(batchSize: 5 * CanaryVocab);
         var loader = MakeCanaryLoader(features, labels);
 
         // Baseline arm: direct train without ConfigureMixedPrecision so we
@@ -201,7 +203,9 @@ public class Bucket2_AccelerationTests : ConfigureMethodTestBase
     [Trait("category", "integration-configure-method")]
     public async Task ConfigureMemoryManagement_GradientCheckpointing_RetainsAccuracy()
     {
-        var (features, labels) = MakeMemorizationSet();
+        // Several rows per class: the build holds rows out and returns the epoch that predicts those best, so with one
+        // row per class it would be scored on classes it never trained on.
+        var (features, labels) = MakeMemorizationSet(batchSize: 5 * CanaryVocab);
         var loader = MakeCanaryLoader(features, labels);
 
         // Baseline: direct-train no-checkpointing reference top-1.

@@ -105,6 +105,9 @@ public partial class CSM<T> : TtsModelBase<T>, ICodecTts<T>
     private BiasFreeLinearLayer<T>[] _audioHeads = Array.Empty<BiasFreeLinearLayer<T>>();
     private Mimi<T>? _mimi;
     private SilentCipherNetwork<T>? _watermarker;
+    private ByteLevelBpeTokenizer? _tokenizer;
+    // The loaded tokenizer.json, saved with the model.
+    private string? _tokenizerJson;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
 
     private readonly List<LayerBase<T>> _modelLayers = new();
@@ -201,7 +204,8 @@ public partial class CSM<T> : TtsModelBase<T>, ICodecTts<T>
     /// <remarks>CSM trains on a recording (24 kHz) or its Mimi codes (<see cref="TtsTrainingSample{T}.CodecTokens"/>,
     /// <c>[frames, 32]</c> as <see cref="EncodeToTokens"/> gives them) with its transcript as text token ids
     /// (<see cref="TtsTrainingSample{T}.Tokens"/>) or <see cref="TtsTrainingSample{T}.Text"/>; the speaker is
-    /// <see cref="TtsTrainingSample{T}.SpeakerId"/> (0 when unset).</remarks>
+    /// <see cref="TtsTrainingSample{T}.SpeakerId"/> (0 when unset). Without a tokenizer, provide one complete
+    /// turn in Tokens as described on PredictCore. The encoded tag supplies the speaker in that case.</remarks>
     protected override TtsSupervision RequiredSupervision => TtsSupervision.CodecTokens;
 
     /// <inheritdoc />
@@ -222,8 +226,30 @@ public partial class CSM<T> : TtsModelBase<T>, ICodecTts<T>
     internal IReadOnlyList<LayerBase<T>> ModelLayers => _modelLayers;
     internal IReadOnlyList<LayerBase<T>> CodecLayers => _codecLayers;
 
-    /// <summary>Llama 3's tokenizer, as the release loads it (<c>meta-llama/Llama-3.2-1B</c>).</summary>
-    internal static ByteLevelBpeTokenizer Tokenizer => Llama3Tokenizers.Base;
+    /// <summary>Llama 3's tokenizer (<c>meta-llama/Llama-3.2-1B</c>), read by <see cref="LoadTokenizer"/>.</summary>
+    internal ByteLevelBpeTokenizer Tokenizer
+    {
+        get
+        {
+            if (_tokenizerJson is null) throw Llama3Tokenizers.NotLoaded("CSM", "meta-llama/Llama-3.2-1B", ", or pass a complete turn (BOS, the joint encoding of [speaker]text, EOS) to Predict");
+            // A restored model holds the text only; it is read on first use.
+            return _tokenizer is not null && ReferenceEquals(_tokenizer.Json, _tokenizerJson) ? _tokenizer : _tokenizer = ByteLevelBpeTokenizer.FromJson(_tokenizerJson);
+        }
+    }
+
+    /// <summary>Reads the language model's tokenizer from the release's Hugging Face <c>tokenizer.json</c>. It is saved and
+    /// cloned with the model.</summary>
+    public void LoadTokenizer(string path)
+    {
+        var tokenizer = ByteLevelBpeTokenizer.FromJson(File.ReadAllText(path));
+        if (tokenizer.VocabularySize > _options.VocabSize)
+            throw new InvalidDataException($"The tokenizer has {tokenizer.VocabularySize} tokens; the model's vocabulary is {_options.VocabSize}.");
+        if (!Llama3Tokenizers.Places(tokenizer, "<|begin_of_text|>", BeginOfText)
+            || !Llama3Tokenizers.Places(tokenizer, "<|end_of_text|>", EndOfText))
+            throw new InvalidDataException("The tokenizer does not place CSM's tokens where the model expects them.");
+        _tokenizerJson = tokenizer.Json;
+        _tokenizer = tokenizer;
+    }
 
     internal MimiConfiguration MimiConfiguration() => new()
     {
@@ -312,8 +338,25 @@ public partial class CSM<T> : TtsModelBase<T>, ICodecTts<T>
 
     /// <summary>The text frames of a turn: "[speaker]text" between Llama 3's begin and end of text (the release's
     /// <c>TemplateProcessing</c>), one token a frame.</summary>
-    internal static List<CsmFrame> TextFrames(string text, int speaker) =>
+    internal List<CsmFrame> TextFrames(string text, int speaker) =>
         new[] { BeginOfText }.Concat(Tokenizer.Encode($"[{speaker}]{text}")).Append(EndOfText).Select(id => new CsmFrame(id, null)).ToList();
+
+    /// <summary>Standalone ids need the tokenizer to join the text and its speaker tag. Without it, pass
+    /// a complete turn: BOS, the joint encoding of "[speaker]text", then EOS. The embedded tag sets the speaker.</summary>
+    internal List<CsmFrame> TextFrames(IReadOnlyList<int> ids, int speaker)
+    {
+        if (_tokenizerJson is not null) return TextFrames(Tokenizer.Decode(ids, skipSpecial: true), speaker);
+
+        // Separately encoded pieces are unsafe: the closing bracket and a leading newline
+        // form a single token. The caller must encode the whole turn in one operation.
+        if (ids.Count < 3 || ids[0] != BeginOfText || ids[ids.Count - 1] != EndOfText)
+            throw Llama3Tokenizers.NotLoaded("CSM", "meta-llama/Llama-3.2-1B",
+                $", or pass a complete turn: {BeginOfText}, the joint Llama 3 encoding of [speaker]text, then {EndOfText}");
+        for (int i = 1; i < ids.Count - 1; i++)
+            if (ids[i] < 0 || ids[i] >= BeginOfText)
+                throw new ArgumentException("A framed CSM turn must contain only ordinary Llama 3 text tokens between BOS and EOS.", nameof(ids));
+        return ids.Select(id => new CsmFrame(id, null)).ToList();
+    }
 
     /// <summary>The audio frames of codes <c>[frames, codebooks]</c> and the frame of zeros that ends them.</summary>
     internal static List<CsmFrame> AudioFrames(int[,] codes)

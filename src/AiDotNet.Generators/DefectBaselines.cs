@@ -149,7 +149,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Audio.StableAudio.StableAudioModel<T>",
             "global::AiDotNet.Audio.VoiceActivity.QuailVad<T>",
             "global::AiDotNet.Audio.VoiceActivity.SileroVad<T>",
-            "global::AiDotNet.Audio.Whisper.WhisperModel<T>",
             "global::AiDotNet.AutoML.AutoMLEnsembleModel<T>",
             "global::AiDotNet.AutoML.BayesianOptimizationAutoML<T, TInput, TOutput>",
             "global::AiDotNet.AutoML.DiffusionAutoML<T>",

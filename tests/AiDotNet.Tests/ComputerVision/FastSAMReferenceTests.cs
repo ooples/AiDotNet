@@ -17,8 +17,8 @@ namespace AiDotNet.Tests.ComputerVision;
 /// yolov8s-seg and yolov8x-seg with one class; every state-dict tensor is filled from the YOLO reference tests' formula
 /// on both sides, and the float64 forward pass must reproduce the Segment head's decoded predictions, the prototypes and
 /// the parameter count. On FastSAM-s's output, everything mode must reproduce ultralytics' FastSAMPredictor (NMS, masks
-/// at the image size, empty masks dropped, boxes moved onto the border and onto the whole image) mask for mask, and the
-/// box and point prompts must select the masks <c>FastSAMPredictor.prompt</c> selects.
+/// at the image size, empty masks dropped) mask for mask, except that boxes near the border stay where the network puts
+/// them; the box and point prompts must select the masks <c>FastSAMPredictor.prompt</c> selects.
 /// </summary>
 public class FastSAMReferenceTests
 {
@@ -147,12 +147,15 @@ public class FastSAMReferenceTests
     public void EverythingMode_MatchesFastSAMPredictor()
     {
         var (model, predictor, image) = Predictor();
-        var boxes = Values(predictor.GetProperty("boxes"));
+        var boxes = Values(predictor.GetProperty("unsnapped_boxes"));
         var confidences = Values(predictor.GetProperty("confidences"));
         int size = image.Shape[2], pixels = size * size;
 
         var all = model.SegmentAll(image);
         Assert.Equal(confidences.Length, all.Instances.Count);
+        Assert.Equal(4 * confidences.Length, boxes.Length);
+        // The corpus must exercise the boundary adjustment we intend to detect.
+        Assert.NotEqual(Values(predictor.GetProperty("boxes")), boxes);
         for (int i = 0; i < confidences.Length; i++)
         {
             var instance = all.Instances[i];
@@ -204,12 +207,27 @@ public class FastSAMReferenceTests
         {
             var rows = prompt.GetProperty("points").EnumerateArray().Select(Values).ToArray();
             var labels = Values(prompt.GetProperty("labels"));
+            if (labels.All(v => v == 0)) continue;   // PromptsWithoutAnAnswer_GiveAClearError
             var result = model.SegmentFromPoints(
                 new Tensor<double>(new[] { rows.Length, 2 }, new Vector<double>(rows.SelectMany(r => r).ToArray())),
                 new Tensor<double>(new[] { labels.Length }, new Vector<double>(labels)));
             AssertSelection(predictor, Ints(prompt.GetProperty("selected")), result, size * size,
                 $"points {string.Join(" ", rows.Select(r => $"[{string.Join(", ", r)}]"))} labels [{string.Join(", ", labels)}]");
         }
+    }
+
+    [Fact]
+    public void PromptsWithoutAnAnswer_GiveAClearError()
+    {
+        var (model, _, image) = Predictor();
+        model.SetImage(image);
+        var background = Assert.Throws<NotSupportedException>(() => model.SegmentFromPoints(
+            new Tensor<double>(new[] { 1, 2 }, new Vector<double>(new[] { 60.0, 80.0 })), new Tensor<double>(new[] { 1 })));
+        Assert.Contains("foreground point", background.Message);
+        // A box without area holds no mask pixel.
+        var empty = Assert.Throws<NotSupportedException>(() => model.SegmentFromBox(
+            new Tensor<double>(new[] { 4 }, new Vector<double>(new[] { 60.0, 80.0, 60.0, 80.0 }))));
+        Assert.Contains("no mask that overlaps", empty.Message);
     }
 
     [Fact]

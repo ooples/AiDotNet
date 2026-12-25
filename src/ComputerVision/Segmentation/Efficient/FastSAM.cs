@@ -36,24 +36,25 @@ namespace AiDotNet.ComputerVision.Segmentation.Efficient;
 /// <c>FastSAMPredictor</c>: the boxes above <see cref="FastSAMOptions.ConfidenceThreshold"/>, non-maximum suppression
 /// at <see cref="FastSAMOptions.IouThreshold"/>, at most <see cref="FastSAMOptions.MaxDetections"/> masks, each
 /// <c>sigmoid(coefficients · prototypes) &gt; 0.5</c> upsampled to the image and cropped to its box (empty masks are
-/// dropped). Box sides within 20 pixels of the image border are then moved onto it, and a box whose IoU with the whole
-/// image exceeds 0.9 becomes the whole image.
+/// dropped). The boxes are the network's own; FastSAMPredictor also adjusts boxes near the image border, which this
+/// version does not do.
 /// </para>
 /// <para>
 /// <b>Prompts</b> select among those masks as <c>FastSAMPredictor.prompt</c> does. A box prompt picks, per box, the
 /// mask with the highest IoU between the box and the mask (the box area plus the mask area, less the mask pixels
 /// inside the box, as the union). Point prompts pick the masks that contain a foreground point and no background
-/// point (all masks free of the background points when every point is background). The result holds the selected
-/// masks in confidence order. FastSAM has no mask prompt; its text prompt needs CLIP, which this class does not
-/// carry.
+/// point. The result holds the selected masks in confidence order. Points that are all background, and a box that no
+/// mask reaches, throw a <see cref="NotSupportedException"/> in this version. FastSAM has no mask prompt; its text
+/// prompt needs CLIP, which this class does not carry.
 /// </para>
 /// <para>
 /// The network runs at the image's own size, padded at the bottom and right to multiples of 32; the paper resizes
 /// images so that the long side is 1024 first, which is the default input geometry.
 /// </para>
 /// <para>
-/// <b>Training:</b> <see cref="TrainInstances"/> trains with ultralytics' segmentation loss (<c>v8SegmentationLoss</c>)
-/// with every object as class 0, as FastSAM was trained on SA-1B.
+/// <b>Training:</b> <see cref="TrainInstances"/> is not available in this version and throws a
+/// <see cref="NotSupportedException"/>. <c>Train</c> fits the prediction tensor to a target of the same shape
+/// with the configured loss.
 /// </para>
 /// <para>
 /// <b>Reference:</b> Zhao et al., "Fast Segment Anything", arXiv 2306.12156 (2023); CASIA-IVA-Lab/FastSAM;
@@ -83,9 +84,6 @@ namespace AiDotNet.ComputerVision.Segmentation.Efficient;
 [ResearchPaper("Fast Segment Anything", "https://arxiv.org/abs/2306.12156", Year = 2023, Authors = "Xu Zhao, Wenchao Ding, Yongqi An, Yinglong Du, Tao Yu, Min Li, Ming Tang, Jinqiao Wang")]
 public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
 {
-    // FastSAMPredictor: box sides this close to the border move onto it; a box this similar to the image becomes it.
-    private const double BorderSnap = 20.0;
-    private const double FullImageIoU = 0.9;
     private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
 
     private readonly FastSAMOptions _options;
@@ -240,6 +238,7 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
     /// <param name="input">Images <c>[B, C, H, W]</c> scaled to [0, 1], with sides that are multiples of 32.</param>
     /// <param name="targets">Per image, its objects: class, normalized box and mask over the input (an empty list for
     /// an image with none).</param>
+    /// <exception cref="NotSupportedException">The training loss is not available in this version.</exception>
     public void TrainInstances(Tensor<T> input, IReadOnlyList<IReadOnlyList<InstanceSegmentationTrainingTarget<T>>> targets)
     {
         if (!_useNativeMode) throw new InvalidOperationException("Training is not supported in ONNX mode.");
@@ -254,8 +253,7 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
 
     /// <summary>
-    /// Everything mode for one image, <c>[C, H, W]</c> or <c>[1, C, H, W]</c>: every mask the network finds, after
-    /// FastSAMPredictor's border adjustment of the boxes (see the class remarks).
+    /// Everything mode for one image, <c>[C, H, W]</c> or <c>[1, C, H, W]</c>: every mask the network finds.
     /// </summary>
     internal InstanceSegmentationResult<T> SegmentAll(Tensor<T> image)
     {
@@ -281,32 +279,7 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
                 SetTrainingMode(wasTraining);
             }
         }
-        AdjustBoxesToImageBorder(result);
         return result;
-    }
-
-    // FastSAMPredictor.finalize_results: adjust_bboxes_to_image_border writes into the result's boxes (every side
-    // within 20 pixels of its border moves onto it), then the boxes whose IoU with the whole image exceeds 0.9 become
-    // the whole image. The masks were cropped before and keep their pixels.
-    [AiDotNet.Attributes.ScalarKernel("Four box corners per detected instance, not per tensor element.")]
-    private static void AdjustBoxesToImageBorder(InstanceSegmentationResult<T> result)
-    {
-        double h = result.ImageHeight, w = result.ImageWidth;
-        foreach (var instance in result.Instances)
-        {
-            double x1 = Ops.ToDouble(instance.Box.X1), y1 = Ops.ToDouble(instance.Box.Y1);
-            double x2 = Ops.ToDouble(instance.Box.X2), y2 = Ops.ToDouble(instance.Box.Y2);
-            if (x1 < BorderSnap) x1 = 0;
-            if (y1 < BorderSnap) y1 = 0;
-            if (x2 > w - BorderSnap) x2 = w;
-            if (y2 > h - BorderSnap) y2 = h;
-            // metrics.box_iou (eps 1e-7) against [0, 0, w, h].
-            double inter = Math.Max(Math.Min(w, x2) - Math.Max(0, x1), 0) * Math.Max(Math.Min(h, y2) - Math.Max(0, y1), 0);
-            double iou = inter / (w * h + (x2 - x1) * (y2 - y1) - inter + 1e-7);
-            if (iou > FullImageIoU) (x1, y1, x2, y2) = (0, 0, w, h);
-            instance.Box = new BoundingBox<T>(Ops.FromDouble(x1), Ops.FromDouble(y1), Ops.FromDouble(x2),
-                Ops.FromDouble(y2), BoundingBoxFormat.XYXY);
-        }
     }
 
     /// <summary>
@@ -351,11 +324,12 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
 
     /// <summary>
     /// The masks selected by point prompts, as <c>FastSAMPredictor.prompt</c> selects them: the masks containing a
-    /// foreground point and no background point; when every point is background, all masks containing none of them.
+    /// foreground point and no background point.
     /// </summary>
     /// <param name="points">Pixel coordinates <c>[N, 2]</c> (or <c>[2]</c>) as (x, y); fractions are truncated and the
     /// coordinates clipped to the image.</param>
     /// <param name="labels">Per point, 1 for foreground and 0 for background (<c>[N]</c>).</param>
+    /// <exception cref="NotSupportedException">No point is a foreground point.</exception>
     public override PromptedSegmentationResult<T> SegmentFromPoints(Tensor<T> points, Tensor<T> labels)
     {
         if (points is null) throw new ArgumentNullException(nameof(points));
@@ -368,13 +342,16 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
         var pixels = coords.Select(p => (X: Clamp((long)p[0], width - 1), Y: Clamp((long)p[1], height - 1))).ToArray();
         // torch.as_tensor(labels, dtype=torch.int32): fractions truncate; a label is foreground when it is 1.
         var label = labels.Contiguous().Cast<double>().ToArray().Select(v => (int)v).ToArray();
-        bool allBackground = label.Sum() == 0;
+        if (!label.Contains(1))
+            throw new NotSupportedException(
+                "FastSAM cannot select masks from background points alone in this version of AiDotNet. Add at least one "
+                + "foreground point (label 1), or pick among the masks of SegmentEverything.");
         var selected = new List<int>();
         for (int m = 0; m < masks.Length; m++)
         {
             var mask = masks[m];
             bool In(int i) => mask.Contains(pixels[i].X, pixels[i].Y);
-            bool keep = allBackground || Enumerable.Range(0, pixels.Length).Any(i => label[i] == 1 && In(i));
+            bool keep = Enumerable.Range(0, pixels.Length).Any(i => label[i] == 1 && In(i));
             if (keep && !Enumerable.Range(0, pixels.Length).Any(i => label[i] == 0 && In(i))) selected.Add(m);
         }
         return Select(result, selected);
@@ -382,10 +359,11 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
 
     /// <summary>
     /// The masks selected by box prompts, as <c>FastSAMPredictor.prompt</c> selects them: per box, the mask with the
-    /// highest IoU between the box and the mask (a box that no mask reaches selects none).
+    /// highest IoU between the box and the mask.
     /// </summary>
     /// <param name="box">Boxes <c>[4]</c> or <c>[N, 4]</c> as (x1, y1, x2, y2) in pixels; fractions are truncated and the
     /// boxes clipped to the image.</param>
+    /// <exception cref="NotSupportedException">No mask overlaps one of the boxes.</exception>
     public override PromptedSegmentationResult<T> SegmentFromBox(Tensor<T> box)
     {
         if (box is null) throw new ArgumentNullException(nameof(box));
@@ -400,21 +378,21 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
             int x2 = Clamp((long)b[2], width), y2 = Clamp((long)b[3], height);
             double boxArea = (double)(y2 - y1) * (x2 - x1);
             int best = -1;
-            double bestIoU = double.NegativeInfinity;
-            bool reached = false;
+            double bestIoU = 0;
             for (int m = 0; m < count; m++)
             {
                 double inside = masks[m].CountIn(x1, y1, x2, y2);
-                reached |= inside > 0;
-                // torch.argmax keeps the first of equal values; a NaN (an empty box and mask) is the maximum.
+                if (inside <= 0) continue;
+                // The first of equal values is kept.
                 double iou = inside / (boxArea + masks[m].Area - inside);
-                if (best < 0 || iou > bestIoU || (double.IsNaN(iou) && !double.IsNaN(bestIoU)))
-                {
-                    best = m;
-                    bestIoU = iou;
-                }
+                if (best < 0 || iou > bestIoU) (best, bestIoU) = (m, iou);
             }
-            if (reached && best >= 0) selected.Add(best);
+            if (count == 0) continue;
+            if (best < 0)
+                throw new NotSupportedException(
+                    $"FastSAM found no mask that overlaps the box ({x1}, {y1}, {x2}, {y2}), and this version of AiDotNet cannot "
+                    + "answer such a box prompt. Move or enlarge the box, or pick among the masks of SegmentEverything.");
+            selected.Add(best);
         }
         return Select(result, selected.OrderBy(i => i).ToList());
     }

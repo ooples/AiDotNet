@@ -12,7 +12,8 @@ namespace AiDotNet.TextToSpeech.StyleEmotion;
 internal sealed class StyleTtsFrontEnd<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly StyleTtsBaseOptions _options;
     private CenteredComplexStft<T>? _stft;
     private Tensor<T>? _melBasis;
@@ -20,7 +21,7 @@ internal sealed class StyleTtsFrontEnd<T>
 
     public StyleTtsFrontEnd(IEngine engine, StyleTtsBaseOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         if (options.MelFilterSampleRate <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), $"{nameof(options.MelFilterSampleRate)} must be positive.");
@@ -63,7 +64,7 @@ internal sealed class StyleTtsFrontEnd<T>
     {
         if (audio is null) throw new ArgumentNullException(nameof(audio));
         var o = _options;
-        _stft ??= new CenteredComplexStft<T>(_engine, o.FftSize, o.HopSize, o.WindowLength);
+        _stft ??= new CenteredComplexStft<T>(_constructionEngine, o.FftSize, o.HopSize, o.WindowLength);
         // Loading a file can change the rate after the filters were made.
         if (_melBasis is null || _melBasisRate != o.MelFilterSampleRate)
         {

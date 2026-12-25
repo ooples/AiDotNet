@@ -2893,7 +2893,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var draft = CreateFoldOptimizer(model, configured);
         ApplyTrialHyperparameters(draft.GetOptions(), values);
         var searched = ReferenceEquals(draft, configured) ? configured : CreateFoldOptimizer(model, draft);
-        searched.Reset();
+        if (searched is OptimizerBase<T, TInput, TOutput> restarted) restarted.RestartWithItsOptions();
+        else searched.Reset();
         searched.SetModel(model);
         if (!ReferenceEquals(searched, configured) && searched is OptimizerBase<T, TInput, TOutput> own
             && configured is OptimizerBase<T, TInput, TOutput> { DataParallel: { } processes })
@@ -5927,11 +5928,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <param name="dataX">The partition's input features.</param>
     /// <param name="dataY">The partition's target values.</param>
     /// <param name="featureCount">The number of input features, used for the error and prediction statistics.</param>
-    /// <returns>The populated dataset result, or <c>null</c> if the partition is empty or its predictions and targets differ in number.</returns>
+    /// <returns>The populated dataset result, or <c>null</c> if the partition is empty, its inputs are training-only,
+    /// or its predictions and targets differ in number.</returns>
     private OptimizationResult<T, TInput, TOutput>.DatasetResult? BuildDirectBranchDatasetResult(
         IFullModel<T, TInput, TOutput> model, TInput dataX, TOutput dataY, int featureCount)
     {
-        if (!HasRows(dataX))
+        if (!HasRows(dataX) || model is ITrainingInputContract { TrainsOnPredictInputs: false })
         {
             return null;
         }
@@ -6662,6 +6664,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
             else
             {
+                // One row leaves nothing to validate or test on, and a direct fit through it would be reported as trained.
+                if (fitsInTrain && preparedX is Matrix<T> { Rows: 1 })
+                    throw new InvalidOperationException(
+                        "The data has only 1 sample, which cannot be split into training and test data. Provide at least 2 samples, "
+                        + "or call Train on the model itself to fit it without an evaluation.");
+
                 // Family-aware DEFAULT: forecast-horizon models get a purged/embargoed chronological split
                 // (gap sized from the horizon so labels never straddle a boundary); i.i.d. families get the
                 // shuffled stratified split (embargo is a no-op when shuffling).
@@ -7043,14 +7051,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             return Score(trialError);
                         }
 
-                        // Survival trials use 1 minus concordance. Score also handles searches that maximize.
-                        if ((trialResult.ValidationResult.SurvivalStats?.ConcordanceIndex is not null
-                            ? trialResult.ValidationResult.SurvivalStats
-                            : trialResult.TrainingResult.SurvivalStats) is { } survivalScores)
-                        {
-                            return Score(numOps.FromDouble(survivalScores.Loss));
-                        }
-
+                        // The validation error, or the training error without validation rows. Neither is a failed trial.
                         return Score(TrialError(trialResult, XVal, yVal, XTrain, yTrain, convertedX.Columns));
                     }
                     finally
@@ -7112,8 +7113,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
                 }
 
-                // The final training uses the winning values. The configured optimizer gets them too, because the rest of
-                // the build reads its options.
+                // The configured optimizer itself does the final training with the winning values, as it does without a
+                // search. A copy would leave it, and a network that owns it, without the steps and moments of that training.
                 if (bestHyperparameters is not null)
                 {
                     ApplyTrialHyperparameters(finalOptimizer.GetOptions(), bestHyperparameters);

@@ -665,12 +665,12 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
 
     private const int NetworkSampleRate = 16000;
 
-    // librosa's soxr_hq resampling to the network's 16 kHz, row by row.
+    // Resampled to the network's 16 kHz, row by row.
     private Tensor<T> Resample(Tensor<T> waveform)
     {
         if (SampleRate == NetworkSampleRate) return waveform;
         int rows = waveform.Rank == 1 ? 1 : waveform.Shape[0], length = waveform.Length / rows;
-        var resampled = Enumerable.Range(0, rows).Select(r => Resampling.SoxrResampler.LibrosaResample(
+        var resampled = Enumerable.Range(0, rows).Select(r => AudioHelper<double>.ResampleSamples(
             ExtractHostAudioSamples(waveform, r * length, length), SampleRate, NetworkSampleRate)).ToArray();
         return new Tensor<double>(resampled.SelectMany(row => row).ToArray(),
             waveform.Rank == 1 ? new[] { resampled[0].Length } : new[] { rows, resampled[0].Length }).Cast<T>();

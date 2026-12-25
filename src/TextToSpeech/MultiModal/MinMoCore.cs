@@ -21,12 +21,13 @@ internal sealed class MinMoCore<T>
     private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
     private static readonly Lazy<QwenTokenizer> QwenText = new(() => new QwenTokenizer(Array.Empty<string>()));
     private const int EncoderRate = 16000;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public MinMoCore(IEngine engine, MinMoOptions options, List<LayerBase<T>> encoderLayers, List<LayerBase<T>> inputProjectorLayers,
         List<LayerBase<T>> llmLayers, List<LayerBase<T>> outputProjectorLayers, List<LayerBase<T>> duplexLayers, int seed)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Options = options;
         var o = options;
         if (o.HiddenDim % o.NumHeads != 0 || o.NumHeads % o.KeyValueHeads != 0)

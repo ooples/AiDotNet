@@ -10,7 +10,8 @@ namespace AiDotNet.TextToSpeech.VoiceCloning;
 /// target inverse flow, and speaker-conditioned VITS HiFi-GAN. Noise is an explicit input.</summary>
 internal sealed class OpenVoiceConverterCore<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _spectrogramChannels, _latent, _hidden;
     private readonly bool _zeroCondition;
     private readonly NormedConv1DLayer<T> _posteriorPre, _posteriorProjection;
@@ -27,7 +28,7 @@ internal sealed class OpenVoiceConverterCore<T>
     {
         if (spectrogramChannels <= 0 || latentChannels <= 0 || latentChannels % 2 != 0 || hiddenChannels <= 0 || speakerChannels <= 0)
             throw new ArgumentOutOfRangeException(nameof(latentChannels));
-        _engine = engine; _spectrogramChannels = spectrogramChannels; _latent = latentChannels;
+        _constructionEngine = engine; _spectrogramChannels = spectrogramChannels; _latent = latentChannels;
         _hidden = hiddenChannels; _zeroCondition = zeroCondition;
         _posteriorPre = Plain(spectrogramChannels, hiddenChannels);
         _posterior = new OpenVoiceWaveNet<T>(engine, hiddenChannels, 5, 16, speakerChannels);

@@ -60,13 +60,8 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
             return ComputeMeanDirectCpu(predicted.AsSpan(), actual.AsSpan());
         }
 
-        // Clamp predicted values into [eps, 1 - eps] to prevent log(0)
-        // (NumericalStabilityHelper.ClampProbability); SafeLog's floor is then already satisfied.
-        T eps = NumOps.FromDouble(NumericalStabilityHelper.SmallEpsilon);
-        var p = Engine.TensorClamp(predicted.AsTensor(), eps, NumOps.Subtract(NumOps.One, eps));
-
         // -Σ(actual_i * log(predicted_i)) / n
-        T sum = Engine.TensorSum(Engine.TensorMultiply(actual.AsTensor(), Engine.TensorLog(p)));
+        T sum = Engine.TensorSum(Engine.TensorMultiply(actual.AsTensor(), LogProbability(predicted.AsTensor())));
 
         return NumOps.Negate(NumOps.Divide(sum, NumOps.FromDouble(predicted.Length)));
     }
@@ -104,15 +99,22 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
             return scalar;
         }
 
-        // Clamp exactly as in CalculateLoss, so log(1) can never become positive.
-        var eps = NumOps.FromDouble(NumericalStabilityHelper.SmallEpsilon);
-        var safePred = Engine.TensorClamp(predicted, eps, NumOps.Subtract(NumOps.One, eps));
-        var logP = Engine.TensorLog(safePred);
-        var product = Engine.TensorMultiply(target, logP);
+        var product = Engine.TensorMultiply(target, LogProbability(predicted));
         var allAxes = Enumerable.Range(0, product.Shape.Length).ToArray();
         var mean = Engine.ReduceMean(product, allAxes, keepDims: false);
         return Engine.TensorNegate(mean);
     }
+
+    // log(min(p + eps, 1)): the offset keeps log(0) finite and leaves its gradient, so a class with probability 0 is still
+    // pushed up, as in PyTorch's binary_cross_entropy, while the upper bound keeps the log of 1 from becoming positive.
+    private Tensor<T> LogProbability(Tensor<T> probability)
+        => Engine.TensorLog(Engine.TensorClampMax(
+            Engine.TensorAddScalar(Engine.TensorClampMin(probability, NumOps.Zero),
+                NumOps.FromDouble(NumericalStabilityHelper.SmallEpsilon)),
+            NumOps.One));
+
+    private static double LogProbability(double probability)
+        => Math.Log(Math.Min(Math.Max(probability, 0.0) + NumericalStabilityHelper.SmallEpsilon, 1.0));
 
     private bool CanUseDirectCpu()
     {
@@ -124,19 +126,15 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
 
     private static T ComputeMeanDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> ySpan)
     {
-        const double eps = NumericalStabilityHelper.SmallEpsilon;
         int n = pSpan.Length;
         double sum = 0.0;
         if (typeof(T) == typeof(double))
         {
-            double oneMinusEps = 1.0 - eps;
             ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
             ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
             for (int i = 0; i < n; i++)
             {
-                double p = Unsafe.Add(ref pRef, i);
-                double pSafe = p < eps ? eps : (p > oneMinusEps ? oneMinusEps : p);
-                sum += Unsafe.Add(ref yRef, i) * Math.Log(pSafe);
+                sum += Unsafe.Add(ref yRef, i) * LogProbability(Unsafe.Add(ref pRef, i));
             }
 
             double res = -(sum / n);
@@ -144,15 +142,11 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
         }
         else
         {
-            float epsF = (float)eps;
-            float oneMinusEpsF = 1.0f - epsF;
             ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
             ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
             for (int i = 0; i < n; i++)
             {
-                float p = Unsafe.Add(ref pRef, i);
-                double pSafe = p < epsF ? epsF : (p > oneMinusEpsF ? oneMinusEpsF : p);
-                sum += Unsafe.Add(ref yRef, i) * Math.Log(pSafe);
+                sum += Unsafe.Add(ref yRef, i) * LogProbability(Unsafe.Add(ref pRef, i));
             }
 
             float res = (float)(-(sum / n));

@@ -70,6 +70,11 @@ namespace AiDotNet.Regression;
 [ResearchPaper("DeepSurv: Personalized Treatment Recommender System Using a Cox Proportional Hazards Deep Neural Network", "https://doi.org/10.1186/s12874-018-0482-1", Year = 2018, Authors = "Jared L. Katzman, Uri Shaham, Alexander Cloninger, Jonathan Bates, Tingting Jiang, Yuval Kluger")]
 public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
 {
+    /// <inheritdoc/>
+    private protected override string? EarlierVersionProblem =>
+        "Its expected survival times averaged the survival before and after every event, which is not the area under the " +
+        "survival curve.";
+
     /// <summary>
     /// Network weights for each layer.
     /// </summary>
@@ -268,7 +273,7 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
 
         _maxObservedTime = Engine.TensorMaxValue(timeTensor);
 
-        await Task.Run(() => FitNetwork(x, times, events)).ConfigureAwait(false);
+        await ParallelProcessingHelper.Run(() => FitNetwork(x, times, events)).ConfigureAwait(false);
 
         ComputeBaselineHazard(x, times, events);
 
@@ -296,7 +301,7 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
     /// </remarks>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
-        return await Task.Run(() => PredictExpectedSurvivalTime(input)).ConfigureAwait(false);
+        return await ParallelProcessingHelper.Run(() => PredictExpectedSurvivalTime(input)).ConfigureAwait(false);
     }
 
     /// <summary>

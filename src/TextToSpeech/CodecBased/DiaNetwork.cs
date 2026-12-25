@@ -54,7 +54,8 @@ internal sealed class DiaCache<T>
 internal sealed class DiaNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Attention(BiasFreeLinearLayer<T> Query, BiasFreeLinearLayer<T> Key, BiasFreeLinearLayer<T> Value, BiasFreeLinearLayer<T> Output,
         int Heads, int KeyValueHeads, int HeadDim);
@@ -68,7 +69,7 @@ internal sealed class DiaNetwork<T>
 
     public DiaNetwork(IEngine engine, List<LayerBase<T>> layers, DiaConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.EncoderHeads % c.EncoderKeyValueHeads != 0 || c.DecoderHeads % c.DecoderKeyValueHeads != 0 || c.CrossHeads % c.CrossKeyValueHeads != 0)

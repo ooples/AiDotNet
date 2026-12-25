@@ -211,7 +211,7 @@ public partial class CUPS<T> : Common.PanopticSegmentationBase<T>
             throw new ArgumentException($"Instance ids must be [{h}, {w}].", nameof(instanceIds));
 
         var (gold, goldClasses, goldMasks) = InstanceTargets(semanticLabels, instanceIds);
-        var random = _trainingRandom ??= _options.Seed is int seed
+        var random = _trainingRandom ??= (_options.Seed ?? UsedSeed) is int seed
             ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed)
             : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
         // detectron2 pads the image to a multiple of 32 at the bottom and right; boxes keep their coordinates.

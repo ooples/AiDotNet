@@ -52,7 +52,8 @@ internal sealed record SonarExpressiveConfiguration
 internal sealed class SonarExpressive<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Block(LayerNormalizationLayer<T> SelfNorm, DenseLayer<T>? SelfStage, DenseLayer<T> Q, DenseLayer<T> K, DenseLayer<T> V, DenseLayer<T> O,
         LayerNormalizationLayer<T>? CrossNorm, DenseLayer<T>? CrossStage, DenseLayer<T>? CrossQ, DenseLayer<T>? CrossK, DenseLayer<T>? CrossV, DenseLayer<T>? CrossO,
@@ -67,7 +68,7 @@ internal sealed class SonarExpressive<T>
 
     public SonarExpressive(IEngine engine, List<LayerBase<T>> encoderLayers, List<LayerBase<T>> decoderLayers, SonarExpressiveConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Width % c.Heads != 0) throw new ArgumentException($"The width {c.Width} must divide into {c.Heads} heads.");

@@ -1,6 +1,5 @@
 using AiDotNet.Helpers;
 using AiDotNet.Audio.Generation;
-using AiDotNet.Audio.Resampling;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.TextToSpeech.CodecBased;
@@ -94,7 +93,7 @@ public partial class MetaVoice1B<T>
         if (sampleRate <= 0 || referenceAudio.Length == 0) throw new ArgumentException("A nonempty mono reference and valid sample rate are required.", nameof(referenceAudio));
         using var noGrad = new NoGradScope<T>();
         var values = Doubles(referenceAudio);
-        if (sampleRate != 16000) values = SoxrResampler.LibrosaResample(values, sampleRate, 16000);
+        if (sampleRate != 16000) values = AudioHelper<double>.ResampleSamples(values, sampleRate, 16000);
         values = ChatterboxVoiceEncoder<T>.TrimSilence(values, 20);
         return Engine.Reshape(_speaker.EmbedPreprocessed(FromDoubles(values)), new[] { SpeakerEmbeddingDim });
     }

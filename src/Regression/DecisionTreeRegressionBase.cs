@@ -489,6 +489,15 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        if (SavedModelFormat.IsEarlierLayout(modelData))
+        {
+            // The state block repeats the settings and importances in front of it, without the rounding of MaxFeatures.
+            AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
+            // Those versions had the soft-tree settings but predicted with hard splits whatever they were.
+            RestoreSoftSettings(new SoftTreeSettings(false, 1.0, scaled: false, default, columns: null));
+            return;
+        }
+
         SavedModelFormat.Check(modelData, GetType(), SavedFormatVersion);
         modelData = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
         using var ms = new MemoryStream(modelData);
@@ -504,11 +513,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
         int seed = reader.ReadInt32();
         Options.Seed = hasSeed ? seed : null;
         Options.SplitCriterion = (SplitCriterion)reader.ReadInt32();
-        _soft = SoftTreeSettings.Read(reader);
-        Options.UseSoftTree = _soft.Enabled;
-        Options.SoftTreeTemperature = _soft.Temperature;
-        Options.ScaleSoftTreeTemperature = _soft.Scaled;
-        Options.SoftTreeSpread = _soft.Spread;
+        RestoreSoftSettings(SoftTreeSettings.Read(reader));
         // Deserialize feature importances
         int featureCount = reader.ReadInt32();
         var importances = new T[featureCount];
@@ -519,7 +524,14 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
         FeatureImportances = new Vector<T>(importances);
     }
 
-
+    private void RestoreSoftSettings(SoftTreeSettings soft)
+    {
+        _soft = soft;
+        Options.UseSoftTree = soft.Enabled;
+        Options.SoftTreeTemperature = soft.Temperature;
+        Options.ScaleSoftTreeTemperature = soft.Scaled;
+        Options.SoftTreeSpread = soft.Spread;
+    }
 
     /// <summary>
     /// Gets the model parameters as a vector representation.
@@ -663,6 +675,10 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
         // Reconstruct the tree from the parameter vector
         int currentIndex = 1;
         ((DecisionTreeRegressionBase<T>)newModel).Root = DeserializeNodeFromVector(parameters, ref currentIndex);
+        if (currentIndex != parameters.Length)
+        {
+            throw new ArgumentException("The parameter vector does not describe one complete tree.", nameof(parameters));
+        }
 
         // Assume the feature importances are already calculated and stored in the parameters
         // or recalculate them based on the reconstructed tree
@@ -942,6 +958,11 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
     /// <returns>The reconstructed node.</returns>
     private DecisionTreeNode<T>? DeserializeNodeFromVector(Vector<T> parameters, ref int currentIndex)
     {
+        if (parameters.Length - currentIndex < 4)
+        {
+            throw new ArgumentException("A split is missing a child in the parameter vector.", nameof(parameters));
+        }
+
         // Read the node's parameters
         int featureIndex = NumOps.ToInt32(parameters[currentIndex++]);
         T splitValue = parameters[currentIndex++];

@@ -100,7 +100,8 @@ internal static class MeloOps
 internal sealed class MeloAttentionEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _hidden, _heads, _window, _kernel, _condLayer;
     private readonly double _dropout;
 
@@ -111,7 +112,7 @@ internal sealed class MeloAttentionEncoder<T>
     public MeloAttentionEncoder(IEngine engine, List<LayerBase<T>> layers, int hidden, int filter, int heads, int blocks, int kernel,
         double dropout, int speakerChannels, int window = 4, int condLayer = 2)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _hidden = hidden;
         _heads = heads;
         _window = window;
@@ -264,13 +265,14 @@ internal sealed class MeloAttentionEncoder<T>
 /// </summary>
 internal sealed class MeloDdsConv<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly double _dropout;
     private readonly List<(NormedConv1DLayer<T> Separable, LayerNormalizationLayer<T> Norm1, NormedConv1DLayer<T> Pointwise, LayerNormalizationLayer<T> Norm2)> _layers = new();
 
     public MeloDdsConv(IEngine engine, List<LayerBase<T>> layers, int channels, int kernel, int count, double dropout)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dropout = dropout;
         for (int i = 0; i < count; i++)
         {
@@ -316,14 +318,15 @@ internal sealed class MeloConvFlow<T>
 {
     private const int Bins = 10;
     private const double TailBound = 5.0;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _filters;
     private readonly NormedConv1DLayer<T> _pre, _proj;
     private readonly MeloDdsConv<T> _convs;
 
     public MeloConvFlow(IEngine engine, List<LayerBase<T>> layers, int filters, int kernel)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _filters = filters;
         _pre = MeloOps.Conv(layers, 1, filters, 1);
         _convs = new MeloDdsConv<T>(engine, layers, filters, kernel, 3, 0.0);
@@ -358,11 +361,12 @@ internal sealed class MeloConvFlow<T>
 /// <summary>VITS's <c>modules.ElementwiseAffine</c>: y = m + e^{logs}·x per channel, both zero-initialized.</summary>
 internal sealed class MeloAffine<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public MeloAffine(IEngine engine, List<LayerBase<T>> layers, int channels)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Mean = new TiedEmbeddingLayer<T>(channels, 1);
         LogScale = new TiedEmbeddingLayer<T>(channels, 1);
         Mean.Reinitialize(() => 0.0);

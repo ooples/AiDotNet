@@ -30,7 +30,8 @@ internal sealed class WhisperSpeechLayers<T>
 internal sealed class WhisperSpeechCore<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly WhisperSpeechOptions _o;
     private OpenAiWhisperTranscriber<T>? _transcriber;
 
@@ -53,7 +54,7 @@ internal sealed class WhisperSpeechCore<T>
 
     public WhisperSpeechCore(IEngine engine, WhisperSpeechOptions options, WhisperSpeechLayers<T> layers, int? seed)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _o = options;
         var o = options;
         if (double.IsNaN(o.VqCodebookDecay) || o.VqCodebookDecay is < 0 or >= 1)
@@ -128,7 +129,7 @@ internal sealed class WhisperSpeechCore<T>
     public double SemanticRate => 50.0 / _o.VqDownsample;
 
     /// <summary>The transcript tokenizer of the Whisper the semantic tokenizer trains through.</summary>
-    public OpenAiWhisperTranscriber<T> Transcriber => _transcriber ??= new OpenAiWhisperTranscriber<T>(_engine, Whisper);
+    public OpenAiWhisperTranscriber<T> Transcriber => _transcriber ??= new OpenAiWhisperTranscriber<T>(_constructionEngine, Whisper);
 
     /// <summary>A language code's row (<c>languages.to_id</c>: its index among Whisper's languages).</summary>
     public static int LanguageId(string code)

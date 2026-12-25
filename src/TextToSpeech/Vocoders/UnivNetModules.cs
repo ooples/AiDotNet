@@ -22,7 +22,8 @@ internal static class UnivNetTorchWeights
 /// weight-normalized throughout.</remarks>
 internal sealed class UnivNetKernelPredictor<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly double _slope;
     private readonly NormedConv1DLayer<T> _input;
     private readonly List<(NormedConv1DLayer<T> A, NormedConv1DLayer<T> B)> _residual = new();
@@ -32,7 +33,7 @@ internal sealed class UnivNetKernelPredictor<T>
     public UnivNetKernelPredictor(IEngine engine, List<LayerBase<T>> owned, int condChannels, int inChannels, int outChannels,
         int layers, int kernelSize, int hidden, int convSize, double slope)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _slope = slope;
         int pad = (convSize - 1) / 2;
         owned.Add(_input = new NormedConv1DLayer<T>(condChannels, hidden, 5, 1, 1, 1, 2, false, ConvolutionNormalization.Weight));
@@ -80,7 +81,8 @@ internal sealed class UnivNetKernelPredictor<T>
 internal sealed class UnivNetLvcBlock<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly double _slope;
     private readonly int _channels;
     private readonly int _kernelSize;
@@ -94,7 +96,7 @@ internal sealed class UnivNetLvcBlock<T>
     public UnivNetLvcBlock(IEngine engine, List<LayerBase<T>> owned, int channels, int condChannels, int stride, int[] dilations,
         double slope, int condHopLength, int kernelSize, int predictorHidden, int predictorConvSize)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _slope = slope;
         _channels = channels;
         _kernelSize = kernelSize;
@@ -179,7 +181,8 @@ internal sealed class UnivNetLvcBlock<T>
 /// </summary>
 internal sealed class UnivNetGenerator<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly double _slope;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly NormedConv1DLayer<T> _pre;
@@ -189,7 +192,7 @@ internal sealed class UnivNetGenerator<T>
     public UnivNetGenerator(IEngine engine, int melChannels, int noiseDim, int channels, int[] strides, int[] dilations, double slope,
         int predictorHidden, int predictorConvSize)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _slope = slope;
         _layers.Add(_pre = new NormedConv1DLayer<T>(noiseDim, channels, 7, 1, 1, 1, 0, false, ConvolutionNormalization.Weight));
         int hop = 1;
@@ -233,14 +236,15 @@ internal sealed class UnivNetGenerator<T>
 internal sealed class MultiResolutionSpectrogramDiscriminators<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly double _slope;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly List<(int Fft, int Hop, Tensor<T> Cos, Tensor<T> Sin, List<Conv2DLayer<T>> Convs, Conv2DLayer<T> Post)> _discriminators = new();
 
     public MultiResolutionSpectrogramDiscriminators(IEngine engine, int[] fftSizes, int[] hopSizes, int[] windowSizes, int channels, double slope)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _slope = slope;
         for (int r = 0; r < fftSizes.Length; r++)
         {

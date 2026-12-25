@@ -105,7 +105,8 @@ internal sealed record DiffCutConfiguration
 internal sealed class DiffCutNetwork<T> : ILayerAliasOwner<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<(DenseLayer<T> Layer, int Inputs, int Outputs)> _linears = new();
     private double _signalScale;
     private double _noiseScale;
@@ -116,7 +117,7 @@ internal sealed class DiffCutNetwork<T> : ILayerAliasOwner<T>
     public DiffCutNetwork(IEngine engine, List<LayerBase<T>> layers, DiffCutConfiguration configuration)
     {
         Validate(configuration);
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T>

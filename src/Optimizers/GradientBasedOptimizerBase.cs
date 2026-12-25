@@ -1651,7 +1651,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             // leaving this one to the epoch cadence would silently stop every other optimizer from
             // adapting at all.
             _adaptiveSchedulerStepsOnFitness = true;
-            _learningRateScheduler = CreateAdaptiveScheduler(options);
+            _learningRateScheduler = AdaptiveSchedule(options);
         }
 
         _schedulerStepMode = options.SchedulerStepMode;
@@ -1661,18 +1661,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         SetLearningRate(_learningRateScheduler?.CurrentLearningRate
             ?? GradientOptions.InitialLearningRate);
     }
-
-    // The metric fed to the scheduler is this optimizer's fitness score, whose direction depends on the calculator (a
-    // loss vs R²/accuracy). Passing the direction keeps the rule identical to the inline one it replaces, which compared
-    // via IsBetterFitness.
-    private LearningRateSchedulers.AdaptiveFitnessScheduler CreateAdaptiveScheduler(
-        GradientBasedOptimizerOptions<T, TInput, TOutput> options)
-        => new(
-            baseLearningRate: options.InitialLearningRate,
-            decay: options.LearningRateDecay,
-            minLearningRate: options.MinLearningRate,
-            maxLearningRate: options.MaxLearningRate,
-            higherIsBetter: FitnessCalculator.IsHigherScoreBetter);
 
     /// <inheritdoc/>
     internal override Action UseFitnessCalculator(IFitnessCalculator<T, TInput, TOutput> calculator)
@@ -1778,6 +1766,17 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         CurrentLearningRate = NumOps.FromDouble(learningRate);
         if (_epochLrSchedule is not null) _epochLrSchedule.LearningRate = learningRate;
     }
+
+    private LearningRateSchedulers.AdaptiveFitnessScheduler AdaptiveSchedule(
+        GradientBasedOptimizerOptions<T, TInput, TOutput> options) => new(
+            baseLearningRate: options.InitialLearningRate,
+            decay: options.LearningRateDecay,
+            minLearningRate: options.MinLearningRate,
+            maxLearningRate: options.MaxLearningRate,
+            // The metric fed to the scheduler is this optimizer's fitness score, whose direction
+            // depends on the calculator (a loss vs R²/accuracy). Passing the direction keeps the
+            // rule identical to the inline one it replaces, which compared via IsBetterFitness.
+            higherIsBetter: FitnessCalculator.IsHigherScoreBetter);
 
     /// <summary>
     /// Trains at a constant rate, without a schedule, until the returned action puts the rate and the schedule back.
@@ -3529,6 +3528,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         DisposeCachedGpuGradBuffers();
         SetLastDeviceGradientNorm(null);
         _lastStepGradientNormSq = null;
+        _currentMomentum = GradientOptions.InitialMomentum;
 
         // Fused training keeps this optimizer's moments inside the compiled plan, and a restored checkpoint may still
         // be waiting to be imported into the next plan. A reset must clear both: release the live plan so the next
@@ -3543,8 +3543,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // own epoch and refreshes its own anchor, as a fresh optimizer does.
         ResetVarianceReduction();
 
-        // Reset learning rate scheduler state
-        _learningRateScheduler?.Reset();
+        // A schedule made from the options starts again from their present values; one that the caller configured keeps its own.
+        if (_adaptiveSchedulerStepsOnFitness) _learningRateScheduler = AdaptiveSchedule(GradientOptions);
+        else _learningRateScheduler?.Reset();
         _currentStep = 0;
         _currentEpoch = 0;
 

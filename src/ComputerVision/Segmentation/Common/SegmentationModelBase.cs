@@ -222,13 +222,33 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
         if (recipe is not null && !double.IsNaN(recipe.LearningRate))
         {
             var built = PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this);
-            if (built is not null) return built;
+            if (built is not null) return WithDefaultGradientClip(built);
         }
 
         // Otherwise keep this model's own optimizer and let the declaration check it, so the
         // paper is still recorded and any disagreement is still reported.
         return PaperOptimizerFactory.VerifyHandBuilt(
-            this, CreateAdamWOptimizer(DefaultLearningRate, DefaultWeightDecay));
+            this, WithDefaultGradientClip(CreateAdamWOptimizer(DefaultLearningRate, DefaultWeightDecay)));
+    }
+
+    /// <summary>
+    /// The global gradient-norm bound the default optimizer clips at, or NaN to keep the optimizer's own setting. A
+    /// model that clips the network at its options' <c>MaxGradNorm</c> returns that value here, so the optimizer clips
+    /// at the same norm and one value governs the step (0 turns both off).
+    /// </summary>
+    private protected virtual double DefaultGradientClipNorm => double.NaN;
+
+    /// <summary>Sets <paramref name="optimizer"/>'s clip to <see cref="DefaultGradientClipNorm"/> unless that is NaN.</summary>
+    private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> WithDefaultGradientClip(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+    {
+        double norm = DefaultGradientClipNorm;
+        if (double.IsNaN(norm)
+            || optimizer.GetOptions() is not GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> options)
+            return optimizer;
+        options.EnableGradientClipping = norm > 0.0;
+        options.GradientClippingMethod = GradientClippingMethod.ByNorm;
+        if (norm > 0.0) options.MaxGradientNorm = norm;
+        return optimizer;
     }
 
     /// <summary>

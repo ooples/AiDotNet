@@ -37,13 +37,14 @@ internal sealed record FireRedTtsQuantizerConfiguration(int ModelDim, int Codebo
 internal sealed class FireRedTtsProductQuantizer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly double[][] _clusterSize;
     private readonly double[][] _embedAverage;
 
     public FireRedTtsProductQuantizer(IEngine engine, List<LayerBase<T>> layers, FireRedTtsQuantizerConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Groups < 1 || c.Codebooks % c.Groups != 0) throw new ArgumentException("The groups must divide the codebooks.", nameof(configuration));
@@ -364,7 +365,8 @@ internal sealed class FireRedTtsProductQuantizer<T>
 internal sealed class FireRedTtsSpeechTokenizer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed class Decoder
     {
@@ -377,7 +379,7 @@ internal sealed class FireRedTtsSpeechTokenizer<T>
     public FireRedTtsSpeechTokenizer(IEngine engine, List<LayerBase<T>> hubertLayers, List<LayerBase<T>> layers,
         FireRedTtsTokenizerConfiguration configuration, HubertConfiguration hubert, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         Hubert = new HubertNetwork<T>(engine, hubertLayers, hubert);

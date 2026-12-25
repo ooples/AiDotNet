@@ -37,8 +37,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Video;
 /// <b>Reference:</b> Li et al., "UniVS: Unified and Universal Video Segmentation with Prompts as Queries", CVPR 2024.
 /// </para>
 /// <para>
-/// <b>Implementation status:</b> the native layers are UniVS's segmentation network (MinghanLi/UniVS,
-/// configs/univs/Base.yaml): a ResNet-50 (or Swin-L) backbone, Mask2Former's multi-scale deformable pixel decoder and
+/// <b>Implementation status:</b> the native layers are UniVS's segmentation network: a ResNet-50 (or Swin-L)
+/// backbone, Mask2Former's multi-scale deformable pixel decoder and
 /// Mask2Former's masked-attention transformer decoder with 200 learnable queries and 9 layers; the per-frame output is
 /// MaskFormer's semantic inference. Tracking uses UniVS's prompts-as-queries scheme on the pixel decoder's mask
 /// features (sampled visual prompt tokens, prompt cross-attention, a prompt memory of the last five prompts). The
@@ -73,7 +73,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Video;
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.00005, WeightDecay = 0.05, MaxGradientNorm = 0.01,
                 Schedule = AiDotNet.LearningRateSchedulers.LearningRateSchedulerType.MultiStep, DecayRate = 0.1,
                 MilestoneFractions = [0.9661],
-                Source = "UniVS (Li et al. 2024), configs/univs/Base.yaml SOLVER: AdamW with BASE_LR 0.00005 and weight decay 0.05, BACKBONE_MULTIPLIER 0.1 and full-model gradient clipping at 0.01; univs_r50_stage1.yaml decays the rate by detectron2's default GAMMA 0.1 at STEPS (342000,) of MAX_ITER 354000 (0.9661 of training).")]
+                Source = "UniVS (Li et al. 2024, Table 5): learning rate 5e-5, drop after 0.9661 of training. Mask2Former (Cheng et al. 2022, section 4.1): AdamW, weight decay 0.05, drop to a tenth, backbone factor 0.1. Our own choice: clipping at 0.01, and training the backbone together with 5e-5, where UniVS freezes it.")]
 public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interfaces.ITrainingObjectiveProvider<T>
 {
     private readonly UniVSOptions _options;
@@ -128,6 +128,8 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
         : base(architecture, optimizer, lossFunction, Validated(options ??= new UniVSOptions()).NumClasses, maxTrackedObjects: 256)
     {
         _options = options; Options = _options;
+        // The network clips at the solver's full-model norm, so the step has one bound and not min(MaxGradNorm, 1).
+        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
         _modelSize = _options.ModelSize;
         _lossFunction = lossFunction;
         _configuration = CreateConfiguration(_options, _height, _width, _channels);
@@ -198,9 +200,10 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
     }
 
     /// <summary>
-    /// Builds the optimizer used when the constructor was given none: UniVS's detectron2 solver (configs/univs/Base.yaml:
-    /// AdamW at 5e-5 with weight decay 0.05, BACKBONE_MULTIPLIER 0.1, full-model gradient clipping at 0.01; detectron2's
-    /// WEIGHT_DECAY_NORM and WEIGHT_DECAY_EMBED of 0).
+    /// Builds the default optimizer: AdamW at 5e-5 with one drop to a tenth after 0.9661 of training (rate and time of the
+    /// drop from UniVS, Table 5), weight decay 0.05 and a tenth of the rate for the backbone (both from Mask2Former, section
+    /// 4.1). Gradients are clipped at <c>MaxGradNorm</c>; its default of 0.01 and training the backbone at this rate are our
+    /// own choices.
     /// </summary>
     /// <remarks>
     /// The set-prediction loss uses Hungarian matching, so a small parameter change can flip an assignment and produce
@@ -209,7 +212,13 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
     {
         if (_network is null) return base.CreateDefaultOptimizer();
-        var solver = new Common.DetectronSolver(5e-5, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.01, NoNormDecay: true, NoEmbeddingDecay: true);
+        // From UniVS (Li et al. 2024, Table 5): the learning rate of 5e-5 (stages 2 and 3) and the drop after 0.9661 of
+        // training (684k of 708k steps in stage 2). From Mask2Former (Cheng et al. 2022, section 4.1), whose baseline settings
+        // UniVS says it follows: AdamW, weight decay 0.05, the backbone's factor of 0.1 and the drop to a tenth. Training the
+        // backbone at a tenth of 5e-5 isn't from the UniVS paper, which freezes the backbone in the stages that use 5e-5.
+        // Neither paper gives gradient clipping at 0.01 or leaves norms and embeddings out of weight decay. That combination
+        // and those two settings are our own choice.
+        var solver = new Common.DetectronSolver(5e-5, 0.05, BackboneMultiplier: 0.1, ClipValue: _options.MaxGradNorm, NoNormDecay: true, NoEmbeddingDecay: true);
         var spec = _network.Spec;
         var embeddings = new[] { spec.QueryFeaturesIndex, spec.QueryEmbedIndex, spec.LevelIndex }
             .Where(index => index >= 0).Select(index => _network.DecoderLayers[index]);
@@ -222,7 +231,7 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
 
     #region Private Methods
     /// <summary>
-    /// UniVS's segmentation network for <paramref name="options"/> (configs/univs/Base.yaml): the R50 or Swin-L backbone,
+    /// UniVS's segmentation network for <paramref name="options"/>: the R50 or Swin-L backbone,
     /// Mask2Former's MSDeformAttnPixelDecoder (6 layers over res3-res5, 1024-wide FFNs) and Mask2Former's masked-attention
     /// decoder with 200 queries and 9 layers.
     /// </summary>
@@ -513,18 +522,39 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
         AppendToMemory(pool, tokens, _options.PromptMemoryLength);
     }
 
-    /// <summary>
-    /// Appends a visual prompt to an object's memory pool and keeps only the <paramref name="length"/> most recent
-    /// prompts, as the official UniVS code does (<c>prompt_memory[:, -num_prev_frames_memory:]</c> with
-    /// <c>NUM_PREV_FRAMES_MEMORY = 5</c>); no earlier prompt is pinned.
-    /// </summary>
+    /// <summary>Adds a new prompt's tokens to an object's memory pool and keeps only the newest prompts.</summary>
+    /// <param name="pool">The object's pool, oldest prompt first. It is changed in place.</param>
+    /// <param name="tokens">The tokens of the new prompt.</param>
+    /// <param name="length">The largest number of prompts the pool may hold afterwards.</param>
+    /// <remarks>
+    /// Each target has its own pool. A mask predicted for a frame supplies the next visual prompt.
+    /// This implementation bounds memory on long videos by dropping the oldest prompts, including the first.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="pool"/> or <paramref name="tokens"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="length"/> is below 1.</exception>
     internal static void AppendToMemory(List<Tensor<T>> pool, Tensor<T> tokens, int length)
     {
-        if (pool is null) throw new ArgumentNullException(nameof(pool));
-        if (tokens is null) throw new ArgumentNullException(nameof(tokens));
-        if (length < 1) throw new ArgumentOutOfRangeException(nameof(length), "The prompt memory keeps at least one prompt.");
+        if (pool is null)
+        {
+            throw new ArgumentNullException(nameof(pool));
+        }
+
+        if (tokens is null)
+        {
+            throw new ArgumentNullException(nameof(tokens));
+        }
+
+        if (length < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(length), length, "The memory must hold at least one prompt.");
+        }
+
         pool.Add(tokens);
-        if (pool.Count > length) pool.RemoveRange(0, pool.Count - length);
+        int excess = pool.Count - length;
+        if (excess > 0)
+        {
+            pool.RemoveRange(0, excess);
+        }
     }
 
     /// <summary>Feeds the masks <c>[O, H, W]</c> back to the prompt memory as visual prompts.</summary>

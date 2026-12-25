@@ -105,11 +105,12 @@ internal sealed record EoMTPrediction<T>(Tensor<T> MaskLogits, Tensor<T> ClassLo
 internal sealed class EoMTNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public EoMTNetwork(IEngine engine, List<LayerBase<T>> layers, EoMTConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.EmbedDim % c.Heads != 0) throw new ArgumentException("The ViT width must divide by its head count.");

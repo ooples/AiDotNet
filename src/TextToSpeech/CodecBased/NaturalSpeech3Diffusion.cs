@@ -13,12 +13,13 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 /// </summary>
 internal sealed class Ns3Backbone<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _hidden;
 
     public Ns3Backbone(IEngine engine, List<LayerBase<T>> layers, Random random, int hidden, int heads, int filter, int kernel, int count, double dropout)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _hidden = hidden;
         StepIn = IndexTtsOps.Linear(engine, layers, random, hidden, 4 * hidden);
         StepOut = IndexTtsOps.Linear(engine, layers, random, 4 * hidden, hidden);
@@ -53,12 +54,13 @@ internal sealed class Ns3Backbone<T>
 internal sealed class Ns3MaskedDiffusion<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _hidden;
 
     public Ns3MaskedDiffusion(IEngine engine, List<LayerBase<T>> layers, Random random, Ns3Backbone<T> backbone, int hidden, int codebooks, int vocabulary)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _hidden = hidden;
         Backbone = backbone;
         Codebooks = codebooks;
@@ -194,12 +196,13 @@ internal sealed record Ns3Configuration
 /// </summary>
 internal sealed class Ns3Core<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Ns3Configuration _c;
 
     public Ns3Core(IEngine engine, Ns3Configuration c, Random random, List<LayerBase<T>> layers)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = c;
         int h = c.Hidden, v = c.CodebookSize;
         PhonemeEncoder = new Ns2TransformerEncoder<T>(engine, layers, random, c.Vocab, c.PhonemeDim, c.PhonemeHeads, c.PhonemeFilter, c.PhonemeKernel,

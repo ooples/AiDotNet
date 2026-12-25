@@ -83,8 +83,7 @@ public partial class CSM<T>
         return TtsIdTensors.From<T>(ids);
     }
 
-    private string TextOf(Tensor<T> ids) =>
-        Tokenizer.Decode(ConversionsHelper.ToDoubles<T>(ids.ToArray()).Select(v => (int)Math.Round(v)), skipSpecial: true);
+    private static int[] Rounded(Tensor<T> ids) => ConversionsHelper.ToDoubles<T>(ids.ToArray()).Select(v => (int)Math.Round(v)).ToArray();
 
     /// <inheritdoc />
     /// <remarks>Speaks <paramref name="text"/> as <see cref="TtsModelBase{T}.Voice"/>'s speaker (0 without a voice). A voice
@@ -97,15 +96,23 @@ public partial class CSM<T>
         if (text is null) throw new ArgumentNullException(nameof(text));
         if (IsOnnxMode && OnnxModel is not null) return OnnxModel.Run(PreprocessText(text));
         if (!HasPaperLayers) return base.Synthesize(text);
+        return SpeakAsVoice(speaker => TextFrames(text, speaker));
+    }
+
+    // The turn as the voice's speaker, after the voice's recording and transcript when it has them.
+    private Tensor<T> SpeakAsVoice(Func<int, List<CsmFrame>> turn)
+    {
         var voice = Voice;
-        var context = new List<CsmSegment<T>>();
+        var frames = new List<CsmFrame>();
         if (voice?.ReferenceAudio is not null || voice?.ReferenceTokens is not null)
         {
             if (voice.ReferenceAudio is null || voice.ReferenceTokens is null)
                 throw new InvalidOperationException("A CSM voice is a turn of context: give both its recording (ReferenceAudio) and its transcript (ReferenceTokens).");
-            context.Add(new CsmSegment<T> { Speaker = voice.SpeakerId, Text = TextOf(voice.ReferenceTokens), Audio = voice.ReferenceAudio });
+            frames.AddRange(TextFrames(Rounded(voice.ReferenceTokens), voice.SpeakerId));
+            frames.AddRange(AudioFrames(Codec.Encode(Doubles(voice.ReferenceAudio))));
         }
-        return Generate(text, voice?.SpeakerId ?? 0, context);
+        frames.AddRange(turn(voice?.SpeakerId ?? 0));
+        return Speak(frames);
     }
 
     /// <summary>
@@ -129,6 +136,12 @@ public partial class CSM<T>
             frames.AddRange(AudioFrames(Codec.Encode(Doubles(segment.Audio))));
         }
         frames.AddRange(TextFrames(text, speaker));
+        return Speak(frames);
+    }
+
+    // The audio sampled after a prompt, decoded and watermarked.
+    private Tensor<T> Speak(List<CsmFrame> frames)
+    {
         var sampled = GenerateFrames(frames);
         if (sampled.Count == 0) return Wave(Array.Empty<double>());
         var codes = new int[sampled.Count, _options.AudioCodebooks];
@@ -234,8 +247,11 @@ public partial class CSM<T>
     }
 
     /// <inheritdoc />
-    /// <remarks><paramref name="input"/> is a text's token ids (<see cref="PreprocessText"/>); the waveform
-    /// <see cref="Synthesize"/> makes of their text.</remarks>
+    /// <remarks>With a tokenizer, <paramref name="input"/> contains the text's standalone token ids
+    /// (<see cref="PreprocessText"/>). For tokenizer-free prediction, encode the speaker tag and text together.
+    /// Supply 128000, the ids of <c>[speaker]text</c>, then 128001. The encoded speaker takes precedence.
+    /// Existing callers passing standalone ids must call <see cref="LoadTokenizer"/> first or re-encode each turn,
+    /// including any reference transcript, since a token can straddle the boundary after the tag.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         ThrowIfDisposed();
@@ -244,7 +260,7 @@ public partial class CSM<T>
         if (input.Length == 0) throw new ArgumentException("There is no text.", nameof(input));
         if (ConversionsHelper.ToDoubles<T>(input.ToArray()).Any(v => v < 0 || v >= _options.VocabSize))
             throw new ArgumentOutOfRangeException(nameof(input), $"Token ids lie in [0, {_options.VocabSize}).");
-        return Synthesize(TextOf(input));
+        return SpeakAsVoice(speaker => TextFrames(Rounded(input), speaker));
     }
 
     /// <inheritdoc />
@@ -257,7 +273,7 @@ public partial class CSM<T>
     /// (<c>models.Model</c>'s names: torchtune's <c>backbone.*</c> and <c>decoder.*</c>, <c>text_embeddings</c>,
     /// <c>audio_embeddings</c>, <c>projection</c>, <c>codebook0_head</c>, <c>audio_head</c>), or the same model in
     /// transformers' <c>CsmForConditionalGeneration</c> names, or a directory holding one (<c>model.safetensors</c>, else
-    /// <c>ckpt.pt</c>).
+    /// <c>ckpt.pt</c>, with its <c>tokenizer.json</c> when present).
     /// </summary>
     public void LoadReferenceWeights(string path)
     {
@@ -267,6 +283,8 @@ public partial class CSM<T>
         {
             var file = new[] { "model.safetensors", "ckpt.pt" }.Select(f => Path.Combine(path, f)).FirstOrDefault(File.Exists)
                 ?? throw new FileNotFoundException($"No model.safetensors or ckpt.pt in {path}.");
+            string tokenizer = Path.Combine(path, "tokenizer.json");
+            if (File.Exists(tokenizer)) LoadTokenizer(tokenizer);
             path = file;
         }
         // Each tensor is copied straight into its layer as it is read.
