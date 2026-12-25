@@ -270,6 +270,9 @@ public partial class AudioPaLM<T> : TtsModelBase<T>
     private string TtsTag => $"[TTS {_options.Language}]";
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is the text's token ids; the result is the 16 kHz speech the model writes for
     /// <c>[TTS language] text</c>, rendered continuing the voice's recording.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

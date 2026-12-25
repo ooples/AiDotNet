@@ -248,6 +248,9 @@ public partial class CSM<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks>With a tokenizer, <paramref name="input"/> contains the text's standalone token ids
     /// (<see cref="PreprocessText"/>). For tokenizer-free prediction, encode the speaker tag and text together.
     /// Supply 128000, the ids of <c>[speaker]text</c>, then 128001. The encoded speaker takes precedence.

@@ -1830,6 +1830,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TokenObjectivesTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.NullActivationMeansIdentityTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Optimizers.FusedOptimizerScheduleAndClipParityTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.Optimizers.CompiledLearningRateChangeTests.|
       FullyQualifiedName~AiDotNet.Tests.ActiveLearning.ActiveLearningStrategyTests.|
       FullyQualifiedName~AiDotNet.Tests.DiagnosticTest.|
       FullyQualifiedName~AiDotNet.Tests.DirectGpuTests.|

@@ -235,6 +235,9 @@ public partial class MatchaTTS<T> : TtsModelBase<T>, IEndToEndTts<T>, IAcousticM
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks>Inference (reference <c>synthesise</c>): durations <c>⌈exp(log d̂)⌉ · length scale</c>, μ expanded and
     /// padded to a compatible length, <c>x₀ = τ ε</c>, then <see cref="MatchaTTSOptions"/>.NumFlowSteps Euler steps
     /// <c>x ← x + Δt · v_θ(x, μ, t)</c> from t = 0, and the result denormalized with the mel statistics.</remarks>

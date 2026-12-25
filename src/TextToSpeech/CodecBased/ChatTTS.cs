@@ -751,6 +751,9 @@ public partial class ChatTTS<T> : TtsModelBase<T>, ICodecTts<T>
     // ---------------------------------------------------------------- synthesis
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks>
     /// <paramref name="input"/> is the decorated prompt (<see cref="PreprocessText"/>). The text between its
     /// decorations is refined first when <see cref="ChatTTSOptions.RefineText"/> is set (the refined ids replace it, as

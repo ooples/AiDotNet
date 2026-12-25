@@ -210,6 +210,9 @@ public partial class AudioPaLM<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => true;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is a 16 kHz recording; the result is the transcript's text token ids.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {

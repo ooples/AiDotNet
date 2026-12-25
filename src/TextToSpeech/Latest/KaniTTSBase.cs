@@ -300,6 +300,9 @@ public abstract partial class KaniTTSBase<T> : TtsModelBase<T>, ICodecTts<T>
     internal int[] PromptIds(string text, string? speaker) => Layout.PromptIds(Tokenizer, text, speaker);
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is a text's ids (<see cref="PreprocessText"/>); the audio of the speech the model
     /// writes after the release's prompt for it (with <see cref="Speaker"/>, or the voice's speaker).</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

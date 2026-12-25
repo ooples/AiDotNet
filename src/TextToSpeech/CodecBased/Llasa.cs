@@ -325,6 +325,9 @@ public partial class Llasa<T> : TtsModelBase<T>, ICodecTts<T>
     private Tensor<T> Decode(IReadOnlyList<int> codes) => codes.Count == 0 ? new Tensor<T>(new[] { 0 }) : Codec.Decode(codes);
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is a text's token ids (<see cref="PreprocessText"/>); the waveform
     /// <see cref="Synthesize"/> makes of their text.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
