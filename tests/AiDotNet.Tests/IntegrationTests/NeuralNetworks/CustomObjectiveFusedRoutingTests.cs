@@ -301,6 +301,48 @@ public class CustomObjectiveFusedRoutingTests
         Assert.Equal(reaches ? 0 : 2, log.StepsOfTrainingWithoutGradient);
     }
 
+    public enum SplitRoute { Compiled, Eager, ByBatchSize, Streaming, StreamingMixedPrecision }
+
+    /// <summary>Accumulated and weight-streaming steps record it as well, compiled or not.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(SplitRoute.Compiled, true)]
+    [InlineData(SplitRoute.Compiled, false)]
+    [InlineData(SplitRoute.Eager, true)]
+    [InlineData(SplitRoute.Eager, false)]
+    [InlineData(SplitRoute.ByBatchSize, true)]
+    [InlineData(SplitRoute.ByBatchSize, false)]
+    [InlineData(SplitRoute.Streaming, true)]
+    [InlineData(SplitRoute.Streaming, false)]
+    [InlineData(SplitRoute.StreamingMixedPrecision, true)]
+    [InlineData(SplitRoute.StreamingMixedPrecision, false)]
+    public async System.Threading.Tasks.Task AnAccumulatedOrStreamedStep_RecordsWhetherTheLossReachesAWeight(SplitRoute route, bool reaches)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var model = new ObjectiveNetwork(NewOptimizer(), new ZeroGradientLoss(reaches));
+        var options = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
+        bool saved = options.EnableCompilation;
+        try
+        {
+            options.EnableCompilation = route == SplitRoute.Compiled;
+            model.Predict(Batch(0, 4, 6, 1.0));
+            if (route is SplitRoute.Streaming or SplitRoute.StreamingMixedPrecision) model.StreamingTraining = StreamingTrainingMode.ForceOn;
+            if (route == SplitRoute.StreamingMixedPrecision) model.EnableMixedPrecision();
+            var log = EagerTrainingLog.Collect();
+            for (int s = 0; s < 2; s++)
+            {
+                var (x, y) = (Batch(s, 4, 6, 1.0), Batch(s + 100, 4, 2, 0.5));
+                if (route is SplitRoute.Compiled or SplitRoute.Eager)
+                    model.TrainWithTapeAccumulated(new[] { (x, y), (Batch(s + 50, 4, 6, 1.0), y) });
+                else if (route == SplitRoute.ByBatchSize) model.TrainWithGradientAccumulation(x, y, 2);
+                else model.Train(x, y);
+            }
+
+            Assert.Equal(route == SplitRoute.Compiled ? 4 : 0, model.CompiledAccumulationMicroBatches);
+            Assert.Equal(reaches ? 0 : 2, log.StepsOfTrainingWithoutGradient);
+        }
+        finally { options.EnableCompilation = saved; }
+    }
+
     /// <summary>
     /// One rank whose loss reaches a weight is enough, and every rank records the same answer. The gradients are zero in every
     /// case, and a compiled plan holds zeros for a weight its loss does not reach as well.

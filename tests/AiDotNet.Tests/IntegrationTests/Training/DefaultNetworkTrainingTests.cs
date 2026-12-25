@@ -520,6 +520,24 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         Assert.Contains("was not trained: none of its weights got a gradient", error.Message, StringComparison.Ordinal);
     }
 
+    [Theory(Timeout = 120000)]
+    [InlineData(2, false)]
+    [InlineData(1, true)]
+    public async Task ATrainingThatReachesNoWeight_IsRefused_WhenItAccumulatesOrStreamsItsWeights(int accumulation, bool streamWeights)
+    {
+        var model = Network(Optimizer(epochs: 1), loss: new LossOfTheTargetOnly());
+        if (streamWeights) model.StreamingTraining = StreamingTrainingMode.ForceOn;
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => new Builder().ConfigureModel(model)
+            .ConfigureDataLoader(Stream(1), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            {
+                MaxSteps = 2,
+                GradientAccumulationSteps = accumulation,
+            }).BuildAsync());
+
+        Assert.Contains("was not trained: none of its weights got a gradient", error.Message, StringComparison.Ordinal);
+    }
+
     private sealed class LossOfTheTargetOnly : MeanSquaredErrorLoss<float>
     {
         public override Tensor<float> ComputeTapeLoss(Tensor<float> predicted, Tensor<float> target)

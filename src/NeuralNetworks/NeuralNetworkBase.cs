@@ -569,6 +569,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             _fusedSession?.Reset(stickyDisable: FusedTrainingDisabledByConfiguration);
             // A compiled backprop plan computes the old objective's gradients; the next step recompiles for the new rule.
             _compiledGradients?.Reset();
+            _compiledGradientsReachAWeight = null;
         }
         if (seed.HasValue)
         {
@@ -5514,8 +5515,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
     }
 
+    // Whether a gradient of the streaming step in progress arrived at a trained weight.
+    private bool _streamedGradientReachedAWeight;
+
     private void BeginStreamingStepGradientPolicy()
     {
+        _streamedGradientReachedAWeight = false;
         if (RetainLastStepGradients)
         {
             BeginStreamingGradientRetention();
@@ -5533,6 +5538,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private void RetainStreamingGradient(Tensor<T> source, Tensor<T> grad)
     {
+        // Every streaming mode hands each gradient over here before it applies it.
+        if (source is not null && grad is { Length: > 0 }) _streamedGradientReachedAWeight = true;
         var bag = _retainedStreamingGrads;
         if (bag is null || source is null || grad is null) return;
 
@@ -5564,6 +5571,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <summary>Publishes anything retained during the step, then drops it.</summary>
     private void EndStreamingGradientRetention()
     {
+        Training.EagerTrainingLog.RecordGradients(_streamedGradientReachedAWeight);
         var bag = _retainedStreamingGrads;
         _retainedStreamingGrads = null;
         if (bag is null) return;
@@ -9023,6 +9031,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
             if (localTotalTokens <= 0)
             {
+                Training.EagerTrainingLog.RecordGradients(false);
                 RestoreMixedPrecisionMasterWeights(mpSnapshots, mpTargets, ref mpRestored);
                 return;
             }
@@ -9034,6 +9043,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 accumWeightedGrads,
                 lastTokens,
                 localTotalTokens);
+            Training.EagerTrainingLog.RecordGradients(singleRankGrads.Count > 0);
 
             T avgLossT = NumOps.FromDouble(localMeanUnscaledLoss);
             LastLoss = avgLossT;
@@ -9154,6 +9164,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             return;
         }
 
+        Training.EagerTrainingLog.RecordGradients(weighted is { Count: > 0 });
         if (totalTokens <= 0) return;
         var finalGrads = MeanGradients();
         T avgLossT = NumOps.FromDouble(meanLoss);
@@ -9182,7 +9193,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         double localMeanUnscaledLoss,
         Func<Dictionary<Tensor<T>, Tensor<T>>> localGradients,
         Action? restoreFp32Masters,
-        bool gradientsPersist)
+        bool gradientsPersist,
+        bool? lossReachesAWeight = null)
     {
         var (rankWeight, globalLoss, _) = activeCoord.SynchronizeStepMetadata(localTotalTokens, localMeanUnscaledLoss);
         T globalLossT = NumOps.FromDouble(globalLoss);
@@ -9214,7 +9226,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     parameterBuffer: null);
                 ExecuteDistributedOptimizerContextStep(reevalCtx, resolvedOptimizer, selectedParameters);
             },
-            InvalidateLayerWeightCaches);
+            InvalidateLayerWeightCaches,
+            lossReachesAWeight);
 
         PublishParameterGradients(finalGrads, sourcesOutliveStep: gradientsPersist);
         if (stepped)
@@ -10801,6 +10814,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 }
             }
 
+            Training.EagerTrainingLog.RecordGradients(accumGrads is { Count: > 0 });
             if (accumGrads is null || accumGrads.Count == 0) return;
 
             // Average across SAMPLES to match a single full-batch SGD
@@ -20988,6 +21002,27 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     private Training.CompiledGradientsStep<T>? _compiledGradients;
 
+    // Null until a compiled step has shown whether the loss reaches a weight.
+    private bool? _compiledGradientsReachAWeight;
+
+    /// <summary>
+    /// Whether the loss of a compiled plan reaches a weight. A plan fills in zeros for a weight it does not reach, so
+    /// when every gradient is zero the eager tape is asked, once.
+    /// </summary>
+    private bool PlanReachesAWeight(bool? known, IEnumerable<Tensor<T>?> gradients, IReadOnlyList<Tensor<T>> parameters,
+        Func<Tensor<T>> objective)
+    {
+        if (known == true || Training.FusedTrainingSession<T>.AnyGradientNonZero(gradients)) return true;
+        return known ?? Training.FusedTrainingSession<T>.WithoutAdvancingStepState(
+            Layers.OfType<ITrainableLayer<T>>().ToList(), parameters.ToArray(), () =>
+            {
+                using var noDraws = Training.CompiledStepRandom<T>.SuppressDraws();
+                using var tape = new GradientTape<T>();
+                var reached = tape.ComputeGradients(objective(), parameters);
+                return parameters.Any(reached.ContainsKey);
+            });
+    }
+
     /// <summary>Steps that ran the compiled forward and backward with the optimizer's own update.</summary>
     internal long CompiledGradientsStepCount => _compiledGradients?.CompiledStepCount ?? 0;
 
@@ -21016,6 +21051,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         T lossValue = lossTensor.Length > 0 ? lossTensor[0] : NumOps.Zero;
         LastLoss = lossValue;
+        _compiledGradientsReachAWeight = PlanReachesAWeight(_compiledGradientsReachAWeight, gradients.Values, parameters,
+            () => request.ComputeLoss(request.Forward(input), expected));
+        Training.EagerTrainingLog.RecordGradients(_compiledGradientsReachAWeight == true);
         CompleteAccumulatedUpdate(optimizer, parameters, gradients, lossValue,
             createContext: () => new TapeStepContext<T>(
                 parameters, gradients, lossValue, input, expected,

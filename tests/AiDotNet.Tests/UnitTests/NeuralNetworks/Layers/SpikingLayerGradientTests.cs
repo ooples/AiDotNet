@@ -1,10 +1,12 @@
 using System.Linq;
-using System.Reflection;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Training;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.NeuralNetworks.Layers;
@@ -12,10 +14,167 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks.Layers;
 /// <summary>A spike is a comparison, which has no gradient; the layer has to supply a surrogate to be trainable.</summary>
 public class SpikingLayerGradientTests
 {
-    // The layer also lists its two gradient buffers as trainable parameters, so its own list does not serve here.
-    private static Tensor<double>[] Weights(SpikingLayer<double> layer)
-        => new[] { "_weights", "_bias" }.Select(name => Assert.IsAssignableFrom<Tensor<double>>(
-            typeof(SpikingLayer<double>).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(layer))).ToArray();
+    private static Tensor<double>[] Weights(SpikingLayer<double> layer) => layer.GetTrainableParameters().ToArray();
+
+    private static Tensor<double> Input(double scale = 1.0)
+        => new(new[] { 3 }, new Vector<double>(new[] { 0.5 * scale, -1.0 * scale, 2.0 * scale }));
+
+    private static double[] State(LayerBase<double> layer)
+        => layer.GetRegisteredBuffers().OrderBy(buffer => buffer.Name, System.StringComparer.Ordinal).SelectMany(buffer => buffer.Tensor.ToArray()).ToArray();
+
+    // Large weights, so that the neurons fire and every state variable moves.
+    private static SpikingLayer<double> Firing(SpikingNeuronType type)
+    {
+        var layer = new SpikingLayer<double>(3, 2, type);
+        var weights = Weights(layer);
+        for (int i = 0; i < weights[0].Length; i++) weights[0].SetFlat(i, 0.4 + 0.1 * i);
+        return layer;
+    }
+
+    [Theory]
+    [InlineData(SpikingNeuronType.LeakyIntegrateAndFire, 3)]
+    [InlineData(SpikingNeuronType.IntegrateAndFire, 3)]
+    [InlineData(SpikingNeuronType.Izhikevich, 4)]
+    [InlineData(SpikingNeuronType.AdaptiveExponential, 4)]
+    [InlineData(SpikingNeuronType.HodgkinHuxley, 6)]
+    public void OnlyTheWeightsAndTheBiasAreTrained_AndTheRestIsState(SpikingNeuronType type, int stateTensors)
+    {
+        var layer = Firing(type);
+
+        Assert.Equal(new[] { 6, 2 }, Weights(layer).Select(weight => weight.Length));
+        var buffers = layer.GetRegisteredBuffers().Select(buffer => buffer.Tensor).ToArray();
+        Assert.Equal(stateTensors, buffers.Length);
+        Assert.All(buffers, buffer => Assert.Equal(2, buffer.Length));
+
+        // A forward advances these tensors and does not replace them.
+        var before = State(layer);
+        layer.Forward(Input());
+        Assert.NotEqual(before, State(layer));
+        var after = layer.GetRegisteredBuffers().Select(buffer => buffer.Tensor).ToArray();
+        for (int i = 0; i < buffers.Length; i++) Assert.Same(buffers[i], after[i]);
+
+        layer.ResetState();
+        Assert.Equal(before, State(layer));
+    }
+
+    [Theory]
+    [InlineData(SpikingNeuronType.LeakyIntegrateAndFire)]
+    [InlineData(SpikingNeuronType.IntegrateAndFire)]
+    [InlineData(SpikingNeuronType.Izhikevich)]
+    [InlineData(SpikingNeuronType.AdaptiveExponential)]
+    [InlineData(SpikingNeuronType.HodgkinHuxley)]
+    public void AForwardThatOnlyChecksAStep_LeavesTheStateAsItWas(SpikingNeuronType type)
+    {
+        var layer = Firing(type);
+        layer.Forward(Input());
+        var before = State(layer);
+
+        double[] during = FusedTrainingSession<double>.WithoutAdvancingStepState(
+            new ITrainableLayer<double>[] { layer }, Weights(layer), () =>
+            {
+                layer.Forward(Input(1.5));
+                return State(layer);
+            });
+
+        Assert.NotEqual(before, during);
+        Assert.Equal(before, State(layer));
+    }
+
+    [Theory]
+    [InlineData(SpikingNeuronType.LeakyIntegrateAndFire)]
+    [InlineData(SpikingNeuronType.IntegrateAndFire)]
+    [InlineData(SpikingNeuronType.Izhikevich)]
+    [InlineData(SpikingNeuronType.AdaptiveExponential)]
+    [InlineData(SpikingNeuronType.HodgkinHuxley)]
+    public void ACloneHasItsOwnStateAndNeuronType(SpikingNeuronType type)
+    {
+        var layer = Firing(type);
+        layer.Forward(Input());
+        var clone = Assert.IsType<SpikingLayer<double>>(layer.Clone());
+        var before = State(clone);
+
+        for (int step = 0; step < 3; step++) layer.Forward(Input());
+        Assert.Equal(before, State(clone));
+
+        for (int step = 0; step < 3; step++) clone.Forward(Input());
+        Assert.Equal(State(layer), State(clone));
+    }
+
+    [Theory]
+    [InlineData(SpikingNeuronType.LeakyIntegrateAndFire)]
+    [InlineData(SpikingNeuronType.Izhikevich)]
+    [InlineData(SpikingNeuronType.HodgkinHuxley)]
+    public void ASavedNetwork_KeepsTheNeuronTypeAndTheState(SpikingNeuronType type)
+    {
+        var layer = Firing(type);
+        var network = Network(layer, compile: false);
+        layer.Forward(Input());
+
+        var loaded = Network(Firing(type), compile: false);
+        loaded.Deserialize(network.Serialize());
+        var copy = loaded.Layers.OfType<SpikingLayer<double>>().Single();
+        Assert.Equal(State(layer), State(copy));
+
+        for (int step = 0; step < 3; step++)
+        {
+            layer.Forward(Input());
+            copy.Forward(Input());
+        }
+
+        Assert.Equal(State(layer), State(copy));
+    }
+
+    /// <summary>A compiled step advances the state once per step, as the eager one does.</summary>
+    [Theory]
+    [InlineData(SpikingNeuronType.LeakyIntegrateAndFire)]
+    [InlineData(SpikingNeuronType.IntegrateAndFire)]
+    [InlineData(SpikingNeuronType.Izhikevich)]
+    [InlineData(SpikingNeuronType.AdaptiveExponential)]
+    [InlineData(SpikingNeuronType.HodgkinHuxley)]
+    public void CompiledTraining_AdvancesTheStateAsEagerTrainingDoes(SpikingNeuronType type)
+    {
+        var options = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
+        bool saved = options.EnableCompilation;
+        try
+        {
+            options.EnableCompilation = true;
+            var layers = new[] { Firing(type), Firing(type) };
+            var networks = new[] { Network(layers[0], compile: false), Network(layers[1], compile: true) };
+            networks[1].SetParameters(networks[0].GetParameters());
+            for (int step = 0; step < 6; step++)
+            {
+                foreach (var network in networks)
+                    network.Train(Row(0.5 + 0.2 * step, -1.0, 2.0), Row(0.3));
+
+                var (eager, compiled) = (State(layers[0]), State(layers[1]));
+                for (int i = 0; i < eager.Length; i++)
+                    Assert.True(System.Math.Abs(eager[i] - compiled[i]) <= 1e-9 * System.Math.Max(1.0, System.Math.Abs(eager[i])),
+                        $"step {step}, state {i}: eager {eager[i]:R}, compiled {compiled[i]:R}; route {networks[1].LastTrainingRoute}");
+            }
+        }
+        finally { options.EnableCompilation = saved; }
+    }
+
+    private static Tensor<double> Row(params double[] values) => new(new[] { 1, values.Length }, new Vector<double>(values));
+
+    private static FeedForwardNeuralNetwork<double> Network(SpikingLayer<double> layer, bool compile)
+    {
+        var architecture = new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 3, outputSize: 1,
+            layers: new System.Collections.Generic.List<ILayer<double>>
+            {
+                layer,
+                new DenseLayer<double>(1, activationFunction: new AiDotNet.ActivationFunctions.IdentityActivation<double>()),
+            });
+        return compile ? new FeedForwardNeuralNetwork<double>(architecture) : new EagerNetwork(architecture);
+    }
+
+    private sealed class EagerNetwork : FeedForwardNeuralNetwork<double>
+    {
+        public EagerNetwork(NeuralNetworkArchitecture<double> architecture) : base(architecture) { }
+
+        protected override bool SupportsFusedCompiledTraining => false;
+    }
 
     [Theory]
     [InlineData(SpikingNeuronType.LeakyIntegrateAndFire)]
