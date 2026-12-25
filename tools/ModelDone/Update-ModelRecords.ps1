@@ -466,7 +466,14 @@ try {
     }
 
     $before = @{}
+    # Lists that this change introduces. The base commit's "no known problems" was said without them, so an entry on one
+    # of them is a gap that was there before, not a lost point. The owner has to accept such a list first
+    # (Compare-KnownProblems.ps1), and the record still has to name the gap.
+    $newLists = @()
     if ($BaseCommit) {
+        $baseFiles = @(& git -C $Repository ls-tree -r --name-only $BaseCommit -- src tests)
+        if ($LASTEXITCODE -ne 0) { throw "git ls-tree exited $LASTEXITCODE" }
+        $newLists = @($listLines.Keys | Where-Object { $_ -cnotin $baseFiles } | ForEach-Object { [IO.Path]::GetFileName($_) + ':' })
         $names = @(& git -C $Repository ls-tree --name-only $BaseCommit -- "$recordFolder/")
         if ($LASTEXITCODE -ne 0) { throw "git ls-tree exited $LASTEXITCODE" }
         foreach ($name in ($names | Where-Object { $_.EndsWith('.json', [StringComparison]::Ordinal) })) {
@@ -498,6 +505,8 @@ try {
         }
         if ($before.ContainsKey($model)) {
             foreach ($point in ($points | Where-Object { $_ -cne 'speed' })) {
+                if ($point -ceq 'lists' -and $newLists.Count -gt 0 -and
+                    @($record.points.lists.missing | Where-Object { "$_".Split(' ')[0] -cnotin $newLists }).Count -eq 0) { continue }
                 if ($before[$model].points.$point.proven -and -not (Test-Settled $record.points[$point])) {
                     $problems.Add("${model}: '$point' was proven and no longer is: $($record.points[$point].missing -join '; ')")
                 }
