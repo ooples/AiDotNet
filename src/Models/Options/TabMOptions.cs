@@ -74,11 +74,12 @@ public class TabMOptions<T> : RiskModelOptions<T>
     ///
     /// Examples:
     /// - [128, 128]: Smaller, faster, good for smaller datasets
-    /// - [256, 256]: Default, good balance
+    /// - [256, 256]: A good balance
+    /// - [512, 512, 512]: Default, that of the authors' package (yandex-research/tabm, TabM.make)
     /// - [512, 256, 128]: Larger, pyramid shape, for complex problems
     /// </para>
     /// </remarks>
-    public int[] HiddenDimensions { get; set; } = [256, 256];
+    public int[] HiddenDimensions { get; set; } = [512, 512, 512];
 
     /// <summary>
     /// Gets or sets the dropout rate.
@@ -138,8 +139,8 @@ public class TabMOptions<T> : RiskModelOptions<T>
     /// <summary>
     /// Gets or sets the weight decay (L2 regularization) coefficient.
     /// </summary>
-    /// <value>The weight decay, defaulting to 0.01.</value>
-    public double WeightDecay { get; set; } = 0.01;
+    /// <value>The weight decay, defaulting to 3e-4 as in the authors' example (yandex-research/tabm, example.ipynb).</value>
+    public double WeightDecay { get; set; } = 3e-4;
 
     /// <summary>
     /// Creates a copy of the options.

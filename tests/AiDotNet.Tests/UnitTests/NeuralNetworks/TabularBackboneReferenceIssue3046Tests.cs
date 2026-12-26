@@ -7,6 +7,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Tabular;
 using AiDotNet.Tensors.LinearAlgebra;
+using Newtonsoft.Json.Linq;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
@@ -339,6 +340,106 @@ public class TabularBackboneReferenceIssue3046Tests
                 Assert.Equal(sum / members, mean[row, o], 10);
             }
         }
+    }
+
+    /// <summary>With the weights of the authors' package every member answers as there (scripts/reference-fixtures/tabm_network.py).</summary>
+    [Fact]
+    public void TabM_MatchesTheAuthorsPackage()
+    {
+        var reference = JObject.Parse(File.ReadAllText(Path.Combine(
+            AppContext.BaseDirectory, "UnitTests", "NeuralNetworks", "ReferenceData", "tabm_reference.json")));
+        var layer = new TabMEnsembleLayer<double>(3, new[] { 6, 6 }, 2, 4);
+        var parts = (BatchEnsembleLayer<double>[])Field(layer, "_ensembleLayers");
+
+        void Copy(string name, Tensor<double> target, bool transposed = false)
+        {
+            var saved = reference["weights"]![name]!;
+            double[] values = saved["values"]!.Select(value => (double)value).ToArray();
+            var span = target.AsWritableSpan();
+            Assert.Equal(span.Length, values.Length);
+            int rows = (int)saved["shape"]![0]!, columns = values.Length / rows;
+            for (int i = 0; i < values.Length; i++) span[transposed ? (i % columns * rows) + (i / columns) : i] = values[i];
+        }
+
+        for (int block = 0; block < 2; block++)
+        {
+            // PyTorch keeps [outputs, inputs]; the output layer is [members, inputs, outputs] in both.
+            Copy($"backbone.blocks.{block}.0.weight", (Tensor<double>)Field(parts[block], "_weights"), transposed: true);
+            Copy($"backbone.blocks.{block}.0.r", parts[block].GetRVectors());
+            Copy($"backbone.blocks.{block}.0.s", parts[block].GetSVectors());
+            Copy($"backbone.blocks.{block}.0.bias", (Tensor<double>)Field(parts[block], "_bias"));
+        }
+
+        Copy("output.weight", (Tensor<double>)Field(parts[2], "_weights"));
+        Copy("output.bias", (Tensor<double>)Field(parts[2], "_bias"));
+
+        var rowsIn = (JArray)reference["input"]!;
+        var x = new Tensor<double>(new[] { rowsIn.Count, 3 });
+        for (int row = 0; row < rowsIn.Count; row++)
+        {
+            for (int f = 0; f < 3; f++) x[row, f] = (double)rowsIn[row][f]!;
+        }
+
+        var answers = layer.ForwardMembers(x);
+        for (int row = 0; row < rowsIn.Count; row++)
+        {
+            for (int m = 0; m < 4; m++)
+            {
+                for (int o = 0; o < 2; o++) Assert.Equal((double)reference["members"]![row]![m]![o]!, answers[(row * 4) + m, o], 12);
+            }
+        }
+    }
+
+    private static (double Rate, double Decay) TabMTraining(TabMNetwork<double> model)
+    {
+        var options = Assert.IsType<AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>>(
+            model.ResolveTrainingOptimizer().GetOptions());
+        return (options.InitialLearningRate, options.WeightDecay);
+    }
+
+    private static TabMNetwork<double> SmallTabM(TabMOptions<double>? options = null) => new(
+        new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 3, outputSize: 1),
+        options);
+
+    /// <summary>TabM.make and example.ipynb of yandex-research/tabm: 32 members, 3 blocks of 512, dropout 0.1, AdamW(2e-3, 3e-4).</summary>
+    [Fact]
+    public void TabM_DefaultsAreTheAuthors()
+    {
+        var options = new TabMOptions<double>();
+        Assert.Equal(32, options.NumEnsembleMembers);
+        Assert.Equal(new[] { 512, 512, 512 }, options.HiddenDimensions);
+        Assert.Equal(0.1, options.DropoutRate);
+        Assert.Equal((2e-3, 3e-4), TabMTraining(SmallTabM()));
+        Assert.Equal((2e-3, 0.05), TabMTraining(SmallTabM(new TabMOptions<double> { WeightDecay = 0.05 })));
+    }
+
+    /// <summary>
+    /// A file with other sizes than the defaults answers the same when a network made with the defaults opens it, and its copy
+    /// too, also after more training.
+    /// </summary>
+    [Fact]
+    public void TabM_AFileWithOtherSizesKeepsItsAnswersAndTraining()
+    {
+        var x = Sine(new[] { 8, 3 }, 1.0, 1.1);
+        var y = Sine(new[] { 8, 1 }, 2.0, 0.7);
+        var saved = SmallTabM(new TabMOptions<double>
+        {
+            NumEnsembleMembers = 4, HiddenDimensions = new[] { 8 }, DropoutRate = 0, WeightDecay = 0.01, Seed = 3,
+        });
+        saved.Train(x, y);
+        double[] expected = saved.Predict(x).ToArray();
+
+        var loaded = SmallTabM();
+        loaded.Deserialize(saved.Serialize());
+        Assert.Equal(expected, loaded.Predict(x).ToArray());
+        Assert.Equal((2e-3, 0.01), TabMTraining(loaded));
+        var copy = (TabMNetwork<double>)loaded.DeepCopy();
+        Assert.Equal(expected, copy.Predict(x).ToArray());
+
+        loaded.Train(x, y);
+        copy.Train(x, y);
+        Assert.NotEqual(expected, loaded.Predict(x).ToArray());
+        Assert.Equal(loaded.Predict(x).ToArray(), copy.Predict(x).ToArray());
     }
 
     [Fact]
