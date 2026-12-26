@@ -43,7 +43,7 @@ public class BatchedTimeEmbeddingTests
     public void BatchedEmbedding_EqualsEachElementAtItsOwnTimestep(string name)
     {
         var (predictor, sampleShape) = Create(name);
-        if (name is "UNet" or "UNetClassLabel" or "VideoUNet") Randomize(predictor);
+        Randomize(predictor);
         int[] timesteps = [3, 517, 999];
         int batch = timesteps.Length;
 
@@ -70,14 +70,19 @@ public class BatchedTimeEmbeddingTests
             for (int j = 0; j < per; j++) worst = Math.Max(worst, Math.Abs(alone[j] - batched[b * per + j]));
         }
 
+        // Without this, a predictor that ignores its timestep would pass.
+        var first = new Tensor<double>(elemShape);
+        for (int j = 0; j < per; j++) first[j] = x[j];
+        Assert.NotEqual(predictor.PredictNoise(first, timesteps[0]).ToArray(), predictor.PredictNoise(first, timesteps[2]).ToArray());
+
         Assert.True(worst <= 1e-9, $"{name}: batched-embedding prediction differs from per-element by {worst:G6}");
         Assert.True(predictor.SupportsBatchedTimeEmbedding, $"{name} matches but does not declare SupportsBatchedTimeEmbedding.");
     }
 
     /// <summary>
-    /// A U-Net starts with its output conv and every residual block's second conv at zero (Ho et al.), so untrained
-    /// it predicts zero at every timestep and the comparison above would hold vacuously. Random weights make the
-    /// timestep reach the output.
+    /// A U-Net starts with its output conv and every residual block's second conv at zero (Ho et al.), and a diffusion
+    /// transformer with its timestep modulation at zero (Peebles and Xie), so untrained neither shows its timestep and the
+    /// comparison above would hold vacuously. Random weights make the timestep reach the output.
     /// </summary>
     private static void Randomize(NoisePredictorBase<double> predictor)
     {
