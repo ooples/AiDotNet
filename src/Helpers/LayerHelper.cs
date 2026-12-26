@@ -13334,7 +13334,8 @@ public static partial class LayerHelper<T>
             outputChannels: convolutionFilters,
             kernelSize: convolutionKernelSize,
             padding: 0,
-            activation: new ReLUActivation<T>());
+            activation: new ReLUActivation<T>(),
+            initializationStrategy: new Initialization.TorchDefaultInitializationStrategy<T>());
 
         if (dropout > 0)
         {
@@ -13373,15 +13374,18 @@ public static partial class LayerHelper<T>
 
         // === Component 4: Autoregressive (highway) component (Sec. 3.6) ===
         // A linear map from each series' last autoregressive-window values to its horizon, shared across series.
+        // Like the convolution and the output, it starts from the defaults of nn.Conv2d and nn.Linear, as the reference does.
         yield return new DenseLayer<T>(
             outputSize: forecastHorizon,
-            activationFunction: null);
+            activationFunction: null,
+            initializationStrategy: new Initialization.TorchDefaultInitializationStrategy<T>());
 
         // === Component 5: Output (Sec. 3.5) ===
         // A linear map of [h_R, h_S of every phase] to the horizon of every series; the model adds the highway.
         yield return new DenseLayer<T>(
             outputSize: forecastHorizon * numFeatures,
-            activationFunction: null);
+            activationFunction: null,
+            initializationStrategy: new Initialization.TorchDefaultInitializationStrategy<T>());
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -13475,58 +13479,34 @@ public static partial class LayerHelper<T>
         if (dropout < 0 || dropout >= 1)
             throw new ArgumentOutOfRangeException(nameof(dropout), "Dropout must be between 0 and 1.");
 
-        // === Input Projection ===
-        // A linear 1x1 projection of the input features to the channel width: the reference's 1x1 "downsample"
-        // convolution that matches the residual's width. A ReLU here would zero every negative input value.
-        yield return new DenseLayer<T>(
-            outputSize: numChannels,
-            activationFunction: null);
-
-        // === Dilated Causal Convolution Blocks (Bai et al. 2018, Fig. 1b) ===
-        // Block i holds two dilated convolutions with dilation 2^i, each followed by ReLU and dropout. They are
-        // built with zero padding: the model prepends (kernelSize - 1) * dilation zeros on the time axis
-        // (FinancialModelBase.CausalConv1D), which gives the reference's outputs (symmetric padding, then
-        // Chomp1d) so step t sees only steps t, t - d, ..., t - (k - 1)d.
+        // The network of github.com/locuslab/TCN (TCN/tcn.py, adding_problem/model.py; Bai et al. 2018, Fig. 1b). Block i
+        // has two weight-normalized convolutions with dilation 2^i, each followed by ReLU and dropout; TCN prepends
+        // (kernelSize - 1) * 2^i zeros on the time axis, which is the reference's symmetric padding and Chomp1d.
+        // The reference redraws conv.weight with a standard deviation of 0.01, but weight_norm recomputes that weight from
+        // its two factors before every forward, so the convolutions start from PyTorch's default, as here.
         for (int layer = 0; layer < numLayers; layer++)
         {
-            int dilation = 1 << layer; // 2^layer
-
-            // First convolution in the block
-            yield return new Conv1DLayer<T>(
-                inputChannels: numChannels,
-                outputChannels: numChannels,
-                kernelSize: kernelSize,
-                dilation: dilation,
-                padding: 0,
-                activation: new ReLUActivation<T>());
-
-            if (dropout > 0)
+            int inputs = layer == 0 ? numFeatures : numChannels;
+            for (int step = 0; step < 2; step++)
             {
-                yield return new DropoutLayer<T>(dropout);
+                yield return new WeightNormConv1DLayer<T>(
+                    inChannels: step == 0 ? inputs : numChannels, outChannels: numChannels, kernelSize: kernelSize,
+                    dilation: 1 << layer, padding: 0);
+                if (dropout > 0) yield return new DropoutLayer<T>(dropout);
             }
 
-            // Second convolution in the block
-            yield return new Conv1DLayer<T>(
-                inputChannels: numChannels,
-                outputChannels: numChannels,
-                kernelSize: kernelSize,
-                dilation: dilation,
-                padding: 0,
-                activation: new ReLUActivation<T>());
-
-            if (dropout > 0)
-            {
-                yield return new DropoutLayer<T>(dropout);
-            }
-
-            // The residual connection, relu(block(x) + x), is applied in the model's forward.
+            // "downsample": a 1x1 convolution of the residual when its width changes.
+            if (useResidualConnections && inputs != numChannels)
+                yield return new Conv1DLayer<T>(
+                    inputChannels: inputs, outputChannels: numChannels, kernelSize: 1, padding: 0,
+                    initializationStrategy: new Initialization.NormalTorchBiasInitializationStrategy<T>(0.01));
         }
 
-        // === Output Projection ===
-        // Project from channels to forecast horizon
+        // The last step's channels to the horizon.
         yield return new DenseLayer<T>(
             outputSize: forecastHorizon,
-            activationFunction: null);
+            activationFunction: null,
+            initializationStrategy: new Initialization.NormalTorchBiasInitializationStrategy<T>(0.01));
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -13762,62 +13742,46 @@ public static partial class LayerHelper<T>
         if (kernelSize < 1)
             throw new ArgumentOutOfRangeException(nameof(kernelSize), "Kernel size must be at least 1.");
 
-        // === Encoder: Input Projection ===
-        // Project input sequence to encoder channels
-        yield return new DenseLayer<T>(
-            outputSize: encoderChannels,
-            activationFunction: new ReLUActivation<T>());
-
-        // === Encoder: Dilated Causal Convolution Layers (Wen et al. 2017, MQ-CNN; van den Oord et al. 2016) ===
-        // Layer i is a convolution with dilation 2^i built with zero padding; MQCNN prepends (kernelSize - 1) * 2^i
-        // zeros on the time axis (FinancialModelBase.CausalConv1D), so step t sees only steps t, t - d, ...
-        // The encoder used to be per-step dense layers followed by average pooling, which made the forecast
-        // invariant to the order of the history (#2999).
-        for (int layer = 0; layer < numEncoderLayers; layer++)
+        // The network of MQCNNEstimator in GluonTS 0.14.4 (mx/block/encoder.py, decoder.py, quantile_output.py). MQCNN runs it:
+        // layer i of the encoder has dilation 3^i and is left-padded with (kernel - 1) * 3^i zeros, the decoder reads the last
+        // encoder state and the last observed value, and the quantiles are running sums of the last two layers. The defaults
+        // give the estimator's: kernels 7, 3, 3 (the first is 2 * kernelSize + 1) with dilations 1, 3, 9.
+        // Every layer starts from MXNet's "xavier": uniform in +-sqrt(6 / (fan in + fan out)), biases at zero.
+        int dilation = 1;
+        for (int layer = 0; layer < numEncoderLayers; layer++, dilation *= 3)
         {
+            int inputs = layer == 0 ? numFeatures : encoderChannels, kernel = layer == 0 ? 2 * kernelSize + 1 : kernelSize;
             yield return new Conv1DLayer<T>(
-                inputChannels: encoderChannels,
+                inputChannels: inputs,
                 outputChannels: encoderChannels,
-                kernelSize: kernelSize,
-                dilation: 1 << layer,
+                kernelSize: kernel,
+                dilation: dilation,
                 padding: 0,
-                activation: new ReLUActivation<T>());
+                activation: new ReLUActivation<T>(),
+                initializationStrategy: new Initialization.UniformInitializationStrategy<T>(
+                    Math.Sqrt(6.0 / ((inputs + encoderChannels) * (double)kernel))));
 
-            if (dropout > 0)
-            {
-                yield return new DropoutLayer<T>(dropout);
-            }
+            if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
-        // The context is the encoder state at the LAST input step (the forking point of MQ-CNN's decoder), which
-        // after the causal stack has seen the whole receptive field. MQCNN reads it in its forward pass.
-
-        // === Context Layer ===
-        // Compress encoder output to context representation
-        yield return new DenseLayer<T>(
-            outputSize: decoderChannels,
-            activationFunction: new ReLUActivation<T>());
-
-        // === Decoder: Quantile Prediction Layers ===
-        // Process context for quantile predictions
+        // ForkingMLPDecoder: a code of decoderChannels values per forecast step. MQCNN applies the last layer's softplus.
         for (int layer = 0; layer < numDecoderLayers; layer++)
         {
+            bool last = layer == numDecoderLayers - 1;
             yield return new DenseLayer<T>(
-                outputSize: decoderChannels,
-                activationFunction: new ReLUActivation<T>());
-
-            if (dropout > 0)
-            {
-                yield return new DropoutLayer<T>(dropout);
-            }
+                outputSize: forecastHorizon * decoderChannels,
+                activationFunction: last ? null : new ReLUActivation<T>(),
+                initializationStrategy: new Initialization.GlorotUniformInitializationStrategy<T>());
+            if (dropout > 0 && !last) yield return new DropoutLayer<T>(dropout);
         }
 
-        // === Output Layer ===
-        // Output: forecastHorizon * numQuantiles
-        // Each time step has predictions for all quantiles
-        yield return new DenseLayer<T>(
-            outputSize: forecastHorizon * numQuantiles,
-            activationFunction: null);
+        // IncrementalDenseLayerProjection: the lowest quantile, then the non-negative increments to the next ones.
+        yield return new DenseLayer<T>(1, (IActivationFunction<T>?)null, new Initialization.GlorotUniformInitializationStrategy<T>());
+        if (numQuantiles > 1)
+            yield return new DenseLayer<T>(
+                outputSize: numQuantiles - 1,
+                activationFunction: new ReLUActivation<T>(),
+                initializationStrategy: new Initialization.GlorotUniformInitializationStrategy<T>());
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this

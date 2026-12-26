@@ -46,10 +46,36 @@ public class TS2VecOptions<T> : TimeSeriesFoundationModelOptions
     public int HiddenDimension { get; set; } = 64;
     /// <summary>Size of each time step's output representation.</summary>
     public int OutputDimension { get; set; } = 320;
-    /// <summary>Number of dilated convolution blocks of the encoder.</summary>
+    /// <summary>Number of dilated residual blocks of the encoder, before the one that widens to
+    /// <see cref="OutputDimension"/>. Block i has dilation 2^i.</summary>
     public int NumLayers { get; set; } = 10;
-    /// <summary>Weight of the temporal contrastive loss.</summary>
+    /// <summary>Weight of the temporal contrastive loss: 0.5, as in hierarchical_contrastive_loss (alpha = 0.5) of the
+    /// authors' models/losses.py.</summary>
     public double TemporalContrastiveWeight { get; set; } = 0.5;
-    /// <summary>Weight of the instance-wise contrastive loss.</summary>
+    /// <summary>Weight of the instance-wise contrastive loss, 0.5 likewise. It needs two or more series in a batch.</summary>
     public double InstanceContrastiveWeight { get; set; } = 0.5;
+
+    /// <inheritdoc/>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when a size is not positive, the context has fewer than two
+    /// steps, the encoder has more than 29 blocks, a contrastive weight is negative or not finite, or the dropout rate is
+    /// not in [0, 1).</exception>
+    public override void Validate()
+    {
+        base.Validate();
+        if (ContextLength < 2)
+            throw new ArgumentOutOfRangeException(nameof(ContextLength), ContextLength, "TS2Vec contrasts steps, so it needs two or more.");
+        Guard.Positive(ForecastHorizon, nameof(ForecastHorizon));
+        Guard.Positive(HiddenDimension, nameof(HiddenDimension));
+        Guard.Positive(OutputDimension, nameof(OutputDimension));
+        if (NumLayers < 1 || NumLayers > 29)
+            throw new ArgumentOutOfRangeException(nameof(NumLayers), NumLayers, "The dilation doubles with each block, so 1 to 29 blocks fit.");
+        RequireWeight(TemporalContrastiveWeight, nameof(TemporalContrastiveWeight));
+        RequireWeight(InstanceContrastiveWeight, nameof(InstanceContrastiveWeight));
+    }
+
+    private static void RequireWeight(double weight, string name)
+    {
+        if (weight < 0 || double.IsNaN(weight) || double.IsInfinity(weight))
+            throw new ArgumentOutOfRangeException(name, weight, "A contrastive weight must be finite and non-negative.");
+    }
 }

@@ -67,10 +67,10 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
     #region Fields
 
     private readonly bool _useNativeMode;
-    private ILayer<T>? _inputProjection;
-    private readonly List<ILayer<T>> _encoderLayers = [];
-    private ILayer<T>? _outputProjection;
-    private ILayer<T>? _forecastHead;
+
+    // Draws the crops and masks of each training step.
+    [Scratch]
+    private readonly Random _trainingRandom = RandomHelper.CreateSecureRandom();
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
     private readonly ILossFunction<T> _lossFunction;
@@ -131,7 +131,7 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
         TS2VecOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 0.0) // The authors do not clip (ts2vec.py, fit).
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -139,6 +139,7 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
             throw new FileNotFoundException($"ONNX model not found: {onnxModelPath}");
 
         options ??= new TS2VecOptions<T>();
+        options.Validate();
         _options = options;
         Options = _options;
 
@@ -146,7 +147,7 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
         OnnxModelPath = onnxModelPath;
         OnnxSession = new InferenceSession(onnxModelPath);
 
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer ?? CreatePublishedOptimizer();
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         CopyOptionsToFields(options);
@@ -160,9 +161,10 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
         TS2VecOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 0.0) // The authors do not clip (ts2vec.py, fit).
     {
         options ??= new TS2VecOptions<T>();
+        options.Validate();
         _options = options;
         Options = _options;
 
@@ -170,10 +172,11 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
         OnnxSession = null;
         OnnxModelPath = null;
 
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer ?? CreatePublishedOptimizer();
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         CopyOptionsToFields(options);
+        if ((options.Seed ?? UsedSeed) is int seed) _trainingRandom = RandomHelper.CreateSeededRandom(seed);
         InitializeLayers();
     }
 
@@ -199,38 +202,120 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
         {
             Layers.AddRange(Architecture.Layers);
-            ExtractLayerReferences();
         }
         else if (_useNativeMode)
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultTS2VecLayers(
-                _contextLength, _forecastHorizon, _hiddenDimension,
-                _outputDimension, _numLayers, _dropout));
-            ExtractLayerReferences();
+            Layers.Add(new Ts2VecNetwork<T>(_contextLength, _hiddenDimension, _outputDimension, _numLayers, _forecastHorizon, _dropout));
         }
     }
 
-    private void ExtractLayerReferences()
-    {
-        int idx = 0;
+    /// <summary>
+    /// The authors' encoder, or null for custom layers and for a file saved before it was used: such a file holds its own
+    /// dense layers, which keep answering as they did.
+    /// </summary>
+    private Ts2VecNetwork<T>? Network => Layers.Count == 1 ? Layers[0] as Ts2VecNetwork<T> : null;
 
-        if (idx < Layers.Count)
-            _inputProjection = Layers[idx++];
-
-        _encoderLayers.Clear();
-        for (int i = 0; i < _numLayers && idx < Layers.Count; i++)
+    /// <summary>
+    /// AdamW at 1e-3 with PyTorch's defaults (betas 0.9 and 0.999, weight decay 0.01) and no clipping, as in the authors'
+    /// ts2vec.py.
+    /// </summary>
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreatePublishedOptimizer()
+        => new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
-            // Each dilated CNN block: dense + activation + dropout (optional) + residual dense
-            int layersPerBlock = _dropout > 0 ? 4 : 3;
-            for (int j = 0; j < layersPerBlock && idx < Layers.Count; j++)
-                _encoderLayers.Add(Layers[idx++]);
+            InitialLearningRate = 1e-3,
+            WeightDecay = 0.01,
+            EnableGradientClipping = false,
+        });
+
+    #endregion
+
+    #region Contrastive Training
+
+    /// <summary>
+    /// Two overlapping crops [B, L, 1] of a batch of windows, their timestamp masks, and the steps they share: the last of
+    /// the first crop, the first of the second.
+    /// </summary>
+    internal sealed record Views(Tensor<T> First, Tensor<T> FirstMask, Tensor<T> Second, Tensor<T> SecondMask, int Overlap);
+
+    /// <summary>
+    /// The training step: the hierarchical contrastive loss trains the encoder on two random crops of the window, and the
+    /// forecast loss trains the linear forecast on the encoder's representation without reaching the encoder, which the
+    /// authors have finished training when they fit their forecast.
+    /// </summary>
+    /// <inheritdoc/>
+    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    {
+        if (!_useNativeMode || Network is not { } network) return null;
+
+        Tensor<T> window, mean, std;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            window = AsWindows(NormalizeInstanceReversibly(input, DefaultRevInEpsilon, out mean, out std)).Contiguous();
+        int batch = window.Shape[0];
+        var views = DrawViews(window);
+        var loss = LossFunction;
+        double instance = _instanceContrastiveWeight, temporal = _temporalContrastiveWeight;
+        return new[]
+        {
+            new Training.TrainingObjective<T>(
+                new[] { window, target, mean, std, views.First, views.FirstMask, views.Second, views.SecondMask },
+                data =>
+                {
+                    var representation = Engine.StopGradient(network.Encode(data[0], mask: null, dropout: 0.0));
+                    var forecast = Engine.Reshape(network.Forecast(representation), new[] { batch, _forecastHorizon });
+                    forecast = DenormalizeInstance(forecast, data[2], data[3]);
+                    if (forecast.Length == data[1].Length) forecast = Engine.Reshape(forecast, data[1].Shape.ToArray());
+                    var supervised = Engine.Reshape(loss.ComputeTapeLoss(forecast, data[1]), new[] { 1 });
+                    return Engine.TensorAdd(supervised, network.ContrastiveLoss(
+                        data[4], data[5], data[6], data[7], views.Overlap, instance, temporal));
+                })
+            {
+                EagerReason = "TS2Vec crops every step's windows to a new length.",
+            },
+        };
+    }
+
+    /// <inheritdoc/>
+    private protected override bool AccumulatesDeclaredObjective => _useNativeMode && Network is not null;
+
+    /// <summary>
+    /// The random crops of ts2vec.py's fit and the binomial timestamp masks (p = 0.5) of its encoder: an overlap of at
+    /// least two steps, extended to the left for the first crop and to the right for the second, and shifted for each
+    /// series by an offset of its own.
+    /// </summary>
+    internal virtual Views DrawViews(Tensor<T> window)
+    {
+        int batch = window.Shape[0], length = window.Shape[1];
+        int overlap = _trainingRandom.Next(2, length + 1);
+        int left = _trainingRandom.Next(length - overlap + 1), right = left + overlap;
+        int outerLeft = _trainingRandom.Next(left + 1), outerRight = _trainingRandom.Next(right, length + 1);
+        var offsets = new int[batch];
+        for (int i = 0; i < batch; i++) offsets[i] = _trainingRandom.Next(-outerLeft, length - outerRight + 1);
+
+        var values = window.Cast<double>().ToArray();
+        Tensor<T> Crop(int start, int count)
+        {
+            var crop = new double[batch * count];
+            for (int i = 0; i < batch; i++)
+                Array.Copy(values, (i * length) + offsets[i] + start, crop, i * count, count);
+            return new Tensor<double>(crop, new[] { batch, count, 1 }).Cast<T>();
         }
+        Tensor<T> Mask(int count)
+        {
+            var mask = new double[batch * count];
+            for (int i = 0; i < mask.Length; i++) mask[i] = _trainingRandom.Next(2);
+            return new Tensor<double>(mask, new[] { batch, count, 1 }).Cast<T>();
+        }
+        return new Views(Crop(outerLeft, right - outerLeft), Mask(right - outerLeft),
+            Crop(left, outerRight - left), Mask(outerRight - left), overlap);
+    }
 
-        if (idx < Layers.Count)
-            _outputProjection = Layers[idx++];
-
-        if (idx < Layers.Count)
-            _forecastHead = Layers[idx++];
+    // [context], [B, context] or [B, context, 1] as [B, context, 1].
+    private Tensor<T> AsWindows(Tensor<T> series)
+    {
+        if (series.Length % _contextLength != 0 || (series.Rank > 1 && series.Shape[1] != _contextLength))
+            throw new ArgumentException(
+                $"TS2Vec reads windows of {_contextLength} steps; got [{string.Join(", ", series.Shape.ToArray())}].", nameof(series));
+        return Engine.Reshape(series, new[] { series.Rank > 1 ? series.Shape[0] : 1, _contextLength, 1 });
     }
 
     #endregion
@@ -371,17 +456,15 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
             addedBatchDim = true;
         }
 
-        if (_inputProjection is not null)
-            current = _inputProjection.Forward(current);
-
-        foreach (var layer in _encoderLayers)
-            current = layer.Forward(current);
-
-        if (_outputProjection is not null)
-            current = _outputProjection.Forward(current);
-
-        if (_forecastHead is not null)
-            current = _forecastHead.Forward(current);
+        if (Network is { } network)
+        {
+            current = Engine.Reshape(network.Forward(AsWindows(current)), new[] { current.Shape[0], _forecastHorizon });
+        }
+        else
+        {
+            foreach (var layer in Layers)
+                current = layer.Forward(current);
+        }
 
         // RevIN reverse: put the forecast back on the input's scale so distinct
         // input levels yield distinct forecasts (the encoder sees only the
@@ -428,20 +511,6 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
         NumOps.FromFloatSpan(outputTensor.ToDenseTensor().Buffer.Span.Slice(0, Math.Min(totalElements, output.Length)), output.Data.Span.Slice(0, Math.Min(totalElements, output.Length)));
 
         return output;
-    }
-
-    #endregion
-
-    #region Parameter Estimation
-
-    private new int GetParameterCount()
-    {
-        long total = (long)_contextLength * _hiddenDimension + _hiddenDimension;
-        long perLayer = 2L * _hiddenDimension * _hiddenDimension + 2 * _hiddenDimension;
-        total += perLayer * _numLayers;
-        total += (long)_hiddenDimension * _outputDimension + _outputDimension;
-        total += (long)_outputDimension * _forecastHorizon + _forecastHorizon;
-        return (int)Math.Min(total, int.MaxValue);
     }
 
     #endregion

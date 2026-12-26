@@ -35,7 +35,7 @@ public class CrossformerOptions<T> : ModelOptions
 
     /// <summary>
     /// Gets or sets the segment length for cross-time attention.
-    /// Default: 12.
+    /// Default: 6, as in the official code (main_crossformer.py, --seg_len).
     /// </summary>
     /// <remarks>
     /// <para>
@@ -44,10 +44,10 @@ public class CrossformerOptions<T> : ModelOptions
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> Crossformer divides time into segments to make attention
-    /// more efficient. A segment length of 12 means every 12 time steps are grouped.
+    /// more efficient. A segment length of 6 means every 6 time steps are grouped.
     /// </para>
     /// </remarks>
-    public int SegmentLength { get; set; } = 12;
+    public int SegmentLength { get; set; } = 6;
 
     /// <summary>
     /// Gets or sets the number of transformer encoder layers.
@@ -75,7 +75,7 @@ public class CrossformerOptions<T> : ModelOptions
 
     /// <summary>
     /// Gets or sets the model dimension (embedding size).
-    /// Default: 128.
+    /// Default: 256, as in the official code (--d_model).
     /// </summary>
     /// <remarks>
     /// <para>
@@ -83,11 +83,11 @@ public class CrossformerOptions<T> : ModelOptions
     /// Larger dimensions can capture more complex patterns but require more memory.
     /// </para>
     /// </remarks>
-    public int ModelDimension { get; set; } = 128;
+    public int ModelDimension { get; set; } = 256;
 
     /// <summary>
     /// Gets or sets the feedforward network dimension.
-    /// Default: 256 (2x model dimension).
+    /// Default: 512, as in the official code (--d_ff).
     /// </summary>
     /// <remarks>
     /// <para>
@@ -95,19 +95,23 @@ public class CrossformerOptions<T> : ModelOptions
     /// Typically 2-4 times the model dimension.
     /// </para>
     /// </remarks>
-    public int FeedForwardDimension { get; set; } = 256;
+    public int FeedForwardDimension { get; set; } = 512;
 
     /// <summary>
-    /// Gets or sets the top-K value for router in cross-dimension attention.
-    /// Default: 2.
+    /// Gets or sets the number of routers in the cross-dimension attention.
+    /// Default: 10, as in the official code (main_crossformer.py, --factor; c in the paper).
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Crossformer uses a routing mechanism similar to mixture
-    /// of experts. TopK determines how many "experts" are used for each input.
+    /// Every segment has this many learned router vectors. They first gather messages from all variables, then every
+    /// variable reads the routers, so the cost grows with the number of variables instead of its square.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> Instead of every variable talking to every other one, a few messengers collect what the
+    /// variables have to say and pass it on. This is how many messengers there are.
     /// </para>
     /// </remarks>
-    public int RouterTopK { get; set; } = 2;
+    public int RouterTopK { get; set; } = 10;
 
     #endregion
 
@@ -115,7 +119,7 @@ public class CrossformerOptions<T> : ModelOptions
 
     /// <summary>
     /// Gets or sets the dropout rate.
-    /// Default: 0.1.
+    /// Default: 0.2, as in the official code (--dropout).
     /// </summary>
     /// <remarks>
     /// <para>
@@ -123,18 +127,18 @@ public class CrossformerOptions<T> : ModelOptions
     /// helping prevent overfitting.
     /// </para>
     /// </remarks>
-    public double Dropout { get; set; } = 0.1;
+    public double Dropout { get; set; } = 0.2;
 
     /// <summary>
     /// Gets or sets the attention dropout rate.
-    /// Default: 0.1.
+    /// Default: 0.2: the official code gives the attention its --dropout.
     /// </summary>
     /// <remarks>
     /// <para>
     /// Dropout applied to attention weights.
     /// </para>
     /// </remarks>
-    public double AttentionDropout { get; set; } = 0.1;
+    public double AttentionDropout { get; set; } = 0.2;
 
     #endregion
 
@@ -142,7 +146,7 @@ public class CrossformerOptions<T> : ModelOptions
 
     /// <summary>
     /// Gets or sets whether to use instance normalization (RevIN).
-    /// Default: true.
+    /// Default: false: the official network reads the window as it is given.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -150,11 +154,11 @@ public class CrossformerOptions<T> : ModelOptions
     /// by normalizing each instance to zero mean and unit variance.
     /// </para>
     /// </remarks>
-    public bool UseInstanceNormalization { get; set; } = true;
+    public bool UseInstanceNormalization { get; set; } = false;
 
     /// <summary>
-    /// Gets or sets whether to use pre-norm (LayerNorm before attention/FFN).
-    /// Default: true.
+    /// Gets or sets whether the embedded segments are layer-normalized before the encoder.
+    /// Default: true, as in the official code (cross_former.py, pre_norm). The norms inside the blocks follow each sublayer.
     /// </summary>
     public bool UsePreNorm { get; set; } = true;
 
@@ -170,14 +174,14 @@ public class CrossformerOptions<T> : ModelOptions
 
     /// <summary>
     /// Gets or sets the learning rate.
-    /// Default: 1e-3, the initial rate of Zhang and Yan 2023 (Sec. 4).
+    /// Default: 1e-4, as in the official code (main_crossformer.py, --learning_rate).
     /// </summary>
-    /// <value>The optimizer's initial step size; must be finite and positive. Default is 1e-3.</value>
+    /// <value>The optimizer's initial step size; must be finite and positive. Default is 1e-4.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> How big a step training takes when it adjusts the weights. Too large and training
-    /// can diverge; too small and it learns slowly. The default is the rate the Crossformer paper trained with.</para>
+    /// can diverge; too small and it learns slowly. The default is the rate of the authors' code.</para>
     /// </remarks>
-    public double LearningRate { get; set; } = 1e-3;
+    public double LearningRate { get; set; } = 1e-4;
 
     #endregion
 
