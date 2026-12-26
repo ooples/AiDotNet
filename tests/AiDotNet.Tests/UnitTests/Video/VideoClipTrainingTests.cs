@@ -8,6 +8,7 @@ using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Tensors.Engines.Optimization;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Training;
+using AiDotNet.Video;
 using AiDotNet.Video.ActionRecognition;
 using AiDotNet.Video.Denoising;
 using AiDotNet.Video.Inpainting;
@@ -265,6 +266,37 @@ public class VideoClipTrainingTests
     [Fact]
     public void VideoClip_TextWidthThatFitsNoHeadCount_IsRejected()
         => Assert.Throws<ArgumentException>(() => LayerHelper<float>.CreateVideoCLIPLayers(textHiddenDim: 100, numHeads: 12).First());
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-2)]
+    public void VideoClip_HeadCountThatIsNotPositive_IsNamedInTheError(int numHeads)
+        => Assert.Equal("numHeads", Assert.Throws<ArgumentOutOfRangeException>(
+            () => LayerHelper<float>.CreateVideoCLIPLayers(numHeads: numHeads).First()).ParamName);
+
+    [Fact]
+    public void VideoClip_WithoutTextLayers_TakesAnyTextWidth()
+    {
+        ILayer<float>[] Build(int textLayers, int textWidth) => LayerHelper<float>.CreateVideoCLIPLayers(
+            imageSize: Side, visionHiddenDim: 24, textHiddenDim: textWidth, embeddingDimension: 16, numFrameEncoderLayers: 1,
+            numTemporalLayers: 1, numTextLayers: textLayers, numHeads: 12, vocabularySize: 64, maxSequenceLength: 8).ToArray();
+        // One text layer less than the same network with a text width that has a head count.
+        Assert.Equal(Build(1, 24).Length - 1, Build(0, 100).Length);
+    }
+
+    [Theory]
+    [InlineData("AVID")]
+    [InlineData("FlowLens")]
+    [InlineData("FuseFormer")]
+    [InlineData("STTN")]
+    public void Inpainting_RejectsAMaskWithSeveralChannels_AndStillTakesOneAfterIt(string kind)
+    {
+        var model = (VideoInpaintingBase<double>)CreateInpainting(kind);
+        var clip = Clip(0, 4);
+        Assert.Equal("masks", Assert.Throws<ArgumentException>(
+            () => model.Inpaint(clip, new Tensor<double>(new[] { 4, 3, Side, Side }))).ParamName);
+        Assert.Equal(clip.Shape.ToArray(), model.Inpaint(clip, new Tensor<double>(new[] { 4, 1, Side, Side })).Shape.ToArray());
+    }
 
     private static BSVD<double> CreateBsvd(int frames, int seed) => new(
         new NeuralNetworkArchitecture<double>(inputType: InputType.FourDimensional, taskType: NeuralNetworkTaskType.Regression,

@@ -28088,8 +28088,10 @@ public static partial class LayerHelper<T>
 
         // numHeads describes the ViT towers (12 heads at width 768). The text tower is CLIP's, whose head count is its
         // width / 64 (8 heads at width 512), so it falls back to that when numHeads does not divide the text width.
+        if (numHeads <= 0)
+            throw new ArgumentOutOfRangeException(nameof(numHeads), numHeads, "numHeads must be positive.");
         int textHeads = textHiddenDim % numHeads == 0 ? numHeads : textHiddenDim % 64 == 0 ? textHiddenDim / 64 : 0;
-        if (textHeads == 0)
+        if (textHeads == 0 && numTextLayers > 0)
             throw new ArgumentException(
                 $"textHiddenDim ({textHiddenDim}) must be divisible by numHeads ({numHeads}) or by 64, CLIP's head width.",
                 nameof(textHiddenDim));
