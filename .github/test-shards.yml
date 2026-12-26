@@ -1561,6 +1561,8 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.Helpers.ZlibDeflateTests.|
       FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.Lfm2ReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.BidirectionalLayerReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.ClassicNetworksReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.TaskNetworksReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.Video.FloRNNPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.Graph.ConformanceWindowTableTests.|
       FullyQualifiedName~AiDotNet.Tests.IntegrationTests.StableModelShardingTests.|
@@ -1645,6 +1647,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ScopedInferenceReleaseTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CallerBuiltLayerSeedingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CapsuleNetworkPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.PictureClassifierTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.EchoStateNetworkPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ClassicNetworkOptionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.StepOnTapeClippingTests.|
@@ -1882,6 +1885,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.MergedPRBugFixTests.|
       FullyQualifiedName~AiDotNet.Tests.MetaLearning.iMAMLAlgorithmTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.LayerTestBaseHarnessRegressionTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.CompiledReplayInventoryTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.MedicalSam2OptionControlTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.NaturalSpeechOptionControlTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.Pix2StructOptionControlTests.|

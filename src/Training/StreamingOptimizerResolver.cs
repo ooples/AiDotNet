@@ -129,7 +129,7 @@ internal static class StreamingOptimizerResolver<T>
             case StreamingKind.Lamb:
                 return new StreamingLamb8Bit<T>(lr, c.Beta1, c.Beta2, c.Epsilon, c.WeightDecay, c.ClipTrustRatio, c.MaxTrustRatio, c.UseBiasCorrection);
             case StreamingKind.Lars:
-                return new StreamingLars8Bit<T>(lr, c.Momentum, c.WeightDecay, c.TrustCoefficient, c.Epsilon, c.UseNesterov);
+                return new StreamingLars8Bit<T>(lr, c.Momentum, c.WeightDecay, c.TrustCoefficient, c.Epsilon, c.UseNesterov, c.ExcludeBias);
             case StreamingKind.Ftrl:
                 return new StreamingFtrl8Bit<T>(c.FtrlAlpha, c.FtrlBeta, c.Lambda1, c.Lambda2);
             case StreamingKind.Lbfgs:
@@ -194,6 +194,7 @@ internal static class StreamingOptimizerResolver<T>
         public double MaxTrustRatio;
         public bool UseAMSGrad;
         public bool UseNesterov;
+        public bool ExcludeBias;
         public bool ClipTrustRatio;
         public bool UseBiasCorrection;
         public int MemorySize;
@@ -281,7 +282,7 @@ internal static class StreamingOptimizerResolver<T>
                 {
                     Kind = StreamingKind.Lars,
                     Momentum = opt.Momentum, WeightDecay = opt.WeightDecay, TrustCoefficient = opt.TrustCoefficient,
-                    Epsilon = opt.Epsilon, UseNesterov = opt.UseNesterov,
+                    Epsilon = opt.Epsilon, UseNesterov = opt.UseNesterov, ExcludeBias = opt.ExcludeBiasFromLARS,
                 };
             }
             case FTRLOptimizer<T, Tensor<T>, Tensor<T>> o:

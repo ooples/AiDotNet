@@ -191,6 +191,18 @@ public partial class TabNet<T> : RiskModelBase<T>
 
     #region Initialization
 
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // Older files name the earlier default norm of 2, but this model ignored the option and clipped at 1. Training
+        // one of them further goes on as it began.
+        state.DeclareLayoutVersion("TabNet.$clippingNorm", 1, saved =>
+        {
+            if (saved == 0 && _options.MaxGradNorm == 2.0) _options.MaxGradNorm = 1.0;
+        });
+    }
+
     /// <summary>
     /// Initializes the neural network layers for TabNet.
     /// </summary>

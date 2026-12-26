@@ -533,16 +533,17 @@ public partial class Conv3DLayer<T> : LayerBase<T>, IShapeContract
     /// for ReLU activation functions.
     /// </para>
     /// <para>
-    /// Formula: weight ~ N(0, sqrt(2 / fan_in)) where fan_in = InputChannels * KernelSize^3
+    /// Formula: weight ~ U(-b, b) with b = gain * sqrt(3 / fan_in) and fan_in = InputChannels * KernelSize^3, PyTorch's
+    /// <c>nn.init.kaiming_uniform_</c>, as in <see cref="ConvolutionalLayer{T}"/>. The gain is sqrt(2) for ReLU.
     /// </para>
     /// </remarks>
     private void InitializeWeights()
     {
         // === Vectorized: He initialization using TensorRandomUniformRange (Phase C: New IEngine methods) ===
         int fanIn = InputChannels * KernelSize * KernelSize * KernelSize;
-        T scale = NumOps.Sqrt(NumericalStabilityHelper.SafeDiv(
-            NumOps.FromDouble(2.0),
-            NumOps.FromDouble(fanIn)));
+        // The bound of a uniform distribution, not its standard deviation: a bound of sqrt(2 / fan_in) gives a third of
+        // the variance He et al. 2015 ask for, and every further layer shrinks the signal again.
+        T scale = NumOps.FromDouble(KaimingInitHelper.UniformBoundFor(fanIn, ScalarActivation));
 
         // Generate via the engine (vectorized / GPU-aware) and copy into
         // the EXISTING _kernels tensor's storage so we preserve the

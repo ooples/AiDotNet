@@ -96,6 +96,22 @@ public partial class LabelPropagation<T> : SemiSupervisedClassifierBase<T>, IPro
     /// </remarks>
     private IKernelFunction<T> _kernel;
 
+    /// <summary>True when nobody chose a kernel, so an older file means the default of its release.</summary>
+    private readonly bool _defaultKernel;
+
+    /// <inheritdoc/>
+    /// <remarks>The width of a Gaussian kernel is saved. Another kernel must be passed to the model that loads the file.</remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareDouble("LabelPropagation.KernelWidth",
+            () => _kernel is Kernels.GaussianKernel<T> gaussian ? gaussian.Sigma : 0.0,
+            width => { if (width > 0.0) _kernel = new Kernels.GaussianKernel<T>(width); });
+
+        // Files without a width come from releases whose default kernel had width 1.
+        state.ResetWhenAbsent("LabelPropagation.KernelWidth", () => { if (_defaultKernel) _kernel = new Kernels.GaussianKernel<T>(1.0); });
+    }
+
     /// <summary>
     /// Maximum number of iterations for label propagation.
     /// </summary>
@@ -153,6 +169,7 @@ public partial class LabelPropagation<T> : SemiSupervisedClassifierBase<T>, IPro
     public LabelPropagation()
     {
         _kernel = CreateDefaultKernel();
+        _defaultKernel = true;
         _maxIterations = 1000;
         _tolerance = NumOps.FromDouble(1e-3);
         _random = RandomHelper.CreateSecureRandom();
@@ -181,6 +198,7 @@ public partial class LabelPropagation<T> : SemiSupervisedClassifierBase<T>, IPro
         int? seed)
     {
         _kernel = kernel ?? CreateDefaultKernel();
+        _defaultKernel = kernel is null;
         _maxIterations = maxIterations;
 
         // Accept provided tolerance as-is - zero is valid (means run until maxIterations)
@@ -507,8 +525,9 @@ public partial class LabelPropagation<T> : SemiSupervisedClassifierBase<T>, IPro
     /// </remarks>
     private IKernelFunction<T> CreateDefaultKernel()
     {
-        // Use GaussianKernel with default sigma (which corresponds to gamma in RBF)
-        return new Kernels.GaussianKernel<T>(1.0);
+        // scikit-learn's default RBF kernel, exp(-gamma d^2) with gamma = 20: the kernel here is exp(-d^2 / (2 sigma^2)),
+        // so sigma = 1 / sqrt(2 gamma).
+        return new Kernels.GaussianKernel<T>(1.0 / Math.Sqrt(2.0 * 20.0));
     }
 
     #endregion

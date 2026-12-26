@@ -307,6 +307,18 @@ public abstract class DualInputLayerTestBase<T>
         for (int i = 0; i < output.Length; i++)
             Assert.False(double.IsNaN(ToD(output[i])), $"Output[{i}] is NaN after ResetState + Forward.");
     }
+
+    // A step compiled on one batch computes the next batch from that batch's values (CompiledReplayCheck).
+    [ScaledFact(30000)]
+    public async Task CompiledTraining_FollowsTheSecondBatch()
+    {
+        await Task.Yield();
+        var layer = CreateLayer();
+        CompiledReplayCheck.FollowsTheSecondBatch(layer,
+            new[] { CreateRandomTensor(PrimaryInputShape, 1), CreateRandomTensor(SecondaryInputShape, 2) },
+            new[] { CreateRandomTensor(PrimaryInputShape, 3), CreateRandomTensor(SecondaryInputShape, 4) },
+            x => ForwardDual(layer, x[0], x[1]));
+    }
 }
 
 /// <summary>Default-precision alias for existing hand-written fixtures.</summary>

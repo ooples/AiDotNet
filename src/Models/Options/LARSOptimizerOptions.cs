@@ -110,14 +110,15 @@ public class LARSOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerOp
     public double Epsilon { get; set; } = 1e-8;
 
     /// <summary>
-    /// Gets or sets whether to exclude bias parameters and normalization layer parameters from LARS scaling.
+    /// Gets or sets whether to exclude bias parameters and normalization layer parameters from LARS scaling and weight decay.
     /// </summary>
     /// <value>True to exclude biases from LARS (default), false to apply LARS to all parameters.</value>
     /// <remarks>
     /// <para>
     /// In the original LARS paper and most implementations, bias terms and normalization layer
     /// parameters (BatchNorm, LayerNorm) are excluded from the layer-wise scaling and only use
-    /// the base learning rate with momentum.
+    /// the base learning rate with momentum. These are the parameters of rank 0 or 1. When all parameters are stepped
+    /// as one joined vector their ranks are unknown, and <see cref="SkipLARSLayers"/> names the exempt layers instead.
     /// </para>
     /// <para><b>For Beginners:</b> Some parameters like biases work better with regular learning
     /// rates rather than LARS scaling. Keeping this true (default) follows best practices.</para>

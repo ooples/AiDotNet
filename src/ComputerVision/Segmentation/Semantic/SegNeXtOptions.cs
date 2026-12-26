@@ -101,5 +101,9 @@ public class SegNeXtOptions : SegmentationModelOptions
     public int? HeadChannels { get; set; }
 
     /// <summary>Checks the shared segmentation options.</summary>
-    public void Validate() => ValidateSegmentationCore();
+    public void Validate()
+    {
+        ValidateSegmentationCore();
+        RequireSoftmaxClasses();
+    }
 }

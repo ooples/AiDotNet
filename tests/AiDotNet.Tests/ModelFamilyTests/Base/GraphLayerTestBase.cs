@@ -207,6 +207,16 @@ public abstract class GraphLayerTestBase<T>
         for (int i = 0; i < output.Length; i++)
             Assert.False(double.IsNaN(ToD(output[i])), $"Output[{i}] is NaN after ResetState.");
     }
+
+    // A step compiled on one batch computes the next batch from that batch's values (CompiledReplayCheck).
+    [ScaledFact(30000)]
+    public async Task CompiledTraining_FollowsTheSecondBatch()
+    {
+        await Task.Yield();
+        var layer = CreateAndSetup();
+        CompiledReplayCheck.FollowsTheSecondBatch(layer, new[] { CreateRandomTensor(InputShape, 1) },
+            new[] { CreateRandomTensor(InputShape, 2) }, x => layer.Forward(x[0]));
+    }
 }
 
 /// <summary>Default-precision alias for existing hand-written fixtures.</summary>

@@ -93,18 +93,18 @@ public class NGBoostClassifierOptions<T> : ClassifierOptions<T>
     /// <summary>
     /// Gets or sets the subsampling ratio for each iteration.
     /// </summary>
-    /// <value>Default is 0.5.</value>
+    /// <value>Default is 1.0, ngboost's default (minibatch_frac): every round uses the whole training set.</value>
     /// <remarks>
     /// <para>
     /// Values less than 1.0 enable stochastic gradient boosting where each tree
     /// is trained on a random subset of the data. This can improve generalization.
     /// </para>
     /// <para><b>For Beginners:</b> This determines what fraction of your data
-    /// is used to train each tree. Using 0.5 means each tree only sees half the
-    /// data, which often leads to better generalization and faster training.
+    /// is used to train each tree. The default 1.0 uses all of it; 0.5 would give each tree half the
+    /// data, which adds randomness and trains faster.
     /// </para>
     /// </remarks>
-    public double SubsampleRatio { get; set; } = 0.5;
+    public double SubsampleRatio { get; set; } = 1.0;
 
     /// <summary>
     /// Gets or sets whether to use natural gradients.

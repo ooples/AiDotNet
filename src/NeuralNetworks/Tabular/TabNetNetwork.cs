@@ -105,6 +105,10 @@ public partial class TabNetNetwork<T> : TabularNeuralNetworkBase<T>
     {
     }
 
+    // The options rather than the constructor's value, so that a loaded file keeps the norm it names.
+    private protected override double OwnMaxGradNorm
+        => GetOptions() is TabNetOptions<T> own ? own.MaxGradNorm : base.OwnMaxGradNorm;
+
     /// <summary>
     /// Initializes a new TabNet network with the specified architecture.
     /// </summary>

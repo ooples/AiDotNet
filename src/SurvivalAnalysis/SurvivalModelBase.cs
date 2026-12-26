@@ -509,6 +509,21 @@ public abstract partial class SurvivalModelBase<T> : IRowIndicatorModel, IRecord
             return Vector<T>.CreateDefault(features.Rows, time);
         }
 
+        // The curves of all subjects at all event times grow with rows times rows, so a large table goes in parts.
+        int part = Math.Max(1, (1 << 24) / TrainedEventTimes.Length);
+        if (features.Rows > part)
+        {
+            var parts = new Vector<T>(features.Rows);
+            for (int start = 0; start < features.Rows; start += part)
+            {
+                int rows = Math.Min(part, features.Rows - start);
+                SurvivalTimes(features.GetSubMatrix(start, 0, rows, features.Columns), share).AsSpan()
+                    .CopyTo(parts.AsWritableSpan().Slice(start));
+            }
+
+            return parts;
+        }
+
         var survivalProbs = PredictSurvivalProbability(features, TrainedEventTimes);
         int n = survivalProbs.Rows;
         int m = TrainedEventTimes.Length;

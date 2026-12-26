@@ -367,11 +367,12 @@ public partial class ReservoirLayer<T> : LayerBase<T>, IShapeContract
         T keepRate = NumOps.FromDouble(1 - _leakingRate);
         T leakRate = NumOps.FromDouble(_leakingRate);
         var stepStates = new Tensor<T>[flatBatch];
+        var state = Engine.Reshape(CurrentState(), [1, _reservoirSize]);
         for (int i = 0; i < flatBatch; i++)
         {
             var inputContribution = Engine.TensorSlice(
                 inputContributions, new[] { i, 0 }, new[] { 1, _reservoirSize });
-            var stateRow = Engine.Reshape(_reservoirState, [1, _reservoirSize]);
+            var stateRow = state;
             var weightedState = Engine.TensorMatMul(stateRow, reservoirWeightsTransposed);
             var reservoirInput = Engine.TensorAdd(weightedState, inputContribution);
 
@@ -380,9 +381,11 @@ public partial class ReservoirLayer<T> : LayerBase<T>, IShapeContract
             var newComponent = Engine.TensorMultiplyScalar(activated, leakRate);
             var nextState = Engine.TensorAdd(oldComponent, newComponent);
 
-            _reservoirState = Engine.Reshape(nextState, [_reservoirSize]);
+            state = nextState;
             stepStates[i] = nextState;
         }
+
+        StoreState(state);
 
         var outputs = flatBatch == 1
             ? stepStates[0]
@@ -503,16 +506,34 @@ public partial class ReservoirLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     public override void ResetState()
     {
-        // REBIND, do not Fill. The forward pass hands its per-step state out as the layer's output,
-        // and those tensors share storage with _reservoirState so the autodiff tape can follow the
-        // recurrence. Zeroing in place therefore reached THROUGH the output a caller was already
-        // holding: Forward, ResetState, Forward returned 0 for the first output and a real value
-        // for the second, and the layer looked non-deterministic when it was not.
-        //
-        // Assigning a fresh zero tensor resets the layer exactly as before and leaves every tensor
-        // already handed out alone. The previous implementation was safe only because it copied the
-        // state into the output with a raw span copy, which is what severed the tape.
-        _reservoirState = new Tensor<T>([_reservoirSize]);
+        // In place: a compiled training step reads and writes this tensor. No output shares its storage, because
+        // StoreState copies into it and CurrentState copies out of it.
+        _reservoirState.Fill(NumOps.Zero);
+        _reservoirState.IncrementVersion();
+        Engine.InvalidatePersistentTensor(_reservoirState);
+    }
+
+    /// <summary>The state now, in a tensor that <see cref="StoreState"/> does not change.</summary>
+    private Tensor<T> CurrentState()
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return Engine.TensorMultiplyScalar(_reservoirState, NumOps.One);
+    }
+
+    /// <summary>
+    /// Writes the state into its own tensor. Assigning the field instead would leave a compiled training step reading the
+    /// tensor it was traced with, so every step would start from the first one's state.
+    /// </summary>
+    private void StoreState(Tensor<T> value)
+    {
+        if (AiDotNet.Training.CompiledStepRandom<T>.InNonStepForward) return;
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        // Not TensorCopy: a compiled plan does not repeat it (see SpikingLayer.Store).
+        Engine.TensorMultiplyScalarInPlace(_reservoirState, NumOps.Zero);
+        Engine.TensorAddInPlace(_reservoirState, Engine.Reshape(value, [_reservoirSize]));
+        _reservoirState.IncrementVersion();
+        Engine.InvalidatePersistentTensor(_reservoirState);
+        TensorScope.Detach(_reservoirState);
     }
 
     internal override Dictionary<string, string> GetMetadata()

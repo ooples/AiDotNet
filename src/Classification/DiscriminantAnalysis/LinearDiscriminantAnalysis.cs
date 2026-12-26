@@ -174,8 +174,12 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
             _pooledCovariance = AddRegularization(_pooledCovariance);
         }
 
-        // Compute inverse of covariance
-        _covarianceInverse = ComputeInverse(_pooledCovariance);
+        // Without regularization: scikit-learn's default solver, which answers with constant and collinear columns too.
+        // With no more rows than classes the rows have no spread, and the tiny ridge of the pooled covariance decides.
+        var within = Options.RegularizationParam > 0 || x.Rows <= NumClasses ? null : WithinClasses(x, y);
+        _covarianceInverse = within is { Rank: > 0 }
+            ? new Tensor<double>(within.Inverse(), new[] { NumFeatures, NumFeatures }).Cast<T>().ToMatrix()
+            : ComputeInverse(_pooledCovariance);
     }
 
     /// <summary>
@@ -211,6 +215,30 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
         // Class counts in int (a sum of one-hot rows in T stops at 2048 for Half), divided in double
         int n = y.Length;
         return n == 0 ? new Vector<T>(NumClasses) : CountFractions(CountClasses(y), n).ToVector();
+    }
+
+    /// <summary>The spread of the rows around their class means.</summary>
+    private WithinClassCovariance WithinClasses(Matrix<T> x, Vector<T> y)
+    {
+        int[] classes = GetClassIndexTensor(y).ToArray();
+        int columns = NumFeatures;
+        var means = new double[NumClasses * columns];
+        var counts = new int[NumClasses];
+        var largest = new double[columns];
+        double[] values = Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
+        for (int r = 0; r < x.Rows; r++)
+        {
+            int count = ++counts[classes[r]];
+            for (int c = 0; c < columns; c++)
+            {
+                double value = values[r * columns + c];
+                largest[c] = Math.Max(largest[c], Math.Abs(value));
+                means[classes[r] * columns + c] += (value - means[classes[r] * columns + c]) / count;
+            }
+        }
+
+        for (int i = 0; i < values.Length; i++) values[i] -= means[classes[i / columns] * columns + i % columns];
+        return new WithinClassCovariance(values, largest, columns);
     }
 
     /// <summary>
@@ -416,7 +444,16 @@ public class DiscriminantAnalysisOptions<T> : ClassifierOptions<T>
     /// Gets or sets the regularization parameter.
     /// </summary>
     /// <value>
-    /// Value added to diagonal of covariance matrix for stability. Default is 0.0001.
+    /// Value added to the diagonal of the covariance matrix. Default is 0, as in scikit-learn, whose
+    /// LinearDiscriminantAnalysis has no shrinkage and whose QuadraticDiscriminantAnalysis has reg_param = 0.
     /// </value>
-    public double RegularizationParam { get; set; } = 0.0001;
+    /// <remarks>
+    /// <para>
+    /// Linear discriminant analysis answers with constant and collinear columns without it. Quadratic discriminant analysis
+    /// refuses a class whose own rows leave its covariance singular; a small value such as 0.0001 then helps.
+    /// </para>
+    /// <para><b>For Beginners:</b> Leave this at 0 unless training reports that a class has too few rows or columns that
+    /// repeat each other.</para>
+    /// </remarks>
+    public double RegularizationParam { get; set; }
 }

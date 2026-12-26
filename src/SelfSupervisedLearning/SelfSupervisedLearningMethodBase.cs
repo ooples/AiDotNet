@@ -182,7 +182,7 @@ public abstract partial class SelfSupervisedLearningMethodBase<T> : ModelBase<T,
     // The weight decay the objective carries: the configured decay for SGD and Adam, which have no decay of their own.
     private double CoupledWeightDecay()
     {
-        double wd = _config.WeightDecay ?? 0.0;
+        double wd = _config.WeightDecay ?? DefaultWeightDecay;
         if (wd < 0 || double.IsNaN(wd)) throw new InvalidOperationException($"Weight decay must be non-negative; got {wd}.");
         var type = _config.OptimizerType ?? DefaultOptimizerType;
         return type == SelfSupervisedLearningOptimizerType.SGD || type == SelfSupervisedLearningOptimizerType.Adam ? wd : 0.0;
@@ -279,6 +279,9 @@ public abstract partial class SelfSupervisedLearningMethodBase<T> : ModelBase<T,
     /// <summary>The learning rate when the configuration sets none.</summary>
     protected virtual double DefaultLearningRate => 1e-3;
 
+    /// <summary>The weight decay when the configuration sets none.</summary>
+    private protected virtual double DefaultWeightDecay => 0.0;
+
     /// <summary>Creates the training optimizer from the configuration.</summary>
     protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateOptimizer()
     {
@@ -288,7 +291,7 @@ public abstract partial class SelfSupervisedLearningMethodBase<T> : ModelBase<T,
         // options' default norm clip is turned off so the step is the recipe's. Adam and AdamW keep the clip they
         // have always applied.
         double lr = GetEffectiveLearningRate();
-        double wd = _config.WeightDecay ?? 0.0;
+        double wd = _config.WeightDecay ?? DefaultWeightDecay;
         switch (_config.OptimizerType ?? DefaultOptimizerType)
         {
             case SelfSupervisedLearningOptimizerType.SGD:

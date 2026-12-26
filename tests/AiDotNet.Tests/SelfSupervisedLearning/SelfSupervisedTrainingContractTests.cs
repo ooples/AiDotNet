@@ -48,6 +48,51 @@ public class SelfSupervisedTrainingContractTests
     }
 
     [Fact]
+    public void SimCLR_defaults_to_the_papers_recipe()
+    {
+        // Chen et al. 2020, Sec. 2.2: LARS at 0.3 x batch / 256 with weight decay 1e-6; temperature 0.1.
+        var method = SimClr(new SelfSupervisedLearningConfig<double> { Seed = 1, BatchSize = 512, WarmupEpochs = 0, UseCosineDecay = false });
+
+        var step = method.TrainStep(Batch(1));
+
+        Assert.Equal(0.6, step.CurrentLearningRate ?? double.NaN, 12);
+        Assert.Equal(0.6, method.TrainingOptimizerLearningRate, 12);
+        Assert.Equal(0.1, Convert.ToDouble(step.CurrentTemperature), 12);
+    }
+
+    /// <summary>google-research/simclr leaves biases and normalization parameters out of LARS's decay and layer-wise rate.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LARS_leaves_biases_at_the_base_rate(bool exclude)
+    {
+        const double rate = 0.1, decay = 0.01, trust = 0.001;
+        var weight = new Tensor<double>(new[] { 3.0, 4.0 }, new[] { 1, 2 });
+        var bias = new Tensor<double>(new[] { 6.0, 8.0 }, new[] { 2 });
+        var gradient = new[] { 1.0, 0.0 };
+        var optimizer = new AiDotNet.Optimizers.LARSOptimizer<double, Tensor<double>, Tensor<double>>(null, new()
+        {
+            InitialLearningRate = rate, WeightDecay = decay, TrustCoefficient = trust, WarmupEpochs = 0, Epsilon = 1e-30,
+            EnableGradientClipping = false, ExcludeBiasFromLARS = exclude,
+        });
+
+        optimizer.Step(new AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<double>(
+            new[] { weight, bias },
+            new System.Collections.Generic.Dictionary<Tensor<double>, Tensor<double>>
+            {
+                [weight] = new Tensor<double>(gradient, new[] { 1, 2 }),
+                [bias] = new Tensor<double>(gradient, new[] { 2 }),
+            },
+            0.0));
+
+        double weightRate = rate * trust * 5 / (1 + decay * 5), biasRate = rate * trust * 10 / (1 + decay * 10);
+        Assert.Equal(3 - weightRate * (1 + decay * 3), weight[0, 0], 12);
+        Assert.Equal(4 - weightRate * decay * 4, weight[0, 1], 12);
+        Assert.Equal(exclude ? 6 - rate : 6 - biasRate * (1 + decay * 6), bias[0], 12);
+        Assert.Equal(exclude ? 8 : 8 - biasRate * decay * 8, bias[1], 12);
+    }
+
+    [Fact]
     public void SGD_applies_the_configured_weight_decay()
     {
         SelfSupervisedLearningConfig<double> Config(double wd) => new()

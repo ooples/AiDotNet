@@ -33,6 +33,12 @@ namespace AiDotNet.NeuralNetworks
     /// "play" means, it can guess the meaning of a new word like "player" even if it has never seen it before. 
     /// It's like a person who can understand a complex new word by looking at its root and its suffix.
     /// </para>
+    /// <para>
+    /// With default layers, <c>Predict</c> returns probabilities, one per class adding up to 1. It returns raw scores (any
+    /// real number) only when a loss that reads raw scores is passed to the constructor, such as
+    /// <see cref="AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss{T}"/>. Your own layers decide for themselves, and a
+    /// network loaded from a file answers with the layers in that file.
+    /// </para>
     /// </remarks>
     /// <example>
     /// <code>
@@ -210,11 +216,20 @@ namespace AiDotNet.NeuralNetworks
             }
             else
             {
-                Layers.AddRange(LayerHelper<T>.CreateDefaultFastTextLayers(
+                var layers = LayerHelper<T>.CreateDefaultFastTextLayers(
                     Architecture,
                     _vocabSize,
                     _bucketSize,
-                    _embeddingDimension));
+                    _embeddingDimension).ToList();
+
+                // A loss that applies the softmax itself reads raw scores, so the network then predicts raw scores.
+                if (NeuralNetworkHelper<T>.GetHeadActivation(
+                        NeuralNetworkTaskType.MultiClassClassification, _lossFunction, new SoftmaxActivation<T>()) is IdentityActivation<T>)
+                {
+                    layers.RemoveAt(layers.Count - 1);
+                }
+
+                Layers.AddRange(layers);
             }
         }
 
