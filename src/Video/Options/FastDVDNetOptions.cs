@@ -34,6 +34,8 @@ public class FastDVDNetOptions : VideoHyperparameterOptions
         if (other is null)
             throw new ArgumentNullException(nameof(other));
 
+        MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         Seed = other.Seed;
         LearningRate = other.LearningRate;
         NumInputFrames = other.NumInputFrames;

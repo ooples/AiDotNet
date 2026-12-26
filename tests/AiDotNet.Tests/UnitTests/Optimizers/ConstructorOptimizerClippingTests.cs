@@ -16,6 +16,8 @@ using AiDotNet.NER.SequenceLabeling;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Optimizers;
+using AiDotNet.ReinforcementLearning.Agents.A2C;
+using AiDotNet.ReinforcementLearning.Agents.A3C;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Engines.Optimization;
@@ -124,7 +126,8 @@ public sealed class ConstructorOptimizerClippingTests : IDisposable
 
     /// <summary>
     /// Every way to copy options, for every options type that has the shared norm. A copy that marks an untouched norm as
-    /// assigned would make the network clip at 1 whatever its optimizer states.
+    /// assigned would make the network clip at 1 whatever its optimizer states, and one that drops an assigned norm would
+    /// train at another than the one chosen.
     /// </summary>
     [Fact]
     public void EveryCopyOfOptions_RemembersWhetherTheNormWasAssigned()
@@ -142,12 +145,15 @@ public sealed class ConstructorOptimizerClippingTests : IDisposable
         {
             var untouched = Create(type);
             var assigned = Create(type);
+            var chosen = Create(type);
             SharedNorm(type)!.SetValue(assigned, 1.0);
+            SharedNorm(type)!.SetValue(chosen, 0.25);
             foreach (var (way, copy) in Copies(untouched))
                 if (copy.MaxGradNormWasSet != untouched.MaxGradNormWasSet) wrong.Add($"{type.Name}, {way}, untouched");
-            // Some copy constructors drop the norm altogether, whatever it is, so this asks the ways that carry it.
-            foreach (var (way, copy) in Copies(assigned).Where(copy => copy.Way != "copy constructor"))
+            foreach (var (way, copy) in Copies(assigned))
                 if (!copy.MaxGradNormWasSet) wrong.Add($"{type.Name}, {way}, assigned");
+            foreach (var (way, copy) in Copies(chosen))
+                if (!Equals(SharedNorm(type)!.GetValue(copy), 0.25)) wrong.Add($"{type.Name}, {way}, chosen");
         }
 
         Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
@@ -304,6 +310,30 @@ public sealed class ConstructorOptimizerClippingTests : IDisposable
         Assert.Equal(0.0, StepNorm(new BasicVSR<double>(frames)));
         Assert.Equal(0.0, StepNorm(new IFRNet<double>(frames)));
     }
+
+    /// <summary>
+    /// The policy clips as the value network does: at 0.5 in openai/baselines' A2C, and at the library's norm in A3C, whose
+    /// paper clips without naming one. Only the value networks used to clip.
+    /// </summary>
+    [Fact]
+    public void ActorCriticAgents_ClipTheirPolicyNetwork()
+    {
+        var a2c = new A2CAgent<double>(new A2COptions<double>
+        {
+            StateSize = 3, ActionSize = 2, PolicyHiddenLayers = new List<int> { 4 }, ValueHiddenLayers = new List<int> { 4 },
+        });
+        var a3c = new A3CAgent<double>(new A3COptions<double>
+        {
+            StateSize = 3, ActionSize = 2, PolicyHiddenLayers = new List<int> { 4 }, ValueHiddenLayers = new List<int> { 4 },
+        });
+
+        Assert.Equal(0.5, StepNorm(Network(a2c, "_policyNetwork")));
+        Assert.Equal(1.0, StepNorm(Network(a3c, "_globalPolicyNetwork")));
+    }
+
+    private static NeuralNetworkBase<double> Network(object agent, string field)
+        => Assert.IsAssignableFrom<NeuralNetworkBase<double>>(
+            agent.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(agent));
 
     // The network's clip and the optimizer's both act, so the tighter one holds.
     private static double StepNorm(NeuralNetworkBase<double> network)
