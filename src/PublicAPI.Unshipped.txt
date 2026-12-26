@@ -36707,6 +36707,8 @@ AiDotNet.Classification.NaiveBayes.ComplementNaiveBayes<T>.ComplementNaiveBayes(
 AiDotNet.OnlineLearning.OnlineSGDClassifier<T>.OnlineSGDClassifier(double learningRate = 0.01, AiDotNet.OnlineLearning.LearningRateSchedule? learningRateSchedule = null, double l1Penalty = 0, double? l2Penalty = null, bool fitIntercept = true) -> void
 override AiDotNet.Classification.SemiSupervised.LabelSpreading<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Classification.SemiSupervised.LabelPropagation<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Classification.ImbalancedEnsemble.BalancedBaggingClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Classification.ImbalancedEnsemble.BalancedRandomForestClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Classification.DiscriminantAnalysis.LinearDiscriminantAnalysis<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Classification.DiscriminantAnalysis.QuadraticDiscriminantAnalysis<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

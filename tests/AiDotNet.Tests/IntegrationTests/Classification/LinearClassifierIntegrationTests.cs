@@ -100,8 +100,8 @@ public class LinearClassifierIntegrationTests
     public async Task Perceptron_Multiclass_MatchesScikitLearnOneVsRest()
     {
         // The perceptron trains one binary perceptron per class for more than two classes, as scikit-learn's
-        // Perceptron does: Perceptron(max_iter=1000, tol=None, shuffle=False) on these rows predicts 0,0,0,2,2,2
-        // (coef [-2,0],[-4,0],[2,0], intercepts 4,0,-9; class 1 never wins).
+        // Perceptron does: Perceptron(max_iter=1000, shuffle=False), with its default tol=1e-3, on these rows predicts
+        // 0,0,2,2,2,2 (coef [-2,0],[-4,0],[5,0], intercepts 4,0,-8; class 1 never wins). scikit-learn 1.10.0.
         // Arrange: 3-class data
         var x = new Matrix<double>(6, 2);
         var y = new Vector<double>(6);
@@ -125,7 +125,7 @@ public class LinearClassifierIntegrationTests
         perceptron.Train(x, y);
         var predicted = perceptron.Predict(x);
 
-        Assert.Equal(new double[] { 0, 0, 0, 2, 2, 2 }, Enumerable.Range(0, predicted.Length).Select(i => predicted[i]).ToArray());
+        Assert.Equal(new double[] { 0, 0, 2, 2, 2, 2 }, Enumerable.Range(0, predicted.Length).Select(i => predicted[i]).ToArray());
     }
 
     [Fact(Timeout = 120000)]

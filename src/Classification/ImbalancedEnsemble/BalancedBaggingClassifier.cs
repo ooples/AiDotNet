@@ -153,6 +153,17 @@ public partial class BalancedBaggingClassifier<T> : ClassifierBase<T>
     /// </summary>
     private Random _random;
 
+    // A file from before every fit started its own stream holds the stream but no seed. Such a model trains on with that
+    // stream, as the version that saved it did.
+    private bool _continuesStream;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("BalancedBaggingClassifier._continuesStream", () => _continuesStream = true);
+    }
+
     /// <summary>
     /// Initializes a new instance of BalancedBaggingClassifier.
     /// </summary>
@@ -223,8 +234,14 @@ public partial class BalancedBaggingClassifier<T> : ClassifierBase<T>
         }
 
         // Every fit starts its own stream from the seed in the options, so one seed always gives the same model.
-        _random = AiDotNet.Helpers.FitSeed.Start(Options.Seed, out int usedSeed);
-        UsedSeed = usedSeed;
+        // A seed set after loading ends the stream of an older file.
+        _continuesStream &= Options.Seed is null;
+        if (!_continuesStream)
+        {
+            _random = AiDotNet.Helpers.FitSeed.Start(Options.Seed, out int usedSeed);
+            UsedSeed = usedSeed;
+        }
+
 
         NumFeatures = x.Columns;
         ClassLabels = ExtractClassLabels(y);
