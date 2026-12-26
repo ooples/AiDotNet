@@ -105,6 +105,8 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <inheritdoc/>
     public override int NumberOfTrees => _trees.Count * _numParams;
 
+    private protected override bool AcceptsMissingFeatures => true;
+
     /// <summary>Member trees are DecisionTreeRegression built from these options, so they predict as soft trees when
     /// UseSoftTree is set.</summary>
     private protected override bool SupportsSoftTree => true;
@@ -177,6 +179,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
                 $"Target count ({y.Length}) must match the number of feature rows ({x.Rows}).", nameof(y));
         }
 
+        RestartRandom();
         int n = x.Rows;
         _standardizedTargets = false;
         var targets = DecisionTreeRegression<T>.ToDoubles(y);
@@ -198,7 +201,9 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
         for (int iter = 0; iter < _options.NumberOfIterations; iter++)
         {
             int[] batch = GetSampleIndices(n);
+            int[] features = GetFeatureIndices(x.Columns);
             var xBatch = x.GetRows(batch);
+            if (features.Length < x.Columns) xBatch = AiDotNet.Preprocessing.PreprocessingTensorOps.SelectColumns(xBatch, features);
 
             // Lines 3-4: the (natural) gradient of the score at every batch row, in the unconstrained parameters.
             var gradients = Gradients(current, batch, targets);
@@ -212,6 +217,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
                 tree.Train(xBatch, new Vector<T>(gradients[p].Select(NumOps.FromDouble)));
                 iterTrees[p] = tree;
                 batchFit[p] = DecisionTreeRegression<T>.ToDoubles(tree.PredictHard(xBatch));
+                if (features.Length < x.Columns) tree.RenumberFeatures(features, x.Columns);
             }
 
             // Line 6: the scaling factor rho by line search on the batch; line 7: the shrunken update on every row.
@@ -283,17 +289,34 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// - Compute the probability of outcomes in any range
     /// </para>
     /// </remarks>
-    public Task<IParametricDistribution<T>[]> PredictDistributionsAsync(Matrix<T> input)
+    public async Task<IParametricDistribution<T>[]> PredictDistributionsAsync(Matrix<T> input)
     {
-        if (_standardizedTargets)
+        if (_standardizedTargets && _options.DistributionType is not (NGBoostDistributionType.Normal
+            or NGBoostDistributionType.Laplace or NGBoostDistributionType.StudentT))
         {
             throw new InvalidOperationException(
                 "This NGBoostRegression was saved by an earlier AiDotNet version, whose distributions were those of the " +
-                "standardized targets, not of the targets. Its point predictions still work. Train the model again for " +
-                "distributions, quantiles and intervals.");
+                $"standardized targets. A {_options.DistributionType} distribution cannot be turned back into one of the targets. " +
+                "Its point predictions still work. Train the model again for distributions, quantiles and intervals.");
         }
 
-        return FittedDistributionsAsync(input);
+        var distributions = await FittedDistributionsAsync(input).ConfigureAwait(false);
+        return _standardizedTargets ? distributions.Select(InTargetUnits).ToArray() : distributions;
+    }
+
+    /// <summary>
+    /// The distribution of <c>mean + std z</c> for a distribution of the standardized target z. Only the location and
+    /// scale of a location-scale family change.
+    /// </summary>
+    private IParametricDistribution<T> InTargetUnits(IParametricDistribution<T> standardized)
+    {
+        var parameters = new Vector<T>(standardized.Parameters);
+        parameters[0] = NumOps.Add(NumOps.Multiply(parameters[0], _yStd), _yMean);
+
+        // The second parameter is a variance for the Normal distribution and a scale for the other two.
+        T factor = _options.DistributionType == NGBoostDistributionType.Normal ? NumOps.Multiply(_yStd, _yStd) : _yStd;
+        parameters[1] = NumOps.Multiply(parameters[1], factor);
+        return CreateDistributionWithParams(parameters);
     }
 
     private async Task<IParametricDistribution<T>[]> FittedDistributionsAsync(Matrix<T> input)
@@ -663,7 +686,25 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
         }
 
         int sampleSize = Math.Max(1, (int)(n * _options.SubsampleRatio));
-        return SamplingHelper.SampleWithoutReplacement(n, sampleSize);
+        return Draw(n, sampleSize);
+    }
+
+    // The columns one iteration's trees may use: ngboost's col_sample, max(1, int(col_sample * columns)) without replacement.
+    private int[] GetFeatureIndices(int columns) => _options.ColumnSubsampleRatio >= 1.0
+        ? Enumerable.Range(0, columns).ToArray()
+        : Draw(columns, Math.Max(1, (int)(columns * _options.ColumnSubsampleRatio)));
+
+    // The first draws of a Fisher-Yates shuffle from the model's own generator, so Seed decides them.
+    private int[] Draw(int count, int size)
+    {
+        int[] pool = Enumerable.Range(0, count).ToArray();
+        for (int i = 0; i < size; i++)
+        {
+            int j = i + Random.Next(count - i);
+            (pool[i], pool[j]) = (pool[j], pool[i]);
+        }
+
+        return pool.Take(size).ToArray();
     }
 
     /// <inheritdoc/>

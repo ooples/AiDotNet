@@ -70,10 +70,24 @@ namespace AiDotNet.Regression;
 [ResearchPaper("DeepSurv: Personalized Treatment Recommender System Using a Cox Proportional Hazards Deep Neural Network", "https://doi.org/10.1186/s12874-018-0482-1", Year = 2018, Authors = "Jared L. Katzman, Uri Shaham, Alexander Cloninger, Jonathan Bates, Tingting Jiang, Yuval Kluger")]
 public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
 {
+    /// <summary>
+    /// True for a model fitted by 0.237.1 or earlier. Its expected survival times keep the rule they had there: the mean
+    /// of the survival before and after every event time, instead of the area under the survival curve.
+    /// </summary>
+    private bool _averagesSurvivalAtEvents;
+
     /// <inheritdoc/>
-    private protected override string? EarlierVersionProblem =>
-        "Its expected survival times averaged the survival before and after every event, which is not the area under the " +
-        "survival curve.";
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+
+        // No release up to 0.237.1 wrote the seed of the fit; every one that did already took the area.
+        state.StageWhenAbsent("DeepSurv._averagesSurvivalAtEvents", saved =>
+        {
+            bool averages = saved is not null && !saved.Contains(nameof(UsedSeed));
+            return () => _averagesSurvivalAtEvents = averages;
+        });
+    }
 
     /// <summary>
     /// Network weights for each layer.
@@ -113,7 +127,7 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
     /// <summary>
     /// Random number generator.
     /// </summary>
-    private readonly Random _random;
+    private Random _random;
     private bool _useOLS;
     [AiDotNet.Attributes.FittedParameter]
     private Vector<T>? _olsCoefficients;
@@ -267,6 +281,11 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
                 nameof(events));
         }
 
+        // Every fit starts its own stream from the seed in the options. Drawn once in the constructor, the stream missed the
+        // seed a load restores and went on where the last fit stopped, so a loaded model trained differently from the original.
+        _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
+        _averagesSurvivalAtEvents = false;
         _numFeatures = x.Columns;
         ComputeFeatureStandardization(x);
         InitializeNetwork();
@@ -982,7 +1001,14 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
         var widths = Engine.Subtract(eventTimes, previousTimes);
 
         // S holds its value S(t_{k-1}) over [t_{k-1}, t_k): the exact area of each step.
-        var steps = Engine.TensorMultiply(previousSurvival, SurvivalNetworkOps.BroadcastRow(widths, n));
+        var height = previousSurvival;
+        if (_averagesSurvivalAtEvents)
+        {
+            var survival = Engine.TensorExp(Engine.TensorNegate(Engine.TensorOuter(risk, Tensor<T>.FromVector(hazard))));
+            height = Engine.TensorMultiplyScalar(Engine.TensorAdd(previousSurvival, survival), NumOps.FromDouble(0.5));
+        }
+
+        var steps = Engine.TensorMultiply(height, SurvivalNetworkOps.BroadcastRow(widths, n));
         var area = Engine.ReduceSum(steps, new[] { 1 }, keepDims: false);
 
         // Tail beyond the last observed event time. The instantaneous hazard there is unidentified, so

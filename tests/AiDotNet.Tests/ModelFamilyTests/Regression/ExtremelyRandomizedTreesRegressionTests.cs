@@ -21,6 +21,12 @@ public class ExtremelyRandomizedTreesRegressionTests : RegressionModelTestBase
 
     protected override string? Reference => "sklearn.ensemble.ExtraTreesRegressor(n_estimators=100, max_depth=10, max_features=1.0)";
 
+    private const string AtDefaults = "sklearn.ensemble.ExtraTreesRegressor(min_samples_split=5): Geurts et al. (2006), n_min = 5, K = n, M = 100";
+
+    protected override IEnumerable<string> FurtherReferences => new[] { AtDefaults };
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount, int seed)
-        => new ExtremelyRandomizedTreesRegression<double>(new ExtremelyRandomizedTreesRegressionOptions { NumberOfTrees = 100, MaxDepth = 10, MaxFeatures = 1.0, Seed = seed });
+        => reference.Reference == AtDefaults
+            ? new ExtremelyRandomizedTreesRegression<double>(new ExtremelyRandomizedTreesRegressionOptions { Seed = seed })
+            : new ExtremelyRandomizedTreesRegression<double>(new ExtremelyRandomizedTreesRegressionOptions { NumberOfTrees = 100, MaxDepth = 10, MaxFeatures = 1.0, MinSamplesSplit = 2, Seed = seed });
 }

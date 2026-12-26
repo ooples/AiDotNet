@@ -285,11 +285,6 @@ public partial class StepwiseRegression<T> : RegressionBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        if (Coefficients.Length == 0)
-        {
-            return new Vector<T>(input.Rows);
-        }
-
         // Coefficients are expressed in the ORIGINAL feature space, carrying zero for every feature
         // selection rejected, so the full input is used directly and rejected features contribute
         // nothing. This replaces a length-comparison heuristic that decided between the full input

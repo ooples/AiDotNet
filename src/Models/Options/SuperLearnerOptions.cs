@@ -43,11 +43,12 @@ public class SuperLearnerOptions : ModelOptions
     /// <summary>
     /// Gets or sets the number of cross-validation folds for generating meta-features.
     /// </summary>
-    /// <value>Default is 5.</value>
+    /// <value>Default is 10, as in the authors' R package (SuperLearner.CV.control(V = 10)).</value>
     /// <remarks>
-    /// More folds means more training data for each base model (but slower training).
+    /// More folds means more training data for each base model (but slower training). With fewer rows than folds, every
+    /// row is its own fold.
     /// </remarks>
-    public int NumFolds { get; set; } = 5;
+    public int NumFolds { get; set; } = 10;
 
     /// <summary>
     /// Gets or sets the meta-learner type.
@@ -76,14 +77,14 @@ public class SuperLearnerOptions : ModelOptions
     /// <summary>
     /// Gets or sets whether the cross-validation folds are stratified on binned targets.
     /// </summary>
-    /// <value>Default is true.</value>
+    /// <value>Default is false, as in the authors' R package (SuperLearner.CV.control(stratifyCV = FALSE)).</value>
     /// <remarks>
     /// When true, the samples are ordered by target and cut into consecutive bins of <see cref="NumFolds"/> samples,
     /// and each bin deals one sample to every fold in random order (scikit-learn's StratifiedKFold over the bin labels),
     /// so every fold covers the whole range of the target, and a target of class labels is split in proportion. When
     /// false, the samples are shuffled and dealt round-robin.
     /// </remarks>
-    public bool UseStratifiedFolds { get; set; } = true;
+    public bool UseStratifiedFolds { get; set; } = false;
 
     /// <summary>
     /// Gets or sets whether to normalize base model predictions before meta-learning.

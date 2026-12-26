@@ -244,6 +244,7 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        AiDotNet.Helpers.RegressionTrainingRows.Validate(x, y);
         ValidateTrainingOptions(x);
         TrainingFeatureCount = x.Columns;
 
@@ -879,6 +880,8 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
         // buffer with the tail of the training targets, predict one row at a time, and feed each
         // prediction back in as the lagged target for the rows that follow. This is what a time
         // series model does when asked to forecast beyond its training data.
+        AiDotNet.Helpers.RegressionTrainingRows.ValidateQuery(
+            input, _trainingRowCount > 0 || _trainingTargetTail.Count > 0, TrainingFeatureCount, missingFeaturesAllowed: true);
         var predictions = new Vector<T>(input.Rows);
         if (input.Rows == 0) return predictions;
 

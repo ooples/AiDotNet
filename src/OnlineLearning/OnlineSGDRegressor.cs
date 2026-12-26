@@ -308,6 +308,8 @@ public partial class OnlineSGDRegressor<T> : OnlineLearningModelBase<T>
     /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        AiDotNet.Helpers.RegressionTrainingRows.Validate(x, y);
+
         // scikit-learn SGDRegressor defaults: max_iter=1000, tol=1e-3, n_iter_no_change=5.
         const int maxIter = 1000;
         const int nIterNoChange = 5;
