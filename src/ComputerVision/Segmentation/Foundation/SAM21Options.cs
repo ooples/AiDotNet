@@ -35,6 +35,7 @@ public class SAM21Options : SegmentationModelOptions, ISam2Settings
             throw new ArgumentNullException(nameof(other));
         foreach (var property in typeof(SAM21Options).GetProperties())
             if (property.CanRead && property.CanWrite) property.SetValue(this, property.GetValue(other));
+        CopyMaxGradNormOriginFrom(other);
     }
 
     /// <summary>The released size (default: Large).</summary>

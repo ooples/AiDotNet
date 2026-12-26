@@ -33,6 +33,7 @@ public abstract class PointTransformerV3EncoderOptions : SegmentationModelOption
         if (other is null) throw new ArgumentNullException(nameof(other));
         Seed = other.Seed;
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
