@@ -373,6 +373,7 @@ public class VideoMemoryAndInpaintingRegressionTests
                 }), clip.Reshape(new[] { 1, 2, 3, size, size }), upscaled.Reshape(new[] { 1, 2, 3, size * 2, size * 2 })),
             "ABME-custom" => (new ABME<float>(PixelArch(size, CustomLayers())), pair.Reshape(new[] { 1, 6, size, size }),
                 middle.Reshape(new[] { 1, 3, size, size })),
+            "StableVideoSR-custom" => (new StableVideoSR<float>(PixelArch(size, CustomLayers())), clip, clip),
             "BasicVSR-custom" => (new BasicVSR<float>(PixelArch(size, CustomLayers())), clip, clip),
             _ => throw new ArgumentOutOfRangeException(nameof(name)),
         };
@@ -475,6 +476,97 @@ public class VideoMemoryAndInpaintingRegressionTests
     }
 
     [Theory]
+    [InlineData("RIFE", 0.0)]
+    [InlineData("FILM", 0.0)]
+    [InlineData("VRT", 0.0)]
+    [InlineData("BasicVSRPlusPlus", 0.0)]
+    [InlineData("E2FGVI", -1.0)]
+    [InlineData("ProPainter", -1.0)]
+    [InlineData("StableVideoSR-custom", -1.0)]
+    public void Network_SeesFramesOnTheScaleOfTheOfficialCode(string name, double black)
+    {
+        // Black is 0 or -1 and white is 1, as in each release: hzwer/ECCV2022-RIFE train.py, google-research
+        // frame-interpolation eval/util.py, KAIR dataset_video_train.py, BasicVSR_PlusPlus configs, E2FGVI and ProPainter
+        // core/dataset.py, Upscale-A-Video inference_upscale_a_video.py. The last three used to get 0 to 1.
+        var (model, input, _) = PixelCase(name);
+        using var owned = model;
+        int width = input.Shape[input.Rank - 1];
+        for (int i = 0; i < input.Length; i++) input[i] = i % width < width / 2 ? 0f : 255f;
+
+        foreach (bool training in new[] { false, true })
+        {
+            Tensor<float> seen;
+            using (var trace = new AiDotNet.NeuralNetworks.Graph.LayerForwardObserver<float>())
+            {
+                _ = training ? model.ForwardForTraining(input) : model.Predict(input);
+                seen = trace.Calls[0].Input;
+            }
+
+            // The frames come first; a mask or a time step, both within 0 to 1, may follow them.
+            var values = seen.ToArray();
+            Assert.Equal(black, values.Min(), 3);
+            Assert.Equal(1.0, values.Max(), 3);
+        }
+    }
+
+    [Theory]
+    [InlineData("E2FGVI")]
+    [InlineData("ProPainter")]
+    public void InpaintingNetworks_TrainOnTheScaleTheyPredictOn(string name)
+    {
+        // The training output and its target were pixels, so the loss was 127.5 times the released one.
+        var (model, input, target) = PixelCase(name);
+        using var owned = model;
+
+        Assert.All(model.ForwardForTraining(input).ToArray(), v => Assert.InRange(v, -1f, 1f));
+        model.Train(input, target);
+        Assert.InRange(Convert.ToDouble(model.GetLastLoss()), 0.0, 2.0);
+    }
+
+    [Fact]
+    public void E2FGVI_DoesNotSeeTheContentOfTheHole()
+    {
+        // Predict handed the network the pixels it has to fill in; the release blanks them first.
+        const int size = 16;
+        using var model = new E2FGVI<float>(PixelArch(size), new E2FGVIOptions { NumFeatures = 8 });
+        var masked = new Tensor<float>(new[] { 1, 4, size, size });
+        for (int c = 0; c < 3; c++)
+            for (int i = 0; i < size * size; i++) masked[c * size * size + i] = 40f + i % 200;
+        for (int i = 100; i < 140; i++) masked[3 * size * size + i] = 1f;
+        var other = masked.Clone();
+        for (int c = 0; c < 3; c++)
+            for (int i = 100; i < 140; i++) other[c * size * size + i] = 7f;
+
+        Assert.Equal(model.Predict(masked).ToArray(), model.Predict(other).ToArray());
+    }
+
+    [Fact]
+    public void BasicVSRPlusPlus_FlowNetwork_SeesImageNetStandardizedFrames()
+    {
+        // The released SPyNet subtracts ImageNet's mean and divides by its deviation; ours got the plain 0-1 frames.
+        const int size = 16;
+        var (model, clip, _) = PixelCase("BasicVSRPlusPlus");
+        using var owned = model;
+        double[] mean = { 0.485, 0.456, 0.406 }, deviation = { 0.229, 0.224, 0.225 };
+        Tensor<float> Standardized(int frame)
+        {
+            var result = new Tensor<float>(new[] { 3, size, size });
+            for (int i = 0; i < result.Length; i++)
+            {
+                int c = i / (size * size);
+                result[i] = (float)((clip[frame * result.Length + i] / 255.0 - mean[c]) / deviation[c]);
+            }
+            return result;
+        }
+
+        var flow = model.GetNamedLayerActivations(clip)["Flow_Forward_0"].ToArray();
+        var expected = ((SpyNetLayer<float>)model.Layers[0]).EstimateFlow(Standardized(0), Standardized(1)).ToArray();
+
+        Assert.Equal(expected.Length, flow.Length);
+        for (int i = 0; i < flow.Length; i++) Assert.Equal(expected[i], flow[i], 1e-3f);
+    }
+
+    [Theory]
     [InlineData("STTN", 48)]
     [InlineData("AVID", 48)]
     [InlineData("FlowLens", 48)]
@@ -502,7 +594,7 @@ public class VideoMemoryAndInpaintingRegressionTests
     [Fact]
     public void ProPainter_AtItsDefaultSize_LearnsInsteadOfSaturating()
     {
-        // Without pre-norm and at ten times the released learning rate, three steps pushed the sigmoid head to 0 and 1
+        // Without pre-norm and at ten times the released learning rate, three steps pushed the bounded head to its limits
         // everywhere, where it has no gradient, and the loss stayed there.
         using var model = new ProPainter<float>(PixelArch(16));
         var clip = Pixels(16, 0, 1);

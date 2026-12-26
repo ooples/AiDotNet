@@ -226,6 +226,17 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         return Engine.TensorDivideScalar(frames, NumOps.FromDouble(255.0));
     }
 
+    /// <summary>[0, 255] pixels on the [-1, 1] scale of the Stable Diffusion networks.</summary>
+    private protected Tensor<T> ToSignedFrames(Tensor<T> frames)
+        => Engine.TensorAddScalar(
+            Engine.TensorMultiplyScalar(frames, NumOps.FromDouble(2.0 / 255.0)), NumOps.FromDouble(-1.0));
+
+    /// <summary>The inverse of <see cref="ToSignedFrames"/>, clamped to [0, 255].</summary>
+    private protected Tensor<T> FromSignedFrames(Tensor<T> frames)
+        => Engine.TensorClamp(
+            Engine.TensorMultiplyScalar(Engine.TensorAddScalar(frames, NumOps.One), NumOps.FromDouble(127.5)),
+            NumOps.Zero, NumOps.FromDouble(255.0));
+
     /// <summary>
     /// Denormalizes frame values from [0, 1] back to [0, 255].
     /// </summary>

@@ -266,25 +266,32 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
         // reads axis 3, so a rank-3 frame used to throw IndexOutOfRange.
         if (input.Rank == 3)
         {
-            var frame = RunReconstruction(Engine.Reshape(input, [1, input.Shape[0], input.Shape[1], input.Shape[2]]));
+            var frame = PostprocessOutput(RunReconstruction(Engine.Reshape(input, [1, input.Shape[0], input.Shape[1], input.Shape[2]])));
             return Engine.Reshape(frame, [frame.Shape[1], frame.Shape[2], frame.Shape[3]]);
         }
 
-        return RunReconstruction(input);
+        return PostprocessOutput(RunReconstruction(input));
     }
 
-    // The released training configuration's Adam rate. The shared 1e-3 default drives the default-size network's sigmoid
+    // The released training configuration's Adam rate. The shared 1e-3 default drives the default-size network's bounded
     // head into saturation within a few steps.
     private protected override double? DefaultBaseOptimizerLearningRate => 1e-4;
 
+    // The release reads frames in [-1, 1] (core/dataset.py), ends in tanh and trains on that scale.
+    private protected override bool UsesSignedFrames => true;
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
+
     // Shared entry for BOTH inference (PredictCore) and training (ForwardForTraining): apply the
     // (zero) mask, concatenate the single-channel mask, and run the differentiable image path so the
-    // two forwards are bit-identical and inference reflects exactly what training optimized.
+    // two forwards are bit-identical and inference reflects exactly what training optimized. The
+    // result is on the network's scale; only inference turns it back into pixels.
     private Tensor<T> RunReconstruction(Tensor<T> input)
     {
         var mask = new Tensor<T>(input._shape);
-        return PostprocessOutput(RunImagePath(
-            ConcatenateChannelsDim1(ApplyMask(PreprocessFrames(input), mask), SingleChannelMask(mask))));
+        return RunImagePath(
+            ConcatenateChannelsDim1(ApplyMask(PreprocessFrames(input), mask), SingleChannelMask(mask)));
     }
 
 
@@ -327,7 +334,7 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
             // carries gradient) as a tape-tracked channel-mixing stand-in for the raw-loop per-head
             // attention, then the output projection — all with a residual connection. Pre-norm, as in the
             // paper and InpaintFrame: without it the features grow in every block, and at the default depth
-            // the sigmoid head starts saturated, where it has no gradient to learn from.
+            // the tanh head starts saturated, where it has no gradient to learn from.
             var qkv = _transformerQKV[i].Forward(LayerNorm(x));
             int sb = qkv.Shape[0], sh = qkv.Shape[2], sw = qkv.Shape[3];
             var q = Engine.TensorSlice(qkv, [0, 0, 0, 0], [sb, featChannels, sh, sw]);
@@ -347,14 +354,14 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
 
         var outputConv = _outputConv ?? throw new InvalidOperationException("Output convolution has not been initialized.");
 
-        // Bound the reconstruction to (0, 1) with a sigmoid. Frames are inpainted in normalized
-        // [0, 1] space, so a bounded output head both matches the data range (standard for image
+        // Bound the reconstruction to (-1, 1) with tanh, as the release does. Frames are inpainted in
+        // [-1, 1] space, so a bounded output head both matches the data range (standard for image
         // reconstruction decoders) and, crucially, keeps the training loss bounded: without it the
         // un-normalized encoder->decoder conv stack lets activations — and the Charbonnier loss —
         // grow without limit over long training, so more iterations DIVERGED instead of improving
         // (MoreData_ShouldNotDegrade: 200-iter loss exploded to 56 vs 50-iter 0.08). A saturating
         // output head makes additional training monotonically refine the fit.
-        return Engine.TensorSigmoid(outputConv.Forward(x));
+        return Engine.Tanh(outputConv.Forward(x));
     }
 
     // Tape-recording ReLU (max(x, 0)) for the differentiable training path.
@@ -453,8 +460,8 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
             warpedNext, WarpImage(KnownPlane(nextMask, nextFrame), flowForward));
 
         // Step 3: Encode the propagated frame with the remaining hole mask
-        var maskedFrame = ApplyMask(propagated, remainingMask);
-        var encodedInput = ConcatenateChannelsDim1(ToNetworkScale(maskedFrame), SingleChannelMask(remainingMask));
+        var maskedFrame = ApplyMask(ToNetworkScale(propagated), remainingMask);
+        var encodedInput = ConcatenateChannelsDim1(maskedFrame, SingleChannelMask(remainingMask));
 
         var imageFeatures = encodedInput;
         foreach (var encoder in _imageEncoder)
@@ -500,9 +507,9 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
         }
 
         var outputConv = _outputConv ?? throw new InvalidOperationException("Output convolution has not been initialized.");
-        // The head is trained through a sigmoid (see RunImagePath), so its raw output is not a pixel value.
+        // The head is trained through a tanh (see RunImagePath), so its raw output is not a pixel value.
         var output = PostprocessOutput(
-            ResizeTo(Engine.TensorSigmoid(outputConv.Forward(decoded)), frame.Shape[2], frame.Shape[3]));
+            ResizeTo(Engine.Tanh(outputConv.Forward(decoded)), frame.Shape[2], frame.Shape[3]));
 
         // Step 6: known pixels pass through, propagated pixels keep their neighbor values, and only the
         // remaining holes come from the network.

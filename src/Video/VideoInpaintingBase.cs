@@ -357,8 +357,25 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
     private protected void ChooseFrameScale(IReadOnlyList<Tensor<T>> frames)
         => _frameNormalizationScale = frames.Any(frame => InferFrameScale(frame) != 1.0) ? 255.0 : 1.0;
 
-    /// <summary>Divides frames by the scale chosen last; <see cref="DenormalizeInpaintFrames"/> is the inverse.</summary>
+    /// <summary>
+    /// Whether the network reads and writes frames in [-1, 1], with a zero (mid-gray) hole, instead of [0, 1].
+    /// </summary>
+    private protected virtual bool UsesSignedFrames => false;
+
+    /// <summary>
+    /// Puts frames on the network's scale, by the pixel scale chosen last; <see cref="DenormalizeInpaintFrames"/> is
+    /// the inverse. Blank a hole after this call: zero is black before it and mid-gray after it.
+    /// </summary>
     private protected Tensor<T> ToNetworkScale(Tensor<T> frames)
+    {
+        var unit = ToUnitScale(frames);
+        return UsesSignedFrames
+            ? Engine.TensorAddScalar(Engine.TensorMultiplyScalar(unit, NumOps.FromDouble(2.0)), NumOps.FromDouble(-1.0))
+            : unit;
+    }
+
+    /// <summary>Puts frames in [0, 1], by the pixel scale chosen last.</summary>
+    private protected Tensor<T> ToUnitScale(Tensor<T> frames)
         => _frameNormalizationScale == 1.0
             ? frames
             : Engine.TensorDivideScalar(frames, NumOps.FromDouble(_frameNormalizationScale));
@@ -370,6 +387,8 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
     protected Tensor<T> DenormalizeInpaintFrames(Tensor<T> frames)
     {
         double scale = _frameNormalizationScale;
+        if (UsesSignedFrames)
+            frames = Engine.TensorMultiplyScalar(Engine.TensorAddScalar(frames, NumOps.One), NumOps.FromDouble(0.5));
         var restored = scale == 1.0
             ? frames
             : Engine.TensorMultiplyScalar(frames, NumOps.FromDouble(scale));

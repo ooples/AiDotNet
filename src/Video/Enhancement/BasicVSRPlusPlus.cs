@@ -707,8 +707,8 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
             var frame2 = ExtractFrameTape(frames, i + 1);
 
             // Forward flow: frame i -> frame i+1; backward flow: frame i+1 -> frame i.
-            var forwardFlow = FlowEstimator.EstimateFlow(frame1, frame2);
-            var backwardFlow = FlowEstimator.EstimateFlow(frame2, frame1);
+            var forwardFlow = FlowEstimator.EstimateFlowOfUnitFrames(frame1, frame2);
+            var backwardFlow = FlowEstimator.EstimateFlowOfUnitFrames(frame2, frame1);
 
             flows.Add((forwardFlow, backwardFlow));
         }

@@ -123,7 +123,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
     public E2FGVI(
         NeuralNetworkArchitecture<T> architecture,
         E2FGVIOptions? options = null)
-        : base(architecture: architecture, new MeanSquaredErrorLoss<T>())
+        : base(architecture: architecture, new MeanAbsoluteErrorLoss<T>())
     {
         _options = options ?? new E2FGVIOptions();
         _options.Validate();
@@ -266,6 +266,19 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
             input = AddBatchDimension(input);
         }
 
+        input = WithMask(input);
+        var output = BlendKnownPixels(input, PostprocessOutput(Reconstruct(input)));
+        return hasBatch ? output : RemoveBatchDimension(output);
+    }
+
+    // The release reads frames in [-1, 1] (core/dataset.py), ends in tanh and trains with L1 on that scale.
+    private protected override bool UsesSignedFrames => true;
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
+
+    private Tensor<T> WithMask(Tensor<T> input)
+    {
         // Public prediction accepts raw RGB frames, while the encoder is trained on
         // RGB concatenated with a one-channel hole mask.  Training already supplies
         // the concatenated tensor; add the deterministic inference mask only for the
@@ -276,10 +289,17 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
             input = ConcatenateChannels(input, mask);
         }
 
-        // Encode input (frame + mask), the frame on the network's [0, 1] scale like the mask
+        return input;
+    }
+
+    // The network itself: pixels and mask in, the whole reconstructed frame in [-1, 1] out. Training compares this one,
+    // as the release does; only inference turns it into pixels and puts the known ones back.
+    private Tensor<T> Reconstruct(Tensor<T> input)
+    {
+        // Encode the frame on the network's scale with a blank hole, so the network never sees what it has to fill
         var pixels = Engine.TensorNarrow(input, 1, 0, _channels);
         var holes = Engine.TensorNarrow(input, 1, _channels, input.Shape[1] - _channels);
-        var features = ConcatenateChannels(PreprocessFrames(pixels), holes);
+        var features = ConcatenateChannels(ApplyMask(PreprocessFrames(pixels), holes), holes);
         foreach (var layer in _encoder)
         {
             features = layer.Forward(features);
@@ -318,15 +338,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
             decoded = Upsample2x(decoded);
 
         var output = _outputHead.Forward(decoded);
-        output = PostprocessOutput(ApplySigmoid(output));
-        output = BlendKnownPixels(input, output);
-
-        if (!hasBatch)
-        {
-            output = RemoveBatchDimension(output);
-        }
-
-        return output;
+        return Engine.Tanh(output);
     }
 
     // Inpainting networks predict the filled pixels, but known RGB pixels must pass
@@ -362,7 +374,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
         if (!hasBatch) input = AddBatchDimension(input);
         var mask = CreateTrainingMask(input.Shape[0], input.Shape[2], input.Shape[3]);
         var combined = ConcatenateChannels(input, mask);
-        var output = PredictCore(combined);
+        var output = Reconstruct(combined);
         return hasBatch ? output : RemoveBatchDimension(output);
     }
 
@@ -408,8 +420,8 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
 
     private (Tensor<T> Forward, Tensor<T> Backward) EstimateBidirectionalFlow(Tensor<T> frame1, Tensor<T> frame2)
     {
-        // Concatenate frames
-        var concat = ConcatenateChannels(ToNetworkScale(frame1), ToNetworkScale(frame2));
+        // Concatenate frames; the release's flow network reads [0, 1], unlike the inpainting network
+        var concat = ConcatenateChannels(ToUnitScale(frame1), ToUnitScale(frame2));
 
         // Process through flow network
         var features = concat;
@@ -477,8 +489,8 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
         List<(Tensor<T> Frame, Tensor<T> Mask, Tensor<T> Flow)> neighbors)
     {
         // Encode current frame with mask
-        var maskedFrame = ApplyMask(frame, mask);
-        var concat = ConcatenateChannels(ToNetworkScale(maskedFrame), mask);
+        var maskedFrame = ApplyMask(ToNetworkScale(frame), mask);
+        var concat = ConcatenateChannels(maskedFrame, mask);
 
         var features = concat;
         foreach (var layer in _encoder)
@@ -523,7 +535,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
             decoded = Upsample2x(decoded);
 
         var output = _outputHead.Forward(decoded);
-        output = PostprocessOutput(ApplySigmoid(output));
+        output = PostprocessOutput(Engine.Tanh(output));
 
         // Blend with original frame
         return BlendWithOriginal(frame, output, mask);
@@ -540,8 +552,8 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
         foreach (var (neighborFrame, neighborMask, flow) in neighbors)
         {
             // Encode neighbor
-            var maskedNeighbor = ApplyMask(neighborFrame, neighborMask);
-            var concat = ConcatenateChannels(ToNetworkScale(maskedNeighbor), neighborMask);
+            var maskedNeighbor = ApplyMask(ToNetworkScale(neighborFrame), neighborMask);
+            var concat = ConcatenateChannels(maskedNeighbor, neighborMask);
 
             var neighborFeatures = concat;
             foreach (var layer in _encoder)
@@ -642,9 +654,6 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
     // Recorded ReLU: the element transform it replaces was invisible to the tape, so the flow network
     // received no gradient.
     internal Tensor<T> ApplyReLU(Tensor<T> input) => Engine.ReLU(input);
-
-    private Tensor<T> ApplySigmoid(Tensor<T> input) =>
-        Engine.Sigmoid(input);
 
     private Tensor<T> AddBatchDimension(Tensor<T> tensor)
     {
