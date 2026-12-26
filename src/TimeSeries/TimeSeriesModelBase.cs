@@ -904,7 +904,13 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     // Version 2 writes the parameter registry whenever its layout is resolved, trained or not, behind
     // an explicit flag; before it, an untrained model's components travelled only as declared state.
     private const int SerializationMagic = unchecked((int)0xA1D07E51);
-    private const int CurrentSerializationVersion = 2;
+    private const int CurrentSerializationVersion = 3;
+
+    /// <summary>
+    /// The version a file of this model says it has. It is 2 unless the model holds something earlier versions would
+    /// load without an error and forecast wrongly from: such a file says 3, which they refuse.
+    /// </summary>
+    private protected virtual int SavedFormatVersion => 2;
     private const int MaxCheckpointTensorRank = 32;
 
     /// <inheritdoc />
@@ -1463,6 +1469,31 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     }
 
     /// <summary>
+    /// The steps a direct multi-horizon model can learn from <paramref name="rows"/> windows cut from one series: the
+    /// ones asked for, unless fewer than half of the windows would then have a value for every step.
+    /// </summary>
+    private protected static int DirectSteps(int asked, int rows) => Math.Max(1, Math.Min(asked, (rows + 1) / 2));
+
+    /// <summary>
+    /// The training pairs of a direct multi-horizon model from consecutive windows of one series and the value after
+    /// each: row i keeps its window and gets the values of rows i to i + <paramref name="steps"/> - 1. The last windows
+    /// have no value for every step and are left out, as in the data loader of Zeng et al. (2023), LTSF-Linear.
+    /// </summary>
+    /// <param name="rows">The windows, [n, columns].</param>
+    /// <param name="next">The value after each window, [n, 1].</param>
+    /// <param name="steps">The number of steps.</param>
+    /// <returns>The windows [n - steps + 1, columns] and their targets [n - steps + 1, steps].</returns>
+    private protected (Tensor<double> Rows, Tensor<double> Targets) DirectTargets(Tensor<double> rows, Tensor<double> next, int steps)
+    {
+        if (steps == 1) return (rows, next);
+        int kept = rows.Shape[0] - steps + 1;
+        var targets = Enumerable.Range(0, steps)
+            .Select(step => Engine.TensorSlice(next, new[] { step, 0 }, new[] { kept, 1 }))
+            .ToArray();
+        return (Engine.TensorSlice(rows, new[] { 0, 0 }, new[] { kept, rows.Shape[1] }), Engine.TensorConcatenate(targets, 1));
+    }
+
+    /// <summary>
     /// Answers a time-index input for a model trained through <see cref="SeriesWindows"/> on its own series; see
     /// <see cref="TryForecastTimeIndex"/>.
     /// </summary>
@@ -1942,7 +1973,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         using var writer = new BinaryWriter(ms);
 
         writer.Write(SerializationMagic);
-        writer.Write(CurrentSerializationVersion);
+        writer.Write(SavedFormatVersion);
 
         // Serialize common options
         writer.Write(Options.LagOrder);

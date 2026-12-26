@@ -27,9 +27,14 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
     // Window length and moving-average kernel. Not readonly: a saved model restores them (see RegisterState).
     private int _l;
     private int _kernel;
+    // The steps the maps forecast at once: ForecastHorizon, or 1 after training on a matrix of windows, which holds
+    // one target per window.
+    private int _steps;
 
-    // Two linear maps from the length-L window to a scalar next-step forecast (ForecastHorizon=1 in the
-    // supervised harness): seasonal and trend weights + biases.
+    // Two linear maps from the length-L window to the next _steps values (Zeng et al. 2023, Sec. 4: one weight of
+    // R^(T x L) per component, all steps at once). Each vector holds the L weights of step 1, then those of step 2, and
+    // so on, and after them the biases of the steps from 2 on; the bias of step 1 has its own field. With one step that
+    // is the layout every earlier version saved.
     [TrainableParameter]
     private Vector<T> _wSeasonal;
     [TrainableParameter]
@@ -70,13 +75,20 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
 
         _l = Math.Max(2, _options.LookbackWindow);
         _kernel = KernelFor(_options.MovingAverageKernel, _l);
+        _steps = Math.Max(1, _options.ForecastHorizon);
 
         // Initialize both maps to a uniform 1/L (a moving-average-like start), the common DLinear init.
-        T uniform = NumOps.FromDouble(1.0 / _l);
-        _wSeasonal = Engine.Fill(_l, uniform);
-        _wTrend = Engine.Fill(_l, uniform);
+        _wSeasonal = InitialMap(_l, _steps);
+        _wTrend = InitialMap(_l, _steps);
         _bSeasonal = NumOps.Zero;
         _bTrend = NumOps.Zero;
+    }
+
+    /// <summary>Weights of 1/L for every step, and zero biases for the steps from 2 on.</summary>
+    private Vector<T> InitialMap(int l, int steps)
+    {
+        var weights = Engine.Fill(l * steps, NumOps.FromDouble(1.0 / l));
+        return steps == 1 ? weights : Vector<T>.Concatenate(weights, new Vector<T>(steps - 1));
     }
 
     /// <summary>The odd moving-average kernel for <paramref name="requested"/> over a window of <paramref name="l"/>.</summary>
@@ -101,15 +113,17 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
         base.RegisterState(state);
         state.DeclareObject<int[]>(
             "DLinearModel.Geometry",
-            // The geometry the maps were fitted with, not the options object the caller may still change.
-            () => new[] { _l, _kernel },
+            // The geometry the maps were fitted with, not the options object the caller may still change. Two numbers
+            // mean one step: what earlier versions wrote whatever ForecastHorizon said, since they learned one step.
+            () => _steps == 1 ? new[] { _l, _kernel } : new[] { _l, _kernel, _steps },
             restored =>
             {
-                if (restored is { Length: 2 })
+                if (restored is { Length: 2 or 3 })
                 {
-                    RestoreGeometry(restored[0], restored[1]);
+                    RestoreGeometry(restored[0], restored[1], restored.Length == 3 ? restored[2] : 1);
                 }
             });
+        state.ResetWhenAbsent("DLinearModel.Geometry", () => RestoreGeometry(_l, _kernel, 1));
 
         // Checkpoints written before the scaler was split into input and target scalers persisted ONE shared
         // scaler under the generated keys of its old fields. Keep reading those keys (never writing them) and
@@ -121,21 +135,27 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
         state.ReadOnlyFromLegacyPayloads("DLinearModel._scaleStd");
     }
 
-    private void RestoreGeometry(int lookbackWindow, int movingAverageKernel)
+    private void RestoreGeometry(int lookbackWindow, int movingAverageKernel, int steps)
     {
         _options.LookbackWindow = lookbackWindow;
         _options.MovingAverageKernel = movingAverageKernel;
         int l = Math.Max(2, lookbackWindow);
         _kernel = KernelFor(movingAverageKernel, l);
-        if (_l == l && _wSeasonal.Length == l && _wTrend.Length == l)
-        {
-            return;
-        }
+        SizeMaps(l, Math.Max(1, steps));
+    }
 
+    // Starts both maps over when they are not of this size.
+    private void SizeMaps(int l, int steps)
+    {
+        int size = l * steps + steps - 1;
+        bool sized = _l == l && _steps == steps && _wSeasonal.Length == size && _wTrend.Length == size;
         _l = l;
-        T uniform = NumOps.FromDouble(1.0 / l);
-        _wSeasonal = Engine.Fill(l, uniform);
-        _wTrend = Engine.Fill(l, uniform);
+        _steps = steps;
+        if (sized) return;
+        _wSeasonal = InitialMap(l, steps);
+        _wTrend = InitialMap(l, steps);
+        _bSeasonal = NumOps.Zero;
+        _bTrend = NumOps.Zero;
     }
 
     /// <summary>
@@ -159,10 +179,22 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
 
     private Tensor<double> Forecast(Tensor<double> trend, Tensor<double> seasonal, DoubleMaps maps)
     {
-        var seasonalPart = Engine.TensorMatMul(seasonal, Tensor<double>.FromVector(maps.Seasonal, new[] { _l, 1 }));
-        var trendPart = Engine.TensorMatMul(trend, Tensor<double>.FromVector(maps.Trend, new[] { _l, 1 }));
-        return Engine.TensorAddScalar(Engine.TensorAdd(seasonalPart, trendPart), maps.SeasonalBias + maps.TrendBias);
+        var sum = Engine.TensorAdd(
+            Engine.TensorMatMul(seasonal, StepWeights(maps.Seasonal)), Engine.TensorMatMul(trend, StepWeights(maps.Trend)));
+        if (_steps == 1) return Engine.TensorAddScalar(sum, maps.SeasonalBias + maps.TrendBias);
+        var biases = Vector<double>.Concatenate(
+            new Vector<double>(new[] { maps.SeasonalBias + maps.TrendBias }),
+            (Vector<double>)Engine.Add(LaterBiases(maps.Seasonal), LaterBiases(maps.Trend)));
+        return Engine.TensorAdd(
+            sum, Engine.TensorBroadcastTo(Tensor<double>.FromVector(biases, new[] { 1, _steps }), new[] { sum.Shape[0], _steps }));
     }
+
+    // The weights of a map as [L, steps].
+    private Tensor<double> StepWeights(Vector<double> map) => _steps == 1
+        ? Tensor<double>.FromVector(map, new[] { _l, 1 })
+        : Engine.TensorTranspose(Tensor<double>.FromVector(map.GetSubVector(0, _l * _steps), new[] { _steps, _l }));
+
+    private Vector<double> LaterBiases(Vector<double> map) => map.GetSubVector(_l * _steps, _steps - 1);
 
     /// <summary>
     /// The last <paramref name="l"/> columns of every row of <paramref name="rows"/> ([batch, cols]),
@@ -219,8 +251,11 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
     /// <inheritdoc />
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
+        bool series = x.Columns == 1 && y.Length >= 2;
         (x, y) = SeriesWindows(x, y, _l);
         int n = x.Rows;
+        // Consecutive windows of one series hold the later targets; a matrix of windows has only the next value.
+        SizeMaps(_l, series ? DirectSteps(_options.ForecastHorizon, n) : 1);
         var rows = Tensor<T>.FromMatrix(x).Cast<double>();
         var targets = Tensor<T>.FromVector(y, new[] { n, 1 }).Cast<double>();
         // Fitted on the columns the window keeps: columns it discards must not move the scale of the ones it uses.
@@ -228,6 +263,8 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
         (_yMean, _yStd) = FitScaler(targets);
         rows = Scale(rows, _xMean, _xStd);
         targets = Scale(targets, _yMean, _yStd);
+        (rows, targets) = DirectTargets(rows, targets, _steps);
+        n = rows.Shape[0];
         var maps = MapsAsDouble();
 
         for (int epoch = 0; epoch < _options.Epochs; epoch++)
@@ -330,17 +367,28 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
         var (trend, seasonal) = Decompose(window);
         var err = Engine.TensorSubtract(Forecast(trend, seasonal, maps), Engine.TensorIndexSelect(targets, batch, 0));
 
-        // dMSE/dpred is proportional to the error (linear gradients), averaged over the batch.
+        // dMSE/dpred is proportional to the error (linear gradients), averaged over the batch. Each step has weights of
+        // its own, so its map learns as the map of a one-step model does, however many steps there are.
         double step = bs > 0 ? _options.LearningRate / bs : 0.0;
-        var gS = Engine.TensorMatMul(Engine.TensorTranspose(seasonal), err).ToVector();
-        var gT = Engine.TensorMatMul(Engine.TensorTranspose(trend), err).ToVector();
-        maps.Seasonal.SubtractInPlace(Engine.Multiply(gS, step));
-        maps.Trend.SubtractInPlace(Engine.Multiply(gT, step));
+        var biasGradients = Enumerable.Range(0, _steps)
+            .Select(k => Engine.TensorSum(_steps == 1 ? err : Engine.TensorSlice(err, new[] { 0, k }, new[] { bs, 1 })))
+            .ToArray();
+        maps.Seasonal.SubtractInPlace(Engine.Multiply(MapGradient(seasonal, err, biasGradients), step));
+        maps.Trend.SubtractInPlace(Engine.Multiply(MapGradient(trend, err, biasGradients), step));
 
-        double biasStep = Engine.TensorSum(err) * step;
+        double biasStep = biasGradients[0] * step;
         maps.SeasonalBias -= biasStep;
         maps.TrendBias -= biasStep;
         return err;
+    }
+
+    // The gradient of one map in the order its vector holds the map.
+    private Vector<double> MapGradient(Tensor<double> component, Tensor<double> err, double[] biasGradients)
+    {
+        var weights = Engine.TensorMatMul(Engine.TensorTranspose(component), err);
+        return _steps == 1
+            ? weights.ToVector()
+            : Vector<double>.Concatenate(Engine.TensorTranspose(weights).ToVector(), new Vector<double>(biasGradients.Skip(1).ToArray()));
     }
 
     /// <summary>Mean squared error over the finite errors of an epoch; +infinity when none is finite.</summary>
@@ -370,10 +418,16 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
     /// matrix of windows gets the value after each row.
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input) =>
-        TryForecastSeriesWindows(input, _l, PredictWindow, out var forecasts) ? forecasts : base.Predict(input);
+        TryForecastSeriesWindows(input, _l, PredictWindow, out var forecasts, _steps == 1 ? null : PredictSteps) ? forecasts : base.Predict(input);
 
     /// <inheritdoc />
-    public override Vector<T> Forecast(Vector<T> history, int steps) => ForecastFromWindows(history, steps, _l, PredictWindow);
+    /// <remarks>
+    /// One window gives <see cref="DLinearOptions{T}.ForecastHorizon"/> steps at once; a longer forecast is a run of
+    /// such blocks, each continuing from the history and the blocks before it.
+    /// </remarks>
+    public override Vector<T> Forecast(Vector<T> history, int steps) => _steps == 1
+        ? ForecastFromWindows(history, steps, _l, PredictWindow)
+        : ForecastBlocksFromWindows(history, steps, _l, PredictSteps);
 
     /// <inheritdoc />
     /// <param name="input">A window of the most recent values, oldest first, taken to end where training ended (the network reads its last LookbackWindow values; a shorter window is padded). It is not lag features: use <c>Forecast(history, steps)</c> for several steps after a history.</param>
@@ -385,11 +439,24 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override T PredictSingle(Vector<T> input) => NextAfterWindow(input, PredictWindow);
 
+    // Earlier versions know one step only and would load the maps of several at their starting values.
+    private protected override int SavedFormatVersion => _steps == 1 ? base.SavedFormatVersion : 3;
+
     // Predict(lookback, horizon) is Forecast of the lookback: the trend advances with each step.
     private protected override bool LookbackPredictIsForecast => true;
 
     // The value after a window in the model's own terms (the fitted trend taken out), in the same terms.
     private T PredictWindow(Vector<T> input)
+    {
+        T pred = NumOps.FromDouble(StepsAfter(input)[0, 0]);
+        return NumOps.IsNaN(pred) || NumOps.IsInfinity(pred) ? NumOps.Zero : pred;
+    }
+
+    // The values of all steps after a window, in the model's own terms. The caller guards them.
+    private Vector<T> PredictSteps(Vector<T> input) => StepsAfter(input).Cast<T>().ToVector();
+
+    // [1, steps] in the units of the target.
+    private Tensor<double> StepsAfter(Vector<T> input)
     {
         // Scaled first and windowed second, exactly as in training: a short row is padded (and a non-finite value
         // replaced) with zero in SCALED space, which is the training mean. Windowing first padded with raw zero,
@@ -397,8 +464,7 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
         var raw = Tensor<T>.FromVector(input, new[] { 1, input.Length }).Cast<double>();
         var window = LastWindow(Scale(raw, _xMean, _xStd), _l);
         var (trend, seasonal) = Decompose(window);
-        T pred = NumOps.FromDouble(Forecast(trend, seasonal, MapsAsDouble())[0, 0] * _yStd + _yMean);
-        return NumOps.IsNaN(pred) || NumOps.IsInfinity(pred) ? NumOps.Zero : pred;
+        return Engine.TensorAddScalar(Engine.TensorMultiplyScalar(Forecast(trend, seasonal, MapsAsDouble()), _yStd), _yMean);
     }
 
     /// <inheritdoc />

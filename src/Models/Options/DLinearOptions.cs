@@ -42,6 +42,9 @@ public class DLinearOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>Forecast horizon. The supervised harness uses 1 (predict the next target value).</summary>
     /// <value>Number of future time steps the model predicts at once. Default is 1.</value>
     /// <remarks>
+    /// <para>Every step has weights of its own, learned from the series the model is trained on. A matrix of windows
+    /// holds one target per window, so training on one gives one step. A series with fewer than twice as many windows
+    /// as steps gives fewer steps. A longer forecast continues from the model's own forecasts.</para>
     /// <para><b>For Beginners:</b> how far ahead to forecast. 1 means "predict the next step"; set it
     /// higher to predict several steps at once (multi-horizon forecasting).</para>
     /// </remarks>

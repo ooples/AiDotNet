@@ -24,9 +24,16 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
 {
     private readonly NLinearOptions<T> _options;
     private readonly Random _random;
-    private readonly int _l;
+    // Window length, and the steps the map forecasts at once: ForecastHorizon, or 1 after training on a matrix of
+    // windows, which holds one target per window. Not readonly: a saved model restores them (see RegisterState).
+    private int _l;
+    private int _steps;
+
+    // The linear map from the window to the next _steps values (Zeng et al. 2023, Sec. 4: a weight of R^(T x L), all
+    // steps at once): the L weights of step 1, then those of step 2, and so on, and after them the biases of the steps
+    // from 2 on; the bias of step 1 is _b. With one step that is the layout every earlier version saved.
     [TrainableParameter]
-    private readonly Vector<T> _w;
+    private Vector<T> _w;
     [TrainableParameter]
     private T _b;
     private readonly IGradientBasedOptimizer<T, Matrix<T>, Vector<T>>? _optimizer;
@@ -68,13 +75,51 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
         Options = _options;
         _random = RandomHelper.CreateSeededRandom(SeedOr(42));
         _l = Math.Max(2, _options.LookbackWindow);
-        _w = Engine.Fill(_l, NumOps.FromDouble(1.0 / _l));
+        _steps = Math.Max(1, _options.ForecastHorizon);
+        _w = InitialMap(_l, _steps);
         _b = NumOps.Zero;
         _xMean = 0.0;
         _xStd = 1.0;
         _yMean = 0.0;
         _yStd = 1.0;
         _optimizer = optimizer;
+    }
+
+    /// <summary>Weights of 1/L for every step, and zero biases for the steps from 2 on.</summary>
+    private Vector<T> InitialMap(int l, int steps)
+    {
+        var weights = Engine.Fill(l * steps, NumOps.FromDouble(1.0 / l));
+        return steps == 1 ? weights : Vector<T>.Concatenate(weights, new Vector<T>(steps - 1));
+    }
+
+    // Starts the map over when it is not of this size.
+    private void SizeMap(int l, int steps)
+    {
+        bool sized = _l == l && _steps == steps && _w.Length == l * steps + steps - 1;
+        _l = l;
+        _steps = steps;
+        if (sized) return;
+        _w = InitialMap(l, steps);
+        _b = NumOps.Zero;
+    }
+
+    /// <summary>Saves the size of the map with the model and restores it before the parameters.</summary>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareObject<int[]>(
+            "NLinearModel.Geometry",
+            () => new[] { _l, _steps },
+            restored =>
+            {
+                if (restored is { Length: 2 })
+                {
+                    _options.LookbackWindow = restored[0];
+                    SizeMap(Math.Max(2, restored[0]), Math.Max(1, restored[1]));
+                }
+            });
+        // Earlier versions learned one step whatever ForecastHorizon said, and did not save the size.
+        state.ResetWhenAbsent("NLinearModel.Geometry", () => SizeMap(_l, 1));
     }
 
     // The x-normalized last-L window of every row of a RAW [batch, cols] tensor in double precision. Each entry is
@@ -104,7 +149,7 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
     }
 
     // NLinear in the model's normalized space: subtract-last on the normalized window, linear map, add last
-    // back. Returns the window minus its last value ([batch, L]) and the y-normalized prediction ([batch, 1]).
+    // back. Returns the window minus its last value ([batch, L]) and the y-normalized prediction ([batch, steps]).
     // The last value is added back scaled into the TARGET's units: (x_L - xMean) / xStd · xStd / yStd, so the raw
     // forecast is x_L + yStd·(linear(x - x_L) + b) + (yMean - xMean), NLinear's x_L + linear(x - x_L) with the raw
     // last-value slope exactly one. The gap between the two means is NOT added here: it is part of the intercept b
@@ -117,19 +162,31 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
         int batch = windowNorm.Shape[0];
         var last = Engine.TensorSlice(windowNorm, new[] { 0, _l - 1 }, new[] { batch, 1 });
         var centered = Engine.TensorSubtract(windowNorm, Engine.TensorBroadcastTo(last, new[] { batch, _l }));
-        var pred = Engine.TensorMatMul(centered, Tensor<double>.FromVector(weights, new[] { _l, 1 }));
+        var map = _steps == 1
+            ? Tensor<double>.FromVector(weights, new[] { _l, 1 })
+            : Engine.TensorTranspose(Tensor<double>.FromVector(weights.GetSubVector(0, _l * _steps), new[] { _steps, _l }));
+        var pred = Engine.TensorMatMul(centered, map);
         var lastAsTarget = _predictionFormula == LegacyPredictionFormula
             ? last
             : Engine.TensorMultiplyScalar(last, _xStd / _yStd);
-        return (centered, Engine.TensorAddScalar(Engine.TensorAdd(pred, lastAsTarget), bias));
+        if (_steps == 1) return (centered, Engine.TensorAddScalar(Engine.TensorAdd(pred, lastAsTarget), bias));
+
+        // The last value goes back into every step, and each step has its own bias.
+        var biases = Vector<double>.Concatenate(new Vector<double>(new[] { bias }), weights.GetSubVector(_l * _steps, _steps - 1));
+        var shape = new[] { batch, _steps };
+        var level = Engine.TensorAdd(pred, Engine.TensorBroadcastTo(lastAsTarget, shape));
+        return (centered, Engine.TensorAdd(level, Engine.TensorBroadcastTo(Tensor<double>.FromVector(biases, new[] { 1, _steps }), shape)));
     }
 
 
     /// <inheritdoc />
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
+        bool series = x.Columns == 1 && y.Length >= 2;
         (x, y) = SeriesWindows(x, y, _l);
         int n = x.Rows;
+        // Consecutive windows of one series hold the later targets; a matrix of windows has only the next value.
+        SizeMap(_l, series ? DirectSteps(_options.ForecastHorizon, n) : 1);
         using var _ = Tensors.Helpers.TensorArena.Suspend();
         // Every new fit learns its bias under the current formula, whatever checkpoint was loaded before.
         _predictionFormula = CurrentPredictionFormula;
@@ -150,6 +207,8 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
         var windows = NormalizedWindow(rows, xMean, xStd);
         var targetsNorm = Engine.TensorDivideScalar(Engine.TensorSubtractScalar(targets, yMean), yStd);
         targetsNorm = AiDotNet.Helpers.NanToNumHelper.Apply(Engine, targetsNorm, 0.0, 0.0, 0.0);
+        (windows, targetsNorm) = DirectTargets(windows, targetsNorm, _steps);
+        n = windows.Shape[0];
 
         if (_optimizer is not null)
         {
@@ -206,12 +265,12 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
         Vector<T> theta,
         IGradientBasedOptimizer<T, Matrix<T>, Vector<T>> optimizer)
     {
-        var weights = theta.GetSubVector(0, _l).AsTensor().Cast<double>().ToVector();
-        double bias = NumOps.ToDouble(theta.AsSpan()[_l]);
+        var weights = theta.GetSubVector(0, _w.Length).AsTensor().Cast<double>().ToVector();
+        double bias = NumOps.ToDouble(theta.AsSpan()[_w.Length]);
         var gradD = ComputeBatchGradient(windows, targetsNorm, batch, weights, bias);
         var updated = JoinedParameterStep<T>.Run(optimizer, theta, gradD.AsTensor().Cast<T>().AsVector());
-        updated.GetSubVector(0, _l).CopyTo(_w.AsWritableSpan());
-        _b = updated.AsSpan()[_l];
+        updated.GetSubVector(0, _w.Length).CopyTo(_w.AsWritableSpan());
+        _b = updated.AsSpan()[_w.Length];
         return updated;
     }
 
@@ -223,18 +282,19 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
         AdamOptimizer<double, Matrix<double>, Vector<double>> optimizer)
     {
         var gradDouble = ComputeBatchGradient(
-            windows, targetsNorm, batch, thetaDouble.GetSubVector(0, _l), thetaDouble.AsSpan()[_l]);
+            windows, targetsNorm, batch, thetaDouble.GetSubVector(0, _w.Length), thetaDouble.AsSpan()[_w.Length]);
         return JoinedParameterStep<double>.Run(optimizer, thetaDouble, gradDouble);
     }
 
     private void StoreDoubleTheta(Vector<double> thetaDouble)
     {
-        thetaDouble.GetSubVector(0, _l).AsTensor().Cast<T>().AsVector().CopyTo(_w.AsWritableSpan());
-        _b = NumOps.FromDouble(thetaDouble.AsSpan()[_l]);
+        thetaDouble.GetSubVector(0, _w.Length).AsTensor().Cast<T>().AsVector().CopyTo(_w.AsWritableSpan());
+        _b = NumOps.FromDouble(thetaDouble.AsSpan()[_w.Length]);
     }
 
     // Mean gradient of the 0.5*err^2 objective over the rows at `batch`
-    // (dL/dw_j = err*(window_j - last), dL/db = err).
+    // (dL/dw_j = err*(window_j - last), dL/db = err), in the order of the map. Each step has weights of its own, so its
+    // part is that of a one-step model, however many steps there are.
     private Vector<double> ComputeBatchGradient(
         Tensor<double> windows, Tensor<double> targetsNorm, Tensor<int> batch, Vector<double> weights, double bias)
     {
@@ -243,9 +303,13 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
         var err = Engine.TensorSubtract(predNorm, Engine.TensorIndexSelect(targetsNorm, batch, 0));
 
         double inv = bs > 0 ? 1.0 / bs : 0.0;
-        var g = Engine.TensorMatMul(Engine.TensorTranspose(centered), err).ToVector();
+        var map = Engine.TensorMatMul(Engine.TensorTranspose(centered), err);
+        var g = (_steps == 1 ? map : Engine.TensorTranspose(map)).ToVector();
+        var biases = Enumerable.Range(0, _steps)
+            .Select(k => Engine.TensorSum(_steps == 1 ? err : Engine.TensorSlice(err, new[] { 0, k }, new[] { bs, 1 })) * inv)
+            .ToArray();
         return Vector<double>.Concatenate(
-            Engine.Multiply(g, inv), new Vector<double>(new[] { Engine.TensorSum(err) * inv }));
+            Engine.Multiply(g, inv), new Vector<double>(biases.Skip(1).Concat(biases.Take(1)).ToArray()));
     }
 
     // Fit z-score scalers over the training inputs (all window values) and targets.
@@ -300,10 +364,16 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
     /// matrix of windows gets the value after each row.
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input) =>
-        TryForecastSeriesWindows(input, _l, PredictWindow, out var forecasts) ? forecasts : base.Predict(input);
+        TryForecastSeriesWindows(input, _l, PredictWindow, out var forecasts, _steps == 1 ? null : PredictSteps) ? forecasts : base.Predict(input);
 
     /// <inheritdoc />
-    public override Vector<T> Forecast(Vector<T> history, int steps) => ForecastFromWindows(history, steps, _l, PredictWindow);
+    /// <remarks>
+    /// One window gives <see cref="NLinearOptions{T}.ForecastHorizon"/> steps at once; a longer forecast is a run of
+    /// such blocks, each continuing from the history and the blocks before it.
+    /// </remarks>
+    public override Vector<T> Forecast(Vector<T> history, int steps) => _steps == 1
+        ? ForecastFromWindows(history, steps, _l, PredictWindow)
+        : ForecastBlocksFromWindows(history, steps, _l, PredictSteps);
 
     /// <inheritdoc />
     /// <param name="input">A window of the most recent values, oldest first, taken to end where training ended (the network reads its last LookbackWindow values; a shorter window is padded). It is not lag features: use <c>Forecast(history, steps)</c> for several steps after a history.</param>
@@ -315,11 +385,30 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override T PredictSingle(Vector<T> input) => NextAfterWindow(input, PredictWindow);
 
+    // Earlier versions know one step only and would load the maps of several at their starting values.
+    private protected override int SavedFormatVersion => _steps == 1 ? base.SavedFormatVersion : 3;
+
     // Predict(lookback, horizon) is Forecast of the lookback: the trend advances with each step.
     private protected override bool LookbackPredictIsForecast => true;
 
     // The value after a window in the model's own terms (the fitted trend taken out), in the same terms.
     private T PredictWindow(Vector<T> input)
+    {
+        double predDouble = StepsAfter(input)[0, 0];
+        if (double.IsNaN(predDouble) || double.IsInfinity(predDouble))
+        {
+            return NumOps.Zero;
+        }
+
+        T pred = NumOps.FromDouble(predDouble);
+        return NumOps.IsNaN(pred) || NumOps.IsInfinity(pred) ? NumOps.Zero : pred;
+    }
+
+    // The values of all steps after a window, in the model's own terms. The caller guards them.
+    private Vector<T> PredictSteps(Vector<T> input) => StepsAfter(input).Cast<T>().ToVector();
+
+    // [1, steps] in the units of the target.
+    private Tensor<double> StepsAfter(Vector<T> input)
     {
         if (!(_xStd > 0.0) || double.IsNaN(_xStd) || double.IsInfinity(_xStd)
             || !(_yStd > 0.0) || double.IsNaN(_yStd) || double.IsInfinity(_yStd))
@@ -331,14 +420,8 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
         var window = NormalizedWindow(raw, _xMean, _xStd);
         var weights = _w.AsTensor().Cast<double>().ToVector();
         double bias = NumOps.ToDouble(_b);
-        double predDouble = ForecastNormalized(window, weights, bias).Prediction[0, 0] * _yStd + _yMean;
-        if (double.IsNaN(predDouble) || double.IsInfinity(predDouble))
-        {
-            return NumOps.Zero;
-        }
-
-        T pred = NumOps.FromDouble(predDouble);
-        return NumOps.IsNaN(pred) || NumOps.IsInfinity(pred) ? NumOps.Zero : pred;
+        return Engine.TensorAddScalar(
+            Engine.TensorMultiplyScalar(ForecastNormalized(window, weights, bias).Prediction, _yStd), _yMean);
     }
 
     /// <inheritdoc />

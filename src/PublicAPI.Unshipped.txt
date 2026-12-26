@@ -31329,6 +31329,7 @@ override AiDotNet.TimeSeries.AnomalyDetection.LSTMVAE<T>.ValidateTrainingInputs(
 override AiDotNet.TimeSeries.NHiTSModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
 override AiDotNet.TimeSeries.NHiTSModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
 override AiDotNet.TimeSeries.NLinearModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
+override AiDotNet.TimeSeries.NLinearModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.TimeSeries.NLinearModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
 AiDotNet.Classification.Ordinal.OrdinalLogisticRegression<T>.OrdinalLogisticRegression(AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>? options = null) -> void
 override AiDotNet.Classification.Ordinal.OrdinalLogisticRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
