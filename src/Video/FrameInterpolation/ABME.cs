@@ -345,7 +345,10 @@ public partial class ABME<T> : FrameInterpolationBase<T>, ITrainingObjectiveProv
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => _usingCustomLayers ? base.ForwardForTraining(input) : RunPairs(PreprocessFrames(input));
+        => _usingCustomLayers ? base.ForwardForTraining(PreprocessFrames(input)) : RunPairs(PreprocessFrames(input));
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     /// <inheritdoc />
     /// <remarks>The pipeline's stages: the symmetric motion, both asymmetric motions and the synthesized frame.</remarks>

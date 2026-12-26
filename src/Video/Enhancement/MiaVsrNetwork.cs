@@ -727,7 +727,7 @@ internal sealed class MiaVsrNetwork<T>
             {
                 // Warping `to` back by the flow should reproduce `from`; the L1 error is the self-supervised
                 // photometric loss that trains SPyNet (as BasicVSR and PSRT fine-tune theirs).
-                flow = estimator.EstimateFlow(fromFrame, toFrame);
+                flow = estimator.EstimateFlowOfUnitFrames(fromFrame, toFrame);
                 var error = _engine.TensorAbs(_engine.TensorSubtract(estimator.WarpByFlow(toFrame, flow), fromFrame));
                 _flowLosses.Add(_engine.ReduceMean(error, new[] { 0, 1, 2, 3 }, false));
             }
@@ -735,7 +735,7 @@ internal sealed class MiaVsrNetwork<T>
             {
                 using (new NoGradScope<T>())
                 {
-                    flow = estimator.EstimateFlow(fromFrame, toFrame);
+                    flow = estimator.EstimateFlowOfUnitFrames(fromFrame, toFrame);
                 }
             }
 

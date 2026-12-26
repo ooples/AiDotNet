@@ -157,6 +157,11 @@ public partial class DOVE<T> : VideoSuperResolutionBase<T>, ITrainingObjectivePr
     #region Layers and network
 
     /// <inheritdoc />
+    internal override bool HasPerceptualNetwork => _dists is not null;
+
+    private protected override void CopyPerceptualWeights(AiDotNet.ModelLoading.TorchTensorSource weights) => _dists?.Load(weights, Layers);
+
+    /// <inheritdoc />
     protected override void InitializeLayers()
     {
         if (!_useNativeMode) return;
@@ -381,7 +386,12 @@ public partial class DOVE<T> : VideoSuperResolutionBase<T>, ITrainingObjectivePr
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => _usingCustomLayers ? base.ForwardForTraining(input) : PostprocessOutput(RunClips(PreprocessFrames(input), InferenceRandom()));
+        => _usingCustomLayers ? base.ForwardForTraining(PreprocessFrames(input)) : PostprocessOutput(RunClips(PreprocessFrames(input), InferenceRandom()));
+
+    /// <inheritdoc />
+    // The native forward above already returns 0-255 pixels.
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target)
+        => _usingCustomLayers ? PreprocessFrames(target) : target;
 
     private AdamWOptimizer<T, Tensor<T>, Tensor<T>> ReleaseAdamW(double rate)
         => new(this, new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
@@ -454,7 +464,7 @@ public partial class DOVE<T> : VideoSuperResolutionBase<T>, ITrainingObjectivePr
         var target = Engine.TensorPermute(high, new[] { 0, 2, 1, 3, 4 });
         var loss = Mse(video, target);
         int b = video.Shape[0], f = video.Shape[2], h = video.Shape[3], w = video.Shape[4];
-        if (_dists is not null)
+        if (_dists is not null && UsesPerceptualTerm("DISTS", _options.DistsWeight))
         {
             Tensor<T> Frames(Tensor<T> v) => Engine.Reshape(Engine.TensorPermute(v, new[] { 0, 2, 1, 3, 4 }), new[] { b * f, 3, h, w });
             loss = Engine.TensorAdd(loss, Weighted(_dists.Loss(Engine, Layers, Frames(video), Frames(target)), _options.DistsWeight));
