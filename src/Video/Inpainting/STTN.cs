@@ -53,13 +53,13 @@ namespace AiDotNet.Video.Inpainting;
     "https://arxiv.org/abs/2007.10247",
     Year = 2020,
     Authors = "Yanhong Zeng, Jianlong Fu, Hongyang Chao")]
-[PaperOptimizer(OptimizerKind.Unspecified, LearningRate = 1e-4, ReferenceBatchSize = 8,
-                DecayRate = 0.1, Milestones = [150000, 300000, 450000],
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-4, Beta1 = 0.0, Beta2 = 0.99, ReferenceBatchSize = 8,
+                DecayRate = 0.1, Milestones = [150000, 300000],
                 Schedule = LearningRateSchedulerType.MultiStep,
-                Source = "Zeng et al. 2020, Sec. 4: a batch size of 8 with the learning rate starting "
-                        + "at 1e-4 and decaying by a factor of 0.1 every 150k iterations. The optimizer "
-                        + "is left unspecified because the paper names none.")]
-public partial class STTN<T> : VideoInpaintingBase<T>
+                Source = "configs/youtube-vos.json and core/trainer.py of the release: Adam with betas (0, 0.99) at 1e-4, "
+                        + "batch 8, times 0.1 every 150k iterations until 300k. Zeng et al. 2020, Sec. 4 gives the same "
+                        + "rate, decay and batch size and names no optimizer.")]
+public partial class STTN<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly STTNOptions _options;
 
@@ -100,11 +100,7 @@ public partial class STTN<T> : VideoInpaintingBase<T>
         Options = _options;
         _useNativeMode = true;
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
-                new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                {
-                    InitialLearningRate = _options.LearningRate
-                }));
+            InpaintingAdversary<T>.ReleaseAdam(this, _options.LearningRate, ReleaseMilestones));
         SupportsTemporalPropagation = true;
         InitializeLayers();
     }
@@ -161,9 +157,27 @@ public partial class STTN<T> : VideoInpaintingBase<T>
         // can exploit as a shortcut — so training keeps using the frame content and stays input-sensitive.
         // Inference's PredictCore uses the deterministic CreateDefaultInpaintingMask.
         var mask = CreateTrainingMask(input.Shape[0], input.Shape[2], input.Shape[3]);
-        var combined = ConcatFramesAndMasks(PreprocessFrames(input), mask);
-        return CropToFrames(Engine.Tanh(base.ForwardForTraining(combined)), input);
+        return ReconstructMasked(input, mask);
     }
+
+    private protected override Tensor<T> ReconstructMasked(Tensor<T> frames, Tensor<T> mask)
+        => CropToFrames(Engine.Tanh(base.ForwardForTraining(ConcatFramesAndMasks(PreprocessFrames(frames), mask))), frames);
+
+    // configs/youtube-vos.json ("lr": 1e-4, "niter": 15e4, "niter_steady": 30e4: a tenth after 150k iterations and again after
+    // 300k), model/sttn.py (nf = 64) and core/trainer.py, where the discriminator steps first.
+    private static int[] ReleaseMilestones => [150000, 300000];
+
+    private protected override InpaintingAdversary<T>? CreateAdversary()
+        => _useNativeMode
+            ? new(Architecture.InputDepth > 0 ? Architecture.InputDepth : 3, width: 64, _options.LearningRate, ReleaseMilestones,
+                discriminatorFirst: true)
+            : null;
+
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target) => EvaluateReconstruction(input, target);
 
     // The release reads frames in [-1, 1] with blanked holes (core/dataset.py, core/trainer.py), ends in tanh
     // (model/sttn.py) and trains on that scale: github.com/researchmm/STTN.

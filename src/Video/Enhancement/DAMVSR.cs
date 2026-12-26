@@ -196,6 +196,11 @@ public partial class DAMVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjective
     #region Layers and network
 
     /// <inheritdoc />
+    internal override bool HasPerceptualNetwork => _vgg is not null;
+
+    private protected override void CopyPerceptualWeights(AiDotNet.ModelLoading.TorchTensorSource weights) => _vgg?.Load(weights, Layers);
+
+    /// <inheritdoc />
     protected override void InitializeLayers()
     {
         if (!_useNativeMode) return;
@@ -727,7 +732,7 @@ public partial class DAMVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjective
                 var decoded = ToUnit(DecodeLatents(latents, frames));
                 _lastFake = Engine.StopGradient(decoded);
                 var loss = Mse(decoded, real);
-                if (_vgg is not null) loss = Engine.TensorAdd(loss, Weighted(_vgg.Loss(Engine, Layers, decoded, real), _options.PerceptualWeight));
+                if (_vgg is not null && UsesPerceptualTerm("VGG19 perceptual", _options.PerceptualWeight)) loss = Engine.TensorAdd(loss, Weighted(_vgg.Loss(Engine, Layers, decoded, real), _options.PerceptualWeight));
                 return Engine.TensorAdd(loss, Weighted(VanillaGanLoss(Discriminator.Run(Engine, Layers, decoded, training: true), true), _options.GANWeight));
             })
             {

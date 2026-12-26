@@ -36384,5 +36384,18 @@ virtual AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.GetParameterRoles() 
 *REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.Variant.set -> void
 AiDotNet.NER.Options.BiaffineNEROptions.FfnnDepth.get -> int
 AiDotNet.NER.Options.BiaffineNEROptions.FfnnDepth.set -> void
+override AiDotNet.Video.FrameInterpolation.RIFE<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Video.FrameInterpolation.RIFE<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Video.Enhancement.VideoGigaGAN<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Video.Enhancement.VideoGigaGAN<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Video.VideoInpaintingBase<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Video.VideoInpaintingBase<T>.GetOrCreateBaseOptimizer() -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.Video.VideoInpaintingBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Video.Inpainting.E2FGVI<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Video.VideoNeuralNetworkBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Video.Options.E2FGVIOptions.FlowTeacherWeightsPath.get -> string?
+AiDotNet.Video.Options.E2FGVIOptions.FlowTeacherWeightsPath.set -> void
+AiDotNet.Video.Options.VideoGigaGANOptions.LpipsWeightsPath.get -> string?
+AiDotNet.Video.Options.VideoGigaGANOptions.LpipsWeightsPath.set -> void
 AiDotNet.Data.Vision.ImageFolderDatasetOptions.Layout.get -> AiDotNet.Data.Vision.Benchmarks.ImageTensorLayout
 AiDotNet.Data.Vision.ImageFolderDatasetOptions.Layout.set -> void

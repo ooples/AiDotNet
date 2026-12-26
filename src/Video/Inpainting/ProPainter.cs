@@ -2,10 +2,13 @@ using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Training;
 using AiDotNet.Video.Options;
 
 namespace AiDotNet.Video.Inpainting;
@@ -63,7 +66,10 @@ namespace AiDotNet.Video.Inpainting;
     "https://arxiv.org/abs/2309.03897",
     Year = 2023,
     Authors = "Shangchen Zhou, Chongyi Li, Kelvin C.K. Chan, Chen Change Loy")]
-public partial class ProPainter<T> : VideoInpaintingBase<T>
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-4, Beta1 = 0.0, Beta2 = 0.99, ReferenceBatchSize = 8,
+                Source = "configs/train_propainter.json of the release: Adam with betas (0, 0.99) at 1e-4 for the generator and the "
+                        + "discriminator, times 0.1 after 400k iterations, batch 8.")]
+public partial class ProPainter<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly ProPainterOptions _options;
 
@@ -144,7 +150,7 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
     public ProPainter(
         NeuralNetworkArchitecture<T> architecture,
         ProPainterOptions? options = null)
-        : base(architecture: architecture, new CharbonnierLoss<T>())
+        : base(architecture: architecture, new MeanAbsoluteErrorLoss<T>())
     {
         _options = options ?? new ProPainterOptions();
         _options.Validate();
@@ -275,10 +281,6 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
         return PostprocessOutput(RunReconstruction(input));
     }
 
-    // The released training configuration's Adam rate. The shared 1e-3 default drives the default-size network's bounded
-    // head into saturation within a few steps.
-    private protected override double? DefaultBaseOptimizerLearningRate => 1e-4;
-
     // The release reads frames in [-1, 1] (core/dataset.py), ends in tanh and trains on that scale.
     private protected override bool UsesSignedFrames => true;
 
@@ -288,16 +290,16 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
     /// <inheritdoc />
     private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => ToNetworkScale(target);
 
-    // Shared entry for BOTH inference (PredictCore) and training (ForwardForTraining): apply the
-    // (zero) mask, concatenate the single-channel mask, and run the differentiable image path so the
-    // two forwards are bit-identical and inference reflects exactly what training optimized. The
-    // result is on the network's scale; only inference turns it back into pixels.
+    // Prediction without a mask has no hole to fill: it reconstructs the whole frame.
     private Tensor<T> RunReconstruction(Tensor<T> input)
-    {
-        var mask = new Tensor<T>(input._shape);
-        return CropToFrames(RunImagePath(
+        => RunReconstruction(input, new Tensor<T>([input.Shape[0], 1, input.Shape[2], input.Shape[3]]));
+
+    // Shared entry for BOTH inference (PredictCore) and training: blank the hole, concatenate the
+    // single-channel mask, and run the differentiable image path, so inference reflects exactly what
+    // training optimized. The result is on the network's scale; only inference turns it back into pixels.
+    private Tensor<T> RunReconstruction(Tensor<T> input, Tensor<T> mask)
+        => CropToFrames(RunImagePath(
             ConcatenateChannelsDim1(ApplyMask(PreprocessFrames(input), mask), SingleChannelMask(mask))), input);
-    }
 
 
     /// <inheritdoc/>
@@ -316,7 +318,12 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
         // decoder convolution parameters and the memorization loss can decrease. Inference (PredictCore)
         // is unchanged. Same masked-frame->encoder->transformer->upsampling-decoder->output-conv
         // structure as InpaintFrame's image branch, minus the (dead, non-differentiable) flow pathway.
-        return RunReconstruction(input);
+        //
+        // The frames get random holes, as in the release's data loader (core/dataset.py). Training used to run with an
+        // empty mask, so the network never had anything to fill in.
+        var frames = input.Rank == 3 ? Engine.Reshape(input, [1, input.Shape[0], input.Shape[1], input.Shape[2]]) : input;
+        var output = RunReconstruction(frames, CreateTrainingMask(frames.Shape[0], frames.Shape[2], frames.Shape[3]));
+        return input.Rank == 3 ? Engine.Reshape(output, [output.Shape[1], output.Shape[2], output.Shape[3]]) : output;
     }
 
     // Shared, fully tape-compatible image reconstruction path used by BOTH inference (PredictCore)
@@ -377,6 +384,23 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
         => Engine.TensorMultiply(x, Engine.TensorSigmoid(Engine.TensorMultiplyScalar(x, NumOps.FromDouble(1.702))));
 
     #endregion
+
+    #region Released training step
+
+    // configs/train_propainter.json ("lr": 1e-4, milestones [400e3]), model/propainter.py (nf = 32) and core/trainer.py,
+    // where the generator steps first.
+    private protected override InpaintingAdversary<T>? CreateAdversary()
+        => new(_channels, width: 32, learningRate: 1e-4, milestones: [400000], discriminatorFirst: false);
+
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target) => EvaluateReconstruction(input, target);
+
+    #endregion
+
+    private protected override Tensor<T> ReconstructMasked(Tensor<T> frames, Tensor<T> mask) => RunReconstruction(frames, mask);
 
     #region Private Methods
 

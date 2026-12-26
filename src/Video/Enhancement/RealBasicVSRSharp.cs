@@ -149,6 +149,11 @@ public partial class RealBasicVSRSharp<T> : VideoSuperResolutionBase<T>
     #region Layers and network
 
     /// <inheritdoc />
+    internal override bool HasPerceptualNetwork => _vgg is not null;
+
+    private protected override void CopyPerceptualWeights(AiDotNet.ModelLoading.TorchTensorSource weights) => _vgg?.Load(weights, Layers);
+
+    /// <inheritdoc />
     protected override void InitializeLayers()
     {
         if (!_useNativeMode) return;
@@ -311,7 +316,7 @@ public partial class RealBasicVSRSharp<T> : VideoSuperResolutionBase<T>
                 _lastFake = Engine.StopGradient(output);
                 var images = AsImages(output);
                 var loss = Weighted(LossFunction.ComputeTapeLoss(output, data[1]), _options.PixelLossWeight);
-                if (_vgg is not null)
+                if (_vgg is not null && UsesPerceptualTerm("VGG19 perceptual", _options.PerceptualWeight))
                     loss = Engine.TensorAdd(loss, Weighted(_vgg.Loss(Engine, Layers, images, AsImages(data[1])), _options.PerceptualWeight));
                 loss = Engine.TensorAdd(loss, Weighted(VanillaGanLoss(Discriminator.Run(Engine, Layers, images, training: true), true), _options.GANWeight));
                 return Engine.TensorAdd(loss, Weighted(LossFunction.ComputeTapeLoss(cleaned, data[2]), _options.CleaningLossWeight));

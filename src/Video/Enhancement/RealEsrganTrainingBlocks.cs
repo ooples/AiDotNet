@@ -175,6 +175,10 @@ internal sealed class Vgg19PerceptualBlock<T>
 
     internal int Count { get; }
 
+    /// <summary>Copies torchvision's VGG19 in.</summary>
+    internal void Load(AiDotNet.ModelLoading.TorchTensorSource source, IReadOnlyList<ILayer<T>> layers)
+        => PerceptualWeights.LoadConvolutions(source, PerceptualWeights.Vgg19, layers, First);
+
     private List<Tensor<T>> Features(IEngine engine, IReadOnlyList<ILayer<T>> layers, Tensor<T> images)
     {
         var normalization = ConversionsHelper.FromDoubles<T>(new[]

@@ -552,26 +552,20 @@ public class VideoMemoryAndInpaintingRegressionTests
     [InlineData("FlowLens", true)]
     public void InpaintingNetworks_CompareWithTheSignedTarget_OnTheScaleOfThePair(string name, bool darkTarget)
     {
-        // With all weights at zero the tanh output is zero, so the loss follows from the target alone. A target without
-        // a value above 1 was taken for a [0, 1] one although its input holds pixels.
+        // With all weights at zero the tanh output is zero, so against one gray the L1 in the hole and the L1 around it are
+        // both the distance of that gray from zero, wherever the hole is. A target without a value above 1 was taken for a
+        // [0, 1] one although its input holds pixels.
         var (model, input, target) = PixelCase(name);
         using var owned = model;
-        if (darkTarget)
-        {
-            target = target.Clone();
-            for (int i = 0; i < target.Length; i++) target[i] = i % 2;
-        }
+        float gray = darkTarget ? 1f : 200f;
+        target = target.Clone();
+        for (int i = 0; i < target.Length; i++) target[i] = gray;
 
         model.SetParameters(new Vector<float>(model.GetParameters().Length));
         Assert.All(model.ForwardForTraining(input).ToArray(), v => Assert.Equal(0f, v));
-        model.Train(input, target);
 
-        double LossOfZeroAgainst(Func<float, float> scale) => Convert.ToDouble(model.DefaultLossFunction.CalculateLoss(
-            new Vector<float>(target.Length), new Vector<float>(target.ToArray().Select(scale).ToArray())));
-        double signed = LossOfZeroAgainst(v => 2f * v / 255f - 1f);
-        double unsigned = LossOfZeroAgainst(v => v / 255f);
-        Assert.True(Math.Abs(signed - unsigned) > 0.01, $"{signed} and {unsigned} do not tell the scales apart");
-        Assert.Equal(signed, Convert.ToDouble(model.GetLastLoss()), 4);
+        double loss = ((ITrainingObjectiveProvider<float>)model).EvaluateTrainingObjective(input, target);
+        Assert.Equal(2.0 * Math.Abs(2.0 * gray / 255.0 - 1.0), loss, 4);
     }
 
     [Theory]
@@ -836,18 +830,20 @@ public class VideoMemoryAndInpaintingRegressionTests
     public void ProPainter_AtItsDefaultSize_LearnsInsteadOfSaturating()
     {
         // Without pre-norm and at ten times the released learning rate, three steps pushed the bounded head to its limits
-        // everywhere, where it has no gradient, and the loss stayed there.
+        // everywhere, where it has no gradient, and the loss stayed there. The released step (Adam without momentum, against
+        // a discriminator that starts anew) needs more steps than a plain L1 for the same error.
         using var model = new ProPainter<float>(PixelArch(16));
         var clip = Pixels(16, 0, 1);
+        double before = MeanAbsoluteError(model.Predict(clip), clip);
 
-        for (int step = 0; step < 12; step++) model.Train(clip, clip);
+        for (int step = 0; step < 48; step++) model.Train(clip, clip);
 
         var output = model.Predict(clip);
         int saturated = output.ToArray().Count(v => v < 1f || v > 254f);
-        string measured = $"{saturated} of {output.Length} saturated, prediction error {MeanAbsoluteError(output, clip):G5}";
+        string measured = $"{saturated} of {output.Length} saturated, prediction error {before:G5} -> {MeanAbsoluteError(output, clip):G5}";
         _output.WriteLine(measured);
         Assert.True(saturated < output.Length / 4, measured);
-        Assert.True(MeanAbsoluteError(output, clip) < 30, measured);
+        Assert.True(MeanAbsoluteError(output, clip) < 0.5 * before, measured);
     }
 
     [Fact]

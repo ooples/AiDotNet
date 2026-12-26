@@ -379,7 +379,7 @@ internal sealed class StreamDiffVsrTemporalDecoder<T>
 /// LPIPS (Zhang et al. 2018) on AlexNet, torchmetrics' default: the scaling layer, the five ReLU outputs of AlexNet's
 /// features (11x11 stride-4 conv to 64; 3x3 stride-2 max pool and 5x5 conv to 192; max pool and 3x3 convs to 384, 256
 /// and 256), each unit-normalized over channels, squared differences weighted per channel, averaged over space and
-/// summed. The linear weights come from the released checkpoint; untrained they are one, LPIPS's uncalibrated baseline.
+/// summed. Only useful with the released weights.
 /// </summary>
 internal sealed class StreamDiffVsrAlexLpips<T> : LazyWeightModule<T>
 {
@@ -398,6 +398,15 @@ internal sealed class StreamDiffVsrAlexLpips<T> : LazyWeightModule<T>
             new MgldConv2d<T>(256, 256, 3, padding: 1),
         };
         _lin = Widths.Select(w => LazyWeight<T>.Constant(new[] { w }, 1.0)).ToArray();
+    }
+
+    /// <summary>Copies torchvision's AlexNet and LPIPS's linear weights in.</summary>
+    public void Load(AiDotNet.ModelLoading.TorchTensorSource source)
+    {
+        MaterializeParameters();
+        PerceptualWeights.LoadConvolutions(source, PerceptualWeights.AlexNet,
+            _convs.SelectMany(conv => conv.GetParameterStateChunks()).Select(chunk => chunk.Tensor).ToArray());
+        PerceptualWeights.LoadLpipsLinear(source, _lin.Select(weight => weight.Value).ToArray());
     }
 
     private List<Tensor<T>> Features(Tensor<T> images)

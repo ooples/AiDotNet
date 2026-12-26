@@ -23,7 +23,7 @@ public class RealESRGANVideoPaperTests
         new(inputType: InputType.FourDimensional, taskType: NeuralNetworkTaskType.Regression,
             inputFrames: 2, inputDepth: 3, inputHeight: Size, inputWidth: Size, outputSize: 3);
 
-    private static RealESRGANVideo<double> Small(double perceptual = 0, double? ema = null) => new(Architecture(), new RealESRGANVideoOptions
+    internal static RealESRGANVideo<double> Small(double perceptual = 0, double? ema = null) => new(Architecture(), new RealESRGANVideoOptions
     {
         Seed = 1, NumFeatures = 8, NumRRDBBlocks = 1, GrowthChannels = 4, DiscriminatorChannels = 8,
         PerceptualWeight = perceptual, EmaMomentum = ema, SharpenTarget = false, LearningRate = 1e-3, DiscriminatorLearningRate = 1e-3,

@@ -162,6 +162,11 @@ public partial class RealViformer<T> : VideoSuperResolutionBase<T>, ITrainingObj
     #region Layers and network
 
     /// <inheritdoc />
+    internal override bool HasPerceptualNetwork => _vgg is not null;
+
+    private protected override void CopyPerceptualWeights(AiDotNet.ModelLoading.TorchTensorSource weights) => _vgg?.Load(weights, Layers);
+
+    /// <inheritdoc />
     protected override void InitializeLayers()
     {
         if (!_useNativeMode) return;
@@ -360,7 +365,7 @@ public partial class RealViformer<T> : VideoSuperResolutionBase<T>, ITrainingObj
                 _lastFake = Engine.StopGradient(output);
                 var images = AsImages(output);
                 var loss = ReconstructionLoss(output, data[1]);
-                if (_vgg is not null)
+                if (_vgg is not null && UsesPerceptualTerm("VGG19 perceptual", _options.PerceptualWeight))
                     loss = Engine.TensorAdd(loss, Weighted(_vgg.Loss(Engine, Layers, images, AsImages(data[1])), _options.PerceptualWeight));
                 return Engine.TensorAdd(loss, Weighted(VanillaGanLoss(Discriminator.Run(Engine, Layers, images, training: true), true), _options.GANWeight));
             })
@@ -400,7 +405,7 @@ public partial class RealViformer<T> : VideoSuperResolutionBase<T>, ITrainingObj
         if (InAdversarialStage)
         {
             var images = AsImages(output);
-            if (_vgg is not null)
+            if (_vgg is not null && UsesPerceptualTerm("VGG19 perceptual", _options.PerceptualWeight))
                 loss = Engine.TensorAdd(loss, Weighted(_vgg.Loss(Engine, Layers, images, AsImages(normalized)), _options.PerceptualWeight));
             loss = Engine.TensorAdd(loss, Weighted(VanillaGanLoss(Discriminator.Run(Engine, Layers, images, training: false), true), _options.GANWeight));
         }

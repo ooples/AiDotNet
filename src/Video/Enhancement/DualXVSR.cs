@@ -163,6 +163,11 @@ public partial class DualXVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjecti
     #region Layers and network
 
     /// <inheritdoc />
+    internal override bool HasPerceptualNetwork => _vgg is not null;
+
+    private protected override void CopyPerceptualWeights(AiDotNet.ModelLoading.TorchTensorSource weights) => _vgg?.Load(weights, Layers);
+
+    /// <inheritdoc />
     protected override void InitializeLayers()
     {
         if (!_useNativeMode) return;
@@ -286,7 +291,7 @@ public partial class DualXVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjecti
     {
         var images = AsImages(output);
         var loss = Weighted(LossFunction.ComputeTapeLoss(output, target), _options.AdversarialPixelWeight);
-        if (_vgg is not null)
+        if (_vgg is not null && UsesPerceptualTerm("VGG19 perceptual", _options.PerceptualWeight))
             loss = Engine.TensorAdd(loss, Weighted(_vgg.Loss(Engine, Layers, images, AsImages(target)), _options.PerceptualWeight));
         return Engine.TensorAdd(loss, Weighted(VanillaGanLoss(Discriminator.Run(Engine, Layers, images, training), true), _options.GANWeight));
     }
