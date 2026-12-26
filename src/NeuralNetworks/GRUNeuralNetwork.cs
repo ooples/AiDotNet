@@ -107,33 +107,12 @@ public partial class GRUNeuralNetwork<T> : SequenceModelLayoutBase<T>
              (options ??= new GRUOptions()).MaxGradNorm)
     {
         options.Validate();
-        // Default to AMSGrad-mode Adam (Reddi, Kale, Kumar 2018). GRU's
-        // recurrent through-gate Jacobian doesn't decay as quickly as
-        // feed-forward Adam expects, so the bias-corrected m̂ / √v̂ ratio
-        // keeps a fixed direction after the gradient has shrunk and walks
-        // the model away from a tightly-converged loss over 200 iterations
-        // on the MoreData_ShouldNotDegrade invariant. AMSGrad's
-        // max-of-second-moment update prevents that drift mathematically
-        // (v̂_max is non-decreasing, so the denominator can only grow).
-        // Issue #1332 cluster 6. Callers who pass an explicit `optimizer`
-        // keep their own choice unchanged.
-        // Thread the constructor's `options.LearningRate` argument through to the
-        // default optimizer's InitialLearningRate. Prior to PR #1350 review
-        // the parameter was stored in _learningRate but the default
-        // AdamOptimizer was built with a hardcoded LR, so a caller passing
-        // options.LearningRate=0.002 silently trained at 1e-3. Callers who supply
-        // their own `optimizer` retain full control of LR scheduling.
-        _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-                this,
-                new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                {
-                    UseAMSGrad = true,
-                    InitialLearningRate = options.LearningRate,
-                    EnableGradientClipping = false
-                }));
         _options = options;
         Options = _options;
+        // Cho et al. 2014, Sec. 4 (the recipe declared above). A LearningRate set in the options scales Adadelta's step.
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? new AdaDeltaOptimizer<T, Tensor<T>, Tensor<T>>(this);
         InitializeGRULayers();
     }
 

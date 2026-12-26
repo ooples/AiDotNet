@@ -18,12 +18,13 @@ public class GRUOptions : ModelHyperparameterOptions
     }
 
     /// <summary>
-    /// Gets or sets learning rate. Default: <c>0.001</c>.
+    /// Gets or sets the factor on every step of the default optimizer. Default: <c>1</c>, Adadelta's own step
+    /// (Zeiler 2012), which Cho et al. (2014) train with.
     /// </summary>
     /// <remarks>
     /// <para><b>For Beginners:</b> How big a step the model takes when it corrects itself.</para>
     /// </remarks>
-    public double LearningRate { get; set; } = 0.001;
+    public double LearningRate { get; set; } = 1.0;
 
     /// <summary>
     /// Gets or sets the width of every recurrent layer in the default stack. Null derives it from the input size and
@@ -44,12 +45,13 @@ public class GRUOptions : ModelHyperparameterOptions
     public int? NumLayers { get; set; }
 
     /// <summary>
-    /// Gets or sets the share of values dropped between recurrent layers during training. Default: <c>0.2</c>.
+    /// Gets or sets the share of values dropped between recurrent layers during training. Default: <c>0</c>;
+    /// Cho et al. (2014) use no dropout.
     /// </summary>
     /// <remarks>
     /// <para>Each recurrent layer, the last one included, is followed by dropout.</para>
     /// </remarks>
-    public double DropoutRate { get; set; } = 0.2;
+    public double DropoutRate { get; set; }
 
     /// <summary>
     /// Gets or sets whether the first layer adds the two directions, each at the full hidden width. Null does so

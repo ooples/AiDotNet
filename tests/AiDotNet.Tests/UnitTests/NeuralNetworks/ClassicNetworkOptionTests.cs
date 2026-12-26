@@ -72,8 +72,10 @@ public class ClassicNetworkOptionTests
         await Task.Yield();
         Assert.Equal(rate, FirstStep(new LSTMNeuralNetwork<double>(Architecture(), outputActivation: null,
             options: new LSTMOptions { HiddenSize = 4, LearningRate = rate })), rate * 0.01);
-        Assert.Equal(rate, FirstStep(new GRUNeuralNetwork<double>(Architecture(),
-            options: new GRUOptions { HiddenSize = 4, DropoutRate = 0, LearningRate = rate })), rate * 0.01);
+        // Adadelta's first step is rate * sqrt(eps) * g / sqrt((1 - rho) g^2 + eps), at most this for a large gradient.
+        double adadelta = rate * Math.Sqrt(1e-6 / (1 - 0.95));
+        Assert.Equal(adadelta, FirstStep(new GRUNeuralNetwork<double>(Architecture(),
+            options: new GRUOptions { HiddenSize = 4, DropoutRate = 0, LearningRate = rate })), adadelta * 0.01);
         Assert.Equal(rate, FirstStep(new RecurrentNeuralNetwork<double>(Architecture(),
             options: new RecurrentNeuralNetworkOptions { HiddenSize = 4, LearningRate = rate })), rate * 0.01);
     }
