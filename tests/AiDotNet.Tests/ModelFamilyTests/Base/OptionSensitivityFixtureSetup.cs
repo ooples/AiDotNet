@@ -2787,9 +2787,6 @@ internal static class OptionSensitivityFixtureSetup
         // During the warmup the decay of a step (rate times decay) is below single precision.
         if (options is AiDotNet.VisionLanguage.Foundational.UNITEROptions uniter && option == "WeightDecay")
             uniter.WarmupSteps = 0;
-        // The fixture trains without dropout, which leaves its rate nothing to act on.
-        if (options is AiDotNet.Models.Options.PointNetPlusPlusOptions pointNet && option == "DropoutRate")
-            pointNet.UseDropout = true;
         if (options is AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions omniOptions)
         {
             // The CTC weight scales the speech loss only in the release's joint stage; top-p applies only when sampling.
