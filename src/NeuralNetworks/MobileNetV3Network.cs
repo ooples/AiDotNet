@@ -108,13 +108,14 @@ public partial class MobileNetV3Network<T> : ImageClassifierModelLayoutBase<T>
     /// <param name="architecture">The architecture defining the structure of the neural network.</param>
     /// <param name="configuration">The MobileNetV3-specific configuration.</param>
     /// <param name="optimizer">Optional optimizer for training (default: Adam).</param>
-    /// <param name="lossFunction">Optional loss function (default: based on task type).</param>
+    /// <param name="lossFunction">Optional loss function. The network ends in raw scores, as torchvision's mobilenet_v3
+    /// does, so the default for classification applies the softmax or sigmoid inside the loss.</param>
     public MobileNetV3Network(NeuralNetworkArchitecture<T> architecture,
         MobileNetV3Configuration configuration,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         MobileNetV3Options? options = null)
-        : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new MobileNetV3Options()).MaxGradNorm)
+        : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossForGeneratedLogitsHead(architecture), (options ??= new MobileNetV3Options()).MaxGradNorm)
     {
         _options = options;
         Options = _options;
@@ -131,7 +132,7 @@ public partial class MobileNetV3Network<T> : ImageClassifierModelLayoutBase<T>
         // difference instead of the declaration being trimmed to match what works.
         _optimizer = PaperOptimizerFactory.VerifyHandBuilt(this,
             optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this));
-        _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
+        _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossForGeneratedLogitsHead(architecture);
 
         // Per Howard et al. ICCV 2019: ensure deterministic BLAS for reproducible
         // inference. MKL single-threaded is deterministic and still fast.
