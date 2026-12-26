@@ -68,18 +68,17 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
                 Schedule = LearningRateSchedulerType.Polynomial, DecayRate = 1.0,
                 MinLearningRate = 0,
                 Source = "Ansari et al. 2024, Sec. 5.1: AdamW with weight decay 0.01, the learning rate annealed linearly from 0.001 to 0 over 200K training steps. Linear annealing is the polynomial schedule with power 1.")]
-public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
+public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>, ITrainingObjectiveProvider<T>
 {
     #region Fields
 
     private readonly bool _useNativeMode;
-    private readonly List<ILayer<T>> _encoderLayers = [];
-    private readonly List<ILayer<T>> _decoderLayers = [];
-    private ILayer<T>? _patchEmbedding;
-    private ILayer<T>? _quantileHead;
+    // The published network (null when the architecture supplies its own layers).
+    private ChronosBoltNetwork<T>? _network;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
-    private readonly ILossFunction<T> _lossFunction;
+    // The caller's loss, taken on the forecast in the input's scale; null trains on the published quantile loss.
+    private readonly ILossFunction<T>? _customLoss;
     private readonly ChronosBoltOptions<T> _options;
 
     private int _contextLength;
@@ -149,7 +148,7 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer(_options.LearningRate);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _customLoss = lossFunction;
 
         CopyOptionsToFields(options);
     }
@@ -172,39 +171,53 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
         OnnxSession = null;
         OnnxModelPath = null;
 
-        // Adam with a short linear LR warmup. This optimizer is wired into training via the
-        // GetOrCreateBaseOptimizer override below (without that override base.Train used the base
-        // DEFAULT optimizer and ignored this field entirely). Without warmup the first few full-LR
-        // Adam steps on this deep encoder-decoder overshoot and DRIVE THE LOSS UP (1.8 -> 8.2 over
-        // the 3 steps Training_ShouldReduceLoss runs); the warmup keeps those steps tiny, then reaches
-        // full LR so longer runs (memorization = 100 iters) still learn. The schedule is configurable via
-        // ChronosBoltOptions (WarmupSteps/TotalSteps/LearningRate/EndLearningRate) — size TotalSteps to the
-        // real run length, since LR clamps to EndLearningRate after it (defaults preserve prior behavior).
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                InitialLearningRate = options.LearningRate,
-                LearningRateScheduler = new AiDotNet.LearningRateSchedulers.LinearWarmupScheduler(
-                    baseLearningRate: options.LearningRate, warmupSteps: options.WarmupSteps,
-                    totalSteps: options.TotalSteps,
-                    warmupInitLr: 1e-6,
-                    decayMode: AiDotNet.LearningRateSchedulers.LinearWarmupScheduler.DecayMode.Cosine,
-                    endLr: options.EndLearningRate),
-                SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerBatch,
-            });
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        // Validated first: the optimizer below reads the training options.
+        ValidateTrainingOptions(options);
+        _optimizer = optimizer ?? CreatePublishedOptimizer();
+        _customLoss = lossFunction;
 
         CopyOptionsToFields(options);
         InitializeLayers();
     }
 
     /// <summary>
-    /// Routes tape-based training (NeuralNetworkBase.Train) through the model's own Adam+warmup
-    /// optimizer. Without this override base.Train uses the base default optimizer and the
-    /// constructor-supplied <see cref="_optimizer"/> (and its warmup) is silently ignored.
+    /// The training recipe of the Chronos code (scripts/training/train.py and its configurations; the paper's Sec. 5.1):
+    /// AdamW with Hugging Face's gradient norm limit of 1 and a rate that falls linearly to
+    /// <see cref="ChronosBoltOptions{T}.EndLearningRate"/> over <see cref="ChronosBoltOptions{T}.TotalSteps"/> steps,
+    /// without a warmup unless <see cref="ChronosBoltOptions{T}.WarmupSteps"/> asks for one.
     /// </summary>
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreatePublishedOptimizer() =>
+        new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        {
+            InitialLearningRate = _options.LearningRate,
+            WeightDecay = 0.01,
+            // Hugging Face's Trainer decays neither biases nor normalization gains.
+            ExcludeBiasAndNormFromWeightDecay = true,
+            EnableGradientClipping = true,
+            MaxGradientNorm = 1.0,
+            LearningRateScheduler = new LinearWarmupScheduler(
+                baseLearningRate: _options.LearningRate, warmupSteps: _options.WarmupSteps, totalSteps: _options.TotalSteps,
+                // The first warmup step already trains, at one step's share of the rate.
+                warmupInitLr: _options.LearningRate / Math.Max(1, _options.WarmupSteps),
+                decayMode: LinearWarmupScheduler.DecayMode.Linear, endLr: _options.EndLearningRate),
+            SchedulerStepMode = SchedulerStepMode.StepPerBatch,
+        });
+
+    /// <inheritdoc/>
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
         => _optimizer;
+
+    private static void ValidateTrainingOptions(ChronosBoltOptions<T> options)
+    {
+        if (!(options.LearningRate > 0) || double.IsInfinity(options.LearningRate))
+            throw new ArgumentOutOfRangeException(nameof(options), options.LearningRate, "LearningRate must be finite and positive.");
+        if (!(options.EndLearningRate >= 0) || options.EndLearningRate > options.LearningRate)
+            throw new ArgumentOutOfRangeException(nameof(options), options.EndLearningRate, "EndLearningRate must lie between 0 and LearningRate.");
+        if (options.WarmupSteps < 0)
+            throw new ArgumentOutOfRangeException(nameof(options), options.WarmupSteps, "WarmupSteps must not be negative.");
+        if (options.TotalSteps < 1 || options.TotalSteps < options.WarmupSteps)
+            throw new ArgumentOutOfRangeException(nameof(options), options.TotalSteps, "TotalSteps must be positive and at least WarmupSteps.");
+    }
 
     private void CopyOptionsToFields(ChronosBoltOptions<T> options)
     {
@@ -217,6 +230,14 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
         Guard.Positive(options.NumDecoderLayers, nameof(options.NumDecoderLayers));
         Guard.Positive(options.NumHeads, nameof(options.NumHeads));
         Guard.Positive(options.NumQuantiles, nameof(options.NumQuantiles));
+
+        // T5 has one width: the decoder attends to the encoder's states and shares its embeddings.
+        if (options.EncoderHiddenDim != options.DecoderHiddenDim)
+            throw new ArgumentException(
+                $"Chronos-Bolt has one model width: EncoderHiddenDim ({options.EncoderHiddenDim}) and DecoderHiddenDim ({options.DecoderHiddenDim}) must be equal.", nameof(options));
+        if (options.EncoderHiddenDim % options.NumHeads != 0)
+            throw new ArgumentException(
+                $"EncoderHiddenDim ({options.EncoderHiddenDim}) must be divisible by NumHeads ({options.NumHeads}).", nameof(options));
 
         if (options.DropoutRate < 0.0 || options.DropoutRate >= 1.0)
             throw new ArgumentOutOfRangeException(nameof(options), $"DropoutRate must be in [0, 1) but was {options.DropoutRate}.");
@@ -244,36 +265,30 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
         {
             Layers.AddRange(Architecture.Layers);
-            ExtractLayerReferences();
         }
         else if (_useNativeMode)
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultChronosBoltLayers(
-                _contextLength, _forecastHorizon, _patchLength,
-                _encoderHiddenDim, _decoderHiddenDim,
-                _numEncoderLayers, _numDecoderLayers, _numHeads,
-                _numQuantiles, _dropout));
-            ExtractLayerReferences();
+            // d_ff is four times the width in every published size, and d_kv the width per head.
+            _network = new ChronosBoltNetwork<T>(_contextLength, _forecastHorizon, _numQuantiles, _patchLength,
+                _encoderHiddenDim, 4 * _encoderHiddenDim, _numHeads, _numEncoderLayers, _numDecoderLayers, _dropout);
+            Layers.Add(_network);
         }
     }
 
-    private void ExtractLayerReferences()
+    // 1: the published network. 0: the mean-pooled encoder with one decoder position per step of earlier releases.
+    private const int NetworkLayoutVersion = 1;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(ModelStateRegistry<T> state)
     {
-        int idx = 0;
-
-        if (idx < Layers.Count)
-            _patchEmbedding = Layers[idx++];
-
-        _encoderLayers.Clear();
-        for (int i = 0; i < _numEncoderLayers && idx < Layers.Count; i++)
-            _encoderLayers.Add(Layers[idx++]);
-
-        _decoderLayers.Clear();
-        for (int i = 0; i < _numDecoderLayers && idx < Layers.Count; i++)
-            _decoderLayers.Add(Layers[idx++]);
-
-        if (idx < Layers.Count)
-            _quantileHead = Layers[idx++];
+        base.RegisterState(state);
+        state.DeclareLayoutVersion("ChronosBolt.$networkLayout", NetworkLayoutVersion, saved =>
+        {
+            if (saved == 0)
+                throw new InvalidDataException(
+                    "This ChronosBolt was saved by an older version, whose network differs from the published one. "
+                    + "These weights cannot be carried over. Train the model again.");
+        });
     }
 
     #endregion
@@ -295,16 +310,6 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// Override so the training-mode flag PROPAGATES to every sub-layer (and to
-    /// nested sub-layers inside <see cref="TransformerEncoderLayer{T}"/> /
-    /// <see cref="TransformerDecoderLayer{T}"/>, each of which owns its own
-    /// <c>_norm</c> / <c>_attention</c> / <c>_feedForward</c> components).
-    /// The default <see cref="NeuralNetworkBase{T}.SetTrainingMode"/> only flips
-    /// the network-level flag, so <see cref="DropoutLayer{T}"/> sub-layers
-    /// continue applying random masks during <see cref="Predict"/>, breaking
-    /// determinism (<c>Predict_ShouldBeDeterministic</c> / <c>Clone_ShouldProduceIdenticalOutput</c>).
-    /// </remarks>
     public override void SetTrainingMode(bool isTraining)
     {
         base.SetTrainingMode(isTraining);
@@ -312,101 +317,70 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
             layer.SetTrainingMode(isTraining);
     }
 
-    /// <inheritdoc/>
-    /// <remarks>
-    /// The default <see cref="NeuralNetworkBase{T}.GetNamedLayerActivations"/>
-    /// iterates <c>Layers</c> sequentially, but Chronos-Bolt's T5 stack is NOT
-    /// a plain sequential chain — encoder output feeds the decoder's
-    /// cross-attention. We also need to add a batch axis to rank-1 inputs (the
-    /// helper-emitted <see cref="ReshapeLayer{T}"/> expects
-    /// <c>[batch, contextLength]</c> and fails on raw <c>[contextLength]</c>
-    /// because it would interpret the single axis as batch size). Override to
-    /// route through the same orchestration as
-    /// <see cref="ForwardNative"/> and capture per-layer activations along the
-    /// way.
-    /// </remarks>
-    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
-    {
-        SetTrainingMode(false);
-        var activations = new Dictionary<string, Tensor<T>>();
-        var current = ApplyInstanceNormalization(input);
-        if (current.Rank == 1)
-            current = current.Reshape(new[] { 1, current.Length });
-
-        // Find decoder boundary.
-        int firstDecoderIdx = -1;
-        for (int i = 0; i < Layers.Count; i++)
-        {
-            if (Layers[i] is TransformerDecoderLayer<T>) { firstDecoderIdx = i; break; }
-        }
-        if (firstDecoderIdx < 0)
-        {
-            for (int i = 0; i < Layers.Count; i++)
-            {
-                current = Layers[i].Forward(current);
-                activations[$"Layer_{i}_{Layers[i].GetType().Name}"] = current.Clone();
-            }
-            return activations;
-        }
-
-        int seedDenseIdx = firstDecoderIdx - 1;
-        while (seedDenseIdx >= 0 && Layers[seedDenseIdx] is not DenseLayer<T>) seedDenseIdx--;
-
-        // Encoder side.
-        for (int i = 0; i < seedDenseIdx; i++)
-        {
-            current = Layers[i].Forward(current);
-            activations[$"Layer_{i}_{Layers[i].GetType().Name}"] = current.Clone();
-        }
-        var encoderOutput = current;
-
-        int patchAxis = encoderOutput.Rank - 2;
-        var pooled = Engine.ReduceMean(encoderOutput, new[] { patchAxis }, keepDims: false);
-        var seed = Layers[seedDenseIdx].Forward(pooled);
-        activations[$"Layer_{seedDenseIdx}_{Layers[seedDenseIdx].GetType().Name}"] = seed.Clone();
-
-        int decoderHiddenDim = _decoderHiddenDim;
-        int forecastHorizon = _forecastHorizon;
-        if (seed.Rank == 2)
-            seed = Engine.Reshape(seed, new[] { seed.Shape[0], forecastHorizon, decoderHiddenDim });
-        else if (seed.Rank == 1 && seed.Length == forecastHorizon * decoderHiddenDim)
-            seed = Engine.Reshape(seed, new[] { forecastHorizon, decoderHiddenDim });
-        current = seed;
-
-        for (int i = firstDecoderIdx; i < Layers.Count; i++)
-        {
-            var layer = Layers[i];
-            current = layer is TransformerDecoderLayer<T> decLayer
-                ? decLayer.Forward(current, encoderOutput)
-                : layer.Forward(current);
-            activations[$"Layer_{i}_{layer.GetType().Name}"] = current.Clone();
-        }
-        return activations;
-    }
+    private protected override bool ForwardIsLayerChain => false;
 
     /// <summary>
-    /// Tape-aware training forward. Routes through the same native layer
-    /// stack <see cref="Predict"/> uses (ForwardNative) so the training
-    /// output shape matches the Predict output shape — namely the raw
-    /// [batch, horizon, numQuantiles] produced by the quantile head.
+    /// The raw quantiles [batch, horizon, quantiles] that <see cref="Predict"/> returns, kept on the tape.
     /// </summary>
-    /// <remarks>
-    /// The base <see cref="FinancialModelBase{T}.ForwardForTraining"/>
-    /// default delegates to <c>Forecast(input, quantiles: null)</c>, which
-    /// for ChronosBolt extracts the median slice ([_forecastHorizon]) and
-    /// drops every other quantile. Training target from
-    /// <see cref="Predict"/> is the full raw head output (e.g.
-    /// [horizon, numQuantiles] = [8, 3] at smoke-test scale) —
-    /// the two disagree and the MSE loss throws
-    /// "Tensor shapes must match. Got [8] and [8, 3]". Routing
-    /// through ForwardNative keeps the training forward shape aligned
-    /// with the target.
-    /// </remarks>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input) => ForwardNative(input);
+
+    /// <summary>
+    /// The loss of <c>ChronosBoltModelForForecasting.forward</c>: twice the quantile loss between the target, normalized
+    /// with the context's location and scale, and the normalized quantiles; averaged over the quantile levels, summed
+    /// over the horizon and averaged over the batch. A loss passed to the constructor is taken on the forecast in the
+    /// input's scale instead.
+    /// </summary>
+    /// <param name="input">The contexts.</param>
+    /// <param name="target">One value per step (compared with every quantile), or one per step and quantile.</param>
+    internal Tensor<T> TrainingLoss(Tensor<T> input, Tensor<T> target)
     {
-        if (!_useNativeMode)
-            throw new InvalidOperationException("Training is only supported in native mode.");
-        return ForwardNative(input);
+        EnsureLayerRandomSeedsWired();
+        var context = ToContext(input);
+        int batch = context.Shape[0], steps = batch * _forecastHorizon;
+        var shape = new[] { batch, _forecastHorizon, _numQuantiles };
+        if (target.Length != steps && target.Length != steps * _numQuantiles)
+            throw new ArgumentException(
+                $"The target has {target.Length} values; ChronosBolt needs one for each of the {_forecastHorizon} steps of the {batch} series, "
+                + $"or one for each step and each of the {_numQuantiles} quantiles.", nameof(target));
+        var y = target.Length == steps * _numQuantiles
+            ? Engine.Reshape(target, shape)
+            : Engine.TensorBroadcastTo(Engine.Reshape(target, new[] { batch, _forecastHorizon, 1 }), shape);
+
+        var normalized = Quantiles(NormalizeContext(context, out var loc, out var scale));
+        if (_customLoss is { } custom) return custom.ComputeTapeLoss(DenormalizeOutput(normalized, loc, scale), y);
+
+        var statistics = new[] { batch, 1, 1 };
+        var scaled = Engine.TensorDivide(
+            Engine.TensorSubtract(y, Engine.TensorBroadcastTo(Engine.Reshape(loc, statistics), shape)),
+            Engine.TensorBroadcastTo(Engine.Reshape(scale, statistics), shape));
+        var levels = new Tensor<T>(new[] { 1, 1, _numQuantiles });
+        for (int q = 0; q < _numQuantiles; q++) levels[0, 0, q] = NumOps.FromDouble((q + 1.0) / (_numQuantiles + 1.0));
+        var error = Engine.TensorSubtract(scaled, normalized);
+        var weighted = Engine.TensorMultiply(error, Engine.TensorBroadcastTo(levels, shape));
+        // max(level * error, (level - 1) * error)
+        var loss = Engine.TensorMax(weighted, Engine.TensorSubtract(weighted, error));
+        return Engine.TensorMultiplyScalar(
+            Engine.ReduceSum(Engine.Reshape(loss, new[] { 1, loss.Length }), new[] { 0, 1 }, false),
+            NumOps.FromDouble(2.0 / ((double)batch * _numQuantiles)));
+    }
+
+    /// <inheritdoc />
+    protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+        => !_useNativeMode ? null : new[]
+        {
+            new AiDotNet.Training.TrainingObjective<T>(new[] { input, target }, data => TrainingLoss(data[0], data[1]))
+            { Optimizer = _optimizer }
+        };
+
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <inheritdoc />
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return TrainingLoss(input, target).GetFlat(0);
     }
 
     // UpdateParameters was an empty override, silently dropping every restore. The base
@@ -428,17 +402,11 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
                 { "NumQuantiles", _numQuantiles },
                 { "ModelSize", _modelSize.ToString() },
                 { "UseNativeMode", _useNativeMode },
-                { "ParameterCount", GetParameterCount() }
+                { "ParameterCount", ParameterCount }
             },
             ModelDataProvider = () => _useNativeMode ? this.Serialize() : Array.Empty<byte>()
         };
     }
-
-    /// <inheritdoc/>
-
-
-    /// <inheritdoc/>
-
 
     #endregion
 
@@ -448,8 +416,9 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
     /// <remarks>
     /// One row per series: a context <c>[L]</c> gives <c>[H]</c> (or <c>[H * Q]</c> for <paramref name="quantiles"/>),
     /// a batch <c>[B, L]</c> or <c>[B, L, 1]</c> gives <c>[B, H]</c> (or <c>[B, H * Q]</c>). The quantile layout is
-    /// horizon-major within a row (index <c>t * Q + q</c>). Values are in the input's scale: the forward inverts the
-    /// instance normalization of the context.
+    /// horizon-major within a row (index <c>t * Q + q</c>). As in the reference's <c>predict_quantiles</c>, the model's
+    /// quantiles are sorted, so they never cross, and levels between two of them are interpolated. Values are in the
+    /// input's scale: the forward inverts the instance normalization of the context.
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
@@ -464,49 +433,121 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
                 $"ChronosBolt's quantile head produced {rawOutput.Length} values for {batch} series; expected {batch} x {_forecastHorizon} x {_numQuantiles}.");
         var heads = Engine.Reshape(rawOutput.Contiguous(), new[] { batch, _forecastHorizon, _numQuantiles });
 
-        // The median is the middle of the model's quantile levels (0.5 for the default nine).
-        int[] picks;
-        if (quantiles is null || quantiles.Length == 0)
+        double[] levels = quantiles is null || quantiles.Length == 0 ? new[] { 0.5 } : quantiles;
+        var weights = new Tensor<T>(new[] { _numQuantiles, levels.Length });
+        for (int q = 0; q < levels.Length; q++)
         {
-            picks = new[] { _numQuantiles / 2 };
-        }
-        else
-        {
-            // Map each requested level to the nearest model level; the levels are evenly spaced, k/(N+1).
-            picks = new int[quantiles.Length];
-            for (int q = 0; q < quantiles.Length; q++)
-            {
-                int bestIdx = 0;
-                double bestDist = double.MaxValue;
-                for (int k = 0; k < _numQuantiles; k++)
-                {
-                    double dist = Math.Abs((k + 1.0) / (_numQuantiles + 1.0) - quantiles[q]);
-                    if (dist < bestDist) { bestDist = dist; bestIdx = k; }
-                }
-                picks[q] = bestIdx;
-            }
+            var (lower, upper, share) = Bracket(levels[q]);
+            weights[lower, q] = NumOps.FromDouble(1.0 - share);
+            weights[upper, q] = NumOps.Add(weights[upper, q], NumOps.FromDouble(share));
         }
 
-        var slices = new Tensor<T>[picks.Length];
-        for (int q = 0; q < picks.Length; q++)
-            slices[q] = Engine.TensorSlice(heads, new[] { 0, 0, picks[q] }, new[] { batch, _forecastHorizon, 1 });
-        var selected = slices.Length == 1 ? slices[0] : Engine.TensorConcatenate(slices, 2);
+        var sorted = Engine.TensorSort(heads, 2, false).Values;
+        var selected = Engine.TensorMatMul(Engine.Reshape(sorted, new[] { batch * _forecastHorizon, _numQuantiles }), weights);
+        int width = _forecastHorizon * levels.Length;
+        return Engine.Reshape(selected, unbatched ? new[] { width } : new[] { batch, width });
+    }
 
-        int width = _forecastHorizon * picks.Length;
-        return Engine.Reshape(selected.Contiguous(), unbatched ? new[] { width } : new[] { batch, width });
+    // The two sorted quantiles around a level and the share of the upper one. The levels are k / (N + 1); beyond the
+    // outermost one the reference repeats it.
+    private (int Lower, int Upper, double Share) Bracket(double level)
+    {
+        if (!(level >= 0 && level <= 1))
+            throw new ArgumentOutOfRangeException(nameof(level), level, "A quantile level must lie between 0 and 1.");
+        double position = level * (_numQuantiles + 1) - 1;
+        int lower = (int)Math.Floor(position);
+        double share = position - lower;
+        return (Math.Min(Math.Max(lower, 0), _numQuantiles - 1), Math.Min(Math.Max(lower + 1, 0), _numQuantiles - 1), share);
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Beyond the horizon this rolls out as the reference's <c>ChronosBoltPipeline.predict</c>: every quantile path is
+    /// appended to its own copy of the context, and the Q x Q quantiles forecast from them are reduced to Q empirical
+    /// quantiles again. The result is the median.
+    /// </remarks>
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
     {
-        // Chronos-Bolt is non-autoregressive: direct multi-step output, truncated to the requested steps per row.
-        var fullForecast = Forecast(input, null);
-        int horizon = fullForecast.Shape[fullForecast.Rank - 1];
-        if (steps >= horizon) return fullForecast;
+        if (input is null) throw new ArgumentNullException(nameof(input));
         if (steps < 1) throw new ArgumentOutOfRangeException(nameof(steps), "The number of steps must be positive.");
-        return fullForecast.Rank == 1
-            ? Engine.TensorSlice(fullForecast, new[] { 0 }, new[] { steps })
-            : Engine.TensorSlice(fullForecast, new[] { 0, 0 }, new[] { fullForecast.Shape[0], steps });
+        if (steps <= _forecastHorizon)
+        {
+            var direct = Forecast(input, null);
+            if (steps == _forecastHorizon) return direct;
+            return direct.Rank == 1
+                ? Engine.TensorSlice(direct, new[] { 0 }, new[] { steps })
+                : Engine.TensorSlice(direct, new[] { 0, 0 }, new[] { direct.Shape[0], steps });
+        }
+
+        if (!_useNativeMode)
+            throw new NotSupportedException($"An ONNX ChronosBolt forecasts at most its {_forecastHorizon} steps.");
+
+        return InInferenceMode(() => RollOut(input, steps));
+    }
+
+    private Tensor<T> RollOut(Tensor<T> input, int steps)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        int horizon = _forecastHorizon, count = _numQuantiles;
+        var context = ToContext(input);
+        int batch = context.Shape[0], length = context.Shape[1];
+        double[] Run(double[][] rows)
+        {
+            var window = new Tensor<double>(rows.SelectMany(row => row).ToArray(), new[] { rows.Length, rows[0].Length }).Cast<T>();
+            return ForwardNative(window).Cast<double>().ToArray();
+        }
+
+        double[] values = context.Cast<double>().ToArray();
+        var paths = new double[batch * count][];
+        for (int b = 0; b < batch; b++)
+            for (int q = 0; q < count; q++) paths[b * count + q] = values.AsSpan(b * length, length).ToArray();
+
+        double[] first = ForwardNative(context).Cast<double>().ToArray();                            // [B, H, Q]
+        var quantiles = first;
+        var forecast = new double[batch * steps];
+        var pool = new double[count * count];
+        for (int done = 0; ; done += horizon)
+        {
+            for (int b = 0; b < batch; b++)
+                for (int t = 0; t < horizon && done + t < steps; t++)
+                {
+                    var sorted = quantiles.AsSpan((b * horizon + t) * count, count).ToArray();
+                    Array.Sort(sorted);
+                    var (lower, upper, share) = Bracket(0.5);
+                    forecast[b * steps + done + t] = sorted[lower] * (1 - share) + sorted[upper] * share;
+                }
+
+            if (done + horizon >= steps) break;
+
+            for (int b = 0; b < batch; b++)
+                for (int q = 0; q < count; q++)
+                {
+                    int b1 = b, q1 = q;
+                    var current = quantiles;
+                    var extended = paths[b * count + q].Concat(
+                        Enumerable.Range(0, horizon).Select(t => current[(b1 * horizon + t) * count + q1])).ToArray();
+                    paths[b * count + q] = extended.Skip(Math.Max(0, extended.Length - _contextLength)).ToArray();
+                }
+
+            double[] next = Run(paths);                                                              // [B * Q, H, Q]
+            quantiles = new double[batch * horizon * count];
+            for (int b = 0; b < batch; b++)
+                for (int t = 0; t < horizon; t++)
+                {
+                    for (int path = 0; path < count; path++)
+                        Array.Copy(next, ((b * count + path) * horizon + t) * count, pool, path * count, count);
+                    Array.Sort(pool);
+                    for (int q = 0; q < count; q++)
+                    {
+                        double position = (q + 1.0) / (count + 1.0) * (pool.Length - 1);
+                        int lower = (int)Math.Floor(position);
+                        int upper = Math.Min(lower + 1, pool.Length - 1);
+                        quantiles[(b * horizon + t) * count + q] = pool[lower] + (pool[upper] - pool[lower]) * (position - lower);
+                    }
+                }
+        }
+
+        return new Tensor<double>(forecast, input.Rank == 1 ? new[] { steps } : new[] { batch, steps }).Cast<T>();
     }
 
     /// <inheritdoc/>
@@ -521,12 +562,12 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
     /// <remarks>Chronos-Bolt's own InstanceNorm; see <see cref="NormalizeContext"/>.</remarks>
     public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input) => NormalizeContext(input, out _, out _);
 
-    /// <summary>The floor Chronos-Bolt's InstanceNorm uses for a constant context (<c>|loc| + eps</c>).</summary>
+    /// <summary>The scale Chronos-Bolt's InstanceNorm gives a constant context.</summary>
     private const double InstanceNormEpsilon = 1e-5;
 
     /// <summary>
     /// Chronos-Bolt's InstanceNorm (amazon-science/chronos-forecasting, <c>chronos_bolt.py</c>), per series:
-    /// <c>loc = mean(context)</c>, <c>scale = sqrt(mean((context - loc)^2))</c>, replaced by <c>|loc| + eps</c> where it
+    /// <c>loc = mean(context)</c>, <c>scale = sqrt(mean((context - loc)^2))</c>, replaced by <c>eps</c> where it
     /// is zero, and the context mapped to <c>(context - loc) / scale</c>. The reference's NaN handling (nanmean) is not
     /// reproduced: the context here carries no missing values.
     /// </summary>
@@ -547,7 +588,7 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
         var rms = Engine.TensorSqrt(Engine.ReduceMean(Engine.TensorMultiply(centered, centered), axis, keepDims: true));
         scale = Engine.TensorWhere(
             Engine.TensorEquals(rms, NumOps.Zero),
-            Engine.TensorAddScalar(Engine.TensorAbs(loc), NumOps.FromDouble(InstanceNormEpsilon)),
+            Engine.TensorFullLike(rms, NumOps.FromDouble(InstanceNormEpsilon)),
             rms);
         return Engine.Reshape(Engine.TensorDivide(centered, scale), input.Shape.ToArray());
     }
@@ -588,129 +629,41 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
 
     #region Forward/Backward
 
+    /// <summary>The input as contexts [batch, length], keeping only the last <c>ContextLength</c> values.</summary>
+    private Tensor<T> ToContext(Tensor<T> input)
+    {
+        if (input.Rank > 3 || (input.Rank == 3 && input.Shape[2] != 1) || input.Length == 0)
+            throw new ArgumentException(
+                $"ChronosBolt reads one value per step: [length], [batch, length] or [batch, length, 1]; got [{string.Join(", ", input.Shape.ToArray())}].",
+                nameof(input));
+        int batch = input.Rank == 1 ? 1 : input.Shape[0], length = input.Length / batch;
+        var context = Engine.Reshape(input.Contiguous(), new[] { batch, length });
+        return length <= _contextLength
+            ? context
+            : Engine.TensorSlice(context, new[] { 0, length - _contextLength }, new[] { batch, _contextLength });
+    }
+
+    /// <summary>The normalized quantiles [batch, horizon, quantiles] of a normalized context [batch, length].</summary>
+    private Tensor<T> Quantiles(Tensor<T> normalized)
+    {
+        if (_network is { } network) return network.Forward(normalized);
+
+        // The architecture's own layers run in order.
+        var output = normalized;
+        foreach (var layer in Layers) output = layer.Forward(output);
+        int batch = normalized.Shape[0];
+        if (output.Length != batch * _forecastHorizon * _numQuantiles)
+            throw new InvalidOperationException(
+                $"The architecture's layers return {output.Length} values for {batch} series; ChronosBolt needs {batch} x {_forecastHorizon} x {_numQuantiles}.");
+        return Engine.Reshape(output, new[] { batch, _forecastHorizon, _numQuantiles });
+    }
+
+    /// <summary>The quantiles in the input's scale: [batch, horizon, quantiles], without the batch axis for [length].</summary>
     private Tensor<T> ForwardNative(Tensor<T> input)
     {
-        // Chronos-Bolt T5-style forward (Ansari et al., 2024):
-        //
-        //   1. Normalize + reshape input into patches
-        //   2. Patch-embed each patch to encoderHiddenDim
-        //   3. Encoder stack (self-attention across patches + FFN)
-        //   4. Mean-pool encoder output over the patch axis → summary vector
-        //   5. Decoder seed: project summary to a forecastHorizon-long sequence
-        //   6. Decoder stack with CROSS-ATTENTION to encoder output
-        //   7. Per-position quantile head
-        //
-        // The Layers list is emitted by CreateDefaultChronosBoltLayers in
-        // order: Reshape, Dense(patch), N × TransformerEncoderLayer (+ dropout),
-        // Dense(seed), N × TransformerDecoderLayer (+ dropout), Dense(head).
-        // We dispatch them explicitly so the decoder can receive the encoder
-        // output as its cross-attention key/value.
-        //
-        // As in the reference, the context is instance-normalized (NormalizeContext) and the head's
-        // quantiles are mapped back with x * scale + loc, so Predict, Forecast and the training forward all
-        // return values in the input's scale. Training therefore compares those de-normalized quantiles with
-        // the raw target. The reference instead normalizes the target with the context's loc/scale and takes
-        // the loss there; the two differ only by the per-series weight scale^2 (MSE), and keeping one output
-        // space for Predict and Train is what lets a model trained here be used through Predict unchanged.
-
-        var current = NormalizeContext(input, out var loc, out var scale);
-        bool addedBatchDim = false;
-        if (current.Rank == 1) { current = current.Reshape(new[] { 1, current.Length }); addedBatchDim = true; }
-
-        // Find the decoder boundary by scanning for the first
-        // TransformerDecoderLayer — everything before it is the encoder side
-        // (including patch embedding and the bridge DenseLayer), everything
-        // from it onward is decoder + head.
-        int firstDecoderIdx = -1;
-        for (int i = 0; i < Layers.Count; i++)
-        {
-            if (Layers[i] is TransformerDecoderLayer<T>)
-            {
-                firstDecoderIdx = i;
-                break;
-            }
-        }
-
-        if (firstDecoderIdx < 0)
-        {
-            // Helper didn't emit a decoder (degenerate architecture) — fall
-            // back to sequential.
-            foreach (var layer in Layers) current = layer.Forward(current);
-            current = DenormalizeOutput(current, loc, scale);
-            if (addedBatchDim && current.Rank == 2 && current.Shape[0] == 1)
-                current = Engine.Reshape(current, new[] { current.Shape[1] });
-            return current;
-        }
-
-        // Encoder side: Reshape → Dense (patch) → encoder blocks → terminates
-        // at the TransformerEncoderLayer + optional Dropout. The bridge Dense
-        // (encoderHiddenDim → forecastHorizon·decoderHiddenDim) is the last
-        // encoder-side layer before the decoder block starts.
-        // Walk everything up to (but not including) the last Dense before the
-        // first decoder layer — that Dense is the seed projection and needs a
-        // pooled input. Identify it as `Layers[firstDecoderIdx - k]` where k
-        // skips over intervening Dropouts.
-        int seedDenseIdx = firstDecoderIdx - 1;
-        while (seedDenseIdx >= 0 && Layers[seedDenseIdx] is not DenseLayer<T>)
-            seedDenseIdx--;
-        if (seedDenseIdx < 0)
-            throw new InvalidOperationException("ChronosBolt layer stack missing encoder→decoder seed DenseLayer.");
-
-        // 1–3: run patch embed + encoder stack (everything up to seed Dense).
-        for (int i = 0; i < seedDenseIdx; i++)
-            current = Layers[i].Forward(current);
-
-        // At this point `current` is [B, numPatches, encoderHiddenDim] (or
-        // [numPatches, encoderHiddenDim] when batch is 1 without a leading
-        // batch axis).
-        var encoderOutput = current;
-
-        // 4: mean-pool encoder output over the patch axis (axis = Rank-2).
-        int patchAxis = encoderOutput.Rank - 2;
-        var pooled = Engine.ReduceMean(encoderOutput, new[] { patchAxis }, keepDims: false);
-
-        // 5: decoder seed from pooled summary.
-        var seed = Layers[seedDenseIdx].Forward(pooled);
-        // Reshape seed from [B, forecastHorizon·decoderHiddenDim] to
-        // [B, forecastHorizon, decoderHiddenDim]. Fall back to a rank-2 shape
-        // when the leading batch dim isn't present.
-        int decoderHiddenDim = _decoderHiddenDim;
-        int forecastHorizon = _forecastHorizon;
-        if (seed.Rank == 2)
-            seed = Engine.Reshape(seed, new[] { seed.Shape[0], forecastHorizon, decoderHiddenDim });
-        else if (seed.Rank == 1 && seed.Length == forecastHorizon * decoderHiddenDim)
-            seed = Engine.Reshape(seed, new[] { forecastHorizon, decoderHiddenDim });
-
-        current = seed;
-
-        // 6: decoder layers with explicit cross-attention call —
-        // Forward(decoder_input, encoder_output). Dropouts interleave; run
-        // them single-input via Forward(x).
-        for (int i = firstDecoderIdx; i < Layers.Count; i++)
-        {
-            var layer = Layers[i];
-            if (layer is TransformerDecoderLayer<T> decLayer)
-                current = decLayer.Forward(current, encoderOutput);
-            else
-                current = layer.Forward(current);
-        }
-
-        // 7: back to the input's scale, per series.
-        current = DenormalizeOutput(current, loc, scale);
-
-        // Drop the leading batch dim we added for a single unbatched series, for ANY output rank.
-        // The quantile head emits [1, forecastHorizon, numQuantiles]; the caller (and the training
-        // target / OutputShape) expect [forecastHorizon, numQuantiles]. Leaving the [1,...] batch dim
-        // makes the training loss compare mismatched shapes ([1,64,9] vs [64,9]) — the gradient is
-        // then computed against a broadcast/misaligned target and training DIVERGES (loss rises)
-        // instead of reducing. Squeezing to match the target restores a correct gradient.
-        if (addedBatchDim && current.Rank >= 2 && current.Shape[0] == 1)
-        {
-            var squeezed = new int[current.Rank - 1];
-            for (int i = 1; i < current.Rank; i++) squeezed[i - 1] = current.Shape[i];
-            current = Engine.Reshape(current, squeezed);
-        }
-        return current;
+        var normalized = Quantiles(NormalizeContext(ToContext(input), out var loc, out var scale));
+        var output = DenormalizeOutput(normalized, loc, scale);
+        return input.Rank == 1 ? Engine.Reshape(output, new[] { _forecastHorizon, _numQuantiles }) : output;
     }
 
     /// <inheritdoc />
@@ -736,31 +689,4 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
 
     #endregion
 
-    #region Parameter Estimation
-
-    private new int GetParameterCount()
-    {
-        int numPatches = _contextLength / _patchLength;
-        long total = (long)_patchLength * _encoderHiddenDim + _encoderHiddenDim;
-
-        // Encoder layers
-        long perEncLayer = 4L * _encoderHiddenDim * _encoderHiddenDim + 4 * _encoderHiddenDim;
-        perEncLayer += 2L * _encoderHiddenDim * (_encoderHiddenDim * 4) + _encoderHiddenDim + _encoderHiddenDim * 4;
-        perEncLayer += 4L * _encoderHiddenDim;
-        total += perEncLayer * _numEncoderLayers;
-
-        // Decoder layers
-        long perDecLayer = 4L * _decoderHiddenDim * _decoderHiddenDim + 4 * _decoderHiddenDim;
-        perDecLayer += 4L * _decoderHiddenDim * _encoderHiddenDim; // cross-attention
-        perDecLayer += 2L * _decoderHiddenDim * (_decoderHiddenDim * 4) + _decoderHiddenDim + _decoderHiddenDim * 4;
-        perDecLayer += 6L * _decoderHiddenDim; // 3 layer norms
-        total += perDecLayer * _numDecoderLayers;
-
-        // Quantile head
-        total += (long)_decoderHiddenDim * _forecastHorizon * _numQuantiles;
-
-        return (int)Math.Min(total, int.MaxValue);
-    }
-
-    #endregion
 }

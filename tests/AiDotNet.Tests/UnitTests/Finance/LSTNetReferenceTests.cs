@@ -96,6 +96,18 @@ public class LSTNetReferenceTests
 
     [Fact]
     [Trait("category", "unit")]
+    public void SkipLayersCanBeStacked()
+    {
+        using var model = Model(options => options.SkipRecurrentLayers = 2);
+        int hidden = Fixture.Size("skip_hidden");
+        Assert.Equal(Fixture.Values("parameters").Length + 3 * (2 * hidden * hidden + hidden), model.GetParameters().Length);
+        model.Train(Window(), Target());
+        using var empty = Model(options => options.SkipRecurrentLayers = 2);
+        ForecasterReferenceFixture.AssertSavesAndClones(model, empty, Window());
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
     public void AGivenLossFunctionIsTheOneTrained()
     {
         using var model = Model(loss: new MeanSquaredErrorLoss<double>());
@@ -110,7 +122,7 @@ public class LSTNetReferenceTests
     [Trait("category", "unit")]
     public void OptionsWithoutAMeaningAreRefused()
     {
-        Assert.Throws<ArgumentException>(() => Model(options => options.SkipRecurrentLayers = 2));
+        Assert.Throws<ArgumentException>(() => Model(options => options.SkipRecurrentLayers = 0));
         Assert.Throws<ArgumentException>(() => Model(options => options.AutoregressiveWindow = -1));
         Assert.Throws<ArgumentException>(() => Model(options => options.LearningRate = 0));
         Assert.Throws<ArgumentException>(() => Model(options => options.BatchSize = 0));

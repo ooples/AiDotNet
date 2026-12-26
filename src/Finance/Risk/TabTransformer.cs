@@ -104,6 +104,11 @@ public partial class TabTransformer<T> : RiskModelBase<T>
     ///
     /// A caller-supplied optimizer still wins; this only fills the default.
     /// </remarks>
+    // Cross-entropy for classes and squared error for numbers, as TabTransformerNetwork trains.
+    private static ILossFunction<T> ResolveLoss(
+        NeuralNetworkArchitecture<T> architecture, TabTransformerOptions<T>? options, ILossFunction<T>? lossFunction)
+        => lossFunction ?? options?.LossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
+
     private AdamWOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer(TabTransformerOptions<T> options)
         => new(this, new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
@@ -121,11 +126,12 @@ public partial class TabTransformer<T> : RiskModelBase<T>
             (options ?? DefaultOptionsFor<TabTransformerOptions<T>>(architecture)).NumFeatures,
             options?.ConfidenceLevel ?? 0.95,
             options?.TimeHorizon ?? 1,
-            lossFunction)
+            ResolveLoss(architecture, options, lossFunction))
     {
         _options = options ?? DefaultOptionsFor<TabTransformerOptions<T>>(architecture);
         Options = _options;
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
+        _lossFunction = ResolveLoss(architecture, _options, lossFunction);
         _optimizer = optimizer ?? CreateDefaultOptimizer(_options);
         // Wire it into the base slot, or the field is assigned and never read: Train routes through
         // FinancialModelBase -> TrainWithTape(.., TrainingOptimizer), which defaults to null and lets
@@ -172,7 +178,8 @@ public partial class TabTransformer<T> : RiskModelBase<T>
     {
         _options = options ?? DefaultOptionsFor<TabTransformerOptions<T>>(architecture);
         Options = _options;
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
+        _lossFunction = ResolveLoss(architecture, _options, lossFunction);
         _optimizer = optimizer ?? CreateDefaultOptimizer(_options);
         // Wire it into the base slot, or the field is assigned and never read: Train routes through
         // FinancialModelBase -> TrainWithTape(.., TrainingOptimizer), which defaults to null and lets
@@ -217,9 +224,8 @@ public partial class TabTransformer<T> : RiskModelBase<T>
                 _options.HiddenDimension,
                 _options.NumHeads,
                 _options.NumLayers,
-                _options.NumCategoricalFeatures,
-                1,
-                _options.DropoutRate,
+                numClasses: Architecture.OutputSize > 0 ? Architecture.OutputSize : 1,
+                dropoutRate: _options.DropoutRate,
                 feedForwardDimension: _options.FeedForwardDimension));
         }
     }

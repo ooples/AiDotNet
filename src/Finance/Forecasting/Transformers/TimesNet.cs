@@ -69,9 +69,11 @@ namespace AiDotNet.Finance.Forecasting.Transformers;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("TimesNet: Temporal 2D-Variation Modeling for General Time Series Analysis", "https://arxiv.org/abs/2210.02186", Year = 2023, Authors = "Haixu Wu, Tengge Hu, Yong Liu, Hang Zhou, Jianmin Wang, Mingsheng Long")]
-[PaperOptimizer(OptimizerKind.Adam, Beta1 = 0.9, Beta2 = 0.999,
+[PaperOptimizer(OptimizerKind.Adam, Beta1 = 0.9, Beta2 = 0.999, LearningRate = 1e-4, ReferenceBatchSize = 32,
+                Schedule = LearningRateSchedulerType.MultiStep, Milestones = [2, 3, 4, 5, 6, 7, 8, 9], DecayRate = 0.5,
+                ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
                 Provenance = RecipeProvenance.PerDataset,
-                Source = "Wu et al. 2023, Table 7: Adam with (beta1, beta2) of (0.9, 0.999). The table sets a learning rate per dataset, which is recorded as provenance rather than left out: the paper states rates, just not one rate.")]
+                Source = "Wu et al. 2023, Table 7: Adam with (beta1, beta2) of (0.9, 0.999) and, for long-term forecasting, a rate of 1e-4 and batches of 32 over 10 epochs; other tasks have other rates. The official code (thuml/Time-Series-Library utils/tools.py, lradj 'type1') halves the rate from the third epoch on.")]
 public partial class TimesNet<T> : ForecastingModelBase<T>
 {
     #region Execution Mode
@@ -247,7 +249,7 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
         TimesNetOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -267,7 +269,7 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
     ?? CreateRecipeOptimizer(_options.LearningRate);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _sequenceLength = options.SequenceLength;
         _predictionHorizon = options.PredictionHorizon;
@@ -302,9 +304,13 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
         TimesNetOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
     {
         options ??= new TimesNetOptions<T>();
+        var errors = options.Validate();
+        if (errors.Count > 0)
+            throw new ArgumentException($"Invalid options: {string.Join(" ", errors)}", nameof(options));
+
         _options = options;
         Options = _options;
 
@@ -317,7 +323,7 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
     ?? CreateRecipeOptimizer(_options.LearningRate);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _sequenceLength = options.SequenceLength;
         _predictionHorizon = options.PredictionHorizon;
@@ -364,12 +370,8 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
         }
         else if (_useNativeMode)
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultTimesNetLayers(
-                _sequenceLength, _predictionHorizon, _numFeatures,
-                _modelDimension, _feedForwardDimension, _numLayers, _topK,
-                _convKernelSize, _dropout));
-
-            ExtractLayerReferences();
+            Layers.Add(new TimesNetwork<T>(_sequenceLength, _predictionHorizon, _numFeatures, _modelDimension,
+                _feedForwardDimension, _numLayers, _topK, (_convKernelSize + 1) / 2, _dropout));
         }
     }
 
@@ -403,6 +405,9 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
                 $"but has {Layers.Count}.");
         }
 
+        _inceptionUp.Clear();
+        _inceptionDown.Clear();
+        _normLayers.Clear();
         int idx = 0;
         _embeddingLayer = Layers[idx++];
         _embeddingDropout = Layers[idx++];
@@ -449,6 +454,12 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
     /// <inheritdoc/>
     public override bool SupportsTraining => _useNativeMode;
 
+    /// <summary>The default network; null with custom layers and in a model saved before it followed the reference.</summary>
+    private TimesNetwork<T>? ReferenceNetwork => Layers.Count == 1 ? Layers[0] as TimesNetwork<T> : null;
+
+    /// <summary>Every step folds the series by the periods of its own batch, so no compiled plan fits the next step.</summary>
+    protected override bool SupportsFusedCompiledTraining => false;
+
     // Predict and the training forward are deliberately NOT overridden. The base routes Predict through Forecast and the
     // training forward through ForecastChecked, so all three reach ForecastCore and share its RevIN normalization: the
     // network always sees normalized input and its output is always compared and returned in the de-normalized space.
@@ -479,6 +490,7 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
     /// </summary>
     public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
     {
+        if (ReferenceNetwork is not null) return ObservedLayerActivations(input);
         var activations = new Dictionary<string, Tensor<T>>();
         Forward(PromoteToSeriesBatch(input), activations);
         return activations;
@@ -595,21 +607,16 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
     /// <inheritdoc/>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> In the TimesNet model, Evaluate performs a supporting step in the workflow. It keeps the TimesNet architecture pipeline consistent.
+    /// <b>For Beginners:</b> Forecasts every input window and reports how far the forecasts are from the targets: the
+    /// mean squared error (MSE), the mean absolute error (MAE) and the root of the MSE. Lower is better.
     /// </para>
     /// </remarks>
-    public override Dictionary<string, T> Evaluate(Tensor<T> predictions, Tensor<T> actuals)
+    public override Dictionary<string, T> Evaluate(Tensor<T> inputs, Tensor<T> targets)
     {
-        var metrics = new Dictionary<string, T>();
-
-        // Calculate MSE and MAE
-        var (mse, mae, count) = MeanSquaredAndAbsoluteError(predictions, actuals);
-
-        metrics["MSE"] = mse;
-        metrics["MAE"] = mae;
-        metrics["RMSE"] = NumOps.Sqrt(mse);
-
-        return metrics;
+        if (inputs is null) throw new ArgumentNullException(nameof(inputs));
+        if (targets is null) throw new ArgumentNullException(nameof(targets));
+        var (mse, mae, _) = MeanSquaredAndAbsoluteError(Forecast(inputs, null), targets);
+        return new Dictionary<string, T> { ["MSE"] = mse, ["MAE"] = mae, ["RMSE"] = NumOps.Sqrt(mse) };
     }
 
     /// <inheritdoc/>
@@ -662,6 +669,9 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> Forward(Tensor<T> input, Dictionary<string, Tensor<T>>? activations = null)
     {
+        // A chain of layers: a custom one, or that of a model saved before the network followed the reference, which
+        // loading puts in place of the constructor's.
+        if (Layers.Count > 1 && !ReferenceEquals(_embeddingLayer, Layers[0])) ExtractLayerReferences();
         if (_embeddingLayer is null || _embeddingDropout is null || _predictLinear is null || _outputProjection is null)
         {
             throw new InvalidOperationException(
@@ -920,6 +930,8 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> ForecastNative(Tensor<T> input)
     {
+        if (ReferenceNetwork is { } network) return network.Forward(input);
+
         // No training-mode switch here: Forecast, PredictCore and the sampling loops run this in inference mode,
         // and a training forward that reaches it must keep dropout and batch normalization in training mode.
         return Forward(input);

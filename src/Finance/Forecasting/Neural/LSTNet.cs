@@ -404,6 +404,18 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
                 _hiddenSkipSize, _skipPeriod, _dropout).ToList();
             // LSTNet.py builds the autoregressive part only when it is used.
             if (!UsesHighway) layers.RemoveAt(layers.Count - 2);
+            // The published network has one recurrent-skip layer; more are stacked on it.
+            int skip = layers.FindLastIndex(layer => layer is GRULayer<T>);
+            if (_options.SkipRecurrentLayers > 1 && skip > layers.FindIndex(layer => layer is GRULayer<T>))
+            {
+                layers.RemoveAt(skip);
+                layers.InsertRange(skip, Enumerable.Range(1, _options.SkipRecurrentLayers).Select(depth => (ILayer<T>)new GRULayer<T>(
+                    hiddenSize: _hiddenSkipSize,
+                    returnSequences: depth < _options.SkipRecurrentLayers,
+                    activation: (IActivationFunction<T>?)null,
+                    recurrentActivation: null)));
+            }
+
             Layers.AddRange(layers);
 
             ExtractLayerReferences();
@@ -423,7 +435,11 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
         (_gruLayer as LayerBase<T>)?.ResolveShapesOnly(new[] { 1, convSteps, _convolutionFilters });
         int skipSteps = (_lookbackWindow - _convolutionKernelSize) / _skipPeriod;
         if (skipSteps > 0)
+        {
             (_skipGruLayer as LayerBase<T>)?.ResolveShapesOnly(new[] { 1, skipSteps, _convolutionFilters });
+            foreach (var layer in StackedSkipLayers()) layer.ResolveShapesOnly(new[] { 1, skipSteps, _hiddenSkipSize });
+        }
+
         int joined = _hiddenRecurrentSize + (_skipGruLayer is null ? 0 : _skipPeriod * _hiddenSkipSize);
         (_highwayLayer as DenseLayer<T>)?.ResolveFromShape(new[] { 1, Math.Min(_autoregressiveWindow, _lookbackWindow) });
         (_combinationLayer as DenseLayer<T>)?.ResolveFromShape(new[] { 1, joined });
@@ -451,6 +467,7 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
         _gruLayer = idx < Layers.Count ? Layers[idx++] : null;
         _gruDropout = _dropout > 0 && idx < Layers.Count ? Layers[idx++] : null;
         _skipGruLayer = hasSkip && idx < Layers.Count ? Layers[idx++] : null;
+        while (hasSkip && idx < Layers.Count && Layers[idx] is GRULayer<T>) idx++; // SkipRecurrentLayers above 1
         _skipDropout = hasSkip && _dropout > 0 && idx < Layers.Count ? Layers[idx++] : null;
         // Files saved before keep a highway layer that UseHighway = false leaves unused.
         _highwayLayer = Layers.Count - idx > 1 ? Layers[idx++] : null;
@@ -504,8 +521,8 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
             errors.Add("ConvolutionKernelSize must be at least 1.");
         if (options.SkipPeriod < 1)
             errors.Add("SkipPeriod must be at least 1.");
-        if (options.SkipRecurrentLayers != 1)
-            errors.Add("SkipRecurrentLayers must be 1: LSTNet has one recurrent-skip layer.");
+        if (options.SkipRecurrentLayers < 1)
+            errors.Add("SkipRecurrentLayers must be at least 1.");
         if (options.AutoregressiveWindow < 0)
             errors.Add("AutoregressiveWindow must be at least 0 (0 leaves the autoregressive part out).");
         if (!(options.LearningRate > 0) || double.IsInfinity(options.LearningRate))
@@ -543,6 +560,12 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
             GradientClippingMethod = GradientClippingMethod.ByNorm,
             MaxGradientNorm = 10.0,
         });
+
+    // The recurrent-skip layers after the first.
+    private IEnumerable<GRULayer<T>> StackedSkipLayers() =>
+        _skipGruLayer is null
+            ? Enumerable.Empty<GRULayer<T>>()
+            : Layers.SkipWhile(layer => !ReferenceEquals(layer, _skipGruLayer)).Skip(1).TakeWhile(layer => layer is GRULayer<T>).Cast<GRULayer<T>>();
 
     private bool UsesHighway => _useHighway && _autoregressiveWindow > 0;
 
@@ -818,6 +841,7 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
                 var byPhase = Engine.TensorPermute(phases, new[] { 0, 2, 1, 3 }).Contiguous();               // [B, p, pt, C]
                 var sequences = Engine.Reshape(byPhase, new[] { batchSize * _skipPeriod, skipSteps, channels });
                 var skipHidden = _skipGruLayer.Forward(sequences);                                           // [B*p, hidS]
+                foreach (var layer in StackedSkipLayers()) skipHidden = layer.Forward(skipHidden);
                 var skipOutput = Engine.Reshape(skipHidden, new[] { batchSize, _skipPeriod * skipHidden.Shape[1] });
                 if (_skipDropout is not null)
                     skipOutput = _skipDropout.Forward(skipOutput);

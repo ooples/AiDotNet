@@ -66,23 +66,23 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Time-MoE: Billion-Scale Time Series Foundation Models with Mixture of Experts", "https://arxiv.org/abs/2409.16040", Year = 2025, Authors = "Xiaoming Shi, Shiyu Wang, Yuqi Nie, Dianqi Li, Zhou Ye, Qingsong Wen, Ming Jin")]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-3, Beta1 = 0.9, Beta2 = 0.95,
-                WeightDecay = 0.1, ReferenceBatchSize = 1024, WarmupSteps = 10000,
+                WeightDecay = 0.1, ExcludeBiasAndNormFromWeightDecay = true, ReferenceBatchSize = 1024, WarmupSteps = 10000,
                 MinLearningRate = 0,
                 Schedule = LearningRateSchedulerType.CosineAnnealing,
                 Source = "Shi et al. 2024, Sec. 4.1: AdamW with a learning rate of 1e-3, weight decay "
                         + "1e-1, beta1 0.9 and beta2 0.95, trained for 100,000 steps at a batch size of "
-                        + "1024.")]
-public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
+                        + "1024. Biases are not decayed (Hugging Face's Trainer, time_moe/trainer/hf_trainer.py).")]
+public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>, ITrainingObjectiveProvider<T>
 {
-    /// <summary>Added to each instance variance before the square root so a constant series has a nonzero scale.</summary>
-    private const double InstanceVarianceEpsilon = 1e-5;
-
     #region Fields
 
     private readonly bool _useNativeMode;
+    // The published network (null when the architecture supplies its own layers).
+    private TimeMoENetwork<T>? _network;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
-    private readonly ILossFunction<T> _lossFunction;
+    // The caller's loss, taken on the forecast in the input's scale; null trains on the published loss.
+    private readonly ILossFunction<T>? _customLoss;
     private readonly TimeMoEOptions<T> _options;
 
     private int _contextLength;
@@ -153,7 +153,7 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _customLoss = lossFunction;
 
         CopyOptionsToFields(options);
     }
@@ -178,7 +178,7 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _customLoss = lossFunction;
 
         CopyOptionsToFields(options);
         InitializeLayers();
@@ -186,6 +186,16 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
 
     private void CopyOptionsToFields(TimeMoEOptions<T> options)
     {
+        Guard.Positive(options.ContextLength, nameof(options.ContextLength));
+        Guard.Positive(options.ForecastHorizon, nameof(options.ForecastHorizon));
+        Guard.Positive(options.PatchLength, nameof(options.PatchLength));
+        Guard.Positive(options.NumLayers, nameof(options.NumLayers));
+        Guard.Positive(options.IntermediateSize, nameof(options.IntermediateSize));
+        if (options.PatchLength > options.ContextLength)
+            throw new ArgumentException(
+                $"PatchLength ({options.PatchLength}) must not exceed ContextLength ({options.ContextLength}).", nameof(options));
+        if (!(options.DropoutRate >= 0.0 && options.DropoutRate < 1.0))
+            throw new ArgumentOutOfRangeException(nameof(options), options.DropoutRate, "DropoutRate must lie in [0, 1).");
         _contextLength = options.ContextLength;
         _forecastHorizon = options.ForecastHorizon;
         _patchLength = options.PatchLength;
@@ -205,7 +215,8 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
 
     /// <inheritdoc/>
     /// <remarks>
-    /// The router load-balancing loss of the published code (<c>load_balancing_loss_func</c> in
+    /// For an architecture that supplies <see cref="TimeMoEBlockLayer{T}"/> blocks of its own; the published network adds
+    /// the same term in <see cref="TrainingLoss"/>. The router load-balancing loss of the published code (<c>load_balancing_loss_func</c> in
     /// <c>modeling_time_moe.py</c>): over the tokens of all blocks together, N times the sum over the N experts of the
     /// share of tokens sent to the expert times its mean router probability, weighted by
     /// <see cref="TimeMoEOptions{T}.RouterAuxLossWeight"/>. It is smallest when the experts are used equally.
@@ -281,11 +292,26 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
                 throw new ArgumentException(
                     $"HiddenDimension ({_hiddenDimension}) must be divisible by NumHeads ({_numHeads}).");
 
-            Layers.AddRange(LayerHelper<T>.CreateDefaultTimeMoELayers(
-                Architecture, _contextLength, _forecastHorizon, _patchLength,
-                _hiddenDimension, _numLayers, _numHeads, _intermediateSize,
-                _numExperts, _numActiveExperts, _dropout));
+            _network = new TimeMoENetwork<T>(_contextLength, _forecastHorizon, _patchLength, _hiddenDimension,
+                _intermediateSize, _numHeads, _numLayers, _numExperts, _numActiveExperts, _dropout);
+            Layers.Add(_network);
         }
+    }
+
+    // 1: the published network. 0: the patch encoder with one flattened head of earlier releases.
+    private const int NetworkLayoutVersion = 1;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareLayoutVersion("TimeMoE.$networkLayout", NetworkLayoutVersion, saved =>
+        {
+            if (saved == 0 && _network is not null)
+                throw new InvalidDataException(
+                    "This TimeMoE was saved by an older version, whose network differs from the published one. "
+                    + "These weights cannot be carried over. Train the model again.");
+        });
     }
 
     #endregion
@@ -299,6 +325,54 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         return _useNativeMode ? ForwardNative(input) : ForecastOnnx(input);
+    }
+
+    private protected override bool ForwardIsLayerChain => false;
+
+    /// <summary>
+    /// The loss of <c>TimeMoeForPrediction.forward</c> on context and target joined to one series, in the context's
+    /// normalization: every position predicts the values after it with every head (Huber loss, delta 2), plus
+    /// <see cref="TimeMoEOptions{T}.RouterAuxLossWeight"/> times the routers' load balance. A loss passed to the
+    /// constructor is taken on the forecast in the input's scale instead, without the balance term.
+    /// </summary>
+    internal Tensor<T> TrainingLoss(Tensor<T> input, Tensor<T> target)
+    {
+        var network = _network ?? throw new InvalidOperationException("TimeMoE's published loss needs its published network.");
+        EnsureLayerRandomSeedsWired();
+        var context = ToContext(input);
+        int batch = context.Shape[0];
+        if (target.Length != batch * _forecastHorizon)
+            throw new ArgumentException(
+                $"The target has {target.Length} values; TimeMoE needs one for each of the {_forecastHorizon} steps of the {batch} series.", nameof(target));
+        var future = Engine.Reshape(target.Contiguous(), new[] { batch, _forecastHorizon });
+        if (_customLoss is { } custom) return custom.ComputeTapeLoss(Generate(context, _forecastHorizon), future);
+
+        ComputeInstanceStats(context, out var means, out var stds);
+        return network.Loss(NormalizeWithStats(context, means, stds), NormalizeWithStats(future, means, stds), _routerAuxLossWeight);
+    }
+
+    /// <inheritdoc />
+    protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+        => _network is null ? null : new[]
+        {
+            new AiDotNet.Training.TrainingObjective<T>(new[] { input, target }, data => TrainingLoss(data[0], data[1]))
+            {
+                Optimizer = _optimizer,
+                EagerReason = "Time-MoE's routers choose each token's experts anew at every step.",
+            }
+        };
+
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <inheritdoc />
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        if (_network is not null) return TrainingLoss(input, target).GetFlat(0);
+        var forecast = ForwardNative(input);
+        return LossFunction.ComputeTapeLoss(forecast, Engine.Reshape(target.Contiguous(), forecast.Shape.ToArray())).GetFlat(0);
     }
 
     // UpdateParameters was an empty override, silently dropping every restore. The base
@@ -319,17 +393,11 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
                 { "NumActiveExperts", _numActiveExperts },
                 { "ModelSize", _modelSize.ToString() },
                 { "UseNativeMode", _useNativeMode },
-                { "ParameterCount", GetParameterCount() }
+                { "ParameterCount", ParameterCount }
             },
             ModelDataProvider = () => _useNativeMode ? this.Serialize() : Array.Empty<byte>()
         };
     }
-
-    /// <inheritdoc/>
-
-
-    /// <inheritdoc/>
-
 
     #endregion
 
@@ -348,6 +416,17 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
     {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (steps < 1) throw new ArgumentOutOfRangeException(nameof(steps), "The number of steps must be positive.");
+        // The published generation keeps the whole context and its normalization, whatever the horizon.
+        if (_network is not null)
+            return InInferenceMode(() =>
+            {
+                using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+                var forecast = Generate(ToContext(input), steps);
+                return input.Rank == 1 ? Engine.Reshape(forecast, new[] { steps }) : forecast;
+            });
+
         var predictions = new List<Tensor<T>>();
         var currentInput = input;
         int stepsRemaining = steps;
@@ -451,26 +530,40 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
 
     #region Forward/Backward
 
+    /// <summary>The input as contexts [batch, length], keeping only the last <c>ContextLength</c> values.</summary>
+    private Tensor<T> ToContext(Tensor<T> input)
+    {
+        if (input.Rank > 3 || (input.Rank == 3 && input.Shape[2] != 1) || input.Length == 0)
+            throw new ArgumentException(
+                $"TimeMoE reads one value per step: [length], [batch, length] or [batch, length, 1]; got [{string.Join(", ", input.Shape.ToArray())}].",
+                nameof(input));
+        int batch = input.Rank == 1 ? 1 : input.Shape[0], length = input.Length / batch;
+        if (length < _patchLength)
+            throw new ArgumentException($"TimeMoE needs at least {_patchLength} values of context; got {length}.", nameof(input));
+        var context = Engine.Reshape(input.Contiguous(), new[] { batch, length });
+        return length <= _contextLength
+            ? context
+            : Engine.TensorSlice(context, new[] { 0, length - _contextLength }, new[] { batch, _contextLength });
+    }
+
+    /// <summary>The published network's forecast of <paramref name="steps"/> values in the input's scale.</summary>
+    private Tensor<T> Generate(Tensor<T> context, int steps)
+    {
+        var network = _network ?? throw new InvalidOperationException("TimeMoE's network is not built.");
+        ComputeInstanceStats(context, out var means, out var stds);
+        var normalized = NormalizeWithStats(context, means, stds);
+        return DenormalizeForecast(steps == _forecastHorizon ? network.Forward(normalized) : network.Continue(normalized, steps), means, stds);
+    }
+
     private Tensor<T> ForwardNative(Tensor<T> input)
     {
-        // Time-MoE (Shi et al., 2024) is a decoder-only GPT-style transformer
-        // whose per-patch tokens feed a stack of self-attention + FFN blocks,
-        // then a flatten + linear forecast head. The helper emits a flat,
-        // sequentially-composable Layers list (ReshapeLayer → DenseLayer
-        // (patch embed) → N × TransformerEncoderLayer (+ optional DropoutLayer)
-        // → FlattenLayer → DenseLayer (forecast head)), so ForwardNative is a
-        // straight sequential dispatch. Causal masking for the decoder-only
-        // semantics is applied by the attention block's own mask config, not
-        // at this orchestration layer.
-        //
-        // RevIN (reversible instance normalization): Time-MoE normalizes each
-        // series to zero mean / unit variance, forecasts in that normalized
-        // space, then REVERSES the normalization on the forecast so it returns
-        // to the input series' original level and scale. Without the reverse
-        // step two constant series at different levels (e.g. all-0.1 vs all-0.9)
-        // both normalize to ~0 and produce an identical forecast — a degenerate
-        // uniform-output collapse. Capture the per-instance statistics BEFORE
-        // normalizing so the forecast can be de-normalized below.
+        if (_network is not null)
+        {
+            var forecast = Generate(ToContext(input), _forecastHorizon);
+            return input.Rank == 1 ? Engine.Reshape(forecast, new[] { _forecastHorizon }) : forecast;
+        }
+
+        // The architecture's own layers run in order on the normalized context.
         ComputeInstanceStats(input, out var instanceMeans, out var instanceStds);
         // Reuse the stats just computed instead of ApplyInstanceNormalization(input), which would run
         // ComputeInstanceStats a second time — one statistics pass per forward, not two.
@@ -508,26 +601,21 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
     {
         int batchSize = input.Rank > 1 ? input.Shape[0] : 1;
         int seqLen = input.Rank > 1 ? input.Shape[1] : input.Length;
-        // Row b is the flat values [b * seqLen, (b + 1) * seqLen): mean, then sqrt(population variance + 1e-5).
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        T count = NumOps.FromDouble(seqLen);
-        var rows = Engine.Reshape(
-            Engine.TensorNarrow(Engine.Reshape(input.Contiguous(), new[] { input.Length }), 0, 0, batchSize * seqLen),
-            new[] { batchSize, seqLen });
-        var mean = Engine.TensorDivideScalar(Engine.ReduceSum(rows, new[] { 1 }, true), count);
-        var centered = Engine.TensorSubtract(rows, Engine.TensorBroadcastTo(mean, rows._shape));
-        var variance = Engine.TensorDivideScalar(Engine.ReduceSum(Engine.TensorMultiply(centered, centered), new[] { 1 }, true), count);
-        var std = Engine.TensorSqrt(Engine.TensorAddScalar(variance, NumOps.FromDouble(InstanceVarianceEpsilon)));
-        if ((!TensorReductionHelper.AllFinite(Engine, mean) || !TensorReductionHelper.AllFinite(Engine, std))
-            && TensorReductionHelper.AllFinite(Engine, rows))
+        // The released code's normalization (README.md): the mean and the unbiased standard deviation of the context. A
+        // constant series is only centered, as in its training data (zero_scaler). Taken in double, so that Half holds.
+        means = new T[batchSize];
+        stds = new T[batchSize];
+        double[] values = input.Cast<double>().ToArray();
+        for (int b = 0; b < batchSize; b++)
         {
-            // In Half the sum of squared deviations passes 65504 long before the std does, which made the std
-            // infinite: take the statistics in units of each row's max |x| instead.
-            (_, mean, std) = TensorReductionHelper.StandardizeRescaled(Engine, rows, new[] { 1 }, InstanceVarianceEpsilon, seqLen);
+            double mean = 0, squares = 0;
+            for (int i = 0; i < seqLen; i++) mean += values[b * seqLen + i] / seqLen;
+            for (int i = 0; i < seqLen; i++) squares += (values[b * seqLen + i] - mean) * (values[b * seqLen + i] - mean);
+            double std = seqLen > 1 ? Math.Sqrt(squares / (seqLen - 1)) : 0;
+            means[b] = NumOps.FromDouble(mean);
+            // Below the rounding of the values themselves there is no scale to recover.
+            stds[b] = std <= 1e-12 * Math.Abs(mean) ? NumOps.One : NumOps.FromDouble(std);
         }
-
-        means = mean.ToArray();
-        stds = std.ToArray();
     }
 
     /// <summary>
@@ -583,7 +671,7 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
     /// </remarks>
     public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
     {
-        if (!_useNativeMode)
+        if (!_useNativeMode || _network is not null)
             return base.GetNamedLayerActivations(input);
 
         // Snapshot and restore the training mode: introspection must run in inference mode (so Dropout/
@@ -642,33 +730,6 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
         foreach (var dim in outputShape) totalElements *= dim;
         NumOps.FromFloatSpan(outputTensor.ToDenseTensor().Buffer.Span.Slice(0, Math.Min(totalElements, output.Length)), output.Data.Span.Slice(0, Math.Min(totalElements, output.Length)));
         return output;
-    }
-
-    #endregion
-
-    #region Parameter Estimation
-
-    private new int GetParameterCount()
-    {
-        // Matches the paper-architecture helper: patch embed + N TimeMoE
-        // blocks (attention + MoE-FFN with numExperts experts + router +
-        // layer norms) + flatten + forecast head. Per-block:
-        //   attention Q/K/V/O      = 4 · H² + 4 · H
-        //   MoE experts (dense FFN) = numExperts · (2·H·I + H + I)
-        //   MoE router              = H · numExperts + numExperts (weight + bias)
-        //   layer norms (2 pre-norm) = 4 · H
-        int numPatches = _contextLength / _patchLength;
-        long total = (long)_patchLength * _hiddenDimension + _hiddenDimension;
-
-        long perLayer = 4L * _hiddenDimension * _hiddenDimension + 4 * _hiddenDimension; // QKV + out
-        perLayer += (long)_numExperts * (2L * _hiddenDimension * _intermediateSize + _hiddenDimension + _intermediateSize); // MoE experts
-        perLayer += (long)_hiddenDimension * _numExperts + _numExperts; // router weight + bias
-        perLayer += 4L * _hiddenDimension; // 2 pre-norm layers
-        total += perLayer * _numLayers;
-
-        total += (long)numPatches * _hiddenDimension * _forecastHorizon + _forecastHorizon;
-
-        return (int)Math.Min(total, int.MaxValue);
     }
 
     #endregion

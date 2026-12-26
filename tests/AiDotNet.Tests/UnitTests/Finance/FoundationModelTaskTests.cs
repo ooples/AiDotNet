@@ -459,19 +459,11 @@ public class FoundationModelTaskTests
         var input = Series(2, 1);
         model.Predict(input);
 
-        static List<Tensor<double>> ParametersOf(ILayer<double> layer)
-        {
-            var tensors = new List<Tensor<double>>();
-            TapeTrainingStep<double>.CollectLayerParameters(
-                layer, tensors, new HashSet<Tensor<double>>(TensorReferenceComparer<Tensor<double>>.Instance), materializedOnly: true);
-            return tensors;
-        }
-
-        var blocks = model.LayersReadOnly.OfType<TransformerEncoderLayer<double>>().ToList();
-        Assert.Equal(2, blocks.Count);
-        var norms = blocks.SelectMany(block => block.GetLayerNormalizationTrainableParameters()).ToList();
-        var backbone = blocks.SelectMany(ParametersOf).Where(p => !norms.Any(n => ReferenceEquals(n, p))).ToList();
-        var others = model.LayersReadOnly.Where(layer => layer is DenseLayer<double>).SelectMany(ParametersOf).ToList();
+        var named = Assert.IsType<Gpt4TsNetwork<double>>(Assert.Single(model.LayersReadOnly)).NamedTensors;
+        List<Tensor<double>> Tensors(Func<string, bool> select) => named.Where(entry => select(entry.Name)).Select(entry => entry.Tensor).ToList();
+        var norms = Tensors(name => name.Contains(".ln_"));
+        var backbone = Tensors(name => name.Contains(".attn.") || name.Contains(".mlp."));
+        var others = Tensors(name => name.StartsWith("patch_embedding", StringComparison.Ordinal) || name.StartsWith("head", StringComparison.Ordinal));
         Assert.NotEmpty(norms);
         Assert.NotEmpty(backbone);
         Assert.NotEmpty(others);
@@ -549,6 +541,9 @@ public class FoundationModelTaskTests
         {
             var architecture = Arch();
             architecture.RandomSeed = 5;
+            // Blocks as separate layers, which checkpointing can cut between; the published network is one layer.
+            architecture.Layers.AddRange(LayerHelper<double>.CreateDefaultTimeMoELayers(
+                architecture, Context, 2, 4, 8, 3, 2, 8, 3, 1, 0.0));
             using var model = new TimeMoEProbe(architecture, new TimeMoEOptions<double>
             {
                 ContextLength = Context, ForecastHorizon = 2, PatchLength = 4, HiddenDimension = 8, NumLayers = 3,

@@ -43,6 +43,11 @@ def values(tensor):
     return [float(v) for v in tensor.detach().double().reshape(-1).tolist()]
 
 
+def rounded(tensor):
+    """Twelve significant digits, for values only compared with; the inputs of the comparison stay exact."""
+    return [float(f"{v:.12g}") for v in values(tensor)]
+
+
 def series(batch, steps, features, phase):
     """Smooth, distinct channels with their own level and scale."""
     t = torch.arange(steps, dtype=torch.float64).reshape(1, steps, 1)
@@ -87,7 +92,7 @@ def record(model, forward, input_shape, target_shape, learning_rate, skip=(), pr
         loss.backward()
         out.append({
             "input": values(x), "target": values(y), "forecast": values(forecast), "loss": float(loss),
-            "gradients": {n: values(p.grad) if p.grad is not None else [0.0] * p.numel()
+            "gradients": {n: rounded(p.grad) if p.grad is not None else [0.0] * p.numel()
                           for n, p in model.named_parameters() if kept(n)}})
     model.load_state_dict(state, strict=False)
     model.train()
@@ -100,7 +105,7 @@ def record(model, forward, input_shape, target_shape, learning_rate, skip=(), pr
         loss.backward()
         optimizer.step()
         losses.append(float(loss))
-    trained_state = {n: values(t) for n, t in model.state_dict().items() if n in state}
+    trained_state = {n: rounded(t) for n, t in model.state_dict().items() if n in state}
     model.eval()
     with torch.no_grad():
         trained_forecast = forward(model, batches[0][0])

@@ -88,8 +88,8 @@ public class GPT4TSOptions<T> : TimeSeriesFoundationModelOptions
     /// </summary>
     /// <value>Defaults to 16.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Time series are split into non-overlapping patches of this
-    /// size, similar to how text is split into tokens. Smaller patches capture finer detail
+    /// <para><b>For Beginners:</b> Time series are split into patches of this size, each starting half a
+    /// patch after the one before, similar to how text is split into tokens. Smaller patches capture finer detail
     /// but produce more tokens.</para>
     /// </remarks>
     public int PatchLength { get; set; } = 16;
@@ -107,11 +107,13 @@ public class GPT4TSOptions<T> : TimeSeriesFoundationModelOptions
     /// <summary>
     /// Gets or sets the number of transformer layers.
     /// </summary>
-    /// <value>Defaults to 12 (GPT-2 base).</value>
+    /// <value>Defaults to 6: the paper's GPT2(6) keeps the first 6 of GPT-2 base's 12 layers (Zhou et al. 2023, Sec. 4;
+    /// <c>--gpt_layer 6</c> in the authors' ETTh1 script).</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Should match the pretrained GPT-2 model. GPT-2 base has 12 layers.</para>
+    /// <para><b>For Beginners:</b> How many of GPT-2's layers the series passes through. More layers are slower and need
+    /// more data; GPT-2 base has 12.</para>
     /// </remarks>
-    public int NumLayers { get; set; } = 12;
+    public int NumLayers { get; set; } = 6;
 
     /// <summary>
     /// Gets or sets the number of attention heads.
@@ -131,8 +133,7 @@ public class GPT4TSOptions<T> : TimeSeriesFoundationModelOptions
     /// <para><b>For Beginners:</b> The task picks the model's output head, and with it what Predict returns and what
     /// training targets look like:
     /// forecasting gives the next <see cref="ForecastHorizon"/> values, classification one score per class
-    /// (<see cref="NumClasses"/>), imputation and anomaly detection a reconstruction of the input window. As in the
-    /// paper's code, the last two read one token per time step, so <see cref="PatchLength"/> does not apply to them.
+    /// (<see cref="NumClasses"/>), imputation and anomaly detection a reconstruction of the input window.
     /// Embedding is not a GPT4TS task.</para>
     /// </remarks>
     public TimeSeriesFoundationModelTask Task { get; set; } = TimeSeriesFoundationModelTask.Forecasting;
@@ -156,7 +157,7 @@ public class GPT4TSOptions<T> : TimeSeriesFoundationModelOptions
     /// <value>Defaults to 1.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> A single price history has 1 feature; open, high, low, close and volume together have
-    /// 5. Forecasting treats each variable as a series of its own; the other tasks read them together.</para>
+    /// 5. Each variable is read as a series of its own; the classification head combines what was read from all of them.</para>
     /// </remarks>
     public int NumFeatures { get; set; } = 1;
 
