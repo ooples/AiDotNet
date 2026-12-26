@@ -38,6 +38,22 @@ internal sealed class ParameterLayoutNode
     /// <summary>Layouts of the registered sub-layers, in fold order.</summary>
     public ParameterLayoutNode[] Children { get; private set; } = [];
 
+    /// <summary>A copy of this layout with other sub-layer layouts.</summary>
+    public ParameterLayoutNode WithChildren(ParameterLayoutNode[] children)
+    {
+        var copy = (ParameterLayoutNode)MemberwiseClone();
+        copy.Children = children;
+        return copy;
+    }
+
+    /// <summary>A copy of this layout with other tensor shapes.</summary>
+    public ParameterLayoutNode WithTensorShapes(int[][] shapes)
+    {
+        var copy = (ParameterLayoutNode)MemberwiseClone();
+        copy.TensorShapes = shapes;
+        return copy;
+    }
+
     /// <summary>Reads one layer's layout, recursing into its sub-layers.</summary>
     public static ParameterLayoutNode Read(System.IO.BinaryReader reader)
     {
