@@ -75,6 +75,58 @@ public class PredictionKeepsWeightsTests
     [InlineData("TVAEGenerator", 16)]
     public void ModelTrainedByTheBuilder_KeepsItsWeights(string model, int rows) => Run(nameof(BuilderKeepsWeights), model, rows);
 
+    // GOGGLE is not here: it has most of its layers only after its first input, so nobody can give it all its weights before.
+    [Theory]
+    [InlineData("AutoDiffTabGenerator")]
+    [InlineData("MedGANGenerator")]
+    [InlineData("TVAEGenerator")]
+    [InlineData("TabTransformerGenGenerator")]
+    [InlineData("TabMNetwork")]
+    [InlineData("TabNetNetwork")]
+    [InlineData("NODENetwork")]
+    [InlineData("SAINTNetwork")]
+    public void AnotherWidth_IsRefusedOnceWeightsWereGiven(string model) => Run(nameof(KeepsGivenWeights), model);
+
+    /// <summary>
+    /// An encoder can be trained before it is handed to the generator. The generator has no width yet, so the first input
+    /// sets it; the encoder is not built again for it.
+    /// </summary>
+    [Fact]
+    public void SuppliedEncoderInUse_TakesItsFirstWidth_AndKeepsItsWeights()
+    {
+        var encoder = new DenseLayer<float>(6, (IActivationFunction<float>)new AiDotNet.ActivationFunctions.ReLUActivation<float>());
+        encoder.Forward(Input<float>(1, 2, 5));
+        var given = encoder.GetParameters().ToArray();
+        using var network = new AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator<float>(
+            new NeuralNetworkArchitecture<float>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Simple,
+                inputSize: 5, outputSize: 5, layers: new() { encoder }),
+            new TVAEOptions<float> { LatentDimension = 4, DecoderDimensions = new[] { 6 } });
+        network.SetTrainingMode(false);
+        var input = Input<float>(2, 1, 5);
+
+        var answer = network.Predict(input).ToArray();
+        Assert.Equal(5, answer.Length);
+        Assert.Equal(given, encoder.GetParameters().ToArray());
+
+        Assert.Throws<TensorShapeMismatchException>(() => network.Predict(Input<float>(3, 1, 7)));
+        Assert.Equal(given, encoder.GetParameters().ToArray());
+        AssertClose(answer, network.Predict(input).ToArray());
+    }
+
+    /// <summary>A layer a network trains outside its own list keeps its given weights like the others.</summary>
+    [Fact]
+    public void GivenWeights_AreInUse_InLayersOutsideTheList()
+    {
+        using var network = new HasAnExtraLayer(new NeuralNetworkArchitecture<float>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Simple, inputSize: 4, outputSize: 1));
+        network.Extra.ResolveShapesOnly(new[] { 1, 4 });
+        Assert.False(network.Extra.WeightsInUse);
+
+        network.SetParameters(network.GetParameters());
+
+        Assert.True(network.Extra.WeightsInUse);
+    }
+
     [Fact]
     public void LayerThatDrawsNewWeightsForAnotherWidth_GetsItsOwnBack()
     {
@@ -137,6 +189,31 @@ public class PredictionKeepsWeightsTests
         loaded.Deserialize(network.Serialize());
         loaded.SetTrainingMode(false);
         Assert.Throws<TensorShapeMismatchException>(() => loaded.Predict(wider));
+        AssertClose(expected, loaded.Predict(input).ToArray());
+    }
+
+    // Given weights are in use although the model never predicted.
+    private static void KeepsGivenWeights<T>(string model)
+    {
+        var (_, network, _) = Create<T>(model);
+        using var owned = network;
+        network.SetTrainingMode(false);
+        // Values no layer draws itself, so new weights cannot pass for the given ones.
+        network.SetParameters(new Vector<T>(Enumerable.Range(0, network.GetParameters().Length)
+            .Select(i => (T)Convert.ChangeType(0.001 * (i % 97 + 1), typeof(T))).ToArray()));
+        var weights = Weights(network);
+        Assert.NotEmpty(weights.SelectMany(tensor => tensor));
+
+        // The width the constructor made the layers for.
+        int own = network.Architecture.CalculatedInputSize;
+        Assert.Throws<TensorShapeMismatchException>(() => network.Predict(Input<T>(1, own + 3)));
+        Assert.Equal(weights, Weights(network));
+        Assert.NotEmpty(network.Predict(Input<T>(1, own)).ToArray());
+        // The first input can add tensors that did not exist yet; the given ones stay, in their order.
+        int kept = 0;
+        foreach (var tensor in Weights(network))
+            if (kept < weights.Length && tensor.SequenceEqual(weights[kept])) kept++;
+        Assert.Equal(weights.Length, kept);
     }
 
     private static void AnswersRowByRow<T>(string model)
@@ -259,6 +336,13 @@ public class PredictionKeepsWeightsTests
     private sealed class TakesAnyWidth(NeuralNetworkArchitecture<float> architecture) : FeedForwardNeuralNetwork<float>(architecture)
     {
         protected override Tensor<float> PredictCore(Tensor<float> input) => Layers[0].Forward(input);
+    }
+
+    private sealed class HasAnExtraLayer(NeuralNetworkArchitecture<float> architecture) : FeedForwardNeuralNetwork<float>(architecture)
+    {
+        internal DenseLayer<float> Extra { get; } = new(3, (IActivationFunction<float>)new AiDotNet.ActivationFunctions.ReLUActivation<float>());
+
+        protected override IEnumerable<LayerBase<float>?> GetExtraTrainableLayers() => base.GetExtraTrainableLayers().Append(Extra);
     }
 
     // A layer as someone could write it outside the library: it builds itself again for every new width.
