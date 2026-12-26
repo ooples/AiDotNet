@@ -112,16 +112,9 @@ internal static class VarmaMaximumLikelihood
         double[] mean = Enumerable.Range(0, m).Select(i => rows.Average(row => row[i])).ToArray();
         foreach (var start in starts)
         {
-            double[][] ar = PulledInside(start.Ar, m, p, negate: false);
-            double[][] ma = PulledInside(start.Ma, m, q, negate: true);
-            if (ReferenceEquals(ar, start.Ar) && ReferenceEquals(ma, start.Ma))
-            {
-                yield return start;
-                continue;
-            }
-
-            replaced = true;
-            yield return new Fit { Intercepts = InterceptsFor(ar, mean, m, p), Ar = ar, Ma = ma, Covariance = start.Covariance };
+            Fit admissible = Admissible(start, rows, p, q);
+            replaced |= !ReferenceEquals(admissible, start);
+            yield return admissible;
         }
 
         if (!replaced) yield break;
@@ -138,6 +131,20 @@ internal static class VarmaMaximumLikelihood
             Ma = Enumerable.Range(0, m).Select(_ => new double[m * q]).ToArray(),
             Covariance = covariance,
         };
+    }
+
+    /// <summary>
+    /// <paramref name="fit"/> itself when it is stationary and invertible, otherwise a copy pulled inside that region
+    /// whose mean is the mean of <paramref name="rows"/>. A forecast from it cannot grow without bound.
+    /// </summary>
+    internal static Fit Admissible(Fit fit, double[][] rows, int p, int q)
+    {
+        int m = fit.Intercepts.Length;
+        double[][] ar = PulledInside(fit.Ar, m, p, negate: false);
+        double[][] ma = PulledInside(fit.Ma, m, q, negate: true);
+        if (ReferenceEquals(ar, fit.Ar) && ReferenceEquals(ma, fit.Ma)) return fit;
+        double[] mean = Enumerable.Range(0, m).Select(i => rows.Average(row => row[i])).ToArray();
+        return new Fit { Intercepts = InterceptsFor(ar, mean, m, p), Ar = ar, Ma = ma, Covariance = fit.Covariance };
     }
 
     // The same array when its companion matrix is stable; otherwise the lag-l coefficients times c^l for the first

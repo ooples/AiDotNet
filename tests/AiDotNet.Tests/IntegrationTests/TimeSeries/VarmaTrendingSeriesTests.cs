@@ -61,4 +61,42 @@ public class VarmaTrendingSeriesTests
         double range = series.Max() - series.Min();
         Assert.All(forecast.ToArray(), value => Assert.InRange(value, series[29] - range, series[29] + range));
     }
+    // 22 series are over the budget of the exact search, so the least-squares estimate is the fit. On this data it lies
+    // outside the invertible region: before the repair the first forecast was 7.5e4 and the last 9.4e19.
+    [Theory(Timeout = 120000)]
+    [InlineData(1.03)]
+    [InlineData(1.0)]
+    public async System.Threading.Tasks.Task Forecast_of_many_series_without_the_exact_search_stays_near_the_series(double growth)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        const int columns = 22, count = 100;
+        var random = new Random(1);
+        var history = new Matrix<double>(count, columns);
+        var first = new Vector<double>(count);
+        double low = double.MaxValue, high = double.MinValue;
+        for (int t = 0; t < count; t++)
+        {
+            for (int j = 0; j < columns; j++)
+            {
+                double value = 10.0 + j + (growth > 1.0 ? Math.Pow(growth, t) : 0.0) + random.NextDouble();
+                history[t, j] = value;
+                low = Math.Min(low, value);
+                high = Math.Max(high, value);
+            }
+
+            first[t] = history[t, 0];
+        }
+
+        Assert.False(VarmaMaximumLikelihood.WithinExactBudget(columns, 1, 1, count));
+        var model = new VARMAModel<double>(new VARMAModelOptions<double> { Lag = 1, MaLag = 1, OutputDimension = columns });
+        model.Train(history, first);
+
+        Matrix<double> forecast = model.ForecastMultivariate(history, 400);
+
+        double range = high - low;
+        for (int h = 0; h < forecast.Rows; h++)
+        {
+            Assert.All(forecast.GetRow(h).ToArray(), value => Assert.InRange(value, low - range, high + range));
+        }
+    }
 }
