@@ -3,8 +3,12 @@ using AiDotNet.Classification.MultiLabel;
 using AiDotNet.Configuration;
 using AiDotNet.Inference;
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.TransferLearning.Algorithms;
+using AiDotNet.TransferLearning.FeatureMapping;
 using Xunit;
 
 namespace AiDotNet.Tests.ModelFamilyTests.Base;
@@ -174,6 +178,33 @@ public class SavedAnswersTests
         loaded.Deserialize(trained.Serialize());
         Assert.Null(Difference(expected, Answers(loaded)));
         Assert.Equal(trained.GetParameters().ToArray(), loaded.GetParameters().ToArray());
+    }
+
+    /// <summary>A wrapper without state of its own must leave the state block of the model it wraps alone.</summary>
+    [Fact]
+    public void LoadedAndCopiedWrappedForest_AnswersLikeTheOriginal()
+    {
+        static MappedRandomForestModel<double> Create() => new(
+            new RandomForestRegression<double>(new RandomForestRegressionOptions { Seed = 42, NumberOfTrees = 10 }),
+            new LinearFeatureMapper<double>(), targetFeatures: 3);
+
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        var x = new Matrix<double>(60, 3);
+        var y = new Vector<double>(60);
+        for (int row = 0; row < x.Rows; row++)
+        {
+            for (int column = 0; column < x.Columns; column++) x[row, column] = rng.NextDouble() * 2 - 1;
+            y[row] = 3 * x[row, 0] - 2 * x[row, 1] + 5;
+        }
+
+        using var trained = Create();
+        trained.Train(x, y);
+        double[] expected = trained.Predict(x).ToArray();
+        using var copy = trained.DeepCopy();
+        Assert.Null(Difference(expected, copy.Predict(x).ToArray()));
+        using var loaded = Create();
+        loaded.Deserialize(trained.Serialize());
+        Assert.Null(Difference(expected, loaded.Predict(x).ToArray()));
     }
 
     /// <summary>Describes how two lists of answers differ by more than the last digits of a float, or returns null.</summary>
