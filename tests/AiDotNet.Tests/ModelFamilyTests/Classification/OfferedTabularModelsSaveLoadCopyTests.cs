@@ -23,6 +23,7 @@ using AiDotNet.NeuralNetworks.Tabular;
 using AiDotNet.OnlineLearning;
 using AiDotNet.Preprocessing;
 using AiDotNet.Preprocessing.Imputers;
+using AiDotNet.Preprocessing.Scalers;
 using AiDotNet.Regression;
 using AiDotNet.SurvivalAnalysis;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -320,6 +321,53 @@ public class OfferedTabularModelsSaveLoadCopyTests
         // A pipeline that leaves the gap does not help.
         var otherColumn = new PreprocessingPipeline<double, Matrix<double>, Matrix<double>>().Add("fill", new SimpleImputer<double>(columnIndices: new[] { 1 }));
         Assert.Throws<ArgumentException>(() => New(otherColumn).Train(gaps, y));
+    }
+
+    /// <summary>A refused retraining changes no answer, and a load replaces the pipeline of an earlier fit.</summary>
+    [Theory]
+    [InlineData("SymbolicRegression")]
+    [InlineData("GeneticAlgorithmRegression")]
+    public void Regression_keeps_the_pipeline_its_answers_belong_to(string name)
+    {
+        // Scales every column and fills only the second.
+        static PreprocessingPipeline<double, Matrix<double>, Matrix<double>> Steps() =>
+            new PreprocessingPipeline<double, Matrix<double>, Matrix<double>>()
+                .Add("scale", new StandardScaler<double>(columnIndices: new[] { 0 }))
+                .Add("fill", new SimpleImputer<double>(columnIndices: new[] { 1 }));
+        IFullModel<double, Matrix<double>, Vector<double>> New(PreprocessingPipeline<double, Matrix<double>, Matrix<double>>? steps) =>
+            name == "SymbolicRegression"
+                ? new SymbolicRegression<double>(new SymbolicRegressionOptions { PopulationSize = 30, MaxGenerations = 5, Seed = 3 }, preprocessingPipeline: steps)
+                : new GeneticAlgorithmRegression<double>(new RegressionOptions<double> { Seed = 3 }, preprocessingPipeline: steps);
+        var (x, shifted, gap) = (new Matrix<double>(20, 2), new Matrix<double>(20, 2), new Matrix<double>(20, 2));
+        var y = new Vector<double>(20);
+        for (int i = 0; i < 20; i++)
+        {
+            x[i, 0] = i;
+            shifted[i, 0] = gap[i, 0] = 50 + 7 * i;
+            x[i, 1] = shifted[i, 1] = gap[i, 1] = i % 3;
+            y[i] = 2 * i + 1;
+        }
+
+        gap[3, 0] = double.NaN;
+        using var model = New(Steps());
+        model.Train(x, y);
+        double[] before = model.Predict(x).ToArray();
+        Assert.True(before.Distinct().Count() > 1);
+        Assert.Throws<ArgumentException>(() => model.Train(gap, y));
+        Assert.Equal(before, model.Predict(x).ToArray());
+
+        using var other = New(Steps());
+        other.Train(shifted, y);
+        other.Deserialize(model.Serialize());
+        Assert.Equal(before, other.Predict(x).ToArray());
+        using var copy = other.DeepCopy();
+        Assert.Equal(before, copy.Predict(x).ToArray());
+
+        // A model without a pipeline, loaded into one that was fitted with a pipeline.
+        using var plain = New(null);
+        plain.Train(x, y);
+        other.Deserialize(plain.Serialize());
+        Assert.Equal(plain.Predict(x).ToArray(), other.Predict(x).ToArray());
     }
 
     /// <summary>With fewer rows than folds each row is its own fold; none is empty.</summary>
