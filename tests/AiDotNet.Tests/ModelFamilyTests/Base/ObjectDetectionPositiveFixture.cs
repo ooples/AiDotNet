@@ -451,13 +451,14 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
         // Zero RPN logits/deltas and per-level NMS leave 275 fixed proposals. Public Predict
         // concatenates final [N,3] logits, the deltas ([N,12] per class for Faster R-CNN, class-agnostic
         // [N,4] for Cascade R-CNN's stages), [N,4] proposals, optional earlier cascade heads, then
-        // 1023*2 objectness and 1023*4 RPN regression values. N is the fixed proposal cap: the 275 real
-        // rows come first and the rest are all-zero padding, so the layout never depends on the scores.
-        // Faster R-CNN follows torchvision: one objectness logit per anchor, and anchors rounded to whole pixels around
-        // the cells' corners, of which 252 stay (counted with torchvision's own anchors, clipping and IoU).
+        // 1023 objectness logits, one per anchor (as in torchvision and detectron2's StandardRPNHead), and 1023*4 RPN
+        // regression values. N is the fixed proposal cap: the 275 real rows come first and the rest are all-zero
+        // padding, so the layout never depends on the scores.
+        // Faster R-CNN follows torchvision's anchors, rounded to whole pixels around the cells' corners, of which 252
+        // stay (counted with torchvision's own anchors, clipping and IoU).
         bool torchvision = profile == HeadProfile.FasterRcnn;
         int proposals = torchvision ? 252 : 275;
-        int rpnValues = 1023 * (torchvision ? 5 : 6);
+        int rpnValues = 1023 * (1 + 4);
         int rows = FasterRCNN<T>.PostNmsTopK;
         int stageCount = profile == HeadProfile.CascadeRcnn ? 3 : 1;
         int deltaWidth = profile == HeadProfile.CascadeRcnn ? 4 : 12;
