@@ -1,6 +1,8 @@
 using System;
 using System.Linq;
+using AiDotNet.Enums;
 using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Tabular;
 using AiDotNet.Tensors.Engines;
@@ -172,6 +174,51 @@ public class TabularPaperDefaultsTests
         for (int step = 0; step < 5; step++) model.TrainStep(x, targets, 0.01);
         model.SetTrainingMode(false);
         AssertBatchIndependent(model.PredictProbabilities, x, 5);
+    }
+
+    /// <summary>
+    /// The authors' code only limits each gradient value to 2000 and the paper names no clipping, so by default the norm is
+    /// not clipped. A file keeps the norm it names, except that finance TabNet clipped at 1 while its files named 2.
+    /// </summary>
+    [Fact]
+    public void TabNet_DoesNotClipByDefault_AndAFileKeepsItsNorm()
+    {
+        Assert.Equal(0.0, new TabNetOptions<double>().MaxGradNorm);
+
+        NeuralNetworkArchitecture<double> Architecture() => new(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 4, outputSize: 1);
+        TabNetNetwork<double> Network(TabNetOptions<double> options) => new(Architecture(), options);
+        using var plain = Network(new TabNetOptions<double> { NumFeatures = 4 });
+        Assert.Equal(0.0, plain.MaxGradNormValue);
+        using var clipped = Network(new TabNetOptions<double> { NumFeatures = 4, MaxGradNorm = 2.0 });
+        plain.Deserialize(clipped.Serialize());
+        Assert.Equal(2.0, plain.MaxGradNormValue);
+
+        double FinanceNormAfterLoading(double saved, bool older)
+        {
+            using var from = new AiDotNet.Finance.Risk.TabNet<double>(
+                Architecture(), new TabNetOptions<double> { NumFeatures = 4, MaxGradNorm = saved });
+            byte[] file = from.Serialize();
+            if (older) RenameEntry(file, "TabNet.$clippingNorm");
+            using var to = new AiDotNet.Finance.Risk.TabNet<double>(Architecture(), new TabNetOptions<double> { NumFeatures = 4 });
+            to.Deserialize(file);
+            return Assert.IsType<TabNetOptions<double>>(to.GetOptions()).MaxGradNorm;
+        }
+
+        Assert.Equal(1.0, FinanceNormAfterLoading(2.0, older: true));
+        Assert.Equal(5.0, FinanceNormAfterLoading(5.0, older: true));
+        Assert.Equal(2.0, FinanceNormAfterLoading(2.0, older: false));
+        Assert.Equal(0.0, FinanceNormAfterLoading(0.0, older: false));
+    }
+
+    // Files from before the entry was declared hold none of that name.
+    private static void RenameEntry(byte[] file, string name)
+    {
+        byte[] wanted = System.Text.Encoding.UTF8.GetBytes(name);
+        int at = file.AsSpan().IndexOf(wanted);
+        Assert.True(at >= 0, $"The file holds no entry '{name}'.");
+        file[at] = (byte)'_';
+        Assert.Equal(-1, file.AsSpan().IndexOf(wanted));
     }
 
     /// <summary>

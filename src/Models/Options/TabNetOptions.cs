@@ -41,12 +41,17 @@ public class TabNetOptions<T> : RiskModelOptions<T>
     /// <summary>
     /// Initializes a new instance with TabNet's published defaults.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>MaxGradNorm</c> starts at 0, which means no clipping. The paper names no clipping, and the authors' code
+    /// (google-research/tabnet, experiment_covertype.py, GRADIENT_THRESH) only limits each gradient value to 2000, which
+    /// training practically never reaches. A common alternative is 1, the default of pytorch-tabnet (clip_value in
+    /// abstract_model.py).
+    /// </para>
+    /// </remarks>
     public TabNetOptions()
     {
-        // TabNet clips at a global norm of 2.0 rather than the library-wide 1.0. This used to live
-        // on a TabNetOptions-specific MaxGradientNorm that nothing read; it is assigned onto the
-        // inherited MaxGradNorm so the published bound actually reaches the training loop.
-        MaxGradNorm = 2.0;
+        MaxGradNorm = 0.0;
     }
 
     /// <summary>
