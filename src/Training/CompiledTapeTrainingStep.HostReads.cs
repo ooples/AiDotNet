@@ -77,3 +77,45 @@ internal sealed class RefusedTraceUndo<T> : IDisposable
 
     public void Dispose() => _draws.Dispose();
 }
+
+/// <summary>
+/// <see cref="RefusedTraceUndo{T}"/> for an accumulated step, whose micro-batches all run again when one of them is refused.
+/// </summary>
+internal sealed class RefusedGroupUndo<T>
+{
+    private readonly (Tensor<T> Live, Tensor<T> Saved)[] _state;
+    private readonly CompiledStepRandom<T>.CaptureScope _taken;
+
+    internal RefusedGroupUndo(Func<IReadOnlyList<Tensor<T>>> state, Tensor<T>[] trained)
+    {
+        _state = FusedTrainingSession<T>.Capture(
+            FusedTrainingSession<T>.LiveStepState(Array.Empty<Interfaces.ITrainableLayer<T>>(), state, trained));
+        _taken = CompiledStepRandom<T>.CaptureDraws();
+        _taken.Dispose();
+    }
+
+    /// <summary>Keeps what one micro-batch draws until the scope is disposed.</summary>
+    internal IDisposable MicroBatch() => new MicroBatchScope(_taken);
+
+    /// <summary>Puts the running buffers back, and returns the draws of all micro-batches for the eager step to replay.</summary>
+    internal CompiledStepRandom<T>.CaptureScope Undo()
+    {
+        if (_state.Length > 0) FusedTrainingSession<T>.RestoreTrainedTensors(_state);
+        return _taken;
+    }
+
+    private sealed class MicroBatchScope(CompiledStepRandom<T>.CaptureScope taken) : IDisposable
+    {
+        private readonly CompiledStepRandom<T>.CaptureScope _draws = CompiledStepRandom<T>.CaptureDraws();
+
+        public void Dispose()
+        {
+            _draws.Dispose();
+            // Copied now: the next micro-batch refills the same tensors.
+            using var noArena = Tensors.Helpers.TensorArena.Suspend();
+            var copy = _draws.Detached();
+            taken.Draws.AddRange(copy.Draws);
+            taken.Counters.AddRange(copy.Counters);
+        }
+    }
+}

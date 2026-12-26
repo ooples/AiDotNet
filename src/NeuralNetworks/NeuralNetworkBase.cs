@@ -8993,12 +8993,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 k => DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(preparedMicroBatches[k].Target, loss));
             // That share is evaluated on the host (its whole-batch normalizers and per-image draws); a compiled plan
             // would replay the first micro-batch's.
+            Training.CompiledStepRandom<T>.CaptureScope? refusedDraws = null;
             if (AccumulatingBatch is null
-                && TryTrainAccumulatedCompiled(preparedMicroBatches, loss, selectedParameters, resolvedOptimizer))
+                && TryTrainAccumulatedCompiled(preparedMicroBatches, loss, selectedParameters, resolvedOptimizer, out refusedDraws))
             {
                 DropGpuActivationCacheForEagerStep();
                 return;
             }
+
+            using var sameDraws = refusedDraws is null ? null : Training.CompiledStepRandom<T>.ReplayDraws(refusedDraws);
 
             using var eagerStep = Training.EagerTrainingLog.Step(LastCompiledAccumulationMiss);
 

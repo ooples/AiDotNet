@@ -51,7 +51,7 @@ public abstract partial class NeuralNetworkBase<T>
 
     /// <summary>
     /// Runs an accumulated step with compiled per-micro-batch forward/backward when the configuration allows it, and
-    /// returns false (having changed nothing) when it does not, so the caller runs the eager tape path. Distributed ranks replay
+    /// returns false (with <paramref name="refusedDraws"/> to replay when a trace was refused) when it does not, so the caller runs the eager tape path. Distributed ranks replay
     /// locally, then reduce their token-weighted gradients with the same coordinator as eager ranks. T = float
     /// and T = double both compile: the gradient plan uses no fused optimizer kernel, so it carries no float-only
     /// restriction. Mixed precision (FP16/BF16, float only) compiles under the GPU engine's matmul autocast, the
@@ -63,8 +63,10 @@ public abstract partial class NeuralNetworkBase<T>
         IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> microBatches,
         LossFunctions.LossFunctionBase<T> loss,
         IReadOnlyList<Tensor<T>> selectedParameters,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer,
+        out Training.CompiledStepRandom<T>.CaptureScope? refusedDraws)
     {
+        refusedDraws = null;
         string? miss = CompiledAccumulationRefusal(selectedParameters);
         LastCompiledAccumulationMiss = miss;
         if (miss is not null) return false;
@@ -99,10 +101,19 @@ public abstract partial class NeuralNetworkBase<T>
 
         var state = default(AccumulationStepState);
         Tensor<T>? lastAlignedTarget = null;
+        // A refused trace sends the whole group to the eager path, so what its micro-batches advance is kept up to the
+        // last one that traces.
+        int lastTrace = -1;
+        var planned = new HashSet<string>(_accumulationPlans.Keys, StringComparer.Ordinal);
+        for (int k = 0; k < microBatches.Count; k++)
+            if (planned.Add(AccumulationPlanKey(planFamily, microBatches[k].Input, microBatches[k].Target))) lastTrace = k;
+        var undo = lastTrace >= 0 ? new Training.RefusedGroupUndo<T>(CollectRegisteredBuffers, parameters) : null;
+        int microBatch = 0;
         try
         {
             foreach (var (input, target) in microBatches)
             {
+                using var draws = microBatch++ <= lastTrace ? undo?.MicroBatch() : null;
                 // Again per micro-batch: a fresh sparse loss learns its class count only on its first forward, so the
                 // preflight above could not check any label then. The first micro-batch's trace initializes the loss;
                 // without this check a later micro-batch replaying the cached plan turned an out-of-range label into
@@ -142,7 +153,9 @@ public abstract partial class NeuralNetworkBase<T>
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            // Nothing has been updated yet (the plan's optimizer is a zero-rate SGD), so the eager path can take the step.
+            // No weight has been updated yet (the plan's optimizer is a zero-rate SGD), so the eager path can take the step,
+            // with the running buffers as they were and the same draws.
+            refusedDraws = undo?.Undo();
             ResetAccumulationPlans(null);
             _compiledAccumulationFailure = "compiled accumulation failed: " + ex.GetType().Name + ": " + ex.Message;
             LastCompiledAccumulationMiss = _compiledAccumulationFailure;
@@ -238,13 +251,16 @@ public abstract partial class NeuralNetworkBase<T>
         return null;
     }
 
+    private static string AccumulationPlanKey(string planFamily, Tensor<T> input, Tensor<T> target)
+        => planFamily + "|" + string.Join(",", input._shape) + "|" + string.Join(",", target._shape);
+
     private AccumulationPlan GetOrCompileAccumulationPlan(
         Tensor<T> input, Tensor<T> target, LossFunctions.LossFunctionBase<T> loss, Tensor<T>[] parameters, string planFamily, bool scaled,
         out bool tracedNow)
     {
         tracedNow = false;
         // The precision family is part of the key: a plan traced under one matmul autocast replays in that precision.
-        string key = planFamily + "|" + string.Join(",", input._shape) + "|" + string.Join(",", target._shape);
+        string key = AccumulationPlanKey(planFamily, input, target);
         if (_accumulationPlans.TryGetValue(key, out var cached)) return cached;
 
         var inputSlot = new Tensor<T>((int[])input._shape.Clone());
