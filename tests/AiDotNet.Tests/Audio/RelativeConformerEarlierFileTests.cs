@@ -25,7 +25,7 @@ public class RelativeConformerEarlierFileTests
     private static object Fixture(string name) => Activator.CreateInstance(
         typeof(RelativeConformerEarlierFileTests).Assembly.GetType($"AiDotNet.Tests.ModelFamilyTests.Generated.{name}Tests", throwOnError: true)!)!;
 
-    private static object Call(object fixture, string name, params object[] arguments)
+    internal static object Call(object fixture, string name, params object[] arguments)
     {
         for (var type = fixture.GetType(); type is not null; type = type.BaseType)
             if (type.GetMethod(name, BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly) is { } method)
@@ -34,20 +34,20 @@ public class RelativeConformerEarlierFileTests
     }
 
     // Runs a check at the numeric type of the model's fixture.
-    private static void Run(string check, string name)
+    internal static void Run(string check, string name, Type? owner = null)
     {
         var fixture = Fixture(name);
         var network = (object)Call(fixture, "CreateNetwork");
         Type? type = network.GetType();
         while (type is not null && !(type.IsGenericType && type.GetGenericTypeDefinition() == typeof(NeuralNetworkBase<>))) type = type.BaseType;
         (network as IDisposable)?.Dispose();
-        typeof(RelativeConformerEarlierFileTests).GetMethod(check, BindingFlags.NonPublic | BindingFlags.Static)!
+        (owner ?? typeof(RelativeConformerEarlierFileTests)).GetMethod(check, BindingFlags.NonPublic | BindingFlags.Static)!
             .MakeGenericMethod(type!.GetGenericArguments()[0]).Invoke(null, new[] { fixture });
     }
 
-    private static NeuralNetworkBase<T> Create<T>(object fixture) => (NeuralNetworkBase<T>)Call(fixture, "CreateNetwork");
+    internal static NeuralNetworkBase<T> Create<T>(object fixture) => (NeuralNetworkBase<T>)Call(fixture, "CreateNetwork");
 
-    private static Tensor<T> Input<T>(object fixture) => (Tensor<T>)Call(fixture, "CreateRandomTensor", (int[])Call(fixture, "get_InputShape"), new Random(5));
+    internal static Tensor<T> Input<T>(object fixture) => (Tensor<T>)Call(fixture, "CreateRandomTensor", (int[])Call(fixture, "get_InputShape"), new Random(5));
 
     // The layer that stood where this one is: the same sizes with rotary positions.
     private static ILayer<T> Earlier<T>(LayerBase<T> layer)
