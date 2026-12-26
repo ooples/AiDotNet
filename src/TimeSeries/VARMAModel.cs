@@ -240,7 +240,8 @@ public partial class VARMAModel<T> : VectorAutoRegressionModel<T>
         // average), keeping the higher likelihood: the estimate statsmodels' VARMAX makes. Hannan-Rissanen is only
         // its starting point; on its own it is a consistent but inefficient estimate, and its forecasts differ.
         // The MA coefficients and covariance are staged until the fit is committed. Above the exact fit's budget
-        // (VarmaMaximumLikelihood.WithinExactBudget) the estimate is null and Hannan-Rissanen stands.
+        // (VarmaMaximumLikelihood.WithinExactBudget) the estimate is null and Hannan-Rissanen stands, pulled inside
+        // the stationary and invertible region when it lies outside.
         var hannanRissanen = new VarmaMaximumLikelihood.Fit
         {
             Intercepts = intercepts,
@@ -276,6 +277,13 @@ public partial class VARMAModel<T> : VectorAutoRegressionModel<T>
             {
                 covariance.SetRow(i, ArimaEstimation.ToVector<T>(Enumerable.Range(0, m).Select(j => exact.Covariance[i, j]).ToArray()));
             }
+        }
+        else
+        {
+            VarmaMaximumLikelihood.Fit admissible = VarmaMaximumLikelihood.Admissible(hannanRissanen, rows, p, q);
+            intercepts = admissible.Intercepts;
+            autoregressive = admissible.Ar;
+            movingAverage = admissible.Ma;
         }
 
         for (int i = 0; i < m; i++) _maCoefficients.SetRow(i, ArimaEstimation.ToVector<T>(movingAverage[i]));
