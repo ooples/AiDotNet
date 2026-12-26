@@ -816,5 +816,58 @@ public class KernelRegressionIntegrationTests
         Assert.Equal(y.Length, rbf.Predict(X).Length);
     }
 
+    /// <summary>
+    /// A kernel's scale comes from the table being fitted: trained on a second table with other units, a model, its copy and
+    /// its loaded file answer as a new model does.
+    /// </summary>
+    [Theory(Timeout = 60000)]
+    [InlineData("gaussian process")]
+    [InlineData("gaussian process, optimized")]
+    [InlineData("kernel ridge")]
+    [InlineData("support vectors")]
+    public async Task TrainingOnAnotherTable_AnswersAsANewModel(string kind)
+    {
+        await Task.Yield();
+        AiDotNet.Interfaces.IFullModel<double, Matrix<double>, Vector<double>> Create() => kind switch
+        {
+            "gaussian process" => new GaussianProcessRegression<double>(),
+            "gaussian process, optimized" => new GaussianProcessRegression<double>(
+                new GaussianProcessRegressionOptions { OptimizeHyperparameters = true, NoiseLevel = 0.01 }),
+            "kernel ridge" => new KernelRidgeRegression<double>(),
+            "support vectors" => new SupportVectorRegression<double>(),
+            _ => throw new ArgumentException($"No model '{kind}'.", nameof(kind)),
+        };
+
+        (Matrix<double> X, Vector<double> Y) Table(double scale)
+        {
+            var x = new Matrix<double>(40, 2);
+            var y = new Vector<double>(40);
+            for (int i = 0; i < 40; i++)
+            {
+                x[i, 0] = scale * Math.Sin(1.7 * i);
+                x[i, 1] = scale * Math.Cos(2.9 * i);
+                y[i] = Math.Sin(x[i, 0] / scale) + (x[i, 1] / scale);
+            }
+
+            return (x, y);
+        }
+
+        var (small, smallY) = Table(0.5);
+        var (large, largeY) = Table(50.0);
+        var fresh = Create();
+        fresh.Train(large, largeY);
+        double[] expected = fresh.Predict(large).ToArray();
+
+        var model = Create();
+        model.Train(small, smallY);
+        var loaded = Create();
+        loaded.Deserialize(model.Serialize());
+        foreach (var trained in new[] { model.DeepCopy(), loaded, model })
+        {
+            trained.Train(large, largeY);
+            Assert.Equal(expected, trained.Predict(large).ToArray());
+        }
+    }
+
     #endregion
 }
