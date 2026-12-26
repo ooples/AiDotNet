@@ -12,7 +12,7 @@ internal static class MegaTtsOptionFixture
 
     internal static bool HandlesVocoder(string option) => option is "HopSize" or "VocoderRates";
     internal static bool HandlesAcoustic(string option) =>
-        option is "DropoutRate" or "LearningRate" or "WeightDecay" or "TrainingSeed" or "WordDurationWeight";
+        option is "DropoutRate" or "LearningRate" or "WeightDecay" or "TrainingSeed" or "WordDurationWeight" or "CodeUsageDecay";
     internal static bool HandlesLanguageModels(string option) => option is "DurationHeads" or "LmHeads";
 
     internal static void Prepare(ModelOptions options, string option)
@@ -107,7 +107,11 @@ internal static class MegaTtsOptionFixture
     {
         SelectStage(model, languageModels);
         var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
-        return OptionSensitivityHarness.Fingerprint(new[] { ops.ToDouble(model.EvaluateTrainingObjective(Sample(model))) });
+        var observed = new List<double> { ops.ToDouble(model.EvaluateTrainingObjective(Sample(model))) };
+        // The average usage decides how far each code is moved to a feature. A used code moves by e^-(10 x codes x share),
+        // which two steps cannot show in the objective, so the average itself is observed.
+        if (model is MegaTTS2<T> second) observed.AddRange(second.Network.Quantizer.Usage);
+        return OptionSensitivityHarness.Fingerprint(observed);
     }
 
     internal static void Train<T>(TtsModelBase<T> model, bool languageModels, int steps)

@@ -1346,34 +1346,17 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
                 "timeEmbed where B matches the feature map's batch size.");
         }
 
-        // Split projection into scale and shift. When condVec is 1D, we
-        // broadcast the single [channels*2] vector across all batches. When
-        // 2D, we split per-batch.
-        var scaleData = new T[batchSize * channels];
-        var shiftData = new T[batchSize * channels];
-        var condSpan = condVec.AsSpan();
-        for (int b = 0; b < batchSize; b++)
-        {
-            // When condVec is 1D, all batches read from the same [channels*2]
-            // block at offset 0. When 2D, batch b reads from offset b*(channels*2).
-            int srcBase = condIsBatched ? b * channels * 2 : 0;
-            int dstBase = b * channels;
-            for (int c = 0; c < channels; c++)
-            {
-                scaleData[dstBase + c] = condSpan[srcBase + c];
-                shiftData[dstBase + c] = condSpan[srcBase + channels + c];
-            }
-        }
-
-        // Reshape scale/shift to broadcast over spatial (+ temporal) dims.
-        // Image: x is [B, C, H, W] → scale/shift [B, C, 1, 1]
-        // Video: x is [B, C, F, H, W] → scale/shift [B, C, 1, 1, 1]
+        // Split the projection into scale and shift, broadcast over the spatial (and temporal) dims:
+        // image x [B, C, H, W] → [B, C, 1, 1], video x [B, C, F, H, W] → [B, C, 1, 1, 1]. A 1D projection is one row
+        // shared by the batch. Engine ops keep both on the tape and in the compiled plan; a host copy left the
+        // projection without a gradient and trained every later batch at the first one's timesteps.
+        int rows = condIsBatched ? batchSize : 1;
         int[] broadcastShape = isVideo
-            ? new[] { batchSize, channels, 1, 1, 1 }
-            : new[] { batchSize, channels, 1, 1 };
-
-        var scaleTensor = new Tensor<T>(scaleData, broadcastShape);
-        var shiftTensor = new Tensor<T>(shiftData, broadcastShape);
+            ? new[] { rows, channels, 1, 1, 1 }
+            : new[] { rows, channels, 1, 1 };
+        var condRows = Engine.Reshape(condVec, new[] { rows, expectedCondWidth });
+        var scaleTensor = Engine.Reshape(Engine.TensorNarrow(condRows, 1, 0, channels), broadcastShape);
+        var shiftTensor = Engine.Reshape(Engine.TensorNarrow(condRows, 1, channels, channels), broadcastShape);
 
         // x = x * (1 + scale) + shift
         var onePlusScale = Engine.TensorAdd(

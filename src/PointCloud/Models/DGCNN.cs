@@ -423,6 +423,9 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
     }
 
     /// <inheritdoc />
+    private protected override double? DefaultBaseOptimizerLearningRate => _options.LearningRate;
+
+    /// <inheritdoc />
     public override bool SupportsTraining => true;
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
