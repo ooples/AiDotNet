@@ -322,6 +322,15 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
 
     #region NeuralNetworkBase Overrides
 
+    // Files of earlier releases also list the layers of Layers under these names, without a copy of their weights. Forward runs
+    // the layers of such a file from Layers.
+    private protected override bool IsUnusedSavedLayerGroup(string stableId)
+        => stableId is "AiDotNet.Finance.Forecasting.Foundation.TS2Vec<T>::_inputProjection"
+            or "AiDotNet.Finance.Forecasting.Foundation.TS2Vec<T>::_encoderLayers"
+            or "AiDotNet.Finance.Forecasting.Foundation.TS2Vec<T>::_outputProjection"
+            or "AiDotNet.Finance.Forecasting.Foundation.TS2Vec<T>::_forecastHead"
+            || base.IsUnusedSavedLayerGroup(stableId);
+
     /// <inheritdoc/>
     public override bool SupportsTraining => _useNativeMode;
 

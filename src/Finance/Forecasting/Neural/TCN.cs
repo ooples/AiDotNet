@@ -407,6 +407,12 @@ public partial class TCN<T> : ForecastingModelBase<T>
 
     #region NeuralNetworkBase Overrides
 
+    // Files of earlier releases also list the layers of Layers under these names, without a copy of their weights. Forward runs
+    // the layers of such a file from Layers.
+    private protected override bool IsUnusedSavedLayerGroup(string stableId)
+        => stableId is "AiDotNet.Finance.Forecasting.Neural.TCN<T>::_tcnBlocks"
+            || base.IsUnusedSavedLayerGroup(stableId);
+
     /// <inheritdoc/>
     public override bool SupportsTraining => _useNativeMode;
 

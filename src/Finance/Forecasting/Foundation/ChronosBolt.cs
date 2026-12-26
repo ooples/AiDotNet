@@ -295,6 +295,15 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>, ITrainin
 
     #region NeuralNetworkBase Overrides
 
+    // Files of earlier releases also list the layers of Layers under these names. Reading past them lets the layout version
+    // above refuse such a file with its own message.
+    private protected override bool IsUnusedSavedLayerGroup(string stableId)
+        => stableId is "AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T>::_patchEmbedding"
+            or "AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T>::_encoderLayers"
+            or "AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T>::_decoderLayers"
+            or "AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T>::_quantileHead"
+            || base.IsUnusedSavedLayerGroup(stableId);
+
     /// <inheritdoc/>
     public override bool SupportsTraining => _useNativeMode;
 
