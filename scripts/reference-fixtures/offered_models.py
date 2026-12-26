@@ -272,24 +272,38 @@ def clusterings(x):
     from sklearn.mixture import GaussianMixture
     d = np.sqrt(((x[:, None] - x[None]) ** 2).sum(-1))
 
-    def medoid_loss(seed, k):
-        return float(min(kmedoids.pam(d, k, init="random", max_iter=300, random_state=100 * seed + r).loss for r in range(10)))
+    def clarans(seed, k=5, starts=2):
+        """Ng & Han (1994): swaps of one random medoid with one random other row, until maxneighbor of them in a row do not help."""
+        rng = np.random.default_rng(seed)
+        n = len(x)
+        most = max(250, int(0.0125 * k * (n - k)))
+        best = np.inf
+        for _ in range(starts):
+            medoids = rng.choice(n, k, replace=False)
+            cost, failures = d[:, medoids].min(1).sum(), 0
+            while failures < most:
+                other = medoids.copy()
+                other[rng.integers(k)] = rng.choice(np.setdiff1d(np.arange(n), medoids))
+                changed = d[:, other].min(1).sum()
+                if changed < cost:
+                    medoids, cost, failures = other, changed, 0
+                else:
+                    failures += 1
+            best = min(best, cost)
+        return float(best)
 
     def bisecting(seed, strategy, starts):
         m = skc.BisectingKMeans(8, n_init=starts, bisecting_strategy=strategy, random_state=seed).fit(x)
         return inertia(x, m.labels_)
 
-    yield "KMeans", "sklearn KMeans(8, n_init=10)", lambda s: float(skc.KMeans(8, n_init=10, random_state=s).fit(x).inertia_)
-    yield "KMeans sklearn default", "sklearn KMeans(8), n_init='auto'", lambda s: float(skc.KMeans(8, random_state=s).fit(x).inertia_)
-    yield "MiniBatchKMeans", "sklearn MiniBatchKMeans(8, n_init=10)", \
-        lambda s: inertia(x, skc.MiniBatchKMeans(8, n_init=10, random_state=s).fit(x).labels_)
+    yield "KMeans", "sklearn KMeans(8)", lambda s: float(skc.KMeans(8, random_state=s).fit(x).inertia_)
+    yield "KMeans 10 starts", "sklearn KMeans(8, n_init=10)", lambda s: float(skc.KMeans(8, n_init=10, random_state=s).fit(x).inertia_)
+    yield "MiniBatchKMeans", "sklearn MiniBatchKMeans(8)", lambda s: inertia(x, skc.MiniBatchKMeans(8, random_state=s).fit(x).labels_)
     yield "BisectingKMeans", "sklearn BisectingKMeans(8, n_init=5, largest_cluster)", lambda s: bisecting(s, "largest_cluster", 5)
-    yield "BisectingKMeans sklearn default", "sklearn BisectingKMeans(8), biggest_inertia", lambda s: bisecting(s, "biggest_inertia", 1)
-    yield "KMedoids", "kmedoids.pam(8), best of 10 starts", lambda s: medoid_loss(s, 8)
-    yield "CLARANS", "kmedoids.pam(5), best of 2 random starts", \
-        lambda s: float(min(kmedoids.pam(d, 5, init="random", max_iter=300, random_state=100 * s + r).loss for r in range(2)))
-    yield "FuzzyCMeans", "skfuzzy.cmeans(3, m=2), best of 10 starts", \
-        lambda s: float(min(skfuzzy.cmeans(x.T, 3, 2.0, error=1e-4, maxiter=300, seed=100 * s + r)[4][-1] for r in range(10)))
+    yield "KMedoids", "kmedoids.pam(8), BUILD", lambda s: float(kmedoids.pam(d, 8, init="build", max_iter=300).loss)
+    yield "CLARANS", "Ng & Han (1994), 5 clusters, numlocal 2", clarans
+    yield "FuzzyCMeans", "skfuzzy.cmeans(3, m=2)", \
+        lambda s: float(skfuzzy.cmeans(x.T, 3, 2.0, error=1e-4, maxiter=300, seed=s)[4][-1])
     yield "GaussianMixtureModel", "sklearn GaussianMixture(2), minus the log likelihood per row", \
         lambda s: -float(GaussianMixture(2, random_state=s).fit(x).score(x))
 
@@ -303,14 +317,49 @@ def exact_clusterings(x):
 
 
 def row_groups(x):
-    """KMeans for 2 to 8 groups and the number of groups with the best silhouette."""
+    """KMeans for 2 to 8 groups, and the number of groups with the best silhouette; with 10 starts, and the best of 200 as the optimum."""
     from sklearn.cluster import KMeans
     from sklearn.metrics import silhouette_score
-    fits = {k: min((KMeans(k, n_init=10, random_state=s).fit(x) for s in range(20)), key=lambda m: m.inertia_) for k in range(2, 9)}
+    runs = {k: [KMeans(k, n_init=10, random_state=s).fit(x) for s in range(20)] for k in range(2, 9)}
+    fits = {k: min(models, key=lambda m: m.inertia_) for k, models in runs.items()}
     scores = {k: float(silhouette_score(x, m.labels_)) for k, m in fits.items()}
     best = max(scores, key=scores.get)
     return {"inertia": [float(fits[k].inertia_) for k in range(2, 9)], "silhouette": [scores[k] for k in range(2, 9)],
+            "worst": [float(max(m.inertia_ for m in runs[k])) for k in range(2, 9)],
             "best": best, "labels": fits[best].labels_.tolist()}
+
+
+def cluster(result):
+    result["clusterings"] = {}
+    for name, data in clustering_data().items():
+        cases = {}
+        for key, reference, run in clusterings(data):
+            values = [run(s) for s in range(SEEDS)]
+            cases[key] = {"reference": reference, "seeds": SEEDS, "mean": float(np.mean(values)), "sd": float(np.std(values, ddof=1)),
+                          "best": min(values)}
+            print(name, key, cases[key], file=sys.stderr, flush=True)
+        exact = {key: np.asarray(labels).tolist() for key, labels in exact_clusterings(data)}
+        result["clusterings"][name] = {"columns": data.shape[1], "rows": rounded(data), "objectives": cases, "labels": exact,
+                                       "groups": row_groups(data)}
+
+
+def neural(result):
+    """Areas under the ROC curve of the networks in neural_detectors.py on the training rows, one per seed (needs torch)."""
+    from sklearn.metrics import roc_auc_score
+    sys.path.insert(0, HERE)
+    import neural_detectors
+    x, q, truth = detector_data()
+    result["neural"] = {}
+    for name, fit, seeds in (("DeepSVDDDetector", neural_detectors.deep_svdd, 20), ("DAGMMDetector", neural_detectors.dagmm, 8)):
+        areas = [float(roc_auc_score(truth, fit(x, q, seed)[0])) for seed in range(seeds)]
+        result["neural"][name] = areas
+        print(name, areas, file=sys.stderr, flush=True)
+
+
+def save(result):
+    with open(OUTPUT, "w", encoding="utf-8", newline="\n") as handle:
+        json.dump(result, handle, separators=(",", ":"))
+        handle.write("\n")
 
 
 def main():
@@ -320,7 +369,7 @@ def main():
     from sklearn.metrics import roc_auc_score
     x, q, truth = detector_data()
     result = {"generator": "scripts/reference-fixtures/offered_models.py", "versions": installed, "columns": x.shape[1],
-              "train": rounded(x), "query": rounded(q), "detectors": {}, "forests": {}, "clusterings": {}, "groups": {}}
+              "train": rounded(x), "query": rounded(q), "detectors": {}, "forests": {}, "clusterings": {}}
     for name, (train, query), threshold in deterministic(x, q):
         limit = threshold(train) if callable(threshold) else threshold
         result["detectors"][name] = {"threshold": limit, "train": rounded(train), "query": rounded(query)}
@@ -336,22 +385,17 @@ def main():
         values = np.column_stack([np.array(runs), limits])
         result["forests"][name] = {"seeds": seeds, "mean": rounded(values.mean(0)), "sd": rounded(values.std(0, ddof=1))}
         print(f"{name:28s} AUC {np.mean(area):.4f} +- {np.std(area):.4f}", file=sys.stderr, flush=True)
-    for name, data in clustering_data().items():
-        cases = {}
-        for key, reference, run in clusterings(data):
-            values = [run(s) for s in range(SEEDS)]
-            cases[key] = {"reference": reference, "p5": float(np.percentile(values, 5)), "median": float(np.median(values)),
-                          "p95": float(np.percentile(values, 95)), "best": min(values)}
-            print(name, key, cases[key], file=sys.stderr, flush=True)
-        exact = {key: np.asarray(labels).tolist() for key, labels in exact_clusterings(data)}
-        result["clusterings"][name] = {"columns": data.shape[1], "rows": rounded(data), "objectives": cases, "labels": exact,
-                                       "groups": row_groups(data)}
-        print(name, "groups", result["clusterings"][name]["groups"]["best"], file=sys.stderr, flush=True)
-    del result["groups"]
-    with open(OUTPUT, "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(result, handle, separators=(",", ":"))
-        handle.write("\n")
+    cluster(result)
+    neural(result)
+    save(result)
 
 
 if __name__ == "__main__":
-    main()
+    # "clusterings" or "neural" renews only that part
+    if len(sys.argv) > 1:
+        with open(OUTPUT, encoding="utf-8") as existing:
+            kept = json.load(existing)
+        {"clusterings": cluster, "neural": neural}[sys.argv[1]](kept)
+        save(kept)
+    else:
+        main()
