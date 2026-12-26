@@ -189,15 +189,27 @@ public partial class MultiOutputClassifier<T> : MetaClassifierBase<T>
             throw new InvalidOperationException("Model has not been trained.");
         }
 
-        // Every output answers what its own classifier answers, as in scikit-learn. A chance of exactly 0.5 goes to the first
-        // class there, so a limit of 0.5 on the chances would give another answer.
+        var half = NumOps.FromDouble(0.5);
         var predictions = new Vector<T>[NumClasses];
+
+        // Predict for each output independently
         for (int c = 0; c < NumClasses; c++)
         {
-            var labels = _classifiers[c].Predict(input);
-            predictions[c] = labels.Length == 0
-                ? new Vector<T>(0)
-                : Engine.TensorEquals(labels.AsTensor(), NumOps.One).ToVector();
+            // Try to get probabilities first, fall back to using predictions directly
+            if (ClassifierProbabilities.Of<T>(_classifiers[c]) is { } probClassifier)
+            {
+                // Use probability of positive class (column 1 for binary classifiers)
+                var probs = probClassifier.PredictProbabilities(input);
+                predictions[c] = AtLeast(PositiveClassProbability.Extract(_classifiers[c], probs), half);
+            }
+            else
+            {
+                // Fall back to using class predictions (assumes binary 0/1 labels)
+                var labelPreds = _classifiers[c].Predict(input);
+                predictions[c] = labelPreds.Length == 0
+                    ? new Vector<T>(0)
+                    : Engine.TensorEquals(labelPreds.AsTensor(), NumOps.One).ToVector();
+            }
         }
 
         return NumClasses == 0 ? new Matrix<T>(input.Rows, 0) : StackColumns(predictions);

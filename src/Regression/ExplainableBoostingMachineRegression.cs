@@ -140,6 +140,8 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
 
     private protected override bool AcceptsMissingFeatures => true;
 
+    private protected override bool AcceptsNoFeatures => true;
+
     /// <inheritdoc/>
     /// <remarks>
     /// Opt-in soft shape functions, after NODE-GAM (Chang, Caruana and Goldenberg, ICLR 2022): with

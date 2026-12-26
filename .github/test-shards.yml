@@ -1795,8 +1795,6 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.RiskModelsReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.TradingAgentsKnownBestPolicyTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.TradingAgentsReferenceTests.|
-      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.HarRvReferenceTests.|
-      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.BlackLittermanNeuralReferenceTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Finance.ForecasterTimeSeriesViewTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Finance.DeepARTimeSeriesViewTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Finance.ForecasterFinalFitTests.|
