@@ -644,10 +644,10 @@ internal static class OptionSensitivityFixtureSetup
             // feeds ready-made patches. The ResNet's global average pooling takes any patch length.
             return OptionSensitivityHarness.Fingerprint(events.GetEventProbabilities(LongWaveform<T>())
                 .Select(AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble));
-        if (network is AiDotNet.Audio.Emotion.SpeechEmotionRecognizer<T> emotions
+        if (network is AiDotNet.Audio.Emotion.SpeechEmotionRecognizer<T> speechEmotion
             && option is "SampleRate" or "NumMels" or "NFft" or "HopLength")
             // The log-mel front end acts on recordings; the fixture feeds ready-made mel pictures, which bypass it.
-            return OptionSensitivityHarness.Fingerprint(emotions.GetEmotionProbabilities(Waveform<T>(16000)).Values
+            return OptionSensitivityHarness.Fingerprint(speechEmotion.GetEmotionProbabilities(Waveform<T>(16000)).Values
                 .Select(AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble));
         if (network is AiDotNet.TextToSpeech.StyleEmotion.StyleTTS<T> styleMel
             && option is "WindowLength" or "SampleRate" or "HopSize" or "FftSize")
