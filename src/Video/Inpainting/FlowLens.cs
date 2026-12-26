@@ -190,7 +190,10 @@ public partial class FlowLens<T> : VideoInpaintingBase<T>, ITrainingObjectivePro
     private protected override bool UsesSignedFrames => true;
 
     /// <inheritdoc />
-    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
+    private protected override bool TrainsOnNetworkScale => true;
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => ToNetworkScale(target);
 
     // UpdateParameters restated the base verbatim; ModelBase routes it to SetParameters.
 

@@ -539,6 +539,61 @@ public class VideoMemoryAndInpaintingRegressionTests
         Assert.InRange(Convert.ToDouble(model.GetLastLoss()), 0.0, 2.0);
     }
 
+    [Theory]
+    [InlineData("E2FGVI", false)]
+    [InlineData("E2FGVI", true)]
+    [InlineData("ProPainter", false)]
+    [InlineData("ProPainter", true)]
+    [InlineData("STTN", false)]
+    [InlineData("STTN", true)]
+    [InlineData("FuseFormer", false)]
+    [InlineData("FuseFormer", true)]
+    [InlineData("FlowLens", false)]
+    [InlineData("FlowLens", true)]
+    public void InpaintingNetworks_CompareWithTheSignedTarget_OnTheScaleOfThePair(string name, bool darkTarget)
+    {
+        // With all weights at zero the tanh output is zero, so the loss follows from the target alone. A target without
+        // a value above 1 was taken for a [0, 1] one although its input holds pixels.
+        var (model, input, target) = PixelCase(name);
+        using var owned = model;
+        if (darkTarget)
+        {
+            target = target.Clone();
+            for (int i = 0; i < target.Length; i++) target[i] = i % 2;
+        }
+
+        model.SetParameters(new Vector<float>(model.GetParameters().Length));
+        Assert.All(model.ForwardForTraining(input).ToArray(), v => Assert.Equal(0f, v));
+        model.Train(input, target);
+
+        double LossOfZeroAgainst(Func<float, float> scale) => Convert.ToDouble(model.DefaultLossFunction.CalculateLoss(
+            new Vector<float>(target.Length), new Vector<float>(target.ToArray().Select(scale).ToArray())));
+        double signed = LossOfZeroAgainst(v => 2f * v / 255f - 1f);
+        double unsigned = LossOfZeroAgainst(v => v / 255f);
+        Assert.True(Math.Abs(signed - unsigned) > 0.01, $"{signed} and {unsigned} do not tell the scales apart");
+        Assert.Equal(signed, Convert.ToDouble(model.GetLastLoss()), 4);
+    }
+
+    [Theory]
+    [InlineData("E2FGVI")]
+    [InlineData("ProPainter")]
+    [InlineData("STTN")]
+    [InlineData("FuseFormer")]
+    [InlineData("FlowLens")]
+    public void InpaintingNetworks_TakeDarkFramesForPixels_WhenTheTargetHoldsPixels(string name)
+    {
+        var (model, input, target) = PixelCase(name);
+        using var owned = model;
+        input = input.Clone();
+        for (int i = 0; i < input.Length; i++) input[i] = 1f;
+        _ = model.GetParameters(); // Resolves the layer shapes with a pass over black frames, which is not to be traced.
+
+        using var trace = new AiDotNet.NeuralNetworks.Graph.LayerForwardObserver<float>();
+        model.Train(input, target);
+
+        Assert.Equal(2.0 / 255.0 - 1.0, trace.Calls[0].Input.ToArray().Min(), 3);
+    }
+
     [Fact]
     public void E2FGVI_DoesNotSeeTheContentOfTheHole()
     {

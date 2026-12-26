@@ -365,6 +365,20 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
     /// </summary>
     private protected virtual bool UsesSignedFrames => false;
 
+    /// <summary>Whether the loss compares output and target on the network's scale instead of in pixels.</summary>
+    private protected virtual bool TrainsOnNetworkScale => false;
+
+    /// <summary>
+    /// Chooses one pixel scale for the whole pair, so a dark target of [0, 255] frames is not taken for a [0, 1] one, nor
+    /// dark frames with a bright target. The input is returned in [0, 1], which the forward pass leaves as it is.
+    /// </summary>
+    private protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingFrames(Tensor<T> input, Tensor<T> target)
+    {
+        if (!TrainsOnNetworkScale) return base.PrepareTrainingFrames(input, target);
+        ChooseFrameScale([input, target]);
+        return (ToUnitScale(input), PrepareTrainingTarget(target));
+    }
+
     /// <summary>
     /// Puts frames on the network's scale, by the pixel scale chosen last; <see cref="DenormalizeInpaintFrames"/> is
     /// the inverse. Blank a hole after this call: zero is black before it and mid-gray after it.

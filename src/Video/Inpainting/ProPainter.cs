@@ -283,7 +283,10 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>, ITrainingObjectiveP
     private protected override bool UsesSignedFrames => true;
 
     /// <inheritdoc />
-    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
+    private protected override bool TrainsOnNetworkScale => true;
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => ToNetworkScale(target);
 
     // Prediction without a mask has no hole to fill: it reconstructs the whole frame.
     private Tensor<T> RunReconstruction(Tensor<T> input)
