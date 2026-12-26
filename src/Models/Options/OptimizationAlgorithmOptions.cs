@@ -395,9 +395,7 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
     /// the optimization process complete. When the change in the objective function between iterations
     /// becomes smaller than this value, the algorithm will stop, assuming it has converged to a solution.
     /// When the score is the validation loss, the default for neural networks, the change is measured relative to the
-    /// loss, so the scale of the targets does not matter. Any other score, such as accuracy, can stay the same for some
-    /// iterations while the model still learns, so an unchanged one counts towards <see cref="EarlyStoppingPatience"/>
-    /// instead of ending the run.
+    /// loss, so the scale of the targets does not matter.
     /// Gradient-based optimizers ignore it when <see cref="UseEarlyStopping"/> is false.
     /// </para>
     /// <para><b>For Beginners:</b> Think of tolerance as the precision level of your answer. A smaller value
@@ -586,7 +584,7 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
     /// </summary>
     /// <value>
     /// The fitness calculator implementation. By default a neural network is scored by the validation loss of the loss
-    /// function it trains on, a classifier by the share of labels it gets right, and any other model by R-squared.
+    /// function it trains on, and any other model by R-squared.
     /// </value>
     /// <remarks>
     /// <para>
