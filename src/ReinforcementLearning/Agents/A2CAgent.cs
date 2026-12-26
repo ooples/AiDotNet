@@ -170,7 +170,8 @@ public partial class A2CAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
             layers: layers);
 
         return new NeuralNetwork<T>(architecture,
-            optimizer: CreateNetworkOptimizer(_a2cOptions.ValueLearningRate),
+            // openai/baselines ea25b9e, a2c/a2c.py: max_grad_norm=0.5. A2C has no paper of its own; that code introduced it.
+            optimizer: CreateNetworkOptimizer(_a2cOptions.ValueLearningRate, 0.5),
             lossFunction: _a2cOptions.ValueLossFunction,
             options: new NeuralNetworkDefaultOptions { Seed = _a2cOptions.Seed is int seed ? unchecked(seed + 1) : null });
     }

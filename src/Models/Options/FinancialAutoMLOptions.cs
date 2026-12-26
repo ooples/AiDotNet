@@ -37,9 +37,9 @@ public class FinancialAutoMLOptions<T> : ModelOptions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> You provide the architecture so the library does not
-    /// expose internal design details. AutoML will reuse this architecture
-    /// across candidate finance models.
+    /// <b>For Beginners:</b> This states the shape of your data, and AutoML uses it for every
+    /// candidate finance model. Leave it out and each search takes the shape from its data:
+    /// [samples, time steps, features] for forecasting, [samples, features] for risk.
     /// </para>
     /// </remarks>
     public NeuralNetworkArchitecture<T>? Architecture { get; set; }

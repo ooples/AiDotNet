@@ -27,15 +27,16 @@ namespace AiDotNet.Finance.AutoML;
 /// </remarks>
 internal sealed class FinancialModelFactory<T>
 {
-    private readonly NeuralNetworkArchitecture<T> _architecture;
+    // What the risk candidates are built from: a row of features. Null when the samples are windows instead.
+    private NeuralNetworkArchitecture<T>? _rowArchitecture;
 
     // What every forecasting candidate is built from: the given architecture when it states a time x features
     // grid, otherwise a grid of InputSize time steps by one feature. The candidates read a flat InputSize two ways
     // (PatchTST, iTransformer and N-BEATS as the window, DeepAR and TFT as the feature count), and one search
     // feeds them all the same tensors, so they must all see the same [batch, time steps, features] layout.
-    private readonly NeuralNetworkArchitecture<T> _sequenceArchitecture;
-    private readonly int _sequenceLength;
-    private readonly int _sequenceFeatures;
+    private NeuralNetworkArchitecture<T> _sequenceArchitecture;
+    private int _sequenceLength;
+    private int _sequenceFeatures;
 
     /// <summary>
     /// Initializes the factory with a user-provided architecture.
@@ -50,14 +51,22 @@ internal sealed class FinancialModelFactory<T>
     public FinancialModelFactory(NeuralNetworkArchitecture<T> architecture)
     {
         Guard.NotNull(architecture);
-        _architecture = architecture;
+        _sequenceArchitecture = architecture;
+        Use(architecture);
+    }
+
+    /// <summary>Builds the models created from now on for this architecture.</summary>
+    /// <param name="architecture">
+    /// The shape of the inputs and the outputs. A square one, or one of a single row, is read as a flat size.
+    /// </param>
+    internal void Use(NeuralNetworkArchitecture<T> architecture)
+    {
+        _rowArchitecture = architecture;
 
         int height = architecture.InputHeight, width = architecture.InputWidth;
         if (height > 1 && width > 0 && height != width)
         {
-            _sequenceArchitecture = architecture;
-            _sequenceLength = height;
-            _sequenceFeatures = width;
+            TakeWindow(architecture);
         }
         else
         {
@@ -70,6 +79,37 @@ internal sealed class FinancialModelFactory<T>
                 : architecture;
         }
     }
+
+    /// <summary>Builds the models created from now on for samples of time steps (height) by features (width).</summary>
+    /// <param name="window">The shape of the window and the outputs.</param>
+    /// <param name="rowsAreFlat">Whether a sample is a plain row of values, which a risk model can read as its features.</param>
+    internal void UseWindow(NeuralNetworkArchitecture<T> window, bool rowsAreFlat)
+    {
+        TakeWindow(window);
+        _rowArchitecture = rowsAreFlat
+            ? new NeuralNetworkArchitecture<T>(InputType.OneDimensional, window.TaskType, window.Complexity,
+                inputSize: window.InputHeight * window.InputWidth, outputSize: window.OutputSize)
+            : null;
+    }
+
+    private void TakeWindow(NeuralNetworkArchitecture<T> window)
+    {
+        _sequenceArchitecture = window;
+        _sequenceLength = window.InputHeight;
+        _sequenceFeatures = window.InputWidth;
+    }
+
+    /// <summary>Whether the model reads a row of features per sample instead of a window of time steps.</summary>
+    internal static bool ReadsRows(Type modelType)
+    {
+        var type = modelType.IsGenericType ? modelType.GetGenericTypeDefinition() : modelType;
+        return type == typeof(NeuralVaR<>) || type == typeof(TabNet<>) || type == typeof(TabTransformer<>);
+    }
+
+    private NeuralNetworkArchitecture<T> RowArchitectureFor(Type modelType) => _rowArchitecture
+        ?? throw new NotSupportedException(
+            $"'{modelType.Name}' reads one row of features per sample, and these samples are windows of {_sequenceLength} " +
+            $"time steps by {_sequenceFeatures} features. Give it a table of one row per sample.");
 
     /// <summary>
     /// Creates a finance model instance for the requested model type.
@@ -98,11 +138,11 @@ internal sealed class FinancialModelFactory<T>
         if (lookupType == typeof(TFT<>)) return CreateWithOptions(
             (TemporalFusionTransformerOptions<T> options) => new TFT<T>(_sequenceArchitecture, options), new TemporalFusionTransformerOptions<T>(), parameters);
         if (lookupType == typeof(NeuralVaR<>)) return CreateWithOptions(
-            (NeuralVaROptions<T> options) => new NeuralVaR<T>(_architecture, options), new NeuralVaROptions<T>(), parameters);
+            (NeuralVaROptions<T> options) => new NeuralVaR<T>(RowArchitectureFor(modelType), options), new NeuralVaROptions<T>(), parameters);
         if (lookupType == typeof(TabNet<>)) return CreateWithOptions(
-            (TabNetOptions<T> options) => new TabNet<T>(_architecture, options), new TabNetOptions<T>(), parameters);
+            (TabNetOptions<T> options) => new TabNet<T>(RowArchitectureFor(modelType), options), new TabNetOptions<T>(), parameters);
         if (lookupType == typeof(TabTransformer<>)) return CreateWithOptions(
-            (TabTransformerOptions<T> options) => new TabTransformer<T>(_architecture, options), new TabTransformerOptions<T>(), parameters);
+            (TabTransformerOptions<T> options) => new TabTransformer<T>(RowArchitectureFor(modelType), options), new TabTransformerOptions<T>(), parameters);
 
         throw new NotSupportedException(
             $"Finance AutoML does not support model type '{modelType.Name}'.");
@@ -205,11 +245,11 @@ internal sealed class FinancialModelFactory<T>
     /// </remarks>
     private void SeedShapeFromArchitecture(object options)
     {
-        int output = Math.Max(1, _architecture.OutputSize);
+        int output = Math.Max(1, _sequenceArchitecture.OutputSize);
         switch (options)
         {
-            case RiskModelOptions<T> risk when _architecture.InputSize > 0:
-                risk.NumFeatures = _architecture.InputSize;
+            case RiskModelOptions<T> risk when _rowArchitecture is { InputSize: > 0 } row:
+                risk.NumFeatures = row.InputSize;
                 break;
             case PatchTSTOptions<T> patchTst when _sequenceLength > 0:
                 patchTst.SequenceLength = _sequenceLength;
