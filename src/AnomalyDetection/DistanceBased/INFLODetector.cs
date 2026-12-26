@@ -54,6 +54,21 @@ public partial class INFLODetector<T> : AnomalyDetectorBase<T>
     private protected override int ScoringVersion => 2;
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Files of version 0 saved after release 0.237.1 have the present formula, except for rows with k duplicates and their neighbours.
+    /// </remarks>
+    private protected override bool CanLoad(int savedVersion) => savedVersion == 0 && !LoadedFromRelease;
+
+    /// <inheritdoc/>
+    private protected override void AdoptOldFile(int savedVersion)
+    {
+        // Version 0 knew only this distance
+        _metric = DistanceMetricType.Euclidean;
+        _scoresDuplicatesAsOne = true;
+        AllowForRounding();
+    }
+
+    /// <inheritdoc/>
     private protected override string? RetrainReason(int savedVersion) =>
         "Older versions formed the densities and the influence space differently from the paper, or scored duplicated rows wrongly.";
 
@@ -65,6 +80,8 @@ public partial class INFLODetector<T> : AnomalyDetectorBase<T>
     // k-distance of every training point (itself excluded): den(o) = 1 / k-distance(o), and o is in the
     // reverse neighbourhood RkNN(q) of a query q when d(o, q) <= k-distance(o)
     private double[]? _kDistances;
+    // True for a file of version 0: a row with k duplicates scores 1, and as a neighbour it has the highest number as density
+    private bool _scoresDuplicatesAsOne;
 
     /// <summary>
     /// Gets the number of neighbors used for detection.
@@ -124,6 +141,7 @@ public partial class INFLODetector<T> : AnomalyDetectorBase<T>
         // A copy: changing the caller's matrix afterwards must not change the fitted model
         _trainingData = X.Clone();
         _kDistances = kDistances;
+        _scoresDuplicatesAsOne = false;
         SetThresholdFromContamination(Score(rows, rows.Fitted, kDistances));
         _isFitted = true;
     }
@@ -143,7 +161,7 @@ public partial class INFLODetector<T> : AnomalyDetectorBase<T>
     // the paper's N_k), RkNN(q) the training points o with d(o, q) <= k-distance(o). The first training row equal to q is
     // left out, so a training row passed back in gets exactly its fit-time influence space and score.
     private Vector<T> Score(RowDistances rows, RowDistances.Query query, double[] kDistances)
-        => RowDistances.ToVector<T>(rows.Score(query, (q, distances) =>
+        => _scoresDuplicatesAsOne ? ScoreVersion0(rows, query, kDistances) : RowDistances.ToVector<T>(rows.Score(query, (q, distances) =>
         {
             int skip = rows.FirstEqual(query, q);
             double kDistance = distances[RowDistances.Smallest(distances, rows.Count, _k, skip)[_k - 1]];
@@ -160,6 +178,31 @@ public partial class INFLODetector<T> : AnomalyDetectorBase<T>
 
             return sum / count / Density(kDistance);
         }));
+
+    // The score of version 0. Its k-distances were computed in another order, so a row at that distance is within it up to rounding.
+    private Vector<T> ScoreVersion0(RowDistances rows, RowDistances.Query query, double[] kDistances)
+    {
+        double highest = NumOps.ToDouble(NumOps.MaxValue);
+        double rounding = typeof(T) == typeof(double) ? 1.0 + 1e-12 : 1.0 + 1e-6;
+        return RowDistances.ToVector<T>(rows.Score(query, (q, distances) =>
+        {
+            int skip = rows.FirstEqual(query, q);
+            double kDistance = distances[RowDistances.Smallest(distances, rows.Count, _k, skip)[_k - 1]];
+            if (!(kDistance > 0.0)) return 1.0;
+            int count = 0;
+            double sum = 0.0;
+            for (int o = 0; o < rows.Count; o++)
+            {
+                if (o != skip && (distances[o] <= kDistance * rounding || distances[o] <= kDistances[o] * rounding))
+                {
+                    count++;
+                    sum += kDistances[o] > 0.0 ? 1.0 / kDistances[o] : highest;
+                }
+            }
+
+            return (sum > highest ? double.PositiveInfinity : sum) / count * kDistance;
+        }));
+    }
 
     // den(o) = 1 / k-distance(o). A point with k duplicates has k-distance 0; the floor of 1e-10 (the constant
     // scikit-learn's LOF uses) keeps its density finite, so a point next to duplicates scores very high, not infinite.
