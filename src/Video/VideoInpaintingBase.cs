@@ -260,14 +260,19 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
     /// <param name="h">Frame height.</param>
     /// <param name="w">Frame width.</param>
     protected Tensor<T> CreateTrainingMask(int n, int h, int w)
+        => Training.CompiledStepRandom<T>.Draw([n, 1, h, w], FillTrainingMask);
+
+    // A compiled plan calls this again before every replay, on the tensor that still holds the previous step's holes.
+    private void FillTrainingMask(Tensor<T> mask)
     {
-        var mask = new Tensor<T>([n, 1, h, w]);
+        int n = mask.Shape[0], h = mask.Shape[2], w = mask.Shape[3];
         double ratio = MaxMaskRatio;
         if (ratio < 0.0) ratio = 0.0;
         if (ratio > 1.0) ratio = 1.0;
         double maxSide = Math.Sqrt(ratio);
         var rng = TrainingMaskRng;
-        var span = mask.Data.Span;
+        var span = mask.AsWritableSpan();
+        span.Clear();
         var one = NumOps.One;
         int plane = h * w;
         for (int b = 0; b < n; b++)
@@ -288,7 +293,6 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
                     span[rowOffset + x] = one;
             }
         }
-        return mask;
     }
 
     /// <summary>
