@@ -37,10 +37,15 @@ public class VRTOptions : VideoHyperparameterOptions
     public double LearningRate { get; set; } = 4e-4;
 
     /// <summary>
-    /// Gets or sets the Charbonnier smoothing constant. The paper defines
-    /// the restoration objective with epsilon equal to 1e-3.
+    /// Gets or sets the Charbonnier smoothing constant ε of sqrt(d² + ε²). The
+    /// released training code computes sqrt(d² + 1e-9), so ε = sqrt(1e-9).
     /// </summary>
-    public double CharbonnierEpsilon { get; set; } = 1e-3;
+    /// <remarks>
+    /// KAIR models/loss.py (CharbonnierLoss) with "G_charbonnier_eps": 1e-9 in the
+    /// options/vrt files. The paper's text gives 1e-3; the released weights were
+    /// trained with the code's value.
+    /// </remarks>
+    public double CharbonnierEpsilon { get; set; } = 3.1622776601683795e-5;
 
     /// <summary>
     /// Gets or sets the num blocks.

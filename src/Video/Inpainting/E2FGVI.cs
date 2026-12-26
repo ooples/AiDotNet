@@ -2,10 +2,13 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Training;
 using AiDotNet.Video.Options;
 
 namespace AiDotNet.Video.Inpainting;
@@ -57,7 +60,10 @@ namespace AiDotNet.Video.Inpainting;
     "https://arxiv.org/abs/2204.02663",
     Year = 2022,
     Authors = "Zhen Li, Cheng-Ze Lu, Jianhua Qin, Chun-Le Guo, Ming-Ming Cheng")]
-public partial class E2FGVI<T> : VideoInpaintingBase<T>
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-4, Beta1 = 0.0, Beta2 = 0.99, ReferenceBatchSize = 8,
+                Source = "configs/train_e2fgvi.json of the release: Adam with betas (0, 0.99) at 1e-4 for the generator and the "
+                        + "discriminator, times 0.1 after 400k iterations, batch 8.")]
+public partial class E2FGVI<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly E2FGVIOptions _options;
 
@@ -396,6 +402,66 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
     }
 
     #endregion
+
+    #region Released training step
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _generatorOptimizer;
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _discriminatorOptimizer;
+    private InpaintingAdversary<T>? _adversary;
+
+    /// <summary>The hole and valid L1 terms and the GAN loss, with the discriminator they need.</summary>
+    internal InpaintingAdversary<T> Adversary => _adversary ??= new InpaintingAdversary<T>(_channels);
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // Files from before the discriminator existed lack this entry; they load and it starts fresh.
+        state.Declare(nameof(E2FGVI<T>) + ".Discriminator", () => _adversary?.State, saved =>
+        {
+            if (saved is not null) Adversary.State = saved;
+        });
+    }
+
+    /// <inheritdoc/>
+    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
+        => _generatorOptimizer ??= InpaintingAdversary<T>.ReleaseAdam(this);
+
+    /// <inheritdoc/>
+    /// <remarks>core/trainer.py of the release: the discriminator steps first, then the generator. Its flow completion loss
+    /// is not part of this step: it compares with a pretrained SPyNet, and this graph trains on single frames without flow.</remarks>
+    protected override IReadOnlyList<TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
+    {
+        var frames = AsFrames(input);
+        var mask = CreateTrainingMask(frames.Shape[0], frames.Shape[2], frames.Shape[3]);
+        // The generator's first: a network adopts the first optimizer built for it as its own.
+        var generatorOptimizer = GetOrCreateBaseOptimizer();
+        _discriminatorOptimizer ??= InpaintingAdversary<T>.ReleaseAdam(this);
+        return Adversary.Objectives(frames, PreprocessFrames(AsFrames(expectedOutput)), mask, ReconstructMasked,
+            () => TapeTrainingStep<T>.CollectParameters(Layers), generatorOptimizer, _discriminatorOptimizer,
+            discriminatorFirst: true, loss => LastLoss = loss);
+    }
+
+    private Tensor<T> AsFrames(Tensor<T> frames)
+        => frames.Rank == 3 ? Engine.Reshape(frames, [1, frames.Shape[0], frames.Shape[1], frames.Shape[2]]) : frames;
+
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <inheritdoc/>
+    /// <remarks>The reconstruction terms under the fixed centre hole, so that two calls can be compared.</remarks>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        using var noGrad = new NoGradScope<T>();
+        var frames = AsFrames(input);
+        var mask = CreateDefaultInpaintingMask(frames.Shape[0], frames.Shape[2], frames.Shape[3]);
+        return InpaintingAdversary<T>.ReconstructionLoss(ReconstructMasked(frames, mask), PreprocessFrames(AsFrames(target)), mask)[0];
+    }
+
+    #endregion
+
+    private Tensor<T> ReconstructMasked(Tensor<T> frames, Tensor<T> mask) => Reconstruct(ConcatenateChannels(frames, mask));
 
     #region Private Methods
 

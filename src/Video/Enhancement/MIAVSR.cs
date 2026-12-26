@@ -74,8 +74,9 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>
 {
     #region Fields
 
-    // The reconstruction loss of the paper, sqrt(||I_hat - I||^2 + eps^2) with eps = 1e-3 (Sec. 3.3).
-    private const double CharbonnierEpsilon = 1e-3;
+    // The release trains with BasicSR's CharbonnierLoss and sets no eps in its yml, so basicsr/losses/basic_loss.py's
+    // default applies: sqrt(d^2 + 1e-12), and ours is squared, hence 1e-6. The paper's text (Sec. 3.3) gives 1e-3.
+    private const double CharbonnierEpsilon = 1e-6;
 
     private readonly MIAVSROptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;

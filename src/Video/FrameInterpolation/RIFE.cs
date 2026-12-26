@@ -3,11 +3,14 @@ using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Training;
 using AiDotNet.Video.Options;
 
 namespace AiDotNet.Video.FrameInterpolation;
@@ -73,7 +76,7 @@ namespace AiDotNet.Video.FrameInterpolation;
                 Source = "Huang et al. 2022, Sec. 4: RIFE is optimized by AdamW with a weight decay of "
                         + "1e-4 on 224x224 patches, the learning rate reduced from 1e-4 to 1e-5 by "
                         + "cosine annealing across the whole of training.")]
-public partial class RIFE<T> : FrameInterpolationBase<T>
+public partial class RIFE<T> : FrameInterpolationBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly RIFEOptions _options;
 
@@ -117,6 +120,10 @@ public partial class RIFE<T> : FrameInterpolationBase<T>
     private Tensor<T>? _cachedFlow_1_0;
     [Scratch]
     private Tensor<T>? _cachedFusionMask;
+    [Scratch]
+    private Tensor<T>? _cachedMaskLogits;
+    [Scratch]
+    private Tensor<T>? _cachedBlended;
     [Scratch]
     private Tensor<T>? _cachedFlow_t_0;
     [Scratch]
@@ -330,6 +337,95 @@ public partial class RIFE<T> : FrameInterpolationBase<T>
 
     #endregion
 
+    #region Released training step
+
+    private RifeTeacher<T>? _teacher;
+
+    // It only takes part in training, so it isn't one of the model's parameters.
+    internal RifeTeacher<T> Teacher => _teacher ??= new RifeTeacher<T>(_channels);
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // Files from before the teacher existed lack this entry; they load and it starts fresh.
+        state.Declare(nameof(RIFE<T>) + ".Teacher",
+            () => _teacher?.State,
+            saved =>
+            {
+                if (saved is not null) Teacher.State = saved;
+            });
+    }
+
+    /// <summary>
+    /// "loss_l1 + loss_tea + loss_distill * 0.01" (hzwer/ECCV2022-RIFE, model/RIFE.py) of a frame pair and the frame between
+    /// them, all [N, C, H, W] on the 0 to 1 scale.
+    /// </summary>
+    /// <remarks>
+    /// The release sums the distillation over the flows of its three blocks. This network estimates its flows once, so there
+    /// is one term.
+    /// </remarks>
+    internal Tensor<T> ReleaseLoss(Tensor<T> pair, Tensor<T> target)
+    {
+        var output = ProcessInterpolation(pair, 0.5);
+        Tensor<T> Cached(Tensor<T>? value) => value ?? throw new InvalidOperationException("RIFE's forward did not run.");
+        Tensor<T> frame1 = Cached(_cachedFrame1), frame2 = Cached(_cachedFrame2);
+        // The flows the frames were warped with: the ones from the middle, as in the release.
+        var flow = ConcatenateChannels(Cached(_cachedFlow_t_0), Cached(_cachedFlow_t_1));
+        var maskLogits = Cached(_cachedMaskLogits);
+        var (flowChange, maskChange) = Teacher.Forward(
+            Engine.TensorConcatenate([frame1, frame2, Cached(_cachedFrame1Warped), Cached(_cachedFrame2Warped), maskLogits, target], axis: 1),
+            flow);
+        var teacherFlow = Engine.TensorAdd(flow, flowChange);
+        var teacherFrame = Blend(
+            WarpImage(frame1, SliceChannels(teacherFlow, 0, 2)), WarpImage(frame2, SliceChannels(teacherFlow, 2, 4)),
+            Engine.TensorSigmoid(Engine.TensorAdd(maskLogits, maskChange)));
+
+        var distillation = RifeLosses.Distillation(Engine, flow, teacherFlow, Cached(_cachedBlended), teacherFrame, target);
+        return Engine.TensorAdd(
+            Engine.TensorAdd(RifeLosses.Laplacian(Engine, output, target), RifeLosses.Laplacian(Engine, teacherFrame, target)),
+            Engine.TensorMultiplyScalar(distillation, NumOps.FromDouble(RifeLosses.DistillationWeight)));
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>One optimizer trains the network and its teacher together, as in the release.</remarks>
+    protected override IReadOnlyList<TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
+    {
+        Teacher.Prepare();
+        return
+        [
+            new TrainingObjective<T>([PreprocessFrames(AsBatch(input)), PreprocessFrames(AsBatch(expectedOutput))],
+                data => ReleaseLoss(data[0], data[1]))
+            {
+                Optimizer = _optimizer,
+                Parameters = () => [.. TapeTrainingStep<T>.CollectParameters(Layers), .. Teacher.Trained],
+            },
+        ];
+    }
+
+    // The loss is a mean over the examples, so accumulated micro-batches train it too. Accumulation steps only the model's
+    // own parameters: the teacher then stays as it is.
+    /// <inheritdoc/>
+    private protected override bool AccumulatesDeclaredObjective => true;
+
+    private Tensor<T> AsBatch(Tensor<T> frames)
+        => frames.Rank == 3 ? Engine.Reshape(frames, [1, frames.Shape[0], frames.Shape[1], frames.Shape[2]]) : frames;
+
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <inheritdoc/>
+    /// <remarks>loss_l1 alone, which the release reports in evaluation: the teacher's terms don't describe the prediction.</remarks>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        using var noGrad = new NoGradScope<T>();
+        var output = ProcessInterpolation(PreprocessFrames(AsBatch(input)), 0.5);
+        return RifeLosses.Laplacian(Engine, output, PreprocessFrames(AsBatch(target)))[0];
+    }
+
+    #endregion
+
     #region Private Methods
 
     private void InitializeNativeLayers()
@@ -443,7 +539,8 @@ public partial class RIFE<T> : FrameInterpolationBase<T>
         _cachedFlow = SliceChannels(flowFeatures, 0, 4);
         _cachedFlow_0_1 = SliceChannels(_cachedFlow, 0, 2);
         _cachedFlow_1_0 = SliceChannels(_cachedFlow, 2, 4);
-        _cachedFusionMask = Engine.TensorSigmoid(SliceChannels(flowFeatures, 4, 5));
+        _cachedMaskLogits = SliceChannels(flowFeatures, 4, 5);
+        _cachedFusionMask = Engine.TensorSigmoid(_cachedMaskLogits);
 
         var t = NumOps.FromDouble(timestep);
         var oneMinusT = NumOps.FromDouble(1.0 - timestep);
@@ -498,16 +595,17 @@ public partial class RIFE<T> : FrameInterpolationBase<T>
         // rapidly under training. The clamp to the image range belongs to
         // PostprocessOutput: it has no gradient outside [0, 1], so on the
         // training output it would stop every pixel that overshoots from learning.
-        var inverseMask = Engine.TensorAddScalar(
-            Engine.TensorNegate(_cachedFusionMask), NumOps.One);
-        var blended = Engine.TensorAdd(
-            Engine.TensorMultiply(_cachedFrame1Warped, _cachedFusionMask),
-            Engine.TensorMultiply(_cachedFrame2Warped, inverseMask));
-        var rifeOutput = Engine.TensorAdd(blended, residual);
+        _cachedBlended = Blend(_cachedFrame1Warped, _cachedFrame2Warped, _cachedFusionMask);
+        var rifeOutput = Engine.TensorAdd(_cachedBlended, residual);
         return addedBatch
             ? Engine.Reshape(rifeOutput, [rifeOutput.Shape[1], rifeOutput.Shape[2], rifeOutput.Shape[3]])
             : rifeOutput;
     }
+
+    private Tensor<T> Blend(Tensor<T> warped1, Tensor<T> warped2, Tensor<T> mask)
+        => Engine.TensorAdd(
+            Engine.TensorMultiply(warped1, mask),
+            Engine.TensorMultiply(warped2, Engine.TensorAddScalar(Engine.TensorNegate(mask), NumOps.One)));
 
     /// <summary>
     /// Combines flow gradients from different sources.
@@ -544,6 +642,8 @@ public partial class RIFE<T> : FrameInterpolationBase<T>
         _cachedFlow_0_1 = null;
         _cachedFlow_1_0 = null;
         _cachedFusionMask = null;
+        _cachedMaskLogits = null;
+        _cachedBlended = null;
         _cachedFlow_t_0 = null;
         _cachedFlow_t_1 = null;
         _cachedFrame1Warped = null;

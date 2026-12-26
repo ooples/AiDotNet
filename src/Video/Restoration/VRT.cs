@@ -195,7 +195,7 @@ public partial class VRT<T> : VideoSuperResolutionBase<T>
         ILossFunction<T>? lossFunction = null)
         : base(
             architecture: architecture,
-            lossFunction ?? new CharbonnierLoss<T>(options?.CharbonnierEpsilon ?? 1e-3))
+            lossFunction ?? new CharbonnierLoss<T>(options?.CharbonnierEpsilon ?? new VRTOptions().CharbonnierEpsilon))
     {
         _options = options ?? new VRTOptions();
         _options.Validate();
@@ -255,7 +255,7 @@ public partial class VRT<T> : VideoSuperResolutionBase<T>
         VRTOptions? options = null)
         : base(
             architecture: architecture,
-            new CharbonnierLoss<T>(options?.CharbonnierEpsilon ?? 1e-3))
+            new CharbonnierLoss<T>(options?.CharbonnierEpsilon ?? new VRTOptions().CharbonnierEpsilon))
     {
         _options = options ?? new VRTOptions();
         Options = _options;
