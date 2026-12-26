@@ -1,7 +1,7 @@
-﻿using AiDotNet.Configuration;
-using AiDotNet.Enums;
+﻿using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 
 namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
@@ -15,23 +15,19 @@ public class DenseNetNetworkTests : NeuralNetworkModelTestBase<float>
     protected override INeuralNetworkModel<float> CreateNetwork()
     {
         // CIFAR variant per paper: 3 blocks, growth rate 12, small stem
-        var config = new DenseNetConfiguration(
-            variant: DenseNetVariant.Custom,
-            numClasses: 10,
-            inputHeight: 32,
-            inputWidth: 32,
-            inputChannels: 3,
-            growthRate: 12,
-            compressionFactor: 0.5,
-            customBlockLayers: [4, 4, 4]); // 3 blocks per CIFAR paper
+        var options = new DenseNetOptions
+        {
+            Variant = DenseNetVariant.Custom,
+            NumClasses = 10,
+            InputHeight = 32,
+            InputWidth = 32,
+            InputChannels = 3,
+            GrowthRate = 12,
+            CompressionFactor = 0.5,
+            CustomBlockLayers = [4, 4, 4] // 3 blocks per CIFAR paper
+        };
 
-        var arch = new NeuralNetworkArchitecture<float>(
-            inputType: InputType.ThreeDimensional,
-            taskType: NeuralNetworkTaskType.MultiClassClassification,
-            inputHeight: 32, inputWidth: 32, inputDepth: 3,
-            outputSize: 10);
-
-        return new DenseNetNetwork<float>(arch, config,
+        return new DenseNetNetwork<float>(options,
             lossFunction: new AiDotNet.LossFunctions.MeanSquaredErrorLoss<float>());
     }
 }

@@ -89,66 +89,48 @@ public partial class EfficientNetNetwork<T> : ImageClassifierModelLayoutBase<T>
     /// <inheritdoc/>
     /// <remarks>An architecture may state the image it is configured for, height x width x channels (#2147).</remarks>
     protected override IReadOnlyCollection<int>? ArchitectureInputSizesFromOptions =>
-        new[] { _configuration.GetInputHeight() * _configuration.GetInputWidth() * _configuration.InputChannels };
+        new[] { _options.GetInputHeight() * _options.GetInputWidth() * _options.InputChannels };
 
     private readonly EfficientNetOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
-    private readonly EfficientNetConfiguration _configuration;
 
-    /// <summary>
-    /// Gets the EfficientNet variant.
-    /// </summary>
-    public EfficientNetVariant Variant => _configuration.Variant;
-
-    /// <summary>
-    /// Gets the number of output classes.
-    /// </summary>
-    public int NumClasses => _configuration.NumClasses;
-
-    /// <summary>
-    /// Gets the input resolution for this variant.
-    /// </summary>
-    public int InputResolution => _configuration.GetInputHeight();
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="EfficientNetNetwork{T}"/> class.
-    /// </summary>
-    /// <param name="architecture">The architecture defining the structure of the neural network.</param>
-    /// <param name="configuration">The EfficientNet-specific configuration.</param>
-    /// <param name="optimizer">Optional optimizer for training (default: Adam).</param>
-    /// <param name="lossFunction">Optional loss function (default: based on task type).</param>
     /// <summary>
     /// Initializes a new instance with default settings.
     /// </summary>
     public EfficientNetNetwork()
-        : this(new NeuralNetworkArchitecture<T>(
-            inputType: Enums.InputType.ThreeDimensional,
-            taskType: Enums.NeuralNetworkTaskType.MultiClassClassification,
-            inputHeight: 224, inputWidth: 224, inputDepth: 3,
-            outputSize: 1000),
-            configuration: EfficientNetConfiguration.CreateB0(1000))
+        : this(new EfficientNetOptions())
     {
     }
 
-    public EfficientNetNetwork(NeuralNetworkArchitecture<T> architecture,
-        EfficientNetConfiguration configuration,
+    /// <summary>
+    /// Initializes a new instance of the <see cref="EfficientNetNetwork{T}"/> class from options.
+    /// </summary>
+    public EfficientNetNetwork(EfficientNetOptions options)
+        : this(
+            CreateArchitectureFromOptions(options ?? throw new ArgumentNullException(nameof(options))),
+            optimizer: null,
+            lossFunction: null,
+            options: options)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="EfficientNetNetwork{T}"/> class.
+    /// </summary>
+    public EfficientNetNetwork(
+        NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         EfficientNetOptions? options = null)
-        // CategoricalCrossEntropyLoss (the MultiClassClassification default) expects softmax
-        // PROBABILITIES. The classification head ends in a SoftmaxActivation DenseLayer (per
-        // CreateDefaultEfficientNetLayers, matching Tan & Le 2019 §3 and the codebase classifier
-        // convention used by VGG et al.), so loss and head are consistent. The previous head used
-        // IdentityActivation (raw logits) against this probability loss, producing a wrong gradient
-        // (differentiated as if the logits were probabilities) that diverged training
-        // (Training_ShouldReduceLoss saw 0.33 -> 7094).
         : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new EfficientNetOptions()).MaxGradNorm)
     {
+        options.Validate();
+        if (options.Pretrained)
+            throw new NotSupportedException("Pretrained weights for EfficientNetNetwork are not yet bundled. Leave Pretrained = false or load a checkpoint explicitly.");
+
         _options = options;
         Options = _options;
-        Guard.NotNull(configuration);
-        _configuration = configuration;
 
         ArchitectureValidator.ValidateInputType(
             architecture,
@@ -181,120 +163,78 @@ public partial class EfficientNetNetwork<T> : ImageClassifierModelLayoutBase<T>
     /// <param name="inputChannels">The number of input channels (default: 3 for RGB).</param>
     /// <returns>A configured EfficientNet-B0 network.</returns>
     public static EfficientNetNetwork<T> EfficientNetB0(int numClasses = 1000, int inputChannels = 3)
-    {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B0, numClasses, inputChannels);
-        var architecture = CreateArchitectureFromConfig(config);
-        return new EfficientNetNetwork<T>(architecture, config);
-    }
+        => new(new EfficientNetOptions { Variant = EfficientNetVariant.B0, NumClasses = numClasses, InputChannels = inputChannels });
 
     /// <summary>
     /// Creates an EfficientNet-B1 network.
     /// </summary>
     public static EfficientNetNetwork<T> EfficientNetB1(int numClasses = 1000, int inputChannels = 3)
-    {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B1, numClasses, inputChannels);
-        var architecture = CreateArchitectureFromConfig(config);
-        return new EfficientNetNetwork<T>(architecture, config);
-    }
+        => new(new EfficientNetOptions { Variant = EfficientNetVariant.B1, NumClasses = numClasses, InputChannels = inputChannels });
 
     /// <summary>
     /// Creates an EfficientNet-B2 network.
     /// </summary>
     public static EfficientNetNetwork<T> EfficientNetB2(int numClasses = 1000, int inputChannels = 3)
-    {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B2, numClasses, inputChannels);
-        var architecture = CreateArchitectureFromConfig(config);
-        return new EfficientNetNetwork<T>(architecture, config);
-    }
+        => new(new EfficientNetOptions { Variant = EfficientNetVariant.B2, NumClasses = numClasses, InputChannels = inputChannels });
 
     /// <summary>
     /// Creates an EfficientNet-B3 network.
     /// </summary>
     public static EfficientNetNetwork<T> EfficientNetB3(int numClasses = 1000, int inputChannels = 3)
-    {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B3, numClasses, inputChannels);
-        var architecture = CreateArchitectureFromConfig(config);
-        return new EfficientNetNetwork<T>(architecture, config);
-    }
+        => new(new EfficientNetOptions { Variant = EfficientNetVariant.B3, NumClasses = numClasses, InputChannels = inputChannels });
 
     /// <summary>
     /// Creates an EfficientNet-B4 network.
     /// </summary>
     public static EfficientNetNetwork<T> EfficientNetB4(int numClasses = 1000, int inputChannels = 3)
-    {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B4, numClasses, inputChannels);
-        var architecture = CreateArchitectureFromConfig(config);
-        return new EfficientNetNetwork<T>(architecture, config);
-    }
+        => new(new EfficientNetOptions { Variant = EfficientNetVariant.B4, NumClasses = numClasses, InputChannels = inputChannels });
 
     /// <summary>
     /// Creates an EfficientNet-B5 network.
     /// </summary>
     public static EfficientNetNetwork<T> EfficientNetB5(int numClasses = 1000, int inputChannels = 3)
-    {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B5, numClasses, inputChannels);
-        var architecture = CreateArchitectureFromConfig(config);
-        return new EfficientNetNetwork<T>(architecture, config);
-    }
+        => new(new EfficientNetOptions { Variant = EfficientNetVariant.B5, NumClasses = numClasses, InputChannels = inputChannels });
 
     /// <summary>
     /// Creates an EfficientNet-B6 network.
     /// </summary>
     public static EfficientNetNetwork<T> EfficientNetB6(int numClasses = 1000, int inputChannels = 3)
-    {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B6, numClasses, inputChannels);
-        var architecture = CreateArchitectureFromConfig(config);
-        return new EfficientNetNetwork<T>(architecture, config);
-    }
+        => new(new EfficientNetOptions { Variant = EfficientNetVariant.B6, NumClasses = numClasses, InputChannels = inputChannels });
 
     /// <summary>
     /// Creates an EfficientNet-B7 network.
     /// </summary>
     public static EfficientNetNetwork<T> EfficientNetB7(int numClasses = 1000, int inputChannels = 3)
-    {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B7, numClasses, inputChannels);
-        var architecture = CreateArchitectureFromConfig(config);
-        return new EfficientNetNetwork<T>(architecture, config);
-    }
+        => new(new EfficientNetOptions { Variant = EfficientNetVariant.B7, NumClasses = numClasses, InputChannels = inputChannels });
 
     /// <summary>
     /// Creates a minimal EfficientNet network optimized for fast test execution.
     /// </summary>
-    /// <remarks>
-    /// Uses 32x32 input resolution with 1.0 width/depth multipliers,
-    /// resulting in significantly fewer layers than standard variants.
-    /// Construction time is typically under 50ms, compared to hundreds of ms for B0.
-    /// </remarks>
-    /// <param name="numClasses">The number of output classes.</param>
-    /// <param name="inputChannels">The number of input channels (default: 3 for RGB).</param>
-    /// <returns>A minimal EfficientNet network for testing.</returns>
     public static EfficientNetNetwork<T> ForTesting(int numClasses = 10, int inputChannels = 3)
     {
-        // Test-scale configuration is GENERATED. ModelTestScale synthesizes it from the
-        // constructor -- smallest variant, bounded dims, declared defaults left alone --
-        // and numClasses is passed through because it is the caller's intent, not a size
-        // the generator can infer.
-        var config = AiDotNet.Testing.ModelTestScale.CreateBoundedOptions(
-                typeof(EfficientNetConfiguration),
-                new global::System.Collections.Generic.Dictionary<string, int> { ["numClasses"] = numClasses })
-            as EfficientNetConfiguration
-            ?? throw new global::System.InvalidOperationException(
-                "EfficientNetConfiguration has no generated test-scale bound.");
-        var architecture = CreateArchitectureFromConfig(config);
-        return new EfficientNetNetwork<T>(architecture, config);
+        return new EfficientNetNetwork<T>(new EfficientNetOptions
+        {
+            Variant = EfficientNetVariant.Custom,
+            NumClasses = numClasses,
+            InputChannels = inputChannels,
+            CustomInputHeight = 32,
+            CustomWidthMultiplier = 0.5,
+            CustomDepthMultiplier = 0.5
+        });
     }
 
-    private static NeuralNetworkArchitecture<T> CreateArchitectureFromConfig(EfficientNetConfiguration config)
+    private static NeuralNetworkArchitecture<T> CreateArchitectureFromOptions(EfficientNetOptions options)
     {
-        var resolution = config.GetInputHeight();
+        options.Validate();
+        var resolution = options.GetInputHeight();
         return new NeuralNetworkArchitecture<T>(
             inputType: InputType.ThreeDimensional,
             taskType: NeuralNetworkTaskType.MultiClassClassification,
-            inputSize: config.InputChannels * resolution * resolution,
+            inputSize: options.InputChannels * resolution * resolution,
             inputHeight: resolution,
             inputWidth: resolution,
-            inputDepth: config.InputChannels,
-            outputSize: config.NumClasses,
+            inputDepth: options.InputChannels,
+            outputSize: options.NumClasses,
             layers: null
         );
     }
@@ -318,8 +258,8 @@ public partial class EfficientNetNetwork<T> : ImageClassifierModelLayoutBase<T>
     {
         if (Architecture.Layers is { Count: > 0 })
             throw new NotSupportedException(
-                $"{nameof(EfficientNetNetwork<T>)} builds the paper's network from its {nameof(EfficientNetConfiguration)}; custom layers are not supported.");
-        var config = _configuration;
+                $"{nameof(EfficientNetNetwork<T>)} builds the paper's network from its {nameof(EfficientNetOptions)}; custom layers are not supported.");
+        var config = _options;
         var layers = new List<LayerBase<T>>();
         _trunk = new EfficientNetTrunk<T>(Engine, layers, new EfficientNetTrunkConfiguration(
             config.GetWidthMultiplier(), config.GetDepthMultiplier(), config.InputChannels, config.DropConnectRate));
@@ -355,8 +295,28 @@ public partial class EfficientNetNetwork<T> : ImageClassifierModelLayoutBase<T>
     internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
     {
         Trunk.LoadTorchWeights(source);
-        int inputs = Trunk.Configuration.HeadChannels, classes = _configuration.NumClasses;
-        TextToSpeech.CodecBased.TorchParameters.Linear(Engine, Classifier!, inputs, classes, source, "classifier.weight", "classifier.bias");
+        if (Classifier is null) return;
+        int inputs = Trunk.Configuration.HeadChannels, classes = _options.NumClasses;
+        TextToSpeech.CodecBased.TorchParameters.Linear(Engine, Classifier, inputs, classes, source, "classifier.weight", "classifier.bias");
+    }
+
+    /// <inheritdoc/>
+    public override void SetTrainingMode(bool isTrainingMode)
+    {
+        base.SetTrainingMode(isTrainingMode);
+        if (isTrainingMode && _options.FreezeBackbone && Classifier is not null)
+        {
+            foreach (var layer in Layers)
+                layer.SetTrainingMode(ReferenceEquals(layer, Classifier));
+        }
+    }
+
+    /// <inheritdoc/>
+    protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> parameters)
+    {
+        if (!_options.FreezeBackbone || Classifier is null)
+            return parameters;
+        return Classifier.GetTrainableParameters();
     }
 
     /// <summary>
@@ -367,12 +327,14 @@ public partial class EfficientNetNetwork<T> : ImageClassifierModelLayoutBase<T>
     {
         bool single = input.Rank == 3;
         var x = single ? PromoteToBatchedTensor(input) : input;
-        var head = Trunk.Forward(x, IsTrainingMode, _trainingRandom)[^1];
+        var head = Trunk.Forward(x, IsTrainingMode && !_options.FreezeBackbone, _trainingRandom)[^1];
         var pooled = Engine.ReduceMean(head, new[] { 2, 3 }, false);
-        double rate = _configuration.GetDropoutRate();
+        double rate = _options.GetDropoutRate();
         if (IsTrainingMode && rate > 0)
             pooled = TextToSpeech.CodecBased.T5Seq2Seq<T>.Dropout(Engine, pooled, rate, _trainingRandom);
-        var output = Classifier!.Forward(pooled);
+        if (Classifier is null)
+            throw new InvalidOperationException("Classifier is not initialized.");
+        var output = Classifier.Forward(pooled);
         return single ? Engine.Reshape(output, new[] { output.Shape[1] }) : output;
     }
 
@@ -414,21 +376,21 @@ public partial class EfficientNetNetwork<T> : ImageClassifierModelLayoutBase<T>
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var widthCoeff = _configuration.GetWidthMultiplier();
-        var depthCoeff = _configuration.GetDepthMultiplier();
-        var resolution = _configuration.GetInputHeight();
+        var widthCoeff = _options.GetWidthMultiplier();
+        var depthCoeff = _options.GetDepthMultiplier();
+        var resolution = _options.GetInputHeight();
 
         return new ModelMetadata<T>
         {
             AdditionalInfo = new Dictionary<string, object>
             {
                 { "NetworkType", "EfficientNetNetwork" },
-                { "Variant", _configuration.Variant.ToString() },
+                { "Variant", _options.Variant.ToString() },
                 { "WidthCoefficient", widthCoeff },
                 { "DepthCoefficient", depthCoeff },
                 { "Resolution", resolution },
-                { "NumClasses", _configuration.NumClasses },
-                { "InputShape", $"{_configuration.InputChannels}x{resolution}x{resolution}" },
+                { "NumClasses", _options.NumClasses },
+                { "InputShape", $"{_options.InputChannels}x{resolution}x{resolution}" },
                 { "LayerCount", Layers.Count },
                 { "ParameterCount", GetParameterCount() }
             },

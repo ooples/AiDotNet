@@ -3518,6 +3518,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         {
             EnableFlashAttention = config.EnableFlashAttention,
             AttentionMasking = config.AttentionMasking,
+            EnableLayerFusion = config.EnableLayerFusion,
 
             // Disable stateful/session-centric features for plain Predict().
             EnableKVCache = false,

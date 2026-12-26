@@ -11,12 +11,12 @@ public sealed class AudioFileDatasetOptions
     public string RootDirectory { get; set; } = string.Empty;
 
     /// <summary>
-    /// File extensions to include. Default is common audio formats.
+    /// File extensions to include: .wav, .pcm and .raw, the formats the dataset can read.
     /// </summary>
     public string[] Extensions { get; set; } = new[] { ".wav", ".pcm", ".raw" };
 
     /// <summary>
-    /// Target sample rate in Hz. Audio will be resampled to this rate.
+    /// Sample rate in Hz. A WAV file of another rate is resampled to it; a file without a header is taken to have it already.
     /// </summary>
     public int SampleRate { get; set; } = 16000;
 

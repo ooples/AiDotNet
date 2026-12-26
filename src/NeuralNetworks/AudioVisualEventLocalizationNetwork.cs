@@ -444,24 +444,20 @@ public partial class AudioVisualEventLocalizationNetwork<T> : MultimodalModelLay
         int patchFrames = VGGishAudioEmbedding<double>.PaperPatchFrames;
         int segments = Math.Max(1, frames / patchFrames);
 
-        var melSpan = mel.Data.Span;
         var segmentEmbeddings = new Tensor<T>[segments];
 
         for (int segment = 0; segment < segments; segment++)
         {
-            // The PATCH may be assembled by copy: it is cut from the mel spectrogram, and nothing
-            // upstream of the mel transform carries trainable parameters (its filterbank is fixed),
-            // so there is no gradient to lose here.
-            var patch = new Tensor<T>(new[] { patchFrames, mels });
-            var patchSpan = patch.Data.Span;
-            for (int f = 0; f < patchFrames; f++)
+            // Cut through the engine: no gradient is needed here, but a patch copied on the host is a constant to
+            // compiled training, which then hears the first waveform on every step.
+            int start = segment * patchFrames, kept = Math.Min(patchFrames, frames - start);
+            var patch = Engine.TensorNarrow(mel, 0, start, kept);
+            if (kept < patchFrames)
             {
-                // Clamp rather than wrap: past the end of a short clip we repeat the last frame.
-                int sourceFrame = Math.Min(frames - 1, (segment * patchFrames) + f);
-                for (int m = 0; m < mels; m++)
-                {
-                    patchSpan[(f * mels) + m] = melSpan[(sourceFrame * mels) + m];
-                }
+                // Past the end of a short clip the last frame repeats.
+                var last = Engine.TensorNarrow(mel, 0, frames - 1, 1);
+                patch = Engine.TensorConcatenate(
+                    new[] { patch, Engine.TensorBroadcastTo(last, new[] { patchFrames - kept, mels }) }, 0);
             }
 
             // The OUTPUT may not. Writing the embedding's values into a fresh tensor element by

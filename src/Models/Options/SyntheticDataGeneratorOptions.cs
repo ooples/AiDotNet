@@ -1,3 +1,5 @@
+using AiDotNet.NeuralNetworks.SyntheticData;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -47,5 +49,23 @@ public class SyntheticDataGeneratorOptions<T> : RiskModelOptions<T>
     /// <param name="other">The options instance to copy from.</param>
     protected SyntheticDataGeneratorOptions(SyntheticDataGeneratorOptions<T> other) : base(other)
     {
+        Columns = other.Columns;
     }
+
+    /// <summary>
+    /// Gets or sets what each column of the training table holds, in the order of the columns: a continuous number, a whole
+    /// number or a category.
+    /// </summary>
+    /// <value>One entry per column. Default: null.</value>
+    /// <remarks>
+    /// <para>
+    /// <c>AiModelBuilder</c> hands these to the generator when it trains one, and stops with a message when they are null.
+    /// A generator that is trained with its own <c>Fit</c> or <c>FitAsync</c> uses the columns given there.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> A table of numbers does not say what the numbers mean: a 3 can be a price or the third colour
+    /// in a list. The generator needs to know, because half a price is fine and half a colour is not.
+    /// </para>
+    /// </remarks>
+    public IReadOnlyList<ColumnMetadata>? Columns { get; set; }
 }

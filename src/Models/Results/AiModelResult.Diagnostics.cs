@@ -70,6 +70,13 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// The epoch with the best validation score, or the last one when there was no score or
     /// <see cref="AiDotNet.Models.Options.OptimizationAlgorithmOptions{T, TInput, TOutput}.RestoreBestModel"/> is off;
     /// <see cref="TrainingNotices"/> then says why.
+    /// <para>
+    /// A forecaster is trained twice, unless something in the build rules the second fit out, such as augmentation,
+    /// adapters, distillation or pruning; <see cref="TrainingNotices"/> then says so. The first fit learns from the training rows; its scores are the ones of this result,
+    /// and this is its best epoch. The model in this result is then trained from scratch on all rows, for that many
+    /// epochs, because the latest rows say the most about what comes next. When something stops the second fit, the model of
+    /// the first is returned.
+    /// </para>
     /// </remarks>
     [Newtonsoft.Json.JsonProperty]
     public int? ReturnedEpoch { get; internal set; }
