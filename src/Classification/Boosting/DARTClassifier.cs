@@ -231,6 +231,12 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
             roundScales.Add(1.0);
             dropWeights.Add(shrinkage);
             roundOutputs.Add(outputsOfRound);
+            if (iter == 0)
+            {
+                // The first round's leaves carry the initial score from here on, so it must not be counted twice.
+                foreach (double[] values in score) Array.Clear(values, 0, n);
+            }
+
             AddRound(score, outputsOfRound, 1.0);
 
             if (_options.EarlyStoppingRounds.HasValue)
