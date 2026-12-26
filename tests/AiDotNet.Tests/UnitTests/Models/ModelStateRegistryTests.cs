@@ -263,6 +263,67 @@ public sealed class ModelStateRegistryTests
         Assert.Equal(payload.Length, payload.Position);
     }
 
+    /// <summary>Lists and dictionaries used to be left out, so a loaded network had the default layer sizes.</summary>
+    [Fact]
+    public void Options_KeepListsAndDictionaries()
+    {
+        var source = new CollectionOptions
+        {
+            Layers = { 3, 20, 5 },
+            Widths = new[] { 0.5, 1.5 },
+            Names = new List<string> { "a", "b" },
+            Days = new List<DayOfWeek> { DayOfWeek.Friday },
+            Weights = new Dictionary<double, double> { [0] = 1.5, [1] = 4 },
+            Edges = new Dictionary<int, double[]> { [2] = new[] { 1.0, 2.0 } },
+        };
+        var live = new CollectionOptions { Layers = { 9 } };
+        RoundTrip(source, live);
+        Assert.Equal(source.Layers, live.Layers);
+        Assert.Equal(source.Widths, live.Widths);
+        Assert.Equal(source.Names, live.Names);
+        Assert.Equal(source.Days, live.Days);
+        Assert.Equal(source.Weights, live.Weights);
+        Assert.Equal(new[] { 1.0, 2.0 }, live.Edges?[2]);
+        Assert.Null(live.Unset);
+
+        // The loaded settings are the model's own.
+        source.Layers.Add(7);
+        Assert.Equal(new[] { 3, 20, 5 }, live.Layers);
+    }
+
+    [Fact]
+    public void Options_FromAFileWithoutLists_KeepTheirValueAndAreNamed()
+    {
+        var live = new CollectionOptions { Label = "live", Layers = { 9, 1 } };
+        string notice = NoticeOf(() => RoundTrip(new PlainOptions { Label = "saved" }, live));
+        Assert.Equal("saved", live.Label);
+        Assert.Equal(new[] { 9, 1 }, live.Layers);
+        Assert.Contains(nameof(CollectionOptions.Layers), notice);
+    }
+
+    [Fact]
+    public void Options_WithADictionaryThatIgnoresCase_AreNotRestoredWithoutIt()
+    {
+        var source = new CollectionOptions { Ids = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["A"] = 1 } };
+        var live = new CollectionOptions();
+        string notice = NoticeOf(() => RoundTrip(source, live));
+        Assert.Null(live.Ids);
+        Assert.Contains(nameof(CollectionOptions.Ids), notice);
+    }
+
+    public sealed class CollectionOptions
+    {
+        public string Label { get; set; } = string.Empty;
+        public List<int> Layers { get; set; } = new();
+        public IReadOnlyList<double>? Widths { get; set; }
+        public IList<string>? Names { get; set; }
+        public List<DayOfWeek>? Days { get; set; }
+        public Dictionary<double, double>? Weights { get; set; }
+        public Dictionary<int, double[]>? Edges { get; set; }
+        public Dictionary<string, int>? Ids { get; set; }
+        public List<int>? Unset { get; set; }
+    }
+
     private static void RoundTrip<TSource, TLive>(TSource source, TLive live)
         where TSource : class where TLive : class
     {

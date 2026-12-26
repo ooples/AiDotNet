@@ -12,10 +12,6 @@ namespace AiDotNet.Tests.ModelFamilyTests.Regression;
 
 public class QuantileRegressionForestsTests : RegressionModelTestBase
 {
-    private readonly ITestOutputHelper _output;
-
-    public QuantileRegressionForestsTests(ITestOutputHelper output) => _output = output;
-
     /// <summary>Not equivariant under a shift of the targets (issue #2809); see the reason.</summary>
     protected override TargetEquivariance TranslationEquivariance => TargetEquivariance.NotEquivariant(
         "Splits with equal variance reduction in exact arithmetic (any split of a two-row node, for one) are broken by floating-point rounding, which a shift of the targets changes, so the fitted trees can differ at such ties; correctness is checked by the scikit-learn reference instead");
@@ -36,7 +32,7 @@ public class QuantileRegressionForestsTests : RegressionModelTestBase
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount, int seed)
         => reference.Reference == AtDefaults
             ? new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions { Seed = seed })
-            : new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions { NumberOfTrees = 100, MaxDepth = 10, MaxFeatures = 1.0, Seed = seed });
+            : new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions { NumberOfTrees = 100, MaxDepth = 10, MaxFeatures = 1.0, MinSamplesSplit = 2, MinSamplesLeaf = 1, Seed = seed });
 
     // Splits fall halfway between feature values, so the marked values themselves are in no threshold.
     private static (QuantileRegressionForests<double> Model, Matrix<double> X, Vector<double> Y) Fitted()
@@ -79,6 +75,41 @@ public class QuantileRegressionForestsTests : RegressionModelTestBase
         }
     }
 
+    [Fact]
+    public void Changing_the_training_data_afterwards_does_not_change_predictions()
+    {
+        var (model, x, y) = Fitted();
+        var query = x.Clone();
+        double[] expected = model.Predict(query).ToArray();
+        for (int i = 0; i < x.Rows; i++)
+        {
+            x[i, 0] = 0;
+            y[i] = 100;
+        }
+
+        Assert.Equal(expected, model.Predict(query).ToArray());
+    }
+
+    [Fact]
+    public void Parameters_with_the_same_splits_are_taken_and_others_refused()
+    {
+        var (model, x, _) = Fitted();
+        Vector<double> parameters = model.GetParameters();
+        Assert.Equal(model.Predict(x).ToArray(), model.WithParameters(parameters).Predict(x).ToArray());
+
+        // The first tree's root: node count, split feature, split value.
+        parameters[2] += 0.1;
+        Assert.Throws<NotSupportedException>(() => model.WithParameters(parameters));
+    }
+}
+
+/// <summary>Apart from the reference tests, whose coverage check builds its classes without arguments.</summary>
+public class QuantileRegressionForestsSizeTests
+{
+    private readonly ITestOutputHelper _output;
+
+    public QuantileRegressionForestsSizeTests(ITestOutputHelper output) => _output = output;
+
     /// <summary>Reports what a forest of the paper's size costs on disk, and that such a file answers alike.</summary>
     [Theory]
     [InlineData(1000, 200)]
@@ -107,32 +138,5 @@ public class QuantileRegressionForestsTests : RegressionModelTestBase
         loaded.Deserialize(saved);
         var query = x.GetSubMatrix(0, 0, 50, x.Columns);
         Assert.Equal(model.Predict(query).ToArray(), loaded.Predict(query).ToArray());
-    }
-
-    [Fact]
-    public void Changing_the_training_data_afterwards_does_not_change_predictions()
-    {
-        var (model, x, y) = Fitted();
-        var query = x.Clone();
-        double[] expected = model.Predict(query).ToArray();
-        for (int i = 0; i < x.Rows; i++)
-        {
-            x[i, 0] = 0;
-            y[i] = 100;
-        }
-
-        Assert.Equal(expected, model.Predict(query).ToArray());
-    }
-
-    [Fact]
-    public void Parameters_with_the_same_splits_are_taken_and_others_refused()
-    {
-        var (model, x, _) = Fitted();
-        Vector<double> parameters = model.GetParameters();
-        Assert.Equal(model.Predict(x).ToArray(), model.WithParameters(parameters).Predict(x).ToArray());
-
-        // The first tree's root: node count, split feature, split value.
-        parameters[2] += 0.1;
-        Assert.Throws<NotSupportedException>(() => model.WithParameters(parameters));
     }
 }

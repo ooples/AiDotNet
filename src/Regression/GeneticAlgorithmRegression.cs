@@ -202,6 +202,8 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>, ITrainin
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        // A configured pipeline may fill in missing features, so only the rows the search itself sees must be complete.
+        AiDotNet.Helpers.RegressionTrainingRows.Validate(x, y, missingFeaturesAllowed: _preprocessingPipeline is not null);
         TrainingFeatureCount = x.Columns;
 
         // Preprocess the data if pipeline is configured
@@ -401,8 +403,8 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>, ITrainin
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> x)
     {
-        if (_bestModel == null)
-            return Vector<T>.Empty();
+        AiDotNet.Helpers.RegressionTrainingRows.ValidateQuery(x, _bestModel is not null, TrainingFeatureCount, missingFeaturesAllowed: true);
+        if (_bestModel is null) throw new InvalidOperationException("Model must be trained before making predictions.");
 
         // The model holds the caller-unit coefficients and intercept (zero without one)
         return _bestModel.Predict(x);

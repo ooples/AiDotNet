@@ -3122,7 +3122,7 @@ public sealed class ModelStateRegistry<T>
                     if (!MaySave(property)) w.Write(OptionLeftOut);
                     else if (property.IsDefined(typeof(SavedIntArrayAttribute), inherit: true) && property.GetValue(options) is int[] list)
                         WriteOption(w, string.Join(",", list.Select(v => v.ToString(System.Globalization.CultureInfo.InvariantCulture))));
-                    else WriteOption(w, property.GetValue(options));
+                    else WriteOption(w, property.PropertyType, property.GetValue(options));
                 }
                 if (marker is not null)
                 {
@@ -3161,8 +3161,8 @@ public sealed class ModelStateRegistry<T>
                         else if (options is not null && target is not null) assignments.Add((target, value));
                     }
 
-                    // Files written before arrays were saved do not name them.
-                    notRestored.AddRange(properties.Where(p => p.PropertyType.IsArray && !savedNames.Contains(p.Name)).Select(p => p.Name));
+                    // Files written before arrays, lists and dictionaries were saved do not name them.
+                    notRestored.AddRange(properties.Where(p => !IsCarriedScalar(p.PropertyType) && !savedNames.Contains(p.Name)).Select(p => p.Name));
                 }
                 else
                 {
@@ -3175,7 +3175,7 @@ public sealed class ModelStateRegistry<T>
                             $"An options payload carries an unknown format marker {marker}.");
                     }
 
-                    var scalars = properties.Where(p => !p.PropertyType.IsArray).ToList();
+                    var scalars = properties.Where(p => IsCarriedScalar(p.PropertyType)).ToList();
                     for (int i = 0; i < marker; i++)
                     {
                         var target = i < scalars.Count ? scalars[i] : null;
@@ -3185,7 +3185,7 @@ public sealed class ModelStateRegistry<T>
                         else if (options is not null && target is not null) assignments.Add((target, value));
                     }
 
-                    notRestored.AddRange(properties.Where(p => p.PropertyType.IsArray).Select(p => p.Name));
+                    notRestored.AddRange(properties.Where(p => !IsCarriedScalar(p.PropertyType)).Select(p => p.Name));
                 }
 
                 if (options is null) return NoOp;
@@ -3257,7 +3257,7 @@ public sealed class ModelStateRegistry<T>
     private static List<System.Reflection.PropertyInfo> SavedOptionProperties(Type type)
         => type.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
             .Where(p => p.CanRead && p.CanWrite && p.GetIndexParameters().Length == 0)
-            .Where(p => IsCarriedScalar(p.PropertyType) || p.PropertyType.IsArray)
+            .Where(p => IsCarriedScalar(p.PropertyType) || p.PropertyType.IsArray || IsCarriedCollection(p.PropertyType))
             // A property that hides one of another type is listed twice; the most derived one is the setting.
             .GroupBy(p => p.Name, StringComparer.Ordinal)
             .Select(same => same.Aggregate((a, b) => a.DeclaringType is { } declaring && b.DeclaringType?.IsAssignableFrom(declaring) == true ? a : b))
@@ -3278,13 +3278,54 @@ public sealed class ModelStateRegistry<T>
 
     private static bool MaySave(System.Reflection.PropertyInfo property)
         => !Attribute.IsDefined(property, typeof(NotSavedWithModelAttribute))
-            && (IsCarriedScalar(property.PropertyType) || IsCarriedArray(property.PropertyType));
+            && (IsCarriedScalar(property.PropertyType) || IsCarriedArray(property.PropertyType)
+                || IsCarriedCollection(property.PropertyType));
+
+    private static bool IsCarriedCollection(Type type) => ListElement(type) is not null || DictionaryEntry(type) is not null;
+
+    // The element type of a list setting the file can hold (hidden layer sizes, for one); null for any other type.
+    private static Type? ListElement(Type type)
+    {
+        if (!type.IsGenericType) return null;
+        var definition = type.GetGenericTypeDefinition();
+        if (definition != typeof(List<>) && definition != typeof(IList<>) && definition != typeof(IReadOnlyList<>)
+            && definition != typeof(ICollection<>) && definition != typeof(IReadOnlyCollection<>)) return null;
+        var element = type.GetGenericArguments()[0];
+        return IsCarriedScalar(element) || IsCarriedArray(element) ? element : null;
+    }
+
+    // The key and value types of a dictionary setting the file can hold (class weights, for one).
+    private static (Type Key, Type Value)? DictionaryEntry(Type type)
+    {
+        if (!type.IsGenericType) return null;
+        var definition = type.GetGenericTypeDefinition();
+        if (definition != typeof(Dictionary<,>) && definition != typeof(IDictionary<,>)
+            && definition != typeof(IReadOnlyDictionary<,>)) return null;
+        var arguments = type.GetGenericArguments();
+        return IsCarriedScalar(arguments[0]) && (IsCarriedScalar(arguments[1]) || IsCarriedArray(arguments[1]))
+            ? (arguments[0], arguments[1]) : null;
+    }
+
+    // The keys and values in turn, or null if the dictionary is of a kind the file could not give back as it was.
+    private static object?[]? DictionaryItems(object value)
+    {
+        var type = value.GetType();
+        if (!type.IsGenericType || type.GetGenericTypeDefinition() != typeof(Dictionary<,>)) return null;
+        object? comparer = type.GetProperty("Comparer")?.GetValue(value);
+        object? usual = type.GetProperty("Comparer")?.GetValue(Activator.CreateInstance(type));
+        if (!Equals(comparer, usual) && !Equals(comparer, StringComparer.Ordinal)) return null;
+        var entries = (System.Collections.IDictionary)value;
+        return entries.Keys.Cast<object?>().Zip(entries.Values.Cast<object?>(), (key, item) => new[] { key, item })
+            .SelectMany(pair => pair).ToArray();
+    }
 
     private static bool SameOption(object? a, object? b)
-        => a is Array first && b is Array second
-            ? ReferenceEquals(a, b) || (first.Length == second.Length
-                && first.Cast<object?>().Zip(second.Cast<object?>(), SameOption).All(same => same))
+        => a is System.Collections.IEnumerable first and not string && b is System.Collections.IEnumerable second and not string
+            ? ReferenceEquals(a, b) || SameItems(first.Cast<object?>().ToArray(), second.Cast<object?>().ToArray())
             : Equals(a, b);
+
+    private static bool SameItems(object?[] a, object?[] b)
+        => a.Length == b.Length && a.Zip(b, SameOption).All(same => same);
 
     private static void ReportNotRestored(string type, string names)
         => System.Diagnostics.Trace.TraceWarning(
@@ -3312,6 +3353,22 @@ public sealed class ModelStateRegistry<T>
     private const byte OptionArray = 8;
     private const byte OptionLeftOut = 9;
 
+    // Lists and dictionaries travel as arrays, which readers that do not know the setting can already pass over.
+    private static void WriteOption(BinaryWriter w, Type declared, object? value)
+    {
+        if (value is not null && ListElement(declared) is not null)
+        {
+            value = ((System.Collections.IEnumerable)value).Cast<object?>().ToArray();
+        }
+        else if (value is not null && DictionaryEntry(declared) is not null)
+        {
+            value = DictionaryItems(value);
+            if (value is null) { w.Write(OptionLeftOut); return; }
+        }
+
+        WriteOption(w, value);
+    }
+
     private static void WriteOption(BinaryWriter w, object? value)
     {
         switch (value)
@@ -3336,6 +3393,21 @@ public sealed class ModelStateRegistry<T>
         }
     }
 
+    private static object NewCollection(Type type)
+        => Activator.CreateInstance(type) ?? throw new InvalidOperationException($"{type} could not be created.");
+
+    private static object ToDictionary(Type key, Type value, List<object?> items)
+    {
+        if (items.Count % 2 != 0) throw new InvalidDataException("An options payload carries a dictionary key without a value.");
+        var entries = (System.Collections.IDictionary)NewCollection(typeof(Dictionary<,>).MakeGenericType(key, value));
+        for (int i = 0; i < items.Count; i += 2)
+        {
+            entries[items[i] ?? throw new InvalidDataException("An options payload carries an empty dictionary key.")] = items[i + 1];
+        }
+
+        return entries;
+    }
+
     private static object? ReadOption(BinaryReader r, Type? target)
     {
         byte tag = r.ReadByte();
@@ -3344,12 +3416,22 @@ public sealed class ModelStateRegistry<T>
         {
             int length = r.ReadInt32();
             if (length < 0) throw new InvalidOperationException($"An options payload carries an array of length {length}.");
-            var element = target is not null && IsCarriedArray(target) ? target.GetElementType() : null;
+            var entry = target is null ? null : DictionaryEntry(target);
+            var listed = target is null ? null : ListElement(target);
+            var element = target is not null && IsCarriedArray(target) ? target.GetElementType() : listed;
 
             // Grown item by item, so a damaged length runs into the end of the payload instead of a huge allocation.
             var items = new List<object?>();
-            for (int i = 0; i < length; i++) items.Add(ReadOption(r, element));
+            for (int i = 0; i < length; i++) items.Add(ReadOption(r, entry is { } types ? (i % 2 == 0 ? types.Key : types.Value) : element));
+            if (entry is { } kinds) return ToDictionary(kinds.Key, kinds.Value, items);
             if (element is null) return target is null ? null : LeftOut;
+            if (listed is not null)
+            {
+                var list = (System.Collections.IList)NewCollection(typeof(List<>).MakeGenericType(listed));
+                foreach (object? item in items) list.Add(item);
+                return list;
+            }
+
             var array = Array.CreateInstance(element, length);
             for (int i = 0; i < length; i++) array.SetValue(items[i], i);
             return array;

@@ -292,7 +292,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     public void Train(Matrix<T> x, Vector<T> y)
     {
         ThrowIfSoftTreeUnsupported(SoftOptions.Enabled);
-        RegressionTrainingRows.Validate(x, y, AcceptsMissingTrainingFeatures);
+        RegressionTrainingRows.Validate(x, y, AcceptsMissingTrainingFeatures, AcceptsNoFeatures);
         ParallelProcessingHelper.WaitFor(() => TrainAsync(x, y));
     }
 
@@ -350,7 +350,11 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     /// <summary>Refuses rows an unfitted model, or one trained on other columns, would answer with a meaningless number.</summary>
     private protected void EnsureCanPredict(Matrix<T> input)
         => RegressionTrainingRows.ValidateQuery(
-            input, FeatureImportances.Length > 0 || FittedTrees.Count > 0, FeatureImportances.Length, AcceptsMissingFeatures);
+            input, FeatureImportances.Length > 0 || FittedTrees.Count > 0 || (AcceptsNoFeatures && UsedSeed is not null),
+            FeatureImportances.Length, AcceptsMissingFeatures);
+
+    /// <summary>Whether rows without features can be fitted, which leaves the intercept alone.</summary>
+    private protected virtual bool AcceptsNoFeatures => false;
 
     // Version 1 added every tree setting and the side missing values take; the unversioned layout before it had neither.
     private const int SavedFormatVersion = 1;
