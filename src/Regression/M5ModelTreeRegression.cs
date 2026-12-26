@@ -339,6 +339,7 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     private DecisionTreeNode<T> Grow(
         double[][] columns, double[] y, int[] rows, int depth, double rootDeviation, Dictionary<DecisionTreeNode<T>, M5NodeInfo> info)
     {
+        BuildCancellation.ThrowIfRequested();
         var nodeInfo = new M5NodeInfo { Rows = rows };
         int minLeaf = Math.Max(1, _options.MinInstancesPerLeaf);
         double deviation = Deviation(y, rows);
@@ -521,6 +522,7 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     /// <summary>Prunes bottom-up and returns the node's estimated error after pruning.</summary>
     private double Prune(DecisionTreeNode<T>? node, Dictionary<DecisionTreeNode<T>, M5NodeInfo> info)
     {
+        BuildCancellation.ThrowIfRequested();
         if (node is null) return 0.0;
         var nodeInfo = info[node];
         if (node.IsLeaf || node.Left is null || node.Right is null)

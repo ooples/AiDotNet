@@ -47,8 +47,9 @@ public sealed class PromptNEROptions : TransformerNEROptions
     /// <summary>Gets or sets Adam's numerical-stability epsilon.</summary>
     public double AdamEpsilon { get; set; } = 1e-8;
 
-    /// <summary>Gets or sets whether global-norm gradient clipping is enabled.</summary>
-    public bool EnableGradientClipping { get; set; } = false;
+    /// <summary>Gets or sets whether global-norm gradient clipping is enabled. Default: true, at 1, as in the authors'
+    /// code (tricktreat/PromptNER 3857235, args.py: max_grad_norm 1.0).</summary>
+    public bool EnableGradientClipping { get; set; } = true;
 
     /// <summary>Gets or sets the global gradient-norm limit when clipping is enabled.</summary>
     public double MaxGradientNorm { get; set; } = 1.0;
