@@ -60,11 +60,11 @@ public partial class PCADetector<T> : AnomalyDetectorBase<T>
     private Vector<T>? _weights;
 
     // What a file of version 0 holds besides the mean, null otherwise. With them the detector scores as that version did.
-    [Buffer]
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Matrix<T>? _components;
-    [Buffer]
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Vector<T>? _explainedVariance;
-    [Buffer]
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Vector<T>? _statisticScales;
 
     /// <inheritdoc/>
@@ -91,7 +91,10 @@ public partial class PCADetector<T> : AnomalyDetectorBase<T>
             throw new System.IO.InvalidDataException("PCADetector: the file has no complete set of axes.");
         }
 
-        (_axes, _weights, _scale) = (null, null, null);
+        // Not used by that score, but a fitted detector has them
+        _axes = components;
+        _weights = explained;
+        _scale = RowDistances.ToVector<T>(Enumerable.Repeat(1.0, mean.Length).ToArray());
         AllowForRounding();
     }
 
