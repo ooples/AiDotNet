@@ -9016,6 +9016,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             }
 
             TryApplyPendingParameterRestore();
+            WeightsInUse = true;
             return;
         }
 
@@ -9058,6 +9059,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
 
         _pendingParameterRestore = null;
         ApplyConcreteParameterVector(parameters);
+        WeightsInUse = true;
     }
 
     /// <summary>
