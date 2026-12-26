@@ -71,6 +71,8 @@ public abstract partial class OnlineLearningModelBase<T> : IRecordsUsedSeed, IOn
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
+        state.DeclareInt32("OnlineLearningModelBase.Schedule",
+            () => (int)_currentSchedule, schedule => _currentSchedule = (LearningRateSchedule)schedule);
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -122,6 +124,16 @@ public abstract partial class OnlineLearningModelBase<T> : IRecordsUsedSeed, IOn
     /// Learning rate decay schedule type.
     /// </summary>
     protected readonly LearningRateSchedule LearningRateScheduleType;
+
+    // The rate and schedule in use: the ones given to the constructor, or those of the file that was loaded.
+    private double _currentInitialRate;
+    private LearningRateSchedule _currentSchedule;
+
+    private protected (double InitialRate, LearningRateSchedule Schedule) Rate
+    {
+        get => (_currentInitialRate, _currentSchedule);
+        set => (_currentInitialRate, _currentSchedule) = value;
+    }
 
     /// <summary>
     /// Indicates whether the model has been initialized.
@@ -258,6 +270,8 @@ public abstract partial class OnlineLearningModelBase<T> : IRecordsUsedSeed, IOn
 
         InitialLearningRate = initialLearningRate;
         LearningRateScheduleType = learningRateSchedule;
+        _currentInitialRate = initialLearningRate;
+        _currentSchedule = learningRateSchedule;
         _defaultLossFunction = new MeanSquaredErrorLoss<T>();
     }
 
@@ -329,7 +343,7 @@ public abstract partial class OnlineLearningModelBase<T> : IRecordsUsedSeed, IOn
     /// </remarks>
     public virtual T GetLearningRate()
     {
-        return NumOps.FromDouble(Math.Max(ScheduledRate(LearningRateScheduleType, InitialLearningRate, SampleCount), 1e-10));
+        return NumOps.FromDouble(Math.Max(ScheduledRate(_currentSchedule, _currentInitialRate, SampleCount), 1e-10));
     }
 
     /// <summary>The learning rate after a number of samples, for every schedule that depends on nothing else.</summary>

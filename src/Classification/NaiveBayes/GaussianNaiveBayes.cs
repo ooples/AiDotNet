@@ -188,8 +188,7 @@ public partial class GaussianNaiveBayes<T> : NaiveBayesBase<T>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        state.DeclareBoolean("GaussianNaiveBayes.FloorsVariances", () => _floorsVariances, floors => _floorsVariances = floors);
-        state.ResetWhenAbsent("GaussianNaiveBayes.FloorsVariances", () => _floorsVariances = true);
+        state.ResetWhenAbsent("GaussianNaiveBayes._floorsVariances", () => _floorsVariances = true);
     }
 
     /// <summary>The largest variance (over n) of a feature over all rows, in double.</summary>

@@ -560,9 +560,9 @@ spec(fixture="OnlineNaiveBayesClassifier", aidotnet_type=T("Online", "OnlineNaiv
 
 spec(fixture="OnlineSGDClassifier", aidotnet_type="AiDotNet.OnlineLearning.OnlineSGDClassifier`1",
      reference="river.multiclass.OneVsRestClassifier(river.linear_model.LogisticRegression("
-               "optimizer=river.optim.SGD(0.01), l2=0.0001))",
+               "optimizer=river.optim.SGD(0.01)))",
      alternatives=["eager_one_vs_rest(river.linear_model.LogisticRegression(optimizer=river.optim.SGD(0.01), "
-                   "l2=0.0001), classes=[0, 1, 2])"],
+                   "l2=0.0), classes=[0, 1, 2])"],
      alternatives_reason="The same one-vs-rest logistic SGD with every class's learner started at the first row "
                          "rather than when its class is first seen; where a class's learner starts is not fixed by "
                          "the algorithm (river starts it at zero on first sight; AiDotNet, which keeps one learner "

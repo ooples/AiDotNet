@@ -609,8 +609,7 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
     {
         base.RegisterState(state);
 
-        state.DeclareBoolean("RandomSurvivalForest.RoundsFeaturesUp", () => _roundsFeaturesUp, up => _roundsFeaturesUp = up);
-        state.ResetWhenAbsent("RandomSurvivalForest.RoundsFeaturesUp", () => _roundsFeaturesUp = true);
+        state.ResetWhenAbsent("RandomSurvivalForest._roundsFeaturesUp", () => _roundsFeaturesUp = true);
 
         // A file from before the leaves kept their steps has the whole curves instead.
         state.ResetWhenAbsent("RandomSurvivalForest._leafStarts", () => _leafStarts = null);

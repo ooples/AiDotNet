@@ -260,17 +260,18 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
     /// True for a model from a file saved before the stopping rule became scikit-learn's. It keeps its own rule when it is
     /// trained again.
     /// </summary>
-    private protected bool KeepsEarlierStopping { get; private set; }
+    private bool _keepsEarlierStopping;
+
+    /// <summary>Whether the model stops by the rule of the release that saved it.</summary>
+    private protected bool KeepsEarlierStopping => _keepsEarlierStopping;
 
     /// <inheritdoc/>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        state.DeclareBoolean("LinearClassifierBase.KeepsEarlierStopping",
-            () => KeepsEarlierStopping, keeps => KeepsEarlierStopping = keeps);
-        state.ResetWhenAbsent("LinearClassifierBase.KeepsEarlierStopping", () =>
+        state.ResetWhenAbsent("LinearClassifierBase._keepsEarlierStopping", () =>
         {
-            KeepsEarlierStopping = true;
+            _keepsEarlierStopping = true;
             Options.UseDefaults(0.01, Options.Penalty, 1e-4);
         });
     }
