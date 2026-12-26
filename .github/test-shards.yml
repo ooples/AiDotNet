@@ -1793,6 +1793,13 @@ shard:
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.TabularBuildTests.|
       FullyQualifiedName~AiDotNetTests.UnitTests.Finance.ForecastPathSamplerTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.NBeatsReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.ITransformerReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.LSTNetReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.MQCNNReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.PatchTSTReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.TCNReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.TradingAgentsKnownBestPolicyTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.TradingAgentsReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.HarRvReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.BlackLittermanNeuralReferenceTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Finance.ForecasterTimeSeriesViewTests.|
