@@ -44,8 +44,8 @@ namespace AiDotNet.Clustering.Hierarchical;
 /// even if their centers are close together!
 /// </para>
 /// <para><b>Privacy:</b> a saved file leaves the training rows out unless
-/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Without them, a loaded model labels a training row by its
-/// rule for new rows, which may differ from the row's label in <see cref="ClusteringBase{T}.Labels"/>. The
+/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Of a row that the rule for
+/// new rows would move to another cluster, the file has a hash, which tells whether a guessed row was a training row. The
 /// representatives stay in the file, because the rule needs them, and the rows they came from can be computed from them.</para>
 /// </remarks>
 /// <example>
@@ -157,6 +157,8 @@ public partial class CURE<T> : ClusteringBase<T>
         // Agglomerative clustering with cached distances
         while (_clusters.Count > _options.NumClusters)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Find closest pair (first in list order on ties)
             var (bestI, bestJ) = FindClosestClusters(clusterDist);
 
@@ -237,6 +239,9 @@ public partial class CURE<T> : ClusteringBase<T>
         return result;
     }
 
+    /// <inheritdoc/>
+    private protected override Func<Matrix<T>, int[]>? RuleForNewRows => _clusters is { Count: > 0 } ? FindNearestClusters : null;
+
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
@@ -245,7 +250,7 @@ public partial class CURE<T> : ClusteringBase<T>
 
         int n = x.Rows;
 
-        if (_clusters is null || _clusters.Count == 0)
+        if (RuleForNewRows is not { } rule)
         {
             var unassigned = new Vector<T>(n);
             return n == 0 ? unassigned : Engine.TensorFullLike(unassigned.AsTensor(), NumOps.FromDouble(-1)).ToVector();
@@ -253,7 +258,7 @@ public partial class CURE<T> : ClusteringBase<T>
 
         // Training rows keep the clusters the agglomeration put them in; any other row joins the cluster of its
         // nearest representative point
-        return PredictKeepingTrainingLabels(x, FindNearestClusters);
+        return PredictKeepingTrainingLabels(x, rule);
     }
 
     private (int, int) FindClosestClusters(Matrix<T> clusterDist)

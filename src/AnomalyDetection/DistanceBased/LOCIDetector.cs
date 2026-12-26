@@ -78,6 +78,10 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
     [Buffer]
     private Matrix<T>? _trainingData;
 
+    // What scoring needs of the training rows alone. Not saved: a loaded model works it out at its first call.
+    [Scratch]
+    private Prepared? _prepared;
+
     /// <summary>
     /// Gets the alpha parameter (sampling neighborhood ratio).
     /// </summary>
@@ -176,11 +180,12 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        var rows = RowDistances.Create(X);
-        var scores = Score(rows, rows.Fitted, fitting: true);
+        var prepared = new Prepared(RowDistances.Create(X), _allRadii);
+        var scores = Score(prepared, prepared.Rows.Fitted, fitting: true);
 
         // A copy: changing the caller's matrix afterwards must not change the fitted model
         _trainingData = X.Clone();
+        _prepared = prepared;
         SetThresholdFromContamination(RowDistances.ToVector<T>(scores));
         _isFitted = true;
     }
@@ -201,18 +206,49 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
 
         var rows = RowDistances.Create(trainingData);
         var query = rows.Prepare(X);
-        return RowDistances.ToVector<T>(Score(rows, query, fitting: false));
+        var prepared = _prepared;
+        if (prepared is null || !prepared.Rows.HasSameRows(rows))
+        {
+            prepared = new Prepared(rows, _allRadii);
+            _prepared = prepared;
+        }
+
+        return RowDistances.ToVector<T>(Score(prepared, query, fitting: false));
     }
 
-    private double[] Score(RowDistances rows, RowDistances.Query query, bool fitting)
+    // Never changed once made, so that calls at the same time can share it
+    private sealed class Prepared
     {
+        // 64 MB, up to 2,895 rows
+        private const long MaxKeptDistances = 1 << 23;
+
+        public Prepared(RowDistances rows, bool allRadii)
+        {
+            Rows = rows;
+            long n = rows.Count;
+            if (allRadii) Pairs = n * (n - 1) / 2 <= LociSweep.MaxKeptPairs ? new LociSweep.PairOrder(rows) : null;
+            else Sorted = n * (n + 1) <= MaxKeptDistances ? SortedDistances(rows, 0, rows.Count) : null;
+        }
+
+        public RowDistances Rows { get; }
+
+        // The pairs of training rows in ascending order of their distance, or null for too many
+        public LociSweep.PairOrder? Pairs { get; }
+
+        // For the radii of PyOD: see SortedDistances, or null for too many
+        public double[][]? Sorted { get; }
+    }
+
+    private double[] Score(Prepared prepared, RowDistances.Query query, bool fitting)
+    {
+        var rows = prepared.Rows;
         if (_allRadii)
         {
             var centers = Enumerable.Range(0, query.Count).Select(q => fitting ? q : rows.FirstEqual(query, q)).ToArray();
-            return LociSweep.Scores(rows, query, centers, _alpha, Math.Min(_minNeighbors, rows.Count));
+            return LociSweep.Scores(rows, query, centers, _alpha, Math.Min(_minNeighbors, rows.Count), pairs: prepared.Pairs);
         }
 
-        return PyodScores(rows, query, q => !fitting && rows.FirstEqual(query, q) < 0);
+        return PyodScores(rows, prepared.Sorted, query, q => !fitting && rows.FirstEqual(query, q) < 0);
     }
 
     // Doubles held at once for the sorted distances, and again for the sums per radius (128 MB each). Below 4,096 training
@@ -222,14 +258,14 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
     // PyOD examines only the centre's own radii, uses a strict counting boundary and stops at the first score beyond the
     // threshold. Each block of training rows adds its counts to every query row; the sums are whole numbers, so neither the
     // blocks nor the threads change them.
-    private double[] PyodScores(RowDistances rows, RowDistances.Query query, Func<int, bool> joins)
+    private double[] PyodScores(RowDistances rows, double[][]? kept, RowDistances.Query query, Func<int, bool> joins)
     {
         int n = rows.Count;
         const int held = MaxHeldDistances;
         int blockRows = Math.Max(1, Math.Min(n, held / (n + 1)));
         // A query row holds 6 arrays of about 2 n values
         int queriesAtOnce = Math.Max(1, Math.Min(query.Count, held / (12 * n)));
-        var all = blockRows == n ? SortedDistances(rows, 0, n) : null;
+        var all = kept ?? (blockRows == n ? SortedDistances(rows, 0, n) : null);
         var scores = new double[query.Count];
         for (int start = 0; start < query.Count; start += queriesAtOnce)
         {
@@ -517,6 +553,9 @@ internal static class LociSweep
     private const int OrderedDistances = 1 << 23;
     private const int MinRun = 128;
 
+    // Pairs whose order is kept between calls: 64 MB, up to 5,793 rows
+    internal const int MaxKeptPairs = 1 << 24;
+
     // The sum of the squared counts is at most the cube of the rows, which must stay below 2^53
     internal const int MaxRows = 200_000;
 
@@ -537,7 +576,7 @@ internal static class LociSweep
     /// <param name="minimum">The fewest points in a neighbourhood that is evaluated.</param>
     /// <param name="batchPairs">Pairs handled at a time; the scores do not depend on it.</param>
     internal static double[] Scores(RowDistances rows, RowDistances.Query query, int[] centers, double alpha, int minimum,
-        int batchPairs = BatchPairs)
+        int batchPairs = BatchPairs, PairOrder? pairs = null)
     {
         int n = rows.Count;
         int lanes = Lanes.Count;
@@ -545,7 +584,9 @@ internal static class LociSweep
         var blocks = new Block[(query.Count + points - 1) / points];
         for (int i = 0; i < blocks.Length; i++)
         {
-            blocks[i] = new Block(i * points, Math.Min(points, query.Count - i * points), points, centers);
+            int count = Math.Min(points, query.Count - i * points);
+            // Only as wide as needed, which matters for a single row
+            blocks[i] = new Block(i * points, count, (count + lanes - 1) / lanes * lanes, centers);
         }
 
         // The pairs in ascending order of their radius, and whether the next one has another
@@ -556,20 +597,35 @@ internal static class LociSweep
         var counts = new double[n];
         for (int i = 0; i < n; i++) counts[i] = 1.0;
 
-        using var pairs = OrderedPairs(rows).GetEnumerator();
-        bool more = pairs.MoveNext();
+        using var streamed = pairs is null ? OrderedPairs(rows).GetEnumerator() : null;
+        long taken = 0;
+        bool more = streamed is null ? pairs is { Count: > 0 } : streamed.MoveNext();
         double done = double.NegativeInfinity;
         do
         {
             int size = 0;
-            for (; more && size < capacity; size++)
+            double following;
+            if (streamed is null)
             {
-                (double distance, first[size], second[size]) = pairs.Current;
-                radii[size] = distance / alpha;
-                more = pairs.MoveNext();
+                size = pairs?.Take(taken, first, second, radii) ?? 0;
+                taken += size;
+                more = pairs is not null && taken < pairs.Count;
+                following = more && pairs is not null ? pairs.Distance(taken) : double.NaN;
+                for (int e = 0; e < size; e++) radii[e] /= alpha;
+            }
+            else
+            {
+                for (; more && size < capacity; size++)
+                {
+                    (double distance, first[size], second[size]) = streamed.Current;
+                    radii[size] = distance / alpha;
+                    more = streamed.MoveNext();
+                }
+
+                following = more ? streamed.Current.Distance : double.NaN;
             }
 
-            double following = more ? pairs.Current.Distance / alpha : double.NaN;
+            following /= alpha;
             double through = more ? radii[size - 1] : double.PositiveInfinity;
             var batch = new Batch(radii, first, second, size, following, done, through, counts);
             CpuParallelSettings.ParallelForOrSerial(0, blocks.Length, (long)Math.Max(size, n) * query.Count,
@@ -610,6 +666,54 @@ internal static class LociSweep
         var product = size * squares;
         var spread = product - sum * sum - product * new Lanes(ProductRounding);
         return Simd.GreaterThan(above * Simd.Abs(above), bestSquares * spread);
+    }
+
+    // All pairs of rows in ascending order of their distance. Only the rows are kept, 4 bytes per pair, and the distances
+    // worked out again. The order within equal distances does not matter: they count together.
+    internal sealed class PairOrder
+    {
+        private readonly RowDistances _rows;
+        private readonly int[] _pairs;
+
+        public PairOrder(RowDistances rows)
+        {
+            _rows = rows;
+            int n = rows.Count;
+            _pairs = new int[checked(n * (n - 1) / 2)];
+            var pairs = _pairs;
+            var distances = new double[pairs.Length];
+            CpuParallelSettings.ParallelForOrSerial(1, n, (long)pairs.Length * rows.Columns, row =>
+            {
+                int start = row * (row - 1) / 2;
+                for (int column = 0; column < row; column++)
+                {
+                    distances[start + column] = rows.Between(row, column);
+                    pairs[start + column] = row << 16 | column;
+                }
+            });
+            Array.Sort(distances, pairs);
+        }
+
+        public int Count => _pairs.Length;
+
+        public double Distance(long pair) => _rows.Between(_pairs[pair] >> 16, _pairs[pair] & 0xFFFF);
+
+        // Writes the pairs from the given one on, as many as fit, and returns their number
+        public int Take(long start, int[] first, int[] second, double[] distances)
+        {
+            const int part = 1 << 12;
+            int size = (int)Math.Min(first.Length, Count - start);
+            CpuParallelSettings.ParallelForOrSerial(0, (size + part - 1) / part, (long)size * _rows.Columns, p =>
+            {
+                for (int e = p * part; e < Math.Min(size, (p + 1) * part); e++)
+                {
+                    first[e] = _pairs[start + e] >> 16;
+                    second[e] = _pairs[start + e] & 0xFFFF;
+                    distances[e] = _rows.Between(first[e], second[e]);
+                }
+            });
+            return size;
+        }
     }
 
     // Merges the lower triangle of the distance matrix row by row, holding a run of the nearest columns per row rather than
