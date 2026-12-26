@@ -69,6 +69,7 @@ public class OfferedModelReferenceTests
         ["FairCutForest"] = seed => new FairCutForest<double>(randomSeed: seed),
         ["KMeansDetector"] = seed => new KMeansDetector<double>(randomSeed: seed),
         ["CBLOFDetector as PyOD"] = seed => new CBLOFDetector<double>(randomSeed: seed, useWeights: false, firstBoundary: false),
+        ["CBLOFDetector"] = seed => new CBLOFDetector<double>(randomSeed: seed),
         ["LDCOFDetector"] = seed => new LDCOFDetector<double>(new LDCOFDetectorOptions { Seed = seed }),
     };
 
@@ -164,14 +165,18 @@ public class OfferedModelReferenceTests
     }
 
     /// <summary>
-    /// The Nile flow, scored by pandas' rolling window, statsmodels' STL, and least squares on the lags (the conditional sum of squares of
-    /// an ARIMA without moving average terms, which the detector minimizes iteratively).
+    /// The Nile flow, scored by pandas' rolling window, statsmodels' STL, and the lowest conditional sum of squares of an ARIMA
+    /// (least squares on the lags without moving average terms, the best of many starts with them).
     /// </summary>
     [Theory(Timeout = 120000)]
     [InlineData("MovingAverageDetector 20", 1e-9)]
     [InlineData("STLDetector 2 25", 1e-9)]
     [InlineData("ARIMADetector 2 1 0", 1e-6)]
     [InlineData("ARIMADetector 5 1 0", 1e-6)]
+    [InlineData("STLDetector 7 15", 1e-9)]
+    [InlineData("MatrixProfileDetector 12", 1e-9)]
+    [InlineData("MatrixProfileDetector 50", 1e-9)]
+    [InlineData("ARIMADetector 2 1 2", 1e-6)]
     public async Task SeriesDetector_ScoresLikeTheLibrary(string name, double tolerance)
     {
         await Task.Yield();
@@ -183,7 +188,12 @@ public class OfferedModelReferenceTests
             "MovingAverageDetector 20" => new MovingAverageDetector<double>(windowSize: 20),
             "STLDetector 2 25" => new STLDetector<double>(2, 25),
             "ARIMADetector 2 1 0" => new ARIMADetector<double>(2, 1, 0),
-            _ => new ARIMADetector<double>(5, 1, 0),
+            "ARIMADetector 5 1 0" => new ARIMADetector<double>(5, 1, 0),
+            // The rest are the detectors' defaults, and a shorter length
+            "STLDetector 7 15" => new STLDetector<double>(),
+            "MatrixProfileDetector 12" => new MatrixProfileDetector<double>(12),
+            "MatrixProfileDetector 50" => new MatrixProfileDetector<double>(),
+            _ => new ARIMADetector<double>(),
         };
         detector.Fit(rows);
         double[] scores = detector.ScoreAnomalies(rows).ToArray();
