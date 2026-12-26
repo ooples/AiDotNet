@@ -155,10 +155,11 @@ public class MQCNNReferenceTests
     public void AnOlderNetworkGivenAsLayersKeepsRunning()
     {
         // The network this class built before it followed GluonTS: projection, convolutions, context, decoder, output.
+        // The convolutions take their input size from the first input: layers given by the caller are checked without the steps axis.
         var architecture = ForecasterReferenceFixture.Architecture(1, 6);
         architecture.Layers.AddRange(new ILayer<double>[]
         {
-            new DenseLayer<double>(4), new Conv1DLayer<double>(inputChannels: 4, outputChannels: 4, kernelSize: 3, padding: 0), new Conv1DLayer<double>(inputChannels: 4, outputChannels: 4, kernelSize: 3, dilation: 2, padding: 0),
+            new DenseLayer<double>(4), new Conv1DLayer<double>(outputChannels: 4, kernelSize: 3, padding: 0), new Conv1DLayer<double>(outputChannels: 4, kernelSize: 3, dilation: 2, padding: 0),
             new DenseLayer<double>(5), new DenseLayer<double>(5), new DenseLayer<double>(6),
         });
         MQCNNOptions<double> Options() => new()

@@ -123,11 +123,12 @@ public class TCNReferenceTests
     public void AnOlderNetworkGivenAsLayersKeepsRunning()
     {
         // The network this class built before: input projection, plain convolutions, output projection.
+        // The convolutions take their input size from the first input: layers given by the caller are checked without the steps axis.
         int features = Fixture.Size("features"), horizon = Fixture.Size("horizon");
         var architecture = ForecasterReferenceFixture.Architecture(features, horizon);
         architecture.Layers.AddRange(new ILayer<double>[]
         {
-            new DenseLayer<double>(4), new Conv1DLayer<double>(inputChannels: 4, outputChannels: 4, kernelSize: 3, padding: 0), new Conv1DLayer<double>(inputChannels: 4, outputChannels: 4, kernelSize: 3, padding: 0),
+            new DenseLayer<double>(4), new Conv1DLayer<double>(outputChannels: 4, kernelSize: 3, padding: 0), new Conv1DLayer<double>(outputChannels: 4, kernelSize: 3, padding: 0),
             new DenseLayer<double>(horizon),
         });
         TCNOptions<double> Options() => new()
