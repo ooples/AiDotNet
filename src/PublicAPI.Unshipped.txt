@@ -36376,3 +36376,4 @@ override AiDotNet.Video.RealESRGAN<T>.ResolveLazyLayerShapes() -> void
 *REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 *REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> bool
 override AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Risk.SAINT<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!

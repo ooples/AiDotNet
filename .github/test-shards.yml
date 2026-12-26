@@ -1518,6 +1518,8 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.PretrainedBf16StreamingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CheckpointedAuxiliaryLossTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.BuilderDefaultCheckpointingTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.DropoutDrawTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.SaintReleaseTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.AutomaticGradientCheckpointingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FrozenSubLayerTrainingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.GroupedQueryAttentionStepTests.|

@@ -27,7 +27,6 @@ namespace AiDotNet.NeuralNetworks.Tabular;
 /// var options = new SAINTOptions&lt;double&gt;
 /// {
 ///     EmbeddingDimension = 32,
-///     NumLayers = 6,
 ///     UseIntersampleAttention = true
 /// };
 /// var classifier = new SAINTClassifier&lt;double&gt;(numFeatures: 10, numClasses: 3, options);
@@ -50,7 +49,7 @@ namespace AiDotNet.NeuralNetworks.Tabular;
 public class SAINTClassifier<T> : SAINTBase<T>
 {
     private readonly int _numClasses;
-    private readonly FullyConnectedLayer<T> _classificationHead;
+    private readonly DenseLayer<T> _classificationHead;
 
     /// <summary>
     /// Gets the number of output classes.
@@ -77,10 +76,7 @@ public class SAINTClassifier<T> : SAINTBase<T>
         _numClasses = numClasses;
 
         // Classification head
-        _classificationHead = new FullyConnectedLayer<T>(
-            MLPOutputDimension,
-            numClasses,
-            (IActivationFunction<T>?)null);
+        _classificationHead = CreateOutputLayer(numClasses);
     }
 
     /// <summary>

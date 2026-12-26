@@ -1093,7 +1093,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.RidgeRegressionOptions<T>",
             "AiDotNet.Models.Options.RobustRegressionOptions<T>",
             "AiDotNet.Models.Options.S4Options<T>",
-            "AiDotNet.Models.Options.SAINTOptions<T>",
             "AiDotNet.Models.Options.SARSALambdaOptions<T>",
             "AiDotNet.Models.Options.SARSAOptions<T>",
             "AiDotNet.Models.Options.STGNNOptions<T>",
