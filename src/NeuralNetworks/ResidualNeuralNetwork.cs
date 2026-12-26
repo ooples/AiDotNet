@@ -16,6 +16,11 @@ namespace AiDotNet.NeuralNetworks;
 /// that occurs in very deep networks, enabling the training of networks with many more layers than previously possible.
 /// ResNets were a breakthrough in deep learning that significantly improved performance on image recognition and other tasks.
 /// </para>
+/// <para>
+/// For pictures, <see cref="ResidualNeuralNetworkOptions.NumResidualBlocks"/> is the number of stages: each stage has two
+/// blocks of two 3x3 convolutions, and every stage after the first halves the picture and doubles the channels, so 4 gives
+/// the layout of ResNet-18 (Table 1 of the paper).
+/// </para>
 /// <para><b>For Beginners:</b> A Residual Neural Network is like a highway system for information in a neural network.
 /// 
 /// Think of it like this:
