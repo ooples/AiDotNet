@@ -228,6 +228,13 @@ public partial class MaskAdapter<T> : Common.OpenVocabSegmentationBase<T>, ITrai
         return hasBatch ? output : RemoveBatchDimension(output);
     }
 
+    /// <inheritdoc/>
+    private protected override void OnNestedWeightsLoaded()
+    {
+        base.OnNestedWeightsLoaded();
+        _prompts = null;
+    }
+
     private Tensor<T> ClassText()
     {
         _prompts ??= new PromptEnsemble<T>(_textEncoder, PromptEnsemble<T>.VildTemplates);

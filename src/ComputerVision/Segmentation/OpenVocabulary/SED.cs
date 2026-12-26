@@ -209,6 +209,13 @@ public partial class SED<T> : Common.OpenVocabSegmentationBase<T>, ITrainingObje
         return hasBatch ? logits : RemoveBatchDimension(logits);
     }
 
+    /// <inheritdoc/>
+    private protected override void OnNestedWeightsLoaded()
+    {
+        base.OnNestedWeightsLoaded();
+        _prompts = null;
+    }
+
     private Tensor<T> ClassText()
     {
         _prompts ??= new PromptEnsemble<T>(_textEncoder, PromptEnsemble<T>.ImageNetTemplates);

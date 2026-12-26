@@ -32,6 +32,8 @@ public class XDecoderOptions : CustomBackboneSegmentationOptions
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
+        MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         Seed = other.Seed;
         EncoderLayerCount = other.EncoderLayerCount;
         NumStuffClasses = other.NumStuffClasses;

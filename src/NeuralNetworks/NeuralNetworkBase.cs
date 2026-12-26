@@ -649,11 +649,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             _pendingLossTensor = null;
             _lastLoss = value;
             _lastLossRecorded = true;
+            RecordedLosses++;
         }
     }
 
     private T? _lastLoss;
     private bool _lastLossRecorded;
+
+    /// <summary>How many losses this network has recorded, which tells whether the step that just ran recorded one.</summary>
+    [AiDotNet.Attributes.Scratch]
+    internal long RecordedLosses { get; private set; }
 
     // A compiled step's loss tensor, read into _lastLoss only when something asks for the loss. Reading it waits for
     // the device to finish that step; a training loop that never looks at the loss lets the host prepare the next
@@ -665,6 +670,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         _pendingLossTensor = lossTensor;
         _lastLossRecorded = true;
+        RecordedLosses++;
     }
 
     /// <summary>
@@ -3407,11 +3413,18 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <para><b>Safety:</b> only folds when the preceding layer's activation is the
     /// identity (no activation, or <see cref="IdentityActivation{T}"/>) — BatchNorm
     /// must sit directly on the linear output, before any nonlinearity, or the fold
-    /// is invalid. Channel counts must match. Anything else is left untouched.</para>
+    /// is invalid. Channel counts must match. Anything else is left untouched. A model with a forward of its own may
+    /// reach the BatchNorm through a field, so that removing it from the list leaves it in place and the affine is
+    /// applied twice; only a model that runs its layers as a chain is folded.</para>
     /// </summary>
     /// <returns>The number of BatchNorm layers folded (0 if none applicable).</returns>
     internal int FoldBatchNormForInference()
     {
+        // The two named types override PredictCore for a fused kernel only, and otherwise run the chain.
+        if (!InferenceForwardIsLayerChain
+            && !InferenceForwardDeclaredBy(typeof(ConvolutionalNeuralNetwork<T>))
+            && !InferenceForwardDeclaredBy(typeof(FeedForwardNeuralNetwork<T>)))
+            return 0;
         int folded = 0;
         // Walk back-to-front so removing a BN doesn't shift the indices of layers
         // we still have to examine.
@@ -8988,12 +9001,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 k => DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(preparedMicroBatches[k].Target, loss));
             // That share is evaluated on the host (its whole-batch normalizers and per-image draws); a compiled plan
             // would replay the first micro-batch's.
+            Training.CompiledStepRandom<T>.CaptureScope? refusedDraws = null;
             if (AccumulatingBatch is null
-                && TryTrainAccumulatedCompiled(preparedMicroBatches, loss, selectedParameters, resolvedOptimizer))
+                && TryTrainAccumulatedCompiled(preparedMicroBatches, loss, selectedParameters, resolvedOptimizer, out refusedDraws))
             {
                 DropGpuActivationCacheForEagerStep();
                 return;
             }
+
+            using var sameDraws = refusedDraws is null ? null : Training.CompiledStepRandom<T>.ReplayDraws(refusedDraws);
 
             using var eagerStep = Training.EagerTrainingLog.Step(LastCompiledAccumulationMiss);
 
@@ -21632,6 +21648,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             if (FusedSession.LastDeclineWasUnmappedOptimizer && TryTrainWithCompiledGradients(request, input, expected))
                 return true;
 
+            // The eager step of the same batch takes the draws of the refused trace.
+            if (request.RetryDraws is not null) retry = request;
             if (_stagedTrainingStep is not null)
             {
                 retry = request;
@@ -21639,7 +21657,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 _stagedTrainingStep.UseRealShape();
             }
 
-            return EmitFusedMissAndFallback(FusedSession.LastMissReason ?? "fused path declined the step");
+            // An optimizer without a fused kernel takes the compiled gradients; why they were refused is the reason then.
+            return EmitFusedMissAndFallback((FusedSession.LastDeclineWasUnmappedOptimizer ? _pendingFusedMissReason : null)
+                ?? FusedSession.LastMissReason ?? "fused path declined the step");
         }
 
         // Committed plan, failed step. The session's shared policy drops the plan after a device failure (which
@@ -24840,6 +24860,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <summary>The network payload followed by its declared-state trailer.</summary>
     private void WriteSerializedPayload(Stream destination)
     {
+        using var file = AiDotNet.Models.CloneEngine.SavingToFile();
         WriteNetworkPayloadUnchecked(destination);
         AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, destination);
     }
@@ -25182,6 +25203,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             DeserializeInternalUnchecked(source, rollback, rebuild?.Prepare);
             _ = ModelStateEnvelope.ReadOwned(DeclaredState, source, restoreAfterParameters: true);
+            if (AiDotNet.Models.CloneEngine.LoadNestedWeights(this, source, undo => rollback.Add(() =>
+                {
+                    undo();
+                    OnNestedWeightsLoaded();
+                })))
+                OnNestedWeightsLoaded();
             rollback.ConfigurationRestoreStarted = true;
             OnMutableConstructorConfigurationRestored();
             InvalidateWeightCachesAfterSuccessfulWeightUpdate();
@@ -25283,6 +25310,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             _declaredStateSaved = true;
             var state = model.DeclaredState;
             if (state.Count == 0) return;
+            var (seed, seedIsRestored) = (model._restoredUsedSeed, model._usedSeedIsRestored);
             var saved = Own(new AiDotNet.Helpers.ChunkedMemoryStream());
             using (ModelPersistenceGuard.InternalOperation())
             using (var writer = new BinaryWriter(saved, System.Text.Encoding.UTF8, leaveOpen: true))
@@ -25297,6 +25325,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 using var guard = ModelPersistenceGuard.InternalOperation();
                 using var reader = new BinaryReader(saved, System.Text.Encoding.UTF8, leaveOpen: true);
                 state.ReadAll(reader);
+
+                // Reading the state marks the seed as one that came from a file.
+                model._restoredUsedSeed = seed;
+                model._usedSeedIsRestored = seedIsRestored;
             });
         }
 

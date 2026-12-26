@@ -24,6 +24,8 @@ public class DeepQNetworkOptions : ModelHyperparameterOptions
 
         // Inherited from ModelOptions: a clone that drops it initializes and trains differently
         // from the configuration it was copied from.
+        MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         Seed = other.Seed;
         LearningRate = other.LearningRate;
         GradientMomentum = other.GradientMomentum;

@@ -339,10 +339,12 @@ public abstract partial class ModelWrapperBase<T, TInput, TOutput> : IFullModel<
     /// <inheritdoc/>
     public virtual void Deserialize(byte[] data)
     {
-        // Strips and applies any declared-state trailer, so the body below reads the payload
-        // exactly as it did before this existed.
-        data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
         Guard.NotNull(data);
+
+        // A wrapper that declares nothing writes no block of its own, so a block at the end is the wrapped model's.
+        // Stripping it here took the trees out of a wrapped forest, which then predicted NaN.
+        if (DeclaredState.Count > 0)
+            data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
         BaseModel.Deserialize(data);
     }
 

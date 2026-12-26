@@ -189,8 +189,8 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
 
 
     /// <summary>
-    /// Writes a network or agent as its type only. Its state is saved as its own bytes, and most networks have no constructor the
-    /// JSON library could call.
+    /// Writes a network, agent or diffusion model as its type only. Its state is saved as its own bytes, which also say how it
+    /// was built. Most networks have no constructor the JSON library could call, and JSON has none of a diffusion model's parts.
     /// </summary>
     private sealed class BestSolutionProvider : IValueProvider
     {
@@ -202,7 +202,9 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
         {
             object? value = _inner.GetValue(target);
             return value is not null && (IsOrDerivesFromRawGeneric(value.GetType(), typeof(NeuralNetworkBase<>))
-                    || IsOrDerivesFromRawGeneric(value.GetType(), typeof(ReinforcementLearningAgentBase<>)))
+                    || IsOrDerivesFromRawGeneric(value.GetType(), typeof(ReinforcementLearningAgentBase<>))
+                    || (IsOrDerivesFromRawGeneric(value.GetType(), typeof(AiDotNet.Diffusion.DiffusionModelBase<>))
+                        && AiDotNet.Models.CloneEngine.DescribesConstruction(value)))
                 ? SavedNetworkReference.To(value.GetType())
                 : value;
         }
