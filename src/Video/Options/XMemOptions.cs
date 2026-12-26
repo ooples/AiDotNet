@@ -25,8 +25,6 @@ public class XMemOptions : VideoHyperparameterOptions
         if (other is null)
             throw new ArgumentNullException(nameof(other));
 
-        MaxGradNorm = other.MaxGradNorm;
-        MaxGradNormWasSet = other.MaxGradNormWasSet;
         Seed = other.Seed;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
