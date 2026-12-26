@@ -82,7 +82,8 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
     /// <summary>
     /// Initializes a new instance of the LinearClassifierBase class.
     /// </summary>
-    /// <param name="options">Configuration options for the linear classifier.</param>
+    /// <param name="options">Configuration options for the linear classifier. The classifier keeps a copy, so changing this
+    /// object afterwards does not change the classifier.</param>
     /// <param name="regularization">Optional regularization strategy.</param>
     protected LinearClassifierBase(LinearClassifierOptions<T>? options = null,
         IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)

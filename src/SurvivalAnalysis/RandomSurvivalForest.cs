@@ -636,7 +636,12 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
     /// <summary>
     /// Internal survival tree node. Terminal nodes point at their row of the forest's leaf curves.
     /// </summary>
-    private class SurvivalTree
+    /// <remarks>
+    /// In the parameter vector a tree is JSON: nested nodes as in older files, whose vectors must keep their length, and flat
+    /// lists in preorder for a tree that would pass the JSON reader's limit of 64 levels.
+    /// </remarks>
+    [JsonConverter(typeof(SurvivalTreeConverter))]
+    private class SurvivalTree : ISavedSurvivalTree
     {
         public bool IsLeaf { get; set; }
         public int SplitFeature { get; set; }
@@ -644,5 +649,175 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         public SurvivalTree? Left { get; set; }
         public SurvivalTree? Right { get; set; }
         public int LeafIndex { get; set; }
+
+        // The list of trees is a level of its own.
+        private const int MostNestedLevels = 63;
+
+        private bool HasMoreLevelsThan(int levels)
+        {
+            var waiting = new Stack<(SurvivalTree Node, int Level)>();
+            waiting.Push((this, 1));
+            while (waiting.Count > 0)
+            {
+                var (node, level) = waiting.Pop();
+                if (level > levels) return true;
+                if (node.Right is { } right) waiting.Push((right, level + 1));
+                if (node.Left is { } left) waiting.Push((left, level + 1));
+            }
+
+            return false;
+        }
+
+        private static void WriteNested(SurvivalTree? node, JsonWriter writer, JsonSerializer serializer)
+        {
+            if (node is null)
+            {
+                writer.WriteNull();
+                return;
+            }
+
+            writer.WriteStartObject();
+            writer.WritePropertyName(nameof(IsLeaf));
+            writer.WriteValue(node.IsLeaf);
+            writer.WritePropertyName(nameof(SplitFeature));
+            writer.WriteValue(node.SplitFeature);
+            writer.WritePropertyName(nameof(SplitThreshold));
+            serializer.Serialize(writer, node.SplitThreshold);
+            writer.WritePropertyName(nameof(Left));
+            WriteNested(node.Left, writer, serializer);
+            writer.WritePropertyName(nameof(Right));
+            WriteNested(node.Right, writer, serializer);
+            writer.WritePropertyName(nameof(LeafIndex));
+            writer.WriteValue(node.LeafIndex);
+            writer.WriteEndObject();
+        }
+
+        void ISavedSurvivalTree.Write(JsonWriter writer, JsonSerializer serializer)
+        {
+            if (!HasMoreLevelsThan(MostNestedLevels))
+            {
+                WriteNested(this, writer, serializer);
+                return;
+            }
+
+            // A leaf has the feature -1 and an entry in leaves, a split a feature and an entry in thresholds.
+            var features = new List<int>();
+            var thresholds = new List<T>();
+            var leaves = new List<int>();
+            var waiting = new Stack<SurvivalTree>();
+            waiting.Push(this);
+            while (waiting.Count > 0)
+            {
+                var node = waiting.Pop();
+                if (node.IsLeaf || node.Left is null || node.Right is null)
+                {
+                    features.Add(-1);
+                    leaves.Add(node.LeafIndex);
+                    continue;
+                }
+
+                features.Add(node.SplitFeature);
+                thresholds.Add(node.SplitThreshold);
+                waiting.Push(node.Right);
+                waiting.Push(node.Left);
+            }
+
+            writer.WriteStartObject();
+            writer.WritePropertyName("Features");
+            serializer.Serialize(writer, features.ToArray());
+            writer.WritePropertyName("Thresholds");
+            serializer.Serialize(writer, thresholds.ToArray());
+            writer.WritePropertyName("Leaves");
+            serializer.Serialize(writer, leaves.ToArray());
+            writer.WriteEndObject();
+        }
+
+        void ISavedSurvivalTree.Read(JsonReader reader, JsonSerializer serializer)
+        {
+            int[]? features = null, leaves = null;
+            T[]? thresholds = null;
+            while (reader.Read() && reader.TokenType != JsonToken.EndObject)
+            {
+                if (reader.TokenType != JsonToken.PropertyName) continue;
+                string? name = (string?)reader.Value;
+                reader.Read();
+                switch (name)
+                {
+                    case "Features": features = serializer.Deserialize<int[]>(reader); break;
+                    case "Thresholds": thresholds = serializer.Deserialize<T[]>(reader); break;
+                    case "Leaves": leaves = serializer.Deserialize<int[]>(reader); break;
+                    // Nested nodes.
+                    case nameof(IsLeaf): IsLeaf = serializer.Deserialize<bool>(reader); break;
+                    case nameof(SplitFeature): SplitFeature = serializer.Deserialize<int>(reader); break;
+                    case nameof(SplitThreshold):
+                        if (serializer.Deserialize<T>(reader) is { } threshold) SplitThreshold = threshold;
+                        break;
+                    case nameof(Left): Left = serializer.Deserialize<SurvivalTree>(reader); break;
+                    case nameof(Right): Right = serializer.Deserialize<SurvivalTree>(reader); break;
+                    case nameof(LeafIndex): LeafIndex = serializer.Deserialize<int>(reader); break;
+                    default: reader.Skip(); break;
+                }
+            }
+
+            if (features is null) return;
+            if (thresholds is null || leaves is null || thresholds.Length + leaves.Length != features.Length
+                || leaves.Length != thresholds.Length + 1)
+            {
+                throw new JsonSerializationException("The saved survival tree is incomplete.");
+            }
+
+            int split = 0, leaf = 0;
+            var waiting = new Stack<SurvivalTree>();
+            waiting.Push(this);
+            foreach (int feature in features)
+            {
+                if (waiting.Count == 0) throw new JsonSerializationException("The saved survival tree has nodes without a parent.");
+                var node = waiting.Pop();
+                if (feature < 0)
+                {
+                    if (leaf == leaves.Length) throw new JsonSerializationException("The saved survival tree has too few leaves.");
+                    node.IsLeaf = true;
+                    node.LeafIndex = leaves[leaf++];
+                    continue;
+                }
+
+                if (split == thresholds.Length) throw new JsonSerializationException("The saved survival tree has too few thresholds.");
+                node.SplitFeature = feature;
+                node.SplitThreshold = thresholds[split++];
+                node.Left = new SurvivalTree();
+                node.Right = new SurvivalTree();
+                waiting.Push(node.Right);
+                waiting.Push(node.Left);
+            }
+        }
+    }
+}
+
+/// <summary>A tree that writes and reads its own saved form, whatever its number type.</summary>
+internal interface ISavedSurvivalTree
+{
+    void Write(JsonWriter writer, JsonSerializer serializer);
+
+    void Read(JsonReader reader, JsonSerializer serializer);
+}
+
+/// <summary>Leaves the saved form of a survival tree to the tree (<see cref="ISavedSurvivalTree"/>).</summary>
+internal sealed class SurvivalTreeConverter : JsonConverter
+{
+    public override bool CanConvert(Type objectType) => typeof(ISavedSurvivalTree).IsAssignableFrom(objectType);
+
+    public override void WriteJson(JsonWriter writer, object? value, JsonSerializer serializer)
+    {
+        if (value is ISavedSurvivalTree tree) tree.Write(writer, serializer);
+        else writer.WriteNull();
+    }
+
+    public override object? ReadJson(JsonReader reader, Type objectType, object? existingValue, JsonSerializer serializer)
+    {
+        if (reader.TokenType == JsonToken.Null) return null;
+        var tree = (ISavedSurvivalTree)(Activator.CreateInstance(objectType, nonPublic: true)
+            ?? throw new JsonSerializationException($"Cannot construct {objectType.FullName}."));
+        tree.Read(reader, serializer);
+        return tree;
     }
 }
