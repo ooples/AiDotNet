@@ -3132,7 +3132,10 @@ public sealed class ModelStateRegistry<T>
                 Action commit = () =>
                 {
                     var live = get() ?? options;   // re-fetched: an earlier entry may have replaced the options object
-                    foreach (var (property, value) in assignments) property.SetValue(live, value);
+                    CloneEngine.AssignSettings(live, () =>
+                    {
+                        foreach (var (property, value) in assignments) property.SetValue(live, value);
+                    });
                     if (live is ISavedOptionsUpgrade older) older.UpgradeSaved(savedNames);
                     if (notRestored.Count > 0) ReportNotRestored(live.GetType().Name, string.Join(", ", notRestored));
                 };
@@ -3144,7 +3147,10 @@ public sealed class ModelStateRegistry<T>
                 }
 
                 if (!aliased) return commit;
-                for (int i = 0; i < properties.Count; i++) properties[i].SetValue(options, liveBefore[i]);
+                CloneEngine.AssignSettings(options, () =>
+                {
+                    for (int i = 0; i < properties.Count; i++) properties[i].SetValue(options, liveBefore[i]);
+                });
                 return new FallibleCommit(commit).Run;
             }).IsConfiguration = true;
 
