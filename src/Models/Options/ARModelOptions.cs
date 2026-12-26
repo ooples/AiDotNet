@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -19,6 +21,15 @@ namespace AiDotNet.Models.Options;
 public class ARModelOptions<T> : TimeSeriesRegressionOptions<T>
 {
     /// <summary>
+    /// Creates the options with the reference implementation's defaults: a constant and no
+    /// trend, as statsmodels' <c>AutoReg(trend='c', seasonal=False)</c>.
+    /// </summary>
+    public ARModelOptions()
+    {
+        Trend = AiDotNet.Enums.AutoRegressiveTrend.Constant;
+    }
+
+    /// <summary>
     /// Gets or sets the order of the AutoRegressive (AR) component.
     /// </summary>
     /// <value>The AR order, defaulting to 1.</value>
@@ -38,14 +49,15 @@ public class ARModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets whether a repeating seasonal pattern is looked for when <c>SeasonalPeriod</c> is 0.
     /// </summary>
-    /// <value><c>true</c> (the default) to detect the period from the data; <c>false</c> to fit no seasonal pattern
+    /// <value><c>true</c> to detect the period from the data; <c>false</c> (the default) to fit no seasonal pattern
     /// unless <c>SeasonalPeriod</c> names one.</value>
     /// <remarks>
     /// <para>When a period is found or given, the model fits one level per position in the cycle (a seasonal
     /// dummy per month, for monthly data with a yearly cycle), as statsmodels <c>AutoReg(seasonal=True)</c> does,
     /// and keeps them only when they improve the fit by more than their cost (BIC).</para>
-    /// <para><b>For Beginners:</b> Sales that peak every December have a seasonal pattern with period 12. Left on,
+    /// <para><b>For Beginners:</b> Sales that peak every December have a seasonal pattern with period 12. Switched on,
     /// the model finds such a pattern by itself.</para>
     /// </remarks>
-    public bool AutoDetectSeasonality { get; set; } = true;
+    [PaperDefault(false, Source = "statsmodels 0.15.0, tsa.ar_model.AutoReg: seasonal=False")]
+    public bool AutoDetectSeasonality { get; set; } = false;
 }

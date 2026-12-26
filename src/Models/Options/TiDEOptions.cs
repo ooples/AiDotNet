@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -35,12 +37,13 @@ namespace AiDotNet.Models.Options;
 public class TiDEOptions<T> : TimeSeriesRegressionOptions<T>
 {
     /// <summary>History length the encoder sees (input window).</summary>
-    /// <value>Number of past time steps fed to the model. Default is 24.</value>
+    /// <value>Number of past time steps fed to the model. Default is 720, the look-back of the paper.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> how many recent observations the model looks at. Larger windows
-    /// capture longer patterns but need more data; 24 is a good default.</para>
+    /// capture longer patterns but need more data. A shorter series is extended to the left by its first value.</para>
     /// </remarks>
-    public int LookbackWindow { get; set; } = 24;
+    [PaperDefault(720, Source = "Das et al. 2023, Sec. 5: a look-back of 720 for all horizons; train.py: hist_len=720")]
+    public int LookbackWindow { get; set; } = 720;
 
     /// <summary>Forecast horizon H: the number of steps the decoder emits at once.</summary>
     /// <value>Number of future time steps the model predicts at once. Default is 1.</value>
@@ -53,69 +56,72 @@ public class TiDEOptions<T> : TimeSeriesRegressionOptions<T>
     public int ForecastHorizon { get; set; } = 1;
 
     /// <summary>Latent dimension of the MLP encoder (and decoder hidden width).</summary>
-    /// <value>Number of hidden units in the encoder/decoder. Default is 128 (Darts <c>hidden_size</c>).</value>
+    /// <value>Number of hidden units in the encoder/decoder. Default is 256 (the authors' <c>hidden_size</c>).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> the size of the compact summary the encoder produces — the model's
     /// capacity knob. Larger values let it learn more complex patterns but increase parameters and the
     /// risk of overfitting on small datasets.</para>
     /// </remarks>
-    public int HiddenSize { get; set; } = 128;
+    [PaperDefault(256, Source = "Das et al. 2023, authors' google-research/tide/train.py: hidden_size=256")]
+    public int HiddenSize { get; set; } = 256;
 
     /// <summary>Width p of the decoder's output for each horizon step, the temporal decoder's input.</summary>
-    /// <value>Default is 16 (Darts <c>decoder_output_dim</c>).</value>
+    /// <value>Default is 4 (the authors' <c>decoder_output_dim</c>).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> the decoder writes a small vector of this size for every future step, and a
     /// shared small network turns each vector into that step's forecast.</para>
     /// </remarks>
-    public int DecoderOutputDim { get; set; } = 16;
+    [PaperDefault(4, Source = "Das et al. 2023, authors' google-research/tide/train.py: decoder_output_dim=4")]
+    public int DecoderOutputDim { get; set; } = 4;
 
     /// <summary>Hidden width of the temporal decoder, the residual block applied to every horizon step.</summary>
-    /// <value>Default is 32 (Darts <c>temporal_decoder_hidden</c>).</value>
+    /// <value>Default is 64 (the authors' <c>final_decoder_hidden</c>).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> After the decoder produces a small vector for each future step, one shared network
     /// turns each vector into that step's forecast. This is the width of its hidden layer: wider can model more
     /// complex step-to-forecast mappings, at the cost of more weights. The same network is reused for every step.</para>
     /// </remarks>
-    public int TemporalDecoderHiddenSize { get; set; } = 32;
+    [PaperDefault(64, Source = "Das et al. 2023, authors' google-research/tide/train.py: final_decoder_hidden=64")]
+    public int TemporalDecoderHiddenSize { get; set; } = 64;
 
     /// <summary>Dropout probability after the second dense layer of each residual block, during training.</summary>
-    /// <value>Default is 0.1 (Darts <c>dropout</c>).</value>
+    /// <value>Default is 0 (the authors' <c>dropout_rate</c>).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> randomly zeroes this fraction of activations while training, which helps the
     /// model generalize; prediction never drops anything.</para>
     /// </remarks>
-    public double DropoutRate { get; set; } = 0.1;
+    [PaperDefault(0.0, Source = "Das et al. 2023, authors' google-research/tide/train.py: dropout_rate=0.0")]
+    public double DropoutRate { get; set; } = 0.0;
 
     /// <summary>Adam's learning rate.</summary>
-    /// <value>Default is 1e-3 (the Darts default Adam rate).</value>
+    /// <value>Default is 1e-4 (the authors' <c>learning_rate</c>).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> how big a step the model takes when updating its weights. Smaller is
     /// slower but more stable; larger trains faster but can overshoot.</para>
-    /// <para><b>Default source:</b> general-purpose baseline for this library's supervised forecasting
-    /// harness. TiDE (Das et al., TMLR 2023) trains with Adam and tunes the rate per dataset; 1e-3 is the
-    /// reference library's (Darts) default.</para>
+    /// <para>The authors tune the rate per data set, from 1e-5 to 1e-2.</para>
     /// </remarks>
-    public double LearningRate { get; set; } = 1e-3;
+    [PaperDefault(0.0001, Source = "Das et al. 2023, authors' google-research/tide/train.py: learning_rate=1e-4")]
+    public double LearningRate { get; set; } = 1e-4;
 
     /// <summary>Number of full passes over the training data.</summary>
     /// <value>Default is 50.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> how many times the model sees the whole training set. Too many can
     /// lead to overfitting.</para>
-    /// <para><b>Default source:</b> library baseline. The reference implementation uses early stopping
-    /// rather than a fixed epoch budget; 50 is a reasonable cap for this library's supervised harness.</para>
+    /// <para>The authors tune the rate per data set, from 1e-5 to 1e-2.</para>
     /// </remarks>
-    public int Epochs { get; set; } = 50;
+    [PaperDefault(100, Source = "Das et al. 2023, authors' google-research/tide/train.py: train_epochs=100")]
+    public int Epochs { get; set; } = 100;
 
     /// <summary>Number of training samples processed per gradient update.</summary>
     /// <value>Default is 32.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> how many examples are averaged before each weight update. Larger
     /// batches are steadier; smaller batches update more often.</para>
-    /// <para><b>Default source:</b> a common minibatch size and this library's baseline; TiDE
-    /// (Das et al., TMLR 2023) uses dataset-dependent batch sizes rather than a single fixed value.</para>
+    /// <para>The authors tune the rate per data set, from 1e-5 to 1e-2.</para>
     /// </remarks>
-    public int BatchSize { get; set; } = 32;
+    [PaperDefault(512, Source = "Das et al. 2023, App. B.3: batchSize is fixed to 512")]
+    public int BatchSize { get; set; } = 512;
 
     /// <summary>Creates a new <see cref="TiDEOptions{T}"/> with default values.</summary>
     public TiDEOptions() { }

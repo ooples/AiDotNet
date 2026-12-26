@@ -11,7 +11,8 @@ namespace AiDotNet.Tests.ModelFamilyTests.TimeSeries;
 public class NLinearModelTests : TimeSeriesModelTestBase
 {
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
-        => new NLinearModel<double>();
+        // The default window of 336 values is for the long series of the paper; these series have about a hundred.
+        => new NLinearModel<double>(new NLinearOptions<double> { LookbackWindow = 24, LearningRate = 0.01, Epochs = 50 });
 
     // NLinear forecasts the window's last value plus a linear map of the window less its last value: trained to
     // convergence with no regularisation it is the least-squares fit of (next - last) on (window - last).
