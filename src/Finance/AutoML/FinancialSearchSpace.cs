@@ -212,7 +212,7 @@ public sealed class FinancialSearchSpace
         searchSpace["UseInterpretableBasis"] = new ParameterRange
         {
             Type = ParameterType.Boolean,
-            DefaultValue = true
+            DefaultValue = false
         };
         return searchSpace;
     }

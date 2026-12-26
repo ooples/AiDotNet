@@ -301,7 +301,7 @@ public class NBEATSModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets whether to use interpretable basis functions (trend and seasonality).
     /// </summary>
-    /// <value>True to use interpretable basis, defaulting to true.</value>
+    /// <value>True to use interpretable basis, defaulting to false.</value>
     /// <remarks>
     /// <para>
     /// When enabled, the model is N-BEATS-I (Oreshkin et al. 2020, Sec. 3.3): the first half of the stacks (rounded
@@ -313,8 +313,9 @@ public class NBEATSModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// <para><b>For Beginners:</b> Interpretable basis means the model explicitly separates
     /// the forecast into trend (long-term direction) and seasonal (repeating patterns) components
     /// that you can visualize and understand. This is helpful for explaining the model's predictions.
-    /// The default is true to provide interpretability.
+    /// The default is false: the default 30 stacks of one block, 512 wide, are the generic network of the paper.
     /// </para>
     /// </remarks>
-    public bool UseInterpretableBasis { get; set; } = true;
+    /// Per ServiceNow/N-BEATS experiments/m4/generic.gin: 30 stacks of width 512 with the generic basis
+    public bool UseInterpretableBasis { get; set; } = false;
 }

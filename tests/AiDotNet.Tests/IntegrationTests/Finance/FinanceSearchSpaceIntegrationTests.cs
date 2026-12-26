@@ -520,12 +520,12 @@ public class FinanceSearchSpaceIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task SearchSpace_NBEATS_UseInterpretableBasis_DefaultIsTrue()
+    public async Task SearchSpace_NBEATS_UseInterpretableBasis_DefaultIsThePapersGenericNetwork()
     {
         var space = new FinancialSearchSpace(FinancialDomain.Forecasting);
         var basis = space.GetSearchSpace(typeof(AiDotNet.Finance.Forecasting.Neural.NBEATSFinance<>))["UseInterpretableBasis"];
 
-        Assert.Equal(true, basis.DefaultValue);
+        Assert.Equal(false, basis.DefaultValue);
     }
 
     [Fact(Timeout = 120000)]

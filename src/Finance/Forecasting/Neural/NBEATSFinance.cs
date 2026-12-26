@@ -5,6 +5,7 @@ using AiDotNet.Enums;
 using AiDotNet.Finance.Interfaces;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
@@ -66,8 +67,9 @@ namespace AiDotNet.Finance.Forecasting.Neural;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("N-BEATS: Neural Basis Expansion Analysis for Interpretable Time Series Forecasting", "https://arxiv.org/abs/1905.10437", Year = 2020, Authors = "Boris N. Oreshkin, Dmitri Carpov, Nicolas Chapados, Yoshua Bengio")]
-[PaperOptimizer(OptimizerKind.Adam, LearningRate = 0.001, ReferenceBatchSize = 1024,
-                Source = "Oreshkin et al. 2020, Sec. 5: Adam with default settings and an initial learning rate of 0.001, training batches of fixed size 1024. Built by the model rather than by the factory because it constructs explicit options; the declaration verifies those values instead of replacing them.")]
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 0.001, ReferenceBatchSize = 1024, MaxGradientNorm = 1.0,
+                Schedule = LearningRateSchedulerType.MultiStep, MilestoneFractions = [1.0 / 3.0, 2.0 / 3.0], DecayRate = 0.5,
+                Source = "Oreshkin et al. 2020, Sec. 5: Adam with default settings and an initial learning rate of 0.001, training batches of fixed size 1024. ServiceNow/N-BEATS experiments/trainer.py: clip_grad_norm_(1.0) and the rate halved after every third of the iterations.")]
 public partial class NBEATSFinance<T> : ForecastingModelBase<T>
 {
     #region Execution Mode
@@ -132,6 +134,10 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
 
     /// <summary>The harmonics of the seasonality basis (<see cref="NBEATSModelOptions{T}.Harmonics"/>; the reference M4 configuration uses 1).</summary>
     private int _harmonics = 1;
+
+    // ServiceNow/N-BEATS models/nbeats.py, NBeats.forward: "forecast = x[:, -1:]". The blocks forecast the change from
+    // the last observed value. A file from before this was built in restores as false and keeps its answers.
+    private bool _startsAtLastValue = true;
 
     #endregion
 
@@ -370,9 +376,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         {
             Layers.AddRange(_useInterpretableBasis
                 ? CreateInterpretableLayers()
-                : LayerHelper<T>.CreateDefaultNBEATSLayers(
-                    _lookbackWindow, _forecastHorizon, _numStacks,
-                    _numBlocksPerStack, _hiddenSize, _numHiddenLayers));
+                : CreateGenericLayers());
 
             ExtractLayerReferences();
             InitializeLikeReference();
@@ -434,7 +438,17 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         // The interpretable layout ends with the last seasonality block: its forecast is the sum of the stacks'
         // components, with no output projection mixing them (Oreshkin et al. 2020, Sec. 3.3).
         bool interpretable = UsesInterpretableLayout;
-        int blockLayerEnd = interpretable ? Layers.Count : Layers.Count - 1;
+
+        // A shared stack holds the layers of one block, which every block of the stack runs (interpretable() in
+        // experiments/model.py repeats the same block object). Files from before the option was honoured hold all blocks.
+        int blocksHeld = _numStacks * _numBlocksPerStack;
+        bool shared = _shareWeightsInStack && Layers.Count < blocksHeld * layersPerBlock;
+        if (shared) blocksHeld = _numStacks;
+
+        // The generic network of the paper sums the block forecasts too. Custom layers, and generic networks saved by
+        // earlier releases, end with one more layer that projects the sum.
+        bool projects = !interpretable && Layers.Count != blocksHeld * layersPerBlock;
+        int blockLayerEnd = projects ? Layers.Count - 1 : Layers.Count;
 
         _blocks.Clear();
         _blockBases.Clear();
@@ -444,6 +458,13 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         {
             for (int block = 0; block < _numBlocksPerStack; block++)
             {
+                if (shared && block > 0)
+                {
+                    _blocks.Add(_blocks[_blocks.Count - 1]);
+                    _blockBases.Add(_blockBases[_blockBases.Count - 1]);
+                    continue;
+                }
+
                 var blockLayers = new List<ILayer<T>>();
                 for (int i = 0; i < layersPerBlock && idx < blockLayerEnd; i++)
                 {
@@ -455,7 +476,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         }
 
         // Final output projection
-        if (!interpretable && idx < Layers.Count)
+        if (projects && idx < Layers.Count)
             _outputProjection = Layers[idx];
     }
 
@@ -514,6 +535,35 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         return backcast ? _lookbackWindow : _forecastHorizon;
     }
 
+    // GenericBasis in models/nbeats.py: the heads give the backcast and the forecast themselves, and the network adds the
+    // block forecasts up with no further layer.
+    private IEnumerable<ILayer<T>> CreateGenericLayers()
+    {
+        int blocks = _numStacks * (_shareWeightsInStack ? 1 : _numBlocksPerStack);
+        for (int block = 0; block < blocks; block++)
+        {
+            for (int layer = 0; layer < _numHiddenLayers; layer++)
+                yield return new DenseLayer<T>(outputSize: _hiddenSize, activationFunction: new ReLUActivation<T>());
+            yield return new DenseLayer<T>(outputSize: _lookbackWindow, activationFunction: null);
+            yield return new DenseLayer<T>(outputSize: _forecastHorizon, activationFunction: null);
+        }
+    }
+
+    /// <inheritdoc/>
+    protected override void RegisterState(ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("NBEATSFinance._startsAtLastValue", () => _startsAtLastValue = false);
+        // The blocks and their bases follow from the restored settings and layers.
+        state.DeclareAfterParameterRestore("NBEATSFinance.$blocks", ExtractLayerReferences);
+    }
+
+    // The forecast every block adds to: the last observed value at every step, or null for a file from before.
+    private Tensor<T>? StartingForecast(Tensor<T> window)
+        => _startsAtLastValue
+            ? Engine.TensorTile(Engine.TensorNarrow(window, 1, _lookbackWindow - 1, 1), new[] { 1, _forecastHorizon })
+            : null;
+
     /// <summary>
     /// The default interpretable layers: each block is its ReLU stack and two linear theta heads; there is no output
     /// projection.
@@ -523,7 +573,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         for (int stack = 0; stack < _numStacks; stack++)
         {
             int thetaSize = ThetaSize(stack);
-            for (int block = 0; block < _numBlocksPerStack; block++)
+            for (int block = 0; block < (_shareWeightsInStack ? 1 : _numBlocksPerStack); block++)
             {
                 for (int layer = 0; layer < _numHiddenLayers; layer++)
                 {
@@ -647,6 +697,10 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
             errors.Add("NumBlocksPerStack must be at least 1.");
         if (options.HiddenLayerSize < 1)
             errors.Add("HiddenLayerSize must be at least 1.");
+        if (options.Epochs < 1)
+            errors.Add("Epochs must be at least 1.");
+        if (options.BatchSize < 1)
+            errors.Add("BatchSize must be at least 1.");
         if (options.NumHiddenLayers < 1)
             errors.Add("NumHiddenLayers must be at least 1.");
         if (options.UseInterpretableBasis && options.PolynomialDegree < 0)
@@ -721,7 +775,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
 
         _cachedBlockHiddenOutputs.Clear();
         var residual = normalizedInput;
-        Tensor<T>? totalForecast = null;
+        Tensor<T>? totalForecast = StartingForecast(normalizedInput);
 
         int blockIndex = -1;
         foreach (var blockLayers in _blocks)
@@ -805,23 +859,19 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
     {
-        bool clipGradients = _options.GradientClipNorm > 0.0;
-        return PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-                this,
-                new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                {
-                    BatchSize = _options.BatchSize,
-                    InitialLearningRate = _options.LearningRate,
-                    Beta1 = _options.OptimizerBeta1,
-                    Beta2 = _options.OptimizerBeta2,
-                    Epsilon = _options.OptimizerEpsilon,
-                    UseAdaptiveLearningRate = false,
-                    UseAdaptiveBetas = false,
-                    UseAMSGrad = false,
-                    EnableGradientClipping = clipGradients,
-                    MaxGradientNorm = _options.GradientClipNorm,
-                }));
+        var optimizer = CreateRecipeOptimizer(_options.LearningRate);
+        if (optimizer.GetOptions() is AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> adam)
+        {
+            adam.MaxIterations = _options.Epochs;
+            adam.BatchSize = _options.BatchSize;
+            adam.Beta1 = _options.OptimizerBeta1;
+            adam.Beta2 = _options.OptimizerBeta2;
+            adam.Epsilon = _options.OptimizerEpsilon;
+            adam.EnableGradientClipping = _options.GradientClipNorm > 0.0;
+            if (_options.GradientClipNorm > 0.0) adam.MaxGradientNorm = _options.GradientClipNorm;
+        }
+
+        return optimizer;
     }
 
     /// <summary>
@@ -1035,7 +1085,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         // Initialize residual as normalized 2D input
         var residual = normalizedInput;
         int batchSize = normalizedInput.Shape[0];
-        var totalForecast = new Tensor<T>(new[] { batchSize, _forecastHorizon });
+        var totalForecast = StartingForecast(normalizedInput) ?? new Tensor<T>(new[] { batchSize, _forecastHorizon });
 
         // Process each block
         int blockIndex = -1;
@@ -1223,6 +1273,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         int batchSize = input.Shape[0];
         int seqLen = input.Shape.Length > 1 ? input.Shape[1] : input.Length / batchSize;
         int steps = Math.Min(stepsUsed, seqLen);
+        int predSteps = prediction.Length / batchSize;
 
         var shifted = new Tensor<T>(input._shape);
 
@@ -1240,7 +1291,8 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
             // Add new predictions
             for (int t = seqLen - steps; t < seqLen; t++)
             {
-                int predIdx = b * steps + (t - (seqLen - steps));
+                // A forecast longer than the window fills it with its own last steps.
+                int predIdx = b * predSteps + stepsUsed - seqLen + t;
                 int dstIdx = b * seqLen + t;
                 if (predIdx < prediction.Length && dstIdx < shifted.Length)
                     shifted.Data.Span[dstIdx] = prediction.Data.Span[predIdx];
