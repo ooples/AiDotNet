@@ -103,7 +103,9 @@ public class WeightsInUseWidthTests
     public void AWrongBatchBetweenOthers_ChangesNothing(int width)
     {
         using var network = Trained();
-        using var other = (NeuralNetworkBase<double>)network.DeepCopy();
+        // Trained alike from the same seed; a copy would start its optimizer anew.
+        using var other = Trained();
+        Assert.Equal(other.GetParameters().ToArray(), network.GetParameters().ToArray());
         foreach (var (each, wrong) in new[] { (network, true), (other, false) })
         {
             for (int batch = 0; batch < 4; batch++)
@@ -175,7 +177,7 @@ public class WeightsInUseWidthTests
     }
 
     private static NeuralNetwork<double> Network() => new(new NeuralNetworkArchitecture<double>(
-        InputType.OneDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Simple, inputSize: Own, outputSize: 1));
+        InputType.OneDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Simple, inputSize: Own, outputSize: 1) { RandomSeed = 11 });
 
     private static NeuralNetwork<double> Trained()
     {

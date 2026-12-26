@@ -2392,6 +2392,8 @@ public static partial class CompiledTapeTrainingStep<T>
         ClosureObjectiveState<T>.Entry? reboundClosureEntry = null;
         OptimizerContract? requestedContract = null;
         bool reboundLayerSlots = false;
+        (Tensor<T>? Input, Tensor<T>? Target) beforeSwitch = default;
+        List<(Tensor<T> Input, Tensor<T> Target)>? shapesBeforeSwitch = null;
         if (_configuredPlan is not null)
         {
             if (closureObjective is null
@@ -2475,6 +2477,8 @@ public static partial class CompiledTapeTrainingStep<T>
                     // A batch-shape change on a configured lifecycle - typically the short last batch of an epoch.
                     // Switch to this shape's plan and let it continue the optimizer (moments, step count) from the
                     // configured one; invalidating here restarted fused Adam from zero moments twice an epoch.
+                    beforeSwitch = (_persistentInput, _persistentTarget);
+                    shapesBeforeSwitch = _persistentByShape is null ? null : new List<(Tensor<T>, Tensor<T>)>(_persistentByShape);
                     SwitchPersistentShape(input._shape, target._shape);
                     cache = _cache ??= new CompiledModelCache<T>();
                 }
@@ -2844,6 +2848,25 @@ public static partial class CompiledTapeTrainingStep<T>
             // fallback refuses to run rather than silently restart the optimizer.
             restoredStateAwaitingStep?.MarkPendingFusedOptimizerStateInstalled();
             return true;
+        }
+        catch (Exceptions.TensorShapeMismatchException ex)
+            when (_shapeSwitchFrom is not null && ReferenceEquals(_shapeSwitchFrom, _configuredPlan))
+        {
+            // The model refused a batch of another shape while it was traced. The configured plan has not run: it keeps the
+            // optimizer's moments and step count for the next batch, and the refused shape is forgotten.
+            _lastFallbackException = ex;
+            _shapeSwitchFrom = null;
+            (_persistentInput, _persistentTarget) = beforeSwitch;
+            _persistentByShape = shapesBeforeSwitch;
+            if (_retiringCache is not null)
+            {
+                // The switch had put the configured plan's cache aside.
+                _cache?.Invalidate();
+                _cache = _retiringCache;
+                _retiringCache = null;
+            }
+
+            return false;
         }
         catch (Exception ex)
         {
