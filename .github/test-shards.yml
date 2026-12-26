@@ -1797,6 +1797,7 @@ shard:
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.TensorDataSplitterTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.RowGeneratorBuildTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Data.Audio.AudioFileDatasetTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.Data.Vision.ImageFolderDatasetTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.BuilderFailedStepTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.DisabledGroupedClippingFusedTests.|
       FullyQualifiedName~AiDotNetTests.UnitTests.NeuralNetworks.Layers.GraphLayerTests.|

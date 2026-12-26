@@ -1,4 +1,5 @@
 using AiDotNet.Data.Geometry;
+using AiDotNet.Data.Vision.Benchmarks;
 
 namespace AiDotNet.Data.Vision;
 
@@ -62,4 +63,11 @@ public sealed class ImageFolderDatasetOptions
     /// Whether to search subdirectories recursively. Default is false (one level of class dirs).
     /// </summary>
     public bool Recursive { get; set; }
+
+    /// <summary>
+    /// Axis ordering for the loaded image tensor. Default is <see cref="ImageTensorLayout.NCHW"/>
+    /// (<c>[N, C, H, W]</c>), matching <c>ConvolutionalLayer&lt;T&gt;</c> and channel-first vision networks.
+    /// Set to <see cref="ImageTensorLayout.NHWC"/> for channel-last <c>[N, H, W, C]</c>.
+    /// </summary>
+    public ImageTensorLayout Layout { get; set; } = ImageTensorLayout.NCHW;
 }

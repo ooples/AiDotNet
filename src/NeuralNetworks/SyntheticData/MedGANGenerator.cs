@@ -522,7 +522,7 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     /// </remarks>
     public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
     {
-        if (_transformer is null || _decoderLayers.Count == 0)
+        if (!IsFitted || _transformer is null || _decoderLayers.Count == 0)
         {
             throw new InvalidOperationException("Generator is not fitted. Call Fit() before Generate().");
         }
