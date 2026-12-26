@@ -175,7 +175,19 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
         // A release file has no $fittedShapes entry to trigger the callback. The named dimensions
         // are now available, and the parameter vector still needs its destination slots.
         if (LoadedFromRelease) RestoreFittedShapes();
-        base.SetParameters(parameters);
+        if (parameters is not null)
+        {
+            var restoreContinuation = AiDotNet.Models.ModelStateRegistry<T>.PreserveRandomContinuation(_random);
+            try { PrepareForParameters(parameters.Length); }
+            finally { restoreContinuation(); }
+        }
+
+        base.SetParameters(parameters!);
+    }
+
+    /// <summary>Gives the fitted matrices the sizes of a file that does not state them, before its parameters are set.</summary>
+    private protected virtual void PrepareForParameters(int count)
+    {
     }
 
     /// <summary>

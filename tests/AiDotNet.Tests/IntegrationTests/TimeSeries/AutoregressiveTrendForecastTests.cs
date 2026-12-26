@@ -30,6 +30,66 @@ public class AutoregressiveTrendForecastTests
         360, 342, 406, 396, 420, 472, 548, 559, 463, 407, 362, 405, 417, 391, 419, 461, 472, 535, 622, 606, 508, 461, 390, 432,
     };
 
+    /// <summary>
+    /// An AR file of release 0.236.1 or 0.237.1 holds the mean of the series where later files hold an intercept. It
+    /// forecasts by that release's equation, y[t] = mean + phi (y[t-1] - mean), written out here.
+    /// </summary>
+    [Theory]
+    [InlineData(0.95)]
+    [InlineData(0.6)]
+    [InlineData(-0.4)]
+    public void An_ar_file_with_a_series_mean_forecasts_as_the_release_that_saved_it(double phi)
+    {
+        const double Mean = 270.0;
+        var model = (ARModel<double>)Trained("AR");
+        void Set(string field, object value) => typeof(ARModel<double>)
+            .GetField(field, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(model, value);
+        Set("_arCoefficients", new Vector<double>(new[] { phi }));
+        Set("_seriesMean", Mean);
+
+        // The entries those releases did not have get a name nothing reads, as if they were absent.
+        string text = System.Text.Encoding.GetEncoding(28591).GetString(model.Serialize());
+        foreach (string later in new[] { "_intercept", "_trendSlope", "_seasonalEffects", "_timeIndexKnown", "_timeIndexStart", "_timeIndexStep" })
+        {
+            Assert.Contains("ARModel." + later, text);
+            text = text.Replace("ARModel." + later, "ARModel." + later.Replace('_', '-'));
+        }
+
+        // Read by a model with another fit, of which nothing may stay
+        var loaded = (ARModel<double>)Trained("AR");
+        loaded.Deserialize(System.Text.Encoding.GetEncoding(28591).GetBytes(text));
+        var copy = new ARModel<double>();
+        copy.Deserialize(loaded.Serialize());
+
+        foreach (var saved in new[] { loaded, copy })
+        {
+            var series = new Vector<double>(Airline.Take(TrainLength).ToArray());
+            var next = new Matrix<double>(6, 1);
+            for (int h = 0; h < 6; h++) next[h, 0] = TrainLength + h;
+            var ownEnd = saved.Predict(next);
+            var history = saved.Forecast(series, 6);
+            var lastValue = saved.Forecast(new Vector<double>(new[] { 500.0 }), 6);
+            double a = Airline[TrainLength - 1], b = 500.0;
+            for (int h = 0; h < 6; h++)
+            {
+                a = Mean + phi * (a - Mean);
+                b = Mean + phi * (b - Mean);
+                Assert.Equal(a, ownEnd[h], 8);
+                Assert.Equal(a, history[h], 8);
+                Assert.Equal(b, lastValue[h], 8);
+            }
+        }
+
+        // Trained again it is an ordinary model
+        var x = new Matrix<double>(TrainLength, 1);
+        for (int i = 0; i < TrainLength; i++) x[i, 0] = i;
+        var y = new Vector<double>(Airline.Take(TrainLength).ToArray());
+        var fresh = new ARModel<double>();
+        fresh.Train(x, y);
+        copy.Train(x, y);
+        Assert.Equal(fresh.Forecast(y, 6).ToArray(), copy.Forecast(y, 6).ToArray());
+    }
+
     public static IEnumerable<object[]> Models() => new[]
     {
         // name, the largest MAPE accepted: at or below the statsmodels reference for the same model family
