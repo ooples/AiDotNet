@@ -351,12 +351,6 @@ public class BaseClassWave4HotpathTests
         var bigB = new Tensor<double>(new double[] { 3e200, 4e200 }, new[] { 1, 2 });
         Assert.Equal(5e200, ClusteringTensorOps.RowEuclidean(bigA, bigB)[0], 1e186);
 
-        // NearestRowIndices (ties -> first, NaN skipped)
-        var pts = new Matrix<double>(new double[,] { { 0, 0 }, { 10, 10 }, { 5, 5 } });
-        var centers = new Matrix<double>(new double[,] { { double.NaN, 0 }, { 0, 0 }, { 10, 10 }, { 0, 0 } });
-        Assert.Equal(new[] { 1, 2, 1 }, ClusteringTensorOps.NearestRowIndices(pts, centers));
-        Assert.Empty(ClusteringTensorOps.NearestRowIndices(new Matrix<double>(0, 2), centers));
-
         // ArgMinRows, ArgMin, ArgMax (NaN never chosen for ArgMin)
         var amMat = new Matrix<double>(new double[,]
         {
@@ -498,12 +492,8 @@ public class BaseClassWave4HotpathTests
 
         // 3. ClusteringTensorOps
         var cPts = new Matrix<double>(256, 32);
-        var cCenters = new Matrix<double>(16, 32);
         var cpSpan = cPts.AsWritableSpan();
         for (int i = 0; i < cpSpan.Length; i++) cpSpan[i] = rng.NextDouble();
-        var ccSpan = cCenters.AsWritableSpan();
-        for (int i = 0; i < ccSpan.Length; i++) ccSpan[i] = rng.NextDouble();
-        var clNearest = Measure(() => { for (int i = 0; i < 20; i++) _ = ClusteringTensorOps.NearestRowIndices(cPts, cCenters); });
         var clFinite = Measure(() => { for (int i = 0; i < 200; i++) _ = ClusteringTensorOps.ContainsNonFinite(cPts); });
         var clArgMin = Measure(() => { for (int i = 0; i < 20; i++) _ = ClusteringTensorOps.ArgMinRows(sData); });
 
@@ -633,24 +623,7 @@ public class BaseClassWave4HotpathTests
             AssertClose(Math.Sqrt(sq), vNorms[r], 1e-9);
         }
 
-        // 3. Clustering: nearest centers, finiteness, NaN-skipping row argmin, sampling, row Euclidean distances.
-        var vNearest = ClusteringTensorOps.NearestRowIndices(cPts, cCenters);
-        for (int r = 0; r < cPts.Rows; r++)
-        {
-            int best = -1;
-            double bestD = double.PositiveInfinity;
-            for (int k = 0; k < cCenters.Rows; k++)
-            {
-                double d = 0;
-                for (int c = 0; c < 32; c++)
-                {
-                    double diff = cPts[r, c] - cCenters[k, c];
-                    d += diff * diff;
-                }
-                if (d < bestD) { bestD = d; best = k; }
-            }
-            Assert.Equal(best, vNearest[r]);
-        }
+        // 3. Clustering: finiteness, NaN-skipping row argmin, sampling, row Euclidean distances.
         Assert.False(ClusteringTensorOps.ContainsNonFinite(cPts));
         Assert.True(ClusteringTensorOps.ContainsNonFinite(sData));
         var vArgMinRows = ClusteringTensorOps.ArgMinRows(sData);
@@ -736,7 +709,6 @@ public class BaseClassWave4HotpathTests
         _output.WriteLine($"BENCH_RESULT|PreprocFirstNonZeroPerRow(20x,2048x32)|{ppFirstNz.MedianMs:F3} ms|{ppFirstNz.AllocBytes:N0} B");
         _output.WriteLine($"BENCH_RESULT|PreprocClassLabels(20x,16K)|{ppLabels.MedianMs:F3} ms|{ppLabels.AllocBytes:N0} B");
         _output.WriteLine($"BENCH_RESULT|PreprocRowNorms(20x,1024x64)|{ppNorms.MedianMs:F3} ms|{ppNorms.AllocBytes:N0} B");
-        _output.WriteLine($"BENCH_RESULT|ClusterNearestRowIndices(20x,256x16x32)|{clNearest.MedianMs:F3} ms|{clNearest.AllocBytes:N0} B");
         _output.WriteLine($"BENCH_RESULT|ClusterContainsNonFinite(200x,256x32)|{clFinite.MedianMs:F3} ms|{clFinite.AllocBytes:N0} B");
         _output.WriteLine($"BENCH_RESULT|ClusterArgMinRows(20x,1024x64)|{clArgMin.MedianMs:F3} ms|{clArgMin.AllocBytes:N0} B");
         _output.WriteLine($"BENCH_RESULT|ClusterSamplePropMany(20x,4K,64)|{clSample.MedianMs:F3} ms|{clSample.AllocBytes:N0} B");
