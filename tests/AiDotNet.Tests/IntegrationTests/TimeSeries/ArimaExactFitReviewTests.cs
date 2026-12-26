@@ -133,6 +133,56 @@ public class ArimaExactFitReviewTests
         Assert.All(forecast, v => Assert.False(double.IsNaN(v) || double.IsInfinity(v), $"forecast {v}"));
     }
 
+    private static double[] Smooth(int n)
+        => Enumerable.Range(0, n).Select(t => 131.0 + 0.015 * t + 2.0 * Math.Sin(0.23 * t) + Math.Cos(0.037 * t)).ToArray();
+
+    private static double[] Line(int n) => Enumerable.Range(0, n).Select(t => 101.0 + t).ToArray();
+
+    // A series without noise is fitted with roots next to the unit circle and almost no innovation variance. Rounding in the
+    // starting variance is then larger than the innovations.
+    [Theory(Timeout = 60000)]
+    [InlineData(40)]
+    [InlineData(61)]
+    [InlineData(120)]
+    [InlineData(121)]
+    [InlineData(181)]
+    [InlineData(249)]
+    [InlineData(250)]
+    public async Task A_series_without_noise_goes_on_as_it_was(int n)
+    {
+        await Task.Yield();
+        foreach (Func<int, double[]> make in new Func<int, double[]>[] { Smooth, Line })
+        {
+            double[] all = make(n + 3), y = all.Take(n).ToArray();
+            var arima = new ARIMAModel<double>(new ARIMAOptions<double> { P = 3, D = 1, Q = 1, MaxIterations = 50 });
+            arima.Train(TimeIndex(n), new Vector<double>(y));
+            var forecast = arima.Forecast(new Vector<double>(y), 3);
+            var sarima = new SARIMAModel<double>(new SARIMAOptions<double> { P = 3, D = 1, Q = 1, SeasonalPeriod = 7, MaxIterations = 50 });
+            sarima.Train(TimeIndex(n), new Vector<double>(y));
+            var seasonal = sarima.Forecast(new Vector<double>(y), 3);
+            for (int h = 0; h < 3; h++)
+            {
+                Assert.InRange(forecast[h], all[n + h] - 0.05, all[n + h] + 0.05);
+                Assert.InRange(seasonal[h], all[n + h] - 0.05, all[n + h] + 0.05);
+            }
+        }
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task A_season_without_noise_repeats()
+    {
+        await Task.Yield();
+        double[] all = Enumerable.Range(0, 99).Select(t => 50.0 + 0.1 * t + 3.0 * Math.Sin(2.0 * Math.PI * t / 12.0)).ToArray();
+        double[] y = all.Take(96).ToArray();
+        var model = new SARIMAModel<double>(new SARIMAOptions<double>
+        {
+            P = 1, D = 1, Q = 0, SeasonalP = 1, SeasonalD = 1, SeasonalQ = 0, SeasonalPeriod = 12, MaxIterations = 50,
+        });
+        model.Train(TimeIndex(96), new Vector<double>(y));
+        var forecast = model.Forecast(new Vector<double>(y), 3);
+        for (int h = 0; h < 3; h++) Assert.InRange(forecast[h], all[96 + h] - 0.05, all[96 + h] + 0.05);
+    }
+
     [Fact]
     public void A_series_with_no_more_values_than_unknowns_is_refused()
     {

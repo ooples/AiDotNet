@@ -7,12 +7,20 @@ namespace AiDotNet.TimeSeries;
 /// <remarks>
 /// The state is Harvey's, with the lagged levels the differencing needs in front of the ARMA part, as in statsmodels. Those
 /// start with an approximately diffuse prior: mean 0 and a variance of 1e6, or 1e6 times the innovation variance if larger.
+/// Where rounding would spoil that, the filter takes the limit of an infinite variance instead.
 /// </remarks>
 internal sealed class SarimaxFilter
 {
     private const double DiffuseVariance = 1e6;
 
     private const int SettleInterval = 16;
+
+    // Stationary variance over innovation variance. The relative error of the first grows with this ratio, so its error in
+    // units of the second grows with the square: about 2e-4 here, and more than the innovations themselves from 1e8 on.
+    private const double LargestSpread = 1e6;
+
+    // Prior variance over innovation variance, whose rounding error is about 2e-6 innovations here.
+    private const double LargestPrior = 1e10;
 
     private readonly SarimaxParameters _model;
     private readonly SarimaxForm _form;
@@ -107,17 +115,7 @@ internal sealed class SarimaxFilter
                     double error = value - filter.Observe(gain, out double variance);
                     if (levels.TryGetValue(t, out var level))
                     {
-                        filter.MoveState(level.Gain, error / level.Variance);
-                        // Finite part of P - P Z' (Z P Z')^-1 Z P as the initial variance tends to infinity.
-                        for (int i = 0; i < filter._size; i++)
-                        {
-                            double weight = level.Gain[i] / level.Variance;
-                            for (int j = 0; j < filter._size; j++)
-                            {
-                                double other = level.Gain[j] / level.Variance;
-                                filter._covariance[i, j] += weight * (variance * other - gain[j]) - gain[i] * other;
-                            }
-                        }
+                        filter.IdentifyLevel(level.Gain, level.Variance, error, gain, variance);
                         if (response) logs += Math.Log(level.Variance);
                     }
                     else
@@ -136,6 +134,80 @@ internal sealed class SarimaxFilter
         return logs;
     }
 
+    // Conditions on an observation that settles an initial level, as the variance of that level tends to infinity.
+    private void IdentifyLevel(double[] levelGain, double levelVariance, double error, double[] gain, double variance)
+    {
+        MoveState(levelGain, error / levelVariance);
+        // Finite part of P - P Z' (Z P Z')^-1 Z P.
+        for (int i = 0; i < _size; i++)
+        {
+            double weight = levelGain[i] / levelVariance;
+            for (int j = 0; j < _size; j++)
+            {
+                double other = levelGain[j] / levelVariance;
+                _covariance[i, j] += weight * (variance * other - gain[j]) - gain[i] * other;
+            }
+        }
+    }
+
+    // The filter once its start is settled, and the time of the row after that; null if the prior serves, as it does in
+    // statsmodels. For a series that is nearly regular it does not: the rounding errors its large variance leaves in the
+    // covariance outweigh the innovations.
+    private static (SarimaxFilter Filter, int Next)? AfterStart(SarimaxParameters model, double[] series, double[][] regressors)
+    {
+        SarimaxForm form = model.Form;
+        var filter = new SarimaxFilter(model);
+        double spread = Enumerable.Range(filter._arma, form.States).Max(i => filter._covariance[i, i]) / filter.Unit;
+        bool vague = form.Degree > 0 && DiffuseVariance * Math.Max(1.0, model.Variance) / filter.Unit > LargestPrior;
+        if (!vague && spread < LargestSpread) return null;
+        int last = -1;
+        var levels = InitialLevels(form, series);
+        if (levels.Count < form.Degree) return null;
+        if (levels.Count > 0) last = levels.Keys.Max();
+
+        // A regular series is fitted with roots next to the unit circle, whose stationary variance is just as large. The
+        // first values then take the place of that distribution, as in a conditional likelihood.
+        bool conditional = !(spread < LargestSpread) && series.Length > last + form.States
+            && !series.Take(last + form.States + 1).Any(double.IsNaN);
+        if (!vague && !conditional) return null;
+        for (int i = 0; i < form.Degree; i++) filter._covariance[i, i] = 0.0;
+        if (conditional)
+        {
+            last += form.States;
+            Array.Clear(filter._state, 0, filter._size);
+            for (int i = 0; i < form.States; i++)
+            {
+                for (int j = 0; j < form.States; j++)
+                    filter._covariance[filter._arma + i, filter._arma + j] = filter.Unit * filter._impulse[i] * filter._impulse[j];
+            }
+        }
+
+        var gain = new double[filter._size];
+        for (int t = 0; t <= last; t++)
+        {
+            if (!double.IsNaN(series[t]))
+            {
+                double error = series[t] - filter.RegressionAt(regressors, t) - filter.Observe(gain, out double variance);
+                if (levels.TryGetValue(t, out var level))
+                {
+                    filter.IdentifyLevel(level.Gain, level.Variance, error, gain, variance);
+                }
+                else if (variance > 0.0)
+                {
+                    // Conditioning takes a value as given: no innovation explains it.
+                    if (conditional) filter._state[filter._stateAt[filter._arma]] += error;
+                    else filter.MoveState(gain, error / variance);
+                    filter.ReduceCovariance(gain, variance);
+                }
+            }
+
+            filter.AdvanceState();
+            filter.AdvanceCovariance();
+        }
+
+        return (filter, last + 1);
+    }
+
     /// <summary>The one-step predictions of the observations (the regression part included), and their variances.</summary>
     internal double[] Fitted { get; private set; } = Array.Empty<double>();
 
@@ -147,12 +219,20 @@ internal sealed class SarimaxFilter
         var filter = new SarimaxFilter(model) { Fitted = new double[series.Length], FittedVariance = new double[series.Length] };
         var gain = new double[filter._size];
         double variance = 0.0;
+        var started = AfterStart(model, series, regressors);
 
         // Between observations the covariance does not depend on the values, and it settles: from then on only the state is
         // carried forward, until a missing value disturbs it. Comparing costs as much as a step, so it is done now and then.
         bool settled = false;
         for (int t = 0; t < series.Length; t++)
         {
+            if (started is { } known && known.Next == t)
+            {
+                (known.Filter.Fitted, known.Filter.FittedVariance) = (filter.Fitted, filter.FittedVariance);
+                filter = known.Filter;
+                settled = false;
+            }
+
             double mean = (settled ? filter.Combine(filter._state, filter._stateAt) : filter.Observe(gain, out variance)) + filter.RegressionAt(regressors, t);
             filter.Fitted[t] = mean;
             filter.FittedVariance[t] = variance;
@@ -177,6 +257,12 @@ internal sealed class SarimaxFilter
             filter.AdvanceCovariance();
             settled = before is not null && filter.CovarianceEquals(before, beforeAt);
             if (settled) filter.Observe(gain, out variance);
+        }
+
+        if (started is { } final && final.Next == series.Length)
+        {
+            (final.Filter.Fitted, final.Filter.FittedVariance) = (filter.Fitted, filter.FittedVariance);
+            return final.Filter;
         }
 
         return filter;
