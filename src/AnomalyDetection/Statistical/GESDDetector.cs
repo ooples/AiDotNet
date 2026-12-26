@@ -209,6 +209,11 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
             {
                 trainingScores[i] = OwnThreshold + (typeof(T) == typeof(Half) ? HalfStepAboveOne : RemovedScoreMargin);
             }
+            else if (!removed[i] && _useOwnThreshold && trainingScores[i] > OwnThreshold)
+            {
+                // Rosner's test declares at most maxOutliers values of a column to be outliers, also if the next one is as far out
+                trainingScores[i] = OwnThreshold;
+            }
         }
 
         SetThresholdFromContamination(RowDistances.ToVector<T>(trainingScores));

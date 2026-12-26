@@ -140,10 +140,10 @@ public partial class OPTICS<T> : ClusteringBase<T>
 
         RetainLabelledTrainingRows(x);
 
-        // Normalize features for scale-invariant density ordering
-        x = ClusteringTensorOps.StandardizeColumns(x, out var featureMeans, out var featureStds);
-        _featureMeans = featureMeans;
-        _featureStds = featureStds;
+        // The rows as given, as in Ankerst et al. (1999) and scikit-learn. Files saved before this carry the means and
+        // deviations their ordering was computed with, and keep them until they are trained again.
+        _featureMeans = null;
+        _featureStds = null;
 
         // Initialize arrays
         T infinity = NumOps.MaxValue;
@@ -173,7 +173,7 @@ public partial class OPTICS<T> : ClusteringBase<T>
                 : infinity);
         }
 
-        _coreDistances = Vector<T>.FromList(coreDistances);
+        _coreDistances = Rounded(Vector<T>.FromList(coreDistances).AsTensor()).ToVector();
         var isCore = ClusteringTensorOps.LessThanFlags(_coreDistances, infinity);
 
         // OPTICS ordering algorithm (seeds ordered by reachability, then index)
@@ -222,15 +222,6 @@ public partial class OPTICS<T> : ClusteringBase<T>
         _normalizedClusterCenters = null;
         ComputeClusterCenters(x);
 
-        // Save normalized centers for Predict (where input is also normalized)
-        if (_featureMeans is not null && _featureStds is not null && ClusterCenters is not null)
-        {
-            _normalizedClusterCenters = ClusterCenters.Clone();
-
-            // De-normalize cluster centers back to original space for user consumption
-            ClusterCenters = ClusteringTensorOps.Destandardize(ClusterCenters, _featureMeans, _featureStds);
-        }
-
         IsTrained = true;
     }
 
@@ -240,6 +231,20 @@ public partial class OPTICS<T> : ClusteringBase<T>
         var rows = ClusteringTensorOps.SelectRows(x, neighbors.ToArray());
         var sorted = Engine.TensorMsort(ClusteringTensorOps.DistancesToPoint(metric, rows, query).AsTensor()).ToVector();
         return sorted[Math.Min(_options.MinSamples - 1, sorted.Length - 1)];
+    }
+
+    /// <summary>
+    /// Distances to the decimals the type holds (15 for double, 6 for float), as scikit-learn rounds them: distances that are equal
+    /// but for the rounding of their sums tie, and the row number decides the order.
+    /// </summary>
+    private static Tensor<T> Rounded(Tensor<T> distances)
+    {
+        int decimals = typeof(T) == typeof(Half) ? 3 : typeof(T) == typeof(float) ? 6 : 15;
+        double[] values = AiDotNet.AnomalyDetection.AnomalyTensorOps.ToDoubles(distances);
+        double undefined = Convert.ToDouble(MathHelper.GetNumericOperations<T>().MaxValue);
+        for (int i = 0; i < values.Length; i++)
+            if (values[i] < undefined) values[i] = Math.Round(values[i], decimals);
+        return AiDotNet.AnomalyDetection.AnomalyTensorOps.FromDoubles<T>(values, distances.Shape.ToArray());
     }
 
     /// <summary>Seed order: reachability, then index.</summary>
@@ -270,7 +275,7 @@ public partial class OPTICS<T> : ClusteringBase<T>
         // reach(o) = max(core(center), d(center, o)); keep the smaller of the old and new reachability
         T coreDist = _coreDistances[centerIdx];
         var distances = ClusteringTensorOps.DistancesToPoint(metric, ClusteringTensorOps.SelectRows(x, candidates), centerPoint);
-        var reach = Engine.TensorMax(distances.AsTensor(), coreDist);
+        var reach = Rounded(Engine.TensorMax(distances.AsTensor(), coreDist));
         var current = ClusteringTensorOps.SelectElements(_reachabilityDistances, candidates).AsTensor();
         var improved = ClusteringTensorOps.ToBoolArray(Engine.TensorLessThan(reach, current).ToVector());
 
@@ -661,7 +666,7 @@ public partial class OPTICS<T> : ClusteringBase<T>
     /// <summary>
     /// OPTICS's rule for a new point: it is directly density-reachable from a clustered point p when it lies within
     /// p's core distance (p's MinSamples-neighbourhood), and joins the cluster of the nearest such p; with none it is
-    /// noise. Distances are measured in the standardized space the ordering was computed in.
+    /// noise. Distances are measured in the space the ordering was computed in.
     /// </summary>
     private int[] AssignByCoreReach(Matrix<T> x)
     {

@@ -419,7 +419,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
 
     private double VarianceFloorDouble => NumOps.ToDouble(VarianceFloor);
 
-    private void EstimateParameters(Vector<T> y)
+    private double EstimateParameters(Vector<T> y, bool jointMean)
     {
         double[] yDouble = ArimaEstimation.ToDoubles(y);
         foreach (double value in yDouble)
@@ -464,11 +464,22 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         // A training deadline or a caller's cancellation stops an evaluation; the shared optimiser then keeps the
         // last iterate whose evaluation completed.
         var cancellation = TrainingCancellationToken;
+        // The mean's coordinate, when it is estimated too, is its distance from the sample mean in standard deviations.
+        double scale = Math.Sqrt(unconditionalVariance);
+        var shifted = new double[n];
         Func<double[], double> objective = u =>
         {
             cancellation.ThrowIfCancellationRequested();
             Unpack(u, p, q, minOmega, out double w, out double[] a, out double[] b);
-            double ll = CalculateLogLikelihoodDouble(yDouble, unconditionalVariance, w, a, b, minOmega);
+            double[] residuals = yDouble;
+            if (jointMean)
+            {
+                double mean = u[1 + p + q] * scale;
+                for (int t = 0; t < n; t++) shifted[t] = yDouble[t] - mean;
+                residuals = shifted;
+            }
+
+            double ll = CalculateLogLikelihoodDouble(residuals, unconditionalVariance, w, a, b, minOmega);
             return double.IsNaN(ll) || double.IsInfinity(ll) ? double.PositiveInfinity : -ll / Math.Max(1, n);
         };
 
@@ -478,6 +489,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         foreach (var (a0, b0) in new[] { (0.05, 0.90), (0.10, 0.80), (0.20, 0.60), (0.30, 0.30), (0.50, 0.10) })
         {
             double[] u0 = Pack(unconditionalVariance * (1 - a0 - b0), a0, b0, p, q, minOmega);
+            if (jointMean) u0 = u0.Concat(new[] { 0.0 }).ToArray();
             double f0;
             try
             {
@@ -526,6 +538,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         _alpha = ArimaEstimation.ToVector<T>(alpha);
         _beta = ArimaEstimation.ToVector<T>(beta);
         ConstrainParameters();
+        return jointMean ? best[1 + p + q] * scale : 0.0;
     }
 
     private static double[] Pack(double omega, double alpha, double beta, int p, int q, double minOmega)
@@ -542,11 +555,13 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     private static void Unpack(double[] u, int p, int q, double minOmega, out double omega, out double[] alpha, out double[] beta)
     {
         omega = minOmega + Math.Exp(u[0]);
+        // A coordinate after the shares is the mean's.
+        int last = p + q;
         double max = 0;
-        for (int k = 1; k < u.Length; k++) max = Math.Max(max, u[k]);
+        for (int k = 1; k <= last; k++) max = Math.Max(max, u[k]);
         double denominator = Math.Exp(-max);
-        var shares = new double[u.Length - 1];
-        for (int k = 1; k < u.Length; k++)
+        var shares = new double[last];
+        for (int k = 1; k <= last; k++)
         {
             shares[k - 1] = Math.Exp(u[k] - max);
             denominator += shares[k - 1];
@@ -1063,8 +1078,17 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         // Step 3: Initialize GARCH parameters
         InitializeParameters();
 
-        // Step 4: Estimate GARCH parameters using Maximum Likelihood Estimation
-        EstimateParameters(_residuals);
+        // Step 4: Estimate GARCH parameters using Maximum Likelihood Estimation. The default constant mean belongs to that
+        // likelihood (Bollerslev 1986, section 5; arch_model's mean='Constant'): observations of calm times say more about
+        // the mean than those of volatile times, so the average of the series is not its estimate. A mean model that
+        // was supplied is fitted by its own method, and the variance to what it leaves.
+        bool jointMean = _garchOptions.MeanModel is null && _meanModel is ARIMAModel<T> { IsConstant: true };
+        double shift = EstimateParameters(_residuals, jointMean);
+        if (shift != 0.0)
+        {
+            ((ARIMAModel<T>)_meanModel).MoveConstant(shift);
+            _residuals = ArimaEstimation.ToVector<T>(ArimaEstimation.ToDoubles(_residuals).Select(value => value - shift).ToArray());
+        }
 
         // Step 5: Calculate final residuals and conditional variances
         CalculateResidualsAndVariances(_residuals);

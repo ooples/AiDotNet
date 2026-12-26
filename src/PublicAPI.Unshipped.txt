@@ -35304,6 +35304,10 @@ override AiDotNet.Finance.Forecasting.Foundation.TimesFM<T>.TryGetArchitectureIn
 override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 *REMOVED*AiDotNet.Finance.Forecasting.Foundation.Timer<T>.GenerationTemperature.get -> double
 override AiDotNet.TimeSeries.ARIMAModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.TimeSeries.ExponentialSmoothingModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.TimeSeries.NeuralNetworkARIMAModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.TimeSeries.STLDecomposition<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.TimeSeries.TBATSModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.TimeSeries.ARIMAModel<T>.Reset() -> void
 override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.Reset() -> void
@@ -36763,3 +36767,9 @@ override AiDotNet.OnlineLearning.OnlineSGDClassifier<T>.RegisterGeneratedState(A
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultVoxelCNNLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int voxelResolution = 32, int numConvBlocks = 3, int baseFilters = 48) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 AiDotNet.Models.Options.DARTClassifierOptions<T>.OneDrop.get -> bool
 AiDotNet.Models.Options.DARTClassifierOptions<T>.OneDrop.set -> void
+*REMOVED*AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.FeatureBaggingDetector(int nEstimators = 10, double maxFeatures = 0.5, AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod combination = AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod.Average, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.NeuralNetwork.DAGMMDetector<T>.DAGMMDetector(int latentDim = 4, int hiddenDim = 64, int numMixtures = 4, int epochs = 100, double learningRate = 0.0001, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>.DeepSVDDDetector(int hiddenDim = 64, int outputDim = 32, int epochs = 100, double learningRate = 0.001, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.FeatureBaggingDetector(int nEstimators = 10, double maxFeatures = 1, AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod combination = AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod.Average, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.NeuralNetwork.DAGMMDetector<T>.DAGMMDetector(int latentDim = 2, int hiddenDim = 10, int numMixtures = 2, int epochs = 10000, double learningRate = 0.0001, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>.DeepSVDDDetector(int hiddenDim = 64, int outputDim = 32, int epochs = 250, double learningRate = 0.0001, double contamination = 0.1, int randomSeed = 42) -> void
