@@ -113,6 +113,7 @@ public class OlderClassifierFilesTests
         _ => null,
     };
 
+    // Trained again, an older forest does not give the saved curves ("again") yet; that repair follows after this release.
     [Fact(Timeout = 300_000)]
     public async Task ASurvivalForest_AnswersAsBefore()
     {

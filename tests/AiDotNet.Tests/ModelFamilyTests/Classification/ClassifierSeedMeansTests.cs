@@ -53,16 +53,18 @@ public class ClassifierSeedMeansTests
         "SelfTrainingClassifier", "StackingClassifier",
     };
 
-    // ngboost's own fit diverges on wine. Explainable boosting takes two classes only, and the calibrated classifier does not
-    // match its reference on wine yet.
-    private static readonly string[] NoisyOnly = { "NGBoostClassifier", "ExplainableBoostingClassifier", "CalibratedClassifier" };
+    // ngboost's own fit diverges on wine, and the calibrated classifier does not match its reference on wine yet.
+    private static readonly string[] NoisyOnly = { "NGBoostClassifier", "CalibratedClassifier" };
+
+    // These take two classes only.
+    private static readonly string[] NoisyAndTumours = { "EasyEnsembleClassifier", "ExplainableBoostingClassifier" };
 
     // The cases come from the file, so one that is missing there would go unnoticed.
     [Fact]
     public void TheFixture_HoldsEveryExpectedCase()
     {
         var expected = WineAndNoisy.SelectMany(name => new[] { $"{name}/wine", $"{name}/noisy" }).Concat(NoisyOnly.Select(name => $"{name}/noisy"))
-            .Concat(new[] { "EasyEnsembleClassifier/noisy", "EasyEnsembleClassifier/tumours" });
+            .Concat(NoisyAndTumours.SelectMany(name => new[] { $"{name}/noisy", $"{name}/tumours" }));
         var found = Fixture.Value["cases"]!.Select(item => $"{(string)item["model"]!}/{(string)item["data"]!}");
         Assert.Equal(expected.OrderBy(name => name, StringComparer.Ordinal), found.OrderBy(name => name, StringComparer.Ordinal));
     }
