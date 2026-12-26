@@ -68,7 +68,8 @@ internal static class CompiledReplayCheck
         try
         {
             using var scope = GraphMode.EnableTraining(parameters);
-            var loss = Loss(forward(input));
+            // Behind recorded nodes, as the training step hands the batch over.
+            var loss = Loss(forward(input.Select(t => CompiledStepInput<T>.Record(t, "StepInput")).ToArray()));
             if (scope.HostReadOp is not null) return;
             plan = scope.CompileTraining(parameters, loss);
         }
