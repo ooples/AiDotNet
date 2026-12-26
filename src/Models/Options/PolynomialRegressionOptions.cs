@@ -14,6 +14,10 @@ namespace AiDotNet.Models.Options;
 /// between variables are suspected to be non-linear. The implementation typically involves creating new features
 /// by raising the original features to various powers, then applying standard linear regression techniques.
 /// </para>
+/// <para>
+/// Only powers of single features are added. There are no interaction terms such as x1 * x2, unlike scikit-learn's
+/// <c>PolynomialFeatures</c>.
+/// </para>
 /// <para><b>For Beginners:</b> Polynomial Regression is like an upgraded version of regular linear regression that can handle curved relationships.
 /// 
 /// Imagine you're trying to model this relationship:

@@ -81,6 +81,8 @@ public partial class LLMTime<T> : TimeSeriesFoundationModelBase<T>
     private int _numDecimalPlaces;
     private int _numSamples;
     private double _temperature;
+    // Set by a file of an earlier release: its network was trained to answer in the units of the series directly.
+    private bool _forecastsInSeriesUnits;
 
     #endregion
 
@@ -223,6 +225,20 @@ public partial class LLMTime<T> : TimeSeriesFoundationModelBase<T>
     #endregion
 
     #region NeuralNetworkBase Overrides
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Files of earlier releases (layout 0) hold networks that answer without the reverse step of the instance
+    /// normalization. They keep doing so, also after they are trained further and saved again.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareLayoutVersion("LLMTime.$reverseNormalization", 1, saved =>
+        {
+            if (saved == 0) _forecastsInSeriesUnits = true;
+        });
+    }
 
     /// <inheritdoc/>
     public override bool SupportsTraining => _useNativeMode;
@@ -378,7 +394,7 @@ public partial class LLMTime<T> : TimeSeriesFoundationModelBase<T>
         if (addedBatchDim && current.Rank == 2 && current.Shape[0] == 1)
             current = Engine.Reshape(current, new[] { current.Shape[1] });
 
-        return DenormalizeInstance(current, mean, std);
+        return _forecastsInSeriesUnits ? current : DenormalizeInstance(current, mean, std);
     }
 
     /// <inheritdoc />
