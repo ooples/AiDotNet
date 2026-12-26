@@ -137,7 +137,7 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new TVAE generator with the specified architecture.
@@ -357,7 +357,7 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
     {
         // The row width is the last axis: a training batch is [batch, width].
         int width = input.Rank == 0 ? input.Length : input.Shape[input.Rank - 1];
-        if (!IsFitted && MustBuildForWidth(_dataWidth, width))
+        if (MustBuildForWidth(_dataWidth, width))
         {
             _dataWidth = width;
             BuildFromConstructionSequence(() => RebuildLayersWithActualDimensions(_dataWidth));
@@ -428,7 +428,9 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
         {
             for (int epoch = 0; epoch < epochCount; epoch++)
             {
+                if (!BeginFitEpoch(epoch, epochCount)) break;
                 TrainEpoch(rows);
+                EndFitEpoch();
             }
         }
         finally
@@ -506,8 +508,10 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
             {
                 for (int epoch = 0; epoch < epochCount; epoch++)
                 {
+                    if (!BeginFitEpoch(epoch, epochCount)) break;
                     ct.ThrowIfCancellationRequested();
                     TrainEpoch(rows);
+                    EndFitEpoch();
                 }
             }
             finally

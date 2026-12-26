@@ -122,7 +122,7 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new TabLLM-Gen generator with the specified architecture.
@@ -336,6 +336,7 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
         {
             for (int epoch = 0; epoch < epochCount; epoch++)
             {
+                if (!BeginFitEpoch(epoch, epochCount)) break;
                 for (int i = rows - 1; i > 0; i--)
                 {
                     int j = _random.Next(i + 1);
@@ -349,6 +350,7 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
                     Array.Copy(order, start, batchRows, 0, count);
                     TrainBatch(tokenized, batchRows, layers);
                 }
+                EndFitEpoch();
             }
         }
         finally
@@ -364,7 +366,11 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
         CancellationToken cancellationToken = default)
     {
         int epochCount = epochs ?? _options.Epochs;
-        return Task.Run(() => Fit(data, columns, epochCount), cancellationToken);
+        return Task.Run(() =>
+        {
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(cancellationToken);
+            Fit(data, columns, epochCount);
+        }, cancellationToken);
     }
 
     /// <inheritdoc />

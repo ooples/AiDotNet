@@ -1509,15 +1509,11 @@ public partial class VideoCLIPNeuralNetwork<T> : MultimodalModelLayoutBase<T>, I
             int c = input.Shape[1];
             int h = input.Shape[2];
             int w = input.Shape[3];
-            int frameSize = c * h * w;
-            var inputSpan = input.Data.Span;
 
+            // Engine operations only: compiled training replays the recorded forward, and a copy made outside the
+            // engine is a constant to that replay, so every step after the first would train on the first clip.
             for (int f = 0; f < numFrames; f++)
-            {
-                var frameData = new T[frameSize];
-                inputSpan.Slice(f * frameSize, frameSize).CopyTo(frameData);
-                frames.Add(new Tensor<T>(new[] { c, h, w }, new Vector<T>(frameData)));
-            }
+                frames.Add(Engine.Reshape(Engine.TensorNarrow(input, 0, f, 1), [c, h, w]));
         }
         else if (input.Shape.Length == 3)
         {

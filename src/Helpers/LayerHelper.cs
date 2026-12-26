@@ -918,7 +918,7 @@ public static partial class LayerHelper<T>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultVGGLayers(
         NeuralNetworkArchitecture<T> architecture,
-        Configuration.VGGConfiguration configuration)
+        NeuralNetworks.Options.VGGOptions configuration)
     {
         if (configuration == null)
         {
@@ -5231,7 +5231,7 @@ public static partial class LayerHelper<T>
     /// </para>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultDenseNetLayers(
-        Configuration.DenseNetConfiguration configuration)
+        NeuralNetworks.Options.DenseNetOptions configuration)
     {
         if (configuration == null)
         {
@@ -5350,18 +5350,10 @@ public static partial class LayerHelper<T>
             activationFunction: new IdentityActivation<T>());
     }
 
-    /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
-    /// factory never read: the layers are sized from the other arguments (#2147).</summary>
-    [Obsolete("The architecture is not read: the layers are sized from the other arguments. Call the overload without it (#2147).")]
-    public static IEnumerable<ILayer<T>> CreateDefaultDenseNetLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        Configuration.DenseNetConfiguration configuration)
-        => CreateDefaultDenseNetLayers(configuration: configuration);
-
     /// <summary>
-    /// Creates default layers for a MobileNetV2 network based on the specified configuration.
+    /// Creates default layers for a MobileNetV2 network based on the specified options.
     /// </summary>
-    /// <param name="configuration">The MobileNetV2-specific configuration.</param>
+    /// <param name="configuration">The MobileNetV2-specific options.</param>
     /// <returns>A collection of layers forming a MobileNetV2 network.</returns>
     /// <remarks>
     /// <para>
@@ -5371,7 +5363,7 @@ public static partial class LayerHelper<T>
     /// </para>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultMobileNetV2Layers(
-        Configuration.MobileNetV2Configuration configuration)
+        NeuralNetworks.Options.MobileNetV2Options configuration)
     {
         if (configuration == null)
         {
@@ -5473,18 +5465,10 @@ public static partial class LayerHelper<T>
             activationFunction: new IdentityActivation<T>());
     }
 
-    /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
-    /// factory never read: the layers are sized from the other arguments (#2147).</summary>
-    [Obsolete("The architecture is not read: the layers are sized from the other arguments. Call the overload without it (#2147).")]
-    public static IEnumerable<ILayer<T>> CreateDefaultMobileNetV2Layers(
-        NeuralNetworkArchitecture<T> architecture,
-        Configuration.MobileNetV2Configuration configuration)
-        => CreateDefaultMobileNetV2Layers(configuration: configuration);
-
     /// <summary>
-    /// Creates default layers for a MobileNetV3 network based on the specified configuration.
+    /// Creates default layers for a MobileNetV3 network based on the specified options.
     /// </summary>
-    /// <param name="configuration">The MobileNetV3-specific configuration.</param>
+    /// <param name="configuration">The MobileNetV3-specific options.</param>
     /// <returns>A collection of layers forming a MobileNetV3 network.</returns>
     /// <remarks>
     /// <para>
@@ -5494,7 +5478,7 @@ public static partial class LayerHelper<T>
     /// </para>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultMobileNetV3Layers(
-        Configuration.MobileNetV3Configuration configuration)
+        NeuralNetworks.Options.MobileNetV3Options configuration)
     {
         if (configuration == null)
         {
@@ -5584,14 +5568,6 @@ public static partial class LayerHelper<T>
         yield return new DenseLayer<T>(configuration.NumClasses,
             activationFunction: new IdentityActivation<T>());
     }
-
-    /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
-    /// factory never read: the layers are sized from the other arguments (#2147).</summary>
-    [Obsolete("The architecture is not read: the layers are sized from the other arguments. Call the overload without it (#2147).")]
-    public static IEnumerable<ILayer<T>> CreateDefaultMobileNetV3Layers(
-        NeuralNetworkArchitecture<T> architecture,
-        Configuration.MobileNetV3Configuration configuration)
-        => CreateDefaultMobileNetV3Layers(configuration: configuration);
 
     /// <summary>
     /// Gets MobileNetV3-Large block configurations.
@@ -28086,6 +28062,16 @@ public static partial class LayerHelper<T>
         int temporalFfnDim = visionHiddenDim * 4;
         int textFfnDim = textHiddenDim * 4;
 
+        // numHeads describes the ViT towers (12 heads at width 768). The text tower is CLIP's, whose head count is its
+        // width / 64 (8 heads at width 512), so it falls back to that when numHeads does not divide the text width.
+        if (numHeads <= 0)
+            throw new ArgumentOutOfRangeException(nameof(numHeads), numHeads, "numHeads must be positive.");
+        int textHeads = textHiddenDim % numHeads == 0 ? numHeads : textHiddenDim % 64 == 0 ? textHiddenDim / 64 : 0;
+        if (textHeads == 0 && numTextLayers > 0)
+            throw new ArgumentException(
+                $"textHiddenDim ({textHiddenDim}) must be divisible by numHeads ({numHeads}) or by 64, CLIP's head width.",
+                nameof(textHiddenDim));
+
         // Vision frame encoder. PatchEmbedding stays lazy — its cached spatial
         // dims (_imageHeight, _numPatches) derive from the actual frame shape on
         // first forward, so eager-resolving at the option default (224x224) would
@@ -28131,7 +28117,7 @@ public static partial class LayerHelper<T>
         int[] textTokenShape = new[] { 1, textHiddenDim };
         for (int i = 0; i < numTextLayers; i++)
         {
-            var enc = new TransformerEncoderLayer<T>(numHeads, textFfnDim);
+            var enc = new TransformerEncoderLayer<T>(textHeads, textFfnDim);
             enc.ResolveFromShape(textTokenShape);
             yield return enc;
         }

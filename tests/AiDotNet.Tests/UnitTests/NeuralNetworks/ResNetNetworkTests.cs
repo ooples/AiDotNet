@@ -1,7 +1,7 @@
-using AiDotNet.Configuration;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.NeuralNetworks.Options;
 using Xunit;
 using System.Threading.Tasks;
 
@@ -12,13 +12,13 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 /// </summary>
 public class ResNetNetworkTests
 {
-    #region ResNetConfiguration Tests
+    #region ResNetOptions Tests
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_Constructor_ValidParameters_CreatesConfiguration()
+    public async Task ResNetOptions_Constructor_ValidParameters_CreatesOptions()
     {
         // Arrange & Act
-        var config = new ResNetConfiguration(ResNetVariant.ResNet50, numClasses: 10);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10 };
 
         // Assert
         Assert.Equal(ResNetVariant.ResNet50, config.Variant);
@@ -28,13 +28,15 @@ public class ResNetNetworkTests
         Assert.Equal(3, config.InputChannels);
         Assert.True(config.IncludeClassifier);
         Assert.False(config.ZeroInitResidual); // off in the paper and torchvision
+        Assert.False(config.Pretrained);
+        Assert.False(config.FreezeBackbone);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_BottleneckVariant_UsesBottleneck()
+    public async Task ResNetOptions_BottleneckVariant_UsesBottleneck()
     {
         // Arrange & Act
-        var config = new ResNetConfiguration(ResNetVariant.ResNet50, numClasses: 10);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10 };
 
         // Assert
         Assert.True(config.UsesBottleneck);
@@ -42,10 +44,10 @@ public class ResNetNetworkTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_BasicBlockVariant_DoesNotUseBottleneck()
+    public async Task ResNetOptions_BasicBlockVariant_DoesNotUseBottleneck()
     {
         // Arrange & Act
-        var config = new ResNetConfiguration(ResNetVariant.ResNet18, numClasses: 10);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 10 };
 
         // Assert
         Assert.False(config.UsesBottleneck);
@@ -53,19 +55,19 @@ public class ResNetNetworkTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_InvalidNumClasses_ThrowsArgumentOutOfRangeException()
+    public async Task ResNetOptions_InvalidNumClasses_ThrowsArgumentOutOfRangeException()
     {
         // Act & Assert
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new ResNetConfiguration(ResNetVariant.ResNet50, numClasses: 0));
+            new ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 0 }.Validate());
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_InvalidInputDimensions_ThrowsArgumentOutOfRangeException()
+    public async Task ResNetOptions_InvalidInputDimensions_ThrowsArgumentOutOfRangeException()
     {
         // Act & Assert
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new ResNetConfiguration(ResNetVariant.ResNet50, numClasses: 10, inputHeight: 16));
+            new ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10, InputHeight = 16 }.Validate());
     }
 
     [Theory]
@@ -74,21 +76,20 @@ public class ResNetNetworkTests
     [InlineData(ResNetVariant.ResNet50, new[] { 3, 4, 6, 3 })]
     [InlineData(ResNetVariant.ResNet101, new[] { 3, 4, 23, 3 })]
     [InlineData(ResNetVariant.ResNet152, new[] { 3, 8, 36, 3 })]
-    public void ResNetConfiguration_BlockCounts_ReturnsCorrectCounts(ResNetVariant variant, int[] expectedBlocks)
+    public void ResNetOptions_BlockCounts_ReturnsCorrectCounts(ResNetVariant variant, int[] expectedBlocks)
     {
         // Arrange & Act
-        var config = new ResNetConfiguration(variant, numClasses: 10);
+        var config = new ResNetOptions { Variant = variant, NumClasses = 10 };
 
         // Assert
         Assert.Equal(expectedBlocks, config.BlockCounts);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_InputShape_ReturnsCorrectShape()
+    public async Task ResNetOptions_InputShape_ReturnsCorrectShape()
     {
         // Arrange
-        var config = new ResNetConfiguration(ResNetVariant.ResNet50, numClasses: 10,
-            inputHeight: 224, inputWidth: 224, inputChannels: 3);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10, InputHeight = 224, InputWidth = 224, InputChannels = 3 };
 
         // Act
         var inputShape = config.InputShape;
@@ -101,10 +102,10 @@ public class ResNetNetworkTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_CreateResNet50_CreatesCorrectConfiguration()
+    public async Task ResNetOptions_CreateResNet50_CreatesCorrectOptions()
     {
         // Act
-        var config = ResNetConfiguration.CreateResNet50(numClasses: 1000);
+        var config = ResNetOptions.CreateResNet50(numClasses: 1000);
 
         // Assert
         Assert.Equal(ResNetVariant.ResNet50, config.Variant);
@@ -113,10 +114,10 @@ public class ResNetNetworkTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_CreateForCIFAR_Creates32x32Input()
+    public async Task ResNetOptions_CreateForCIFAR_Creates32x32Input()
     {
         // Act
-        var config = ResNetConfiguration.CreateForCIFAR(ResNetVariant.ResNet18, numClasses: 10);
+        var config = ResNetOptions.CreateForCIFAR(ResNetVariant.ResNet18, numClasses: 10);
 
         // Assert
         Assert.Equal(32, config.InputHeight);
@@ -125,10 +126,10 @@ public class ResNetNetworkTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_CreateLightweight_CreatesResNet18()
+    public async Task ResNetOptions_CreateLightweight_CreatesResNet18()
     {
         // Act
-        var config = ResNetConfiguration.CreateLightweight(numClasses: 10);
+        var config = ResNetOptions.CreateLightweight(numClasses: 10);
 
         // Assert
         Assert.Equal(ResNetVariant.ResNet18, config.Variant);
@@ -143,8 +144,7 @@ public class ResNetNetworkTests
     public async Task ResNetNetwork_Construction_CreatesValidNetwork()
     {
         // Arrange
-        var config = new ResNetConfiguration(ResNetVariant.ResNet18, numClasses: 10,
-            inputHeight: 32, inputWidth: 32);
+        var options = new ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -155,13 +155,14 @@ public class ResNetNetworkTests
         );
 
         // Act
-        var network = new ResNetNetwork<float>(architecture, config);
+        var network = new ResNetNetwork<float>(architecture, options: options);
 
         // Assert
         Assert.NotNull(network);
-        Assert.Equal(ResNetVariant.ResNet18, network.Variant);
-        Assert.Equal(10, network.NumClasses);
-        Assert.False(network.UsesBottleneck);
+        var netOpts = Assert.IsType<ResNetOptions>(network.GetOptions());
+        Assert.Equal(ResNetVariant.ResNet18, netOpts.Variant);
+        Assert.Equal(10, netOpts.NumClasses);
+        Assert.False(netOpts.UsesBottleneck);
         Assert.True(network.LayerCount > 0);
     }
 
@@ -169,8 +170,7 @@ public class ResNetNetworkTests
     public async Task ResNetNetwork_WithBottleneck_CreatesValidNetwork()
     {
         // Arrange
-        var config = new ResNetConfiguration(ResNetVariant.ResNet50, numClasses: 10,
-            inputHeight: 32, inputWidth: 32);
+        var options = new ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -181,36 +181,25 @@ public class ResNetNetworkTests
         );
 
         // Act
-        var network = new ResNetNetwork<float>(architecture, config);
+        var network = new ResNetNetwork<float>(architecture, options: options);
 
         // Assert
-        Assert.True(network.UsesBottleneck);
+        Assert.True(Assert.IsType<ResNetOptions>(network.GetOptions()).UsesBottleneck);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetNetwork_NullConfiguration_ThrowsArgumentNullException()
+    public async Task ResNetNetwork_NullOptions_ThrowsArgumentNullException()
     {
-        // Arrange
-        var architecture = new NeuralNetworkArchitecture<float>(
-            inputType: InputType.ThreeDimensional,
-            inputHeight: 32,
-            inputWidth: 32,
-            inputDepth: 3,
-            outputSize: 10,
-            taskType: NeuralNetworkTaskType.MultiClassClassification
-        );
-
         // Act & Assert
         Assert.Throws<ArgumentNullException>(() =>
-            new ResNetNetwork<float>(architecture, global::AiDotNet.Tests.TestNull.Of<AiDotNet.Configuration.ResNetConfiguration>()));
+            new ResNetNetwork<float>(global::AiDotNet.Tests.TestNull.Of<ResNetOptions>()));
     }
 
     [Fact(Timeout = 120000)]
     public async Task ResNetNetwork_MismatchedOutputSize_ThrowsArgumentException()
     {
         // Arrange
-        var config = new ResNetConfiguration(ResNetVariant.ResNet18, numClasses: 10,
-            inputHeight: 32, inputWidth: 32);
+        var options = new ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -222,15 +211,14 @@ public class ResNetNetworkTests
 
         // Act & Assert
         Assert.Throws<ArgumentException>(() =>
-            new ResNetNetwork<float>(architecture, config));
+            new ResNetNetwork<float>(architecture, options: options));
     }
 
     [Fact(Timeout = 120000)]
     public async Task ResNetNetwork_MismatchedInputShape_ThrowsArgumentException()
     {
         // Arrange
-        var config = new ResNetConfiguration(ResNetVariant.ResNet18, numClasses: 10,
-            inputHeight: 64, inputWidth: 64);  // 64x64
+        var options = new ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 10, InputHeight = 64, InputWidth = 64 };  // 64x64
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,   // 32x32 - Mismatch!
@@ -242,7 +230,7 @@ public class ResNetNetworkTests
 
         // Act & Assert
         Assert.Throws<ArgumentException>(() =>
-            new ResNetNetwork<float>(architecture, config));
+            new ResNetNetwork<float>(architecture, options: options));
     }
 
     #endregion
@@ -253,8 +241,7 @@ public class ResNetNetworkTests
     public async Task ResNetNetwork_Forward_ReturnsCorrectShape()
     {
         // Arrange
-        var config = new ResNetConfiguration(ResNetVariant.ResNet18, numClasses: 10,
-            inputHeight: 32, inputWidth: 32);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -263,7 +250,7 @@ public class ResNetNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new ResNetNetwork<float>(architecture, config);
+        var network = new ResNetNetwork<float>(architecture, options: config);
 
         // Create input tensor [channels, height, width]
         var input = new Tensor<float>([3, 32, 32]);
@@ -284,8 +271,7 @@ public class ResNetNetworkTests
     public async Task ResNetNetwork_Predict_ReturnsCorrectShape()
     {
         // Arrange
-        var config = new ResNetConfiguration(ResNetVariant.ResNet18, numClasses: 10,
-            inputHeight: 32, inputWidth: 32);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -294,7 +280,7 @@ public class ResNetNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new ResNetNetwork<float>(architecture, config);
+        var network = new ResNetNetwork<float>(architecture, options: config);
 
         var input = new Tensor<float>([3, 32, 32]);
         for (int i = 0; i < input.Length; i++)
@@ -313,8 +299,7 @@ public class ResNetNetworkTests
     public async Task ResNetNetwork_Predict_With4DInput_ReturnsCorrectShape()
     {
         // Arrange - test with batch dimension [B, C, H, W]
-        var config = new ResNetConfiguration(ResNetVariant.ResNet18, numClasses: 10,
-            inputHeight: 32, inputWidth: 32);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -323,7 +308,7 @@ public class ResNetNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new ResNetNetwork<float>(architecture, config);
+        var network = new ResNetNetwork<float>(architecture, options: config);
 
         // Create 4D input with batch size 1: [1, 3, 32, 32]
         var input = new Tensor<float>([1, 3, 32, 32]);
@@ -344,8 +329,7 @@ public class ResNetNetworkTests
     public async Task ResNetNetwork_BasicBlock_Forward_ReturnsCorrectShape()
     {
         // Arrange - specifically test BasicBlock architecture (ResNet18/34)
-        var config = new ResNetConfiguration(ResNetVariant.ResNet34, numClasses: 10,
-            inputHeight: 32, inputWidth: 32);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet34, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -354,7 +338,7 @@ public class ResNetNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new ResNetNetwork<float>(architecture, config);
+        var network = new ResNetNetwork<float>(architecture, options: config);
 
         var input = new Tensor<float>([3, 32, 32]);
         for (int i = 0; i < input.Length; i++)
@@ -373,8 +357,7 @@ public class ResNetNetworkTests
     public async Task ResNetNetwork_Bottleneck_Forward_ReturnsCorrectShape()
     {
         // Arrange - specifically test BottleneckBlock architecture (ResNet50/101/152)
-        var config = new ResNetConfiguration(ResNetVariant.ResNet50, numClasses: 10,
-            inputHeight: 32, inputWidth: 32);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -383,7 +366,7 @@ public class ResNetNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new ResNetNetwork<float>(architecture, config);
+        var network = new ResNetNetwork<float>(architecture, options: config);
 
         var input = new Tensor<float>([3, 32, 32]);
         for (int i = 0; i < input.Length; i++)
@@ -407,8 +390,7 @@ public class ResNetNetworkTests
     {
         await Task.Yield();
         // Arrange
-        var config = new ResNetConfiguration(ResNetVariant.ResNet18, numClasses: 10,
-            inputHeight: 32, inputWidth: 32);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -417,7 +399,7 @@ public class ResNetNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new ResNetNetwork<float>(architecture, config);
+        var network = new ResNetNetwork<float>(architecture, options: config);
 
         var input = new Tensor<float>([3, 32, 32]);
         var target = new Tensor<float>([10]);
@@ -433,8 +415,7 @@ public class ResNetNetworkTests
     {
         await Task.Yield();
         // Arrange
-        var config = new ResNetConfiguration(ResNetVariant.ResNet18, numClasses: 10,
-            inputHeight: 32, inputWidth: 32);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -443,7 +424,7 @@ public class ResNetNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new ResNetNetwork<float>(architecture, config);
+        var network = new ResNetNetwork<float>(architecture, options: config);
 
         var input = new Tensor<float>([3, 32, 32]);
         var target = new Tensor<float>([10]);
@@ -473,8 +454,7 @@ public class ResNetNetworkTests
     public async Task ResNetNetwork_GetModelMetadata_ReturnsValidMetadata()
     {
         // Arrange
-        var config = new ResNetConfiguration(ResNetVariant.ResNet50, numClasses: 10,
-            inputHeight: 32, inputWidth: 32);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -483,7 +463,7 @@ public class ResNetNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new ResNetNetwork<float>(architecture, config);
+        var network = new ResNetNetwork<float>(architecture, options: config);
 
         // Act
         var metadata = network.GetModelMetadata();
@@ -501,8 +481,7 @@ public class ResNetNetworkTests
     public async Task ResNetNetwork_GetParameterCount_ReturnsPositiveValue()
     {
         // Arrange
-        var config = new ResNetConfiguration(ResNetVariant.ResNet18, numClasses: 10,
-            inputHeight: 32, inputWidth: 32);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -511,7 +490,7 @@ public class ResNetNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new ResNetNetwork<float>(architecture, config);
+        var network = new ResNetNetwork<float>(architecture, options: config);
 
         // Act
         var paramCount = network.GetParameterCount();

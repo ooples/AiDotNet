@@ -59,6 +59,7 @@ public class LSTNetOptions<T> : TimeSeriesRegressionOptions<T>
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
         Seed = other.Seed;
+        ConfiguredTarget = other.ConfiguredTarget;
         LookbackWindow = other.LookbackWindow;
         ForecastHorizon = other.ForecastHorizon;
         HiddenRecurrentSize = other.HiddenRecurrentSize;

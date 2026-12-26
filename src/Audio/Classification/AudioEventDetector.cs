@@ -78,10 +78,11 @@ public partial class AudioEventDetector<T> : AudioClassifierBase<T>, IAudioEvent
 
     private MelSpectrogram<T>? _melSpectrogram;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    // The stem's 3x3 max pooling pads by one on each side (ResNet's stem), and the global average pooling ends the
-    // convolutional trunk; both -1 with custom layers.
-    private int _stemPoolIndex = -1;
-    private int _globalPoolIndex = -1;
+    // True when InitializeLayers built the default Hershey et al. ResNet-50 stem (which pads the single
+    // stem MaxPoolingLayer by one on each side and ends its trunk at AdaptiveAveragePoolingLayer). Matching
+    // by layer type rather than cached indices stays valid even when inference rewrites (such as BatchNorm
+    // folding) remove layers ahead of the stem pool.
+    private bool _hasDefaultStem;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -549,14 +550,14 @@ public partial class AudioEventDetector<T> : AudioClassifierBase<T>, IAudioEvent
     {
         if (!_useNativeMode) return;
 
-        _stemPoolIndex = -1;
-        _globalPoolIndex = -1;
+        _hasDefaultStem = false;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
         {
             Layers.AddRange(Architecture.Layers);
         }
         else
         {
+            _hasDefaultStem = true;
             // Hershey et al.'s audio ResNet-50 (section 3.3.5): ResNet-50 with the stride of 2 removed from the first
             // 7x7 convolution, batch normalization after every convolution, and an average pool over the 6 x 4 final
             // activations of a 96 x 64 patch, under one sigmoid unit per label (section 3.1).
@@ -564,14 +565,12 @@ public partial class AudioEventDetector<T> : AudioClassifierBase<T>, IAudioEvent
                 activationFunction: new IdentityActivation<T>()));
             Layers.Add(new BatchNormalizationLayer<T>());
             Layers.Add(new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>()));
-            _stemPoolIndex = Layers.Count;
             Layers.Add(new MaxPoolingLayer<T>(poolSize: 3, stride: 2));
             for (int stage = 0; stage < _options.StageDepths.Length; stage++)
             {
                 for (int block = 0; block < _options.StageDepths[stage]; block++)
                     Layers.Add(new BottleneckBlock<T>(_options.BaseChannels << stage, stride: stage > 0 && block == 0 ? 2 : 1));
             }
-            _globalPoolIndex = Layers.Count;
             Layers.Add(AdaptiveAveragePoolingLayer<T>.GlobalPool());
             Layers.Add(new FlattenLayer<T>());
             Layers.Add(new DenseLayer<T>(ClassLabels.Count, (IActivationFunction<T>)new IdentityActivation<T>()));
@@ -612,8 +611,11 @@ public partial class AudioEventDetector<T> : AudioClassifierBase<T>, IAudioEvent
 
     /// <summary>The convolutional trunk's output <c>[batch, channels, height, width]</c> for log-mel patches, the
     /// activations the global average pooling reduces (6 x 4 for a 96 x 64 patch).</summary>
-    internal Tensor<T> TrunkActivations(Tensor<T> input) =>
-        Run(input, _globalPoolIndex >= 0 ? _globalPoolIndex : Layers.Count);
+    internal Tensor<T> TrunkActivations(Tensor<T> input)
+    {
+        int end = _hasDefaultStem ? Layers.FindIndex(l => l is AdaptiveAveragePoolingLayer<T>) : -1;
+        return Run(input, end >= 0 ? end : Layers.Count);
+    }
 
     private Tensor<T> Run(Tensor<T> input, int end)
     {
@@ -626,7 +628,8 @@ public partial class AudioEventDetector<T> : AudioClassifierBase<T>, IAudioEvent
         for (int i = 0; i < end; i++)
         {
             // The stem pooling pads by one; after the ReLU every value is non-negative, so zeros never win a maximum.
-            if (i == _stemPoolIndex) current = Engine.TensorConstantPad(current, new[] { 1, 1, 1, 1 }, NumOps.Zero);
+            if (_hasDefaultStem && Layers[i] is MaxPoolingLayer<T>)
+                current = Engine.TensorConstantPad(current, new[] { 1, 1, 1, 1 }, NumOps.Zero);
             current = Layers[i].Forward(current);
         }
         return current;
