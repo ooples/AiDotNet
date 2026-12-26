@@ -4030,7 +4030,8 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
     private Tensor<T>[]? _parameters;
     private ITrainableLayer<T>[]? _layers;
     private long _surfaceEpoch;
-    private bool _disabled;
+    // Why compiling failed; null while compiled gradients are in use.
+    private string? _failure;
     // The optimizer the plans were compiled for: an optimizer that needs layer statistics hooks the backward while the
     // plan compiles (the beforeCompile callback), so a plan compiled for another optimizer cannot serve it.
     private WeakReference<object>? _optimizer;
@@ -4065,8 +4066,8 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
         gradients = new Dictionary<Tensor<T>, Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
         loss = Tensor<T>.Empty();
         LastMissReason = null;
-        if (_disabled)
-            return Miss("compiled gradients disabled after a failed compile");
+        if (_failure is not null)
+            return Miss("compiled gradients disabled after a failed compile: " + _failure);
         if (!AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current.EnableCompilation)
             return Miss("TensorCodecOptions.EnableCompilation = false");
         if (request.ClosureObjective is not null)
@@ -4153,10 +4154,10 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
         catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or ArgumentException)
         {
             // The plan cannot represent this model; the eager tape keeps training it, with the optimizer's state intact.
-            _disabled = true;
+            _failure = $"compile or replay failed ({ex.GetType().Name}: {ex.Message})";
             if (undo is not null) request.RetryDraws = undo.Undo();
             Reset();
-            return Miss($"compile or replay failed ({ex.GetType().Name}: {ex.Message})");
+            return Miss(_failure);
         }
         finally
         {
