@@ -151,14 +151,17 @@ int Single()
         {
             var (x, y, _) = Batch(network, z, new[] { from + i });
             double[] f = network.Forecast(x).ToArray(), actual = y.ToArray();
-            sum += actual.Select((a, t) => Math.Abs(a - f[t])).Average();
+            // A network that forecasts quantiles gives several values per step, the median in the middle.
+            int levels = f.Length / actual.Length;
+            sum += actual.Select((a, t) => Math.Abs(a - f[(t * levels) + (levels / 2)])).Average();
         }
         return sum / count;
     }
 
     static string Steps(ForecastingModelBase<double> network)
     {
-        const int Rows = 32, Total = 600, Held = 24;
+        const int Total = 600, Held = 24;
+        int rows = 32;
         int span = network.SequenceLength + network.PredictionHorizon, windows = 400;
         double[] z = Wave(windows + span + span + Held);
         int test = windows + network.SequenceLength; // the held-out targets begin after every training target
@@ -168,12 +171,14 @@ int Single()
         int done = 0;
         for (; done < Total && clock.Elapsed.TotalMinutes < 10; done++)
         {
-            var (x, y, _) = Batch(network, z, Enumerable.Range(0, Rows).Select(_ => random.Next(windows)).ToArray());
-            network.Train(x, y);
+            var (x, y, _) = Batch(network, z, Enumerable.Range(0, rows).Select(_ => random.Next(windows)).ToArray());
+            try { network.Train(x, y); }
+            // The MQCNN of earlier releases reads one window at a time.
+            catch (InvalidOperationException) when (done == 0 && rows > 1 && network.GetType().Name.StartsWith("MQCNN")) { rows = 1; }
         }
         double after = Error(network, z, test, Held);
         double naive = Enumerable.Range(test + network.SequenceLength, Held).Average(t => Math.Abs(z[t] - z[t - 1]));
-        return string.Join('\t', after < 0.7 * before || after < 0.15 ? "learns" : "DOES NOT LEARN", "steps " + done, "error before " + before.ToString("F4"),
+        return string.Join('\t', after < 0.7 * before || after < 0.15 ? "learns" : "DOES NOT LEARN", $"steps {done} of {rows}", "error before " + before.ToString("F4"),
             "after " + after.ToString("F4"), "last value " + naive.ToString("F4"), clock.Elapsed.TotalSeconds.ToString("F0") + " s");
     }
 
