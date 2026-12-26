@@ -186,7 +186,8 @@ public partial class TimeSformer<T> : NeuralNetworkBase<T>
     /// </summary>
     /// <param name="architecture">Architecture for the video encoder.</param>
     /// <param name="numClasses">Number of output classes for classification.</param>
-    /// <param name="optimizer">Optional optimizer for training. Default: Adam.</param>
+    /// <param name="optimizer">Optional optimizer for training. Default: the paper's, SGD with momentum 0.9 at
+    /// a learning rate of 0.005 and a weight decay of 1e-4.</param>
     /// <param name="lossFunction">Optional loss function. Default: CrossEntropy.</param>
     /// <param name="embedDim">Embedding dimension (default: 768).</param>
     /// <param name="numHeads">Number of attention heads (default: 12).</param>
@@ -234,8 +235,10 @@ public partial class TimeSformer<T> : NeuralNetworkBase<T>
         _attentionType = _options.AttentionType;
 
         _lossFunction = lossFunction ?? new CrossEntropyWithLogitsLoss<T>();
-        _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this));
+        // The declared paper recipe. Adam at its generic rate of 1e-3 collapses the full-size model to one constant answer.
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
 
         InitializeLayers();
     }
@@ -509,7 +512,8 @@ public partial class TimeSformer<T> : NeuralNetworkBase<T>
         return TokenizeVideo(input, out frameCount);
     }
 
-    private Tensor<T> TokenizeVideo(Tensor<T> input, out int frameCount)
+    /// <summary>Cuts each frame into flattened patches: [B, frames * patches, C * P * P], frame by frame in row order.</summary>
+    internal Tensor<T> TokenizeVideo(Tensor<T> input, out int frameCount)
     {
         if (input is null)
             throw new ArgumentNullException(nameof(input));
@@ -519,7 +523,6 @@ public partial class TimeSformer<T> : NeuralNetworkBase<T>
         int channels;
         int height;
         int width;
-        bool hasBatch;
 
         switch (input.Rank)
         {
@@ -529,7 +532,6 @@ public partial class TimeSformer<T> : NeuralNetworkBase<T>
                 channels = input.Shape[2];
                 height = input.Shape[3];
                 width = input.Shape[4];
-                hasBatch = true;
                 break;
             case 4:
                 batch = 1;
@@ -537,7 +539,6 @@ public partial class TimeSformer<T> : NeuralNetworkBase<T>
                 channels = input.Shape[1];
                 height = input.Shape[2];
                 width = input.Shape[3];
-                hasBatch = false;
                 break;
             case 3:
                 batch = 1;
@@ -545,7 +546,6 @@ public partial class TimeSformer<T> : NeuralNetworkBase<T>
                 channels = input.Shape[0];
                 height = input.Shape[1];
                 width = input.Shape[2];
-                hasBatch = false;
                 break;
             default:
                 throw new ArgumentException(
@@ -560,49 +560,21 @@ public partial class TimeSformer<T> : NeuralNetworkBase<T>
         patch = Math.Max(1, patch);
         int patchRows = Math.Max(1, height / patch);
         int patchCols = Math.Max(1, width / patch);
-        int spatialPatches = patchRows * patchCols;
-        int patchDim = channels * patch * patch;
-        int tokensPerSample = frames * spatialPatches;
-        var tokens = new Tensor<T>([batch, tokensPerSample, patchDim]);
 
-        var source = input.Data.Span;
-        var destination = tokens.Data.Span;
+        // Engine operations only: compiled training replays the recorded forward, and a copy made outside the engine
+        // is a constant to that replay, so every step after the first would train on the first clip's patches.
+        var pixels = Engine.Reshape(input, [batch * frames, channels, height, width]);
+        if (patchRows * patch != height)
+            pixels = Engine.TensorNarrow(pixels, 2, 0, patchRows * patch);
+        if (patchCols * patch != width)
+            pixels = Engine.TensorNarrow(pixels, 3, 0, patchCols * patch);
 
-        for (int b = 0; b < batch; b++)
-        {
-            for (int f = 0; f < frames; f++)
-            {
-                for (int py = 0; py < patchRows; py++)
-                {
-                    for (int px = 0; px < patchCols; px++)
-                    {
-                        int tokenIndex = f * spatialPatches + py * patchCols + px;
-                        int feature = 0;
-                        for (int c = 0; c < channels; c++)
-                        {
-                            for (int y = 0; y < patch; y++)
-                            {
-                                int sourceY = py * patch + y;
-                                for (int x = 0; x < patch; x++)
-                                {
-                                    int sourceX = px * patch + x;
-                                    int sourceIndex = hasBatch
-                                        ? (((b * frames + f) * channels + c) * height + sourceY) * width + sourceX
-                                        : input.Rank == 4
-                                            ? (((f * channels + c) * height + sourceY) * width + sourceX)
-                                            : ((c * height + sourceY) * width + sourceX);
-                                    int destIndex = (b * tokensPerSample + tokenIndex) * patchDim + feature++;
-                                    destination[destIndex] = source[sourceIndex];
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        // [B*T, C, rows, P, cols, P] -> [B*T, rows, cols, C, P, P]: one token per patch, its values in C, y, x order.
+        var grid = Engine.Reshape(pixels, [batch * frames, channels, patchRows, patch, patchCols, patch]);
+        var patches = Engine.TensorPermute(grid, [0, 2, 4, 1, 3, 5]);
 
         frameCount = frames;
-        return tokens;
+        return Engine.Reshape(patches, [batch, frames * patchRows * patchCols, channels * patch * patch]);
     }
 
     #endregion

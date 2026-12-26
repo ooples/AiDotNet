@@ -77,6 +77,9 @@ public class ImagePatchSplitter<T> : DataSplitterBase<T>
     }
 
     /// <inheritdoc/>
+    internal override bool ReadsFeatureValues => true;
+
+    /// <inheritdoc/>
     public override string Description => $"Image Patch split (patch={_patchSize}, {_testSize * 100:F0}% test)";
 
     /// <inheritdoc/>

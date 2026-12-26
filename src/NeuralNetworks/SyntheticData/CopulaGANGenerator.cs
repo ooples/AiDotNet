@@ -170,7 +170,7 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new CopulaGAN generator with the specified architecture.
@@ -483,6 +483,7 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
         for (int epoch = 0; epoch < epochCount; epoch++)
         {
+            if (!BeginFitEpoch(epoch, epochCount)) break;
             for (int batch = 0; batch < numBatches; batch++)
             {
                 // Paper-faithful WGAN-GP schedule: DiscriminatorSteps critic
@@ -494,6 +495,7 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
                 }
                 TrainGeneratorStepBatched(transformedData, numPacks);
             }
+            EndFitEpoch();
         }
 
         IsFitted = true;
@@ -548,6 +550,7 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
             for (int epoch = 0; epoch < epochCount; epoch++)
             {
+                if (!BeginFitEpoch(epoch, epochCount)) break;
                 ct.ThrowIfCancellationRequested();
                 for (int batch = 0; batch < numBatches; batch++)
                 {
@@ -557,6 +560,7 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
                     }
                     TrainGeneratorStepBatched(transformedData, numPacks);
                 }
+                EndFitEpoch();
             }
         }, ct).ConfigureAwait(false);
 

@@ -178,73 +178,59 @@ public partial class VisionTransformer<T> : ImageClassifierModelLayoutBase<T>
     /// Initializes a new instance with default settings.
     /// </summary>
     public VisionTransformer()
-        : this(new NeuralNetworkArchitecture<T>(
-            inputType: Enums.InputType.ThreeDimensional,
-            taskType: Enums.NeuralNetworkTaskType.MultiClassClassification,
-            inputHeight: 224, inputWidth: 224, inputDepth: 3,
-            outputSize: 1000),
-            imageHeight: 224, imageWidth: 224, channels: 3, patchSize: 16, numClasses: 1000)
+        : this(new VisionTransformerOptions())
     {
     }
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="VisionTransformer{T}"/> class from options.
+    /// </summary>
+    public VisionTransformer(VisionTransformerOptions options)
+        : this(
+            CreateArchitectureFromOptions(options ?? throw new ArgumentNullException(nameof(options))),
+            lossFunction: null,
+            options: options)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="VisionTransformer{T}"/> class from options and a loss function.
+    /// </summary>
+    public VisionTransformer(VisionTransformerOptions options, ILossFunction<T> lossFunction)
+        : this(
+            CreateArchitectureFromOptions(options ?? throw new ArgumentNullException(nameof(options))),
+            lossFunction: lossFunction,
+            options: options)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="VisionTransformer{T}"/> class.
+    /// </summary>
     public VisionTransformer(
         NeuralNetworkArchitecture<T> architecture,
-        int imageHeight,
-        int imageWidth,
-        int channels,
-        int patchSize,
-        int numClasses,
         ILossFunction<T>? lossFunction = null,
         VisionTransformerOptions? options = null)
-        : base(architecture, lossFunction ?? DefaultLoss(architecture))
+        : base(architecture, lossFunction ?? DefaultLoss(architecture), (options ??= new VisionTransformerOptions()).MaxGradNorm)
     {
-        _options = options ?? new VisionTransformerOptions();
+        options.Validate();
+        if (options.Pretrained)
+            throw new NotSupportedException("Pretrained weights for VisionTransformer are not yet bundled. Leave Pretrained = false or load a checkpoint explicitly.");
+
+        _options = options;
         Options = _options;
 
-        // Validate all parameters are positive
-        if (imageHeight <= 0)
-            throw new ArgumentOutOfRangeException(nameof(imageHeight), imageHeight, "Image height must be greater than 0.");
-        if (imageWidth <= 0)
-            throw new ArgumentOutOfRangeException(nameof(imageWidth), imageWidth, "Image width must be greater than 0.");
-        if (channels <= 0)
-            throw new ArgumentOutOfRangeException(nameof(channels), channels, "Number of channels must be greater than 0.");
-        if (patchSize <= 0)
-            throw new ArgumentOutOfRangeException(nameof(patchSize), patchSize, "Patch size must be greater than 0.");
-        if (numClasses <= 0)
-            throw new ArgumentOutOfRangeException(nameof(numClasses), numClasses, "Number of classes must be greater than 0.");
-        // Checked against the options rather than shadowing parameters. Kept as explicit throws
-        // rather than moved onto the options because these raise ArgumentOutOfRangeException and
-        // xUnit's Assert.Throws matches an exception type exactly.
-        if (_options.HiddenDim <= 0)
-            throw new ArgumentOutOfRangeException(nameof(_options.HiddenDim), _options.HiddenDim, "Hidden dimension must be greater than 0.");
-        if (_options.NumLayers <= 0)
-            throw new ArgumentOutOfRangeException(nameof(_options.NumLayers), _options.NumLayers, "Number of layers must be greater than 0.");
-        if (_options.NumHeads <= 0)
-            throw new ArgumentOutOfRangeException(nameof(_options.NumHeads), _options.NumHeads, "Number of heads must be greater than 0.");
-        if (_options.MlpDim <= 0)
-            throw new ArgumentOutOfRangeException(nameof(_options.MlpDim), _options.MlpDim, "MLP dimension must be greater than 0.");
-
-        // Validate image dimensions are divisible by patch size (prevents silent truncation)
-        if (imageHeight % patchSize != 0)
-            throw new ArgumentException($"Image height ({imageHeight}) must be divisible by patch size ({patchSize}).", nameof(imageHeight));
-        if (imageWidth % patchSize != 0)
-            throw new ArgumentException($"Image width ({imageWidth}) must be divisible by patch size ({patchSize}).", nameof(imageWidth));
-
-        // Validate multi-head attention requirement
-        if (_options.HiddenDim % _options.NumHeads != 0)
-            throw new ArgumentException($"Hidden dimension ({_options.HiddenDim}) must be divisible by number of heads ({_options.NumHeads}) for multi-head attention.", nameof(_options.HiddenDim));
-
-        _imageHeight = imageHeight;
-        _imageWidth = imageWidth;
-        _channels = channels;
-        _patchSize = patchSize;
-        _numClasses = numClasses;
+        _imageHeight = _options.ImageHeight;
+        _imageWidth = _options.ImageWidth;
+        _channels = _options.InputChannels;
+        _patchSize = _options.PatchSize;
+        _numClasses = _options.NumClasses;
         _hiddenDim = _options.HiddenDim;
         _numLayers = _options.NumLayers;
         _numHeads = _options.NumHeads;
         _mlpDim = _options.MlpDim;
 
-        _numPatches = (imageHeight / patchSize) * (imageWidth / patchSize);
+        _numPatches = (_imageHeight / _patchSize) * (_imageWidth / _patchSize);
 
         _clsToken = new Tensor<T>(new[] { _hiddenDim });
         _positionalEmbeddings = new Tensor<T>(new[] { _numPatches + 1, _hiddenDim });
@@ -253,6 +239,39 @@ public partial class VisionTransformer<T> : ImageClassifierModelLayoutBase<T>
 
         // The head and the loss must agree: logits for the logits loss, probabilities for a probability loss.
         ClassificationHeadContract.Validate(_headEmitsProbabilities, LossFunction, nameof(lossFunction));
+    }
+
+    private static NeuralNetworkArchitecture<T> CreateArchitectureFromOptions(VisionTransformerOptions options)
+    {
+        options.Validate();
+        return new NeuralNetworkArchitecture<T>(
+            inputType: InputType.ThreeDimensional,
+            taskType: NeuralNetworkTaskType.MultiClassClassification,
+            inputSize: options.InputChannels * options.ImageHeight * options.ImageWidth,
+            inputHeight: options.ImageHeight,
+            inputWidth: options.ImageWidth,
+            inputDepth: options.InputChannels,
+            outputSize: options.NumClasses,
+            layers: null);
+    }
+
+    /// <inheritdoc/>
+    public override void SetTrainingMode(bool isTrainingMode)
+    {
+        base.SetTrainingMode(isTrainingMode);
+        if (isTrainingMode && _options.FreezeBackbone && _classificationHead is not null)
+        {
+            foreach (var layer in Layers)
+                layer.SetTrainingMode(ReferenceEquals(layer, _classificationHead));
+        }
+    }
+
+    /// <inheritdoc/>
+    protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> parameters)
+    {
+        if (!_options.FreezeBackbone || _classificationHead is null)
+            return parameters;
+        return _classificationHead.GetTrainableParameters();
     }
 
     /// <summary>

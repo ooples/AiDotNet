@@ -1,7 +1,6 @@
 using AiDotNet.Optimizers;
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
-using AiDotNet.Configuration;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.NeuralNetworks.Options;
@@ -95,92 +94,49 @@ public partial class VGGNetwork<T> : ImageClassifierModelLayoutBase<T>
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
 
     /// <summary>
-    /// The VGG configuration specifying the variant and parameters.
-    /// </summary>
-    private readonly VGGConfiguration _configuration;
-
-    /// <summary>
-    /// Gets the VGG variant being used.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The variant determines how deep the network is (VGG11, 13, 16, or 19)
-    /// and whether batch normalization is used (variants ending in _BN).
-    /// </para>
-    /// </remarks>
-    public VGGVariant Variant => _configuration.Variant;
-
-    /// <summary>
-    /// Gets whether this network uses batch normalization.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Batch normalization is a technique that normalizes layer inputs,
-    /// making training faster and more stable. VGG variants ending in "_BN" use this.
-    /// </para>
-    /// </remarks>
-    public bool UsesBatchNormalization => _configuration.UseBatchNormalization;
-
-    /// <summary>
-    /// Gets the number of output classes for classification.
-    /// </summary>
-    public int NumClasses => _configuration.NumClasses;
-
-    /// <summary>
-    /// Initializes a new instance of the VGGNetwork class.
-    /// </summary>
-    /// <param name="architecture">The architecture defining the structure of the neural network.</param>
-    /// <param name="configuration">The VGG-specific configuration.</param>
-    /// <param name="optimizer">Optional optimizer for training (default: Adam).</param>
-    /// <param name="lossFunction">Optional loss function (default: based on task type).</param>
-    /// <exception cref="InvalidInputTypeException">Thrown when the input type is not three-dimensional.</exception>
-    /// <exception cref="ArgumentNullException">Thrown when configuration is null.</exception>
-    /// <remarks>
-    /// <para>
-    /// VGG networks require three-dimensional input data (channels, height, width).
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> When creating a VGG network, you need to provide:
-    /// <list type="bullet">
-    /// <item>An architecture object that describes the input/output dimensions</item>
-    /// <item>A configuration that specifies which VGG variant to use</item>
-    /// <item>Optionally, custom optimizer and loss function (good defaults are provided)</item>
-    /// </list>
-    /// </para>
-    /// </remarks>
-    /// <summary>
     /// Initializes a new instance with default settings.
     /// </summary>
     public VGGNetwork()
-        : this(new NeuralNetworkArchitecture<T>(
-            inputType: Enums.InputType.ThreeDimensional,
-            taskType: Enums.NeuralNetworkTaskType.MultiClassClassification,
-            inputHeight: 224, inputWidth: 224, inputDepth: 3,
-            outputSize: 1000),
-            configuration: VGGConfiguration.CreateVGG16BN(1000))
+        : this(new VGGOptions())
     {
     }
 
-    public VGGNetwork(NeuralNetworkArchitecture<T> architecture,
-        VGGConfiguration configuration,
+    /// <summary>
+    /// Initializes a new instance of the <see cref="VGGNetwork{T}"/> class from options.
+    /// </summary>
+    public VGGNetwork(VGGOptions options)
+        : this(
+            CreateArchitectureFromOptions(options ?? throw new ArgumentNullException(nameof(options))),
+            optimizer: null,
+            lossFunction: null,
+            options: options)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="VGGNetwork{T}"/> class.
+    /// </summary>
+    public VGGNetwork(
+        NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         VGGOptions? options = null)
         : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossForGeneratedLogitsHead(architecture), (options ??= new VGGOptions()).MaxGradNorm)
     {
+        options.Validate();
+        if (options.Pretrained)
+            throw new NotSupportedException("Pretrained weights for VGGNetwork are not yet bundled. Leave Pretrained = false or load a checkpoint explicitly.");
+
         _options = options;
         Options = _options;
-
-        Guard.NotNull(configuration);
-        _configuration = configuration;
 
         ArchitectureValidator.ValidateInputType(
             architecture,
             InputType.ThreeDimensional,
             nameof(VGGNetwork<T>));
 
-        // Validate that architecture matches configuration
-        ValidateArchitectureMatchesConfiguration(architecture, configuration);
+        // Validate that architecture matches options
+        ValidateArchitectureMatchesOptions(architecture, options);
 
         _optimizer = optimizer
             ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
@@ -190,30 +146,44 @@ public partial class VGGNetwork<T> : ImageClassifierModelLayoutBase<T>
         InitializeLayers();
     }
 
-    /// <summary>
-    /// Validates that the architecture parameters match the configuration.
-    /// </summary>
-    private static void ValidateArchitectureMatchesConfiguration(
-        NeuralNetworkArchitecture<T> architecture,
-        VGGConfiguration configuration)
+    private static NeuralNetworkArchitecture<T> CreateArchitectureFromOptions(VGGOptions options)
     {
-        if (architecture.OutputSize != configuration.NumClasses)
+        options.Validate();
+        return new NeuralNetworkArchitecture<T>(
+            inputType: InputType.ThreeDimensional,
+            taskType: NeuralNetworkTaskType.MultiClassClassification,
+            inputSize: options.TotalInputSize,
+            inputHeight: options.InputHeight,
+            inputWidth: options.InputWidth,
+            inputDepth: options.InputChannels,
+            outputSize: options.NumClasses,
+            layers: null);
+    }
+
+    /// <summary>
+    /// Validates that the architecture parameters match the options.
+    /// </summary>
+    private static void ValidateArchitectureMatchesOptions(
+        NeuralNetworkArchitecture<T> architecture,
+        VGGOptions options)
+    {
+        if (architecture.OutputSize != options.NumClasses)
         {
             throw new ArgumentException(
                 $"Architecture output size ({architecture.OutputSize}) does not match " +
-                $"configuration NumClasses ({configuration.NumClasses}).",
+                $"options NumClasses ({options.NumClasses}).",
                 nameof(architecture));
         }
 
         var inputShape = architecture.GetInputShape();
-        if (inputShape[0] != configuration.InputChannels ||
-            inputShape[1] != configuration.InputHeight ||
-            inputShape[2] != configuration.InputWidth)
+        if (inputShape[0] != options.InputChannels ||
+            inputShape[1] != options.InputHeight ||
+            inputShape[2] != options.InputWidth)
         {
             throw new ArgumentException(
                 $"Architecture input shape [{inputShape[0]}, {inputShape[1]}, {inputShape[2]}] " +
-                $"does not match configuration input shape " +
-                $"[{configuration.InputChannels}, {configuration.InputHeight}, {configuration.InputWidth}].",
+                $"does not match options input shape " +
+                $"[{options.InputChannels}, {options.InputHeight}, {options.InputWidth}].",
                 nameof(architecture));
         }
     }
@@ -243,9 +213,29 @@ public partial class VGGNetwork<T> : ImageClassifierModelLayoutBase<T>
         else
         {
             // Use VGG-specific layer configuration
-            Layers.AddRange(LayerHelper<T>.CreateDefaultVGGLayers(Architecture, _configuration));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultVGGLayers(Architecture, _options));
             RecordGeneratedLayerTypes();
         }
+    }
+
+    /// <inheritdoc/>
+    public override void SetTrainingMode(bool isTrainingMode)
+    {
+        base.SetTrainingMode(isTrainingMode);
+        if (isTrainingMode && _options.FreezeBackbone && Layers.Count > 1)
+        {
+            for (int i = 0; i < Layers.Count - 1; i++)
+                Layers[i].SetTrainingMode(false);
+            Layers[^1].SetTrainingMode(true);
+        }
+    }
+
+    /// <inheritdoc/>
+    protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> parameters)
+    {
+        if (!_options.FreezeBackbone || Layers.Count == 0)
+            return parameters;
+        return Layers[^1] is LayerBase<T> head ? head.GetTrainableParameters() : parameters;
     }
 
     /// <summary>
@@ -430,16 +420,16 @@ public partial class VGGNetwork<T> : ImageClassifierModelLayoutBase<T>
             AdditionalInfo = new Dictionary<string, object>
             {
                 { "NetworkType", "VGG" },
-                { "Variant", _configuration.Variant.ToString() },
-                { "NumClasses", _configuration.NumClasses },
-                { "UseBatchNormalization", _configuration.UseBatchNormalization },
+                { "Variant", _options.Variant.ToString() },
+                { "NumClasses", _options.NumClasses },
+                { "UseBatchNormalization", _options.UseBatchNormalization },
                 { "InputShape", Architecture.GetInputShape() },
                 { "OutputShape", Layers.Count > 0 ? Layers[Layers.Count - 1].GetOutputShape() : Array.Empty<int>() },
                 { "LayerCount", Layers.Count },
                 { "LayerTypes", Layers.Select(l => l.GetType().Name).ToArray() },
-                { "NumConvLayers", _configuration.NumConvLayers },
-                { "NumWeightLayers", _configuration.NumWeightLayers },
-                { "DropoutRate", _configuration.DropoutRate }
+                { "NumConvLayers", _options.NumConvLayers },
+                { "NumWeightLayers", _options.NumWeightLayers },
+                { "DropoutRate", _options.DropoutRate }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
