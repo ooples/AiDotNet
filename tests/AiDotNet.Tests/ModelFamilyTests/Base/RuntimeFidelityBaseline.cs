@@ -1611,6 +1611,7 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.PhysicsInformed.PINNs.MultiFidelityPINN`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.PhysicsInformed.PINNs.MultiScalePINN`1::CouplingWeight", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.PhysicsInformed.PINNs.MultiScalePINN`1::ScalePretrainingEpochs", OptionSensitivityOutcome.Insensitive },
+            { "AiDotNet.PhysicsInformed.PINNs.MultiScalePINN`1::Seed", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.PhysicsInformed.PINNs.MultiScalePINN`1::UseAdaptiveScaleWeighting", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.PhysicsInformed.PINNs.PhysicsInformedNeuralNetwork`1::BoundaryWeight", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.PhysicsInformed.PINNs.PhysicsInformedNeuralNetwork`1::InitialWeight", OptionSensitivityOutcome.Insensitive },

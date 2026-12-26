@@ -101,12 +101,8 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
     /// <summary>Copies from the source what assigning the public properties cannot.</summary>
     private protected virtual void CompleteConfigurationCopy(object source)
     {
-        if (source is not OptimizationAlgorithmOptions<T, TInput, TOutput> other) return;
-        ConfiguredMaxIterations = other.ConfiguredMaxIterations;
-        // Assigning the source's own cache shared it with the copy and marked it as the caller's, which nobody empties.
-        if (other.ModelCacheSuppliedByCaller) return;
-        ModelCache = other.ModelCache.CreateEmptyCopy();
-        ModelCacheSuppliedByCaller = false;
+        if (source is OptimizationAlgorithmOptions<T, TInput, TOutput> other)
+            ConfiguredMaxIterations = other.ConfiguredMaxIterations;
     }
 
     /// <summary>What <see cref="MaxIterations"/> is until it is set. An optimizer's options may use their own.</summary>
@@ -399,9 +395,7 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
     /// the optimization process complete. When the change in the objective function between iterations
     /// becomes smaller than this value, the algorithm will stop, assuming it has converged to a solution.
     /// When the score is the validation loss, the default for neural networks, the change is measured relative to the
-    /// loss, so the scale of the targets does not matter. Any other score, such as accuracy, can stay the same for some
-    /// iterations while the model still learns, so an unchanged one counts towards <see cref="EarlyStoppingPatience"/>
-    /// instead of ending the run.
+    /// loss, so the scale of the targets does not matter.
     /// Gradient-based optimizers ignore it when <see cref="UseEarlyStopping"/> is false.
     /// </para>
     /// <para><b>For Beginners:</b> Think of tolerance as the precision level of your answer. A smaller value
@@ -590,7 +584,7 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
     /// </summary>
     /// <value>
     /// The fitness calculator implementation. By default a neural network is scored by the validation loss of the loss
-    /// function it trains on, a classifier by the share of labels it gets right, and any other model by R-squared.
+    /// function it trains on, and any other model by R-squared.
     /// </value>
     /// <remarks>
     /// <para>
