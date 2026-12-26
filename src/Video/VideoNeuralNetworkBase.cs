@@ -3,7 +3,6 @@ using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
-using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.Video;
 
@@ -468,20 +467,11 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     /// Builds a network that only takes part in training (a discriminator or a teacher), with first weights from the
     /// model's seed. It is built in the first training step, long after the layers used up the seeds of the construction.
     /// </summary>
-    private protected TNetwork CreateTrainingNetwork<TNetwork>(Func<TNetwork> create)
+    private protected TNetwork CreateTrainingNetwork<TNetwork>(string name, Func<TNetwork> create)
     {
-        var construction = NeuralNetworks.Layers.LayerInitializationSeedScope.CaptureScope();
-        // One further than the layers' seed, so that it doesn't start with their weights.
-        NeuralNetworks.Layers.LayerInitializationSeedScope.ResumeSequence(
-            UsedSeed is int seed ? RandomHelper.CreateSeededRandom(unchecked(seed + 1)) : null);
-        try
-        {
-            return create();
-        }
-        finally
-        {
-            NeuralNetworks.Layers.LayerInitializationSeedScope.RestoreScope(construction);
-        }
+        TNetwork network = default!;
+        BuildFromConstructionSequence(name, () => network = create());
+        return network;
     }
 
     #region Pretrained perceptual loss

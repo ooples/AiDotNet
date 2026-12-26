@@ -528,7 +528,7 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
     private protected virtual InpaintingAdversary<T>? CreateAdversary() => null;
 
     /// <summary>The discriminator and losses of <see cref="CreateAdversary"/>.</summary>
-    internal InpaintingAdversary<T>? Adversary => _adversary ??= CreateTrainingNetwork(CreateAdversary);
+    internal InpaintingAdversary<T>? Adversary => _adversary ??= CreateTrainingNetwork("Discriminator", CreateAdversary);
 
     /// <summary>The network on frames [N, C, H, W] in pixels or 0 to 1 with the holes of a mask [N, 1, H, W], on its own scale.</summary>
     private protected virtual Tensor<T> ReconstructMasked(Tensor<T> frames, Tensor<T> mask)
