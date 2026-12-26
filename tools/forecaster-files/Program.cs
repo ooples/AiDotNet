@@ -3,6 +3,8 @@
 //   load    <settings.tsv> <folder>  <parallel> [Class,Class]   opens those files, compares the answers and trains on
 //   recipes <settings.tsv> <out.tsv> [Class,Class]              the default optimizer each model really builds
 //   steps   <settings.tsv> <out.tsv> <parallel> [Class,Class]   trains batch by batch by hand, with no run length given
+//   save-others <folder> [Class,Class]                          the same for trading agents, risk networks and two models
+//   load-others <folder> [Class,Class]                          without settings: their types are listed in Others.cs
 // save and load go through the library's normal licence check.
 using System.Collections;
 using System.Diagnostics;
@@ -18,6 +20,7 @@ using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TimeSeries;
 
 CultureInfo.DefaultThreadCurrentCulture = CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+if (args[0] is "save-others" or "load-others") return Others.Run(args[0] == "save-others", args[1], args.Length > 2 ? args[2].Split(',') : null);
 return args[0] is "recipes" or "steps" or "save" or "load" ? await Compare() : Single();
 
 ForecastingModelBase<double> Create(string name, int seed, string[] settings, ref string notes)
