@@ -73,7 +73,7 @@ public sealed class EvolutionaryAutoML<T, TInput, TOutput> : BuiltInSupervisedAu
             EnsureDefaultOptimizationMetric(targets);
             EnsureDefaultCandidateModels(inputs, targets);
 
-            var deadline = DateTime.UtcNow.Add(timeLimit);
+            var deadline = BeginSearch(timeLimit);
             int trialCount = 0;
 
             while (DateTime.UtcNow < deadline && trialCount < TrialLimit)
@@ -97,7 +97,7 @@ public sealed class EvolutionaryAutoML<T, TInput, TOutput> : BuiltInSupervisedAu
 
             if (BestModel is null)
             {
-                throw new InvalidOperationException("AutoML failed to find a valid model configuration within the given budget.");
+                throw NoFinishedTrial();
             }
 
             await TrySelectEnsembleAsBestAsync(inputs, targets, validationInputs, validationTargets, deadline, cancellationToken).ConfigureAwait(false);
