@@ -1277,11 +1277,28 @@ internal class PickleParser
             }
             if (gref.Module == "collections" && gref.Name == "OrderedDict")
             {
-                return new Dictionary<string, object?>();
+                return OrderedDictionary(args);
             }
         }
 
         return new ReduceResult { Func = func, Args = args };
+    }
+
+    // Python 2 pickled an OrderedDict with its entries as the argument, a list of [key, value] lists (LPIPS's released linear
+    // weights are such a file); Python 3 passes nothing and sets the entries afterwards.
+    private Dictionary<string, object?> OrderedDictionary(object? args)
+    {
+        var result = new Dictionary<string, object?>();
+        if (args is not object?[] { Length: > 0 } arguments) return result;
+        if (arguments[0] is not List<object?> entries) throw new InvalidDataException("An OrderedDict in the pickle has no list of entries.");
+        foreach (var entry in entries)
+        {
+            IReadOnlyList<object?>? pair = entry as object?[] ?? (IReadOnlyList<object?>?)(entry as List<object?>);
+            if (pair is not { Count: 2 } || pair[0] is not { } key) throw new InvalidDataException("An OrderedDict entry in the pickle is no key and value.");
+            result[DictionaryKey(key)] = pair[1];
+        }
+
+        return result;
     }
 
     private object? HandleRebuildTensor(object? args)

@@ -737,18 +737,20 @@ public class VideoMemoryAndInpaintingRegressionTests
     public void ProPainter_AtItsDefaultSize_LearnsInsteadOfSaturating()
     {
         // Without pre-norm and at ten times the released learning rate, three steps pushed the bounded head to its limits
-        // everywhere, where it has no gradient, and the loss stayed there.
+        // everywhere, where it has no gradient, and the loss stayed there. The released step (Adam without momentum, against
+        // a discriminator that starts anew) needs more steps than a plain L1 for the same error.
         using var model = new ProPainter<float>(PixelArch(16));
         var clip = Pixels(16, 0, 1);
+        double before = MeanAbsoluteError(model.Predict(clip), clip);
 
-        for (int step = 0; step < 12; step++) model.Train(clip, clip);
+        for (int step = 0; step < 48; step++) model.Train(clip, clip);
 
         var output = model.Predict(clip);
         int saturated = output.ToArray().Count(v => v < 1f || v > 254f);
-        string measured = $"{saturated} of {output.Length} saturated, prediction error {MeanAbsoluteError(output, clip):G5}";
+        string measured = $"{saturated} of {output.Length} saturated, prediction error {before:G5} -> {MeanAbsoluteError(output, clip):G5}";
         _output.WriteLine(measured);
         Assert.True(saturated < output.Length / 4, measured);
-        Assert.True(MeanAbsoluteError(output, clip) < 30, measured);
+        Assert.True(MeanAbsoluteError(output, clip) < 0.5 * before, measured);
     }
 
     [Fact]

@@ -37,10 +37,13 @@ public class WeightLoaderLegacyTorchTests
         }
     }
 
-    [Fact]
-    public void ATensorWrittenBeforePyTorch04_IsRead()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFileOfAnOldTorchOrPython_IsRead(bool python2)
     {
-        // torchvision's vgg16-397923af.pth names torch._utils._rebuild_tensor, which has no requires_grad, and was refused.
+        // torchvision's vgg16-397923af.pth names torch._utils._rebuild_tensor, which has no requires_grad, and LPIPS's vgg.pth
+        // is Python 2's OrderedDict([["weight", tensor]]). Both were refused.
         string path = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName() + ".pth");
         try
         {
@@ -58,8 +61,11 @@ public class WeightLoaderLegacyTorchTests
                 Pickle("K\u0001");
                 Pickle("}");
                 // {"weight": _rebuild_tensor(storage "7" of four floats, offset 0, size (2, 2), stride (1, 2))}
-                Pickle("}" + Text("weight") + "ctorch._utils\n_rebuild_tensor\n((" + Text("storage") + "ctorch\nFloatStorage\n"
-                    + Text("7") + Text("cpu") + "K\u0004NtQK\0(K\u0002K\u0002t(K\u0001K\u0002ttRs");
+                string tensor = "ctorch._utils\n_rebuild_tensor\n((" + Text("storage") + "ctorch\nFloatStorage\n"
+                    + Text("7") + Text("cpu") + "K\u0004NtQK\0(K\u0002K\u0002t(K\u0001K\u0002ttR";
+                Pickle(python2
+                    ? "ccollections\nOrderedDict\n(](](" + Text("weight") + tensor + "eetR"
+                    : "}" + Text("weight") + tensor + "s");
                 Pickle("]" + Text("7") + "a");
                 writer.Write(4L);
                 foreach (float value in new[] { 1f, 2f, 3f, 4f }) writer.Write(value);
