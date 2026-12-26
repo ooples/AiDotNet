@@ -246,14 +246,19 @@ public class VideoTrainingLossTests
         Assert.All(trainingOnly, field => Assert.Null(FieldOf(trained, field)));
         // The network's own optimizer keeps its history when a file is loaded, in every model of the library.
         trained.ResetBaseTrainOptimizerState();
-        for (int step = 0; step < 2; step++)
-        {
-            trained.Train(input, target);
-            fresh.Train(input, target);
-        }
+        trained.Train(input, target);
+        fresh.Train(input, target);
+        var afterOneStep = trained.GetParameters().ToArray();
+        trained.Train(input, target);
+        fresh.Train(input, target);
+        // The steps reach the weights of the loaded layers, not those of layers that the load replaced.
+        Assert.NotEqual(afterOneStep, trained.GetParameters().ToArray());
         Assert.Equal(fresh.GetLastLoss(), trained.GetLastLoss());
         Assert.Equal(fresh.GetParameters().ToArray(), trained.GetParameters().ToArray());
         Assert.Equal(TrainingOnly(fresh), TrainingOnly(trained));
+        using var reloaded = SavedVideoModels.Create(name, Seed);
+        reloaded.Deserialize(trained.Serialize());
+        Assert.Equal(trained.GetParameters().ToArray(), reloaded.GetParameters().ToArray());
 
         static float[] TrainingOnly(NeuralNetworkBase<float> model) => (model switch
         {
@@ -262,6 +267,22 @@ public class VideoTrainingLossTests
             VideoGigaGAN<float> g => g.Losses.DiscriminatorParameters,
             _ => null,
         } ?? throw new ArgumentOutOfRangeException(nameof(model))).SelectMany(tensor => tensor.ToArray()).ToArray();
+    }
+
+    [Fact]
+    public void E2fgvi_WithAnEarlierFilesFlowNetwork_SaysWhyTheFlowLossCannotUseIt()
+    {
+        using var model = (E2FGVI<float>)SavedVideoModels.Create("E2FGVI");
+        model.Deserialize(File.ReadAllBytes(Path.Combine(
+            AppContext.BaseDirectory, "UnitTests", "Video", "ReferenceData", "saved-a3bc4b64974", "E2FGVI.bin")));
+        model.LoadFlowTeacher(TorchTensorSource.From((string _, int[] shape) => new double[shape.Aggregate(1, (a, b) => a * b)]));
+        var (input, target) = SavedVideoModels.Batch("E2FGVI");
+
+        var error = Assert.Throws<InvalidOperationException>(() => model.Train(input, target));
+
+        Assert.Contains("reads 4 channels", error.Message);
+        Assert.Contains("FlowTeacherWeightsPath", error.Message);
+        Assert.Contains("Train a new model", error.Message);
     }
 
     private static object? FieldOf(object owner, string name)

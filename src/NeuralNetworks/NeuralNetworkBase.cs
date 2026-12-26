@@ -25030,6 +25030,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     // Compatible unversioned layouts restore normally. Pre-component heads or a different layer
     // topology cannot be mapped by position, so load them in their original release instead.
     private protected virtual bool RequiresInPlaceLayerRestore => RequiresComponentCheckpoint;
+
+    // Whether loading a file replaces a layer that is already in use when the file holds weights of other shapes for it, or
+    // none yet. The state of such a layer doesn't fit in place: the next training step or read of the weights would throw.
+    // Only for models that find their layers through Layers after a load and use none of them in two places.
+    private protected virtual bool ReplacesUsedLayersOfOtherShape => false;
     private protected virtual bool RequiresComponentCheckpoint => false;
 
     // The two vectors follow the layer metadata. Input-sized buffers use the independent LayerBase
@@ -25608,7 +25613,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 int[]? candidate = inputShape is { Length: > 0 } && inputShape.All(d => d > 0)
                     ? inputShape
                     : null;
-                if (candidate is null && i == 0)
+                // Without saved weights there is nothing to size. RIFE's first layer reads a pair of frames, not the single one
+                // of the architecture, so it stays unresolved until its first input.
+                if (candidate is null && i == 0 && !(ReplacesUsedLayersOfOtherShape && parametersVector is null))
                 {
                     var archShape = Architecture?.GetInputShape();
                     if (archShape is { Length: > 0 } && archShape.All(d => d > 0))
@@ -25651,6 +25658,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 throw new InvalidDataException(
                     $"Layer '{layerType}' carries input-sized buffers but was reconstructed outside LayerBase<{typeof(T).Name}>.");
 
+            // A layer read without weights draws them on first use, from the seed of the layer it replaces.
+            bool replacesUsedLayer = false;
+            if (ReplacesUsedLayersOfOtherShape && !inPlace && i < previousLayers.Length
+                && previousLayers[i] is LayerBase<T> used && layer is LayerBase<T> read
+                && used.GetType() == read.GetType() && HoldsOtherWeightShapes(used, read))
+            {
+                replacesUsedLayer = true;
+                read.RandomSeed ??= used.RandomSeed;
+            }
+
             // Prefer restoring into the constructor-created layer at the same canonical slot when
             // the full layer persistence contract accepts it. This preserves readonly model fields
             // that are aliases into Layers: replacing the canonical object would leave such a field
@@ -25663,6 +25680,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 && layer is LayerBase<T> restoredLayer
                 && previousLayer.GetType() == restoredLayer.GetType()
                 && !IsProtectedCloneSourceLayer(previousLayer)
+                && !replacesUsedLayer
                 && BeforeLayerWrite(i)
                 && TryRestoreLayerStateForClone(restoredLayer, previousLayer))
             {
@@ -27923,6 +27941,38 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private static Dictionary<string, object> CaptureLayerConstructionValuesForClone(
         LayerBase<T> source)
         => source.CaptureConstructionValuesForClone();
+
+    /// <summary>
+    /// Whether a layer is set up for other weights than the saved ones: its own have other shapes, or the saved ones were
+    /// never created, or a convolution already expects another number of input channels.
+    /// </summary>
+    private static bool HoldsOtherWeightShapes(LayerBase<T> current, LayerBase<T> saved)
+    {
+        var held = Layout(current);
+        if (HasWeights(held)) return !SameShapes(held, Layout(saved));
+        return current is ConvolutionalLayer<T> { InputDepth: > 0 } resolved
+            && saved is ConvolutionalLayer<T> { InputDepth: > 0 } read && resolved.InputDepth != read.InputDepth;
+
+        static AiDotNet.NeuralNetworks.Layers.ParameterLayoutNode Layout(LayerBase<T> layer)
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+            layer.WriteParameterLayout(writer);
+            writer.Flush();
+            stream.Position = 0;
+            using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+            return AiDotNet.NeuralNetworks.Layers.ParameterLayoutNode.Read(reader);
+        }
+
+        static bool HasWeights(AiDotNet.NeuralNetworks.Layers.ParameterLayoutNode node)
+            => node.TensorShapes.Any(shape => shape.Length > 0 && shape.All(size => size > 0)) || node.Children.Any(HasWeights);
+
+        static bool SameShapes(
+            AiDotNet.NeuralNetworks.Layers.ParameterLayoutNode a, AiDotNet.NeuralNetworks.Layers.ParameterLayoutNode b)
+            => a.TensorShapes.Length == b.TensorShapes.Length && a.Children.Length == b.Children.Length
+                && a.TensorShapes.Zip(b.TensorShapes, (x, y) => x.SequenceEqual(y)).All(same => same)
+                && a.Children.Zip(b.Children, SameShapes).All(same => same);
+    }
 
     /// <summary>
     /// Restores one mismatched child through the same layout-aware contract used by checkpoints.

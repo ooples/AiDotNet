@@ -339,6 +339,9 @@ public partial class RIFE<T> : FrameInterpolationBase<T>, ITrainingObjectiveProv
 
     #region Released training step
 
+    // The file of an unused model holds no weights yet.
+    private protected override bool ReplacesUsedLayersOfOtherShape => true;
+
     private RifeTeacher<T>? _teacher;
 
     // It only takes part in training, so it isn't one of the model's parameters.
