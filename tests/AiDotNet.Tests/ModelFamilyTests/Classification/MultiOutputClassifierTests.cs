@@ -56,4 +56,51 @@ public class MultiOutputClassifierTests : ClassificationModelTestBase
             }
         }
     }
+
+    /// <summary>
+    /// A chain at its defaults is the classifier of each column with the columns before it added to the features: their labels
+    /// in training, its own answers in prediction, as scikit-learn's ClassifierChain with chain_method='predict'.
+    /// </summary>
+    [Fact]
+    public void AChain_GivesEveryColumnTheOnesBeforeIt()
+    {
+        const int rows = 80, features = 2, outputs = 3;
+        var random = new Random(9);
+        var x = new Matrix<double>(rows, features);
+        var y = new Matrix<double>(rows, outputs);
+        for (int i = 0; i < rows; i++)
+        {
+            for (int f = 0; f < features; f++) x[i, f] = random.NextDouble();
+            y[i, 0] = x[i, 0] + 0.3 * random.NextDouble() > 0.6 ? 1 : 0;
+            y[i, 1] = x[i, 1] + 0.4 * y[i, 0] > 0.6 ? 1 : 0;
+            y[i, 2] = i % 7 == 0 || y[i, 0] + y[i, 1] == 1 ? 1 : 0;
+        }
+
+        var chain = new ClassifierChain<double>();
+        chain.TrainMultiLabel(x, y);
+        var labels = chain.PredictMultiLabel(x);
+        var chances = chain.PredictMultiLabelProbabilities(x);
+        var answered = new Matrix<double>(rows, outputs);
+        for (int output = 0; output < outputs; output++)
+        {
+            Matrix<double> With(Matrix<double> before)
+            {
+                var both = new Matrix<double>(rows, features + output);
+                for (int i = 0; i < rows; i++)
+                {
+                    for (int f = 0; f < both.Columns; f++) both[i, f] = f < features ? x[i, f] : before[i, f - features];
+                }
+
+                return both;
+            }
+
+            var single = new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<double>();
+            single.Train(With(y), y.GetColumn(output));
+            var input = With(answered);
+            var predicted = single.Predict(input);
+            Assert.Equal(predicted.ToArray(), labels.GetColumn(output).ToArray());
+            Assert.Equal(single.PredictProbabilities(input).GetColumn(1).ToArray(), chances.GetColumn(output).ToArray());
+            for (int i = 0; i < rows; i++) answered[i, output] = predicted[i];
+        }
+    }
 }
