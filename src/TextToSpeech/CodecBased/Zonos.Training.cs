@@ -160,28 +160,25 @@ public partial class Zonos<T>
     /// <remarks>The recipe's optimizer, before the first step too.</remarks>
     private protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageTrainingOptimizer => HasPaperLayers ? Optimizer() : null;
 
-    // The options the optimizer was built from; null while there is none of ours.
-    private (double Rate, double Beta1, double Beta2, double Epsilon, double Decay, double Clip, int Steps)? _optimizerSettings;
-
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> Optimizer()
     {
         var o = _options;
-        var settings = (o.LearningRate, o.Beta1, o.Beta2, o.Epsilon, o.WeightDecay, o.MaxGradNorm, o.TrainingSteps);
-        // A loaded model can bring other options than the optimizer was built from. With the same ones its moments stay.
-        if (_optimizer is not null && (_optimizerSettings is not { } built || built.Equals(settings))) return _optimizer;
-        _optimizerSettings = settings;
-        var options = new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        // The field answers TrainingOptimizer, which the generator declares.
+        return _optimizer = StageOptimizerFor("network", (o.LearningRate, o.Beta1, o.Beta2, o.Epsilon, o.WeightDecay, o.MaxGradNorm, o.TrainingSteps), () =>
         {
-            InitialLearningRate = o.LearningRate, Beta1 = o.Beta1, Beta2 = o.Beta2, Epsilon = o.Epsilon, WeightDecay = o.WeightDecay,
-            EnableGradientClipping = o.MaxGradNorm > 0, MaxGradientNorm = o.MaxGradNorm,
-        };
-        if (o.TrainingSteps > 0)
-        {
-            options.LearningRateScheduler = new LinearWarmupScheduler(o.LearningRate, 0, o.TrainingSteps, 0.0, LinearWarmupScheduler.DecayMode.Linear);
-            options.SchedulerStepMode = SchedulerStepMode.StepPerBatch;
-        }
-        options.MaskParameters = Training.TapeTrainingStep<T>.CollectParameters(_modelLayers.Cast<ILayer<T>>().ToList(), -1).ToList();
-        return _optimizer = PaperOptimizerFactory.VerifyHandBuilt(this, new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, options));
+            var options = new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = o.LearningRate, Beta1 = o.Beta1, Beta2 = o.Beta2, Epsilon = o.Epsilon, WeightDecay = o.WeightDecay,
+                EnableGradientClipping = o.MaxGradNorm > 0, MaxGradientNorm = o.MaxGradNorm,
+            };
+            if (o.TrainingSteps > 0)
+            {
+                options.LearningRateScheduler = new LinearWarmupScheduler(o.LearningRate, 0, o.TrainingSteps, 0.0, LinearWarmupScheduler.DecayMode.Linear);
+                options.SchedulerStepMode = SchedulerStepMode.StepPerBatch;
+            }
+            options.MaskParameters = Training.TapeTrainingStep<T>.CollectParameters(_modelLayers.Cast<ILayer<T>>().ToList(), -1).ToList();
+            return PaperOptimizerFactory.VerifyHandBuilt(this, new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, options));
+        });
     }
 
     /// <inheritdoc />
