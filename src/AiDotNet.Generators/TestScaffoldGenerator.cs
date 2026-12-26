@@ -6888,24 +6888,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.Video.Options.FlowLensOptions { NumFeatures = 8, NumFlowIters = 1, " +
                     "NumLevels = 2, NumResBlocks = 1, DropoutRate = 0.0 })";
             }
-            else if (model.ClassName == "FastConformer" && model.TypeParameterCount == 1
-                     && typeName.StartsWith("AiDotNet.Audio.SpeechRecognition.", System.StringComparison.Ordinal))
-            {
-                // Keep the paper's 512-wide, 17-layer defaults in production. The
-                // generated fixture exercises the same downsampling Conformer and CTC
-                // head at an explicitly bounded scale through public options. Its two-step
-                // regression trajectory uses the same conservative public optimizer as
-                // the other generated audio fixtures; production defaults are unchanged.
-                pinInitSeed = true;
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
-                    "new AiDotNet.Audio.SpeechRecognition.FastConformerOptions { EncoderDim = 32, " +
-                    "NumLayers = 1, NumHeads = 2, FeedForwardDim = 64, ConvKernelSize = 5, " +
-                    "DownsampleFactor = 2, NumMels = 32, VocabSize = 4, DropoutRate = 0.0 }, " +
-                    $"{conservativeSmokeAdamWOptimizer})";
-            }
             else if (model.ClassName == "EfficientConformer" && model.TypeParameterCount == 1)
             {
                 // The paper's CTC-small defaults are 120/168/240 across fifteen blocks.
@@ -10248,6 +10230,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                         or "ParakeetTDT" or "FastEmit" or "TDTDecoder" or "ESPnetASR" or "RevAI" or "AzureSpeechSTT" or "AWSTranscribe"
                         or "SpeechmaticsASR" or "SarvamASR" ? "DropoutRate = 0, " : string.Empty) +
                     "FrequencyMasks = 0, TimeMasks = 0 })";
+            }
+            else if (model.ClassName == "FastConformer" && model.TypeParameterCount == 1)
+            {
+                // Fast Conformer: log-mel -> 8x depthwise-separable striding -> relative-position blocks -> CTC layer, at the
+                // other Conformer recognizers' scale.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
+                    "inputSize: 3200, outputSize: 16), " +
+                    "new AiDotNet.Audio.SpeechRecognition.FastConformerOptions { EncoderDim = 16, NumHeads = 2, NumMels = 32, NumLayers = 1, " +
+                    "ConvKernelSize = 3, FeedForwardDim = 64, VocabSize = 16, DropoutRate = 0, FrequencyMasks = 0, TimeMasks = 0 })";
             }
             else if (model.ClassName == "MusicSourceSeparator" && model.TypeParameterCount == 1)
             {
@@ -18203,7 +18196,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] InputShape => new[] { 3200 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 3, 16 };");
             }
-            else if (model.ClassName is "ConformerCTC" or "ConformerTransducer" or "StreamingConformer" or "Branchformer" or "EBranchformer"
+            else if (model.ClassName is "ConformerCTC" or "ConformerTransducer" or "StreamingConformer" or "Branchformer" or "EBranchformer" or "FastConformer"
                 or "InterCTC" or "SelfConditionedCTC" or "ParakeetCTC" or "ParakeetRNNT" or "FastEmit" or "ParakeetTDT" or "TDTDecoder"
                 or "ESPnetASR" or "SpeechBrain" or "OWSM" or "AssemblyAIUniversal2" or "CTCSegmentation" or "RevAI" or "EmformerRNNT" or "StreamingZipformer"
                 or "AzureSpeechSTT" or "AWSTranscribe" or "DeepgramNova2" or "SpeechmaticsASR" or "SarvamASR"
@@ -18212,7 +18205,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 // Conformer reads waveforms: 0.2 s at 16 kHz is 21 log-mel frames, 4 encoder frames over its 16 tokens.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 3200 };");
-                sb.AppendLine(model.ClassName is "ParakeetCTC" or "ParakeetRNNT" or "ParakeetTDT"
+                sb.AppendLine(model.ClassName is "ParakeetCTC" or "ParakeetRNNT" or "ParakeetTDT" or "FastConformer"
                     ? "    protected override int[] OutputShape => new[] { 3, 16 };"   // Fast Conformer: 8x, 3 frames of 80 ms
                     : "    protected override int[] OutputShape => new[] { 4, 16 };");
             }

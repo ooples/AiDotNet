@@ -1,9 +1,12 @@
-﻿using AiDotNet.LearningRateSchedulers;
-using AiDotNet.Attributes;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Enums;
+using AiDotNet.Attributes;
+using AiDotNet.Audio;
+using AiDotNet.Audio.Foundations;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
@@ -11,294 +14,234 @@ using AiDotNet.Optimizers;
 namespace AiDotNet.Audio.SpeechRecognition;
 
 /// <summary>
-/// Fast Conformer speech recognition model (Rekesh et al., 2023, NVIDIA NeMo).
+/// Fast Conformer (Rekesh et al. 2023, NVIDIA NeMo): a Conformer that subsamples 8 times before its blocks, with a CTC layer.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
+/// <para><b>For Beginners:</b> Fast Conformer turns 16 kHz audio into an 80-band log-mel spectrogram, shortens it 8x with
+/// depthwise-separable convolutions, and encodes it with Conformer blocks, each mixing self-attention (long-range context) with a convolution
+/// (local patterns). A linear layer gives every frame a probability for each token; collapsing repeats and blanks gives the transcript.</para>
 /// <para>
-/// Fast Conformer (Rekesh et al., 2023, NVIDIA NeMo) is an optimized Conformer variant
-/// with 8x depthwise-separable convolution downsampling in the front-end, reducing the
-/// sequence length early and enabling efficient processing of long audio. Combined with
-/// multi-blank CTC or RNN-T, it achieves 2.4x speedup over standard Conformer with no
-/// accuracy loss. It reaches WER 1.8%/3.4% on LibriSpeech test-clean/other.
-/// </para>
-/// <para>
-/// <b>For Beginners:</b> Fast Conformer is NVIDIA's speed-optimized version of the Conformer.
-/// It compresses audio early on (8x downsampling) so the expensive transformer layers process
-/// much shorter sequences. Think of it as reading a summary instead of the full book - same
-/// information, much faster processing.
-///
-/// Key advantages:
-/// - 2.4x faster than standard Conformer
-/// - Same or better accuracy
-/// - Great for long audio (podcasts, meetings, lectures)
-/// - Supports both CTC and RNN-T decoding
-///
-/// <b>Usage:</b>
-/// <code>
-/// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 80, outputSize: 5000);
-/// var model = new FastConformer&lt;float&gt;(arch, "fast_conformer_medium.onnx");
-/// var result = model.Transcribe(audioWaveform);
-/// // Result is available in the returned value // "hello world"
-/// </code>
+/// Fast Conformer replaces the Conformer front end with 8x depthwise-separable convolution subsampling of 256 channels (NeMo's depthwise convolutions there have a bias, which these leave to the pointwise convolution that follows) and narrows the depthwise kernel to 9 (section 3.1). The defaults are NeMo's Fast Conformer-CTC Large: 17 blocks, width 512, 8 heads, 1,024 subword tokens and the blank. The paper's transducer variant and its long-audio attention (limited context with a global token) are not part of this class. SpecAugment masks the features in training. The CTC layer trains with the CTC loss (Graves et al. 2006) and decodes greedily. The attention uses
+/// Transformer-XL relative positions (Dai et al. 2019) as NeMo computes them.
 /// </para>
 /// </remarks>
+/// <example>
+/// <code>
+/// // Your recording: 16 kHz mono samples in [-1, 1], shaped [1, samples]. Noise stands in for it here.
+/// var waveform = Tensor&lt;float&gt;.CreateRandom(1, 16000);
+/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(
+///     inputType: InputType.OneDimensional,
+///     taskType: NeuralNetworkTaskType.SpeechRecognition,
+///     inputSize: 16000, outputSize: 34);
+/// var model = new FastConformer&lt;float&gt;(architecture);
+/// var text = model.Transcribe(waveform).Text;
+/// </code>
+/// </example>
 [ModelDomain(ModelDomain.Audio)]
 [ModelDomain(ModelDomain.Language)]
-[ModelCategory(ModelCategory.NeuralNetwork)]
 [ModelCategory(ModelCategory.Transformer)]
 [ModelTask(ModelTask.SpeechRecognition)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[ResearchPaper("Fast Conformer with Linearly Scalable Attention for Efficient Speech Recognition", "https://doi.org/10.48550/arXiv.2305.05084", Year = 2023, Authors = "Dima Rekesh, Nithin Rao Koluguri, Samuel Kriman, Somshubra Majumdar, Vahid Noroozi, He Huang, Oleksii Hrinchuk, Krishna Puvvada, Ankur Kumar, Jagadeesh Balam, Boris Ginsburg")]
-[PaperOptimizer(OptimizerKind.AdamW, WarmupSteps = 15000,
-                Schedule = LearningRateSchedulerType.CosineAnnealing,
-                Source = "Rekesh et al. 2023, Sec. 4: Fast Conformer models were trained with AdamW "
-                        + "under a cosine scheduler with a 15k linear warmup. No peak rate is declared "
-                        + "because it differs by decoder -- the paper gives 0.0025 and 0.001 for the two "
-                        + "variants it trains -- so the recipe is recorded but not routed.")]
-public partial class FastConformer<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>
+[ResearchPaper("Fast Conformer with Linearly Scalable Attention for Efficient Speech Recognition", "https://arxiv.org/abs/2305.05084", Year = 2023, Authors = "Rekesh et al.")]
+[PaperOptimizer(OptimizerKind.AdamW, Schedule = LearningRateSchedulerType.LinearWarmup,
+                WarmupSteps = 15000, PostWarmupDecay = LinearWarmupScheduler.DecayMode.Cosine,
+                ReferenceBatchSize = 2048,
+                LearningRate = 0.001,
+                Source = "Rekesh et al. 2023, Sec. 4.1: Fast Conformer models were trained using cosine scheduler with a 15k linear warmup, AdamW, global batch size 2048 across 32 GPUs. Peak learning rate 0.001 for CTC.")]
+[AiDotNet.Attributes.PreprocessesInput("ConformerAsrNetwork converts the waveform to log-mel features and feeds them to the first convolution as a [B, 1, frames, bins] image, so Layers[0] never sees the raw samples.")]
+[AiDotNet.Attributes.StackInputLayout(AiDotNet.Enums.TensorAxis.Batch, AiDotNet.Enums.TensorAxis.Channels, AiDotNet.Enums.TensorAxis.Height, AiDotNet.Enums.TensorAxis.Width)]
+public partial class FastConformer<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>, ITrainingObjectiveProvider<T>
 {
-    #region Fields
+    /// <inheritdoc />
+    /// <remarks>The output vocabulary, blank (0) included.</remarks>
+    protected override int OutputFeatureWidth => _options.VocabSize;
 
     private readonly FastConformerOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
     private bool _disposed;
-
-    #endregion
-
-    #region ISpeechRecognizer Properties
-
-    /// <inheritdoc />
+    // The paper network on the native path; null in ONNX mode or with custom layers.
+    private ConformerAsrNetwork<T>? _network;
+    private Random _random = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
+    internal ConformerAsrNetwork<T>? Network => _network;
+    /// <inheritdoc/>
     public IReadOnlyList<string> SupportedLanguages { get; }
-
     /// <inheritdoc />
+    /// <remarks>A session keeps the audio it is fed and transcribes all of it again for each partial result.</remarks>
     public bool SupportsStreaming => true;
-
     /// <inheritdoc />
-    public bool SupportsWordTimestamps => true;
+    public bool SupportsWordTimestamps => false;
 
-    #endregion
-
-    #region Constructors
-
-    /// <summary>Creates a Fast Conformer model in ONNX inference mode.</summary>
-    public FastConformer(NeuralNetworkArchitecture<T> architecture, string modelPath, FastConformerOptions? options = null)
-        : base(architecture)
+    /// <summary>Creates a Fast Conformer that runs the exported ONNX model at <paramref name="modelPath"/> for inference.</summary>
+    public FastConformer(NeuralNetworkArchitecture<T> architecture, string modelPath, FastConformerOptions? options = null) : base(architecture)
     {
-        _options = options ?? new FastConformerOptions();
-        Options = _options;
-        _useNativeMode = false;
-        base.SampleRate = _options.SampleRate;
-        _options.ModelPath = modelPath;
-        OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        SupportedLanguages = new[] { _options.Language };
-        InitializeLayers();
+        _options = options ?? new FastConformerOptions(); Options = _options; _useNativeMode = false;
+        base.SampleRate = _options.SampleRate; base.NumMels = 0;
+        if (string.IsNullOrWhiteSpace(modelPath)) throw new ArgumentException("Model path required.", nameof(modelPath));
+        if (!File.Exists(modelPath)) throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
+        _options.ModelPath = modelPath; OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
+        SupportedLanguages = new[] { _options.Language }; InitializeLayersCore();
     }
 
-    /// <summary>Creates a Fast Conformer model in native training mode.</summary>
-    public FastConformer(NeuralNetworkArchitecture<T> architecture, FastConformerOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture)
+    /// <summary>Creates a trainable native Fast Conformer; the optimizer defaults to the paper's.</summary>
+    public FastConformer(NeuralNetworkArchitecture<T> architecture, FastConformerOptions? options = null, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null) : base(architecture)
     {
-        _options = options ?? new FastConformerOptions();
-        Options = _options;
-        _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
-            this,
-            new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                InitialLearningRate = _options.LearningRate
-            });
-        base.SampleRate = _options.SampleRate;
-        SupportedLanguages = new[] { _options.Language };
-        InitializeLayers();
-    }
-
-    internal static async Task<FastConformer<T>> CreateAsync(FastConformerOptions? options = null, IProgress<double>? progress = null, CancellationToken cancellationToken = default)
-    {
-        options ??= new FastConformerOptions();
-        string mp = options.ModelPath ?? string.Empty;
-        if (string.IsNullOrEmpty(mp))
+        _options = options ?? new FastConformerOptions(); Options = _options; _useNativeMode = true;
+        if (_options.ModelPath is not null)
         {
-            var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("fast_conformer", $"fast_conformer_{options.Variant}.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
-            options.ModelPath = mp;
+            if (string.IsNullOrWhiteSpace(_options.ModelPath)) throw new ArgumentException("Model path required.", nameof(options));
+            if (!File.Exists(_options.ModelPath)) throw new FileNotFoundException($"ONNX model not found: {_options.ModelPath}", _options.ModelPath);
+            _useNativeMode = false;
+            OnnxEncoder = new OnnxModel<T>(_options.ModelPath, _options.OnnxOptions);
         }
-        var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumMels, outputSize: options.VocabSize);
-        return new FastConformer<T>(arch, mp, options);
+        _optimizer = optimizer
+        ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: _options.LearningRate) ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        base.SampleRate = _options.SampleRate; base.NumMels = 0;
+        SupportedLanguages = new[] { _options.Language }; InitializeLayersCore();
     }
 
-    #endregion
-
-    #region ISpeechRecognizer
-
-    /// <inheritdoc />
+    /// <summary>Transcribes audio: the encoder and the CTC layer with greedy decoding.</summary>
     public TranscriptionResult<T> Transcribe(Tensor<T> audio, string? language = null, bool? includeTimestamps = null)
     {
         ThrowIfDisposed();
-        var features = PreprocessAudio(audio);
-        var logits = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(features) : Predict(features);
-        var tokens = CTCGreedyDecode(logits);
-        var text = TokensToText(tokens);
-        double duration = audio.Length > 0 ? (double)audio.Shape[0] / SampleRate : 0;
+        if (ResolveReturnTimestamps(includeTimestamps)) throw new NotSupportedException("Word-level timestamps are not supported for FastConformer.");
+        var waveform = PreprocessAudio(audio);
+        List<int> tokens;
+        double confidence;
+        if (_network is null) (tokens, confidence) = AiDotNet.SpeechRecognition.CtcGreedyDecoding.Decode(Logits(waveform, training: false), int.MaxValue);
+        else
+        {
+            using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
+            var encoded = _network.Encode(_network.FeatureTensor(waveform), training: false);
+            (tokens, confidence) = AiDotNet.SpeechRecognition.CtcGreedyDecoding.Decode(_network.CtcLogits(encoded), int.MaxValue);
+        }
         return new TranscriptionResult<T>
         {
-            Text = text,
-            Language = language ?? _options.Language,
-            Confidence = NumOps.FromDouble(tokens.Count > 0 ? 0.9 : 0.0),
-            DurationSeconds = duration,
-            Segments = ResolveReturnTimestamps(includeTimestamps) ? ExtractSegments(tokens, text, audio.Shape[0]) : Array.Empty<TranscriptionSegment<T>>()
+            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(confidence),
+            DurationSeconds = audio.Length / (double)SampleRate, Segments = Array.Empty<TranscriptionSegment<T>>(),
         };
     }
 
     /// <inheritdoc />
-    public Task<TranscriptionResult<T>> TranscribeAsync(Tensor<T> audio, string? language = null,
-        bool? includeTimestamps = null, CancellationToken cancellationToken = default)
-        => Task.Run(() => Transcribe(audio, language, includeTimestamps), cancellationToken);
-
-    /// <inheritdoc />
+    public Task<TranscriptionResult<T>> TranscribeAsync(Tensor<T> audio, string? language = null, bool? includeTimestamps = null, CancellationToken cancellationToken = default) => Task.Run(() => Transcribe(audio, language, includeTimestamps), cancellationToken);
+    /// <inheritdoc/>
     public string DetectLanguage(Tensor<T> audio) => _options.Language;
+    /// <inheritdoc/>
+    public IReadOnlyDictionary<string, T> DetectLanguageProbabilities(Tensor<T> audio) => new Dictionary<string, T> { [_options.Language] = NumOps.One };
 
-    /// <inheritdoc />
-    public IReadOnlyDictionary<string, T> DetectLanguageProbabilities(Tensor<T> audio)
-        => new Dictionary<string, T> { [_options.Language] = NumOps.FromDouble(1.0) };
+    /// <inheritdoc/>
+    public IStreamingTranscriptionSession<T> StartStreamingSession(string? language = null) => new BufferedSession(this, language ?? _options.Language);
 
-    /// <inheritdoc />
-    public IStreamingTranscriptionSession<T> StartStreamingSession(string? language = null)
-        => new FastConformerStreamingSession(this, language ?? _options.Language);
+    // Each token is its vocabulary entry; tokens past the vocabulary list decode as Unicode code points.
+    private string Text(List<int> tokens)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (int t in tokens)
+        {
+            if (t < _options.Vocabulary.Length) { string s = _options.Vocabulary[t]; sb.Append(s == "|" ? " " : s.StartsWith("<", StringComparison.Ordinal) ? string.Empty : s); }
+            else if (t <= 0x10FFFF) sb.Append(char.ConvertFromUtf32(t));
+        }
+        return sb.ToString().Trim();
+    }
 
-    #endregion
+    protected override void InitializeLayers() => InitializeLayersCore();
 
-    #region NeuralNetworkBase
-
-    protected override void InitializeLayers()
+    private void InitializeLayersCore()
     {
         if (!_useNativeMode) return;
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0) Layers.AddRange(Architecture.Layers);
-        else Layers.AddRange(LayerHelper<T>.CreateDefaultFastConformerLayers(
-            encoderDim: _options.EncoderDim, numLayers: _options.NumLayers,
-            numHeads: _options.NumHeads, feedForwardDim: _options.FeedForwardDim,
-            convKernelSize: _options.ConvKernelSize, downsampleFactor: _options.DownsampleFactor,
-            numMels: _options.NumMels, vocabSize: _options.VocabSize,
-            dropoutRate: _options.DropoutRate));
+        _network = null;
+        if (Architecture.Layers is not null && Architecture.Layers.Count > 0) { Layers.AddRange(Architecture.Layers); return; }
+        // The paper network (see the class remarks).
+        var layers = new List<LayerBase<T>>();
+        _network = new ConformerAsrNetwork<T>(Engine, layers, _options.ToConfiguration());
+        _random = Tensors.Helpers.RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
+        Layers.AddRange(layers);
     }
 
-    /// <inheritdoc />
-    protected override Tensor<T> PredictCore(Tensor<T> input)
+    // CTC logits [frames, vocabulary] for a waveform [S], or [batch, frames, vocabulary] for [batch, S].
+    private Tensor<T> Logits(Tensor<T> input, bool training) => ForwardNativeWaveformBatch(input, _network, (net, wave) => FrameLogits(net.Encode(net.FeatureTensor(wave), training)));
+
+    private Tensor<T> FrameLogits(Tensor<T> encoded)
     {
-        ThrowIfDisposed();
-        if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
-        var c = input; foreach (var l in Layers) c = l.Forward(c); return c;
+        var network = _network ?? throw new InvalidOperationException("No native network.");
+        return network.CtcLogits(encoded);
     }
+
+    /// <inheritdoc/>
+    protected override Tensor<T> PredictCore(Tensor<T> input) { ThrowIfDisposed(); return Logits(input, training: false); }
+
+    /// <inheritdoc/>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => _network is null ? base.ForwardForTraining(input) : Logits(input, training: true);
+
+    // The labels a training target names: label ids [length], or one distribution per encoder frame [frames, vocabulary]
+    // read as a CTC alignment (the most likely symbol per frame, repeats merged, blanks removed).
+    private int[] Labels(Tensor<T> target) => ParseCtcOrTokenTargetLabels(target, _options.VocabSize, ConformerAsrNetwork<T>.GreedyCtc);
+
+    /// <inheritdoc />
+    /// <remarks>The CTC loss (Graves et al. 2006) of the target labels over SpecAugmented features.</remarks>
+    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> target) =>
+        TrainNativeWaveformBatch(input, target, _network, _optimizer, (_, row) => Labels(row), (network, wave, rowLabels) =>
+        {
+            var loss = network.CtcTrainingLoss(network.SpecAugment(network.FeatureTensor(wave), _random), rowLabels, training: true);
+            return loss;
+        });
+
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <inheritdoc />
+    /// <remarks>The objective <see cref="TryApplyLearningRule"/> minimizes (the CTC loss), on unaugmented features in inference
+    /// mode, averaged over the batch.</remarks>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target) { return EvaluateNativeWaveformBatchObjective(input, target, _network, (_, row) => Labels(row), (network, wave, rowLabels) => { var features = network.FeatureTensor(wave); return network.CtcTrainingLoss(features, rowLabels, training: false); }); }
 
     /// <inheritdoc />
     /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the
     /// write on every parameter surface, so the guard is stated once here instead of being
     /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
     protected override bool SupportsParameterMutation => _useNativeMode;
-
-    /// <inheritdoc />
+    /// <inheritdoc/>
     protected override Tensor<T> PostprocessOutput(Tensor<T> o) => o;
+    /// <inheritdoc/>
+    public override ModelMetadata<T> GetModelMetadata() => new() { Name = _useNativeMode ? "FastConformer-Native" : "FastConformer-ONNX", Description = "Fast Conformer: a Conformer with 8x depthwise-separable subsampling and a CTC layer", FeatureCount = _options.NumMels, Complexity = _options.NumLayers, AdditionalInfo = BaseAudioMetadataInfo() };
 
+    private void ThrowIfDisposed() { if (_disposed) throw new ObjectDisposedException(GetType().FullName ?? nameof(FastConformer<T>)); }
     /// <inheritdoc />
-    public override ModelMetadata<T> GetModelMetadata()
-    {
-        var m = new ModelMetadata<T>
-        {
-            Name = _useNativeMode ? "FastConformer-Native" : "FastConformer-ONNX",
-            Description = $"Fast Conformer {_options.Variant} ASR (Rekesh et al., 2023, NVIDIA NeMo)",
-            Complexity = _options.NumLayers
-        };
-        m.AdditionalInfo["Variant"] = _options.Variant;
-        m.AdditionalInfo["EncoderDim"] = _options.EncoderDim.ToString();
-        m.AdditionalInfo["DownsampleFactor"] = _options.DownsampleFactor.ToString();
-        m.AdditionalInfo["VocabSize"] = _options.VocabSize.ToString();
-        return m;
-    }
+    protected override void Dispose(bool disposing) { if (_disposed) return; if (disposing) OnnxEncoder?.Dispose(); _disposed = true; base.Dispose(disposing); }
 
-
-
-
-
-    #endregion
-
-    #region Private Helpers
-
-    private List<int> CTCGreedyDecode(Tensor<T> logits)
-    {
-        int blankIdx = 0;
-        int[] frameTokens = SpeechRecognitionEngineOps.FrameArgMax(logits);
-        return SpeechRecognitionEngineOps.CollapseCtcFrames(frameTokens, blankIdx);
-    }
-
-    private string TokensToText(List<int> tokens)
-    {
-        var vocab = _options.Vocabulary;
-        var chars = new List<char>();
-        foreach (var token in tokens)
-        {
-            if (token >= 0 && token < vocab.Length)
-            {
-                var symbol = vocab[token];
-                if (symbol == "|" || symbol == " ") chars.Add(' ');
-                else if (symbol.Length == 1 && char.IsLetter(symbol[0])) chars.Add(symbol[0]);
-                else if (symbol == "'") chars.Add('\'');
-            }
-        }
-        return new string(chars.ToArray()).Trim();
-    }
-
-    private IReadOnlyList<TranscriptionSegment<T>> ExtractSegments(List<int> tokens, string text, int audioLength)
-    {
-        if (tokens.Count == 0 || string.IsNullOrWhiteSpace(text)) return Array.Empty<TranscriptionSegment<T>>();
-        double duration = (double)audioLength / SampleRate;
-        return new[] { new TranscriptionSegment<T> { Text = text, StartTime = 0.0, EndTime = duration, Confidence = NumOps.FromDouble(0.9) } };
-    }
-
-    #endregion
-
-    #region Streaming Session
-
-    private sealed class FastConformerStreamingSession : IStreamingTranscriptionSession<T>
+    // Collects the audio fed to it and transcribes the buffer on each partial result.
+    private sealed class BufferedSession : IStreamingTranscriptionSession<T>
     {
         private readonly FastConformer<T> _model;
         private readonly string _language;
-        private readonly List<Tensor<T>> _chunks = new();
+        private readonly List<T> _audio = new();
         private bool _disposed;
 
-        public FastConformerStreamingSession(FastConformer<T> model, string language) { _model = model; _language = language; }
+        public BufferedSession(FastConformer<T> model, string language) { _model = model; _language = language; }
 
-        public void FeedAudio(Tensor<T> audioChunk) { if (_disposed) throw new ObjectDisposedException(nameof(FastConformerStreamingSession)); _chunks.Add(audioChunk); }
+        public void FeedAudio(Tensor<T> audioChunk)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(BufferedSession));
+            _audio.AddRange(audioChunk.ToArray());
+        }
 
         public TranscriptionResult<T> GetPartialResult()
         {
-            if (_disposed) throw new ObjectDisposedException(nameof(FastConformerStreamingSession));
-            if (_chunks.Count == 0) return new TranscriptionResult<T> { Language = _language };
-            var combined = SpeechRecognitionEngineOps.ConcatFlat(_chunks);
-            return _model.Transcribe(combined, _language);
+            if (_disposed) throw new ObjectDisposedException(nameof(BufferedSession));
+            if (_audio.Count == 0) return new TranscriptionResult<T> { Language = _language, Confidence = MathHelper.GetNumericOperations<T>().Zero };
+            return _model.Transcribe(new Tensor<T>(new[] { _audio.Count }, new Vector<T>(_audio.ToArray())), _language);
         }
 
         public TranscriptionResult<T> Finalize()
         {
-            if (_disposed) throw new ObjectDisposedException(nameof(FastConformerStreamingSession));
             var result = GetPartialResult();
             _disposed = true;
             return result;
         }
 
-        public void Dispose() { _disposed = true; }
+        /// <inheritdoc/>
+        public void Dispose() => _disposed = true;
     }
-
-    #endregion
-
-    #region Disposal
-
-    private void ThrowIfDisposed() { if (_disposed) throw new ObjectDisposedException(GetType().FullName ?? nameof(FastConformer<T>)); }
-
-    /// <inheritdoc />
-    protected override void Dispose(bool disposing) { if (_disposed) return; if (disposing) OnnxEncoder?.Dispose(); _disposed = true; base.Dispose(disposing); }
-
-    #endregion
 }

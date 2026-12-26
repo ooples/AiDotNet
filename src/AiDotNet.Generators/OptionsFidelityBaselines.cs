@@ -679,7 +679,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Audio.Speaker.WavLMSpeakerOptions",
             "AiDotNet.Audio.SpeechRecognition.CTCDecoderOptions",
             "AiDotNet.Audio.SpeechRecognition.CanaryOptions",
-            "AiDotNet.Audio.SpeechRecognition.FastConformerOptions",
             "AiDotNet.Audio.SpeechRecognition.RNNTransducerOptions",
             "AiDotNet.Audio.SpeechRecognition.ZipformerOptions",
             "AiDotNet.Audio.StableAudio.StableAudioOptions",

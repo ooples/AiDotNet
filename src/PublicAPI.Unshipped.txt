@@ -36279,3 +36279,18 @@ virtual AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.GetParameterRoles() 
 *REMOVED*override AiDotNet.NeuralNetworks.Layers.SpikingLayer<T>.UpdateParameters(T learningRate) -> void
 AiDotNet.Data.Vision.ImageFolderDatasetOptions.Layout.get -> AiDotNet.Data.Vision.Benchmarks.ImageTensorLayout
 AiDotNet.Data.Vision.ImageFolderDatasetOptions.Layout.set -> void
+override AiDotNet.Audio.SpeechRecognition.FastConformer<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.SpeechRecognition.FastConformer<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> bool
+override AiDotNet.Audio.SpeechRecognition.FastConformer<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+AiDotNet.Audio.SpeechRecognition.FastConformerOptions.FrequencyMasks.get -> int
+AiDotNet.Audio.SpeechRecognition.FastConformerOptions.FrequencyMasks.set -> void
+AiDotNet.Audio.SpeechRecognition.FastConformerOptions.FrequencyMaskWidth.get -> int
+AiDotNet.Audio.SpeechRecognition.FastConformerOptions.FrequencyMaskWidth.set -> void
+AiDotNet.Audio.SpeechRecognition.FastConformerOptions.TimeMasks.get -> int
+AiDotNet.Audio.SpeechRecognition.FastConformerOptions.TimeMasks.set -> void
+AiDotNet.Audio.SpeechRecognition.FastConformerOptions.TimeMaskRatio.get -> double
+AiDotNet.Audio.SpeechRecognition.FastConformerOptions.TimeMaskRatio.set -> void
+override AiDotNet.Audio.SpeechRecognition.FastConformer<T>.OutputFeatureWidth.get -> int
+*REMOVED*AiDotNet.Audio.SpeechRecognition.FastConformerOptions.Variant.get -> string!
+*REMOVED*AiDotNet.Audio.SpeechRecognition.FastConformerOptions.Variant.set -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultFastConformerLayers(int encoderDim = 512, int numLayers = 17, int numHeads = 8, int feedForwardDim = 2048, int convKernelSize = 9, int downsampleFactor = 8, int numMels = 80, int vocabSize = 5000, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!

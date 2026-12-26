@@ -142,7 +142,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Audio.Speaker.SpeakerVerifier<T>",
             "global::AiDotNet.Audio.SpeechRecognition.CTCDecoder<T>",
             "global::AiDotNet.Audio.SpeechRecognition.Canary<T>",
-            "global::AiDotNet.Audio.SpeechRecognition.FastConformer<T>",
             "global::AiDotNet.Audio.SpeechRecognition.RNNTransducer<T>",
             "global::AiDotNet.Audio.SpeechRecognition.Zipformer<T>",
             "global::AiDotNet.Audio.StableAudio.StableAudioModel<T>",

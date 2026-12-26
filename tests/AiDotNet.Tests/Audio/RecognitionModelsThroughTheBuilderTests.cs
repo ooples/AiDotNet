@@ -30,6 +30,7 @@ public class RecognitionModelsThroughTheBuilderTests
     [InlineData("Conformer")]
     [InlineData("ConformerCTC")]
     [InlineData("ConformerTransducer")]
+    [InlineData("FastConformer")]
     public async Task Model_TrainsPredictsAndCarriesItsStateOver(string name)
     {
         // The generated suite's small model, input and target.
