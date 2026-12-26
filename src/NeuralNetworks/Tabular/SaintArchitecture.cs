@@ -64,14 +64,20 @@ internal static class SaintArchitecture
     /// </summary>
     internal static Tensor<T> InBlocks<T>(Tensor<T> rows, int batchSize, Func<Tensor<T>, Tensor<T>> predict)
     {
+        // The options can change after the model was built.
+        if (batchSize <= 0) throw new ArgumentOutOfRangeException(nameof(batchSize), batchSize, "The number of rows predicted together must be positive.");
         if (rows.Rank != 2 || rows.Shape[0] <= batchSize) return predict(rows);
         var engine = AiDotNetEngine.Current;
+        // A copy has no gradient. While one is recorded or a graph is traced, a prediction uses no buffer a second time.
+        bool connected = AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>()
+            || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive;
         var parts = new List<Tensor<T>>();
         for (int start = 0; start < rows.Shape[0]; start += batchSize)
         {
             int count = Math.Min(batchSize, rows.Shape[0] - start);
+            var predicted = predict(engine.TensorSlice(rows, [start, 0], [count, rows.Shape[1]]));
             // A copy: a prediction can hand out a buffer that the next one writes to.
-            parts.Add(TabularMetrics.KeptCopy(predict(engine.TensorSlice(rows, [start, 0], [count, rows.Shape[1]]))));
+            parts.Add(connected ? predicted : TabularMetrics.KeptCopy(predicted));
         }
         return engine.TensorConcatenate(parts.ToArray(), axis: 0);
     }

@@ -25,6 +25,9 @@ internal sealed class StandardTableScaler<T> : IModelSerializer
     /// <summary>Reads each column's mean, deviation and allowed values.</summary>
     internal void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns)
     {
+        if (data is null) throw new ArgumentNullException(nameof(data));
+        if (columns is null) throw new ArgumentNullException(nameof(columns));
+        if (columns.Any(column => column is null)) throw new ArgumentException("A column's description is missing.", nameof(columns));
         if (data.Columns != columns.Count)
             throw new ArgumentException($"The table has {data.Columns} columns, but {columns.Count} are described.", nameof(columns));
         if (data.Rows == 0) throw new ArgumentException("The table has no rows.", nameof(data));
@@ -35,6 +38,8 @@ internal sealed class StandardTableScaler<T> : IModelSerializer
         for (int c = 0; c < columns.Count; c++)
         {
             var values = Values(data.GetColumn(c));
+            if (!values.All(IsFinite))
+                throw new ArgumentException($"Column {c} has a missing or infinite value, which has no place on the scale.", nameof(data));
             double mean = values.Average();
             double deviation = Math.Sqrt(values.Average(value => (value - mean) * (value - mean)));
             _means[c] = mean;
@@ -75,6 +80,8 @@ internal sealed class StandardTableScaler<T> : IModelSerializer
         return result;
     }
 
+    private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+
     private static double[] Values(Vector<T> column) => ConversionsHelper.ToDoubles<T>(column.ToArray());
 
     /// <inheritdoc/>
@@ -102,7 +109,7 @@ internal sealed class StandardTableScaler<T> : IModelSerializer
     {
         if (data is null) throw new ArgumentNullException(nameof(data));
         using var reader = new BinaryReader(new MemoryStream(data, writable: false));
-        int width = reader.ReadInt32();
+        int width = Count(sizeof(int) + 2 * sizeof(double) + sizeof(int));
         var types = new ColumnDataType[width];
         var means = new double[width];
         var deviations = new double[width];
@@ -112,11 +119,29 @@ internal sealed class StandardTableScaler<T> : IModelSerializer
             types[c] = (ColumnDataType)reader.ReadInt32();
             means[c] = reader.ReadDouble();
             deviations[c] = reader.ReadDouble();
-            allowed[c] = new double[reader.ReadInt32()];
+            allowed[c] = new double[Count(sizeof(double))];
             for (int i = 0; i < allowed[c].Length; i++) allowed[c][i] = reader.ReadDouble();
+            bool allows = types[c] switch
+            {
+                ColumnDataType.Categorical => allowed[c].Length > 0,
+                ColumnDataType.Discrete => allowed[c].Length == 2 && allowed[c][0] <= allowed[c][1],
+                ColumnDataType.Continuous => true,
+                _ => false,
+            };
+            if (!allows || !IsFinite(means[c]) || !IsFinite(deviations[c]) || deviations[c] <= 0 || !allowed[c].All(IsFinite))
+                throw new InvalidDataException($"The saved scale of column {c} is damaged.");
         }
 
         (_types, _means, _deviations, _allowed) = (types, means, deviations, allowed);
+
+        // A number of entries, each of at least this many bytes, that the rest of the data can hold.
+        int Count(int entryBytes)
+        {
+            int count = reader.ReadInt32();
+            if (count < 0 || count > (reader.BaseStream.Length - reader.BaseStream.Position) / entryBytes)
+                throw new InvalidDataException("The saved table scale is damaged.");
+            return count;
+        }
     }
 
     /// <inheritdoc/>

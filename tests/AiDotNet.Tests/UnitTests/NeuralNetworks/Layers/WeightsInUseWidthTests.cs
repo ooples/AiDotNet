@@ -56,6 +56,22 @@ public class WeightsInUseWidthTests
             }
     }
 
+    /// <summary>Weights given to a layer are given to the layers inside it too.</summary>
+    [Fact]
+    public void GivenWeights_AreInUseInNestedLayers()
+    {
+        var layer = new TransformerEncoderLayer<double>(2, 8, 4);
+        layer.ResolveShapesOnly(new[] { 1, 3, 4 });
+        layer.SetParameters(layer.GetParameters());
+
+        var nested = Nested(layer).Where(inner => inner.GetParameters().Length > 0).ToList();
+        Assert.NotEmpty(nested);
+        Assert.All(nested, inner => Assert.True(inner.WeightsInUse, inner.GetType().Name));
+
+        static System.Collections.Generic.IEnumerable<LayerBase<double>> Nested(LayerBase<double> parent)
+            => parent.GetSubLayers().OfType<LayerBase<double>>().SelectMany(inner => Nested(inner).Prepend(inner));
+    }
+
     /// <summary>Counting or reading weights is not using them: the first input still decides the width.</summary>
     [Theory]
     [InlineData("Dense", 3)]
@@ -166,6 +182,7 @@ public class WeightsInUseWidthTests
         var error = Assert.Throws<TensorShapeMismatchException>(() => layer.Forward(Input(2, 2, width)));
         Assert.Contains($"[{Own}]", error.Message, StringComparison.Ordinal);
         Assert.Contains($"[{width}]", error.Message, StringComparison.Ordinal);
+        Assert.Contains($"read {Own} input columns, but this input has {width}", error.Message, StringComparison.Ordinal);
         Assert.Equal(weights, layer.GetParameters().ToArray());
         Assert.Equal(expected, layer.Forward(Input(1, 2, Own)).ToArray());
     }

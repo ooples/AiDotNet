@@ -111,6 +111,18 @@ public class MisGanReleaseTests
         Assert.NotEqual(Critic(10), Critic(0));
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task RefusedTable_LeavesTheFittedModelAsItWas()
+    {
+        await Task.Yield();
+        var (data, columns) = Table(40, 0.2);
+        var model = Create(6, Small());
+        model.Fit(data, columns, epochs: 1);
+        Assert.ThrowsAny<Exception>(() => model.Fit(data, [.. columns, new("not in the data", ColumnDataType.Continuous, columnIndex: 2)], epochs: 1));
+        var made = model.Generate(5);
+        Assert.Equal((5, 2), (made.Rows, made.Columns));
+    }
+
     [Fact(Timeout = 240000)]
     public async Task FittedModel_FindsTheScaleOfAColumnWithGaps()
     {

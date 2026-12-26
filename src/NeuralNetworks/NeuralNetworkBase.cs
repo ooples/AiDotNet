@@ -16622,10 +16622,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     internal void ContinueTrainingOnCurrentEngine()
     {
+        // The objectives' optimizers go first: when the model's own session drops its plan, it drops every plan of the model.
+        if (_objectiveSessions is not null)
+        {
+            bool dropsAll = FusedSession.IsCommittedToAnotherEngine;
+            foreach (var entry in _objectiveSessions.ToArray())
+                entry.Value.ContinueOnCurrentEngine(entry.Key, dropsAll);
+        }
+
         FusedSession.ContinueOnCurrentEngine(_baseTrainOptimizer);
-        if (_objectiveSessions is null) return;
-        foreach (var entry in _objectiveSessions.ToArray())
-            entry.Value.ContinueOnCurrentEngine(entry.Key);
     }
 
     // Re-enables (or keeps off) the fused path of the model's session and every declared objective's.

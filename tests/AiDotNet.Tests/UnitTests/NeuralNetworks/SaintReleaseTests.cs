@@ -245,6 +245,35 @@ public class SaintReleaseTests
         AssertClose(expected.ToArray(), network.Predict(Table(rows)).ToArray(), 1e-12);
     }
 
+    /// <summary>The blocks of a long table stay connected to it, so every row has the gradient it has alone in its block.</summary>
+    [Fact]
+    public void LongTable_HasTheGradientsOfItsBlocks()
+    {
+        var options = Small();
+        options.BatchSize = 2;
+        using var network = Network(options);
+        double[] Gradient(double[][] rows)
+        {
+            var table = Table(rows);
+            using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<double>();
+            var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+            var loss = engine.ReduceSum(engine.TensorSquare(network.PredictWithGradients(table)), null);
+            return tape.ComputeGradients(loss, new[] { table })[table].ToArray();
+        }
+
+        var rows = Rows();
+        var expected = Gradient(rows.Take(2).ToArray()).Concat(Gradient(rows.Skip(2).ToArray())).ToArray();
+        Assert.All(Enumerable.Range(0, rows.Length), row => Assert.NotEqual(0.0, expected[3 * row]));
+        AssertClose(expected, Gradient(rows), 1e-12);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void BatchSizeWithoutRows_IsRefused(int batchSize)
+        => Assert.Throws<ArgumentOutOfRangeException>(() =>
+            AiDotNet.NeuralNetworks.Tabular.SaintArchitecture.InBlocks(Table(Rows()), batchSize, rows => rows));
+
     [Fact]
     public void Regressor_IsTheNetwork_AndLearns()
     {

@@ -163,22 +163,17 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         _dataWidth = width;
         int latent = width * _options.LatentDimension;
         Layers.Clear();
-        if (Architecture.Layers is { Count: > 0 } given)
-            Layers.AddRange(given);
-        else
-            Layers.Add(Linear(_options.HiddenDimension, new ReLUActivation<T>()));
-        var hidden = Layers.ToList();
-        Layers.Add(Linear(latent, new IdentityActivation<T>()));
-        Layers.Add(Linear(latent, new IdentityActivation<T>()));
-        Layers.Add(new GoggleGraphDecoderLayer<T>(width, _options.LatentDimension, _options.HiddenDimension, _options.NumGNNLayers));
+        var encoder = LayerHelper<T>.CreateDefaultGOGGLEEncoderLayers(width, latent, _options.HiddenDimension).ToList();
+        Layers.AddRange(Architecture.Layers is { Count: > 0 } given ? given.Concat(encoder.Skip(1)) : encoder);
+        var hidden = Layers.Take(Layers.Count - 2).ToList();
+        var widths = new int[_options.NumGNNLayers];
+        for (int i = 0; i < widths.Length; i++) widths[i] = i == 0 ? _options.HiddenDimension : Math.Max(1, widths[i - 1] / 2);
+        Layers.AddRange(LayerHelper<T>.CreateDefaultGOGGLEDecoderLayers(latent, width, widths));
 
         int encoded = ResolveChain(hidden, width);
         ResolveChain([MeanHead], encoded);
         ResolveChain([LogVarianceHead], encoded);
     }
-
-    private static DenseLayer<T> Linear(int size, IActivationFunction<T> activation)
-        => new(size, activation, new TorchDefaultInitializationStrategy<T>());
 
     private ILayer<T> MeanHead => Layers[Layers.Count - 3];
 
@@ -237,10 +232,13 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         double best = double.PositiveInfinity;
         Vector<T>? bestWeights = null;
         int waited = 0;
+        _graphStepIsNext = false;
         for (int epoch = 0; epoch < epochCount; epoch++)
         {
             _cutsWeakEdges = epoch > LastEpochWithAllEdges;
-            _graphStepIsNext = false;
+            // The release starts each epoch with an autoencoder step. With one batch an epoch, it never trains the graph;
+            // there, the turns go on from epoch to epoch.
+            if (training.Length > batchSize) _graphStepIsNext = false;
             Shuffle(training);
             for (int start = 0; start < training.Length; start += batchSize)
             {
@@ -285,11 +283,11 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         if (!IsFitted)
             throw new InvalidOperationException("Generator must be fitted before generating data.");
 
-        var latent = SeededNoiseTensors.StandardNormal<T>(new[] { numSamples, _dataWidth * _options.LatentDimension }, _random);
-        return SyntheticTensorOps<T>.DecodeInBlocks(latent, block =>
+        return SyntheticTensorOps<T>.GenerateInBlocks(numSamples, count =>
         {
             using var noGradient = new NoGradScope<T>();
-            var rows = Decoder.Forward(block).ToMatrix();
+            var latent = SeededNoiseTensors.StandardNormal<T>(new[] { count, _dataWidth * _options.LatentDimension }, _random);
+            var rows = Decoder.Forward(latent).ToMatrix();
             return _scaler is not null
                 ? _scaler.InverseTransform(rows)
                 : (_transformer ?? throw new InvalidOperationException("The fitted table's encoding is missing.")).InverseTransform(rows);
@@ -298,18 +296,25 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
     private Matrix<T> FitEncoding(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns)
     {
-        _scaler = null;
-        _transformer = null;
+        // The fields change last: a table that is refused leaves a fitted generator as it was.
+        TabularDataTransformer<T>? transformer = null;
+        StandardTableScaler<T>? scaler = null;
+        Matrix<T> encoded;
         if (_options.VGMModes > 0)
         {
-            _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
-            _transformer.Fit(data, columns);
-            return _transformer.Transform(data);
+            transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
+            transformer.Fit(data, columns);
+            encoded = transformer.Transform(data);
+        }
+        else
+        {
+            scaler = new StandardTableScaler<T>();
+            scaler.Fit(data, columns);
+            encoded = scaler.Transform(data);
         }
 
-        _scaler = new StandardTableScaler<T>();
-        _scaler.Fit(data, columns);
-        return _scaler.Transform(data);
+        (_transformer, _scaler) = (transformer, scaler);
+        return encoded;
     }
 
     // The summed squared error of a row, with a drawn latent row as in training.

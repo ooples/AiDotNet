@@ -299,14 +299,19 @@ public static partial class CloneEngine
                 var modelProperty = value.GetType().GetProperty("Model", BindingFlags.Instance | BindingFlags.Public);
                 if (modelProperty is null) continue;
                 // An optimizer made before the model, to be given to its constructor, names no model. The copy then holds
-                // the very object the source trains with.
+                // the very object the source trains with. A copy that is no model (options that carry an optimizer) keeps it.
                 object? owner = modelProperty.GetValue(value);
-                if (!ReferenceEquals(owner, source) && !(owner is null && ReferenceEquals(field.GetValue(source), value))) continue;
+                if (!ReferenceEquals(owner, source) && !(owner is null && ReferenceEquals(field.GetValue(source), value) && TakesAsModel(value.GetType(), clone))) continue;
                 if (!rebuilt.TryGetValue(value, out var own)) rebuilt[value] = own = RebuildOptimizer(value, clone);
                 field.SetValue(clone, own);
             }
         }
     }
+
+    private static bool TakesAsModel(Type optimizer, object candidate)
+        => optimizer.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+            .Any(constructor => constructor.GetParameters() is { Length: > 0 } parameters
+                && parameters[0].ParameterType.IsInstanceOfType(candidate));
 
     /// <summary>
     /// Whether a constructor argument read off <paramref name="source"/> is the optimizer its constructor built.

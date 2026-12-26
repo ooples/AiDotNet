@@ -300,16 +300,20 @@ internal sealed class FusedTrainingSession<T>
     // The engine the committed plan was compiled for.
     private WeakReference<IEngine>? _committedEngine;
 
+    /// <summary>Whether a plan is committed that was compiled for another engine than the current one.</summary>
+    internal bool IsCommittedToAnotherEngine => IsCommitted && !(_committedEngine is { } committed
+        && committed.TryGetTarget(out var engine) && ReferenceEquals(engine, AiDotNetEngine.Current.Unwrap()));
+
     /// <summary>
     /// Lets a new training run continue on the current engine. A committed plan belongs to the engine it was compiled
     /// for, and a step on another one is refused as a change during a run. Between runs the plan is dropped instead, and
     /// <paramref name="optimizer"/> hands its state (moments, step count) to the next plan.
     /// </summary>
-    public void ContinueOnCurrentEngine(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
+    /// <param name="optimizer">The optimizer this session steps.</param>
+    /// <param name="always">Whether the plan is dropped on its own engine too, because its owner is about to drop it.</param>
+    public void ContinueOnCurrentEngine(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer, bool always = false)
     {
-        if (!IsCommitted || (_committedEngine is { } committed && committed.TryGetTarget(out var engine)
-                && ReferenceEquals(engine, AiDotNetEngine.Current.Unwrap())))
-            return;
+        if (!IsCommitted || !(always || IsCommittedToAnotherEngine)) return;
         (optimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.CarryLiveFusedStateToNextPlan();
         Reset(stickyDisable: false);
     }

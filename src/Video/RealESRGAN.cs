@@ -784,6 +784,8 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>, AiDotNet.Model
 
         if (_useNativeMode)
         {
+            // A loaded average belongs to weights the generator may not have built yet.
+            if (_average is { HasAverage: true }) ResolveLazyLayerShapes();
             // The release evaluates its moving average of the generator.
             return _average is { HasAverage: true }
                 ? _average.WithAverage(ParametersOf(GeneratorRequired), () => ProcessThroughGenerator(lowResImage))

@@ -5247,7 +5247,8 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         if (builtWidth == width) return false;
         if (!WeightsInUse) return true;
         throw new Exceptions.TensorShapeMismatchException(
-            new[] { builtWidth }, new[] { width }, GetType().Name, "input features of a layer whose weights are in use");
+            new[] { builtWidth }, new[] { width }, GetType().Name,
+            $"the forward pass (its weights are in use and read {builtWidth} input columns, but this input has {width})");
     }
 
     internal bool RequiresForwardInputValidation
@@ -9131,7 +9132,6 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
 
         _pendingParameterRestore = null;
         ApplyConcreteParameterVector(parameters);
-        WeightsInUse = true;
     }
 
     /// <summary>
@@ -9290,7 +9290,8 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             subLayer.SetParameters(slice);
         }
 
-        // Bumped per layer, as it was when each child went through its own SetParameters.
+        // Bumped and marked per layer, as it was when each child went through its own SetParameters.
+        WeightsInUse = true;
         InvalidateDerivedParameterCaches();
         BumpParameterEpoch();
         return offset;

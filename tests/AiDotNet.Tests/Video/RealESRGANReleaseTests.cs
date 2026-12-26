@@ -307,9 +307,9 @@ public class RealESRGANReleaseTests
         Assert.Throws<ArgumentException>(() => Small().TrainStep(input, target.Multiply(255.0)));
     }
 
-    // A copy starts with new moments, so its schedule starts over as well, like the one of a loaded model.
+    // The copy's schedule is its own and goes on from the step the original has reached.
     [Fact]
-    public void ACopysOptimizer_StartsItsScheduleOver()
+    public void ACopysOptimizer_HasItsOwnSchedule_AtTheSameStep()
     {
         var schedule = new StepLRScheduler(baseLearningRate: 1.0, stepSize: 2, gamma: 0.5);
         var network = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
@@ -325,9 +325,36 @@ public class RealESRGANReleaseTests
             ?? throw new InvalidOperationException("The copy lost its schedule.");
 
         Assert.NotSame(schedule, own);
-        Assert.Equal((0, 1.0), (own.CurrentStep, own.CurrentLearningRate));
+        Assert.Equal((5, reached), (own.CurrentStep, own.CurrentLearningRate));
         own.Step();
         Assert.Equal((5, reached), (schedule.CurrentStep, schedule.CurrentLearningRate));
+    }
+
+    /// <summary>The first call after loading may be Upscale, before anything has built the generator's weights.</summary>
+    [Fact]
+    public void Upscale_RightAfterLoading_UsesTheSavedAverage()
+    {
+        var model = Small();
+        var (input, target) = Pair();
+        for (int step = 0; step < 2; step++) model.TrainStep(input, target);
+        var expected = model.Upscale(input).ToArray();
+        Assert.NotEqual(expected, GeneratorOf(model).Forward(input).ToArray());
+
+        var loaded = Small();
+        using (AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation()) loaded.Deserialize(model.Serialize());
+        Assert.Equal(expected, loaded.Upscale(input).ToArray());
+    }
+
+    [Fact]
+    public void SavedAverage_WaitsForTheWeightsItBelongsTo()
+    {
+        var average = new ParameterAverage<double>(0.5);
+        average.Restore(new Vector<double>(new[] { 1.0, 2.0, 3.0 }));
+        Assert.Equal(7, average.WithAverage(new[] { new Tensor<double>(new[] { 2 }) }, () => 7));
+
+        var weights = new Tensor<double>(new[] { 3 });
+        Assert.Equal(new[] { 1.0, 2.0, 3.0 }, average.WithAverage(new[] { weights }, () => weights.ToArray()));
+        Assert.Equal(new[] { 0.0, 0.0, 0.0 }, weights.ToArray());
     }
 
     private static (Tensor<double> Input, Tensor<double> Target) Pair() => (Image(1, 1, 3, 16, 16), Image(2, 1, 3, 32, 32));

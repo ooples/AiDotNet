@@ -186,7 +186,7 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         // The authors' critics (512, 256, 128) go through the generators' widths (256, 512) backwards and halve the last.
         int[] critic = generator.Length == 0
             ? []
-            : generator.Reverse().Concat(new[] { Math.Max(1, generator[0] / 2) }).ToArray();
+            : Enumerable.Reverse(generator).Concat(new[] { Math.Max(1, generator[0] / 2) }).ToArray();
 
         Layers.Clear();
         _usingCustomLayers = Architecture.Layers is { Count: > 0 };
@@ -237,16 +237,18 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
     {
         int epochCount = epochs ?? _options.Epochs;
-        _columns = columns.ToList();
         // Li et al. 2019: the missing entries of the data are the mask, m = 1 - isnan(x), and the data networks
         // see only the observed part x ⊙ m. The mask was a fresh Bernoulli(1 - MissingRate) draw per row, unrelated
         // to the data, and the data's NaNs flowed into the transformer and the networks.
         var (filled, observedColumns) = FillMissingForEncoding(data);
-        _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
-        _transformer.Fit(filled, columns);
+        var transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
+        transformer.Fit(filled, columns);
         var observedMask = ExpandMask(observedColumns, columns.Count);
         var transformedData = Engine.TensorMultiply(
-            Tensor<T>.FromMatrix(_transformer.Transform(filled)), Tensor<T>.FromMatrix(observedMask)).ToMatrix();
+            Tensor<T>.FromMatrix(transformer.Transform(filled)), Tensor<T>.FromMatrix(observedMask)).ToMatrix();
+        // The fields change last: a table that is refused leaves a fitted generator as it was.
+        _columns = columns.ToList();
+        _transformer = transformer;
 
         // A second fit starts over; weights given before the first one are trained on when they fit the encoded table.
         if (IsFitted || _dataWidth != transformedData.Columns)
@@ -316,10 +318,10 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         }
 
         var transformer = _transformer;
-        return SyntheticTensorOps<T>.DecodeInBlocks(Noise(numSamples), block =>
+        return SyntheticTensorOps<T>.GenerateInBlocks(numSamples, count =>
         {
             using var noGradient = new NoGradScope<T>();
-            return transformer.InverseTransform(DataGeneratorForward(block).ToMatrix());
+            return transformer.InverseTransform(DataGeneratorForward(Noise(count)).ToMatrix());
         });
     }
 

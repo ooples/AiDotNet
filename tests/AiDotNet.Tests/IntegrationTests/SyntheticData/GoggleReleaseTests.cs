@@ -173,6 +173,72 @@ public class GoggleReleaseTests
         Assert.All(loaded.Generate(50).GetColumn(2).ToArray(), value => Assert.True(value is 0.0 or 2.0));
     }
 
+    /// <summary>With one batch an epoch, the turns go on from epoch to epoch, or the graph would never be trained.</summary>
+    [Fact]
+    public void Fit_TrainsTheGraph_WithOneBatchAnEpoch()
+    {
+        var (data, columns) = Small(20);
+        var model = Create(2);
+        model.Fit(data, columns, epochs: 6);
+        Assert.Contains(Decoder(model).Graph.ToVector().ToArray(), entry => entry != 0.0);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public void RefusedTable_LeavesTheFittedModelAsItWas(int modes)
+    {
+        var (data, columns) = Small(20);
+        GOGGLEGenerator<double> Fitted()
+        {
+            var model = Create(2, new GOGGLEOptions<double> { Seed = 5, VGMModes = modes });
+            model.Fit(data, columns, epochs: 2);
+            return model;
+        }
+
+        var untouched = Fitted();
+        var refused = Fitted();
+        Assert.ThrowsAny<Exception>(() => refused.Fit(data, [.. columns, new("not in the data", ColumnDataType.Continuous, columnIndex: 2)], epochs: 2));
+        Assert.True(refused.IsFitted);
+        var expected = untouched.Generate(8);
+        var actual = refused.Generate(8);
+        Assert.Equal((8, 2), (actual.Rows, actual.Columns));
+        // Looking for a column's modes draws random numbers, so what is generated next is then another sample.
+        if (modes > 0) return;
+        for (int c = 0; c < 2; c++) Assert.Equal(expected.GetColumn(c).ToArray(), actual.GetColumn(c).ToArray());
+    }
+
+    [Fact]
+    public void Generation_MakesItsRowsInBlocks()
+    {
+        const int rows = SyntheticTensorOps<double>.GenerationBlockRows + 5;
+        var asked = new List<int>();
+        int made = 0;
+        var result = SyntheticTensorOps<double>.GenerateInBlocks(rows, count =>
+        {
+            asked.Add(count);
+            var block = new Matrix<double>(count, 1);
+            for (int r = 0; r < count; r++) block[r, 0] = made++;
+            return block;
+        });
+        Assert.Equal(new[] { SyntheticTensorOps<double>.GenerationBlockRows, 5 }, asked);
+        Assert.Equal(Enumerable.Range(0, rows).Select(r => (double)r), result.GetColumn(0).ToArray());
+
+        var (data, columns) = Small(20);
+        var model = Create(2);
+        model.Fit(data, columns, epochs: 1);
+        var column = model.Generate(rows).GetColumn(0).ToArray();
+        Assert.Equal(rows, column.Length);
+        Assert.True(column.Skip(rows - 5).Distinct().Count() == 5, "the last block has rows of its own");
+    }
+
+    private static (Matrix<double> Data, List<ColumnMetadata> Columns) Small(int rows)
+    {
+        var data = new Matrix<double>(rows, 2);
+        for (int i = 0; i < rows; i++) (data[i, 0], data[i, 1]) = (Math.Sin(i), 2 * Math.Sin(i) + 0.1 * Math.Cos(3 * i));
+        return (data, [new("x", ColumnDataType.Continuous, columnIndex: 0), new("y", ColumnDataType.Continuous, columnIndex: 1)]);
+    }
+
     [Fact]
     public void WeightsGivenBeforeTheFirstInput_AreKept()
     {
@@ -212,6 +278,46 @@ public class GoggleReleaseTests
         var snapped = scaler.InverseTransform(far);
         Assert.Equal(9.0, snapped[0, 1]);
         Assert.Contains(snapped[0, 2], new[] { 0.0, 1.0, 4.0 });
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void Scaler_NamesTheColumnItCannotScale(double value)
+    {
+        var (data, columns) = Small(4);
+        data[2, 1] = value;
+        var scaler = new StandardTableScaler<double>();
+        Assert.Contains("Column 1", Assert.Throws<ArgumentException>(() => scaler.Fit(data, columns)).Message);
+    }
+
+    [Fact]
+    public void Scaler_RefusesDamagedStatistics_AndKeepsItsOwn()
+    {
+        var (data, columns) = Small(4);
+        var scaler = new StandardTableScaler<double>();
+        scaler.Fit(data, columns);
+        byte[] saved = scaler.Serialize();
+        var expected = scaler.Transform(data).GetColumn(1).ToArray();
+
+        // The number of columns, then a column's type, mean, deviation and number of allowed values.
+        byte[] With(int offset, byte[] bytes)
+        {
+            var damaged = (byte[])saved.Clone();
+            bytes.CopyTo(damaged, offset);
+            return damaged;
+        }
+        foreach (var damaged in new[]
+        {
+            With(0, BitConverter.GetBytes(int.MaxValue)), With(0, BitConverter.GetBytes(-1)), With(4, BitConverter.GetBytes(9)),
+            With(8, BitConverter.GetBytes(double.NaN)), With(16, BitConverter.GetBytes(0.0)), With(24, BitConverter.GetBytes(int.MaxValue)),
+        })
+        {
+            Assert.Throws<System.IO.InvalidDataException>(() => scaler.Deserialize(damaged));
+            Assert.Equal(expected, scaler.Transform(data).GetColumn(1).ToArray());
+        }
+        scaler.Deserialize(saved);
+        Assert.Equal(expected, scaler.Transform(data).GetColumn(1).ToArray());
     }
 
     private static (double[] Graph, double[] Others) Weights(GOGGLEGenerator<double> model)

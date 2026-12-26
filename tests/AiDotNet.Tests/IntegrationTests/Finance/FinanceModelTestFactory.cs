@@ -390,12 +390,12 @@ internal static class FinanceModelTestFactory
                 {
                     int batchSize = 1;
                     int sequenceLength = Math.Max(1, financialModel.SequenceLength);
-                    int assets = Math.Max(1, factorModel.NumAssets);
                     int factors = Math.Max(1, factorModel.NumFactors);
 
-                    var returns = FinanceTestHelpers.CreateReturnsSeries<T>(batchSize, sequenceLength, assets);
+                    // The factor models read a panel of market features, not one column per asset.
+                    var returns = FinanceTestHelpers.CreateReturnsSeries<T>(
+                        batchSize, sequenceLength, Math.Max(1, financialModel.NumFeatures));
                     var factorReturns = FinanceTestHelpers.CreateFactorSeries<T>(batchSize, sequenceLength, factors);
-                    var exposures = FinanceTestHelpers.CreateFactorExposure<T>(batchSize, factors);
 
                     var extracted = factorModel.ExtractFactors(returns);
                     Assert.NotNull(extracted);
@@ -403,7 +403,8 @@ internal static class FinanceModelTestFactory
                     var loadings = factorModel.GetFactorLoadings(returns);
                     Assert.NotNull(loadings);
 
-                    var expected = factorModel.PredictReturns(exposures);
+                    // PredictReturns runs Predict, so it takes the same features.
+                    var expected = factorModel.PredictReturns(input);
                     Assert.NotNull(expected);
 
                     var covariance = factorModel.GetFactorCovariance(returns);

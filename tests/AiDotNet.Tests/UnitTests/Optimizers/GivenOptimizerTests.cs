@@ -125,6 +125,18 @@ public class GivenOptimizerTests
         Assert.True(copy.ModelCacheSuppliedByCaller);
     }
 
+    /// <summary>Options are no model: a copy of options that carry an optimizer must not try to bind it to them.</summary>
+    [Fact]
+    public void CopyOfOptions_KeepsTheOptimizerTheyCarry()
+    {
+        var given = new AdamOptimizer<float, Matrix<float>, Vector<float>>(
+            null, new AdamOptimizerOptions<float, Matrix<float>, Vector<float>> { InitialLearningRate = 0.02 });
+        var options = new MultilayerPerceptronOptions<float, Matrix<float>, Vector<float>> { Optimizer = given };
+        var copy = (MultilayerPerceptronOptions<float, Matrix<float>, Vector<float>>)AiDotNet.Models.CloneEngine.CopyConfiguration(options);
+        Assert.NotSame(options, copy);
+        Assert.IsType<AdamOptimizer<float, Matrix<float>, Vector<float>>>(copy.Optimizer);
+    }
+
     /// <summary>A network whose field holds the optimizer gets it back from a file as well.</summary>
     [Fact]
     public void File_BringsBackAnOptimizerMadeBeforeTheModel()
