@@ -401,9 +401,11 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
         _featureScale = featureScale.ToVector();
         X = StandardizeFeatures(X);
 
-        // A model trained before starts a new network, as scikit-learn's MLPRegressor does with warm_start=False.
+        // Training goes on from the weights a fit or a file left, because AiModelResult.FineTune and Adapt call Train again
+        // and again. The optimizer's moments start over at every call, as in scikit-learn's MLPRegressor with
+        // warm_start=True, so a model, its copy and its loaded file learn the same from the same rows.
         if (trainedBefore) _optimizer.Reset();
-        if (trainedBefore || _options.LayerSizes[0] != numFeatures)
+        if (_options.LayerSizes[0] != numFeatures)
         {
             // Auto-adjust first layer to match input dimensions
             _options.LayerSizes[0] = numFeatures;
