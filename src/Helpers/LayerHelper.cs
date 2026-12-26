@@ -2325,6 +2325,10 @@ public static partial class LayerHelper<T>
         // (neuronType / tau / refractoryPeriod / useLayerNormalization no longer
         // apply to the surrogate-gradient formulation and are ignored; the
         // membrane decay/threshold are the core's LIF parameters.)
+        // The core reads rows, so a picture is flattened to one row of pixels first.
+        if (architecture.InputType == InputType.ThreeDimensional)
+            yield return new FlattenLayer<T>();
+
         yield return new SpikingNetworkCore<T>(
             inputSize: inputSize,
             hiddenSizes: hiddenSizes,
@@ -2339,7 +2343,7 @@ public static partial class LayerHelper<T>
             {
                 yield return new ActivationLayer<T>(new SigmoidActivation<T>() as IActivationFunction<T>);
             }
-            else if (architecture.TaskType == NeuralNetworkTaskType.MultiClassClassification)
+            else if (architecture.TaskType is NeuralNetworkTaskType.MultiClassClassification or NeuralNetworkTaskType.ImageClassification)
             {
                 yield return new ActivationLayer<T>(new SoftmaxActivation<T>() as IActivationFunction<T>);
             }
