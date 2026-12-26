@@ -48,6 +48,23 @@ public class NeuralNetworkHelperLogitsLossTests
     }
 
     [Fact]
+    public void MobileNetV3GeneratedHeadGetsALossThatReadsRawScores()
+    {
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional,
+            NeuralNetworkTaskType.ImageClassification, inputHeight: 32, inputWidth: 32, inputDepth: 3,
+            outputSize: 3);
+        var options = new AiDotNet.NeuralNetworks.Options.MobileNetV3Options
+        {
+            Variant = MobileNetV3Variant.Small,
+            NumClasses = 3,
+            InputHeight = 32,
+            InputWidth = 32
+        };
+        using var network = new MobileNetV3Network<double>(architecture, options: options);
+        Assert.IsType<CrossEntropyWithLogitsLoss<double>>(network.DefaultLossFunction);
+    }
+
+    [Fact]
     public void EveryTaskGetsTheWithLogitsFormOfItsProbabilityDefault()
     {
         foreach (NeuralNetworkTaskType task in Enum.GetValues(typeof(NeuralNetworkTaskType)))
