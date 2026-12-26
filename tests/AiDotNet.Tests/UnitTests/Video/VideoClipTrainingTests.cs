@@ -11,12 +11,13 @@ using AiDotNet.Training;
 using AiDotNet.Video.ActionRecognition;
 using AiDotNet.Video.Denoising;
 using AiDotNet.Video.Options;
+using AiDotNet.Video.Understanding;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Video;
 
 /// <summary>
-/// Video models trained on a different clip each step. TimeSformer, SlowFast and VideoCLIP copied (part of) the clip
+/// Video models trained on a different clip each step. The models here copied (part of) the clip
 /// outside the engine, so compiled training replayed the first clip in every later step and the classifiers never got
 /// past guessing; a test that trains on one clip cannot see that.
 /// </summary>
@@ -39,7 +40,17 @@ public class VideoClipTrainingTests
         {
             NumClasses = Classes, SlowFrames = 2, Alpha = 4, SlowChannels = 8, FastChannels = 2
         }),
-        "VideoCLIP" => new VideoCLIPNeuralNetwork<double>(Architecture(4, 16, seed), new VideoCLIPOptions
+        "VideoMAE" => new VideoMAE<double>(Architecture(4, Classes, seed), new VideoMAEOptions
+        {
+            NumClasses = Classes, NumFrames = 4, NumFeatures = 16
+        }),
+        "VideoCLIP" => new VideoCLIP<double>(Architecture(4, 16, seed), new VideoCLIPVideoOptions
+        {
+            HiddenDimension = 24, EmbeddingDim = 16, NumFrames = 4, NumSpatialBlocks = 1, NumTemporalBlocks = 1,
+            NumTextBlocks = 1, TextMaxLength = 8, VocabSize = 64,
+            WarmupSteps = 0 // the default 1000-step warmup moves no weight measurably in three steps
+        }),
+        "VideoCLIPNeuralNetwork" => new VideoCLIPNeuralNetwork<double>(Architecture(4, 16, seed), new VideoCLIPOptions
         {
             ImageSize = Side, VocabSize = 64, MaxSequenceLength = 8, EmbeddingDimension = 16, VisionDim = 32,
             TextHiddenDim = 16, NumFrameEncoderLayers = 1, NumTemporalLayers = 1, NumTextLayers = 1, NumHeads = 2,
@@ -47,6 +58,10 @@ public class VideoClipTrainingTests
         }),
         _ => throw new ArgumentOutOfRangeException(nameof(model))
     };
+
+    private static bool IsClip(string model) => model.StartsWith("VideoCLIP", StringComparison.Ordinal);
+
+    private static int Frames(string model) => IsClip(model) || model == "VideoMAE" ? 4 : 8;
 
     /// <summary>A bright square that moves in a direction set by <paramref name="kind"/> over a faint texture.</summary>
     private static Tensor<double> Clip(int kind, int frames)
@@ -80,14 +95,14 @@ public class VideoClipTrainingTests
             TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compiled });
             CompiledTapeTrainingStep<double>.Invalidate();
             CompiledTapeTrainingStep<double>.ResetFusedStepCount();
-            int frames = kind == "VideoCLIP" ? 4 : 8, outputs = kind == "VideoCLIP" ? 16 : Classes;
+            int frames = Frames(kind), outputs = IsClip(kind) ? 16 : Classes;
             var model = Create(kind);
             model.Predict(Clip(0, frames));
             model.UpdateParameters(new Vector<double>(start));
             for (int step = 0; step < 3; step++)
             {
                 var target = Target(step, outputs);
-                model.Train(Clip(step, frames), kind == "VideoCLIP" ? target.Reshape(1, outputs) : target);
+                model.Train(Clip(step, frames), IsClip(kind) ? target.Reshape(1, outputs) : target);
             }
 
             fusedSteps = CompiledTapeTrainingStep<double>.GetFusedStepCount();
@@ -104,11 +119,13 @@ public class VideoClipTrainingTests
     [Theory]
     [InlineData("TimeSformer")]
     [InlineData("SlowFast")]
+    [InlineData("VideoMAE")]
     [InlineData("VideoCLIP")]
+    [InlineData("VideoCLIPNeuralNetwork")]
     public void CompiledTraining_SeesTheClipOfEachStep(string kind)
     {
         var model = Create(kind);
-        model.Predict(Clip(0, kind == "VideoCLIP" ? 4 : 8));
+        model.Predict(Clip(0, Frames(kind)));
         var start = model.GetParameters().ToArray();
 
         var compiled = TrainOnThreeClips(kind, compiled: true, start, out long fusedSteps);

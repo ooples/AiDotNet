@@ -3398,7 +3398,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Video.Understanding.VideoCLIP`1::EmbedDim", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Understanding.VideoCLIP`1::HiddenDim", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Understanding.VideoCLIP`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Video.Understanding.VideoCLIP`1::MaxGradientNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Understanding.VideoCLIP`1::NumClasses", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Understanding.VideoCLIP`1::NumFeatures", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Understanding.VideoCLIP`1::NumFrames", OptionSensitivityOutcome.Insensitive },
