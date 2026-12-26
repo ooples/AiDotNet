@@ -292,9 +292,9 @@ public class EnsembleTreeOptionsTests
         }
 
         const double temperature = 2.0;
-        var soft = new ConditionalInferenceTreeRegression<double>(new ConditionalInferenceTreeOptions { MaxDepth = 1, UseSoftTree = true, SoftTreeTemperature = temperature, Seed = 1 });
+        var soft = new ConditionalInferenceTreeRegression<double>(new ConditionalInferenceTreeOptions { MaxDepth = 1, MinSamplesSplit = 2, MinSamplesLeaf = 5, UseSoftTree = true, SoftTreeTemperature = temperature, Seed = 1 });
         soft.Train(x, y);
-        var hard = new ConditionalInferenceTreeRegression<double>(new ConditionalInferenceTreeOptions { MaxDepth = 1, Seed = 1 });
+        var hard = new ConditionalInferenceTreeRegression<double>(new ConditionalInferenceTreeOptions { MaxDepth = 1, MinSamplesSplit = 2, MinSamplesLeaf = 5, Seed = 1 });
         hard.Train(x, y);
 
         var query = new Matrix<double>(new double[,] { { 0 }, { 7 } });
@@ -597,9 +597,9 @@ public class EnsembleTreeOptionsTests
         hardTree.Train(x, y);
         Assert.Equal(hardTree.Predict(query)[0], tree.Predict(query)[0]);
 
-        var ctree = new ConditionalInferenceTreeRegression<double>(new ConditionalInferenceTreeOptions { MaxDepth = 1, UseSoftTree = true, SoftTreeTemperature = 2.0, Seed = 1 });
+        var ctree = new ConditionalInferenceTreeRegression<double>(new ConditionalInferenceTreeOptions { MaxDepth = 1, MinSamplesSplit = 2, MinSamplesLeaf = 5, UseSoftTree = true, SoftTreeTemperature = 2.0, Seed = 1 });
         ctree.Train(x, y);
-        var hardCtree = new ConditionalInferenceTreeRegression<double>(new ConditionalInferenceTreeOptions { MaxDepth = 1, Seed = 1 });
+        var hardCtree = new ConditionalInferenceTreeRegression<double>(new ConditionalInferenceTreeOptions { MaxDepth = 1, MinSamplesSplit = 2, MinSamplesLeaf = 5, Seed = 1 });
         hardCtree.Train(x, y);
         Assert.Equal(hardCtree.Predict(query)[0], ctree.Predict(query)[0]);
     }
