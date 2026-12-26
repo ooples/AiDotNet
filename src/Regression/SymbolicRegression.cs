@@ -139,6 +139,11 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     // from it on first use, so a model persisted directly keeps the preprocessing its expression was fitted on.
     private string? _fittedPipelineJson;
 
+    // The fit that _preprocessingPipeline holds, null while it is only configured. After a load it differs from the
+    // restored one above, which belongs to the expression.
+    [Scratch]
+    private string? _heldPipelineJson;
+
     /// <summary>
     /// The component that detects when a satisfactory model has been found.
     /// </summary>
@@ -383,13 +388,14 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
         // The constructor's components act on the training data and on the evolved model, as in the other regressions:
         // outlier removal first, then the preprocessing pipeline (fitted here, applied again in Predict).
         var (cleanX, cleanY) = _outlierRemoval.RemoveOutliers(x, y);
-        // A loaded model may know its pipeline only as JSON; training on refits those steps, as in the saved model.
-        if (_preprocessingPipeline is null && _fittedPipelineJson is { Length: > 0 } json)
-            _preprocessingPipeline = PreprocessingPipeline<T, Matrix<T>, Matrix<T>>.FromJson(json);
-        var trainX = _preprocessingPipeline is null ? cleanX : _preprocessingPipeline.FitTransform(cleanX);
-        if (_preprocessingPipeline is not null) AiDotNet.Helpers.RegressionTrainingRows.Validate(trainX, cleanY);
-        _fittedPipelineJson = _preprocessingPipeline?.ToJson();
+        // A copy is fitted and kept only with its expression: training that is refused must leave the fitted model as it was.
+        var pipeline = CurrentPipeline()?.CopyToFit();
+        var trainX = pipeline is null ? cleanX : pipeline.FitTransform(cleanX);
+        if (pipeline is not null) AiDotNet.Helpers.RegressionTrainingRows.Validate(trainX, cleanY);
+        string? pipelineJson = pipeline?.ToJson();
         Evolve(trainX, cleanY);
+        if (pipeline is not null) _preprocessingPipeline = pipeline;
+        _fittedPipelineJson = _heldPipelineJson = pipelineJson;
 
         // The expression needs no support vectors; the empty table keeps the number of columns, as in the base class.
         SupportVectors = new Matrix<T>(0, x.Columns);
@@ -401,8 +407,19 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
         FitDetection = _fitDetector.DetectFit(evaluation);
     }
 
-    // A loaded model carries its pipeline as JSON until the first use.
-    private bool HasPipeline => _preprocessingPipeline is not null || _fittedPipelineJson is { Length: > 0 };
+    private bool HasPipeline => CurrentPipeline() is not null;
+
+    // The pipeline the expression was fitted with, or the configured one before any fit. A load restores it as JSON only,
+    // which replaces what this instance was fitted with before.
+    private PreprocessingPipeline<T, Matrix<T>, Matrix<T>>? CurrentPipeline()
+    {
+        if (string.Equals(_fittedPipelineJson, _heldPipelineJson, StringComparison.Ordinal)) return _preprocessingPipeline;
+        if (_fittedPipelineJson is not { Length: > 0 } json) return null;
+
+        _preprocessingPipeline = PreprocessingPipeline<T, Matrix<T>, Matrix<T>>.FromJson(json);
+        _heldPipelineJson = json;
+        return _preprocessingPipeline;
+    }
 
     /// <summary>
     /// Checks the raw rows. A configured pipeline may fill in missing features, so then only its output must be complete.
@@ -417,12 +434,9 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
 
     private Matrix<T> Preprocess(Matrix<T> x)
     {
-        // A restored model carries its fitted pipeline as JSON only; rebuild it once before the first transform.
-        if (_fittedPipelineJson is { Length: > 0 } json && _preprocessingPipeline is not { IsFitted: true })
-            _preprocessingPipeline = PreprocessingPipeline<T, Matrix<T>, Matrix<T>>.FromJson(json);
-        if (_preprocessingPipeline is null) return x;
+        if (CurrentPipeline() is not { } pipeline) return x;
 
-        var rows = _preprocessingPipeline.Transform(x);
+        var rows = pipeline.Transform(x);
         AiDotNet.Helpers.RegressionTrainingRows.ValidateQuery(rows, fitted: true, featureCount: 0);
         return rows;
     }
@@ -816,7 +830,10 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
             fitDetector: _fitDetector,
             outlierRemoval: _outlierRemoval,
             // Each instance owns its fitted pipeline: training the copy must not refit the source's transformers.
-            preprocessingPipeline: _preprocessingPipeline?.DeepCopy());
+            preprocessingPipeline: _preprocessingPipeline?.DeepCopy())
+        {
+            _heldPipelineJson = _heldPipelineJson
+        };
 
         // Copy the best model found (if any)
         if (_bestModel != null)
