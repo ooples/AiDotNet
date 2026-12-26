@@ -77,6 +77,51 @@ public sealed class CloneConstructorOwnerBindingTests
         Assert.Equal(11, ReadInt(clone, "Rate"));
     }
 
+    /// <summary>A constructor that copies the options it was given keeps them all, so it still goes before a narrower one.</summary>
+    [Theory]
+    [InlineData("new Settings(options)")]
+    [InlineData("new Settings(options ?? new Settings())")]
+    [InlineData("new Settings(options) { Depth = depth }")]
+    public void ConstructorCopyingTheOptions_KeepsItsOtherArguments(string copy)
+    {
+        string fixtureNamespace = "CloneOptionsCopy_" + Guid.NewGuid().ToString("N");
+        string source = $$"""
+            #nullable enable
+            namespace {{fixtureNamespace}};
+            public sealed class Settings : AiDotNet.Models.Options.ModelOptions
+            {
+                public Settings() { }
+                public Settings(Settings other) { Rate = other.Rate; Depth = other.Depth; }
+                public int Rate { get; set; } = 1;
+                public int Depth { get; set; } = 1;
+            }
+            public sealed class Concrete<T> : AiDotNet.Models.Options.ModelOptions
+            {
+                private readonly Settings _options;
+                private readonly int _width;
+                private readonly int _depth;
+                public int Width => _width;
+                public int Depth => _depth;
+                public int Rate => _options.Rate;
+                public Concrete(Settings options, int width, int depth) : this({{copy}}, width, depth, true) { }
+                public Concrete(Settings options) : this(options, 40, 41, true) { }
+                private Concrete(Settings options, int width, int depth, bool checkedOptions)
+                {
+                    _options = options;
+                    _width = width;
+                    _depth = depth;
+                }
+                public static Concrete<T> Create() => new Concrete<T>(new Settings { Rate = 11 }, 7, 5);
+            }
+            """;
+        var rootType = Compile(fixtureNamespace, new List<SyntaxTree> { CSharpSyntaxTree.ParseText(source) }, RuntimeReferences());
+        var original = rootType.GetMethod("Create")?.Invoke(null, null) ?? throw new InvalidOperationException("Missing fixture.");
+
+        var clone = CloneEngine.CopyConfiguration(original);
+
+        Assert.Equal((7, 5, 11), (ReadInt(clone, "Width"), ReadInt(clone, "Depth"), ReadInt(clone, "Rate")));
+    }
+
     private static int ReadInt(object value, string property)
         => Assert.IsType<int>(value.GetType().GetProperty(property)?.GetValue(value));
 

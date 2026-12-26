@@ -407,7 +407,10 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     {
         var rows = ImagePrompts(input).Select(prompt =>
         {
-            var logits = Decoder.Forward(prompt.Embed(Decoder, Engine), attentionMask: null, positionIds: null, cache: null, lastLogitsOnly: true,
+            var embedded = prompt.Embed(Decoder, Engine);
+            if (embedded.Shape[1] > ContextLength)
+                throw new ArgumentException($"The prompt ({embedded.Shape[1]} tokens) exceeds the context of {ContextLength}.", nameof(input));
+            var logits = Decoder.Forward(embedded, attentionMask: null, positionIds: null, cache: null, lastLogitsOnly: true,
                     axisPositions: prompt.Positions().Axes).Logits
                 ?? throw new InvalidOperationException("The decoder has no language-model head.");
             return Engine.Reshape(logits, new[] { 1, logits.Shape[2] });

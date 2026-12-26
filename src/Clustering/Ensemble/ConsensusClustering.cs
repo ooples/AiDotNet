@@ -44,8 +44,8 @@ namespace AiDotNet.Clustering.Ensemble;
 /// - Can combine different algorithms
 /// </para>
 /// <para><b>Privacy:</b> a saved file leaves the training rows out, unless a result
-/// is saved with <see cref="AiDotNet.Models.Options.ModelSaveOptions.IncludeTrainingData"/>. Without them, a loaded model labels a training row by its
-/// rule for new rows, which may differ from the row's label in <see cref="ClusteringBase{T}.Labels"/>. The center of a cluster with one row is that row.</para>
+/// is saved with <see cref="AiDotNet.Models.Options.ModelSaveOptions.IncludeTrainingData"/>. Of a row that the rule for
+/// new rows would move to another cluster, the file has a hash, which tells whether a guessed row was a training row. The center of a cluster with one row is that row.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -497,23 +497,17 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
             : ClusteringTensorOps.ClusterMeans(x, ClusteringTensorOps.FromIntArray<T>(labels), NumClusters, out _);
     }
 
+    /// <inheritdoc/>
+    private protected override Func<Matrix<T>, int[]>? RuleForNewRows => NearestCenterRule(null);
+
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
 
-        if (ClusterCenters is null || NumClusters == 0)
-        {
-            return new Vector<T>(x.Rows);
-        }
-
         // Training rows keep the consensus labels (the co-association votes, not a nearest-center rule, put them
-        // there); any other row joins the nearest center by squared Euclidean distance (first on ties)
-        var centers = ClusterCenters.Rows == NumClusters
-            ? ClusterCenters
-            : ClusterCenters.GetSubMatrix(0, 0, NumClusters, ClusterCenters.Columns);
-        return PredictKeepingTrainingLabels(x,
-            rows => ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(rows, centers)));
+        // there); any other row joins the nearest center (first on ties)
+        return RuleForNewRows is { } rule ? PredictKeepingTrainingLabels(x, rule) : new Vector<T>(x.Rows);
     }
 
     /// <inheritdoc />

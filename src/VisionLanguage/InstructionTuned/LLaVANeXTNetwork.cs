@@ -41,7 +41,7 @@ internal sealed class LLaVANeXTNetwork<T> : ILayerAliasOwner<T>
         layers.Add(RowEnd);
         Llm = new LlamaNetwork<T>(engine, layers, new LlamaConfiguration
         {
-            VocabSize = options.VocabSize, Hidden = options.DecoderDim, Layers = options.NumDecoderLayers, Heads = options.DecoderNumHeads,
+            VocabSize = options.VocabSize, Hidden = options.DecoderDim, Layers = options.NumDecoderLayers, Heads = options.NumHeads,
             KeyValueHeads = options.DecoderNumKeyValueHeads, Intermediate = options.DecoderFfnDim, RopeTheta = options.RoPETheta,
             RmsEpsilon = 1e-5, AttentionDropout = options.DropoutRate,
         });
