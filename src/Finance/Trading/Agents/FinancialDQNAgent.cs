@@ -449,12 +449,9 @@ public partial class FinancialDQNAgent<T> : TradingAgentBase<T>, IGradientComput
     /// </remarks>
     private void CompleteGradientUpdate()
     {
-        if (_updateCount < int.MaxValue)
-        {
-            _updateCount++;
-        }
-
         int targetUpdateFrequency = Math.Max(1, TradingOptions.TargetUpdateFrequency);
+        // Past the end of int the count goes back by whole intervals, so the targets keep their schedule.
+        _updateCount = _updateCount < int.MaxValue ? _updateCount + 1 : int.MaxValue - targetUpdateFrequency + 1;
         if (_updateCount % targetUpdateFrequency == 0)
         {
             UpdateTargetNetwork();

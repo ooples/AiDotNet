@@ -196,7 +196,7 @@ public partial class InfoGAN<T> : ImageGeneratorModelLayoutBase<T>
     private static NeuralNetworkBase<T> CreateBackboneForArchitecture(NeuralNetworkArchitecture<T> arch)
     {
         if (arch.InputType == InputType.TwoDimensional || arch.InputType == InputType.ThreeDimensional)
-            return new ConvolutionalNeuralNetwork<T>(arch);
+            return new ConvolutionalNeuralNetwork<T>(arch, lossFunction: NeuralNetworkHelper<T>.GetRawScoreLoss(arch));
         return new FeedForwardNeuralNetwork<T>(arch);
     }
 

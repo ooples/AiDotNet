@@ -273,6 +273,12 @@ public partial class DecisionTreeClassifier<T> : ProbabilisticClassifierBase<T>,
 
     private void RouteRows(DecisionNode<T> node, Tensor<T> x, Tensor<int> rows, List<Tensor<T>> blocks, List<Tensor<int>> positions)
     {
+        if (!DeepRecursion.HasRoom())
+        {
+            DeepRecursion.OnNewStack(() => RouteRows(node, x, rows, blocks, positions));
+            return;
+        }
+
         if (rows.Length == 0) return;
         var engine = AiDotNetEngine.Current;
         if (node.IsLeaf)
@@ -319,6 +325,8 @@ public partial class DecisionTreeClassifier<T> : ProbabilisticClassifierBase<T>,
     /// </summary>
     private int CalculateActualDepth(DecisionNode<T>? node)
     {
+        if (!DeepRecursion.HasRoom()) return DeepRecursion.OnNewStack(() => CalculateActualDepth(node));
+
         if (node == null || node.IsLeaf)
             return 0;
 
@@ -330,6 +338,8 @@ public partial class DecisionTreeClassifier<T> : ProbabilisticClassifierBase<T>,
     /// </summary>
     private int CountLeaves(DecisionNode<T>? node)
     {
+        if (!DeepRecursion.HasRoom()) return DeepRecursion.OnNewStack(() => CountLeaves(node));
+
         if (node == null)
             return 0;
         if (node.IsLeaf)
@@ -342,6 +352,8 @@ public partial class DecisionTreeClassifier<T> : ProbabilisticClassifierBase<T>,
     /// </summary>
     private int CountNodes(DecisionNode<T>? node)
     {
+        if (!DeepRecursion.HasRoom()) return DeepRecursion.OnNewStack(() => CountNodes(node));
+
         if (node == null)
             return 0;
         return 1 + CountNodes(node.Left) + CountNodes(node.Right);
@@ -352,6 +364,8 @@ public partial class DecisionTreeClassifier<T> : ProbabilisticClassifierBase<T>,
     /// </summary>
     private DecisionNode<T> CloneNode(DecisionNode<T> node)
     {
+        if (!DeepRecursion.HasRoom()) return DeepRecursion.OnNewStack(() => CloneNode(node));
+
         var cloned = new DecisionNode<T>
         {
             IsLeaf = node.IsLeaf,

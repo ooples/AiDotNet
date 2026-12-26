@@ -822,7 +822,7 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
         }
 
         // A caller may have explicitly materialized the shape-only manifest before execution.
-        // Preserve DenseLayer's documented adaptive-width behavior in that case.
+        // The first input still decides the width then, unless the weights were given.
         if (_weights.Shape[0] != inputSize)
             EnsureWeightShapeForInput(inputSize);
     }
@@ -1466,7 +1466,7 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
         int actualInputSize = input.Shape[^1]; // Last dimension
         int expectedInputSize = _weights.Shape[0]; // Weights are [inputSize, outputSize]
 
-        // Dynamic input size adaptation: resize weights if input size doesn't match
+        // Weights drawn for a declared width and not used yet are sized for the first input; used ones refuse another width
         if (actualInputSize != expectedInputSize)
         {
             EnsureWeightShapeForInput(actualInputSize);
@@ -1660,13 +1660,14 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
         };
     }
 
+    /// <summary>
+    /// Sizes weights that nothing has used yet for the input that arrived, keeping the rows both widths have.
+    /// </summary>
+    /// <exception cref="Exceptions.TensorShapeMismatchException">The weights are in use and are for another width.</exception>
     private void EnsureWeightShapeForInput(int actualInputSize)
     {
         // Weights are [inputSize, outputSize]
-        if (_weights.Shape[0] == actualInputSize)
-        {
-            return;
-        }
+        if (!MustBuildForWidth(built: true, _weights.Shape[0], actualInputSize)) return;
 
         int existingInputSize = _weights.Shape[0];
         int outputSize = _weights.Shape[1];

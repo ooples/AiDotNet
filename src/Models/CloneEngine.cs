@@ -288,6 +288,8 @@ public static partial class CloneEngine
     internal static void RebindSourceBoundOptimizers(object source, object clone)
     {
         const BindingFlags Flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+        // Two fields that hold one optimizer in the source hold one in the copy.
+        var rebuilt = new Dictionary<object, object>(Helpers.TensorReferenceComparer<object>.Instance);
         for (var current = clone.GetType(); current is not null && current != typeof(object); current = current.BaseType)
         {
             foreach (var field in current.GetFields(Flags))
@@ -295,11 +297,21 @@ public static partial class CloneEngine
                 object? value = field.GetValue(clone);
                 if (value is null || !IsOptimizer(value.GetType())) continue;
                 var modelProperty = value.GetType().GetProperty("Model", BindingFlags.Instance | BindingFlags.Public);
-                if (modelProperty is null || !ReferenceEquals(modelProperty.GetValue(value), source)) continue;
-                field.SetValue(clone, RebuildOptimizer(value, clone));
+                if (modelProperty is null) continue;
+                // An optimizer made before the model, to be given to its constructor, names no model. The copy then holds
+                // the very object the source trains with. A copy that is no model (options that carry an optimizer) keeps it.
+                object? owner = modelProperty.GetValue(value);
+                if (!ReferenceEquals(owner, source) && !(owner is null && ReferenceEquals(field.GetValue(source), value) && TakesAsModel(value.GetType(), clone))) continue;
+                if (!rebuilt.TryGetValue(value, out var own)) rebuilt[value] = own = RebuildOptimizer(value, clone);
+                field.SetValue(clone, own);
             }
         }
     }
+
+    private static bool TakesAsModel(Type optimizer, object candidate)
+        => optimizer.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+            .Any(constructor => constructor.GetParameters() is { Length: > 0 } parameters
+                && parameters[0].ParameterType.IsInstanceOfType(candidate));
 
     /// <summary>
     /// Whether a constructor argument read off <paramref name="source"/> is the optimizer its constructor built.

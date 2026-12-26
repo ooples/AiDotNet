@@ -22,6 +22,15 @@ public class DenseLayerRegistrationSwapTests
     private static DenseLayer<double> MakeLayer(int outputSize = 3)
         => new(outputSize, (IActivationFunction<double>)new ReLUActivation<double>());
 
+    /// <summary>A layer with weights for a declared width that it has not used: only such weights may still be resized.</summary>
+    private static DenseLayer<double> Unused(int width)
+    {
+        var layer = MakeLayer();
+        layer.ResolveShapesOnly([2, width]);
+        Assert.Equal(width, layer.GetTrainableParameters().First(p => p.Shape.Length == 2).Shape[0]);
+        return layer;
+    }
+
     /// <summary>Reads the private _registeredTensors list that backs engine persistence.</summary>
     private static Tensor<double>[] RegisteredTensors(DenseLayer<double> layer)
     {
@@ -35,8 +44,7 @@ public class DenseLayerRegistrationSwapTests
     [Fact]
     public void AfterResize_TrainableSurfaceAndEngineRegistrationBothTrackTheLiveTensor()
     {
-        var layer = MakeLayer();
-        layer.Forward(new Tensor<double>([2, 4]));
+        var layer = Unused(width: 4);
 
         var beforeTrainable = layer.GetTrainableParameters().First(p => p.Shape.Length == 2);
         var beforeRegistered = RegisteredTensors(layer).First(p => p.Shape.Length == 2);
@@ -77,8 +85,7 @@ public class DenseLayerRegistrationSwapTests
     [Fact]
     public void AfterResize_RegistrationOrderStillMatchesTrainableOrder()
     {
-        var layer = MakeLayer(outputSize: 3);
-        layer.Forward(new Tensor<double>([2, 4]));
+        var layer = Unused(width: 4);
         layer.Forward(new Tensor<double>([2, 7]));   // triggers the resize
 
         var trainable = layer.GetTrainableParameters();
@@ -96,17 +103,17 @@ public class DenseLayerRegistrationSwapTests
                 "index, so a clone would receive them transposed.");
     }
 
-    /// <summary>Repeated width changes must not leave dead tensors registered.</summary>
+    /// <summary>A width change, and the ones refused after it, must not leave dead tensors registered.</summary>
     [Fact]
     public void RepeatedResizes_DoNotAccumulateRegistrations()
     {
-        var layer = MakeLayer(outputSize: 3);
-        layer.Forward(new Tensor<double>([2, 4]));
-        foreach (int width in new[] { 6, 9, 5, 11 })
-            layer.Forward(new Tensor<double>([2, width]));
+        var layer = Unused(width: 4);
+        layer.Forward(new Tensor<double>([2, 11]));
+        foreach (int width in new[] { 6, 9, 5, 12 })
+            Assert.Throws<AiDotNet.Exceptions.TensorShapeMismatchException>(() => layer.Forward(new Tensor<double>([2, width])));
 
         var registered = RegisteredTensors(layer);
-        _out.WriteLine("registered after 4 resizes: " +
+        _out.WriteLine("registered after the resize: " +
             string.Join(", ", registered.Select(t => $"[{string.Join(",", t.Shape)}]")));
 
         Assert.Equal(2, registered.Length);   // exactly one weights + one biases

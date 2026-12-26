@@ -790,21 +790,18 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
 
     /// <summary>
     /// The seed of per-step draw <paramref name="counter"/>: <see cref="StochasticFallbackSeed"/> (else
-    /// <see cref="RandomSeed"/>) mixed with the counter, then with <see cref="StochasticStream"/> when it is
-    /// not 0, so stream 0 draws exactly the masks a single process does. Null when neither seed is set.
+    /// <see cref="RandomSeed"/>) mixed with the counter and <see cref="StochasticStream"/>. Stream 0 draws exactly
+    /// the masks a single process does. Null when neither seed is set.
     /// </summary>
     private protected int? StochasticDrawSeed(ulong counter)
     {
         if ((StochasticFallbackSeed ?? RandomSeed) is not int seed) return null;
-        uint mixed = unchecked(((uint)seed * 2654435761u) ^ (uint)counter);
-        if (StochasticStream != 0)
-        {
-            uint h = unchecked(mixed ^ ((uint)StochasticStream * 0x9E3779B9u));
-            h = unchecked((h ^ (h >> 16)) * 0x85EBCA6Bu);
-            h = unchecked((h ^ (h >> 13)) * 0xC2B2AE35u);
-            mixed = h ^ (h >> 16);
-        }
-        return unchecked((int)mixed);
+        // Seeds that differ in a few low bits give a random generator draws that resemble each other: successive dropout
+        // masks kept mostly the same units. So every bit of the counter is spread over the whole seed.
+        uint h = unchecked(((uint)seed * 2654435761u) ^ (uint)counter ^ ((uint)StochasticStream * 0x9E3779B9u));
+        h = unchecked((h ^ (h >> 16)) * 0x85EBCA6Bu);
+        h = unchecked((h ^ (h >> 13)) * 0xC2B2AE35u);
+        return unchecked((int)(h ^ (h >> 16)));
     }
 
     internal void AssignModelSeed(int? seed)
@@ -5250,7 +5247,8 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         if (builtWidth == width) return false;
         if (!WeightsInUse) return true;
         throw new Exceptions.TensorShapeMismatchException(
-            new[] { builtWidth }, new[] { width }, GetType().Name, "input features of a layer whose weights are in use");
+            new[] { builtWidth }, new[] { width }, GetType().Name,
+            $"the forward pass (its weights are in use and read {builtWidth} input columns, but this input has {width})");
     }
 
     internal bool RequiresForwardInputValidation
@@ -9091,6 +9089,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             }
 
             TryApplyPendingParameterRestore();
+            WeightsInUse = true;
             return;
         }
 
@@ -9291,7 +9290,8 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             subLayer.SetParameters(slice);
         }
 
-        // Bumped per layer, as it was when each child went through its own SetParameters.
+        // Bumped and marked per layer, as it was when each child went through its own SetParameters.
+        WeightsInUse = true;
         InvalidateDerivedParameterCaches();
         BumpParameterEpoch();
         return offset;
