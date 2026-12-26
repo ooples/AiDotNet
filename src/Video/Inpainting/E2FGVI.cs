@@ -5,6 +5,7 @@ using AiDotNet.Helpers;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Video.Options;
 
@@ -424,19 +425,21 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
         }
     }
 
-    private (Tensor<T> Forward, Tensor<T> Backward) EstimateBidirectionalFlow(Tensor<T> frame1, Tensor<T> frame2)
+    private Tensor<T> RunFlowNetwork(Tensor<T> frame1, Tensor<T> frame2)
     {
-        var concat = ConcatenateChannels(frame1, frame2);
-
-        // Process through flow network
-        var features = concat;
+        var features = ConcatenateChannels(frame1, frame2);
         foreach (var layer in _flowNet)
         {
             features = layer.Forward(features);
             features = ApplyReLU(features);
         }
 
-        var flowOutput = _flowHead.Forward(features);
+        return _flowHead.Forward(features);
+    }
+
+    private (Tensor<T> Forward, Tensor<T> Backward) EstimateBidirectionalFlow(Tensor<T> frame1, Tensor<T> frame2)
+    {
+        var flowOutput = RunFlowNetwork(frame1, frame2);
 
         // Split into forward and backward flows
         int batchSize = flowOutput.Shape[0];
@@ -594,7 +597,8 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
         var m = MaskPlane(mask, batchSize, channels, height, width);
         var inpaintedRegion = Engine.TensorNarrow(Engine.TensorNarrow(Engine.TensorNarrow(
             Engine.TensorNarrow(inpainted, 0, 0, batchSize), 1, 0, channels), 2, 0, height), 3, 0, width);
-        return Engine.TensorAdd(original, Engine.TensorMultiply(m, Engine.TensorSubtract(inpaintedRegion, original)));
+        var known = Engine.TensorSubtract(Engine.TensorOnesLike(m), m);
+        return Engine.TensorAdd(Engine.TensorMultiply(original, known), Engine.TensorMultiply(inpaintedRegion, m));
     }
 
     /// <summary>
@@ -743,6 +747,15 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
     protected override void ResolveLazyLayerShapes()
     {
         base.ResolveLazyLayerShapes();
+        // Its first layer reads two frames side by side and the next ones features, not a frame with its mask. Resolved from
+        // the shape below, the flow network refused every clip after the weights had been read, saved or copied.
+        if (_flowNet.Any(layer => !layer.IsShapeResolved))
+        {
+            using var noGrad = new NoGradScope<T>();
+            _ = RunFlowNetwork(new Tensor<T>([1, _channels, 32, 32]), new Tensor<T>([1, _channels, 32, 32]));
+            foreach (var layer in _flowNet.Append(_flowHead)) layer.RelaxPropagatedSpatialAxes();
+        }
+
         // The custom flow branch is not traversed by PredictCore, but its lazy
         // convolution weights are still serialized. Materialize any remaining
         // layers so clone/round-trip preserves the complete parameter graph.
