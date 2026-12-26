@@ -302,7 +302,9 @@ public partial class SpyNetLayer<T> : LayerBase<T>, IShapeContract
             new[] { NumOps.FromDouble(0.485), NumOps.FromDouble(0.456), NumOps.FromDouble(0.406) }));
         var perDeviation = new Tensor<T>(shape, new Vector<T>(
             new[] { NumOps.FromDouble(1 / 0.229), NumOps.FromDouble(1 / 0.224), NumOps.FromDouble(1 / 0.225) }));
-        return Engine.TensorBroadcastMultiply(Engine.TensorBroadcastSubtract(frame, mean), perDeviation);
+        int[] full = frame.Shape.ToArray();
+        return Engine.TensorMultiply(
+            Engine.TensorSubtract(frame, Engine.TensorBroadcastTo(mean, full)), Engine.TensorBroadcastTo(perDeviation, full));
     }
 
     private Tensor<T> EstimateFlow(Tensor<T> frame1, Tensor<T> frame2, bool hasBatch)
