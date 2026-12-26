@@ -237,6 +237,27 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
         return 10.0 * Math.Log10(1.0 / mse);
     }
 
+    /// <summary>The frames <c>[N, C, H, W]</c> with their hole masks <c>[N, 1, H, W]</c> as one more channel.</summary>
+    /// <remarks>
+    /// The encoder takes its input depth from the first call, so a mask with more channels would shape the weights for an
+    /// input that no later call has.
+    /// </remarks>
+    private protected Tensor<T> ConcatFramesAndMasks(Tensor<T> frames, Tensor<T> masks)
+    {
+        if (frames.Rank != 4)
+            throw new ArgumentException($"Frames must be rank 4 [N, C, H, W], got rank {frames.Rank}.", nameof(frames));
+        if (masks.Rank != 4)
+            throw new ArgumentException($"Masks must be rank 4 [N, 1, H, W], got rank {masks.Rank}.", nameof(masks));
+        if (masks.Shape[1] != 1)
+            throw new ArgumentException($"Masks must have exactly 1 channel, got {masks.Shape[1]}.", nameof(masks));
+        if (masks.Shape[0] != frames.Shape[0] || masks.Shape[2] != frames.Shape[2] || masks.Shape[3] != frames.Shape[3])
+            throw new ArgumentException(
+                $"Masks must match the frames in count, height and width. Frames: [{string.Join(",", frames.Shape.ToArray())}], "
+                + $"Masks: [{string.Join(",", masks.Shape.ToArray())}].", nameof(masks));
+        // Through the engine: a host copy is a constant to compiled training, which then repeats the first clip and mask.
+        return Engine.TensorConcatenate(new[] { frames, masks }, 1);
+    }
+
     // Resolve the same seed as the network's layers, including options and builder seeds.
     // Keep the stream across steps so reproducible training still draws a new mask each time.
     private Random? _trainingMaskRng;

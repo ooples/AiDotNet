@@ -189,25 +189,6 @@ public partial class AVID<T> : VideoInpaintingBase<T>
     /// <inheritdoc/>
 
 
-    /// <inheritdoc/>
-
-
-    private Tensor<T> ConcatFramesAndMasks(Tensor<T> frames, Tensor<T> masks)
-    {
-        if (frames.Rank != 4)
-            throw new ArgumentException($"Frames must be rank 4 [N, C, H, W], got rank {frames.Rank}.", nameof(frames));
-        if (masks.Rank != 4)
-            throw new ArgumentException($"Masks must be rank 4 [N, 1, H, W], got rank {masks.Rank}.", nameof(masks));
-        int n = frames.Shape[0];
-        int c = frames.Shape[1];
-        int h = frames.Shape[2];
-        int w = frames.Shape[3];
-        if (masks.Shape[0] != n || masks.Shape[2] != h || masks.Shape[3] != w)
-            throw new ArgumentException($"Masks spatial dimensions must match frames. Frames: [{n},{c},{h},{w}], Masks: [{masks.Shape[0]},{masks.Shape[1]},{masks.Shape[2]},{masks.Shape[3]}].", nameof(masks));
-        // Through the engine: a host copy is a constant to compiled training, which then repeats the first clip and mask.
-        return Engine.TensorConcatenate(new[] { frames, masks }, 1);
-    }
-
     private void ThrowIfDisposed()
     {
         if (_disposed) throw new ObjectDisposedException(GetType().FullName ?? nameof(AVID<T>));
