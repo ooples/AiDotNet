@@ -1288,3 +1288,152 @@ public sealed class SacTargetUpdateIntervalTests
         Assert.Equal(new[] { true, false, false, true, false, false }, Moves(agent));
     }
 }
+
+/// <summary>
+/// Copying or saving options must not turn a default into the caller's choice. Every options type of the library is
+/// checked by comparing all plain fields, so a new option that records whether it was set is covered without a list.
+/// </summary>
+public sealed class RecordedChoicesTests
+{
+    private const BindingFlags All = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACopy_KnowsWhichSettingsWereChosen(bool chosen)
+        => CheckEveryOptionsType(chosen, options => CloneEngine.CopyConfiguration(options));
+
+    [Fact]
+    public void ASavedConstruction_KeepsDefaultsUnchosen()
+        => CheckEveryOptionsType(chosen: false, options =>
+        {
+            using var stream = new System.IO.MemoryStream();
+            using var writer = new System.IO.BinaryWriter(stream);
+            Method("WriteSavedValue").Invoke(null, new object?[] { writer, options });
+            writer.Flush();
+            stream.Position = 0;
+            using var reader = new System.IO.BinaryReader(stream);
+            object? saved = Method("ReadSavedValue").Invoke(null, new object?[] { reader, 0 });
+            return Method("RestoreOptions").Invoke(null, new object?[] { saved, options.GetType(), "options" })!;
+        });
+
+    [Fact]
+    public void ModelState_KeepsDefaultsUnchosen()
+        => CheckEveryOptionsType(chosen: false, options =>
+        {
+            object loaded = Activator.CreateInstance(options.GetType())!;
+            using var stream = new System.IO.MemoryStream();
+            using var writer = new System.IO.BinaryWriter(stream);
+            StateOf(options).WriteAll(writer);
+            writer.Flush();
+            stream.Position = 0;
+            using var reader = new System.IO.BinaryReader(stream);
+            StateOf(loaded).ReadAll(reader);
+            return loaded;
+        });
+
+    private static ModelStateRegistry<double> StateOf(object options)
+    {
+        var state = new ModelStateRegistry<double>();
+        state.DeclareOptions("options", () => options);
+        return state;
+    }
+
+    private static MethodInfo Method(string name) => typeof(CloneEngine).GetMethod(name, All)!;
+
+    private static void CheckEveryOptionsType(bool chosen, Func<object, object> copy)
+    {
+        int compared = 0;
+        var wrong = new List<string>();
+        foreach (var type in OptionsTypes())
+        {
+            object source;
+            try
+            {
+                source = Activator.CreateInstance(type)!;
+            }
+            catch (TargetInvocationException)
+            {
+                continue;
+            }
+
+            if (chosen) ChooseEverySetting(source);
+            object result;
+            try
+            {
+                result = copy(source);
+            }
+            catch (Exception ex) when ((ex is TargetInvocationException ? ex.InnerException : ex) is InvalidOperationException or ArgumentException)
+            {
+                // Some options have to be given a size, or hold what a file cannot, before they can be copied at all.
+                continue;
+            }
+
+            compared++;
+            wrong.AddRange(PlainFields(type)
+                .Where(field => !Equals(field.GetValue(source), field.GetValue(result)))
+                .Select(field => $"{type.Name}: {field.Name} is {field.GetValue(result) ?? "null"} instead of {field.GetValue(source) ?? "null"}"));
+        }
+
+        Assert.True(compared > 1200, $"Only {compared} options types were compared.");
+        Assert.True(wrong.Count == 0, $"{wrong.Count} differences:\n{string.Join("\n", wrong.Take(40))}");
+    }
+
+    private static void ChooseEverySetting(object options)
+    {
+        foreach (var property in options.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public))
+        {
+            if (property.SetMethod is not { IsPublic: true } || property.GetMethod is null || property.GetIndexParameters().Length != 0) continue;
+            try
+            {
+                property.SetValue(options, property.GetValue(options));
+            }
+            catch (TargetInvocationException)
+            {
+                // The default of a size that has to be given is not a value its setter takes.
+            }
+        }
+    }
+
+    private static IEnumerable<Type> OptionsTypes()
+    {
+        foreach (var type in typeof(ModelOptions).Assembly.GetTypes())
+        {
+            if (type.IsAbstract || !typeof(ModelOptions).IsAssignableFrom(type)) continue;
+            Type? closed = type;
+            if (type.IsGenericTypeDefinition)
+            {
+                try
+                {
+                    closed = type.GetGenericArguments().Length switch
+                    {
+                        1 => type.MakeGenericType(typeof(double)),
+                        3 => type.MakeGenericType(typeof(double), typeof(Matrix<double>), typeof(Vector<double>)),
+                        _ => null,
+                    };
+                }
+                catch (ArgumentException)
+                {
+                    continue;
+                }
+            }
+
+            if (closed?.GetConstructor(Type.EmptyTypes) is not null) yield return closed;
+        }
+    }
+
+    /// <summary>All fields with one plain value, except whose the cache is: a copy shares its source's cache.</summary>
+    private static IEnumerable<FieldInfo> PlainFields(Type type)
+    {
+        for (Type? current = type; current is not null && current != typeof(object); current = current.BaseType)
+        {
+            foreach (var field in current.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+            {
+                var bare = Nullable.GetUnderlyingType(field.FieldType) ?? field.FieldType;
+                if ((bare.IsPrimitive || bare.IsEnum || bare == typeof(string) || bare == typeof(decimal))
+                    && field.Name.IndexOf("ModelCacheSuppliedByCaller", StringComparison.Ordinal) < 0)
+                    yield return field;
+            }
+        }
+    }
+}

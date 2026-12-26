@@ -259,8 +259,7 @@ public static partial class CloneEngine
         }
 
         Assign(type, clone, pending);
-        CopyMaxGradNormOrigin(source, clone);
-        if (clone is IConfigurationCopyCompletion completion) completion.CompleteConfigurationCopy(source);
+        CompleteRestoredOptions(source, clone);
         RebindSourceBoundOptimizers(source, clone);
         return clone;
     }
@@ -452,26 +451,131 @@ public static partial class CloneEngine
     private static void CompleteRestoredOptions(object source, object destination)
     {
         CopyMaxGradNormOrigin(source, destination);
+        CopyChoices(source, destination);
         if (destination is IConfigurationCopyCompletion completion) completion.CompleteConfigurationCopy(source);
     }
 
     /// <summary>
-    /// Runs <paramref name="assign"/>, which gives <paramref name="options"/> saved or copied settings. The setter of the
-    /// gradient-norm bound takes every assignment for a choice; giving an untouched bound the value it already has is
-    /// none, and counting it as one would clip a supplied optimizer's looser steps.
+    /// Runs <paramref name="assign"/>, which gives <paramref name="options"/> saved or copied settings. A setter that
+    /// records a choice takes every assignment for one, but giving an untouched setting the value it has anyway is none.
+    /// Counting it as one would, for example, clip a supplied optimizer's looser steps.
     /// </summary>
     internal static void AssignSettings(object options, Action assign)
     {
-        if (options is not Options.NeuralNetworkOptions { MaxGradNormWasSet: false } network)
+        var untouched = ChoicesOf(options.GetType()).Where(choice => choice.IsUntouched(options))
+            .Select(choice => (Choice: choice, Before: choice.Property.GetValue(options))).ToList();
+        assign();
+        foreach (var (choice, before) in untouched) choice.ForgetUnlessNeeded(options, before);
+    }
+
+    /// <summary>Takes from the source which settings were chosen; assigning them to the copy marked them all.</summary>
+    private static void CopyChoices(object source, object copy)
+    {
+        if (source.GetType() != copy.GetType()) return;
+        foreach (var choice in ChoicesOf(copy.GetType()))
         {
-            assign();
-            return;
+            foreach (var (field, _) in choice.Marks) field.SetValue(copy, field.GetValue(source));
+        }
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, IReadOnlyList<RecordedChoice>> s_choices = new();
+
+    /// <summary>The settings of an options type whose setters record that they were called.</summary>
+    /// <remarks>
+    /// They are found by giving each setting of new options the value it already has: a plain setting does not change
+    /// then, and one that records the choice does. A new option of this kind is covered without being listed.
+    /// </remarks>
+    private static IReadOnlyList<RecordedChoice> ChoicesOf(Type type)
+        => typeof(ModelOptions).IsAssignableFrom(type) ? s_choices.GetOrAdd(type, FindChoices) : Array.Empty<RecordedChoice>();
+
+    private static IReadOnlyList<RecordedChoice> FindChoices(Type type)
+    {
+        var choices = new List<RecordedChoice>();
+        object options = NewOptions(type);
+        var fields = InstanceFields(type).Where(field => !field.IsInitOnly && !IsCacheOwnership(field) && IsSingleValue(field.FieldType)).ToList();
+        foreach (var entry in CloneRegistry.GetPlan(type).Entries)
+        {
+            var before = fields.Select(field => field.GetValue(options)).ToList();
+            try
+            {
+                entry.Property.SetValue(options, entry.Property.GetValue(options));
+            }
+            catch (TargetInvocationException)
+            {
+                // New options can hold a value their setter rejects, such as a size that has to be given.
+                continue;
+            }
+
+            var marks = fields.Select((field, i) => (Field: field, Untouched: before[i]))
+                .Where(mark => !Equals(mark.Field.GetValue(options), mark.Untouched)).ToList();
+            if (marks.Count > 0) choices.Add(new RecordedChoice(entry.Property, marks));
         }
 
-        var bound = network.GetType().GetProperty(nameof(Options.ModelHyperparameterOptions.MaxGradNorm));
-        object? before = bound?.GetValue(network);
-        assign();
-        if (Equals(before, bound?.GetValue(network))) network.MaxGradNormWasSet = false;
+        return choices;
+    }
+
+    private static object NewOptions(Type type)
+    {
+        try
+        {
+            if (CreateWithDefaults(type) is { } options) return options;
+        }
+        catch (TargetInvocationException)
+        {
+            // This constructor rejects its own defaults: an instance without values also has nothing chosen.
+        }
+
+#if NETFRAMEWORK
+        return System.Runtime.Serialization.FormatterServices.GetUninitializedObject(type);
+#else
+        return System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type);
+#endif
+    }
+
+    /// <summary>
+    /// A copy shares its source's cache, so neither of the two may empty it as its own: this mark stays as the setter
+    /// left it.
+    /// </summary>
+    private static bool IsCacheOwnership(FieldInfo field)
+        => field.Name.IndexOf(nameof(Options.OptimizationAlgorithmOptions<double, double, double>.ModelCacheSuppliedByCaller), StringComparison.Ordinal) >= 0;
+
+    private static bool IsSingleValue(Type type)
+    {
+        var bare = Nullable.GetUnderlyingType(type) ?? type;
+        return bare.IsPrimitive || bare.IsEnum || bare == typeof(string) || bare == typeof(decimal);
+    }
+
+    /// <summary>A setting whose setter records that it was called, and the fields that record it.</summary>
+    private sealed class RecordedChoice
+    {
+        internal RecordedChoice(PropertyInfo property, IReadOnlyList<(FieldInfo Field, object? Untouched)> marks)
+        {
+            Property = property;
+            Marks = marks;
+            // A field that is null until the setting is chosen holds the chosen value itself.
+            _marksHoldTheValue = marks.Any(mark => mark.Untouched is null
+                && (Nullable.GetUnderlyingType(mark.Field.FieldType) ?? mark.Field.FieldType)
+                    == (Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType));
+        }
+
+        private readonly bool _marksHoldTheValue;
+
+        internal PropertyInfo Property { get; }
+
+        internal IReadOnlyList<(FieldInfo Field, object? Untouched)> Marks { get; }
+
+        internal bool IsUntouched(object options) => Marks.All(mark => Equals(mark.Field.GetValue(options), mark.Untouched));
+
+        /// <summary>Makes the setting untouched again if it then still has the value that was assigned.</summary>
+        internal void ForgetUnlessNeeded(object options, object? before)
+        {
+            object? assigned = Property.GetValue(options);
+            if (!_marksHoldTheValue && !Equals(assigned, before)) return;
+            var marked = Marks.Select(mark => mark.Field.GetValue(options)).ToList();
+            foreach (var (field, untouched) in Marks) field.SetValue(options, untouched);
+            if (Equals(Property.GetValue(options), assigned)) return;
+            for (int i = 0; i < marked.Count; i++) Marks[i].Field.SetValue(options, marked[i]);
+        }
     }
 
     /// <summary>
