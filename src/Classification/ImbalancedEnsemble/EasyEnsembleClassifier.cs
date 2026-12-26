@@ -310,7 +310,7 @@ public partial class EasyEnsembleClassifier<T> : ClassifierBase<T>
                 LearningRate = _learningRate,
                 Seed = _random.Next(),
             });
-            adaBoost.Train(subX, subY);
+            adaBoost.Train(subX, subY, _maxDepth);
             _members.Add(adaBoost);
         }
     }
