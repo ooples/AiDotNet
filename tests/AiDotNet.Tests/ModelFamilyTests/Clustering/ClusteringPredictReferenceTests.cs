@@ -63,8 +63,8 @@ public class ClusteringPredictReferenceTests
     }
 
     /// <summary>
-    /// #2823: with default options on the raw Seeds rows, affinity propagation keeps all 12 exemplars scikit-learn
-    /// finds (it reported 8 after an undocumented merge); #2825: new points go to the nearest exemplar.
+    /// #2823: with default options on the raw Seeds rows, affinity propagation keeps all 11 exemplars scikit-learn
+    /// finds (it once merged some, and once standardized the rows); #2825: new points go to the nearest exemplar.
     /// </summary>
     [Fact(Timeout = 120000)]
     public async Task AffinityPropagation_DefaultOptions_KeepEveryExemplar()
@@ -72,7 +72,7 @@ public class ClusteringPredictReferenceTests
         await Task.Yield();
         var model = new AffinityPropagation<double>();
         AssertPredictMatchesReference("AffinityPropagation.Defaults", model);
-        Assert.Equal(12, model.NumClusters);
+        Assert.Equal(11, model.NumClusters);
         var exemplars = ((JArray)Case("AffinityPropagation.Defaults")["exemplars"]!).Select(v => (int)v).ToArray();
         Assert.Equal(exemplars.OrderBy(i => i), model.ExemplarIndices!.OrderBy(i => i));
     }

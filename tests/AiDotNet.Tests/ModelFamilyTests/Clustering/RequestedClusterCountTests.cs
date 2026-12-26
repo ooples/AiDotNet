@@ -227,13 +227,13 @@ public class RequestedClusterCountTests
         Assert.Equal(1, eight.NumClusters);
     }
 
-    // A refit that finds no cluster must not keep the previous fit's centers. With MaxEpsilon = 0.01 (standardized
-    // units) the three tight groups are clusters, but evenly spaced rows are all unreachable from each other, so
+    // A refit that finds no cluster must not keep the previous fit's centers. With MaxEpsilon = 0.5
+    // the three tight groups are clusters, but evenly spaced rows are all unreachable from each other, so
     // every row is noise, as in scikit-learn.
     [Fact]
     public void Optics_RefitWithNoCluster_ClearsTheCenters()
     {
-        var optics = new OPTICS<double>(new OPTICSOptions<double> { MinSamples = 3, MaxEpsilon = 0.01 });
+        var optics = new OPTICS<double>(new OPTICSOptions<double> { MinSamples = 3, MaxEpsilon = 0.5 });
         var grouped = ThreeGroupsOfFour();
         optics.Train(grouped, new Vector<double>(grouped.Rows));
         Assert.Equal(3, optics.NumClusters);

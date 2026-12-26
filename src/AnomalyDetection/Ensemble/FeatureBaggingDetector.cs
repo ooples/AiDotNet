@@ -99,7 +99,8 @@ public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
     /// <param name="nEstimators">Number of base detectors. Default is 10.</param>
     /// <param name="maxFeatures">
     /// Largest share of the features a detector gets. Each draws its own number of features between half of them and this
-    /// share; a share of 0.5 or less is the size of every subset. Default is 1.0, as in PyOD.
+    /// share, and never all of them; a share of 0.5 or less is the size of every subset. Default is 1.0: between d/2 and d-1 of d
+    /// features, as in Lazarevic and Kumar (2005).
     /// </param>
     /// <param name="combination">Method for combining scores. Default is Average.</param>
     /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
@@ -132,7 +133,7 @@ public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
         ValidateInput(X);
 
         int nFeatures = X.Columns;
-        int largest = Math.Max(1, (int)(nFeatures * _maxFeatures));
+        int largest = Math.Max(1, Math.Min(nFeatures - 1, (int)(nFeatures * _maxFeatures)));
         int smallest = Math.Min(largest, Math.Max(1, nFeatures / 2));
 
         // Create base detectors and feature subsets
