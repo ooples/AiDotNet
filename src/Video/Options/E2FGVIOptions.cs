@@ -27,6 +27,17 @@ public class E2FGVIOptions : VideoHyperparameterOptions
         NumFeatures = 128;
     }
 
+    /// <summary>
+    /// The pretrained SPyNet that the flow completion loss compares with, or null to train without that loss.
+    /// </summary>
+    /// <remarks>
+    /// <para>The release trains with <c>spynet_20210409-c6c1bd09.pth</c>, published at
+    /// <c>https://download.openmmlab.com/mmediting/restorers/basicvsr/spynet_20210409-c6c1bd09.pth</c>. The file is read at the
+    /// first training step; nothing is downloaded. Saved models carry its weights along.</para>
+    /// <para><b>For Beginners:</b> This network already knows how things move between two frames. With it, the model learns
+    /// to fill in motion inside a hole as well as pixels. Download the file and give its path here.</para>
+    /// </remarks>
+    public string? FlowTeacherWeightsPath { get; set; }
 
     /// <summary>
     /// Throws if a value this model requires has been left unset or is not positive.
