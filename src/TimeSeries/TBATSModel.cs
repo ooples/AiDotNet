@@ -137,7 +137,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        if (!IsTrained || _seedState.Length == 0)
+        if (!IsTrained || StartingState.Length == 0)
         {
             throw new InvalidOperationException("The model must be trained before making predictions.");
         }
@@ -158,18 +158,21 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         int[] positions = TimePositions(input);
         double[] series = Transformed(ArimaEstimation.ToDoubles(_trainingSeries));
         int n = series.Length;
-        var state = (double[])_seedState.Clone();
+        var state = (double[])StartingState.Clone();
         var fitted = new double[n];
         double[] disturbances = Disturbances();
         Filter(series, _activePeriods, _harmonics, Damping, Weights(), state, disturbances, fitted);
         int beyond = Math.Max(positions.Max() - n + 1, 0);
         double[] ahead = beyond > 0 ? Ahead(state, disturbances, ArimaEstimation.EnsureHorizon(beyond)) : Array.Empty<double>();
+        double[] correction = SeparateErrors
+            ? ArimaEstimation.PredictAt(ErrorModel(), NoDifferencing, Errors(series, fitted), positions)
+            : new double[positions.Length];
         var values = new double[positions.Length];
         double lambda = Lambda;
         for (int i = 0; i < values.Length; i++)
         {
             int position = positions[i];
-            values[i] = InverseBoxCox(position < n ? fitted[position] : ahead[position - n], lambda);
+            values[i] = InverseBoxCox((position < n ? fitted[position] : ahead[position - n]) + correction[i], lambda);
         }
 
         return ArimaEstimation.ToVector<T>(values);
@@ -183,7 +186,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     /// <param name="steps">The number of steps to forecast.</param>
     public override Vector<T> Forecast(Vector<T> history, int steps)
     {
-        if (!IsTrained || _seedState.Length == 0)
+        if (!IsTrained || StartingState.Length == 0)
         {
             throw new InvalidOperationException("The model must be trained before forecasting.");
         }
@@ -200,10 +203,17 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
 
         int horizon = ArimaEstimation.EnsureHorizon(steps);
         double[] series = Transformed(ArimaEstimation.ToDoubles(history));
-        var state = (double[])_seedState.Clone();
+        var state = (double[])StartingState.Clone();
+        var fitted = new double[series.Length];
         double[] disturbances = Disturbances();
-        Filter(series, _activePeriods, _harmonics, Damping, Weights(), state, disturbances, null);
+        Filter(series, _activePeriods, _harmonics, Damping, Weights(), state, disturbances, fitted);
         double[] forecast = Ahead(state, disturbances, horizon);
+        if (SeparateErrors)
+        {
+            double[] correction = ArimaEstimation.ForecastSeries(ErrorModel(), NoDifferencing, Errors(series, fitted), horizon);
+            for (int h = 0; h < horizon; h++) forecast[h] += correction[h];
+        }
+
         double lambda = Lambda;
         for (int h = 0; h < horizon; h++) forecast[h] = InverseBoxCox(forecast[h], lambda);
         return ArimaEstimation.ToVector<T>(forecast);
@@ -217,6 +227,47 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     private int[] _harmonics = Array.Empty<int>();
     private double[] _smoothing = Array.Empty<double>();
     private double[] _seedState = Array.Empty<double>();
+
+    // The same starting state for a fit whose ARMA disturbances move the state (Filter); _seedState is then empty.
+    // Up to 0.238.0-beta.20261223.4 an ARMA model of the finished errors was added to the forecast instead, and its
+    // files hold their starting state in _seedState. So the field that is filled says which recursion the
+    // coefficients belong to, and those versions refuse a new file with ARMA errors as untrained instead of
+    // forecasting from it with the other recursion. Without ARMA errors both are the same.
+    private double[] _jointSeedState = Array.Empty<double>();
+
+    private double[] StartingState => _jointSeedState.Length > 0 ? _jointSeedState : _seedState;
+
+    private bool SeparateErrors => _jointSeedState.Length == 0 && _arCoefficients.Length + _maCoefficients.Length > 0;
+
+    // The differencing polynomial of a series that is not differenced.
+    private static readonly double[] NoDifferencing = { 1.0 };
+
+    private ArmaFit ErrorModel() => new()
+    {
+        ArLags = Enumerable.Range(1, _arCoefficients.Length).ToArray(),
+        Ar = ArimaEstimation.ToDoubles(_arCoefficients),
+        MaLags = Enumerable.Range(1, _maCoefficients.Length).ToArray(),
+        Ma = ArimaEstimation.ToDoubles(_maCoefficients),
+    };
+
+    private static double[] Errors(double[] series, double[] fitted) =>
+        series.Zip(fitted, (value, prediction) => value - prediction).ToArray();
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // An earlier fit of this instance must not decide how an older file is read.
+        state.ResetWhenAbsent("TBATSModel._jointSeedState", () => _jointSeedState = Array.Empty<double>());
+        state.DeclareLayoutVersion("TBATSModel.SeasonalPeriods", 1, saved =>
+        {
+            // A file without ARMA errors has no coefficients to replace those of an earlier fit of this instance.
+            if (_jointSeedState.Length == 0 && _tbatsOptions.ARMAOrder <= 0) _arCoefficients = _maCoefficients = Vector<T>.Empty();
+
+            // Older files do not hold the seasonal periods, whose default was 7, 30 and 365. Training goes on with those of the fit.
+            if (saved == 0 && _tbatsOptions.SeasonalPeriods.Length == 0) _tbatsOptions.SeasonalPeriods = (int[])_activePeriods.Clone();
+        });
+    }
 
     private double Lambda => _tbatsOptions.BoxCoxLambda;
 
@@ -286,11 +337,11 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     }
 
     // The smoothing weights followed by the ARMA coefficients: everything the recursion reads besides its state.
-    private double[] Weights() =>
+    private double[] Weights() => SeparateErrors ? _smoothing :
         _smoothing.Concat(ArimaEstimation.ToDoubles(_arCoefficients)).Concat(ArimaEstimation.ToDoubles(_maCoefficients)).ToArray();
 
     // The last disturbances d and innovations e, newest first, that the ARMA part reads: none before the first observation.
-    private double[] Disturbances() => new double[_arCoefficients.Length + _maCoefficients.Length];
+    private double[] Disturbances() => new double[SeparateErrors ? 0 : _arCoefficients.Length + _maCoefficients.Length];
 
     // The ARMA part's prediction of the next disturbance, d[t] = sum ar[i] d[t-i] + sum ma[j] e[t-j] + e[t].
     private static double ExpectedDisturbance(double[] weights, double[] disturbances)
@@ -604,6 +655,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         _harmonics = Array.Empty<int>();
         _smoothing = Array.Empty<double>();
         _seedState = Array.Empty<double>();
+        _jointSeedState = Array.Empty<double>();
         _level = new Vector<T>(1);
         _trend = new Vector<T>(1);
 
@@ -750,8 +802,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         var initial = new double[smoothing];
         initial[0] = 0.09;
         initial[1] = 0.05;
-        _seedState = SeedByRegression(series, periods, harmonics, phi, initial);
-        double[] seed = _seedState;
+        double[] seed = SeedByRegression(series, periods, harmonics, phi, initial);
 
         // The smoothing weights and the ARMA coefficients are estimated together: the likelihood of equation 9 is, for a given
         // Box-Cox parameter, the sum of squared innovations. (The ARMA part was fitted afterwards to errors the weights had
@@ -794,6 +845,8 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         _smoothing = best.Take(smoothing).ToArray();
         _arCoefficients = ArimaEstimation.ToVector<T>(best.Skip(smoothing).Take(order).ToArray());
         _maCoefficients = ArimaEstimation.ToVector<T>(best.Skip(smoothing + order).ToArray());
+        _seedState = order == 0 ? seed : Array.Empty<double>();
+        _jointSeedState = order == 0 ? Array.Empty<double>() : seed;
 
         var state = (double[])seed.Clone();
         var disturbances = new double[2 * order];

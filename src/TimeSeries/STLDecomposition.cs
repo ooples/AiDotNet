@@ -615,6 +615,14 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     private double[] _holidayFactors = Array.Empty<double>();
     private int _outliersReplaced;
 
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // Files without these fields have no calendar adjustment, whatever an earlier fit of this instance had.
+        state.ResetWhenAbsent("STLDecomposition._stepTicks", ClearCalendar);
+    }
+
     // What the series is divided by at a position counted from the start of training: one without a calendar adjustment.
     internal double CalendarFactorAt(int position)
     {
