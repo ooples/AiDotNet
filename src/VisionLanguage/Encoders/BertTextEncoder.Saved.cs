@@ -1,4 +1,5 @@
 using AiDotNet.Models;
+using AiDotNet.Models.Parameters;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 
@@ -42,20 +43,20 @@ public sealed partial class BertTextEncoder<T> : ISavedWithOwner
 
     private void ReadWeights(BinaryReader reader)
     {
-        var weights = new List<Vector<T>>();
-        foreach (var layer in _network.OwnedLayers)
+        int marker = reader.ReadInt32();
+        if (!ChunkedParameterPayload<T>.IsMarker(marker)) throw new InvalidDataException("The saved BERT has no weights.");
+        var weights = ChunkedParameterPayload<T>.ReadAfterMarker(reader, marker).ToList();
+        var layers = _network.OwnedLayers;
+        if (weights.Count != layers.Count)
+            throw new InvalidDataException($"The saved BERT has {weights.Count} layers where its configuration has {layers.Count}.");
+        for (int i = 0; i < weights.Count; i++)
         {
-            int count = reader.ReadInt32();
-            if (count != layer.ParameterCount)
-                throw new InvalidDataException($"The saved BERT has {count} weights where its configuration has {layer.ParameterCount}.");
-            var values = new Vector<T>(count);
-            for (int i = 0; i < count; i++)
-                values[i] = NumOps.FromDouble(typeof(T) == typeof(float) ? reader.ReadSingle() : reader.ReadDouble());
-            weights.Add(values);
+            if (weights[i].Length != layers[i].ParameterCount)
+                throw new InvalidDataException($"The saved BERT has {weights[i].Length} weights where its configuration has {layers[i].ParameterCount}.");
         }
 
         // Nothing changes unless all of it could be read.
-        for (int i = 0; i < weights.Count; i++) _network.OwnedLayers[i].SetParameters(weights[i]);
+        for (int i = 0; i < weights.Count; i++) layers[i].SetParameters(weights[i].ToVector());
     }
 
     void ISavedWithOwner.Save(BinaryWriter writer)
@@ -70,16 +71,11 @@ public sealed partial class BertTextEncoder<T> : ISavedWithOwner
         writer.Write(configuration.Layers);
         writer.Write(configuration.Heads);
         writer.Write(configuration.Intermediate);
-        foreach (var layer in _network.OwnedLayers)
+        ChunkedParameterPayload<T>.Write(writer, _network.OwnedLayers.Select(layer =>
         {
             var values = layer.GetParameters();
-            writer.Write(values.Length);
-            foreach (var value in values)
-            {
-                if (typeof(T) == typeof(float)) writer.Write((float)NumOps.ToDouble(value));
-                else writer.Write(NumOps.ToDouble(value));
-            }
-        }
+            return new Tensor<T>(new[] { values.Length }, values);
+        }));
     }
 
     // The layers draw from a sequence of their own, so building an encoder does not shift another model's seeds.
