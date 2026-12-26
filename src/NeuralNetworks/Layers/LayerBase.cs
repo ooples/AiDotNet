@@ -5206,15 +5206,16 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         var tap = ForwardTap;
         if (observer is null)
         {
-            if (tap is null) return ForwardTraced(input);
-            var tapped = ForwardTraced(input);
-            tap(input, tapped);
-            return tapped;
+            var plain = ForwardTraced(input);
+            if (!IsInferringShapes) WeightsInUse = true;
+            tap?.Invoke(input, plain);
+            return plain;
         }
 
         observer.ValidateInput(this, input, InputPorts.Count > 0 ? InputPorts[0].Name : null);
 
         var output = ForwardTraced(input);
+        if (!IsInferringShapes) WeightsInUse = true;
         observer.Record(this, input, output);
         tap?.Invoke(input, output);
         return output;
@@ -5227,6 +5228,30 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// (which would apply stateful updates such as batch-norm running statistics twice).
     /// </summary>
     internal Action<Tensor<T>, Tensor<T>>? ForwardTap { get; set; }
+
+    /// <summary>
+    /// Whether this layer has answered an input, or holds weights that were loaded or set. Until then its weights are an
+    /// untouched random draw, which a layer may draw again for another input width; afterwards they must be kept.
+    /// </summary>
+    internal bool WeightsInUse { get; set; }
+
+    /// <summary>
+    /// Whether a layer that sizes itself on its input must build its weights for <paramref name="width"/> features now.
+    /// </summary>
+    /// <param name="built">Whether the layer has weights.</param>
+    /// <param name="builtWidth">The number of features those weights are for.</param>
+    /// <param name="width">The number of features of the input.</param>
+    /// <exception cref="Exceptions.TensorShapeMismatchException">
+    /// The weights are in use and are for another width: building again would replace them with random ones.
+    /// </exception>
+    private protected bool MustBuildForWidth(bool built, int builtWidth, int width)
+    {
+        if (!built) return true;
+        if (builtWidth == width) return false;
+        if (!WeightsInUse) return true;
+        throw new Exceptions.TensorShapeMismatchException(
+            new[] { builtWidth }, new[] { width }, GetType().Name, "input features of a layer whose weights are in use");
+    }
 
     internal bool RequiresForwardInputValidation
     {
@@ -8991,6 +9016,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             }
 
             TryApplyPendingParameterRestore();
+            WeightsInUse = true;
             return;
         }
 
@@ -9033,6 +9059,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
 
         _pendingParameterRestore = null;
         ApplyConcreteParameterVector(parameters);
+        WeightsInUse = true;
     }
 
     /// <summary>

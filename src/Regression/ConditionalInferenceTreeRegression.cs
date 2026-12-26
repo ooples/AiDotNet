@@ -210,6 +210,7 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// </remarks>
     private ConditionalInferenceTreeNode<T> BuildTree(double[][] columns, double[] y, int[] rows, int depth)
     {
+        BuildCancellation.ThrowIfRequested();
         var leaf = new ConditionalInferenceTreeNode<T> { IsLeaf = true, Prediction = NumOps.FromDouble(Mean(y, rows)) };
         if (rows.Length < Math.Max(2, _options.MinSamplesSplit) || depth >= _options.MaxDepth)
         {

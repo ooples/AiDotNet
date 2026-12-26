@@ -92,6 +92,7 @@ public partial class MADDPGAgent<T> : DeepReinforcementLearningAgentBase<T>
     [ExternalState]
     private readonly UniformReplayBuffer<T, Vector<T>, Vector<T>> _replayBuffer;
     private int _stepCount;
+    private long _updates;
 
     // Actor-update hyperparameters (named rather than magic literals). ActorGradientStepSize is the
     // deterministic-policy-gradient ascent step; ActorFiniteDifferenceEpsilon is the central
@@ -151,6 +152,16 @@ public partial class MADDPGAgent<T> : DeepReinforcementLearningAgentBase<T>
         }
     }
 
+    // openai/maddpg 3ceefa0, common/tf_util.py, minimize_and_clip: tf.clip_by_norm on the gradient of each variable.
+    // An optimizer from the caller's factory decides about clipping itself.
+    private NeuralNetwork<T> CreateNetwork(NeuralNetworkArchitecture<T> architecture, T learningRate) => new(
+        architecture,
+        optimizer: _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(learningRate, GradientClip(_options.MaxGradientNorm)),
+        lossFunction: _options.LossFunction)
+    {
+        ClipsEachParameterSeparately = _options.OptimizerFactory is null,
+    };
+
     private INeuralNetwork<T> CreateActorNetwork()
     {
         // Create layers
@@ -180,9 +191,7 @@ public partial class MADDPGAgent<T> : DeepReinforcementLearningAgentBase<T>
             RandomSeed = NextNetworkInitializationSeed(),
         };
 
-        return new NeuralNetwork<T>(architecture,
-            optimizer: _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(_options.ActorLearningRate),
-            lossFunction: _options.LossFunction);
+        return CreateNetwork(architecture, _options.ActorLearningRate);
     }
 
     private INeuralNetwork<T> CreateCriticNetwork()
@@ -216,9 +225,7 @@ public partial class MADDPGAgent<T> : DeepReinforcementLearningAgentBase<T>
             RandomSeed = NextNetworkInitializationSeed(),
         };
 
-        return new NeuralNetwork<T>(architecture,
-            optimizer: _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(_options.CriticLearningRate),
-            lossFunction: _options.LossFunction);
+        return CreateNetwork(architecture, _options.CriticLearningRate);
     }
 
     /// <inheritdoc/>
@@ -430,11 +437,15 @@ public partial class MADDPGAgent<T> : DeepReinforcementLearningAgentBase<T>
         }
 
         var agentLosses = new List<T>(numAgents);
+        _updates++;
+        bool targetsFollow = _updates % Math.Max(1, _options.TargetUpdateFrequency) == 0;
 
         // Per-agent centralized-critic + decentralized-actor update (Lowe et al. 2017).
         for (int agentId = 0; agentId < numAgents; agentId++)
         {
             agentLosses.Add(TrainAgent(agentId, batch, indices, gamma));
+
+            if (!targetsFollow) continue;
 
             // Soft update target networks
             SoftUpdateTargetNetwork(_actorNetworks[agentId], _targetActorNetworks[agentId]);

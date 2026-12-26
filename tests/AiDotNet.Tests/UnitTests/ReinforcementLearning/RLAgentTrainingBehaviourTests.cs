@@ -12,8 +12,10 @@ using AiDotNet.ReinforcementLearning.Agents.A3C;
 using AiDotNet.ReinforcementLearning.Agents.DQN;
 using AiDotNet.ReinforcementLearning.Agents.DynamicProgramming;
 using AiDotNet.ReinforcementLearning.Agents.IQL;
+using AiDotNet.ReinforcementLearning.Agents.MADDPG;
 using AiDotNet.ReinforcementLearning.Agents.PPO;
 using AiDotNet.ReinforcementLearning.Agents.TD3;
+using AiDotNet.ReinforcementLearning.Agents.TRPO;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -309,6 +311,53 @@ public class RLAgentTrainingBehaviourTests
             Assert.True(options.EnableGradientClipping);
             Assert.Equal(GradientClippingMethod.ByNorm, options.GradientClippingMethod);
             Assert.Equal(0.7, options.MaxGradientNorm);
+        }
+    }
+
+    /// <summary>
+    /// The agent's option alone decides how a network's step is clipped: A3C at 1 (its paper clips but gives no norm),
+    /// TRPO's baseline not at all, MADDPG at the 0.5 of the authors' code, and any norm the caller sets.
+    /// </summary>
+    [Theory]
+    [InlineData("A3C", null, 1.0)]
+    [InlineData("A3C", 0.0, 0.0)]
+    [InlineData("A3C", 5.0, 5.0)]
+    [InlineData("TRPO", null, 0.0)]
+    [InlineData("TRPO", 5.0, 5.0)]
+    [InlineData("MADDPG", null, 0.5)]
+    [InlineData("MADDPG", 0.0, 0.0)]
+    [InlineData("MADDPG", 5.0, 5.0)]
+    public void MaxGradientNorm_IsTheNormTheNetworksStepsClipAt(string agent, double? set, double expected)
+    {
+        IEnumerable<INeuralNetwork<double>> networks;
+        switch (agent)
+        {
+            case "A3C":
+                var a3c = set is { } a3cNorm
+                    ? new A3COptions<double> { StateSize = StateSize, ActionSize = 2, MaxGradientNorm = a3cNorm }
+                    : new A3COptions<double> { StateSize = StateSize, ActionSize = 2 };
+                networks = new A3CAgent<double>(a3c).GetNetworks();
+                break;
+            case "TRPO":
+                var trpo = set is { } trpoNorm
+                    ? new TRPOOptions<double> { StateSize = StateSize, ActionSize = 2, MaxGradientNorm = trpoNorm }
+                    : new TRPOOptions<double> { StateSize = StateSize, ActionSize = 2 };
+                networks = new TRPOAgent<double>(trpo).GetNetworks().Skip(1); // the policy takes no gradient step
+                break;
+            default:
+                var maddpg = set is { } maddpgNorm
+                    ? new MADDPGOptions<double> { NumAgents = 2, StateSize = StateSize, ActionSize = 2, MaxGradientNorm = maddpgNorm }
+                    : new MADDPGOptions<double> { NumAgents = 2, StateSize = StateSize, ActionSize = 2 };
+                networks = new MADDPGAgent<double>(maddpg).GetNetworks();
+                break;
+        }
+
+        Assert.NotEmpty(networks);
+        foreach (var network in networks.Cast<NeuralNetworkBase<double>>())
+        {
+            var optimizer = network.TrainingOptimizer
+                ?? throw new InvalidOperationException($"{agent}: a network has no training optimizer.");
+            Assert.Equal(expected, NeuralNetworkBase<double>.EffectiveGlobalGradNormClip(optimizer, network.StepMaxGradNorm(optimizer)));
         }
     }
 

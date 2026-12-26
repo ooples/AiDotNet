@@ -1134,12 +1134,16 @@ internal sealed class FusedTrainingSession<T>
     /// <remarks>
     /// A device fault says nothing about the model, so the plan is dropped for this run (sticky, with a warning that
     /// names the cause) and the kind is returned: the caller continues on the eager tape and adds only what it alone
-    /// can do, as a network switching to streaming training on out-of-memory. Any other failure throws, because the
+    /// can do, as a network switching to streaming training on out-of-memory. An input the model refused for its shape
+    /// throws that refusal and leaves the plan in place for the next batch. Any other failure throws, because the
     /// plan's optimizer moments cannot move to the eager optimizer and a silent switch would change the trajectory.
     /// </remarks>
     public CommittedFailureKind DropAfterCommittedFailure()
     {
         var cause = LastFallbackException;
+        // The model refused the input itself, before the plan ran. The caller is told which shape it expects.
+        if (cause is Exceptions.TensorShapeMismatchException)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(cause).Throw();
         CommittedFailureKind kind;
         if (TapeTrainingStepper<T>.IsGpuOutOfMemoryFailure(cause))
             kind = CommittedFailureKind.DeviceOutOfMemory;

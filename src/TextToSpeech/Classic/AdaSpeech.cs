@@ -217,14 +217,14 @@ public partial class AdaSpeech<T> : VarianceAdaptorTtsModelBase<T>, IAcousticMod
                 // options' rate (1e-4 by default, the fine-tuning rate of its FastSpeech 2 lineage) stands.
                 optimizer = PaperOptimizerFactory.VerifyHandBuilt(this,
                     new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-                        new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                        PaperOptimizerFactory.ApplyCoupledWeightDecay<T, Tensor<T>, Tensor<T>, AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>>(new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
                         {
                             InitialLearningRate = _options.LearningRate,
                             Beta1 = 0.9,
                             Beta2 = 0.98,
                             Epsilon = 1e-9,
                             UseAdaptiveBetas = false,
-                        }));
+                        }, _options.WeightDecay)));
                 _phaseOptimizers[TrainingPhaseKey] = optimizer;
             }
             return optimizer;

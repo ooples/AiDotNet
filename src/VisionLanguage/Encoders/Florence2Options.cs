@@ -57,6 +57,10 @@ public class Florence2Options : VisionEncoderOptions
         PatchSize = 32;
         FfnMultiplier = 4;
         DropoutRate = 0.1;
+        // The paper trains AdamW with cosine decay and gives no peak rate or weight decay. 1e-5 is the stable end of
+        // transformer fine-tuning, and higher rates overshoot this deep seq2seq stack early on.
+        LearningRate = 1e-5;
+        WeightDecay = 0.01;
         VisionBaseDim = large ? 256 : 128;
         VisionBaseHeads = large ? 8 : 4;
         EmbeddingDim = large ? 1024 : 768;

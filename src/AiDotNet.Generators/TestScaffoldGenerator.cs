@@ -7558,29 +7558,16 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "EdgeConvChannels = new[] { 8, 8 }, ClassifierChannels = new[] { 8 }, " +
                     "UseDropout = false, DropoutRate = 0.0, LearningRate = 0.001 })";
             }
-            else if (model.ClassName == "DistilBERTNER" && model.TypeParameterCount == 1)
+            else if ((model.ClassName is "DistilBERTNER" or "ELECTRANER") && model.TypeParameterCount == 1)
             {
-                // Pin only the generated smoke architecture's initialization stream. This tiny,
-                // randomly initialized encoder uses a conservative public fine-tuning-rate override;
-                // the generated iteration contract below compares the established post-warmup points.
+                // A small random encoder with a fixed initialization, trained at TransformerNEROptions' own default rate
+                // like ClinicalBERTNER's fixture. A rate of 1e-6 moves each weight by at most 5.4e-5 in 60 steps, so
+                // whether the loss fell by 1% depended on the scale of the initial weights.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
                     "inputSize: 32, outputSize: 9) { RandomSeed = 1337 }, WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { " +
                     "HiddenDimension = 32, NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
-                    "NumLabels = 9, MaxSequenceLength = 32, DropoutRate = 0.0, LearningRate = 0.000001 }))";
-            }
-            else if (model.ClassName == "ELECTRANER" && model.TypeParameterCount == 1)
-            {
-                // The production ELECTRA fine-tuning default remains 5e-5. This generated fixture
-                // is a tiny randomly initialized encoder rather than a pretrained checkpoint;
-                // at 1e-5 the Linux runner reaches a zero-loss floor by step 2 and AdamW rebounds
-                // by step 5. Use the conservative public override already proven by the sibling
-                // bounded transformer fixture; the production/paper-facing default stays unchanged.
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.OneDimensional, taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
-                    "inputSize: 32, outputSize: 9) { RandomSeed = 1337 }, WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { " +
-                    "HiddenDimension = 32, NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
-                    "NumLabels = 9, MaxSequenceLength = 32, DropoutRate = 0.0, LearningRate = 0.000001 }))";
+                    "NumLabels = 9, MaxSequenceLength = 32, DropoutRate = 0.0, LearningRate = 5e-5 }))";
             }
             else if (model.ClassName == "FinBERTTone" && model.TypeParameterCount == 1)
             {
@@ -13101,6 +13088,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.Models.Options.DecisionTransformerOptions<double> {{ " +
                     "WarmupSteps = 0, EmbeddingDim = 16, NumLayers = 1, ContextLength = 2, BatchSize = 4, DropoutRate = 0.0 })";
             }
+            else if (model.ClassName == "RainbowDQNAgent" && model.TypeParameterCount == 1)
+            {
+                // The bandit gives 800 environment steps, which is 200 updates. At the paper's learning rate of 6.25e-5 the
+                // agent needs 1,600 to 3,200 steps to tell the arms apart; at 0.001 it does so within 200. The learning
+                // bound, the budget and the defaults stay unchanged.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.Models.Options.RainbowDQNOptions<double> {{ LearningRate = 0.001f }})";
+            }
             else if (model.ClassName == "WorldModelsAgent" && model.TypeParameterCount == 1)
             {
                 // WorldModels (Ha & Schmidhuber 2018) defaults to a 64x64x3 =
@@ -14200,8 +14194,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // different objectives, and the stage switches have their own paper tests. Two sampling
                 // steps keep Predict cheap; the VGG19 is left out (perceptual weight 0). The ControlNet starts
                 // from zero convolutions and trains on a fresh log-normal σ each step, so at the paper's 8e-5
-                // the deterministic objective drifts up for the first ten steps (0.49989 -> 0.50018 measured)
-                // before falling; 3e-3 lowers it from the first step (0.4999 -> 0.4756 at 10, 0.4580 at 100).
+                // the deterministic objective drifts up for the first ten steps before falling, and at 3e-3 it depends
+                // on the seed (0.4733 -> 0.4804, 0.5364 -> 0.5195, 0.4927 -> 0.4842 for seeds 1 to 3). At 1e-3 it falls
+                // within ten steps for each of them: 0.4723, 0.5337, 0.4871.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.FourDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
@@ -14213,7 +14208,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "ImageEncoderSize = 28, ImageEncoderPatchSize = 14, ImageEncoderWidth = 32, " +
                     "ImageEncoderDepth = 1, ImageEncoderHeads = 2, ImageEncoderMlpDim = 64, ImageEmbedDim = 32, " +
                     "ScaleFactor = 2, NumFrames = 2, NumInferenceSteps = 2, DecoderSamplingSteps = 1, " +
-                    "PerceptualWeight = 0.0, DiscriminatorChannels = 4, LearningRate = 3e-3 })";
+                    "PerceptualWeight = 0.0, DiscriminatorChannels = 4, LearningRate = 1e-3 })";
             }
             else if (model.ClassName == "MIAVSR" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.Video.Enhancement.", System.StringComparison.Ordinal))
@@ -17039,7 +17034,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                         sb.AppendLine("    protected override int InputSensitivityWarmUpSteps => 2;");
                     int memorizationSteps = model.ClassName is "E2TTS" or "F5TTS" ? E2TtsMemorizationIterations
 
-                        : naturalSpeechWarmup || model.ClassName is "NonAttentiveTacotron" or "GlowTTS" ? PastWarmupTtsIterations
+                        : naturalSpeechWarmup || model.ClassName is "NonAttentiveTacotron" or "GlowTTS" or "CoMoSpeech" ? PastWarmupTtsIterations
 
                         // VoiceFlow trains at its reference 5e-5 and fell 5.4866 -> 5.4382 (0.88 %) in one step.
 
@@ -17064,8 +17059,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                         sb.AppendLine("    protected override bool MemorizationTaskUsesDeterministicEvalLoss => true;");
                     }
                     else if (model.ClassName is "FastSpeech2" or "PromptTTS" or "AdaSpeech" or "AdaSpeech2"
-                             or "PortaSpeech" or "ProDiff" or "VoiceFlow" or "E2TTS" or "F5TTS" or "GlowTTS")
+                             or "PortaSpeech" or "ProDiff" or "VoiceFlow" or "E2TTS" or "F5TTS" or "GlowTTS" or "CoMoSpeech")
                     {
+                        // CoMoSpeech draws a noise level, noise and a segment every step: two draws read 3.754 and 3.925 while
+                        // the objective at seeded draws fell 4.403 -> 4.057 over twelve steps and to 2.015 over 300.
                         // Glow-TTS trains with dropout too: over twelve steps of its published warm-up the training loss wandered
                         // between 1.36 and 2.48 while the deterministic objective fell on every step, 1.452 -> 1.421.
                         // E2 TTS and F5-TTS draw a fresh infilling span, noise and flow time every step, so their training
@@ -24630,7 +24627,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // reciprocal lagged influences are valid and are explicitly present in the paper's examples.
         // Keep every statistical/recovery invariant enabled, but do not impose DAG-only acyclicity or
         // asymmetric-bidirectionality assertions on a model whose research contract permits cycles.
-        if (category == AlgorithmCategory.CausalDiscovery && testClassName == "NeuralGrangerAlgorithmTests")
+        // oCSE's edges lead from one time point to the next, and its paper studies directed loops (Section 3.3.2).
+        if (category == AlgorithmCategory.CausalDiscovery
+            && testClassName is ("NeuralGrangerAlgorithmTests" or "OCSEAlgorithmTests"))
         {
             sb.AppendLine("    protected override bool GuaranteesDAG => false;");
         }

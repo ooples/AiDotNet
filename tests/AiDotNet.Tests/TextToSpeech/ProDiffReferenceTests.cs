@@ -59,12 +59,15 @@ public class ProDiffReferenceTests
 
     private sealed class RejectingProDiff() : ProDiff<double>(SmallArchitecture(), SmallOptions())
     {
+        /// <summary>Rejects the next read, which is the file's: a rollback then reads the model's own copy with the same method.</summary>
         public bool RejectAfterRead { get; set; }
 
         protected override void DeserializeNetworkSpecificData(BinaryReader reader)
         {
             base.DeserializeNetworkSpecificData(reader);
-            if (RejectAfterRead) throw new InvalidDataException("Rejected after component restore.");
+            if (!RejectAfterRead) return;
+            RejectAfterRead = false;
+            throw new InvalidDataException("Rejected after component restore.");
         }
     }
 
@@ -241,7 +244,7 @@ public class ProDiffReferenceTests
         Assert.Equal(before, model.GetParameters().ToArray());
         Assert.Equal(beforeLoss, Loss());
 
-        model.RejectAfterRead = false;
+        Assert.False(model.RejectAfterRead);
         model.Deserialize(checkpoint);
         Assert.Equal(source.CumulativeAlphas(), model.CumulativeAlphas());
         Assert.Equal(source.GetParameters().ToArray(), model.GetParameters().ToArray());

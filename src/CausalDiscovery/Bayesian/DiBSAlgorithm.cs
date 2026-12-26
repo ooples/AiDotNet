@@ -9,27 +9,34 @@ namespace AiDotNet.CausalDiscovery.Bayesian;
 /// </summary>
 /// <remarks>
 /// <para>
-/// DiBS uses Stein Variational Gradient Descent (SVGD) to maintain a set of particles,
-/// each representing a possible DAG structure via continuous edge logits. The particles
-/// are jointly optimized to approximate the posterior distribution over DAGs using
-/// a differentiable relaxation of the acyclicity constraint.
+/// DiBS infers the posterior over directed acyclic graphs through a continuous latent variable: every variable has two
+/// embeddings u and v, and an edge i → j has the probability sigmoid(alpha u_i·v_j). Stein Variational Gradient Descent
+/// (SVGD) moves a set of particles, each one such latent graph, toward the posterior.
 /// </para>
 /// <para>
-/// <b>Algorithm:</b>
+/// <b>Algorithm</b> (Algorithm 1 of the paper, for linear Gaussian networks):
 /// <list type="number">
-/// <item>Initialize K particles, each with edge logits Z_k[i,j] (d x d matrix)</item>
-/// <item>For each particle, compute edge probabilities via sigmoid(Z_k / tau)</item>
-/// <item>Compute log-posterior gradient: data likelihood + prior + acyclicity penalty</item>
-/// <item>Compute SVGD kernel: k(Z_k, Z_l) = exp(-||Z_k - Z_l||^2 / (2*bandwidth^2))</item>
-/// <item>Update particles: Z_k += lr * (1/K) * sum_l [k(Z_l, Z_k) * grad_l + grad_k(Z_l, Z_k)]</item>
-/// <item>Anneal temperature tau</item>
-/// <item>Average edge probabilities across particles for final output</item>
+/// <item>Draw the particles Z = [U, V] from the Gaussian part of the prior, with variance 1/k.</item>
+/// <item>Estimate the gradient of log p(D | Z) from graphs sampled from every particle, each weighted by its BGe marginal
+/// likelihood p(D | G) (the score function estimator, Eq. 14).</item>
+/// <item>Add the gradient of the log prior (Eq. 8): the Gaussian, the sparsity of the graph, and
+/// -beta E[h(G)], where h is zero only for acyclic graphs (Eq. 4), with Gumbel-softmax samples (Eq. 12).</item>
+/// <item>Move the particles by the SVGD update with a squared exponential kernel (Eq. 15) and RMSProp, while alpha and
+/// beta grow linearly: each particle approaches a single graph, and that graph an acyclic one.</item>
+/// <item>Read off the graph of each particle: i → j when u_i·v_j &gt; 0 (Eq. 17). As in the paper's experiments, a
+/// particle whose graph still has a cycle is discarded.</item>
 /// </list>
 /// </para>
 /// <para>
+/// The result is the graph with the largest posterior probability p(G, D) among the particles, the one with the largest
+/// weight in the paper's particle mixture (DiBS+). Averaging the edge probabilities over the particles instead can join
+/// edges of different graphs to a cycle: of A→B→C, B→C→A and C→A→B, every edge is in two. The BGe likelihood is the
+/// same for graphs with the same conditional independences, so edges whose direction the independences leave open can
+/// point either way.
+/// </para>
+/// <para>
 /// <b>For Beginners:</b> DiBS uses gradient-based optimization (like training a neural network)
-/// to find not just one graph but a whole set of plausible graphs, giving you uncertainty
-/// estimates about the causal structure.
+/// to find not just one graph but a whole set of plausible graphs, and then reports the most probable of them.
 /// </para>
 /// <para>
 /// Reference: Lorch et al. (2021), "DiBS: Differentiable Bayesian Structure Learning", NeurIPS.
@@ -46,6 +53,15 @@ namespace AiDotNet.CausalDiscovery.Bayesian;
 [ResearchPaper("DiBS: Differentiable Bayesian Structure Learning", "https://proceedings.neurips.cc/paper/2021/hash/5e7dff7b20d04e7b47b22b44e6b8a82f-Abstract.html", Year = 2021, Authors = "Lars Lorch, Jonas Rothfuss, Bernhard Scholkopf, Andreas Krause")]
 public class DiBSAlgorithm<T> : BayesianCausalBase<T>
 {
+    /// <summary>Iterations of the paper's experiments (Appendix E.3).</summary>
+    private const int DefaultIterations = 3000;
+
+    /// <summary>Graphs sampled per particle for each gradient estimate (Appendix E.3).</summary>
+    private const int GraphSamples = 128;
+
+    /// <summary>Decay of the squared gradient average of RMSProp.</summary>
+    private const double SquareDecay = 0.9;
+
     private readonly double _learningRate;
     private readonly int _numParticles;
 
@@ -55,130 +71,148 @@ public class DiBSAlgorithm<T> : BayesianCausalBase<T>
     /// <inheritdoc/>
     public override bool SupportsNonlinear => false;
 
+    /// <summary>
+    /// Initializes DiBS with optional configuration.
+    /// </summary>
+    /// <param name="options">
+    /// <see cref="CausalDiscoveryOptions.MaxIterations"/> (default 3000), <see cref="CausalDiscoveryOptions.LearningRate"/>
+    /// (default 0.005) and <see cref="CausalDiscoveryOptions.Seed"/> (default 42) are used.
+    /// </param>
     public DiBSAlgorithm(CausalDiscoveryOptions? options = null)
     {
+        NumSamples = DefaultIterations;
         ApplyBayesianOptions(options);
-        _learningRate = options?.LearningRate ?? 0.01;
+        _learningRate = options?.LearningRate ?? 0.005;
         _numParticles = 10;
     }
 
     /// <inheritdoc/>
+    /// <exception cref="InvalidOperationException">
+    /// The graph of every particle has a cycle, which means that the iterations were too few.
+    /// </exception>
     protected override Matrix<T> DiscoverStructureCore(Matrix<T> data)
     {
-        int n = data.Rows;
         int d = data.Columns;
-        if (n < 3 || d < 2) return new Matrix<T>(d, d);
+        var statistics = StatisticsOf(data);
+        var seeds = Tensors.Helpers.RandomHelper.CreateSeededRandom(Seed);
+        var particles = Enumerable.Range(0, _numParticles)
+            .Select(_ => new Particle(statistics, Tensors.Helpers.RandomHelper.CreateSeededRandom(seeds.Next()))).ToArray();
+        int length = 2 * d * d;
+        double kernelScale = KernelScale(d), alphaSlope = AlphaSlope(d);
+        var squares = new double[_numParticles * length];
+        var gradients = new double[_numParticles * length];
+        var latent = new double[_numParticles * length];
+        for (int m = 0; m < _numParticles; m++) Array.Copy(particles[m].Latent, 0, latent, m * length, length);
 
-        // Standardize each column to zero mean / unit variance BEFORE scoring. Causal structure is a
-        // property of the joint DISTRIBUTION, not the measurement units, so the discovered graph must
-        // be invariant to per-variable rescaling (DiscoverStructure_IsInvariantToDataScaling). Scoring
-        // raw covariances made the data term scale with the variables' magnitudes, so a 10x rescale
-        // changed the gradient balance and the recovered edges. Standardizing turns the covariance
-        // used below into the CORRELATION matrix (diagonal == 1), which is scale-invariant.
-        data = StandardizeColumns(data);
-
-        var cov = ComputeCovarianceMatrix(data);
-        var rng = Tensors.Helpers.RandomHelper.CreateSeededRandom(Seed);
-        int K = _numParticles;
-        int D = d * d;
-        var offDiagonal = OffDiagonalMask(d);
-
-        // Initialize particles: each is a d x d matrix of edge logits, stored flattened as a row of
-        // particles [K, d*d]; off-diagonal logits 0.01 * (u - 0.5) drawn particle by particle in row-major order.
-        var offDiagonalPositions = new int[K * d * (d - 1)];
-        for (int k = 0, slot = 0; k < K; k++)
-            for (int i = 0; i < d; i++)
-                for (int j = 0; j < d; j++)
-                    if (i != j) offDiagonalPositions[slot++] = k * D + i * d + j;
-        var draws = Engine.TensorMultiplyScalar(
-            Engine.TensorAddScalar(Tensor<T>.CreateRandom(rng, offDiagonalPositions.Length), NumOps.FromDouble(-0.5)),
-            NumOps.FromDouble(0.01));
-        var particles = Engine.TensorScatter(new Tensor<T>(new[] { K * D }),
-            new Tensor<int>(offDiagonalPositions, new[] { offDiagonalPositions.Length }), draws, 0).Reshape(new[] { K, D });
-
-        // Gradient terms that do not depend on the particles, and where a logit may move at all.
-        var (dataGrad, updatable) = ComputeDataGradient(cov, offDiagonal, d, n);
-
-        for (int iter = 0; iter < NumSamples; iter++)
+        for (int t = 1; t <= NumSamples; t++)
         {
-            double tau = Math.Max(0.1, 1.0 * Math.Pow(0.95, iter));
-            particles = SvgdStep(particles, dataGrad, updatable, offDiagonal, tau, d);
+            // Linear schedules, with slope 1 for beta (Appendix E.3).
+            double alpha = alphaSlope * t, beta = t;
+            Parallel.For(0, _numParticles, m =>
+                Array.Copy(particles[m].LogPosteriorGradient(alpha, beta), 0, gradients, m * length, length));
+
+            var ascent = SvgdDirection(latent, gradients, length, kernelScale);
+            for (int i = 0; i < latent.Length; i++)
+            {
+                squares[i] = (SquareDecay * squares[i]) + ((1 - SquareDecay) * ascent[i] * ascent[i]);
+                latent[i] += _learningRate * ascent[i] / (Math.Sqrt(squares[i]) + 1e-8);
+            }
+
+            for (int m = 0; m < _numParticles; m++) Array.Copy(latent, m * length, particles[m].Latent, 0, length);
         }
 
-        // Average edge probabilities across particles
-        var probabilities = ClampedSigmoid(particles, 0.1).Reshape(new[] { K, d, d });
-        var prob = Engine.TensorDivideScalar(Engine.ReduceSum(probabilities, new[] { 0 }, false), NumOps.FromDouble(K));
+        var graphs = particles.Select(particle => particle.LimitGraph()).ToArray();
+        var acyclic = Enumerable.Range(0, _numParticles).Where(m => !HasCycle(graphs[m], d)).ToArray();
+        if (acyclic.Length == 0)
+        {
+            throw new InvalidOperationException(
+                $"DiBS found no acyclic graph: after {NumSamples} iterations the graph of each of the {_numParticles} " +
+                "particles has a cycle. Increase MaxIterations.");
+        }
 
-        // Threshold and compute OLS weights.
-        // Edge weights are computed from the STANDARDIZED covariance (correlation)
-        // on purpose: DiBS returns a causal ADJACENCY matrix whose edge strengths
-        // must be scale-invariant (a property of the joint distribution, not the
-        // measurement units) — required by DiscoverStructure_IsInvariantToDataScaling
-        // and the relative-magnitude invariants (IndependentVariablesHaveWeakEdges,
-        // etc.). This is NOT an OLS regression coefficient in original units.
-        var weight = ComputePairwiseOLSWeights(cov);
-        var keep = Engine.TensorMultiply(Engine.TensorMultiply(updatable,
-            Engine.TensorGreaterThan(prob, NumOps.FromDouble(0.5))),
-            Engine.TensorGreaterThan(Engine.TensorAbs(weight), NumOps.FromDouble(0.1)));
-        return Engine.TensorWhere(keep, weight, Engine.TensorZerosLike(weight)).ToMatrix();
+        var best = MostProbable(acyclic.Select(m => graphs[m]).ToArray(),
+            acyclic.Select(m => particles[m].LogPosterior(graphs[m])).ToArray());
+        var marks = new EdgeEndpoint[d, d];
+        for (int i = 0; i < d; i++)
+        {
+            for (int j = 0; j < d; j++)
+            {
+                if (!best[(i * d) + j]) continue;
+                marks[i, j] = EdgeEndpoint.Arrow;
+                marks[j, i] = EdgeEndpoint.Tail;
+            }
+        }
+
+        DiscoveredEdgeMarks = marks;
+        return StructuralWeights(statistics, marks);
     }
 
     /// <summary>
-    /// The data likelihood gradient n * cov[i,j]^2 / cov[i,i] and the mask of logits that receive a
-    /// gradient (off-diagonal with cov[i,i] &gt; 1e-10).
+    /// The most probable graph. Graphs that differ only in directions the data cannot tell apart have the same score, which
+    /// leaves the choice between them to rounding. Of those, this is the one with the smallest expected number of
+    /// differing edges from a graph of the posterior, the particles weighted by their probability (DiBS+, Section 5).
     /// </summary>
-    private (Tensor<T> DataGrad, Tensor<T> Updatable) ComputeDataGradient(Matrix<T> cov, Tensor<T> offDiagonal, int d, int n)
+    private static bool[] MostProbable(bool[][] graphs, double[] logPosteriors)
     {
-        // The Bayesian data-fit score is a sum over the n observations, so its gradient scales with
-        // the sample count; the sparsity / acyclicity priors are O(1). Without this factor the O(1)
-        // priors overwhelm even a strong true edge's per-sample data term (correlation^2 ~ 0.4-0.6),
-        // driving EVERY edge logit negative -> 0 edges recovered (DiscoverStructure_RecoversTrueEdges).
-        // Scaling the standardized-data term by n restores the paper's likelihood-vs-prior balance:
-        // strong true edges (corr 0.6-0.8) get a data term >> the priors and survive, while
-        // near-zero correlations stay below them and are pruned.
-        var c = Tensor<T>.FromMatrix(cov);
-        var rowVariance = Engine.TensorBroadcastTo(Engine.TensorDiagonal(c).Reshape(new[] { d, 1 }), new[] { d, d });
-        var updatable = Engine.TensorMultiply(offDiagonal, Engine.TensorGreaterThan(rowVariance, NumOps.FromDouble(1e-10)));
-        var safeVariance = Engine.TensorWhere(updatable, rowVariance, Engine.TensorOnesLike(rowVariance));
-        var dataGrad = Engine.TensorMultiplyScalar(Engine.TensorDivide(Engine.TensorMultiply(c, c), safeVariance),
-            NumOps.FromDouble(n));
-        return (dataGrad, updatable);
+        double highest = logPosteriors.Max();
+        var weights = logPosteriors.Select(value => Math.Exp(value - highest)).ToArray();
+        double total = weights.Sum();
+        var excess = new double[graphs[0].Length];
+        for (int e = 0; e < excess.Length; e++)
+        {
+            double present = 0;
+            for (int m = 0; m < graphs.Length; m++)
+                if (graphs[m][e]) present += weights[m];
+            excess[e] = (2 * present / total) - 1;
+        }
+
+        double tolerance = 1e-9 * Math.Max(1, Math.Abs(highest));
+        return Enumerable.Range(0, graphs.Length).Where(m => logPosteriors[m] >= highest - tolerance)
+            .Select(m => graphs[m]).OrderByDescending(graph => Enumerable.Range(0, graph.Length).Sum(e => graph[e] ? excess[e] : 0))
+            .First();
     }
 
     /// <summary>
-    /// One Stein variational gradient descent step on all particles [K, d*d] (Liu &amp; Wang 2016, eq. 8):
-    /// Z_k += lr * (1/K) * sum_l [k(Z_l, Z_k) * grad_l + grad_{Z_l} k(Z_l, Z_k)] off the diagonal,
-    /// with the RBF kernel k = exp(-||Z_l - Z_k||^2 / c), c = max(2h^2, 1e-10), and the median bandwidth h.
+    /// The bandwidth of the kernel: the paper's 2 for 20 variables and 50 for 50 (Table 2, BGe), linear in between, and the
+    /// nearer of the two outside that range.
     /// </summary>
-    private Tensor<T> SvgdStep(Tensor<T> particles, Tensor<T> dataGrad, Tensor<T> updatable, Tensor<T> offDiagonal,
-        double tau, int d)
+    private static double KernelScale(int d) => 2 + (48 * Math.Max(0, Math.Min(1, (d - 20) / 30.0)));
+
+    /// <summary>
+    /// The slope of the schedule of alpha. The paper selects it for each size of problem and uses 2 for the BGe model from
+    /// 20 variables on (Table 2). With few variables that freezes the particles before they reach a mode of the posterior;
+    /// 0.2 reaches the most probable graph far more often with up to 10. Geometric in between.
+    /// </summary>
+    private static double AlphaSlope(int d) => 0.2 * Math.Pow(10, Math.Max(0, Math.Min(1, (d - 10) / 10.0)));
+
+    /// <summary>
+    /// The SVGD direction of all particles (Liu &amp; Wang 2016, eq. 8):
+    /// (1/M) sum_l [k(Z_l, Z_k) grad_l + grad_{Z_l} k(Z_l, Z_k)] with k = exp(-||Z_l - Z_k||^2 / c).
+    /// </summary>
+    private double[] SvgdDirection(double[] latent, double[] gradients, int length, double kernelScale)
     {
-        int K = _numParticles;
-        int D = d * d;
+        int count = _numParticles;
+        var particles = new Tensor<double>((double[])latent.Clone(), new[] { count, length });
+        var kernel = new double[count * count];
+        for (int k = 0; k < count; k++)
+        {
+            for (int l = 0; l < count; l++)
+            {
+                double distance = 0;
+                for (int i = 0; i < length; i++)
+                {
+                    double difference = latent[(k * length) + i] - latent[(l * length) + i];
+                    distance += difference * difference;
+                }
 
-        // Compute gradients for each particle
-        var gradients = ComputeLogPosteriorGradient(particles, dataGrad, updatable, tau, d);
+                kernel[(k * count) + l] = Math.Exp(-distance / kernelScale);
+            }
+        }
 
-        // Compute pairwise kernel values and kernel gradients (SVGD)
-        var sqDistances = ComputePairwiseSquaredDistances(particles);
-        double bandwidth = ComputeMedianBandwidth(sqDistances, K);
-        T bandwidthT = NumOps.FromDouble(bandwidth);
-        T twoBandwidthSq = NumOps.Multiply(NumOps.FromDouble(2), NumOps.Multiply(bandwidthT, bandwidthT));
-
-        // Kernel: k(Z_l, Z_k) = exp(-||Z_l - Z_k||^2 / (2*h^2)), kernel[k, l]
-        T kernelScale = NumOps.FromDouble(Math.Max(NumOps.ToDouble(twoBandwidthSq), 1e-10));
-        var kernel = Engine.TensorExp(Engine.TensorDivideScalar(Engine.TensorNegate(sqDistances), kernelScale));
-
-        // SVGD: kernel * gradient + kernel_gradient, averaged over l
-        var driving = Engine.TensorMatMul(kernel, gradients);
-        var repulsive = SvgdKernelGradient(kernel, particles, kernelScale);
-        T invK = NumOps.Divide(NumOps.One, NumOps.FromDouble(K));
-        var updates = Engine.TensorMultiplyScalar(Engine.TensorAdd(driving, repulsive), invK);
-
-        // Apply updates
-        var particleMask = Engine.TensorBroadcastTo(offDiagonal.Reshape(new[] { 1, D }), new[] { K, D });
-        var stepped = Engine.TensorAdd(particles, Engine.TensorMultiplyScalar(updates, NumOps.FromDouble(_learningRate)));
-        return Engine.TensorWhere(particleMask, stepped, particles);
+        var weights = new Tensor<double>(kernel, new[] { count, count });
+        var driving = Engine.TensorMatMul(weights, new Tensor<double>((double[])gradients.Clone(), new[] { count, length }));
+        var repulsive = DiBSAlgorithm<double>.SvgdKernelGradient(weights, particles, kernelScale);
+        return Engine.TensorDivideScalar(Engine.TensorAdd(driving, repulsive), (double)count).ToArray();
     }
 
     /// <summary>
@@ -200,64 +234,195 @@ public class DiBSAlgorithm<T> : BayesianCausalBase<T>
         return engine.TensorMultiplyScalar(towardSelf, ops.Divide(ops.FromDouble(2), kernelScale));
     }
 
-    /// <summary>
-    /// Log-posterior gradient of every particle [K, d*d]: P(1-P)/(tau+1e-10) * (data - sign(Z) - 2P)
-    /// with P = sigmoid(Z / tau), zero where the logit is not updatable.
-    /// </summary>
-    private Tensor<T> ComputeLogPosteriorGradient(Tensor<T> particles, Tensor<T> dataGrad, Tensor<T> updatable,
-        double tau, int d)
+    /// <summary>One latent graph Z = [U, V] with k = d dimensions, and the gradient of its log posterior.</summary>
+    private sealed class Particle
     {
-        int K = _numParticles;
-        int D = d * d;
-        var shape = new[] { K, D };
+        private readonly int _d;
+        private readonly Random _random;
+        private readonly BgeScore _likelihood;
 
-        // Edge probability
-        var P = ClampedSigmoid(particles, tau);
+        /// <summary>
+        /// The log odds of an edge under the prior p(G) ~ q^edges (1-q)^(pairs - edges), with one edge per variable
+        /// expected and q at most 1/2.
+        /// </summary>
+        private readonly double _edgeLogOdds;
 
-        // Sparsity prior: -|Z| (encourage sparse graphs) -> gradient -sign(Z)
-        var sparsityGrad = Engine.TensorNegate(Engine.TensorSign(particles));
+        private readonly double[] _inner;
+        private readonly double[] _probability;
+        private readonly bool[] _samples;
+        private readonly double[] _likelihoods = new double[GraphSamples];
 
-        // Acyclicity penalty: -2 * rho * P[i,j]
-        var acycGrad = Engine.TensorMultiplyScalar(P, NumOps.FromDouble(-2));
+        public Particle(GaussianStatistics statistics, Random random)
+        {
+            int d = _d = statistics.Variables;
+            _random = random;
+            _likelihood = new BgeScore(statistics);
+            double prior = Math.Min(0.5, 2.0 / (d - 1));
+            _edgeLogOdds = Math.Log(prior / (1 - prior));
+            _inner = new double[d * d];
+            _probability = new double[d * d];
+            _samples = new bool[GraphSamples * d * d];
+            Latent = new double[2 * d * d];
+            for (int i = 0; i < Latent.Length; i++)
+                Latent[i] = StatisticalSpecialFunctions.InverseNormal(Uniform()) / Math.Sqrt(d);
+        }
 
-        // Chain rule through sigmoid: dP/dZ = P*(1-P)/tau
-        var sigDeriv = Engine.TensorDivideScalar(Engine.TensorMultiply(P, Engine.ScalarMinusTensor(NumOps.One, P)),
-            NumOps.Add(NumOps.FromDouble(tau), NumOps.FromDouble(1e-10)));
+        /// <summary>U [d x k], then V [d x k].</summary>
+        public double[] Latent { get; }
 
-        var total = Engine.TensorAdd(Engine.TensorBroadcastTo(dataGrad.Reshape(new[] { 1, D }), shape),
-            Engine.TensorAdd(sparsityGrad, acycGrad));
-        var grad = Engine.TensorMultiply(sigDeriv, total);
-        return Engine.TensorWhere(Engine.TensorBroadcastTo(updatable.Reshape(new[] { 1, D }), shape),
-            grad, Engine.TensorZerosLike(grad));
-    }
+        /// <summary>The graph that remains as alpha goes to infinity (Eq. 17).</summary>
+        public bool[] LimitGraph()
+        {
+            InnerProducts();
+            var graph = new bool[_d * _d];
+            for (int i = 0; i < _d; i++)
+                for (int j = 0; j < _d; j++)
+                    graph[(i * _d) + j] = i != j && _inner[(i * _d) + j] > 0;
+            return graph;
+        }
 
-    /// <summary>||Z_l - Z_k||^2 for every pair of particles, as a [K, K] tensor.</summary>
-    private Tensor<T> ComputePairwiseSquaredDistances(Tensor<T> particles)
-    {
-        int K = particles.Shape[0];
-        int D = particles.Shape[1];
-        var pairShape = new[] { K, K, D };
-        var diff = Engine.TensorSubtract(
-            Engine.TensorBroadcastTo(particles.Reshape(new[] { 1, K, D }), pairShape),
-            Engine.TensorBroadcastTo(particles.Reshape(new[] { K, 1, D }), pairShape));
-        return Engine.ReduceSum(Engine.TensorSquare(diff), new[] { 2 }, false);
-    }
+        /// <summary>log p(G) + log p(D | G) of an acyclic graph, up to a constant.</summary>
+        public double LogPosterior(bool[] graph)
+            => _likelihood.LogLikelihood(graph) + (_edgeLogOdds * graph.Count(edge => edge));
 
-    /// <summary>
-    /// Median pairwise particle distance over k &lt; l, scaled by 1/sqrt(2 log(K + 1)) and floored at 0.01.
-    /// </summary>
-    private double ComputeMedianBandwidth(Tensor<T> sqDistances, int numParticles)
-    {
-        var pairPositions = new List<int>();
-        for (int k = 0; k < numParticles; k++)
-            for (int l = k + 1; l < numParticles; l++)
-                pairPositions.Add(k * numParticles + l);
+        public double[] LogPosteriorGradient(double alpha, double beta)
+        {
+            int d = _d;
+            InnerProducts();
+            var toInner = new double[d * d];
+            for (int e = 0; e < toInner.Length; e++)
+            {
+                _probability[e] = e % (d + 1) == 0 ? 0 : Sigmoid(alpha * _inner[e]);
+                toInner[e] = _edgeLogOdds * alpha * _probability[e] * (1 - _probability[e]);
+            }
 
-        if (pairPositions.Count == 0) return 1.0;
-        var distances = Engine.TensorSort(Engine.TensorSqrt(Engine.TensorIndexSelect(
-            sqDistances.Reshape(new[] { numParticles * numParticles }),
-            new Tensor<int>(pairPositions.ToArray(), new[] { pairPositions.Count }), 0))).Values;
-        double median = NumOps.ToDouble(distances[pairPositions.Count / 2]);
-        return Math.Max(median / Math.Sqrt(2 * Math.Log(numParticles + 1)), 0.01);
+            AddLikelihoodGradient(toInner, alpha);
+            AddCyclicityGradient(toInner, alpha, beta);
+
+            // Chain rule through u_i·v_j, and the Gaussian prior with variance 1/k.
+            var gradient = new double[Latent.Length];
+            int v = d * d;
+            for (int i = 0; i < d; i++)
+            {
+                for (int j = 0; j < d; j++)
+                {
+                    double g = toInner[(i * d) + j];
+                    if (g == 0) continue;
+                    for (int k = 0; k < d; k++)
+                    {
+                        gradient[(i * d) + k] += g * Latent[v + (j * d) + k];
+                        gradient[v + (j * d) + k] += g * Latent[(i * d) + k];
+                    }
+                }
+            }
+
+            for (int i = 0; i < gradient.Length; i++) gradient[i] -= d * Latent[i];
+            return gradient;
+        }
+
+        /// <summary>
+        /// The score function estimator of the gradient of log E[p(D | G)] (Eq. 9 and 14, with b = 0): the samples'
+        /// gradients of log p(G | Z), weighted by their normalized likelihoods.
+        /// </summary>
+        private void AddLikelihoodGradient(double[] toInner, double alpha)
+        {
+            int size = _d * _d;
+            var graph = new bool[size];
+            double largest = double.NegativeInfinity;
+            for (int s = 0; s < GraphSamples; s++)
+            {
+                for (int e = 0; e < size; e++) graph[e] = _random.NextDouble() < _probability[e];
+                Array.Copy(graph, 0, _samples, s * size, size);
+                _likelihoods[s] = _likelihood.LogLikelihood(graph);
+                largest = Math.Max(largest, _likelihoods[s]);
+            }
+
+            double total = 0;
+            for (int s = 0; s < GraphSamples; s++) total += _likelihoods[s] = Math.Exp(_likelihoods[s] - largest);
+            for (int s = 0; s < GraphSamples; s++)
+            {
+                double weight = alpha * _likelihoods[s] / total;
+                if (weight < 1e-300) continue;
+                for (int e = 0; e < size; e++)
+                    toInner[e] += weight * ((_samples[(s * size) + e] ? 1 : 0) - _probability[e]);
+            }
+        }
+
+        /// <summary>
+        /// Subtracts beta times the gradient of E[h(G)], h(G) = tr((I + G/d)^d) - d, over Gumbel-softmax samples with
+        /// temperature 1.
+        /// </summary>
+        private void AddCyclicityGradient(double[] toInner, double alpha, double beta)
+        {
+            int d = _d;
+            var soft = new double[d * d];
+            var matrix = new double[d * d];
+            for (int s = 0; s < GraphSamples; s++)
+            {
+                for (int e = 0; e < soft.Length; e++)
+                {
+                    bool diagonal = e % (d + 1) == 0;
+                    double uniform = diagonal ? 0.5 : Uniform();
+                    soft[e] = diagonal ? 0 : Sigmoid(Math.Log(uniform / (1 - uniform)) + (alpha * _inner[e]));
+                    matrix[e] = (soft[e] / d) + (diagonal ? 1 : 0);
+                }
+
+                var power = Power(matrix, d, d - 1);
+                for (int i = 0; i < d; i++)
+                {
+                    for (int j = 0; j < d; j++)
+                    {
+                        double g = soft[(i * d) + j];
+                        toInner[(i * d) + j] -= beta / GraphSamples * power[(j * d) + i] * alpha * g * (1 - g);
+                    }
+                }
+            }
+        }
+
+        private void InnerProducts()
+        {
+            int v = _d * _d;
+            for (int i = 0; i < _d; i++)
+            {
+                for (int j = 0; j < _d; j++)
+                {
+                    double sum = 0;
+                    for (int k = 0; k < _d; k++) sum += Latent[(i * _d) + k] * Latent[v + (j * _d) + k];
+                    _inner[(i * _d) + j] = sum;
+                }
+            }
+        }
+
+        /// <summary>A uniform number that is never 0.</summary>
+        private double Uniform() => 1 - _random.NextDouble() is var u && u < 1 ? u : 1 - 1e-16;
+
+        private static double Sigmoid(double x) => 1 / (1 + Math.Exp(-x));
+
+        private static double[] Power(double[] matrix, int d, int exponent)
+        {
+            double[]? result = null;
+            var square = matrix;
+            for (int rest = exponent; ; square = Product(square, square, d))
+            {
+                if ((rest & 1) == 1) result = result is null ? square : Product(result, square, d);
+                rest >>= 1;
+                if (rest == 0) return result ?? matrix;
+            }
+        }
+
+        private static double[] Product(double[] a, double[] b, int d)
+        {
+            var product = new double[d * d];
+            for (int i = 0; i < d; i++)
+            {
+                for (int k = 0; k < d; k++)
+                {
+                    double value = a[(i * d) + k];
+                    for (int j = 0; j < d; j++) product[(i * d) + j] += value * b[(k * d) + j];
+                }
+            }
+
+            return product;
+        }
     }
 }
