@@ -115,7 +115,7 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
             var match = TestReference.Match(trivia.ToFullString());
             if (!match.Success) continue;
             var target = Target(trivia);
-            if (target is null || !SetsDefault(target) || IsForTestsOrHasASource(target) || !reported.Add(target)) continue;
+            if (target is null || !SetsDefault(target) && !IntroducesSettings(trivia, target) || IsForTestsOrHasASource(target) || !reported.Add(target)) continue;
             yield return (MemberName(target), trivia.GetLocation(), match.Value);
         }
     }
@@ -165,6 +165,14 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
         _ => false,
     };
 
+    /// <summary>
+    /// A plain comment above a constructor that builds settings is about them. A documentation comment there describes every
+    /// parameter, and one behind the last statement whatever the body did, so neither tells which value a test decided.
+    /// </summary>
+    private static bool IntroducesSettings(SyntaxTrivia trivia, SyntaxNode target)
+        => target is ConstructorDeclarationSyntax constructor && trivia.Token == constructor.GetFirstToken()
+            && trivia.Kind() is SyntaxKind.SingleLineCommentTrivia or SyntaxKind.MultiLineCommentTrivia && BuildsSettings(constructor);
+
     private static bool SetsDefault(SyntaxNode target)
     {
         switch (target)
@@ -177,8 +185,7 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
             case ParameterSyntax parameter:
                 return parameter.Default is { } fallback && IsSettingValue(fallback.Value);
             case ConstructorDeclarationSyntax constructor:
-                return constructor.ParameterList.Parameters.Any(p => p.Default is { } value && IsNumber(value.Value))
-                    || BuildsSettings(constructor);
+                return constructor.ParameterList.Parameters.Any(p => p.Default is { } value && IsNumber(value.Value));
             case MethodDeclarationSyntax method:
                 return method.Identifier.ValueText.IndexOf("Default", StringComparison.Ordinal) >= 0
                         && BuildsSettings(method)
