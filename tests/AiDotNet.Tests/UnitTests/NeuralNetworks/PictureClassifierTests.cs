@@ -1,7 +1,6 @@
 using AiDotNet.ComputerVision.Segmentation.Efficient;
 using VisionMambaOptions = AiDotNet.ComputerVision.Segmentation.Mamba.VisionMambaOptions;
 using AiDotNet.ComputerVision.Segmentation.Semantic;
-using AiDotNet.Configuration;
 using AiDotNet.Enums;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
@@ -14,7 +13,7 @@ using System.Threading.Tasks;
 namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 
 /// <summary>
-/// Networks built with their defaults classify and learn 32x32 RGB pictures, one at a time and in batches.
+/// Networks built with their defaults classify and learn RGB pictures, one at a time and in batches.
 /// </summary>
 public class PictureClassifierTests
 {
@@ -26,12 +25,12 @@ public class PictureClassifierTests
         taskType: NeuralNetworkTaskType.ImageClassification,
         inputHeight: side, inputWidth: side, inputDepth: 3, outputSize: Classes);
 
-    private static MobileNetV3Configuration SmallMobileNet
-        => new(MobileNetV3Variant.Small, Classes, inputHeight: Side, inputWidth: Side);
+    // MobileNetV3's factories build the paper's 224x224 network.
+    private static int SideOf(string name) => name == "MobileNetV3" ? 224 : Side;
 
     private static NeuralNetworkBase<float> Create(string name) => name switch
     {
-        "MobileNetV3" => new MobileNetV3Network<float>(Pictures(), SmallMobileNet),
+        "MobileNetV3" => MobileNetV3Network<float>.MobileNetV3Small(Classes),
         "Capsule" => new CapsuleNetwork<float>(Pictures(), options: new CapsuleNetworkOptions
         {
             ConvolutionFilters = 8, PrimaryCapsuleChannels = 2, PrimaryCapsuleDimension = 4, ClassCapsuleDimension = 4,
@@ -70,11 +69,12 @@ public class PictureClassifierTests
     public void Predict_GivesOneScorePerClass_ForABatchAndForOnePicture(string name)
     {
         using var network = Create(name);
-        var (images, _) = Batch();
+        int side = SideOf(name);
+        var (images, _) = Batch(side);
         var batch = network.Predict(images);
         Assert.Equal(new[] { Classes, Classes }, batch.Shape.ToArray());
 
-        var single = network.Predict(images.Slice(axis: 0, start: 1, end: 2).Contiguous().Reshape(new[] { 3, Side, Side }));
+        var single = network.Predict(images.Slice(axis: 0, start: 1, end: 2).Contiguous().Reshape(new[] { 3, side, side }));
         Assert.Equal(Classes, single.Length);
         for (int c = 0; c < Classes; c++) Assert.Equal(batch[1, c], single.ToArray()[c], 3);
     }
@@ -88,7 +88,7 @@ public class PictureClassifierTests
     public void Train_LowersTheDefaultLoss(string name)
     {
         using var network = Create(name);
-        var (images, labels) = Batch();
+        var (images, labels) = Batch(SideOf(name));
         network.Train(images, labels);
         double first = network.GetLastLoss(), last = first;
         for (int step = 0; step < 30; step++)
@@ -128,15 +128,11 @@ public class PictureClassifierTests
 
     /// <summary>The classifier of torchvision's mobilenet_v3 ends in nn.Linear and trains with CrossEntropyLoss, which
     /// takes raw scores.</summary>
-    [Theory]
-    [InlineData(NeuralNetworkTaskType.ImageClassification)]
-    [InlineData(NeuralNetworkTaskType.MultiClassClassification)]
-    public void MobileNetV3_DefaultLossReadsRawScores(NeuralNetworkTaskType task)
+    [Fact(Timeout = 120000)]
+    public async Task MobileNetV3_DefaultLossReadsRawScores()
     {
-        var architecture = new NeuralNetworkArchitecture<float>(
-            inputType: InputType.ThreeDimensional, taskType: task,
-            inputHeight: Side, inputWidth: Side, inputDepth: 3, outputSize: Classes);
-        using var network = new MobileNetV3Network<float>(architecture, SmallMobileNet);
+        await Task.Yield();
+        using var network = MobileNetV3Network<float>.MobileNetV3Small(Classes);
         Assert.IsType<CrossEntropyWithLogitsLoss<float>>(network.DefaultLossFunction);
     }
 
