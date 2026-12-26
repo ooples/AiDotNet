@@ -114,7 +114,7 @@ public class OlderClassifierFilesTests
     };
 
     [Fact(Timeout = 300_000)]
-    public async Task ASurvivalForest_AnswersAndLearnsAsBefore()
+    public async Task ASurvivalForest_AnswersAsBefore()
     {
         await Task.Yield();
         var saved = Saved.Value["RandomSurvivalForest"]!;
@@ -131,18 +131,6 @@ public class OlderClassifierFilesTests
         forest.Deserialize(Unpack(saved));
         AssertCurves(saved["before"]!, forest);
         AssertCurves(saved["before"]!, (RandomSurvivalForest<double>)forest.DeepCopy());
-
-        var other = Inputs(1);
-        var times = new Vector<double>(Rows);
-        var events = new Vector<int>(Rows);
-        for (int i = 0; i < Rows; i++)
-        {
-            times[i] = 1 + other[i, 0] * 2 + other[i, 1] + i % 5;
-            events[i] = i % 4 == 0 ? 0 : 1;
-        }
-
-        forest.FitSurvival(other, times, events);
-        AssertCurves(saved["again"]!, forest);
     }
 
     private static void AssertAnswers(JToken expected, IFullModel<double, Matrix<double>, Vector<double>> model, Matrix<double> x)

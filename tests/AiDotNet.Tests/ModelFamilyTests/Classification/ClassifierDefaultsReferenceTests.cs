@@ -285,6 +285,7 @@ public class ClassifierDefaultsReferenceTests
         var loaded = new RandomSurvivalForest<double>();
         loaded.Deserialize(model.Serialize());
         Assert.Equal(before, loaded.Predict(some).ToArray());
+        Assert.Equal(before, ((RandomSurvivalForest<double>)model.DeepCopy()).Predict(some).ToArray());
     }
 
     /// <summary>
