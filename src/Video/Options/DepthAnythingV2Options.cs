@@ -68,6 +68,8 @@ public class DepthAnythingV2Options : VideoHyperparameterOptions
             throw new ArgumentNullException(nameof(other));
         }
 
+        MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         Seed = other.Seed;
         ModelSize = other.ModelSize;
         NumFeatures = other.NumFeatures;

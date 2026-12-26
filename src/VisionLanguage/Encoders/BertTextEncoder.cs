@@ -42,14 +42,14 @@ namespace AiDotNet.VisionLanguage.Encoders;
 /// var pooled = encoder.EncodeText("person. bicycle. car");
 /// </code>
 /// </example>
-public sealed class BertTextEncoder<T> : ITextEncoder<T>, ITokenTextEncoder<T>
+public sealed partial class BertTextEncoder<T> : ITextEncoder<T>, ITokenTextEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _constructionEngine;
     private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
-    private readonly ITokenizer _tokenizer;
+    private ITokenizer _tokenizer;
     private readonly BertNetwork<T> _network;
-    private readonly int _maxLength;
+    private int _maxLength;
     private readonly int _hidden;
 
     /// <summary>Builds the encoder: loads the tokenizer and, when given, the checkpoint.</summary>
@@ -72,18 +72,7 @@ public sealed class BertTextEncoder<T> : ITextEncoder<T>, ITokenTextEncoder<T>
             Heads = options.Heads,
             Intermediate = 4 * options.Hidden,
         };
-        // The layers draw from a sequence of their own, so building an encoder does not shift another model's seeds.
-        var enclosing = LayerInitializationSeedScope.CaptureScope();
-        LayerInitializationSeedScope.ResetForModelConstruction(0);
-        try
-        {
-            _network = new BertNetwork<T>(_constructionEngine, new List<LayerBase<T>>(), configuration) { Training = false };
-            Initialize(_network, options.WeightsPath);
-        }
-        finally
-        {
-            LayerInitializationSeedScope.RestoreScope(enclosing);
-        }
+        _network = BuildNetwork(_constructionEngine, configuration, options.WeightsPath);
     }
 
     /// <summary>

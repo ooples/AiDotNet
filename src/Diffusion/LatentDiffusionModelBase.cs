@@ -184,6 +184,8 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             throw new ArgumentException(
                 "SetParameterChunks received more chunks than the model's registered components "
                 + "consume.", nameof(chunks));
+
+        OnParametersRestored();
 #endif
     }
 

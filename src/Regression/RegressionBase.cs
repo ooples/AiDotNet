@@ -450,6 +450,7 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
         {
             if (!_stateRegistered)
             {
+                if (_stateRegistry is null) throw Helpers.ModelTypeRegistry.NotConstructed(GetType());
                 _stateRegistered = true;
                 RegisterGeneratedState(_stateRegistry);
                 RegisterState(_stateRegistry);
