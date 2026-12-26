@@ -1,9 +1,9 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
 using AiDotNet.Finance.Base;
+using AiDotNet.Finance.Forecasting.Transformers;
 using AiDotNet.LossFunctions;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -58,16 +58,21 @@ internal sealed class ForecastReference
 
     private static double[] Doubles(JsonElement element) => element.EnumerateArray().Select(value => value.GetDouble()).ToArray();
 
-    /// <summary>Gives the model the reference's weights. The model's own names must be the reference's, in its order.</summary>
-    internal void LoadInto(FinancialModelBase<double> model, IEnumerable<(string Name, Tensor<double> Tensor)> named)
+    /// <summary>Gives the model the reference's weights and saved state, each to the tensor of its name.</summary>
+    internal void LoadInto(FinancialModelBase<double> model)
     {
-        var tensors = named.ToArray();
-        Assert.Equal(Parameters, tensors.Select(entry => entry.Name).ToArray());
-        foreach (var (name, tensor) in tensors) Assert.True(State(name).Length == tensor.Length, $"{name} has {tensor.Length} values.");
-        double[] state = Everything.SelectMany(State).ToArray();
+        var network = Network(model);
+        foreach (var (name, tensor) in network.NamedTensors)
+            Assert.True(State(name).Length == tensor.Length, $"{name} has {tensor.Length} values.");
+        string[] names = network.StateNames.ToArray();
+        Assert.Equal(Everything.OrderBy(name => name, StringComparer.Ordinal), names.OrderBy(name => name, StringComparer.Ordinal));
+        double[] state = names.SelectMany(State).ToArray();
         Assert.Equal(state.Length, model.GetParameters().Length);
         model.SetParameters(new Vector<double>(state));
     }
+
+    private static ForecastNetworkLayer<double> Network(FinancialModelBase<double> model) =>
+        Assert.IsAssignableFrom<ForecastNetworkLayer<double>>(Assert.Single(model.Layers));
 
     internal void AssertForecasts(FinancialModelBase<double> model)
     {
@@ -86,9 +91,10 @@ internal sealed class ForecastReference
             double[] actual = model.ComputeGradients(Input(batch), Target(batch), new MeanSquaredErrorLoss<double>()).ToArray();
             var expected = _root.GetProperty("batches")[batch].GetProperty("gradients");
             int offset = 0;
-            foreach (string name in Parameters)
+            foreach (string name in Network(model).StateNames)
             {
-                double[] gradient = Doubles(expected.GetProperty(name));
+                // Saved state that is not trained has no gradient.
+                double[] gradient = expected.TryGetProperty(name, out var values) ? Doubles(values) : new double[State(name).Length];
                 AssertClose($"gradient of {name}, batch {batch}", gradient, actual.Skip(offset).Take(gradient.Length).ToArray(), 1e-8);
                 offset += gradient.Length;
             }
@@ -107,7 +113,7 @@ internal sealed class ForecastReference
 
         double[] actual = model.GetParameters().ToArray();
         int offset = 0;
-        foreach (string name in Everything)
+        foreach (string name in Network(model).StateNames)
         {
             double[] expected = Doubles(_root.GetProperty("trained_state").GetProperty(name));
             AssertClose($"trained {name}", expected, actual.Skip(offset).Take(expected.Length).ToArray(), 1e-6);

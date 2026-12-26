@@ -65,11 +65,11 @@ namespace AiDotNet.Finance.Forecasting.Transformers;
 [PaperOptimizer(OptimizerKind.Adam, ReferenceBatchSize = 32, LearningRate = 5e-4,
                 Provenance = RecipeProvenance.Searched,
                 SearchedValues = [1e-3, 5e-4, 1e-4],
-                Schedule = LearningRateSchedulerType.Exponential, DecayRate = 0.5,
+                Schedule = LearningRateSchedulerType.MultiStep, Milestones = [2, 3, 4, 5, 6, 7, 8, 9], DecayRate = 0.5,
                 ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
                 Schedule = LearningRateSchedulerType.Exponential, DecayRate = 0.5,
                 ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
-                Source = "Liu et al. 2024, Sec. 4: Adam with a batch size uniformly 32 over 10 epochs. The rate is recorded as searched rather than prescribed: the paper tries 1e-3, 5e-4 and 1e-4, and the middle value stands for the set, which is carried alongside it. The official code (utils/tools.py, lradj 'type1') halves the rate after every epoch.")]
+                Source = "Liu et al. 2024, Sec. 4: Adam with a batch size uniformly 32 over 10 epochs. The rate is recorded as searched rather than prescribed: the paper tries 1e-3, 5e-4 and 1e-4, and the middle value stands for the set, which is carried alongside it. The official code (utils/tools.py, lradj 'type1') halves the rate from the third of its 10 epochs on.")]
 public partial class ITransformer<T> : ForecastingModelBase<T>
 {
     #region Execution Mode

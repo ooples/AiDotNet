@@ -65,27 +65,6 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     #region Native Mode Fields
 
     /// <summary>
-    /// Patch embedding layer.
-    /// </summary>
-    private ILayer<T>? _patchEmbedding;
-
-    /// <summary>
-    /// Transformer encoder layers.
-    /// </summary>
-    private readonly List<ILayer<T>> _encoderLayers = [];
-
-    /// <summary>
-    /// Final layer normalization.
-    /// </summary>
-    private ILayer<T>? _finalNorm;
-
-    /// <summary>
-    /// Output projection layer.
-    /// </summary>
-    private ILayer<T>? _outputProjection;
-
-
-    /// <summary>
     /// Instance normalization mean (for RevIN).
     /// </summary>
     [Scratch]
@@ -175,7 +154,7 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     /// <param name="architecture">The neural network architecture configuration.</param>
     /// <param name="onnxModelPath">Path to the ONNX model file.</param>
     /// <param name="sequenceLength">Input sequence length (default: 96).</param>
-    /// <param name="predictionHorizon">Prediction horizon (default: 24).</param>
+    /// <param name="predictionHorizon">Prediction horizon (default: 96).</param>
     /// <param name="numFeatures">Number of input features (default: 7).</param>
     /// <param name="patchSize">Patch size (default: 16).</param>
     /// <param name="stride">Stride between patches (default: 8).</param>
@@ -249,27 +228,44 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            { InitialLearningRate = _options.LearningRate });
+            {
+                InitialLearningRate = _options.LearningRate,
+                LearningRateScheduler = ReferenceSchedule(_options.LearningRate),
+                SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerEpoch,
+            });
 
         InitializeLayers();
     }
+
+    /// <summary>
+    /// The rate schedule of the official code (utils/tools.py, lradj 'type3'): constant for four epochs, then times 0.9
+    /// after each.
+    /// </summary>
+    private static AiDotNet.LearningRateSchedulers.ILearningRateScheduler ReferenceSchedule(double learningRate) =>
+        new AiDotNet.LearningRateSchedulers.SequentialLRScheduler(
+            new AiDotNet.LearningRateSchedulers.ILearningRateScheduler[]
+            {
+                new AiDotNet.LearningRateSchedulers.ConstantLRScheduler(learningRate),
+                new AiDotNet.LearningRateSchedulers.ExponentialLRScheduler(learningRate, 0.9),
+            },
+            new[] { 3 });
 
     /// <summary>
     /// Creates a PatchTST network using native library layers.
     /// </summary>
     /// <param name="architecture">The neural network architecture configuration.</param>
     /// <param name="sequenceLength">Input sequence length (default: 96).</param>
-    /// <param name="predictionHorizon">Prediction horizon (default: 24).</param>
+    /// <param name="predictionHorizon">Prediction horizon (default: 96).</param>
     /// <param name="numFeatures">Number of input features (default: 7).</param>
     /// <param name="patchSize">Patch size (default: 16).</param>
     /// <param name="stride">Stride between patches (default: 8).</param>
     /// <param name="numLayers">Number of transformer encoder layers (default: 3).</param>
-    /// <param name="numHeads">Number of attention heads (default: 4).</param>
+    /// <param name="numHeads">Number of attention heads (default: 16).</param>
     /// <param name="modelDimension">Model dimension (default: 128).</param>
     /// <param name="feedForwardDimension">Feedforward dimension (default: 256).</param>
     /// <param name="channelIndependent">Whether to use channel-independent mode (default: true).</param>
     /// <param name="useInstanceNormalization">Whether to use RevIN (default: true).</param>
-    /// <param name="dropout">Dropout rate (default: 0.05).</param>
+    /// <param name="dropout">Dropout rate (default: 0.2).</param>
     /// <param name="optimizer">Optional optimizer for training.</param>
     /// <param name="lossFunction">Optional loss function.</param>
     /// <remarks>
@@ -325,7 +321,7 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
         ILossFunction<T>? lossFunction)
-        : base(architecture, options.SequenceLength, options.PredictionHorizon, options.NumFeatures, lossFunction)
+        : base(architecture, options.SequenceLength, options.PredictionHorizon, options.NumFeatures, lossFunction ?? options.LossFunction)
     {
         // Same checks as before, reading the options rather than shadowing parameters. Kept as a
         // call rather than moved onto the options because PatchTSTOptions derives from
@@ -333,6 +329,9 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         // for the positivity rules -- a type xUnit's Assert.Throws matches exactly.
         ValidateParameters(options.SequenceLength, options.PredictionHorizon, options.NumFeatures,
             options.PatchSize, options.Stride, options.NumLayers, options.NumHeads, options.ModelDimension);
+        var errors = options.Validate();
+        if (errors.Count > 0)
+            throw new ArgumentException($"Invalid options: {string.Join(" ", errors)}", nameof(options));
 
         _options = options;
         Options = _options;
@@ -352,7 +351,11 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            { InitialLearningRate = _options.LearningRate });
+            {
+                InitialLearningRate = _options.LearningRate,
+                LearningRateScheduler = ReferenceSchedule(_options.LearningRate),
+                SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerEpoch,
+            });
 
         InitializeLayers();
     }
@@ -425,116 +428,13 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         }
         else if (UseNativeMode)
         {
-            // The default stack is PatchTST's backbone (Nie et al. 2023): a patch embedding W_P, the learnable position
-            // encoding, the Transformer encoder and the flatten head. Channel-independent (the paper's model) patches
-            // each channel's series on its own, so a patch token is patchSize values and the head forecasts one
-            // channel. Channel-mixing (the paper's CI-versus-CM comparison, Section 4.2) patches all channels together,
-            // so a token is the patchSize x numFeatures block of the window and the head forecasts every channel at
-            // once (horizon x numFeatures values).
-            var defaultLayers = LayerHelper<T>.CreateDefaultPatchTSTLayers(
-                Architecture, SequenceLength, PredictionHorizon, NumFeatures,
-                _patchSize, _stride, _numLayers, _numHeads, _modelDimension, _feedForwardDimension).ToList();
-            if (!_channelIndependent)
-                defaultLayers[defaultLayers.Count - 1] = new DenseLayer<T>(
-                    outputSize: PredictionHorizon * NumFeatures, activationFunction: (IActivationFunction<T>?)null);
-
-            // Use default layer configuration
-            Layers.AddRange(defaultLayers);
-
-            // Store references to specific layers for direct access
-            ExtractLayerReferences();
-
-            // The learnable position encoding W_pos is the layer after the patch embedding.
-            int numPatches = CalculateNumPatches();
-
-            // PatchTST knows every native layer shape at construction time. Resolve the
-            // otherwise-lazy Dense/Transformer chain now so the first user forecast runs
-            // through exactly the same materialized graph as every later forecast. Leaving
-            // resolution inside the first Forward produced a repeatable one-ULP first-call
-            // drift in float (the second and third calls were bit-identical), violating the
-            // deterministic inference contract even though weights never changed.
-            ResolveNativeLayerShapes(numPatches);
+            // Channel-independent (the paper's model) patches each channel's series on its own. Channel-mixing (the
+            // paper's CI-versus-CM comparison, Section 4.2) patches all channels together and forecasts them at once.
+            Layers.Add(new PatchTransformerNetwork<T>(SequenceLength,
+                ForecastNetworkLayer<T>.HorizonFor(Architecture, PredictionHorizon, NumFeatures), NumFeatures,
+                _patchSize, _stride, _modelDimension, _numHeads, _numLayers, _feedForwardDimension, _dropout,
+                _options.AttentionDropout, _channelIndependent, _options.UsePreNorm));
         }
-    }
-
-    private void ResolveNativeLayerShapes(int numPatches)
-    {
-        int[] currentShape = [numPatches, PatchTokenWidth];
-        foreach (var layer in Layers)
-        {
-            if (layer is LayerBase<T> layerBase && !layerBase.IsShapeResolved)
-            {
-                layerBase.ResolveFromShape(currentShape);
-            }
-
-            // The position encoding keeps the token grid, and the flatten head joins it into one row; both declare
-            // dynamic shapes, so the walk carries the concrete per-sample shape across them.
-            // A dense layer maps the last axis only and reports its output as that axis alone, which would drop the
-            // patch axis and size the flatten head for one patch (it then widened on the first forecast, drawing the
-            // new weight rows at random). Every other default layer keeps the token grid.
-            currentShape = layer switch
-            {
-                DenseLayer<T> => currentShape.Take(currentShape.Length - 1)
-                    .Concat(new[] { layer.GetOutputShape()[^1] }).ToArray(),
-                LearnedPositionalEmbeddingLayer<T> or TransformerEncoderLayer<T> or LayerNormalizationLayer<T>
-                    => currentShape,
-                FlattenLayer<T> => new[] { currentShape.Aggregate(1, (a, b) => a * b) },
-                _ => layer.GetOutputShape(),
-            };
-        }
-    }
-
-    /// <summary>
-    /// Extracts references to specific layers from the layer collection for direct access.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> PatchTST has several distinct components that need to be
-    /// accessed individually during the forward pass:
-    /// </para>
-    /// <para>
-    /// <list type="bullet">
-    /// <item><b>Patch Embedding:</b> The first layer that converts raw time series patches
-    /// into embeddings the transformer can understand.</item>
-    /// <item><b>Encoder Layers:</b> Multiple transformer encoder layers that process the
-    /// embedded patches using self-attention mechanisms.</item>
-    /// <item><b>Final Normalization:</b> Layer normalization applied after all encoder layers
-    /// to stabilize the outputs.</item>
-    /// <item><b>Output Projection:</b> The final layer that maps transformer outputs to
-    /// the actual forecast values.</item>
-    /// </list>
-    /// </para>
-    /// <para>
-    /// This method organizes these layers so they can be accessed efficiently during inference.
-    /// </para>
-    /// </remarks>
-    private void ExtractLayerReferences()
-    {
-        // Idempotent: runs in the ctor AND after deserialize; clear the encoder
-        // list first so the second call rebinds rather than appending a doubled
-        // stack (which would make a clone diverge from the original).
-        _encoderLayers.Clear();
-
-        // Extract layer references from the Layers collection
-        int idx = 0;
-        if (Layers.Count > idx)
-            _patchEmbedding = Layers[idx++];
-        if (Layers.Count > idx && Layers[idx] is LearnedPositionalEmbeddingLayer<T>)
-            idx++;
-
-        // Skip encoder layers - they're in the Layers collection
-        for (int i = 0; i < _numLayers && idx < Layers.Count; i++)
-        {
-            _encoderLayers.Add(Layers[idx++]);
-        }
-
-        if (Layers.Count > idx)
-            _finalNorm = Layers[idx++];
-        if (Layers.Count > idx && Layers[idx] is FlattenLayer<T>)
-            idx++;
-
-        if (Layers.Count > idx)
-            _outputProjection = Layers[idx];
     }
 
     /// <summary>
@@ -899,7 +799,7 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     public override Dictionary<string, T> GetFinancialMetrics()
     {
         var metrics = base.GetFinancialMetrics();
-        metrics["NumPatches"] = NumOps.FromDouble(CalculateNumPatches());
+        metrics["NumPatches"] = NumOps.FromDouble(ReferenceNetwork?.Patches ?? CalculateNumPatches());
         metrics["ParameterCount"] = NumOps.FromDouble(GetParameterCount());
 
         return metrics;
@@ -908,6 +808,9 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     #endregion
 
     #region Forward/Backward Pass
+
+    /// <summary>The default network; null with custom layers and in a model saved before it followed the reference.</summary>
+    private PatchTransformerNetwork<T>? ReferenceNetwork => Layers.Count == 1 ? Layers[0] as PatchTransformerNetwork<T> : null;
 
     /// <summary>
     /// Performs the forward pass through the PatchTST network.
@@ -937,7 +840,14 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         var processed = _useInstanceNormalization ? ApplyRevIN(input, normalize: true) : input;
 
         Tensor<T> output;
-        if (_channelIndependent)
+        if (ReferenceNetwork is { } network)
+        {
+            output = network.Forward(processed.Rank == 3
+                ? processed
+                : Engine.Reshape(processed, new[] { 1, SequenceLength, NumFeatures }));
+        }
+        // Custom layers, and models saved before the network followed the reference, run as a chain of layers.
+        else if (_channelIndependent)
         {
             output = ProcessChannelIndependent(processed);
         }
@@ -1193,10 +1103,6 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         return batchSize == 1 ? batchTensors[0] : Engine.Concat(batchTensors.ToArray(), 0);
     }
 
-    /// <summary>Width of one patch token: patchSize values per channel, of one channel (channel-independent) or of
-    /// every channel (channel-mixing).</summary>
-    private int PatchTokenWidth => _channelIndependent ? _patchSize : _patchSize * NumFeatures;
-
     /// <summary>
     /// The channel-mixing patches of sample <paramref name="batchIdx"/>: [1, numPatches, patchSize * numFeatures], where
     /// token p holds time steps p * stride .. p * stride + patchSize - 1 of every channel, channel-major (all of channel
@@ -1247,7 +1153,7 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     /// </para>
     /// <para>
     /// For example, with sequence_length=96, patch_size=16, stride=8:
-    /// numPatches = (96 - 16) / 8 + 1 = 11 patches
+    /// numPatches = (96 - 16) / 8 + 1 = 11 patches. The default network adds one more, of the last value repeated.
     /// </para>
     /// <para>
     /// Each patch becomes a "token" that the transformer processes, similar to how
@@ -1408,13 +1314,11 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int stepsToShift)
     {
-        var newData = new T[input.Length];
-        int shiftAmount = stepsToShift * NumFeatures;
-
-        Array.Copy(input.Data.ToArray(), shiftAmount, newData, 0, input.Length - shiftAmount);
-        Array.Copy(predictions.Data.ToArray(), 0, newData, input.Length - shiftAmount, shiftAmount);
-
-        return new Tensor<T>(input._shape, new Vector<T>(newData));
+        // Each batch row moves on by its own predictions; [steps, features] is one row.
+        if (input.Rank == 3) return ForecastWindowOps.ShiftWindow(input, predictions, SequenceLength, stepsToShift);
+        var shifted = ForecastWindowOps.ShiftWindow(
+            Engine.Reshape(input, new[] { 1, SequenceLength, NumFeatures }), predictions, SequenceLength, stepsToShift);
+        return Engine.Reshape(shifted, new[] { SequenceLength, NumFeatures });
     }
 
     /// <summary>
@@ -1445,6 +1349,9 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions, int totalSteps)
     {
+        if (predictions[0].Rank == 3 && predictions[0].Shape[0] > 1)
+            return ForecastWindowOps.ConcatenateLeadingSteps(predictions, totalSteps, NumFeatures);
+
         var outputData = new T[totalSteps * NumFeatures];
         int currentIdx = 0;
 

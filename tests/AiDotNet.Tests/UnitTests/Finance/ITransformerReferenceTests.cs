@@ -43,7 +43,7 @@ public class ITransformerReferenceTests
     private static ITransformer<double> Loaded(Action<ITransformerOptions<double>>? change = null)
     {
         var model = Create(change);
-        Reference.Value.LoadInto(model, Assert.IsType<InvertedTransformerNetwork<double>>(Assert.Single(model.Layers)).NamedTensors);
+        Reference.Value.LoadInto(model);
         return model;
     }
 

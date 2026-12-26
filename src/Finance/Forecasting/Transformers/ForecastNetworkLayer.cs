@@ -59,6 +59,9 @@ internal abstract partial class ForecastNetworkLayer<T> : LayerBase<T>
     /// <summary>Every weight under its reference state-dict name, in the order of the parameter vector.</summary>
     internal IReadOnlyList<(string Name, Tensor<T> Tensor)> NamedTensors => _named;
 
+    /// <summary>The reference's name of every tensor in the flat parameter vector, saved state included, in its order.</summary>
+    internal virtual IEnumerable<string> StateNames => _named.Select(entry => entry.Name);
+
     /// <inheritdoc />
     public override void ResetState()
     {

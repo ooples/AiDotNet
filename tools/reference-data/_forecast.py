@@ -55,11 +55,14 @@ def record(model, forward, input_shape, target_shape, learning_rate, skip=(), pr
     """Runs the model; forward(model, input) returns the forecast [batch, horizon, features]. Tensors whose name contains
     an entry of skip never reach the forecast and are left out."""
     model = model.double()
-    kept = lambda name: not any(part in name for part in skip)
+    fixed = {name for name, p in model.named_parameters() if not p.requires_grad}
+    kept = lambda name: name not in fixed and not any(part in name for part in skip)
     generator = torch.Generator().manual_seed(11)
     with torch.no_grad():
         for name, p in model.named_parameters():
-            # Every weight its own value, also those the reference starts at 0 or 1.
+            # Every weight its own value, also those the reference starts at 0 or 1; a fixed scale stays as it is.
+            if not p.requires_grad:
+                continue
             p.add_(0.05 * torch.randn(p.shape, generator=generator, dtype=torch.float64))
     if prepare is not None:
         prepare(model)
