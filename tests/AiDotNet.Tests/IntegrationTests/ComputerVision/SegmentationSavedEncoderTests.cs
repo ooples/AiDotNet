@@ -113,19 +113,20 @@ public class SegmentationSavedEncoderTests
         taskType: NeuralNetworkTaskType.MultiClassClassification,
         inputHeight: size, inputWidth: size, inputDepth: 3, outputSize: Classes);
 
-    private static OpenCLIP<double> Clip() => new(
+    // MedCLIP embeds its tokens and pools them, so its own text encoder gives the one vector per name these models need.
+    private static MedCLIP<double> Clip() => new(
         new NeuralNetworkArchitecture<double>(
             inputType: InputType.ThreeDimensional,
             taskType: NeuralNetworkTaskType.ImageClassification,
             inputHeight: Size, inputWidth: Size, inputDepth: 3, outputSize: Width),
-        new OpenCLIPOptions
+        new MedCLIPOptions
         {
-            ImageSize = Size, VisionEmbeddingDim = Width, TextEmbeddingDim = Width, ProjectionDim = Width,
-            NumVisionLayers = 1, NumTextLayers = 1, NumVisionHeads = 2, NumTextHeads = 2,
+            ImageSize = Size, TextEmbeddingDim = Width, ProjectionDim = Width, VocabSize = 200,
+            NumTextLayers = 2, NumTextHeads = 2, MaxSequenceLength = 32,
         });
 
     /// <summary>A CLIP whose weights no new one has.</summary>
-    private static OpenCLIP<double> TrainedClip()
+    private static MedCLIP<double> TrainedClip()
     {
         var clip = Clip();
         clip.EncodeText("a photo of a cat");
@@ -136,7 +137,7 @@ public class SegmentationSavedEncoderTests
         return clip;
     }
 
-    private static NeuralNetworkBase<double> Create(string name, OpenCLIP<double> clip) => name switch
+    private static NeuralNetworkBase<double> Create(string name, MedCLIP<double> clip) => name switch
     {
         "CATSeg" => new CATSeg<double>(Architecture(64), clip, options: OpenVocabularyTinyOptions.CatSeg(Classes)),
         "SAN" => new SAN<double>(Architecture(64), clip, options: OpenVocabularyTinyOptions.San(Classes)),

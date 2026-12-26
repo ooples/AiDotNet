@@ -272,17 +272,17 @@ public class NestedNetworkTests
             {
                 () => new CLIPTextConditioner<T>(ClipTokenizerFactory.CreateSimple(), options: new CLIPTextConditionerOptions
                     { HiddenSize = 16, NumLayers = 1, NumHeads = 2, IntermediateSize = 32, ProjectionSize = 16 }),
-                () => new OpenCLIP<T>(
+                () => new MedCLIP<T>(
                     new NeuralNetworkArchitecture<T>(InputType.ThreeDimensional, NeuralNetworkTaskType.ImageClassification,
                         inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 16),
-                    new OpenCLIPOptions
+                    new MedCLIPOptions
                     {
-                        ImageSize = 32, VisionEmbeddingDim = 16, TextEmbeddingDim = 16, ProjectionDim = 16,
-                        NumVisionLayers = 1, NumTextLayers = 1, NumVisionHeads = 2, NumTextHeads = 2,
+                        ImageSize = 32, TextEmbeddingDim = 16, ProjectionDim = 16, VocabSize = 200,
+                        NumTextLayers = 2, NumTextHeads = 2, MaxSequenceLength = 32,
                     }),
                 () => SslFixtureParts.Encoder(),
             }
-            .Zip(new[] { typeof(CLIPTextConditioner<T>), typeof(OpenCLIP<T>), typeof(NeuralNetwork<double>) },
+            .Zip(new[] { typeof(CLIPTextConditioner<T>), typeof(MedCLIP<T>), typeof(NeuralNetwork<double>) },
                 (create, type) => (Create: create, Type: type))
             .Where(choice => wanted.IsAssignableFrom(choice.Type)).Select(choice => choice.Create()).FirstOrDefault()
             ?? FromFixture<T>(wanted);
