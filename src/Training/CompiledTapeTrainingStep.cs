@@ -1665,6 +1665,8 @@ public static partial class CompiledTapeTrainingStep<T>
             catch (ObjectDisposedException) { }
         }
 
+        // Without its plans the cache traces every shape again, and a refused trace must be undone again.
+        if (_cache is { } traced) s_tracedShapes.Remove(traced);
         _cache?.Invalidate();
         _cachedParameters = null;
         _cachedLayerSetIdentities = null;

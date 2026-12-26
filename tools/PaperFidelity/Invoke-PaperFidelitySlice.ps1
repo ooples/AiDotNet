@@ -144,6 +144,13 @@ for ($i = 0; $i -lt $classes.Count; $i += $ChunkSize) {
                     --logger 'console;verbosity=normal' `
                     --results-directory $resultsRoot
                 if ($LASTEXITCODE -ne 0 -and $exit -eq 0) { $exit = $LASTEXITCODE }
+                # A filter that matches nothing exits 0. Each load leaves a mark beside the saved answers.
+                $saved = @(Get-ChildItem -LiteralPath $env:AIDOTNET_LIFECYCLE_DIRECTORY -File -Filter '*.answers')
+                $forgotten = @($saved | Where-Object { -not (Test-Path -LiteralPath ($_.FullName -creplace '\.answers$', '.loaded')) })
+                if ($forgotten.Count -gt 0) {
+                    Write-Host "::error::${label}: $($forgotten.Count) of $($saved.Count) saved models were not loaded in the new process: $(@($forgotten | Select-Object -First 5 | ForEach-Object { $_.Name }) -join ', ')"
+                    if ($exit -eq 0) { $exit = 5 }
+                }
             }
         }
         finally {
@@ -154,7 +161,7 @@ for ($i = 0; $i -lt $classes.Count; $i += $ChunkSize) {
     }
     $seconds = [int]((Get-Date) - $started).TotalSeconds
     # 124: timeout stopped the chunk at its cap; 137: SIGKILL (the kill-after escalation or the OOM killer).
-    $described = switch ($exit) { 0 { '0' } 3 { 'no tests matched' } 4 { 'saved models not loaded (budget)' } 124 { "timeout after $ChunkCapMinutes min" } 137 { 'SIGKILL (timeout escalation or OOM)' } default { [string] $exit } }
+    $described = switch ($exit) { 0 { '0' } 3 { 'no tests matched' } 4 { 'saved models not loaded (budget)' } 5 { 'saved models not loaded' } 124 { "timeout after $ChunkCapMinutes min" } 137 { 'SIGKILL (timeout escalation or OOM)' } default { [string] $exit } }
     if ($exit -ne 0) { $failed++ }
     $rows.Add([pscustomobject]@{ chunk = $label; classes = $chunk; exit = $described; seconds = $seconds })
     Write-Host "$label -> exit $described in ${seconds}s"

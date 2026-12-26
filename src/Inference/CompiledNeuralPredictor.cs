@@ -187,6 +187,17 @@ internal sealed class CompiledNeuralPredictor<T>
         }
     }
 
+    /// <summary>How many answers came from a compiled program or plan; one that was refused for its answer does not count.</summary>
+    internal int CompiledPredictionCount => System.Threading.Volatile.Read(ref _compiledPredictions);
+
+    private int _compiledPredictions;
+
+    private Tensor<T>[] Compiled(Tensor<T> answer)
+    {
+        System.Threading.Interlocked.Increment(ref _compiledPredictions);
+        return new[] { answer };
+    }
+
     /// <summary>Predicts through the best available tier.</summary>
     internal Tensor<T>[] Predict(Tensor<T>[] inputs)
     {
@@ -311,13 +322,18 @@ internal sealed class CompiledNeuralPredictor<T>
             {
                 using var noGrad = new NoGradScope<T>();
                 if (!package.TryExecuteCompiled(AiDotNetEngine.Current, new[] { input }, out output)) return false;
-                if (_programConfirmed || (_programTracedValues is { } traced && IsTracedOrReversed(input, traced))) return true;
+                if (_programConfirmed || (_programTracedValues is { } traced && IsTracedOrReversed(input, traced)))
+                {
+                    System.Threading.Interlocked.Increment(ref _compiledPredictions);
+                    return true;
+                }
 
                 var reference = CaptureCompatiblePredict(_model, input);
                 if (Agrees(output[0], reference))
                 {
                     _programConfirmed = true;
                     _programTracedValues = null;
+                    System.Threading.Interlocked.Increment(ref _compiledPredictions);
                     return true;
                 }
 
@@ -386,11 +402,13 @@ internal sealed class CompiledNeuralPredictor<T>
             try
             {
                 using var noGrad = new NoGradScope<T>();
-                return borrowedFn(package, AiDotNetEngine.Current, new[] { input }, t =>
+                bool answered = borrowedFn(package, AiDotNetEngine.Current, new[] { input }, t =>
                 {
                     consumerEntered = true;
                     consumer(t);
                 });
+                if (answered) System.Threading.Interlocked.Increment(ref _compiledPredictions);
+                return answered;
             }
             catch (ArgumentException) when (!consumerEntered)
             {
@@ -736,7 +754,7 @@ internal sealed class CompiledNeuralPredictor<T>
                 if (stability.IsVerified)
                 {
                     if (slot.Confirmed || (slot.TracedValues is { } traced && IsTracedOrReversed(input, traced)))
-                        return new[] { ClonePlanOutput(plan.Execute()) };
+                        return Compiled(ClonePlanOutput(plan.Execute()));
 
                     var answer = ClonePlanOutput(plan.Execute());
                     var expected = CaptureCompatiblePredict(_model, input);
@@ -744,7 +762,7 @@ internal sealed class CompiledNeuralPredictor<T>
                     {
                         slot.Confirmed = true;
                         slot.TracedValues = null;
-                        return new[] { answer };
+                        return Compiled(answer);
                     }
 
                     if (stability.TryMarkPermanentlyDisabled())
@@ -767,7 +785,7 @@ internal sealed class CompiledNeuralPredictor<T>
                         slot.TracedValues = input.Contiguous().AsSpan().ToArray();
                         stability.MarkVerified();
                         AiDotNetEngine.Current.TensorCopy(input.Contiguous(), staged);
-                        return new[] { ClonePlanOutput(plan.Execute()) };
+                        return Compiled(ClonePlanOutput(plan.Execute()));
                     }
                     if (stability.TryMarkPermanentlyDisabled())
                     {
@@ -789,7 +807,7 @@ internal sealed class CompiledNeuralPredictor<T>
                 {
                     slot.Confirmed = true;
                     stability.MarkVerified();
-                    return new[] { replayed };
+                    return Compiled(replayed);
                 }
                 if (stability.TryMarkPermanentlyDisabled())
                 {

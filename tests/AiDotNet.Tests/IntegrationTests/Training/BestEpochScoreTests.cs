@@ -302,6 +302,53 @@ public sealed class BestEpochScoreTests
         Assert.Equal(40000.0, ops.ToDouble(Assert.Single(reported)));
     }
 
+    /// <summary>
+    /// Class indices against class scores have no residuals. The score was that of empty statistics, the same for every
+    /// prediction. A calculator that reads the arrays themselves still scores them.
+    /// </summary>
+    [Fact]
+    public void ScoreOfPredictionsThatDoNotPairWithTheirTargets_IsRefused()
+    {
+        var (x, y) = Labelled(indices: true);
+        using var network = Classifier();
+        var predictions = network.Predict(x);
+        Assert.Equal(new[] { Rows, Classes }, predictions.Shape.ToArray());
+
+        var refusal = Assert.Throws<InvalidOperationException>(() => Optimizer().ScorePredictions(
+            new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>(), network, x, y, predictions));
+
+        Assert.Contains("do not match the targets", refusal.Message);
+        Assert.Equal(Rows, Optimizer().ScorePredictions(new RowCountingCalculator(), network, x, y, predictions));
+    }
+
+    private sealed class RowCountingCalculator()
+        : FitnessCalculatorBase<float, Tensor<float>, Tensor<float>>(isHigherScoreBetter: true, DataSetType.Validation)
+    {
+        protected override float GetFitnessScore(DataSetStats<float, Tensor<float>, Tensor<float>> dataSet) => dataSet.Actual.Shape[0];
+    }
+
+    /// <summary>The squared distance of class labels was reported as the loss, so that taking class 100 for 0 looked like divergence.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DistancesOfClassLabels_AreNoLoss(bool labels)
+    {
+        var actual = new Vector<float>(new[] { 0f, 1f, 100f });
+        var predicted = new Vector<float>(new[] { 100f, 1f, 100f });
+        var stats = new DataSetStats<float, Tensor<float>, Tensor<float>>
+        {
+            ErrorStats = new AiDotNet.Statistics.ErrorStats<float>(new ErrorStatsInputs<float>
+                { Actual = actual, Predicted = predicted, FeatureCount = 1, PredictionType = PredictionType.Regression }),
+            PredictionStats = new AiDotNet.Statistics.PredictionStats<float>(new PredictionStatsInputs<float>
+                { Actual = actual, Predicted = predicted, NumberOfParameters = 1, ConfidenceLevel = 0.95, LearningCurveSteps = 2, PredictionType = PredictionType.Regression }),
+            IsDataProvided = true,
+            HoldsClassLabels = labels,
+        };
+
+        Assert.Equal(!labels, Adam.TryErrorOf(stats, out float error));
+        Assert.Equal(labels ? 0f : 10000f / 3f, error, 1);
+    }
+
     /// <summary>One linear layer that gives a score per class.</summary>
     private static NeuralNetwork<float> Linear(int outputs, NeuralNetworkTaskType task, ILossFunction<float> loss, Adam? own = null)
         => new(

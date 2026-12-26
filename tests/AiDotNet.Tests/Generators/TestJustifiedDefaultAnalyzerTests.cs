@@ -55,6 +55,9 @@ public sealed class TestJustifiedDefaultAnalyzerTests
     [InlineData("// The MoreData test diverges with Adam.\nprotected OptimizerKind Kind => OptimizerKind.Sgd;", "Kind")]
     [InlineData("// Halved so that MoreData_ShouldNotDegrade passes.\nprotected double Rate => -0.0005;", "Rate")]
     [InlineData("// MoreData_ShouldNotDegrade diverges with the paper's options.\npublic Model()\n{\n    _o = new FooOptions { Rate = 1e-5 };\n}\nprivate object _o;", "ctor")]
+    [InlineData("public Model()\n{\n    // Disabled for the unit tests.\n    UseAttention = false;\n}\npublic bool UseAttention { get; set; } = true;", "ctor")]
+    [InlineData("public Model()\n{\n    // The MoreData test diverges with Adam.\n    Kind = OptimizerKind.Sgd;\n}\npublic OptimizerKind Kind { get; set; }", "ctor")]
+    [InlineData("public void Fit()\n{\n    const int epochs = 1; // unit test budget\n    TrainFor(epochs);\n}", "Fit")]
     public async Task ADefaultExplainedByATest_IsAnError(string members, string member)
     {
         var diagnostic = Assert.Single(await RunAsync(members));
@@ -73,6 +76,8 @@ public sealed class TestJustifiedDefaultAnalyzerTests
     [InlineData("// Three times the usual 10-second limit.\npublic const double MaxDuration = 30.0;")]
     [InlineData("private List<int> _seen = new(); // unit test budget")]
     [InlineData("public void Fit(object? data = null) // unit test budget\n{ }")]
+    [InlineData("public Model(FooOptions options)\n{\n    // Read once: Predict_ShouldBeDeterministic found it changed later.\n    _rate = options.Rate;\n    // Predict_ShouldBeDeterministic found stale state.\n    _state = null;\n}\nprivate double _rate;\nprivate object? _state;")]
+    [InlineData("public void Fit()\n{\n    int seen = 0; // unit test budget\n}")]
     [InlineData("// Seconds before the request times out.\npublic int TimeoutSeconds { get; set; } = 30;")]
     public async Task OtherComments_AreNotReported(string members) => Assert.Empty(await RunAsync(members));
 

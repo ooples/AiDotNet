@@ -389,7 +389,8 @@ public partial class Chatterbox<T> : CosyVoiceBase<T>
         if (CurrentStage != CosyVoiceTrainingStage.LanguageModel)
             return base.TrainOnSample(sample);
         // The stage's optimizer, the one the model reports: a rate set on it reaches this step.
-        var optimizer = StageTrainingOptimizer ?? throw new NotSupportedException("Training is not supported in ONNX mode.");
+        var optimizer = StageTrainingOptimizer ?? throw new NotSupportedException(
+            "The language model trains only with the native layers of the release, not in ONNX mode and not with layers of your own.");
         // The speech tokenizer and the voice encoder are fixed, so the token ids and the speaker condition are this
         // step's data, prepared before it: the traced objective is T3's loss alone.
         var (text, speech, condition) = PrepareT3Inputs(sample);

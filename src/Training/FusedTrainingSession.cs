@@ -728,6 +728,23 @@ internal sealed class FusedTrainingSession<T>
         var closureState = firstStep || firstClosureStep ? Capture(LiveStepState(request, LiveTrainedTensors(request))) : null;
         var stepDraws = !isDistributed && (trace is not null || snapshot is not null || firstStep)
             ? CompiledStepRandom<T>.CaptureDraws() : null;
+        // The step may first size lazy layers. The buffers this creates (a batch norm's running statistics) exist from
+        // then on, so the state is captured again before the trace can update them.
+        var layersAfterSizing = request.LayersAfterLazyInitialization;
+        if (firstStep)
+        {
+            layersAfterSizing = () =>
+            {
+                var sized = request.LayersAfterLazyInitialization?.Invoke();
+                using var suspend = TensorArena.Suspend();
+                closureState = Capture(LiveStepState(sized is { Count: > 0 } ? sized : request.Layers, request.StepState,
+                    LiveTrainedTensors(request)));
+                if (AiDotNet.Tensors.Engines.TensorScope.Current is { } scope)
+                    foreach (var (_, saved) in closureState) scope.Keep(saved);
+                return sized ?? request.Layers;
+            };
+        }
+
         var stepArena = TensorArena.Create(poolWhenNested: true);
         try
         {
@@ -765,7 +782,7 @@ internal sealed class FusedTrainingSession<T>
                 distributedReplayTolerance: ReplayAgreementTolerance,
                 closureObjective: request.ClosureObjective,
                 mixedPrecision: _mixedPrecision,
-                layersAfterLazyInitialization: request.LayersAfterLazyInitialization,
+                layersAfterLazyInitialization: layersAfterSizing,
                 groupPolicy: groupPolicy);
             if (!ran && firstStep && stepDraws is not null)
             {

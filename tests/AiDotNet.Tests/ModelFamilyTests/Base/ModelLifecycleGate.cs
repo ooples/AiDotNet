@@ -14,6 +14,7 @@ using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.SurvivalAnalysis;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Tests.ModelFamilyTests.Base;
@@ -152,15 +153,15 @@ internal static class ModelLifecycleGate
         {
             trained.SaveModel(path);
             var loaded = AiModelResult<T, TInput, TOutput>.LoadModel(path, _ => create());
-            return Difference<T>(answers, Values<T, TOutput>(loaded.Predict(probe)), 0);
+            return run.Difference<T>(answers, Values<T, TOutput>(loaded.Predict(probe)), 0);
         }));
-        run.Attempt("SavingLeavesTheModelAlone", () => Difference<T>(answers, Values<T, TOutput>(trained.Predict(probe)), 0));
+        run.Attempt("SavingLeavesTheModelAlone", () => run.Difference<T>(answers, Values<T, TOutput>(trained.Predict(probe)), 0));
         run.Attempt("Copy", () =>
         {
             if (trained.Model is not { } model) return "the result holds no model";
             var original = Values<T, TOutput>(model.Predict(probe));
             using var copy = model.DeepCopy();
-            return Difference<T>(original, Values<T, TOutput>(copy.Predict(probe)), 0);
+            return run.Difference<T>(original, Values<T, TOutput>(copy.Predict(probe)), 0);
         });
         const int seed = 20;
         static ModelOptions? OptionsOf(IFullModel<T, TInput, TOutput>? model) => (model as IConfigurableModel<T>)?.GetOptions();
@@ -208,8 +209,8 @@ internal static class ModelLifecycleGate
             }
             finally { File.Delete(path); }
 
-            if (Difference<T>(fromCopy, fromLoaded, 0) is { } difference) return "a loaded model trains differently from a copy: " + difference;
-            return Difference<T>(answers, Values<T, TOutput>(trained.Predict(probe)), 0) is { } changed
+            if (run.Difference<T>(fromCopy, fromLoaded, 0) is { } difference) return "a loaded model trains differently from a copy: " + difference;
+            return run.Difference<T>(answers, Values<T, TOutput>(trained.Predict(probe)), 0) is { } changed
                 ? "training a copy changed the original: " + changed : null;
         });
         if (singleRow is not null)
@@ -221,7 +222,7 @@ internal static class ModelLifecycleGate
                 foreach (int row in new[] { 0, rows - 1 })
                 {
                     var alone = Values<T, TOutput>(trained.Predict(singleRow(row)));
-                    if (Difference<T>(answers.Skip(row * width).Take(width).ToArray(), alone, tolerance) is { } difference)
+                    if (run.Difference<T>(answers.Skip(row * width).Take(width).ToArray(), alone, tolerance) is { } difference)
                         return $"row {row}: {difference}";
                 }
 
@@ -270,12 +271,12 @@ internal static class ModelLifecycleGate
             run.Attempt("Reload", () => run.InSavedFile(path =>
             {
                 trained.SaveModel(path);
-                return Difference<T>(answers, LoadedAnswers(path), 0);
+                return run.Difference<T>(answers, LoadedAnswers(path), 0);
             }));
             run.Attempt("Copy", () =>
             {
                 using var copy = (NeuralNetworkBase<T>)trained.DeepCopy();
-                return Difference<T>(answers, Answers(copy), 0);
+                return run.Difference<T>(answers, Answers(copy), 0);
             });
             run.KeepForNewProcess(answers);
         }
@@ -299,9 +300,14 @@ internal static class ModelLifecycleGate
         _ => throw new NotSupportedException($"Answers of type {typeof(TOutput).Name} cannot be compared."),
     };
 
-    private static string? Difference<T>(double[] expected, double[] actual, double tolerance)
+    /// <summary>What two sets of answers differ in, or null when they agree.</summary>
+    /// <param name="infinityIsAnAnswer">A survival model predicts an infinite time for a row that never reaches its median.</param>
+    internal static string? Difference<T>(double[] expected, double[] actual, double tolerance, bool infinityIsAnAnswer)
     {
         if (expected.Length == 0 || actual.Length == 0) return NoAnswers;
+        // Two equal arrays of NaN are no agreement.
+        int broken = expected.Concat(actual).Count(value => double.IsNaN(value) || !infinityIsAnAnswer && double.IsInfinity(value));
+        if (broken > 0) return $"{AnswersDiffer}{broken} of {expected.Length + actual.Length} answers are not finite";
         if (expected.Length != actual.Length) return $"{AnswersDiffer}{expected.Length} answers against {actual.Length}";
         int count = 0, worst = 0;
         double largest = 0;
@@ -319,7 +325,7 @@ internal static class ModelLifecycleGate
 
         if (count == 0) return null;
         // No measured model lies near the limit: rounding stays below 3e-5 of the largest answer, other answers start at 2e-4.
-        double limit = (typeof(T) == typeof(float) ? 1e-4 : 1e-9) * expected.Concat(actual).Max(Math.Abs);
+        double limit = (typeof(T) == typeof(float) ? 1e-4 : 1e-9) * expected.Concat(actual).Where(value => !double.IsInfinity(value)).Select(Math.Abs).DefaultIfEmpty().Max();
         return string.Format(CultureInfo.InvariantCulture, "{0}{1} of {2} answers differ, by up to {3:E2} (answer {4}: {5:R} against {6:R})",
             largest <= limit ? RoundingOnly : AnswersDiffer, count, expected.Length, largest, worst, expected[worst], actual[worst]);
     }
@@ -346,6 +352,9 @@ internal static class ModelLifecycleGate
             _precision = prefix + precision.Name;
             _throughBuilder = prefix.Length > 0;
         }
+
+        internal string? Difference<T>(double[] expected, double[] actual, double tolerance)
+            => ModelLifecycleGate.Difference<T>(expected, actual, tolerance, typeof(SurvivalModelBase<T>).IsAssignableFrom(_modelType));
 
         internal bool HasFailed => _failures.Count > 0;
 
@@ -425,6 +434,8 @@ internal static class ModelLifecycleGate
                 throw new InvalidOperationException($"{PhaseVariable}=load needs {DirectoryVariable}.");
             if (!File.Exists(path + ".answers")) return;
             var expected = File.ReadAllLines(path + ".answers").Select(line => double.Parse(line, CultureInfo.InvariantCulture)).ToArray();
+            // Invoke-PaperFidelitySlice.ps1 requires this mark for every saved model.
+            File.WriteAllText(path + ".loaded", string.Empty);
             Attempt("NewProcess", () => Difference<T>(expected, load(path), 0));
         }
 
