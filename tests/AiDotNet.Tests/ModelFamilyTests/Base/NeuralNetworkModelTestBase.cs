@@ -3215,19 +3215,36 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             }
         }
 
-        // Only the first run is kept whole. The others are compared step by step while they train, so the test holds five
-        // copies of the weights and not twelve.
+        // The first run's updates go to a temporary file and the other runs are compared with it step by step while they
+        // train. However large the network is, the test holds two copies of the weights: before and after the step.
+        using var updates = new System.IO.FileStream(
+            System.IO.Path.Combine(System.IO.Path.GetTempPath(), System.IO.Path.GetRandomFileName()), System.IO.FileMode.CreateNew,
+            System.IO.FileAccess.ReadWrite, System.IO.FileShare.None, 1 << 20, System.IO.FileOptions.DeleteOnClose);
         var uncompiled = Train(compile: false, null);
         Train(compile: false, uncompiled);
         Train(compile: true, uncompiled);
 
+        // Equal for equal weights, so two builds can be compared without keeping both.
+        static ulong Fingerprint(T[] weights)
+        {
+            ulong hash = 14695981039346656037UL;
+            foreach (T weight in weights)
+                hash = unchecked((hash ^ (ulong)BitConverter.DoubleToInt64Bits(ConvertToDouble(weight) + 0.0)) * 1099511628211UL);
+            return hash;
+        }
+
         void AssertSameStart(CompiledTrainingRun expected, T[] start)
         {
-            Assert.Equal(expected.Start.Length, start.Length);
-            for (int p = 0; p < start.Length; p++)
-                if (ConvertToDouble(expected.Start[p]) != ConvertToDouble(start[p]))
-                    Assert.Fail($"Parameter {p} starts at {expected.Start[p]:R} and {start[p]:R} in two builds of the network. "
-                        + "Without the same starting weights there is nothing to compare.");
+            Assert.Equal(expected.ParameterCount, start.Length);
+            Assert.True(expected.StartFingerprint == Fingerprint(start),
+                "Two builds of the network start from different weights. Without the same starting weights there is nothing to compare.");
+        }
+
+        // Single precision keeps seven digits of each update; the comparison needs four.
+        void WriteUpdate(T[] from, T[] to)
+        {
+            using var writer = new System.IO.BinaryWriter(updates, System.Text.Encoding.UTF8, leaveOpen: true);
+            for (int p = 0; p < to.Length; p++) writer.Write((float)(ConvertToDouble(to[p]) - ConvertToDouble(from[p])));
         }
 
         void AssertSameLoss(int step, double expected, double actual, bool compile, string route)
@@ -3242,14 +3259,14 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
 
         void AssertSameUpdate(int step, CompiledTrainingRun expected, T[] actualFrom, T[] actualTo, string runs, string route)
         {
-            T[] expectedFrom = step == 0 ? expected.Start : expected.Parameters[step - 1];
-            T[] expectedTo = expected.Parameters[step];
-            Assert.Equal(expectedTo.Length, actualTo.Length);
+            Assert.Equal(expected.ParameterCount, actualTo.Length);
+            updates.Position = (long)step * expected.ParameterCount * sizeof(float);
+            using var reader = new System.IO.BinaryReader(updates, System.Text.Encoding.UTF8, leaveOpen: true);
             double updateScale = 0, worst = 0;
             int worstIndex = -1;
-            for (int p = 0; p < expectedTo.Length; p++)
+            for (int p = 0; p < actualTo.Length; p++)
             {
-                double update = ConvertToDouble(expectedTo[p]) - ConvertToDouble(expectedFrom[p]);
+                double update = reader.ReadSingle();
                 updateScale = Math.Max(updateScale, Math.Abs(update));
                 double difference = Math.Abs(ConvertToDouble(actualTo[p]) - ConvertToDouble(actualFrom[p]) - update);
                 if (double.IsNaN(difference) || difference > worst)
@@ -3283,11 +3300,11 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                         UseAdaptiveLearningRate = false,
                         EnableGradientClipping = false,
                     }));
-            var start = network.GetParameters().ToArray();
-            if (expected is not null) AssertSameStart(expected, start);
+            var from = network.GetParameters().ToArray();
+            if (expected is not null) AssertSameStart(expected, from);
+            int parameterCount = from.Length;
             var losses = new double[steps];
-            var parameters = new T[expected is null ? steps : 0][];
-            var from = start;
+            ulong fingerprint = Fingerprint(from);
             for (int i = 0; i < steps; i++)
             {
                 TrainOn(network, inputs[i], targets[i]);
@@ -3295,7 +3312,8 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                 var to = network.GetParameters().ToArray();
                 if (expected is null)
                 {
-                    parameters[i] = to;
+                    WriteUpdate(from, to);
+                    from = to;
                     continue;
                 }
 
@@ -3306,11 +3324,11 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                 from = to;
             }
 
-            return new CompiledTrainingRun(start, losses, parameters);
+            return new CompiledTrainingRun(parameterCount, fingerprint, losses);
         }
     }
 
-    private sealed record CompiledTrainingRun(T[] Start, double[] Losses, T[][] Parameters);
+    private sealed record CompiledTrainingRun(int ParameterCount, ulong StartFingerprint, double[] Losses);
 
     // =====================================================
     // MATHEMATICAL INVARIANT: Training Should Not Degrade Performance
