@@ -23269,6 +23269,33 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     void IOwnTrainingSetup<T>.BeginTrainingRun(long steps, long epochs) => BeginTrainingRun(steps, epochs);
 
     /// <summary>
+    /// The updates until every batch normalization's running statistics hold less than 1% of their starting values:
+    /// 44 with a keep of 0.9, 459 with the 0.99 of MobileNetV3 and EfficientNet.
+    /// </summary>
+    long IOwnTrainingSetup<T>.StatisticsSettlingSteps
+    {
+        get
+        {
+            double steps = 0;
+            var visited = new HashSet<ILayer<T>>();
+            foreach (var layer in Layers) Visit(layer);
+            return (long)Math.Ceiling(steps);
+
+            void Visit(ILayer<T> layer)
+            {
+                if (!visited.Add(layer)) return;
+                if (layer is BatchNormalizationLayer<T> { KeepsRunningStatistics: false } norm)
+                {
+                    double keep = NumOps.ToDouble(norm.GetMomentum());
+                    if (keep > 0 && keep < 1) steps = Math.Max(steps, Math.Log(0.01) / Math.Log(keep));
+                }
+                if (layer is not LayerBase<T> parent) return;
+                foreach (var child in parent.GetSubLayers()) Visit(child);
+            }
+        }
+    }
+
+    /// <summary>
     /// <see cref="GradientBasedOptimizerBase{T, TInput, TOutput}.HoldRateInsteadOfDecaying"/> for every optimizer of this
     /// network. True when none needs another call.
     /// </summary>

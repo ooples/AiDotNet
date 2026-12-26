@@ -225,6 +225,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _bestEpoch = _lastEpochReason is null ? new BestEpoch(model) : null;
         }
 
+        /// <summary>
+        /// Starts the run, and keeps early stopping waiting until the model's running statistics have settled: a batch
+        /// normalization that keeps 0.99 per step scores at chance for hundreds of steps, however well it trains.
+        /// </summary>
+        /// <param name="updates">The run's <c>Train</c> calls, or 0 when that is not known.</param>
+        /// <param name="epochs">The run's epochs.</param>
+        /// <param name="stepsPerEpoch">The <c>Train</c> calls of one epoch.</param>
+        public void Begin(long updates, long epochs, long stepsPerEpoch)
+        {
+            _trainee.BeginTrainingRun(updates, epochs);
+            if (_optimizer is null) return;
+            long perEpoch = Math.Max(1, stepsPerEpoch);
+            _optimizer.PatienceStartsAt = (int)Math.Min(int.MaxValue, (_trainee.StatisticsSettlingSteps + perEpoch - 1) / perEpoch);
+        }
+
         /// <summary>Ends an epoch.</summary>
         /// <param name="epoch">The epoch, counted from 0.</param>
         /// <param name="meanLoss">
@@ -261,6 +276,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         /// <summary>Leaves the model in the state of the epoch the build returns, and reports which one that is.</summary>
         public void Finish()
         {
+            if (_optimizer is not null) _optimizer.PatienceStartsAt = 0;
             if (_bestEpoch is { Epoch: > 0 })
             {
                 _bestEpoch.Restore(_lastEpoch);

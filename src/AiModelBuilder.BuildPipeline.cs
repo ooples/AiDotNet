@@ -5597,7 +5597,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         using var trainingSetScope = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(rows, new object(), xTrain);
         var run = new DirectTrainingRun(this, model, neuralNetwork, resolvedOptimizer, evaluationData, epochBridge);
         var length = Training.TrainingRunLength.Of(StepsPerEpoch(rows, batchSize), epochs, maxSteps);
-        neuralNetwork.BeginTrainingRun(length.Updates, length.Epochs);
+        run.Begin(length.Updates, length.Epochs, StepsPerEpoch(rows, batchSize));
         for (int epoch = 0; epoch < epochs && !(iterations >= maxSteps); epoch++)
         {
             if (varianceReductionOptimizer is { VarianceReductionConfigured: true }

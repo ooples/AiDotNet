@@ -2078,6 +2078,8 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     void IOwnTrainingSetup<T>.BeginTrainingRun(long steps, long epochs)
         => (GetOrCreateTrainingOptimizer() as GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.BeginTrainingRun(steps, epochs);
 
+    long IOwnTrainingSetup<T>.StatisticsSettlingSteps => 0;
+
     void IOwnTrainingSetup<T>.EndTrainingEpoch(T epochLoss)
         => (_trainingOptimizer as GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.OnEpochEnd(NumOps.ToDouble(epochLoss));
 

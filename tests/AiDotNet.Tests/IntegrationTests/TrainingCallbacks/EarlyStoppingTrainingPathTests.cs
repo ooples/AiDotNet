@@ -85,6 +85,65 @@ public class EarlyStoppingTrainingPathTests
         return (x, y);
     }
 
+    // ---- The builder's loop for a network that trains with its own optimizer ----
+
+    private static async Task<(int Epochs, int? Returned)> OwnOptimizerEpochs(
+        bool norm, bool earlyStopping, double minDelta, int planned, double momentum = 0.9)
+    {
+        var (rows, targets) = LinearRows();
+        var x = new Tensor<float>(new[] { Rows, InDim });
+        var y = new Tensor<float>(new[] { Rows, 1 });
+        for (int i = 0; i < Rows; i++)
+        {
+            for (int d = 0; d < InDim; d++) x[i, d] = rows[i][d];
+            y[i, 0] = targets[i][0];
+        }
+
+        var layers = new List<ILayer<float>>
+        {
+            new InputLayer<float>(InDim),
+            new DenseLayer<float>(8, activationFunction: new IdentityActivation<float>()),
+        };
+        if (norm) layers.Add(new BatchNormalizationLayer<float>(1e-5, momentum));
+        layers.Add(new DenseLayer<float>(1, activationFunction: new IdentityActivation<float>()));
+        var architecture = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+            inputSize: InDim, outputSize: 1, layers: layers) { RandomSeed = 7 };
+        int epochs = 0;
+        var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(new FeedForwardNeuralNetwork<float>(architecture,
+                optimizer: Optimizer(earlyStopping, planned, minDelta), lossFunction: new MeanSquaredErrorLoss<float>()))
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, y))
+            .ConfigureTrainingCallback(_ => { epochs++; return true; })
+            .BuildAsync();
+        return (epochs, result.ReturnedEpoch);
+    }
+
+    /// <summary>Without batch normalization the patience counts from the first epoch.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task OwnOptimizer_WithoutBatchNorm_StopsAtAPlateau_ButNotWhenOff()
+    {
+        await Task.Yield();
+        Assert.Equal(StoppedAt, (await OwnOptimizerEpochs(norm: false, earlyStopping: true, minDelta: 1e6, planned: 40)).Epochs);
+        Assert.Equal(40, (await OwnOptimizerEpochs(norm: false, earlyStopping: false, minDelta: 1e6, planned: 40)).Epochs);
+    }
+
+    /// <summary>
+    /// With batch normalization it counts from the epoch in which less than 1% of the running statistics' start is left. The
+    /// best epoch is still chosen among all, so a run shorter than that returns its best epoch as before.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task OwnOptimizer_WithBatchNorm_WaitsForItsStatistics()
+    {
+        await Task.Yield();
+        // 33 of the 48 rows train, in batches of 8: five steps an epoch. A keep of 0.9 settles in 44 steps, 0.5 in 7.
+        Assert.Equal(9 + StoppedAt, (await OwnOptimizerEpochs(norm: true, earlyStopping: true, minDelta: 1e6, planned: 40)).Epochs);
+        Assert.Equal(2 + StoppedAt, (await OwnOptimizerEpochs(norm: true, earlyStopping: true, minDelta: 1e6, planned: 40, momentum: 0.5)).Epochs);
+        var brief = await OwnOptimizerEpochs(norm: true, earlyStopping: true, minDelta: 0.0, planned: 3);
+        Assert.Equal(3, brief.Epochs);
+        Assert.InRange(brief.Returned ?? 0, 1, 3);
+    }
+
     // ---- Streaming ----
 
     // The whole set is one batch, so every epoch is one full-gradient step and its loss falls smoothly.
