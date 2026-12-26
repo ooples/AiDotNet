@@ -51,6 +51,7 @@ public class FinancialPPOAgentOptions<T> : TradingAgentOptions<T>
         AdamEpsilon = other.AdamEpsilon;
         ObservationClipRange = other.ObservationClipRange;
         MaxGradientNorm = other.MaxGradientNorm;
+        PrivilegedCriticInputSize = other.PrivilegedCriticInputSize;
     }
 
     /// <summary>
