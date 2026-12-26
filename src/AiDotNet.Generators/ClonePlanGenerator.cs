@@ -499,7 +499,7 @@ public partial class ClonePlanGenerator : IIncrementalGenerator
         // rate, seed, dropout) goes back to its default in the copy. It is tried after the ones that take the object.
         var candidates = new List<ConstructorSourceCandidate>();
 
-        foreach (var constructor in constructors.OrderBy(c => BuildsForwardedConfiguration(c) ? 1 : 0)
+        foreach (var constructor in constructors.OrderBy(c => BuildsForwardedConfiguration(c) || ForwardsNewOptions(type, c) ? 1 : 0)
                      .ThenByDescending(c => c.Parameters.Length))
         {
             var mapped = new ConstructorArgumentSource?[constructor.Parameters.Length];
@@ -596,7 +596,8 @@ public partial class ClonePlanGenerator : IIncrementalGenerator
 
             foreach (var argument in initializer.ArgumentList.Arguments)
             {
-                if (argument.Expression is BaseObjectCreationExpressionSyntax { Initializer: { } members }
+                if (argument.Expression is BaseObjectCreationExpressionSyntax { Initializer: { } members } created
+                    && !CopiesOptionsParameter(constructor, created)
                     && members.DescendantNodes().OfType<IdentifierNameSyntax>().Any(name =>
                         !(name.Parent is AssignmentExpressionSyntax assignment && assignment.Left == name)
                         && constructor.Parameters.Any(parameter => parameter.Name == name.Identifier.ValueText)))
@@ -887,6 +888,69 @@ public partial class ClonePlanGenerator : IIncrementalGenerator
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Whether new options are a copy of the ones the constructor was given, as in <c>new FooOptions(options)</c>. They
+    /// carry every setting, so the constructor keeps its place, and with it the arguments only it takes.
+    /// </summary>
+    private static bool CopiesOptionsParameter(IMethodSymbol constructor, BaseObjectCreationExpressionSyntax created)
+    {
+        if (created.ArgumentList is not { } list) return false;
+        foreach (var argument in list.Arguments)
+        {
+            var value = argument.Expression;
+            if (value is BinaryExpressionSyntax coalesce && coalesce.IsKind(SyntaxKind.CoalesceExpression)) value = coalesce.Left;
+            if (value is PostfixUnaryExpressionSyntax suppressed) value = suppressed.Operand;
+            if (value is not IdentifierNameSyntax name) continue;
+            var parameter = constructor.Parameters.FirstOrDefault(candidate => candidate.Name == name.Identifier.ValueText);
+            for (var current = parameter?.Type as INamedTypeSymbol; current is not null; current = current.BaseType)
+            {
+                if (current.Name == "ModelOptions") return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether a constructor forwards to another one with options it creates itself, as in
+    /// <c>: this(new FooOptions { Width = width })</c>, or to one that does.
+    /// </summary>
+    private static bool ForwardsNewOptions(INamedTypeSymbol type, IMethodSymbol constructor, int depth = 0)
+    {
+        // Constructors that call each other in a circle do not compile, but the generator sees them while someone types.
+        if (depth > type.InstanceConstructors.Length) return false;
+        foreach (var syntaxReference in constructor.DeclaringSyntaxReferences)
+        {
+            if (syntaxReference.GetSyntax() is not ConstructorDeclarationSyntax declaration
+                || declaration.Initializer is not ConstructorInitializerSyntax initializer
+                || !initializer.ThisOrBaseKeyword.IsKind(SyntaxKind.ThisKeyword))
+                continue;
+
+            var arguments = initializer.ArgumentList.Arguments;
+            var target = FindDelegationTarget(type, constructor, arguments);
+            if (target is null) continue;
+
+            for (int i = 0; i < arguments.Count; i++)
+            {
+                if (arguments[i].Expression is not BaseObjectCreationExpressionSyntax created
+                    || CopiesOptionsParameter(constructor, created)) continue;
+
+                var targetParameter = arguments[i].NameColon is NameColonSyntax nameColon
+                    ? target.Parameters.FirstOrDefault(candidate => string.Equals(
+                        candidate.Name, nameColon.Name.Identifier.ValueText, System.StringComparison.Ordinal))
+                    : i < target.Parameters.Length ? target.Parameters[i] : null;
+                for (var current = targetParameter?.Type as INamedTypeSymbol; current is not null; current = current.BaseType)
+                {
+                    if (current.Name == "ModelOptions") return true;
+                }
+            }
+
+            if (ForwardsNewOptions(type, target, depth + 1)) return true;
+        }
+
+        return false;
     }
 
     /// <summary>Whether an expression carries the named parameter's effective value.</summary>
