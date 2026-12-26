@@ -135,7 +135,7 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new TabTransformer-Gen generator with the specified architecture.
@@ -354,6 +354,7 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
 
         for (int epoch = 0; epoch < epochCount; epoch++)
         {
+            if (!BeginFitEpoch(epoch, epochCount)) break;
             ShuffleInPlace(rowOrder);
             for (int batch = 0; batch < numBatches; batch++)
             {
@@ -370,6 +371,7 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
                     Train(inputTensor, targetTensor);
                 }
             }
+            EndFitEpoch();
         }
 
         IsFitted = true;
@@ -419,6 +421,7 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
         return Task.Run(() =>
         {
             ct.ThrowIfCancellationRequested();
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(ct);
             Fit(data, columns, epochCount);
         }, ct);
     }
@@ -490,7 +493,7 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
         // forward) and stays stable through training.
         // Sized from the feature (last) axis: a [batch, width] input is batch rows of width features.
         int features = SyntheticTensorOps<T>.FeatureCount(input);
-        if (!IsFitted && MustBuildForWidth(_dataWidth, features))
+        if (MustBuildForWidth(_dataWidth, features))
         {
             _numColumns = Math.Max(1, features);
             _colWidths.Clear();

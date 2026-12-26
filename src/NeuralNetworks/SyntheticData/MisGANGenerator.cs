@@ -107,7 +107,7 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new MisGAN generator with the specified architecture.
@@ -273,6 +273,8 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         {
             for (int epoch = 0; epoch < epochCount; epoch++)
             {
+                if (!BeginFitEpoch(epoch, epochCount)) break;
+                bool generatorsStepped = false;
                 for (int i = order.Length - 1; i > 0; i--)
                 {
                     int j = _random.Next(i + 1);
@@ -286,7 +288,10 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                     if (++criticUpdates < criticSteps) continue;
                     criticUpdates = 0;
                     TrainGenerators(batchSize);
+                    generatorsStepped = true;
                 }
+
+                EndFitEpoch(trainsRowMaker: generatorsStepped);
             }
         }
         finally
@@ -305,6 +310,7 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         await Task.Run(() =>
         {
             cancellationToken.ThrowIfCancellationRequested();
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(cancellationToken);
             Fit(data, columns, epochCount);
         }, cancellationToken).ConfigureAwait(false);
     }
@@ -312,7 +318,7 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     /// <inheritdoc />
     public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
     {
-        if (_transformer is null)
+        if (!IsFitted || _transformer is null)
         {
             throw new InvalidOperationException("Generator is not fitted. Call Fit() first.");
         }

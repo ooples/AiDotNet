@@ -1465,7 +1465,6 @@
 3	ADNELEM002|AiDotNet.Geometry.IO.StlMeshIO.WriteBinaryMesh<T>(AiDotNet.Geometry.Data.TriangleMeshData<T>, System.IO.Stream, AiDotNet.Tensors.Interfaces.INumericOperations<T>, string)
 12	ADNELEM002|AiDotNet.Geometry.Preprocessing.MeshOperations<T>.SamplePoints(AiDotNet.Geometry.Data.TriangleMeshData<T>, int, int?, bool)
 1	ADNELEM002|AiDotNet.Helpers.AudioHelper<T>.LoadRaw(string, int, int, int, bool)
-1	ADNELEM002|AiDotNet.Helpers.AudioHelper<T>.LoadWav(System.IO.Stream, bool)
 1	ADNELEM002|AiDotNet.Helpers.AudioHelper<T>.ResampleSinc(AiDotNet.Tensors.Engines.IEngine, AiDotNet.Tensors.LinearAlgebra.Tensor<T>, int, int, int, double, double?)
 1	ADNELEM002|AiDotNet.Helpers.AudioHelper<T>.SaveWav(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, string, int, int, bool)
 2	ADNELEM002|AiDotNet.Helpers.DiffusionNoiseHelper<T>.SampleGaussian(int[], System.Random)

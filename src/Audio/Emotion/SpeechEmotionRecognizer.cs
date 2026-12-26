@@ -546,8 +546,12 @@ public partial class SpeechEmotionRecognizer<T> : AudioClassifierBase<T>, IEmoti
     }
 
     /// <inheritdoc/>
-    /// <remarks>Trains on the normalized mel spectrogram the prediction is made from, not on the samples.</remarks>
-    protected override Tensor<T> PrepareInputForTraining(Tensor<T> input) => AddChannelAxisIfNeeded(PreprocessAudio(input));
+    /// <remarks>
+    /// Trains on the normalized mel spectrogram the prediction is made from, not on the samples. As in prediction, a
+    /// ready-made spectrogram (rank 3 or 4) is used as it is.
+    /// </remarks>
+    protected override Tensor<T> PrepareInputForTraining(Tensor<T> input)
+        => AddChannelAxisIfNeeded(input.Rank >= 3 ? input : PreprocessAudio(input));
 
     /// <inheritdoc/>
     protected override Tensor<T> Forward(Tensor<T> input)
@@ -812,6 +816,18 @@ public partial class SpeechEmotionRecognizer<T> : AudioClassifierBase<T>, IEmoti
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
+        // Ready-made mel spectrograms ([B, C, H, W], or [recordings, frames, mels]) are what training runs on too:
+        // run the network directly and apply softmax along the class axis without re-extracting mel features
+        // as if the input were a raw 1D waveform.
+        if (input.Rank >= 3)
+        {
+            Tensor<T> rawOutput = _isOnnxMode ? RunOnnxInference(input) : Forward(input);
+            var probs = Engine.Softmax(rawOutput, axis: -1);
+            if (input.Rank == 3 && probs.Rank == 2 && probs.Shape[0] == 1)
+                return Engine.Reshape(probs, [probs.Shape[1]]);
+            return probs;
+        }
+
         var probabilities = GetEmotionProbabilities(input);
 
         // Write DIRECTLY into the result tensor. Tensor<T>.ToVector() materializes a COPY, not a

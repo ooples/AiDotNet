@@ -97,7 +97,7 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new instance with default architecture settings.
@@ -235,6 +235,7 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         _graphStepIsNext = false;
         for (int epoch = 0; epoch < epochCount; epoch++)
         {
+            if (!BeginFitEpoch(epoch, epochCount)) break;
             _cutsWeakEdges = epoch > LastEpochWithAllEdges;
             // The release starts each epoch with an autoencoder step. With one batch an epoch, it never trains the graph;
             // there, the turns go on from epoch to epoch.
@@ -247,6 +248,7 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                 Train(batch, batch);
             }
 
+            EndFitEpoch();
             double error = ReconstructionError(heldOut);
             if (error < best)
             {
@@ -273,6 +275,7 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         return Task.Run(() =>
         {
             ct.ThrowIfCancellationRequested();
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(ct);
             Fit(data, columns, epochCount);
         }, ct);
     }

@@ -13,6 +13,7 @@ using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.NeuralNetworks.SyntheticData;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Inference;
@@ -244,6 +245,13 @@ public class PredictionKeepsWeightsTests
         {
             var (_, network, width) = Create<T>(model);
             if (network.ResolveTrainingOptimizer() is IOptimizer<T, Tensor<T>, Tensor<T>> optimizer) optimizer.GetOptions().MaxIterations = 2;
+            if (network is ISyntheticTabularGenerator<T>)
+            {
+                // The builder fits a generator by its own Fit, which must know what the columns hold.
+                var options = Assert.IsAssignableFrom<SyntheticDataGeneratorOptions<T>>(network.GetOptions());
+                options.Columns = Enumerable.Range(0, width).Select(i => new ColumnMetadata($"c{i}", ColumnDataType.Continuous, columnIndex: i)).ToArray();
+                options.GetType().GetProperty("Epochs")?.SetValue(options, 2);
+            }
             var (_, other, _) = Create<T>(model);
             int outputs = other.Predict(Input<T>(1, 1, width)).Shape[1];
             other.Dispose();
@@ -254,6 +262,22 @@ public class PredictionKeepsWeightsTests
                 .BuildAsync().GetAwaiter().GetResult();
             var trained = Assert.IsAssignableFrom<NeuralNetworkBase<T>>(result.Model);
             var weights = Weights(trained);
+            if (trained is ISyntheticTabularGenerator<T>)
+            {
+                // A fitted generator reads the columns as it encoded them. Rows of the table resized its layers or failed inside one.
+                Assert.Throws<TensorShapeMismatchException>(() => result.Predict(Input<T>(3, 1, width)));
+                Assert.Equal(weights, Weights(trained));
+                int encoded = trained.Layers[0].GetInputShape()[^1];
+                Assert.NotEqual(width, encoded);
+                foreach (var shape in new[] { new[] { encoded }, new[] { 1, encoded }, new[] { 7, encoded } })
+                {
+                    Assert.NotEmpty(trained.Predict(Input<T>(3, shape)).ToArray());
+                    Assert.Equal(weights, Weights(trained));
+                }
+
+                continue;
+            }
+
             foreach (var shape in new[] { new[] { width }, new[] { 1, width }, new[] { 7, width } })
             {
                 Assert.NotEmpty(result.Predict(Input<T>(3, shape)).ToArray());

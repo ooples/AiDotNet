@@ -208,6 +208,23 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     /// <summary>Consecutive epochs without an improvement of at least EarlyStoppingMinDelta.</summary>
     private int _epochsWithoutImprovement;
 
+    /// <summary>Whether the last training was ended by a callback, the time limit or a cancellation, not by the model.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private bool _stoppedFromOutside;
+
+    internal bool StoppedFromOutside => _stoppedFromOutside;
+
+    /// <summary>The longest training may take, or null without a limit.</summary>
+    internal TimeSpan? TrainingTimeLimit
+        => Options.MaxTrainingTimeSeconds > 0 ? TimeSpan.FromSeconds(Options.MaxTrainingTimeSeconds) : null;
+
+    /// <summary>Whether early stopping watches the reported losses; off while a model trains for a length it chose.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private protected bool _stopsWithoutImprovement = true;
+
+    /// <summary>Whether the model can learn another <see cref="AiDotNet.Enums.ForecastTarget"/> than the values.</summary>
+    private protected virtual bool LearnsOtherTargets => false;
+
     /// <summary>
     /// Why the current run stopped before exhausting its epoch budget, or null if it ran to
     /// completion. Useful for diagnostics and surfaced in tests.
@@ -891,12 +908,18 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     private const int MaxCheckpointTensorRank = 32;
 
     /// <inheritdoc />
-    public void Train(Matrix<T> x, Vector<T> y) => Train(x, y, CancellationToken.None);
+    public void Train(Matrix<T> x, Vector<T> y) => Train(x, y, BuildCancellation.Token);
 
     public void Train(Matrix<T> x, Vector<T> y, CancellationToken callerToken)
     {
         // Fail fast if already cancelled — don't discard existing trained state
         callerToken.ThrowIfCancellationRequested();
+        if (Options.Target != AiDotNet.Enums.ForecastTarget.Value && !LearnsOtherTargets)
+        {
+            throw new NotSupportedException(
+                $"{GetType().Name} learns the values of the series, so {nameof(Options.Target)} = {Options.Target} would have no "
+                + "effect. It applies to a forecasting network used through AsTimeSeriesModel().");
+        }
 
         // Input validation
         ValidateTrainingInputs(x, y);
@@ -926,9 +949,9 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         // 1. The caller's token (for external cancellation)
         // 2. A wall-clock timeout from MaxTrainingTimeSeconds (safety net)
         // 3. The running build or AutoML trial
-        // Whichever fires first wins.
-        var build = BuildCancellation.Token;
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(callerToken, build);
+        // Whichever fires first wins. The model keeps its best completed epoch either way and says so in
+        // StoppedFromOutside; an AutoML trial, which cannot score a partly trained model, looks at that.
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(callerToken, BuildCancellation.Token);
         if (Options.MaxTrainingTimeSeconds > 0)
         {
             linkedCts.CancelAfter(TimeSpan.FromSeconds(Options.MaxTrainingTimeSeconds));
@@ -938,6 +961,8 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         _trainingStartedUtc = DateTime.UtcNow;
         _bestMonitoredLoss = double.PositiveInfinity;
         _epochsWithoutImprovement = 0;
+        _stoppedFromOutside = false;
+        _stopsWithoutImprovement = true;
         TrainingStopReason = null;
 
         try
@@ -960,9 +985,8 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
 
             // Perform model-specific training (implemented by derived classes)
             TrainCore(x, y);
-            build.ThrowIfCancellationRequested(); // A loop may also have ended by itself on the token.
         }
-        catch (OperationCanceledException) when (!build.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
             // Training was cancelled by MaxTrainingTimeSeconds timeout.
             // The model may have partial training — mark as trained with whatever
@@ -977,6 +1001,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
             // contract; a more specific reason an epoch loop already recorded is kept.
             if (linkedCts.IsCancellationRequested)
             {
+                _stoppedFromOutside = true;
                 TrainingStopReason ??=
                     "training stopped: cancellation requested (e.g. MaxTrainingTimeSeconds elapsed or caller " +
                     "cancellation); the model holds the best fit completed before it";
@@ -1035,12 +1060,13 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
             if (!callback(progress))
             {
                 stopReason = $"training callback requested abort at epoch {epoch}";
+                _stoppedFromOutside = true;
             }
         }
 
         // (b) Apply patience-based early stopping to the monitored loss. A NaN/Infinity loss fails
         //     this comparison, so it counts as a non-improving epoch.
-        if (Options.UseEarlyStopping)
+        if (Options.UseEarlyStopping && _stopsWithoutImprovement)
         {
             double loss = NumOps.ToDouble(monitoredLoss);
             if (loss < _bestMonitoredLoss - Options.EarlyStoppingMinDelta)
@@ -1051,7 +1077,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
             else if (++_epochsWithoutImprovement >= Options.EarlyStoppingPatience)
             {
                 stopReason ??=
-                    $"early stopping at epoch {epoch}: no improvement greater than " +
+                    $"early stopping at epoch {epoch + 1}: no improvement greater than " +
                     $"{Options.EarlyStoppingMinDelta} for {Options.EarlyStoppingPatience} epochs";
             }
         }

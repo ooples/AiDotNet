@@ -38,6 +38,42 @@ public class AudioTrainingInputTests
         Assert.Equal(weights, model.GetParameters().ToArray());
     }
 
+    /// <summary>
+    /// The emotion model takes a waveform or a ready-made spectrogram, [recordings, frames, mels] or
+    /// [recordings, 1, frames, mels]. Training read such a spectrogram as samples, while prediction used it as it is.
+    /// </summary>
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(3, false)]
+    [InlineData(1, true)]
+    [InlineData(3, true)]
+    public void TheEmotionModel_TrainsOnAWaveformAndOnAReadyMadeSpectrogram(int recordings, bool withChannelAxis)
+    {
+        const int frames = 32, mels = 64;
+        var random = new Random(4);
+        var spectrogram = new Tensor<double>(
+            withChannelAxis ? new[] { recordings, 1, frames, mels } : new[] { recordings, frames, mels },
+            new Vector<double>(Enumerable.Range(0, recordings * frames * mels).Select(_ => random.NextDouble() - 0.5).ToArray()));
+        var target = new Tensor<double>(new[] { recordings, 4 });
+        for (int row = 0; row < recordings; row++) target[row, row] = 1;
+
+        using var model = Create("Emotion");
+        model.Train(Recordings(0, recordings), target);
+        var afterTheWaveform = model.GetParameters().ToArray();
+        model.Train(spectrogram, target);
+        model.SetTrainingMode(false);
+        var weights = model.GetParameters().ToArray();
+        Assert.Equal(afterTheWaveform.Length, weights.Length);
+        Assert.NotEqual(afterTheWaveform, weights);
+
+        var probabilities = model.Predict(spectrogram).ToArray();
+        Assert.Equal(recordings * 4, probabilities.Length);
+        for (int row = 0; row < recordings; row++) Assert.Equal(1.0, probabilities.Skip(row * 4).Take(4).Sum(), 6);
+
+        Assert.Equal(4, model.Predict(Recordings(9, 1)).Length);
+        Assert.Equal(weights, model.GetParameters().ToArray());
+    }
+
     /// <summary>Each recording of a training batch has its own row, as if it were trained on alone.</summary>
     [Fact]
     public void ABatch_HasARowPerRecording()

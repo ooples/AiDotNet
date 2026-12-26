@@ -58,11 +58,19 @@ public class ScopedInferenceReleaseTests
         var arch = Arch(custom ? CustomLayers() : null);
         return family switch
         {
-            CnnFamily.DenseNet => new DenseNetNetwork<float>(arch, new DenseNetConfiguration(
-                variant: DenseNetVariant.Custom, numClasses: Classes, inputHeight: Size, inputWidth: Size,
-                inputChannels: 3, growthRate: 12, compressionFactor: 0.5, customBlockLayers: [2, 2])),
-            CnnFamily.ResNet => new ResNetNetwork<float>(arch, new ResNetConfiguration(ResNetVariant.ResNet18, Classes, Size, Size)),
-            CnnFamily.Vgg => new VGGNetwork<float>(arch, new VGGConfiguration(VGGVariant.VGG11, Classes, Size, Size)),
+            CnnFamily.DenseNet => new DenseNetNetwork<float>(arch, options: new AiDotNet.NeuralNetworks.Options.DenseNetOptions
+            {
+                Variant = DenseNetVariant.Custom,
+                NumClasses = Classes,
+                InputHeight = Size,
+                InputWidth = Size,
+                InputChannels = 3,
+                GrowthRate = 12,
+                CompressionFactor = 0.5,
+                CustomBlockLayers = [2, 2]
+            }),
+            CnnFamily.ResNet => new ResNetNetwork<float>(arch, options: new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = Classes, InputHeight = Size, InputWidth = Size }),
+            CnnFamily.Vgg => new VGGNetwork<float>(arch, options: new AiDotNet.NeuralNetworks.Options.VGGOptions { Variant = VGGVariant.VGG11, NumClasses = Classes, InputHeight = Size, InputWidth = Size }),
             _ => throw new ArgumentOutOfRangeException(nameof(family)),
         };
     }
@@ -141,7 +149,7 @@ public class ScopedInferenceReleaseTests
     private sealed class DerivedResNet : ResNetNetwork<float>
     {
         public DerivedResNet(NeuralNetworkArchitecture<float> architecture)
-            : base(architecture, new ResNetConfiguration(ResNetVariant.ResNet18, Classes, Size, Size)) { }
+            : base(architecture, options: new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = Classes, InputHeight = Size, InputWidth = Size }) { }
     }
 
     // The generated stack releases its predict results; a saved and loaded copy rebuilds the same stack and still

@@ -116,15 +116,21 @@ public class MobileNetV2FusedParityTests
             layers: Layers(variant));
 
         var width = variant == StackVariant.DefaultStack ? MobileNetV2WidthMultiplier.Alpha035 : MobileNetV2WidthMultiplier.Alpha100;
+        var netOptions = new MobileNetV2Options
+        {
+            WidthMultiplier = width,
+            NumClasses = Classes,
+            InputHeight = size,
+            InputWidth = size,
+            DisableFusedOptimizerStep = false
+        };
+        if (optimizer == StepOptimizer.Sgd) netOptions.MaxGradNorm = 0;
         return new MobileNetV2Network<float>(arch,
-            new MobileNetV2Configuration(width, Classes, size, size),
             optimizer: optimizer == StepOptimizer.Sgd
                 ? new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(null,
                     new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 0.1 })
                 : null,
-            options: optimizer == StepOptimizer.Sgd
-                ? new MobileNetV2Options { DisableFusedOptimizerStep = false, MaxGradNorm = 0 }
-                : new MobileNetV2Options { DisableFusedOptimizerStep = false });
+            options: netOptions);
     }
 
     private static Tensor<float> Seeded(int seed, params int[] shape)
@@ -296,8 +302,11 @@ public class MobileNetV2FusedParityTests
                 taskType: NeuralNetworkTaskType.MultiClassClassification,
                 inputHeight: Size, inputWidth: Size, inputDepth: 3, outputSize: Classes,
                 layers: Layers(StackVariant.ConvBatchNorm) ?? throw new InvalidOperationException("no layers"));
-            var net = new MobileNetV2Network<float>(arch,
-                new MobileNetV2Configuration(MobileNetV2WidthMultiplier.Alpha100, Classes, Size, Size), options: options);
+            options.WidthMultiplier = MobileNetV2WidthMultiplier.Alpha100;
+            options.NumClasses = Classes;
+            options.InputHeight = Size;
+            options.InputWidth = Size;
+            var net = new MobileNetV2Network<float>(arch, options: options);
             net.Predict(x);
             net.SetTrainingMode(true);
             TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });

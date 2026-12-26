@@ -1,7 +1,7 @@
-using AiDotNet.Configuration;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.NeuralNetworks.Options;
 using Xunit;
 using System.Threading.Tasks;
 
@@ -22,9 +22,10 @@ public class DenseNetTests
 
         // Assert
         Assert.NotNull(network);
-        Assert.Equal(DenseNetVariant.DenseNet121, network.Variant);
-        Assert.Equal(10, network.NumClasses);
-        Assert.Equal(32, network.GrowthRate);
+        var options = Assert.IsType<DenseNetOptions>(network.GetOptions());
+        Assert.Equal(DenseNetVariant.DenseNet121, options.Variant);
+        Assert.Equal(10, options.NumClasses);
+        Assert.Equal(32, options.GrowthRate);
         Assert.True(network.Layers.Count > 0);
     }
 
@@ -36,8 +37,9 @@ public class DenseNetTests
 
         // Assert
         Assert.NotNull(network);
-        Assert.Equal(DenseNetVariant.DenseNet169, network.Variant);
-        Assert.Equal(100, network.NumClasses);
+        var options = Assert.IsType<DenseNetOptions>(network.GetOptions());
+        Assert.Equal(DenseNetVariant.DenseNet169, options.Variant);
+        Assert.Equal(100, options.NumClasses);
     }
 
     [Fact(Timeout = 120000)]
@@ -48,7 +50,8 @@ public class DenseNetTests
 
         // Assert
         Assert.NotNull(network);
-        Assert.Equal(DenseNetVariant.DenseNet201, network.Variant);
+        var options = Assert.IsType<DenseNetOptions>(network.GetOptions());
+        Assert.Equal(DenseNetVariant.DenseNet201, options.Variant);
     }
 
     [Fact(Timeout = 120000)]
@@ -59,33 +62,34 @@ public class DenseNetTests
 
         // Assert
         Assert.NotNull(network);
-        Assert.Equal(DenseNetVariant.DenseNet264, network.Variant);
+        var options = Assert.IsType<DenseNetOptions>(network.GetOptions());
+        Assert.Equal(DenseNetVariant.DenseNet264, options.Variant);
     }
 
     #endregion
 
-    #region Configuration Tests
+    #region Options Tests
 
     [Fact(Timeout = 120000)]
-    public async Task DenseNetConfiguration_GetBlockLayers_ReturnsCorrectValues()
+    public async Task DenseNetOptions_GetBlockLayers_ReturnsCorrectValues()
     {
         // Test DenseNet-121
-        var config121 = new DenseNetConfiguration(DenseNetVariant.DenseNet121, numClasses: 10);
+        var config121 = new DenseNetOptions { Variant = DenseNetVariant.DenseNet121, NumClasses = 10 };
         var layers121 = config121.GetBlockLayers();
         Assert.Equal([6, 12, 24, 16], layers121);
 
         // Test DenseNet-169
-        var config169 = new DenseNetConfiguration(DenseNetVariant.DenseNet169, numClasses: 10);
+        var config169 = new DenseNetOptions { Variant = DenseNetVariant.DenseNet169, NumClasses = 10 };
         var layers169 = config169.GetBlockLayers();
         Assert.Equal([6, 12, 32, 32], layers169);
 
         // Test DenseNet-201
-        var config201 = new DenseNetConfiguration(DenseNetVariant.DenseNet201, numClasses: 10);
+        var config201 = new DenseNetOptions { Variant = DenseNetVariant.DenseNet201, NumClasses = 10 };
         var layers201 = config201.GetBlockLayers();
         Assert.Equal([6, 12, 48, 32], layers201);
 
         // Test DenseNet-264
-        var config264 = new DenseNetConfiguration(DenseNetVariant.DenseNet264, numClasses: 10);
+        var config264 = new DenseNetOptions { Variant = DenseNetVariant.DenseNet264, NumClasses = 10 };
         var layers264 = config264.GetBlockLayers();
         Assert.Equal([6, 12, 64, 48], layers264);
     }
@@ -99,7 +103,7 @@ public class DenseNetTests
 
         // Assert
         Assert.NotNull(network);
-        Assert.Equal(32, network.GrowthRate); // Default growth rate
+        Assert.Equal(32, Assert.IsType<DenseNetOptions>(network.GetOptions()).GrowthRate); // Default growth rate
     }
 
     [Fact(Timeout = 120000)]
@@ -355,11 +359,13 @@ public class DenseNetTests
         await Task.Yield();
         const int classes = 10, size = 32;
         using var network = new DenseNetNetwork<float>(
-            new NeuralNetworkArchitecture<float>(
-                inputType: InputType.ThreeDimensional,
-                taskType: NeuralNetworkTaskType.MultiClassClassification,
-                inputHeight: size, inputWidth: size, inputDepth: 3, outputSize: classes),
-            new DenseNetConfiguration(DenseNetVariant.DenseNet121, classes, size, size));
+            new DenseNetOptions
+            {
+                Variant = DenseNetVariant.DenseNet121,
+                NumClasses = classes,
+                InputHeight = size,
+                InputWidth = size
+            });
         var image = new Tensor<float>([3, size, size]);
         InitializeWithRandomValues(image);
         var batched = new Tensor<float>([1, 3, size, size]);
