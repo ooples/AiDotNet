@@ -354,6 +354,7 @@ public class LinearClassifierIntegrationTests
         var options = new LinearClassifierOptions<double>
         {
             Loss = LinearLoss.Hinge,
+            LearningRateSchedule = AiDotNet.OnlineLearning.LearningRateSchedule.Constant,
             LearningRate = 0.01,
             MaxIterations = 500,
             Alpha = 0.001,
@@ -392,6 +393,7 @@ public class LinearClassifierIntegrationTests
         var options = new LinearClassifierOptions<double>
         {
             Loss = LinearLoss.Log,
+            LearningRateSchedule = AiDotNet.OnlineLearning.LearningRateSchedule.Constant,
             LearningRate = 0.1,
             MaxIterations = 500,
             Alpha = 0.001,
@@ -430,6 +432,7 @@ public class LinearClassifierIntegrationTests
         var options = new LinearClassifierOptions<double>
         {
             Loss = LinearLoss.SquaredHinge,
+            LearningRateSchedule = AiDotNet.OnlineLearning.LearningRateSchedule.Constant,
             LearningRate = 0.05,
             MaxIterations = 200,
             Seed = 42
@@ -475,6 +478,7 @@ public class LinearClassifierIntegrationTests
         var options = new LinearClassifierOptions<double>
         {
             Loss = LinearLoss.Hinge,
+            LearningRateSchedule = AiDotNet.OnlineLearning.LearningRateSchedule.Constant,
             LearningRate = 0.01,
             MaxIterations = 500,
             Alpha = 0.1,
@@ -518,6 +522,7 @@ public class LinearClassifierIntegrationTests
         var options = new LinearClassifierOptions<double>
         {
             Loss = LinearLoss.Hinge,
+            LearningRateSchedule = AiDotNet.OnlineLearning.LearningRateSchedule.Constant,
             LearningRate = 0.1,
             MaxIterations = 10000,  // High max, but should stop early
             Tolerance = 1e-3,
@@ -955,6 +960,7 @@ public class LinearClassifierIntegrationTests
 
         var options = new LinearClassifierOptions<double>
         {
+            LearningRateSchedule = AiDotNet.OnlineLearning.LearningRateSchedule.Constant,
             LearningRate = 1e-8,  // Small learning rate for large features
             MaxIterations = 100,
             Seed = 42

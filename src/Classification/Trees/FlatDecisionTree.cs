@@ -72,6 +72,8 @@ internal sealed class FlatDecisionTree<T>
     /// <summary>Lays out <paramref name="node"/> and its subtree in preorder; returns the node's index.</summary>
     private int Lay(DecisionNode<T> node, INumericOperations<T> numOps)
     {
+        if (!DeepRecursion.HasRoom()) return DeepRecursion.OnNewStack(() => Lay(node, numOps));
+
         int index = _laid++;
         if (node.IsLeaf)
         {

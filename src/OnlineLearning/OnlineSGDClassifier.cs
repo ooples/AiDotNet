@@ -51,7 +51,11 @@ namespace AiDotNet.OnlineLearning;
 /// }
 /// </code>
 ///
+/// Used one row at a time it is river's LogisticRegression(optimizer=SGD(0.01), l2=0, l1=0), and the defaults are river's too:
+/// a constant learning rate of 0.01 and no penalty.
+///
 /// References:
+/// - river 0.27, linear_model.LogisticRegression
 /// - Bottou, L. (2010). "Large-Scale Machine Learning with Stochastic Gradient Descent"
 /// </para>
 /// </remarks>
@@ -63,11 +67,11 @@ namespace AiDotNet.OnlineLearning;
 [ResearchPaper("Large-Scale Machine Learning with Stochastic Gradient Descent", "https://doi.org/10.1007/978-3-7908-2604-3_16", Year = 2010, Authors = "Léon Bottou")]
 public partial class OnlineSGDClassifier<T> : OnlineLinearClassifierBase<T>
 {
-    private readonly double _l1Penalty;
+    private double _l1Penalty;
 
-    private readonly double _l2Penalty;
+    private double _l2Penalty;
 
-    private readonly bool _fitIntercept;
+    private bool _fitIntercept;
 
     /// <summary>
     /// Creates an online logistic-regression classifier trained by stochastic gradient descent.
@@ -79,9 +83,9 @@ public partial class OnlineSGDClassifier<T> : OnlineLinearClassifierBase<T>
     /// <param name="fitIntercept">Whether each learner has an intercept.</param>
     public OnlineSGDClassifier(
         double learningRate = 0.01,
-        LearningRateSchedule learningRateSchedule = LearningRateSchedule.InverseScaling,
+        LearningRateSchedule learningRateSchedule = LearningRateSchedule.Constant,
         double l1Penalty = 0.0,
-        double l2Penalty = 0.0001,
+        double l2Penalty = 0.0,
         bool fitIntercept = true)
         : base(learningRate, learningRateSchedule)
     {
@@ -90,11 +94,26 @@ public partial class OnlineSGDClassifier<T> : OnlineLinearClassifierBase<T>
         _fitIntercept = fitIntercept;
     }
 
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+
+        // Files without the settings come from releases whose defaults were a decaying rate and a penalty of 0.0001. A model
+        // that was given other settings keeps them.
+        state.ResetWhenAbsent("OnlineSGDClassifier._l2Penalty", () =>
+        {
+            if (Rate != (0.01, LearningRateSchedule.Constant) || _l1Penalty != 0.0 || _l2Penalty != 0.0) return;
+            Rate = (0.01, LearningRateSchedule.InverseScaling);
+            _l2Penalty = 0.0001;
+        });
+    }
+
     // The two-class learner reads a lone label as a 0/1 target.
     private protected override bool IsPositiveAlone(double label) => label > 0.5;
 
     private protected override OnlineLinearClassifierBase<T> CreateWithSameSettings() =>
-        new OnlineSGDClassifier<T>(InitialLearningRate, LearningRateScheduleType, _l1Penalty, _l2Penalty, _fitIntercept);
+        new OnlineSGDClassifier<T>(Rate.InitialRate, Rate.Schedule, _l1Penalty, _l2Penalty, _fitIntercept);
 
     // One step down the gradient of the log loss of this learner's "is it my class?" problem.
     private protected override void UpdateLearner(double[] learners, int offset, double[] x, bool positive)
