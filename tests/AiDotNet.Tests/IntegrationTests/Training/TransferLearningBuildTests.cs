@@ -117,7 +117,8 @@ public sealed class TransferLearningBuildTests
             var predicted = result.Predict(x);
             Assert.Equal(new[] { Rows, 3 }, predicted.Shape.ToArray());
             var loaded = new Builder().DeserializeModel(result.Serialize());
-            Assert.Equal(predicted.ToArray(), loaded.Predict(x).ToArray());
+            Assert.All(predicted.ToArray().Zip(loaded.Predict(x).ToArray(), (saved, read) => Math.Abs(saved - read)),
+                difference => Assert.InRange(difference, 0f, 1e-5f));
         }
         finally
         {

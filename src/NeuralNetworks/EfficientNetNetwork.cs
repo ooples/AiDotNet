@@ -327,7 +327,7 @@ public partial class EfficientNetNetwork<T> : ImageClassifierModelLayoutBase<T>
     {
         bool single = input.Rank == 3;
         var x = single ? PromoteToBatchedTensor(input) : input;
-        var head = Trunk.Forward(x, IsTrainingMode && !_options.FreezeBackbone, _trainingRandom)[^1];
+        var head = Trunk.Forward(x, IsTrainingMode && !_options.FreezeBackbone && !TrainsLastLayerOnly, _trainingRandom)[^1];
         var pooled = Engine.ReduceMean(head, new[] { 2, 3 }, false);
         double rate = _options.GetDropoutRate();
         if (IsTrainingMode && rate > 0)

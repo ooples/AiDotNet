@@ -36706,3 +36706,7 @@ AiDotNet.Enums.TrainedLayerScope.AllLayers = 0 -> AiDotNet.Enums.TrainedLayerSco
 AiDotNet.Enums.TrainedLayerScope.LastLayer = 1 -> AiDotNet.Enums.TrainedLayerScope
 AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.TrainedLayers.get -> AiDotNet.Enums.TrainedLayerScope?
 AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.TrainedLayers.set -> void
+AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.RefitOnAllRows.get -> bool?
+AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.RefitOnAllRows.set -> void
+AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.MaxTrainingTime.get -> System.TimeSpan?
+AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.MaxTrainingTime.set -> void

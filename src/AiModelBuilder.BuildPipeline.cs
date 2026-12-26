@@ -3650,6 +3650,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // The streaming path previously skipped this, so ConfigureLossFunction / ConfigureLearningRateScheduler
         // were silently ignored whenever a streaming loader was used.
         AdoptModelOptimizer();
+        ApplyTrainedLayers(_model, _optimizer);
         PromoteStreamingOptimizerForRegularization();
         // The optimizer steps this model, as the in-memory path binds it (SetModel). An optimizer constructed without a
         // model was left unbound here, so whatever reads the model at step time saw none: Muon then orthogonalized the
@@ -4253,7 +4254,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     BeginScheduledRun(firstEpoch, firstEpochHasEnded ? 0 : cursorSamplesInEpoch);
 
                 // Train for the specified number of epochs
-                for (int epoch = startEpoch; epoch < epochs && !stepBudgetReached; epoch++)
+                var timed = distBackend is null ? UnwrapOptimizer(_optimizer) : null;
+                bool timeIsUp = false;
+                bool TimeIsUp() => timeIsUp |= timed is { TimeLimitReached: true };
+                timed?.StartTimeLimit();
+                for (int epoch = startEpoch; epoch < epochs && !stepBudgetReached && !(epoch > startEpoch && TimeIsUp()); epoch++)
                 {
                     if (generationStudent is not null && _generationSample is { } generationSample
                         && epoch > startEpoch && epoch % generationEpochs == 0
@@ -4899,7 +4904,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             lastCheckpointStep = globalStep;
                         }
 
-                        if (streamingOptions?.MaxSteps is long budget && globalStep >= budget)
+                        if ((streamingOptions?.MaxSteps is long budget && globalStep >= budget) || TimeIsUp())
                         {
                             stepBudgetReached = true;
                             break;
@@ -5121,7 +5126,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
                 }
 
-                if (stepBudgetReached)
+                if (distBackend is not null) UnwrapOptimizer(_optimizer)?.ForgetTimeLimit();
+                ReportUnusedTimeLimit(_optimizer);
+                if (timeIsUp || timed is { StoppedByTimeLimit: true })
+                {
+                    streamingEarlyStopTriggered = true;
+                    streamingStopReason = $"the time limit of {_optimizer?.GetOptions().MaxTrainingTime} was reached";
+                }
+                else if (stepBudgetReached)
                 {
                     streamingStopReason ??= $"step budget of {(streamingOptions ?? throw new InvalidOperationException("streamingOptions is null where it is required.")).MaxSteps} reached";
                 }
@@ -5656,6 +5668,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var run = new DirectTrainingRun(this, model, neuralNetwork, resolvedOptimizer, evaluationData, epochBridge, finalFit: finalFit);
         var length = Training.TrainingRunLength.Of(StepsPerEpoch(rows, batchSize), epochs, maxSteps);
         neuralNetwork.BeginTrainingRun(length.Updates, length.Epochs);
+        var timed = UnwrapOptimizer(resolvedOptimizer ?? _optimizer);
+        timed?.StartTimeLimit();
         for (int epoch = 0; epoch < epochs && !(iterations >= maxSteps); epoch++)
         {
             if (varianceReductionOptimizer is { VarianceReductionConfigured: true }
@@ -5688,11 +5702,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 batches++;
                 iterations++;
                 // Processes that train together must all take the same number of batches.
-                if (processes is null && BuildCancellation.Token.IsCancellationRequested) break;
+                if (processes is null && (BuildCancellation.Token.IsCancellationRequested || timed?.TimeLimitCutsEpoch() == true)) break;
             }
 
             T meanLoss = numOps.Divide(lossSum, numOps.FromDouble(Math.Max(1, batches)));
-            bool stop = !run.EndEpoch(epoch, meanLoss);
+            bool stop = !run.EndEpoch(epoch, meanLoss) || timed?.TimeLimitEndsRun(epoch) == true;
             if (processes?.Any(stop) ?? stop)
             {
                 break;
@@ -7273,6 +7287,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             : null;
 
         ApplyTrainedLayersBeforeTraining(model, finalOptimizer, XTrain);
+        UnwrapOptimizer(finalOptimizer)?.ForgetTimeLimit();
 
         OptimizationResult<T, TInput, TOutput> optimizationResult;
         FederatedLearningMetadata? federatedLearningMetadata = null;
@@ -7548,7 +7563,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
 
                 var ownSeries = _model is ISyntheticTabularGenerator<T> ? null : model as TimeSeries.TimeSeriesModelBase<T>;
-                var allSeriesRows = ownSeries is null ? null : RowsForFinalFit(model, preparedX, preparedY, directX);
+                var allSeriesRows = ownSeries is null ? null : RowsForFinalFit(model, finalOptimizer, preparedX, preparedY, directX);
                 var firstFitTime = System.Diagnostics.Stopwatch.StartNew();
                 if (ownSeries is not null && allSeriesRows is { } seriesRows
                     && ModelForFirstFit(ownSeries, seriesRows, (directX, directY), (XTest, yTest)) is IFullModel<T, TInput, TOutput> firstFitModel)
@@ -7957,6 +7972,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Knowledge distillation trains the student in place above and jumps here, skipping the
         // optimizer dispatch and its epoch-bridge handling (distillation runs its own gradient loop).
     knowledgeDistillationHandled:
+        ReportUnusedTimeLimit(finalOptimizer);
 
         // Structured pruning ends with training; the best snapshot after the last pruning (best-epoch tracking restarted
         // there) is the pruned network built.

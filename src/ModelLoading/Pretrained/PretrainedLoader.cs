@@ -65,9 +65,8 @@ public static class PretrainedLoader<T>
             }
 
             case PretrainedModelKind.Onnx when source.OutputClasses is not null:
-            case PretrainedModelKind.Gguf when source.OutputClasses is not null:
                 throw new NotSupportedException(
-                    $"{nameof(PretrainedSource.WithOutputClasses)} does not work with {source.Kind} files, whose last layer cannot be replaced.");
+                    LastLayerIsFixed(source));
 
             case PretrainedModelKind.Onnx:
                 // Run the ONNX graph through the runtime, adapted to the IFullModel contract.
@@ -187,8 +186,12 @@ public static class PretrainedLoader<T>
         return (model, tokenizer, gguf.Config.EosTokenIds);
     }
 
+    private static string LastLayerIsFixed(PretrainedSource source)
+        => $"{nameof(PretrainedSource.WithOutputClasses)} does not work with {source.Kind} files, whose last layer cannot be replaced.";
+
     private static NeuralNetworkBase<T> BuildGgufModel(GgufModelSource gguf, PretrainedSource source)
     {
+        if (source.OutputClasses is not null) throw new NotSupportedException(LastLayerIsFixed(source));
         if (!PretrainedArchitectures<T>.TryResolve(gguf.Config, source.ArchitectureOverride, out var factory))
             throw new NotSupportedException(
                 $"GGUF architecture '{gguf.Config.ModelType}' is not supported. Registered architectures: " +

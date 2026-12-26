@@ -61,7 +61,12 @@ public abstract partial class NeuralNetworkBase<T>
     private ILayer<T>? LastLayerWithParameters()
     {
         for (int i = _layers.Count - 1; i >= 0; i--)
+        {
+            // Counting creates the weights of a layer whose shape is known, but which has seen no input yet.
+            if (_layers[i] is LayerBase<T> { IsShapeResolved: true, ParameterCount: 0 }) continue;
             if (ParametersOf(_layers[i]).Count > 0) return _layers[i];
+        }
+
         return null;
     }
 

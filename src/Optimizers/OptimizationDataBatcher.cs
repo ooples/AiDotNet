@@ -85,6 +85,9 @@ public class OptimizationDataBatcher<T, TInput, TOutput>
     /// </summary>
     internal CancellationToken StopToken { get; init; }
 
+    /// <summary>Ends the epoch before its next batch once this answers true, as <see cref="StopToken"/> does.</summary>
+    internal Func<bool>? StopRequested { get; init; }
+
     /// <summary>
     /// Gets the total number of samples in the training data.
     /// </summary>
@@ -132,7 +135,7 @@ public class OptimizationDataBatcher<T, TInput, TOutput>
 
         for (int b = 0; b < numBatches; b++)
         {
-            if (b > 0 && StopToken.IsCancellationRequested) yield break;
+            if (b > 0 && (StopToken.IsCancellationRequested || StopRequested?.Invoke() == true)) yield break;
 
             int startIdx = b * _batchSize;
             int endIdx = Math.Min(startIdx + _batchSize, indices.Length);

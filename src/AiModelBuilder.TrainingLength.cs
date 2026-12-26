@@ -117,6 +117,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         Trace.TraceWarning("[AiDotNet] " + notice);
     }
 
+    // Closed-form fits, series models with a limit of their own and other trainings without an optimizer's epochs.
+    private void ReportUnusedTimeLimit(IOptimizer<T, TInput, TOutput>? optimizer)
+    {
+        if (UnwrapOptimizer(optimizer) is not { TimeLimitStarted: false } trainer) return;
+        if (trainer.GetOptions()?.MaxTrainingTime is null) return;
+        _trainingNotices.Add(
+            $"{nameof(OptimizationAlgorithmOptions<T, TInput, TOutput>.MaxTrainingTime)} was not used: this training does not run in the optimizer's epochs.");
+    }
+
     private void ReleaseTrainingLength()
     {
         _restoreTrainingLength?.Invoke();

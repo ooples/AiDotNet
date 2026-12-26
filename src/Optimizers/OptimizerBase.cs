@@ -36,7 +36,7 @@ namespace AiDotNet.Optimizers;
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
 /// <typeparam name="TInput">The type of input data for the model.</typeparam>
 /// <typeparam name="TOutput">The type of output data for the model.</typeparam>
-public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOptimizer<T, TInput, TOutput>, IModelShape
+public abstract partial class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOptimizer<T, TInput, TOutput>, IModelShape
 {
     /// <summary>
     /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
@@ -2679,6 +2679,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         // The build was cancelled, possibly in the middle of this epoch. Processes that train together agree on a stop
         // elsewhere.
         if (DataParallel is null && BuildCancellation.Token.IsCancellationRequested) return true;
+        if (TimeLimitEndsRun(iteration)) return true;
 
         // Divergence guard — ALWAYS on, independent of any configured observer. A non-finite live fitness means
         // the optimization has blown up (NaN/Inf gradients/loss); stop now so the run returns the best FINITE
@@ -4115,6 +4116,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         RestoreRunSettings();
         if (_hasRun && !WarmStartFromBoundModel) Reset();
         _hasRun = true;
+        StartTimeLimit();
 
         // Some methods adapt a setting itself while they run (ADMM's penalty, for example).
         var options = Options;

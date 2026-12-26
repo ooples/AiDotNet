@@ -12,19 +12,20 @@ using AiDotNet.TimeSeries;
 namespace AiDotNet;
 
 /// <summary>
-/// The final fit of a forecaster. The first fit learns from the training rows, so that the later rows can tell how many
+/// The final fit of a forecaster, and of any network that asks for it with
+/// <see cref="OptimizationAlgorithmOptions{T, TInput, TOutput}.RefitOnAllRows"/>. The first fit learns from the training rows, so that the later rows can tell how many
 /// passes are best and how good the model is. The most recent values say the most about the next ones, so the forecaster
 /// the build returns is then trained from scratch on all rows, for that number of passes.
 /// </summary>
 public partial class AiModelBuilder<T, TInput, TOutput>
 {
-    private const string OnlyTrainingRows = "The forecaster learned from the training rows only: ";
+    private const string OnlyTrainingRows = "The model learned from the training rows only: ";
 
     /// <summary>All rows, prepared as the training rows were, or null when the build has no final fit.</summary>
     private (TInput X, TOutput Y)? RowsForFinalFit(
-        IFullModel<T, TInput, TOutput> model, TInput allX, TOutput allY, TInput trainedX)
+        IFullModel<T, TInput, TOutput> model, IOptimizer<T, TInput, TOutput> optimizer, TInput allX, TOutput allY, TInput trainedX)
     {
-        if (model is not (TimeSeriesModelBase<T> or ForecastingModelBase<T>)
+        if (!(optimizer.GetOptions()?.RefitOnAllRows ?? model is TimeSeriesModelBase<T> or ForecastingModelBase<T>)
             || ConversionsHelper.GetSampleCount<T, TInput>(allX) <= ConversionsHelper.GetSampleCount<T, TInput>(trainedX))
         {
             return null;
@@ -199,16 +200,23 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private sealed record NetworkFinalFit(ModelStateCopy Untrained, TInput X, TOutput Y);
 
     /// <summary>
-    /// Keeps the untrained state of a network that forecasts from windows, so that it can be trained again on all rows.
+    /// Keeps the state a network starts from, so that it can be trained again on all rows.
     /// Null when the build has no final fit.
     /// </summary>
     private NetworkFinalFit? PrepareNetworkFinalFit(
         IFullModel<T, TInput, TOutput> model, IOptimizer<T, TInput, TOutput> optimizer, TInput allX, TOutput allY, TInput trainX,
         bool hasRowData)
     {
-        if (model is not ForecastingModelBase<T>) return null;
+        if (!(optimizer.GetOptions()?.RefitOnAllRows ?? model is ForecastingModelBase<T>)
+            || ConversionsHelper.GetSampleCount<T, TInput>(allX) <= ConversionsHelper.GetSampleCount<T, TInput>(trainX))
+        {
+            return null;
+        }
+
         string? obstacle =
-            hasRowData ? "weights or other data of single rows were given for them."
+            model is not NeuralNetworks.NeuralNetworkBase<T> ? $"{ModelName(model)} is no neural network."
+            : _imageDataLoader is not null ? "it was trained on the views of one scene."
+            : hasRowData ? "weights or other data of single rows were given for them."
             : optimizer is not GradientBasedOptimizerBase<T, TInput, TOutput> { DataParallel: null } ? "its optimizer cannot start over."
             : null;
         if (obstacle is not null)
@@ -217,7 +225,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return null;
         }
 
-        if (RowsForFinalFit(model, allX, allY, trainX) is not { } rows) return null;
+        if (RowsForFinalFit(model, optimizer, allX, allY, trainX) is not { } rows) return null;
         try
         {
             // Layers that size themselves on their first input have no weights to keep before one.
@@ -235,7 +243,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// Trains a forecasting network from scratch on all rows, for the passes the first fit was returned after. When
+    /// Trains a network again from its starting state on all rows, for the passes the first fit was returned after. When
     /// something stops that, the network goes back to the first fit.
     /// </summary>
     /// <param name="fit">The untrained state and all rows.</param>
@@ -264,6 +272,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return;
         }
 
+        if (trainer.TimeLimitReached)
+        {
+            _trainingNotices.Add(OnlyTrainingRows + $"{nameof(OptimizationAlgorithmOptions<T, TInput, TOutput>.MaxTrainingTime)} was used up.");
+            return;
+        }
+
         var firstFit = new ModelStateCopy(model);
         firstFit.Capture();
         byte[]? firstOptimizer = AiDotNet.Training.OptimizerStateCopy.Capture(trainer);
@@ -276,6 +290,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         bool completed = false;
         try
         {
+            trainer.ContinuesTimeLimit = true;
             (options.MaxIterations, options.UseEarlyStopping, options.RestoreBestModel) = (passes, false, false);
             if (stepsItself && model is IOwnTrainingSetup<T> network && fit.X is Tensor<T> x && fit.Y is Tensor<T> y)
             {
@@ -295,16 +310,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 if (second.BestSolution is { } trained) first.BestSolution = trained;
             }
 
-            completed = epochBridge is not { EarlyStopTriggered: true } && !cancellationToken.IsCancellationRequested;
+            completed = epochBridge is not { EarlyStopTriggered: true } && !cancellationToken.IsCancellationRequested
+                && !trainer.StoppedByTimeLimit;
         }
         finally
         {
+            trainer.ContinuesTimeLimit = false;
             if (!stepsItself && epochBridge is not null) trainer.SetEpochProgressCallback(null);
             (options.ConfiguredMaxIterations, options.UseEarlyStopping, options.RestoreBestModel) = (epochs, stopsEarly, picksBest);
         }
 
         if (completed) return;
 
+        if (trainer.StoppedByTimeLimit)
+            _trainingNotices.Add(OnlyTrainingRows + $"{nameof(options.MaxTrainingTime)} ended the training on all rows.");
         firstFit.Restore();
         first.BestSolution = model;
         // A checkpoint pairs the network with the optimizer that trained it.

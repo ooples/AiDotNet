@@ -161,6 +161,20 @@ public class ForecasterFinalFitTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task ANetworkOnWindows_CanKeepToItsTrainingRows()
+    {
+        var (x, y) = Windows(60);
+        var optimizer = Optimizer(4);
+        optimizer.GetOptions().RefitOnAllRows = false;
+        int epochs = 0;
+        await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureTrainingCallback(_ => { epochs++; return true; })
+            .ConfigureModel(new TCN<double>(Architecture(), Settings(), optimizer))
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+        Assert.Equal(4, epochs);
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task ANetworkOnWindows_IsScoredOnLaterOnes_AndTrainedAgainOnAll()
     {
         const int count = 60;

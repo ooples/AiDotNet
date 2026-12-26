@@ -1980,6 +1980,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         {
             // Processes that train together must all take the same number of batches.
             StopToken = DataParallel is null ? BuildCancellation.Token : CancellationToken.None,
+            StopRequested = DataParallel is null ? TimeLimitCutsEpoch : null,
         };
     }
 

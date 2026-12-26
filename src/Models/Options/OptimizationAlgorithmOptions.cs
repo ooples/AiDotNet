@@ -37,6 +37,8 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
         UseEarlyStopping = other.UseEarlyStopping;
         RestoreBestModel = other.RestoreBestModel;
         TrainedLayers = other.TrainedLayers;
+        RefitOnAllRows = other.RefitOnAllRows;
+        MaxTrainingTime = other.MaxTrainingTime;
         EarlyStoppingPatience = other.EarlyStoppingPatience;
         EarlyStoppingMinDelta = other.EarlyStoppingMinDelta;
         MinimumFeatures = other.MinimumFeatures;
@@ -158,6 +160,49 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
     /// small learning rate can then adjust the whole network.</para>
     /// </remarks>
     public TrainedLayerScope? TrainedLayers { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether a neural network, once the held-out rows have told how many epochs are best, is trained again
+    /// from its starting weights on all rows for that number of epochs.
+    /// </summary>
+    /// <value>Null by default: a forecaster is, any other model is not.</value>
+    /// <remarks>
+    /// <para>
+    /// The scores on the result stay those of the first training, because no row is left to score the second one on. The
+    /// starting weights are the ones the network had when the build began, so published weights are kept as the start.
+    /// A build that cannot do this says so in
+    /// <see cref="AiDotNet.Models.Results.AiModelResult{T, TInput, TOutput}.TrainingNotices"/>.
+    /// </para>
+    /// <para><b>For Beginners:</b> Some of your rows are set aside to find out when to stop training. Turn this on to let
+    /// the final model learn from those rows too. It takes up to twice as long.</para>
+    /// </remarks>
+    public bool? RefitOnAllRows { get; set; }
+
+    private TimeSpan? _maxTrainingTime;
+
+    /// <summary>
+    /// Gets or sets how long one training may take.
+    /// </summary>
+    /// <value>Null by default, which sets no limit.</value>
+    /// <exception cref="ArgumentOutOfRangeException">The value is zero or negative.</exception>
+    /// <remarks>
+    /// <para>
+    /// The time is checked between batches and after each epoch, so a training ends at most one batch and one scoring of
+    /// the validation rows late; at least one batch is always trained. The best epoch so far is returned, as after early
+    /// stopping. Processes that train together check it after each epoch. With <see cref="RefitOnAllRows"/> both trainings
+    /// share the time, and a second one that does not finish is dropped. Each trial of a hyperparameter search has the
+    /// whole time for itself.
+    /// </para>
+    /// <para><b>For Beginners:</b> Set this when a result in ten minutes is worth more to you than a slightly better one
+    /// in an hour.</para>
+    /// </remarks>
+    public TimeSpan? MaxTrainingTime
+    {
+        get => _maxTrainingTime;
+        set => _maxTrainingTime = value <= TimeSpan.Zero
+            ? throw new ArgumentOutOfRangeException(nameof(value), value, "MaxTrainingTime must be positive.")
+            : value;
+    }
 
     /// <summary>
     /// Gets or sets the number of iterations to wait before stopping if no improvement is observed.
