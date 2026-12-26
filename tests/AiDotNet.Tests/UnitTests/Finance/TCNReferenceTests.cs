@@ -100,7 +100,7 @@ public class TCNReferenceTests
         var architecture = ForecasterReferenceFixture.Architecture(features, horizon);
         architecture.Layers.AddRange(new ILayer<double>[]
         {
-            new DenseLayer<double>(4), new Conv1DLayer<double>(4, 4, 3, padding: 0), new Conv1DLayer<double>(4, 4, 3, padding: 0),
+            new DenseLayer<double>(4), new Conv1DLayer<double>(inputChannels: 4, outputChannels: 4, kernelSize: 3, padding: 0), new Conv1DLayer<double>(inputChannels: 4, outputChannels: 4, kernelSize: 3, padding: 0),
             new DenseLayer<double>(horizon),
         });
         TCNOptions<double> Options() => new()

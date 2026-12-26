@@ -158,7 +158,7 @@ public class MQCNNReferenceTests
         var architecture = ForecasterReferenceFixture.Architecture(1, 6);
         architecture.Layers.AddRange(new ILayer<double>[]
         {
-            new DenseLayer<double>(4), new Conv1DLayer<double>(4, 4, 3, padding: 0), new Conv1DLayer<double>(4, 4, 3, dilation: 2, padding: 0),
+            new DenseLayer<double>(4), new Conv1DLayer<double>(inputChannels: 4, outputChannels: 4, kernelSize: 3, padding: 0), new Conv1DLayer<double>(inputChannels: 4, outputChannels: 4, kernelSize: 3, dilation: 2, padding: 0),
             new DenseLayer<double>(5), new DenseLayer<double>(5), new DenseLayer<double>(6),
         });
         MQCNNOptions<double> Options() => new()
