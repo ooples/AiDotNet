@@ -29486,6 +29486,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             ? input
             : NormalizeInputBatchDim(input);
 
+    /// <summary>
+    /// Whether a model with its own <see cref="PredictCore"/> reads a single picture as a batch of one there, so that
+    /// training does the same.
+    /// </summary>
+    private protected virtual bool PromotesSinglePictures => false;
+
     private bool? _predictCoreOwnsPublicInputPreparation;
 
     /// <summary>
@@ -29493,6 +29499,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private bool PredictCoreOwnsPublicInputPreparation()
     {
+        if (PromotesSinglePictures) return false;
         if (_predictCoreOwnsPublicInputPreparation.HasValue)
             return _predictCoreOwnsPublicInputPreparation.Value;
 
