@@ -298,6 +298,21 @@ public class ForecasterFinalFitTests
         Assert.Equal(afterFirst, network.GetParameters().ToArray());
     }
 
+    /// <summary>An AutoML trial has no use for a partly trained model, so there the same stop ends the trial.</summary>
+    [Fact]
+    public void ACancellationInAnAutoMLTrial_EndsTheTrial()
+    {
+        var (times, series) = Data();
+        using var stop = new CancellationTokenSource();
+        var network = new CountingNetwork(5) { AfterBatch = stop.Cancel };
+        var view = Assert.IsAssignableFrom<TimeSeriesModelBase<double>>(network.AsTimeSeriesModel(
+            new TimeSeriesRegressionOptions<double> { UseEarlyStopping = true, EarlyStoppingPatience = 5 }));
+
+        using (AiDotNet.Helpers.BuildCancellation.Enter(stop.Token))
+            Assert.ThrowsAny<OperationCanceledException>(() =>
+                AiDotNet.NeuralNetworks.NeuralBatchHelper.TrainMaybeBatched<double, Matrix<double>, Vector<double>>(view, times, series));
+    }
+
     /// <summary>A shuffled split of a series that repeats its value has the values of an ordered one, but not its rows.</summary>
     [Fact]
     public void AShuffledSplitOfEqualValues_IsNotTakenForTheStartOfTheSeries()

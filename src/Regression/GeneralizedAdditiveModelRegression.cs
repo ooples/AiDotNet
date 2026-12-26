@@ -186,6 +186,7 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
         SmoothedFit? last = null;
         foreach (double smoothing in _options.Smoothing is { } given ? new[] { given } : _options.SmoothingCandidates)
         {
+            BuildCancellation.ThrowIfRequested();
             last = FitSmoothed(problem, family, link, smoothing, l2, x.Columns, last?.Fit);
             // A fixed smoothing does not depend on the selection criterion, even for a saturated fit.
             if (_options.Smoothing.HasValue || (!double.IsNaN(last.Score) && !double.IsInfinity(last.Score)

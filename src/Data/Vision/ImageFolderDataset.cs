@@ -1,5 +1,4 @@
 ﻿using AiDotNet.Data.Loaders;
-using AiDotNet.Data.Vision.Benchmarks;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Validation;
@@ -83,9 +82,10 @@ public class ImageFolderDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
             throw new ArgumentException("Root directory cannot be empty.", nameof(options));
         }
 
-        if (options.Layout != ImageTensorLayout.NCHW && options.Layout != ImageTensorLayout.NHWC)
+        if (options.Layout is not (Benchmarks.ImageTensorLayout.NCHW or Benchmarks.ImageTensorLayout.NHWC))
         {
-            throw new ArgumentOutOfRangeException(nameof(options), options.Layout, "Unsupported image tensor layout.");
+            throw new ArgumentOutOfRangeException(
+                nameof(options.Layout), options.Layout, "ImageFolderDatasetOptions.Layout is neither NCHW nor NHWC.");
         }
     }
 
@@ -97,6 +97,14 @@ public class ImageFolderDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
         {
             throw new DirectoryNotFoundException($"Image folder root directory not found: {rootDir}");
         }
+
+        bool channelFirst = _options.Layout switch
+        {
+            Benchmarks.ImageTensorLayout.NCHW => true,
+            Benchmarks.ImageTensorLayout.NHWC => false,
+            _ => throw new ArgumentOutOfRangeException(
+                nameof(_options.Layout), _options.Layout, "ImageFolderDatasetOptions.Layout is neither NCHW nor NHWC."),
+        };
 
         // Discover class directories
         var classDirs = Directory.GetDirectories(rootDir)
@@ -159,7 +167,7 @@ public class ImageFolderDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
             throw new InvalidOperationException("No image files found matching the specified extensions.");
         }
 
-        // Build tensors - features: [N, C, H, W] (NCHW) or [N, H, W, C] (NHWC), labels: [N, numClasses] one-hot
+        // Build tensors - features: [N, C, H, W], or [N, H, W, C] for the NHWC layout, labels: [N, numClasses] one-hot
         var featuresData = new T[_sampleCount * height * width * channels];
         var labelsData = new T[_sampleCount * _numClasses];
 
@@ -172,17 +180,25 @@ public class ImageFolderDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
             // Read raw image bytes and convert to pixel values
             var pixelData = LoadImagePixels(filePath, width, height, channels);
             int featureOffset = i * height * width * channels;
-            Array.Copy(pixelData, 0, featuresData, featureOffset, pixelData.Length);
+            if (channelFirst)
+            {
+                // The pixels are read channel-last. One image at a time, so the folder is never in memory twice.
+                AiDotNetEngine.Current.TensorPermute(new Tensor<T>(pixelData, new[] { height, width, channels }), [2, 0, 1])
+                    .CopyTo(featuresData.AsSpan(featureOffset, pixelData.Length));
+            }
+            else
+            {
+                Array.Copy(pixelData, 0, featuresData, featureOffset, pixelData.Length);
+            }
 
             // One-hot encode the label
             int labelOffset = i * _numClasses;
             labelsData[labelOffset + classIndex] = NumOps.One;
         }
 
-        int[] featureShape = _options.Layout == ImageTensorLayout.NCHW
+        var features = new Tensor<T>(featuresData, channelFirst
             ? new[] { _sampleCount, channels, height, width }
-            : new[] { _sampleCount, height, width, channels };
-        var features = new Tensor<T>(featuresData, featureShape);
+            : new[] { _sampleCount, height, width, channels });
         var labels = new Tensor<T>(labelsData, new[] { _sampleCount, _numClasses });
 
         LoadedFeatures = features;
@@ -251,10 +267,10 @@ public class ImageFolderDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
         // ImageHelper returns [1, C, H, W] in CHW format
         Tensor<T> imageTensor = ImageHelper<T>.LoadImage(filePath, _options.NormalizePixels);
 
-        // Bilinear resize (align_corners) from source to target dimensions in the requested layout.
+        // Bilinear resize (align_corners) from source to target dimensions, converting CHW -> HWC.
         // A grayscale source is replicated across colour channels; other missing channels are zero.
-        return VisionLoaderHelper.ResizeChwToLayout(imageTensor, targetHeight, targetWidth, targetChannels,
-            VisionLoaderHelper.ExtraChannelFill.Zero, _options.Layout).ToArray();
+        return Benchmarks.VisionLoaderHelper.ResizeChwToHwc(imageTensor, targetHeight, targetWidth, targetChannels,
+            Benchmarks.VisionLoaderHelper.ExtraChannelFill.Zero).ToArray();
     }
 
     private static Tensor<T> ExtractTensorBatch(Tensor<T> source, int[] indices)

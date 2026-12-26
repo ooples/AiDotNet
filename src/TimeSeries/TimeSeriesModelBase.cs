@@ -948,8 +948,10 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         // Create a linked CancellationTokenSource that combines:
         // 1. The caller's token (for external cancellation)
         // 2. A wall-clock timeout from MaxTrainingTimeSeconds (safety net)
-        // Whichever fires first wins.
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(callerToken);
+        // 3. The running build or AutoML trial
+        // Whichever fires first wins. The model keeps its best completed epoch either way and says so in
+        // StoppedFromOutside; an AutoML trial, which cannot score a partly trained model, looks at that.
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(callerToken, BuildCancellation.Token);
         if (Options.MaxTrainingTimeSeconds > 0)
         {
             linkedCts.CancelAfter(TimeSpan.FromSeconds(Options.MaxTrainingTimeSeconds));

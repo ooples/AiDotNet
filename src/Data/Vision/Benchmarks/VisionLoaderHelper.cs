@@ -59,14 +59,14 @@ internal static class VisionLoaderHelper
     }
 
     /// <summary>
-    /// Resizes a decoded [1, C, H, W] image to [1, targetChannels, targetHeight, targetWidth] (CHW) with
+    /// Resizes a decoded [1, C, H, W] image to [1, targetHeight, targetWidth, targetChannels] (HWC) with
     /// bilinear interpolation (align_corners = true, torch.nn.functional.interpolate's convention).
     /// </summary>
     /// <remarks>
     /// A single target channel from a colour source is the ITU-R BT.601 luma 0.299 R + 0.587 G + 0.114 B,
     /// as PIL's convert("L") and torchvision's Grayscale compute it.
     /// </remarks>
-    internal static Tensor<T> ResizeChw<T>(Tensor<T> image, int targetHeight, int targetWidth, int targetChannels,
+    internal static Tensor<T> ResizeChwToHwc<T>(Tensor<T> image, int targetHeight, int targetWidth, int targetChannels,
         ExtraChannelFill extraFill)
     {
         var engine = AiDotNetEngine.Current;
@@ -98,33 +98,9 @@ internal static class VisionLoaderHelper
             selected = engine.TensorIndexSelect(image, new Tensor<int>(channelIndex, new[] { targetChannels }), 1);
         }
 
-        return engine.Interpolate(selected, new[] { targetHeight, targetWidth },
+        var resized = engine.Interpolate(selected, new[] { targetHeight, targetWidth },
             AiDotNet.Tensors.Engines.InterpolateMode.Bilinear, true);
-    }
-
-    /// <summary>
-    /// Resizes a decoded [1, C, H, W] image to [1, targetHeight, targetWidth, targetChannels] (HWC) with
-    /// bilinear interpolation (align_corners = true, torch.nn.functional.interpolate's convention).
-    /// </summary>
-    internal static Tensor<T> ResizeChwToHwc<T>(Tensor<T> image, int targetHeight, int targetWidth, int targetChannels,
-        ExtraChannelFill extraFill)
-    {
-        var resized = ResizeChw(image, targetHeight, targetWidth, targetChannels, extraFill);
-        return AiDotNetEngine.Current.TensorPermute(resized, new[] { 0, 2, 3, 1 });
-    }
-
-    /// <summary>
-    /// Resizes a decoded [1, C, H, W] image to the requested <see cref="ImageTensorLayout"/>.
-    /// </summary>
-    internal static Tensor<T> ResizeChwToLayout<T>(Tensor<T> image, int targetHeight, int targetWidth, int targetChannels,
-        ExtraChannelFill extraFill, ImageTensorLayout layout)
-    {
-        return layout switch
-        {
-            ImageTensorLayout.NCHW => ResizeChw(image, targetHeight, targetWidth, targetChannels, extraFill),
-            ImageTensorLayout.NHWC => ResizeChwToHwc(image, targetHeight, targetWidth, targetChannels, extraFill),
-            _ => throw new ArgumentOutOfRangeException(nameof(layout), layout, "Unsupported image tensor layout.")
-        };
+        return engine.TensorPermute(resized, new[] { 0, 2, 3, 1 });
     }
 
     /// <summary>
