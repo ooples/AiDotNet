@@ -4656,8 +4656,8 @@ public static partial class LayerHelper<T>
     /// </summary>
     /// <param name="architecture">The neural network architecture specification.</param>
     /// <param name="voxelResolution">The resolution of the voxel grid (e.g., 32 for 32x32x32). Default is 32.</param>
-    /// <param name="numConvBlocks">The number of convolutional blocks (each block has Conv3D + MaxPool3D). Default is 3.</param>
-    /// <param name="baseFilters">The number of filters in the first convolutional layer. Doubles with each block. Default is 32.</param>
+    /// <param name="numConvBlocks">The number of 3D convolutions. Default is 3, the paper's; a further one repeats the third.</param>
+    /// <param name="baseFilters">The number of filters in the first convolutional layer. The others keep the paper's proportions 48:160:512. Default is 48.</param>
     /// <returns>A collection of layers configured for voxel-based 3D classification.</returns>
     /// <remarks>
     /// <para>
@@ -4668,9 +4668,8 @@ public static partial class LayerHelper<T>
     /// </para>
     /// <para>
     /// The architecture follows a standard pattern:
-    /// - Multiple Conv3D + MaxPool3D blocks to extract hierarchical 3D features
-    /// - Each block doubles the number of filters while halving the spatial resolution
-    /// - Global average pooling to aggregate spatial information
+    /// - Three strided 3D convolutions without pooling (3D ShapeNets, Wu et al. 2015)
+    /// - A fully connected layer of 1200 units
     /// - Dense output layer for classification
     /// </para>
     /// <para>
@@ -4685,7 +4684,15 @@ public static partial class LayerHelper<T>
         NeuralNetworkArchitecture<T> architecture,
         int voxelResolution = 32,
         int numConvBlocks = 3,
-        int baseFilters = 32)
+        int baseFilters = 48)
+        => CreateDefaultVoxelCNNLayers(architecture, voxelResolution, numConvBlocks, baseFilters, loss: null);
+
+    internal static IEnumerable<ILayer<T>> CreateDefaultVoxelCNNLayers(
+        NeuralNetworkArchitecture<T> architecture,
+        int voxelResolution,
+        int numConvBlocks,
+        int baseFilters,
+        ILossFunction<T>? loss)
     {
         if (architecture.OutputSize <= 0)
         {
@@ -4724,9 +4731,9 @@ public static partial class LayerHelper<T>
         // 32 → 14 (conv1) → 5 (conv2) → 2 (conv3), i.e. every layer keeps a
         // strictly positive volume. Conv3DLayer infers its input-channel count
         // lazily on the first forward pass, so no channel counts are threaded
-        // here. numConvBlocks / baseFilters are retained on the signature for
-        // API and serialization compatibility; the paper architecture is fixed
-        // at three convolutional layers with the filter counts above.
+        // here. numConvBlocks says how many of these layers are built (a further one repeats
+        // conv3) and baseFilters is conv1's filter count, which the others follow in the
+        // paper's proportions; 3 and 48 give the paper's network.
         //
         // voxelResolution is what makes those three kernels fit. The kernels
         // used to be hard-coded at the paper's sizes and the resolution
@@ -4743,36 +4750,23 @@ public static partial class LayerHelper<T>
         // extent is (in - kernel)/stride + 1, so a kernel of at most `in` keeps
         // that at 1 or more however aggressive the stride. At 32³ nothing is
         // capped and the layer sizes are exactly the paper's.
+        if (numConvBlocks <= 0) throw new ArgumentOutOfRangeException(nameof(numConvBlocks));
+        if (baseFilters <= 0) throw new ArgumentOutOfRangeException(nameof(baseFilters));
+
         int extent = voxelResolution;
-
-        // conv1: 48 filters, 6³ kernel, stride 2, no padding.
-        int kernel1 = Math.Min(6, extent);
-        yield return new Conv3DLayer<T>(
-            outputChannels: 48,
-            kernelSize: kernel1,
-            stride: 2,
-            padding: 0,
-            activationFunction: new ReLUActivation<T>());
-        extent = (extent - kernel1) / 2 + 1;
-
-        // conv2: 160 filters, 5³ kernel, stride 2, no padding.
-        int kernel2 = Math.Min(5, extent);
-        yield return new Conv3DLayer<T>(
-            outputChannels: 160,
-            kernelSize: kernel2,
-            stride: 2,
-            padding: 0,
-            activationFunction: new ReLUActivation<T>());
-        extent = (extent - kernel2) / 2 + 1;
-
-        // conv3: 512 filters, 4³ kernel, stride 1, no padding.
-        int kernel3 = Math.Min(4, extent);
-        yield return new Conv3DLayer<T>(
-            outputChannels: 512,
-            kernelSize: kernel3,
-            stride: 1,
-            padding: 0,
-            activationFunction: new ReLUActivation<T>());
+        var blocks = new[] { (Filters: 48, Kernel: 6, Stride: 2), (Filters: 160, Kernel: 5, Stride: 2), (Filters: 512, Kernel: 4, Stride: 1) };
+        for (int i = 0; i < numConvBlocks; i++)
+        {
+            var (filters, paperKernel, stride) = blocks[Math.Min(i, blocks.Length - 1)];
+            int kernel = Math.Min(paperKernel, extent);
+            yield return new Conv3DLayer<T>(
+                outputChannels: Math.Max(1, (int)Math.Round(filters * (double)baseFilters / blocks[0].Filters)),
+                kernelSize: kernel,
+                stride: stride,
+                padding: 0,
+                activationFunction: new ReLUActivation<T>());
+            extent = (extent - kernel) / stride + 1;
+        }
 
         // Flatten the [512, d, h, w] conv volume for the fully-connected head.
         yield return new FlattenLayer<T>();
@@ -4782,17 +4776,16 @@ public static partial class LayerHelper<T>
             outputSize: 1200,
             activationFunction: new ReLUActivation<T>());
 
-        // Output head. The paper's top layer classifies over object categories;
-        // task type selects the matching output activation.
-        IActivationFunction<T> outputActivation = architecture.TaskType == NeuralNetworkTaskType.MultiClassClassification
-            ? new SoftmaxActivation<T>()
-            : architecture.TaskType == NeuralNetworkTaskType.BinaryClassification
-                ? new SigmoidActivation<T>()
-                : new IdentityActivation<T>();
-
+        // Output head: the activation the loss reads.
+        IActivationFunction<T> usual = architecture.TaskType switch
+        {
+            NeuralNetworkTaskType.MultiClassClassification => new SoftmaxActivation<T>(),
+            NeuralNetworkTaskType.BinaryClassification => new SigmoidActivation<T>(),
+            _ => new IdentityActivation<T>(),
+        };
         yield return new DenseLayer<T>(
             outputSize: numClasses,
-            activationFunction: outputActivation);
+            activationFunction: NeuralNetworkHelper<T>.GetHeadActivation(architecture.TaskType, loss, usual));
     }
 
     /// <summary>
