@@ -6,7 +6,7 @@ namespace AiDotNet.Models;
 /// </summary>
 internal interface ISavedWithOwner
 {
-    /// <summary>Writes everything needed to build the same part, weights included.</summary>
+    /// <summary>Writes everything needed to build the same part, with the weights unless the owner saves them itself.</summary>
     void Save(BinaryWriter writer);
 
     /// <summary>Takes the weights and settings <see cref="Save"/> wrote for a part of the same size.</summary>

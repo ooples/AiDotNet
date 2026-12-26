@@ -627,10 +627,9 @@ public static partial class CloneEngine
         {
             string path = $"{type.Name.Split('`')[0]}'s {names[i]}";
             // An optional component is left to the constructor first: it usually built the saved one itself.
-            arguments[i] = saved[i] is SavedReference { Kind: SavedValueKind.Component or SavedValueKind.Unsaved or SavedValueKind.Digest or SavedValueKind.Optimizer or SavedValueKind.Model }
-                && parameters[i].HasDefaultValue
-                    ? Type.Missing
-                    : Restore(saved[i], parameters[i].ParameterType, path);
+            bool left = saved[i] is SavedReference { Kind: SavedValueKind.Component or SavedValueKind.Unsaved or SavedValueKind.Digest or SavedValueKind.Optimizer or SavedValueKind.Model }
+                || HoldsParts(saved[i]);
+            arguments[i] = left && parameters[i].HasDefaultValue ? Type.Missing : Restore(saved[i], parameters[i].ParameterType, path);
         }
 
         // Reflection can replace Type.Missing with the optional parameter's default in the supplied array.
@@ -658,8 +657,19 @@ public static partial class CloneEngine
         {
             for (int i = 0; i < count; i++)
             {
-                if (!ReferenceEquals(arguments[i], Type.Missing) || saved[i] is not SavedReference component) continue;
-                TryReadMember(type, members[i], built, out object? current);
+                if (!ReferenceEquals(arguments[i], Type.Missing)) continue;
+                object? current;
+                if (HoldsParts(saved[i]))
+                {
+                    TryReadMember(type, members[i], built, out current);
+                    if (Matches(saved[i], current)) continue;
+                    arguments[i] = Restore(saved[i], parameters[i].ParameterType, $"{type.Name.Split('`')[0]}'s {names[i]}");
+                    rebuild = true;
+                    continue;
+                }
+
+                if (saved[i] is not SavedReference component) continue;
+                TryReadMember(type, members[i], built, out current);
                 if (Matches(component, current)) continue;
                 if (!TryRestorePart(component, parameters[i].ParameterType, $"{type.Name.Split('`')[0]}'s {names[i]}", out object? restored)) continue;
                 arguments[i] = restored;
@@ -678,14 +688,18 @@ public static partial class CloneEngine
         foreach (var part in saved.OfType<SavedReference>()) part.Restored = null;
         for (int i = 0; i < count; i++)
         {
-            if (saved[i] is SavedReference { Kind: SavedValueKind.Options or SavedValueKind.Architecture or SavedValueKind.Optimizer or SavedValueKind.Model or SavedValueKind.ModelWithWeights
-                    or SavedValueKind.PartWithWeights }
-                && !ReferenceEquals(arguments[i], Type.Missing) || saved[i] is List<object?>)
+            if (!ReferenceEquals(arguments[i], Type.Missing)
+                && saved[i] is List<object?> or SavedReference { Kind: SavedValueKind.Options or SavedValueKind.Architecture or SavedValueKind.Optimizer
+                    or SavedValueKind.Model or SavedValueKind.ModelWithWeights or SavedValueKind.PartWithWeights })
                 arguments[i] = Restore(saved[i], parameters[i].ParameterType, names[i]);
         }
 
         return Invoke(constructor, arguments);
     }
+
+    /// <summary>Whether a saved list has parts, such as transformer blocks, that the constructor usually makes itself.</summary>
+    private static bool HoldsParts(object? saved)
+        => saved is List<object?> items && items.Exists(item => item is SavedReference { Kind: SavedValueKind.Component or SavedValueKind.Unsaved });
 
     /// <summary>Reads what a construction record says of every argument, or returns null when it names no constructor.</summary>
     private static (string[] Names, string[] Members, object?[] Saved)? ReadArguments(BinaryReader reader, Type type)

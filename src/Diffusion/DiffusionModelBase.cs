@@ -2089,14 +2089,20 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateTrainingOptimizer()
     {
         return _trainingOptimizer ??= _options.OptimizerFactory?.Invoke()
-            ?? DefaultWeightDecay switch
-            {
-                > 0 and < double.PositiveInfinity => CreateAdamWOptimizer(),
-                0 => CreateAdamOptimizer(),
-                _ => throw new InvalidOperationException(
-                    $"The weight decay must be zero or a positive number, but it is {DefaultWeightDecay}."),
-            };
+            ?? CreateDefaultTrainingOptimizer();
     }
+
+    /// <summary>The optimizer of a model whose options name none.</summary>
+    /// <remarks>A model whose paper trains with another optimizer overrides this rather than setting the factory in its
+    /// default options: a file cannot hold a factory, so such a model could not be loaded from its file alone.</remarks>
+    private protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultTrainingOptimizer()
+        => DefaultWeightDecay switch
+        {
+            > 0 and < double.PositiveInfinity => CreateAdamWOptimizer(),
+            0 => CreateAdamOptimizer(),
+            _ => throw new InvalidOperationException(
+                $"The weight decay must be zero or a positive number, but it is {DefaultWeightDecay}."),
+        };
 
     /// <summary>The weight decay of the default optimizer; anything above 0 makes it AdamW.</summary>
     private protected virtual double DefaultWeightDecay => 0.0;
