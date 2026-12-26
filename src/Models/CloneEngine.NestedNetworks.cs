@@ -143,6 +143,8 @@ public static partial class CloneEngine
         }
         catch (Exception ex) when (ex is System.Reflection.TargetInvocationException or InvalidOperationException or NotSupportedException)
         {
+            System.Diagnostics.Trace.TraceWarning(
+                $"A file cannot say how {model.GetType().FullName} was built: {(ex.InnerException ?? ex).GetType().Name}.");
             return false;
         }
     }
@@ -367,8 +369,9 @@ public static partial class CloneEngine
             value = Restore(part, target, path);
             return true;
         }
-        catch (InvalidOperationException) when (t_diffusionFile && (Implements(target, typeof(ILossFunction<>)) || IsOptimizer(target)))
+        catch (InvalidOperationException ex) when (t_diffusionFile && (Implements(target, typeof(ILossFunction<>)) || IsOptimizer(target)))
         {
+            System.Diagnostics.Trace.TraceWarning($"{path} could not be restored from the file ({ex.GetType().Name}); the default is used.");
             return false;
         }
     }
@@ -404,7 +407,7 @@ public static partial class CloneEngine
         if (s_builtWithWeights.Remove(model)) return false;
         if (ModelStateEnvelope.FindEntry(source, ModelStateEnvelope.ConstructionEntry) is not { } record) return false;
 
-        var loaded = new List<object>();
+        var loaded = new List<(object Live, SavedReference Saved)>();
         var outer = t_segments;
         t_segments = NestedNetworkSegments.Of(source);
         try
@@ -419,9 +422,10 @@ public static partial class CloneEngine
         return loaded.Count > 0;
     }
 
-    private static void LoadNestedWeights(byte[] record, object model, Action<Action> onUndo, List<object> loaded)
+    private static void LoadNestedWeights(byte[] record, object model, Action<Action> onUndo,
+        List<(object Live, SavedReference Saved)> loaded)
     {
-        foreach (var (saved, live, _) in NestedNetworks(record, model))
+        foreach (var (saved, live, path) in NestedNetworks(record, model))
         {
             // A conditioner made of several encoders has no weights of its own.
             if (saved.Kind == SavedValueKind.Model && live is INestedWeightOwner { HasWeights: false }
@@ -432,13 +436,34 @@ public static partial class CloneEngine
             }
 
             if (saved.Segment < 0 || live is null
-                || !string.Equals(SavedTypeName(live.GetType()), saved.TypeName, StringComparison.Ordinal)
-                || loaded.Exists(earlier => ReferenceEquals(earlier, live))) continue;
+                || !string.Equals(SavedTypeName(live.GetType()), saved.TypeName, StringComparison.Ordinal)) continue;
+            int known = loaded.FindIndex(earlier => ReferenceEquals(earlier.Live, live));
+            if (known >= 0)
+            {
+                if (SameWeights(loaded[known].Saved, saved)) continue;
+                string kind = live.GetType().Name.Split('`')[0];
+                throw new InvalidOperationException(
+                    $"The file holds two different {kind} networks, and the model being loaded uses one {kind} for both; {path} is the second. "
+                    + $"Build the model with two separate {kind} networks, one for each place, and load the file into that model.");
+            }
+
             var before = SaveNested(live);
             onUndo(() => LoadNested(live, before));
             using (var segment = OpenSegment(saved)) LoadNested(live, segment);
-            loaded.Add(live);
+            loaded.Add((live, saved));
         }
+    }
+
+    private static bool SameWeights(SavedReference first, SavedReference second)
+    {
+        if (first.Segment == second.Segment) return true;
+        using var left = new BufferedStream(OpenSegment(first), 1 << 16);
+        using var right = new BufferedStream(OpenSegment(second), 1 << 16);
+        if (left.Length != right.Length) return false;
+        int value;
+        while ((value = left.ReadByte()) >= 0)
+            if (value != right.ReadByte()) return false;
+        return true;
     }
 
     private static Stream SaveNested(object nested)
@@ -485,7 +510,7 @@ public static partial class CloneEngine
         {
             switch (value)
             {
-                case SavedReference { Kind: SavedValueKind.Model or SavedValueKind.ModelWithWeights } network:
+                case SavedReference { Kind: SavedValueKind.Model or SavedValueKind.ModelWithWeights or SavedValueKind.PartWithWeights } network:
                     found.Add((network, live, path));
                     break;
                 case SavedReference { Kind: SavedValueKind.Options } options when live is not null:

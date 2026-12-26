@@ -240,7 +240,7 @@ public class SavedDiffusionModelTests
     }
 
     /// <summary>An untrained network's output layer is zero, so its predictions would not show whether the weights were loaded.</summary>
-    private static LatentDiffusionModelBase<float> WithNonzeroWeights(LatentDiffusionModelBase<float> model)
+    internal static LatentDiffusionModelBase<float> WithNonzeroWeights(LatentDiffusionModelBase<float> model)
     {
         int offset = 0;
         model.SetParameterChunks(model.GetParameterChunks().Select(chunk =>

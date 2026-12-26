@@ -253,9 +253,8 @@ public class NestedNetworkTests
     // The message must tell the reader which network is missing. A crash inside the load does not.
     private static bool Names(Exception refusal, string parameter, object network)
         => refusal is InvalidOperationException or NotSupportedException or ArgumentException
-            && (refusal.Message.IndexOf("cannot be loaded from its file alone", StringComparison.Ordinal) >= 0
-                // A fixture's own stub, which no file can hold.
-                || refusal.Message.IndexOf(" AiDotNet.Tests.", StringComparison.Ordinal) >= 0
+            // A fixture's own stub, which no file can hold.
+            && (refusal.Message.IndexOf(" AiDotNet.Tests.", StringComparison.Ordinal) >= 0
                 || refusal.Message.IndexOf(parameter, StringComparison.OrdinalIgnoreCase) >= 0
                 || refusal.Message.IndexOf(network.GetType().Name.Split('`')[0], StringComparison.Ordinal) >= 0);
 
