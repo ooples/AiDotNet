@@ -559,7 +559,7 @@ public static partial class CloneEngine
     /// </summary>
     private static List<(string Name, object? Value)> ComponentValues(object component)
     {
-        var values = InstanceFields(component.GetType()).Where(field => IsSavedElement(field.FieldType) || IsSettingsPart(field, component, 0))
+        var values = SettingFields(component.GetType()).Where(field => IsSavedElement(field.FieldType) || IsSettingsPart(field, component, 0))
             .Select(field => (field.Name, (object?)field.GetValue(component))).ToList();
         var count = component.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public)
             .FirstOrDefault(property => property.Name == "ParameterCount" && property.CanRead);
@@ -585,9 +585,21 @@ public static partial class CloneEngine
         }
     }
 
+    /// <summary>The fields that say how a part was set up. What it noted down while it worked is marked as not saved.</summary>
+    private static IEnumerable<FieldInfo> SettingFields(Type type)
+        => InstanceFields(type).Where(field => !field.IsDefined(typeof(NonSerializedAttribute), inherit: false));
+
+    /// <summary>The settings a file holds for a component. Older files also hold what the component had noted down.</summary>
+    private static List<KeyValuePair<string, object?>> SavedSettings(SavedReference saved, Type type)
+    {
+        var notes = new HashSet<string>(InstanceFields(type).Select(field => field.Name), StringComparer.Ordinal);
+        notes.ExceptWith(SettingFields(type).Select(field => field.Name));
+        return saved.Properties.Where(property => !notes.Contains(property.Key)).ToList();
+    }
+
     /// <summary>What a loss, an activation or a schedule computes with: its numbers, switches, names and lists of them.</summary>
     private static List<FieldInfo> ScalarFields(Type type)
-        => InstanceFields(type).Where(field => IsSavedElement(field.FieldType)).ToList();
+        => SettingFields(type).Where(field => IsSavedElement(field.FieldType)).ToList();
 
     /// <summary>A type of this library that a list of settings can hold, as opposed to a tensor or other data.</summary>
     private static bool IsSettingsObject(Type type)
@@ -601,7 +613,7 @@ public static partial class CloneEngine
         => depth < MaxNestedModels && IsSettingsObject(field.FieldType)
             && (field.GetValue(owner) is not { } part
                 || (IsSettingsObject(part.GetType())
-                    && InstanceFields(part.GetType()).All(inner => IsSavedElement(inner.FieldType) || IsSettingsPart(inner, part, depth + 1))));
+                    && SettingFields(part.GetType()).All(inner => IsSavedElement(inner.FieldType) || IsSettingsPart(inner, part, depth + 1))));
 
     private static string SavedTypeName(Type type) => type.AssemblyQualifiedName ?? type.FullName ?? type.Name;
 
@@ -1123,10 +1135,11 @@ public static partial class CloneEngine
                 }
 
                 var values = ComponentValues(current);
-                return values.Count == reference.Properties.Count && values.Zip(reference.Properties, (value, saving) =>
+                var held = SavedSettings(reference, type);
+                return values.Count == held.Count && values.Zip(held, (value, saving) =>
                     value.Name == saving.Key && (changing.Contains(value.Name) || Matches(saving.Value, value.Value))).All(same => same);
             case byte[] bytes:
-                return current is byte[] held && bytes.SequenceEqual(held);
+                return current is byte[] own && bytes.SequenceEqual(own);
             case List<object?> parts when TupleFields(type) is { } fields:
                 return parts.Count == fields.Length && parts.Zip(fields, (value, field) => Matches(value, field.GetValue(current))).All(same => same);
             case List<object?> items:
@@ -1155,16 +1168,17 @@ public static partial class CloneEngine
 
             // Fields that hold everything the object computes with can be put back exactly. One that also holds an
             // object derived from them cannot: that object would describe the defaults, or be missing.
-            var all = InstanceFields(type).ToList();
+            var all = SettingFields(type).ToList();
             var fields = new List<FieldInfo>();
-            foreach (var property in saved.Properties)
+            var settings = SavedSettings(saved, type);
+            foreach (var property in settings)
             {
                 int next = fields.Count == 0 ? 0 : all.IndexOf(fields[fields.Count - 1]) + 1;
                 if (all.Skip(next).FirstOrDefault(field => field.Name == property.Key) is not { } found) break;
                 fields.Add(found);
             }
 
-            bool complete = fields.Count == saved.Properties.Count && all.All(field => fields.Contains(field)
+            bool complete = fields.Count == settings.Count && all.All(field => fields.Contains(field)
                 || (created is not null && (typeof(IEngine).IsAssignableFrom(field.FieldType)
                     || (field.FieldType.IsGenericType && field.FieldType.GetGenericTypeDefinition() == typeof(INumericOperations<>)))));
             if (complete)
@@ -1175,7 +1189,7 @@ public static partial class CloneEngine
                 created ??= System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type);
 #endif
                 for (int i = 0; i < fields.Count; i++)
-                    fields[i].SetValue(created, Restore(saved.Properties[i].Value, fields[i].FieldType, path));
+                    fields[i].SetValue(created, Restore(settings[i].Value, fields[i].FieldType, path));
                 return created;
             }
         }
