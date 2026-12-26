@@ -549,7 +549,8 @@ public class OfferedModelReferenceTests
         if (name == "AnomalyTransformerDetector") return new AnomalyTransformerDetector<double>(seqLength: 24);
         if (name == "MatrixProfileDetector") return new MatrixProfileDetector<double>(12);
         var type = typeof(AnomalyDetectorBase<>).Assembly.GetTypes()
-            .Single(candidate => candidate.IsPublic && candidate.IsGenericTypeDefinition && candidate.Name == name + "`1")
+            .Single(candidate => candidate.IsPublic && candidate.IsGenericTypeDefinition && candidate.Name == name + "`1"
+                && candidate.Namespace?.StartsWith("AiDotNet.NeuralNetworks", StringComparison.Ordinal) != true)
             .MakeGenericType(typeof(double));
         var constructor = type.GetConstructors().First(candidate => candidate.GetParameters().All(parameter => parameter.IsOptional));
         return constructor.Invoke(System.Reflection.BindingFlags.OptionalParamBinding, null,
