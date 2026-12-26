@@ -16254,15 +16254,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> StageOptimizerFor(object stage, object settings, Func<IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> create)
     {
         _ownStageOptimizers ??= new();
-        if (_ownStageOptimizers.TryGetValue(stage, out var own))
+        bool replaces = _ownStageOptimizers.TryGetValue(stage, out var own);
+        if (replaces && own.Settings.Equals(settings)) return own.Optimizer;
+        // First: settings the optimizer refuses must not cost the present one its moments.
+        var optimizer = create();
+        if (replaces)
         {
-            if (own.Settings.Equals(settings)) return own.Optimizer;
             // Its compiled plan holds the old rate and the old moments.
             _objectiveSessions?.Remove(own.Optimizer);
             Training.CompiledTapeTrainingStep<T>.Invalidate(this, own.Optimizer);
         }
 
-        var optimizer = create();
         _ownStageOptimizers[stage] = (settings, optimizer);
         return optimizer;
     }
