@@ -328,6 +328,43 @@ public class OfferedModelReferenceTests
     }
 
     /// <summary>
+    /// A copy and a loaded detector train on as the original does. The LSTM's weights came from the shared generator instead of the
+    /// detector's own, so every training gave another network, and its learning rate was not used.
+    /// </summary>
+    [Theory(Timeout = 300000)]
+    [InlineData("LSTMDetector")]
+    [InlineData("NBEATSDetector")]
+    [InlineData("AnomalyTransformerDetector")]
+    public async Task NeuralSeriesDetector_TrainsTheSameAfterLoadingAndCopying(string name)
+    {
+        await Task.Yield();
+        var rows = ToMatrix(Fixture.Value.GetProperty("series").GetProperty("values"), 1);
+        AnomalyDetectorBase<double> New(double learningRate = 0.01) => name switch
+        {
+            "LSTMDetector" => new LSTMDetector<double>(hiddenDim: 8, epochs: 5, learningRate: learningRate, randomSeed: 401),
+            "NBEATSDetector" => new NBEATSDetector<double>(hiddenDim: 8, epochs: 5, learningRate: learningRate, randomSeed: 401),
+            _ => new AnomalyTransformerDetector<double>(modelDim: 16, seqLength: 24, epochs: 2, learningRate: learningRate, randomSeed: 401),
+        };
+        double[] Train(AnomalyDetectorBase<double> detector)
+        {
+            detector.Fit(rows);
+            return detector.ScoreAnomalies(rows).ToArray();
+        }
+
+        var original = New();
+        double[] first = Train(original);
+        Assert.Equal(first, Train(New()));
+        Assert.NotEqual(first, Train(New(0.001)));
+
+        var loaded = New();
+        loaded.Deserialize(original.Serialize());
+        var copy = (AnomalyDetectorBase<double>)original.DeepCopy();
+        double[] again = Train(original);
+        Assert.Equal(again, Train(copy));
+        Assert.Equal(again, Train(loaded));
+    }
+
+    /// <summary>
     /// The settings a caller gets, one by one, where a value is a decision: the paper's, or the reference implementation's if the paper
     /// gives none.
     /// </summary>
