@@ -209,6 +209,13 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
         }
         catch (Exception ex) when (IsTrialFailure(ex))
         {
+            // A parallel loop reports what the cancel stopped together with what failed.
+            if (cancellationToken.IsCancellationRequested || outer.IsCancellationRequested)
+            {
+                Status = AutoMLStatus.Cancelled;
+                throw new OperationCanceledException("The AutoML search was cancelled.", ex, cancellationToken);
+            }
+
             return await FailAsync(ex).ConfigureAwait(false);
         }
 
@@ -514,6 +521,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                 }
                 catch (Exception ex) when (IsSkippableEnsemblingException(ex))
                 {
+                    limit.Token.ThrowIfCancellationRequested();
                     continue;
                 }
 
@@ -532,6 +540,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                 }
                 catch (Exception ex) when (IsSkippableEnsemblingException(ex))
                 {
+                    limit.Token.ThrowIfCancellationRequested();
                     continue;
                 }
 
@@ -560,6 +569,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
             }
             catch (Exception ex) when (IsSkippableEnsemblingException(ex))
             {
+                limit.Token.ThrowIfCancellationRequested();
                 return;
             }
 
@@ -591,6 +601,8 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
         }
         catch (Exception ex) when (IsSkippableEnsemblingException(ex))
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            outer.ThrowIfCancellationRequested();
             // Ensembling is best-effort; if it fails, keep the best single model.
         }
     }

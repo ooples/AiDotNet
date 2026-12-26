@@ -92,6 +92,14 @@ public class ImageFolderDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
             throw new DirectoryNotFoundException($"Image folder root directory not found: {rootDir}");
         }
 
+        bool channelFirst = _options.Layout switch
+        {
+            Benchmarks.ImageTensorLayout.NCHW => true,
+            Benchmarks.ImageTensorLayout.NHWC => false,
+            _ => throw new ArgumentOutOfRangeException(
+                nameof(_options.Layout), _options.Layout, "ImageFolderDatasetOptions.Layout is neither NCHW nor NHWC."),
+        };
+
         // Discover class directories
         var classDirs = Directory.GetDirectories(rootDir)
             .OrderBy(d => Path.GetFileName(d), StringComparer.OrdinalIgnoreCase)
@@ -153,7 +161,7 @@ public class ImageFolderDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
             throw new InvalidOperationException("No image files found matching the specified extensions.");
         }
 
-        // Build tensors - features: [N, H, W, C] (permuted to [N, C, H, W] for the NCHW layout), labels: [N, numClasses] one-hot
+        // Build tensors - features: [N, C, H, W], or [N, H, W, C] for the NHWC layout, labels: [N, numClasses] one-hot
         var featuresData = new T[_sampleCount * height * width * channels];
         var labelsData = new T[_sampleCount * _numClasses];
 
@@ -166,21 +174,25 @@ public class ImageFolderDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
             // Read raw image bytes and convert to pixel values
             var pixelData = LoadImagePixels(filePath, width, height, channels);
             int featureOffset = i * height * width * channels;
-            Array.Copy(pixelData, 0, featuresData, featureOffset, pixelData.Length);
+            if (channelFirst)
+            {
+                // The pixels are read channel-last. One image at a time, so the folder is never in memory twice.
+                AiDotNetEngine.Current.TensorPermute(new Tensor<T>(pixelData, new[] { height, width, channels }), [2, 0, 1])
+                    .CopyTo(featuresData.AsSpan(featureOffset, pixelData.Length));
+            }
+            else
+            {
+                Array.Copy(pixelData, 0, featuresData, featureOffset, pixelData.Length);
+            }
 
             // One-hot encode the label
             int labelOffset = i * _numClasses;
             labelsData[labelOffset + classIndex] = NumOps.One;
         }
 
-        var features = new Tensor<T>(featuresData, new[] { _sampleCount, height, width, channels });
-        if (_options.Layout == Benchmarks.ImageTensorLayout.NCHW)
-        {
-            // The pixels are read channel-last; one permute gives the channel-first order the networks expect.
-            var channelFirst = new T[featuresData.Length];
-            AiDotNetEngine.Current.TensorPermute(features, [0, 3, 1, 2]).CopyTo(channelFirst.AsSpan());
-            features = new Tensor<T>(channelFirst, new[] { _sampleCount, channels, height, width });
-        }
+        var features = new Tensor<T>(featuresData, channelFirst
+            ? new[] { _sampleCount, channels, height, width }
+            : new[] { _sampleCount, height, width, channels });
         var labels = new Tensor<T>(labelsData, new[] { _sampleCount, _numClasses });
 
         LoadedFeatures = features;

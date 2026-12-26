@@ -116,6 +116,9 @@ namespace AiDotNet.AutoML
         // The trials in the history when the current search began.
         private int _trialsBeforeSearch;
 
+        // The models earlier searches returned. Their callers may still use them, so they are released with this instance.
+        private readonly List<IDisposable> _modelsOfEarlierSearches = new();
+
         /// <summary>
         /// Gets the optimization metric used to rank trials.
         /// </summary>
@@ -183,6 +186,7 @@ namespace AiDotNet.AutoML
         {
             lock (_lock)
             {
+                if (BestModel is IDisposable earlier) _modelsOfEarlierSearches.Add(earlier);
                 BestModel = null;
                 BestScore = _maximize ? double.NegativeInfinity : double.PositiveInfinity;
                 _trialsSinceImprovement = 0;
@@ -1535,6 +1539,8 @@ namespace AiDotNet.AutoML
                     disposableBest.Dispose();
                 }
                 BestModel = null;
+                foreach (var earlier in _modelsOfEarlierSearches) earlier.Dispose();
+                _modelsOfEarlierSearches.Clear();
             }
             _disposed = true;
         }

@@ -111,6 +111,11 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.Audio.AudioGen.AudioGenModel<T> && option == "MaxTextLength" ? "audiogen-prompt-budget"
             : network is AiDotNet.TextToSpeech.VoiceCloning.Chatterbox<T> && option == "Watermark" ? "chatterbox-published-perth"
             : network is AiDotNet.TextToSpeech.TtsModelBase<T> && option is "TextCleaner" or "UsePronunciationDictionary" ? "tts-text-ids"
+            : network is AiDotNet.TextToSpeech.Classic.FastSpeech<T> && option == "DurationScale" ? "fastspeech-duration-scale"
+            : network is AiDotNet.PointCloud.Models.PointNetPlusPlus<T> && option == "DropoutRate" ? "pointnetpp-dropout"
+            : network is AiDotNet.PhysicsInformed.PINNs.MultiScalePINN<T> && option == "ManualScaleWeights" ? "multiscale-solve"
+            : network is AiDotNet.TextToSpeech.MultiModal.LlamaOmni<T> && option == "LearningRate" ? "llama-omni-text-stage"
+            : network is AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T> && option == "LearningRate" ? "concerto-pretraining"
             : network is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech<T> && option == "AddBlank" ? "natural-phoneme-frontend"
             : network is AiDotNet.TextToSpeech.Vocoders.WaveGlow<T> && option == "SegmentSamples" ? "waveglow-recording-crop"
             : network is AiDotNet.TextToSpeech.Vocoders.UnivNet<T> && option == "SegmentSize" ? "univnet-recording-crop"
@@ -214,6 +219,7 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.VisionLanguage.Grounding.GLaMM<T> && option == "TokenizerPieces" ? "glamm-unloaded-tokenizer"
             : network is AiDotNet.VisionLanguage.ThreeD.PointLLM<T> && option == "VocabSize" ? "pointllm-unloaded-tokenizer"
             : network is AiDotNet.VisionLanguage.ThreeD.PointLLM<T> && option == "MaxGenerationLength" ? "pointllm-answer"
+            : network is AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<T> && option is "MaxGenerationLength" or "MaxSequenceLength" or "MaxVisualTokens" ? "llava-next-" + option
             : network is AiDotNet.TextToSpeech.Latest.IndexTTS2<T> && option is "EmotionGroupSizes" or "EmotionMode" ? "index-emotion-table"
             : network is AiDotNet.TextToSpeech.Latest.IndexTTS2<T> && option == "LatentFusionProbability" ? "index-latent-fusion"
             : network is AiDotNet.TextToSpeech.Latest.IndexTTS2<T> && IsIndexFlowOption(option) ? "index-semantic-to-mel"
@@ -913,8 +919,10 @@ internal static class OptionSensitivityFixtureSetup
             return AiDotNet.Tests.Video.Upscale4KOptionFixture.Observe(agent);
         if (network is AiDotNet.TextToSpeech.TtsModelBase<T> reader && option is "TextCleaner" or "UsePronunciationDictionary")
             // These shape the ids a text becomes; Predict(Tensor) already receives ids.
-            return OptionSensitivityHarness.Fingerprint(reader.TextToTokens("Dr. Smith's  caf\u00e9 has 2 rooms")
+            return OptionSensitivityHarness.Fingerprint(reader.TextToTokens("Dr. Smith's  house has 2 rooms")
                 .Select(AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble));
+        if (network is AiDotNet.TextToSpeech.Classic.FastSpeech<T> fastSpeech && option == "DurationScale")
+            return ObserveDurationScale(fastSpeech);
         if (network is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech<T> naturalFrontend && option == "AddBlank")
             // This is the actual text preprocessing path; Predict(Tensor) already receives phoneme IDs.
             // A punctuation token is phonemized without loading the optional eSpeak library.
@@ -1518,6 +1526,13 @@ internal static class OptionSensitivityFixtureSetup
             return OptionSensitivityHarness.Combine(fingerprint,
                 OptionSensitivityHarness.Fingerprint(trimmed.Select(value => ops.ToDouble(value))));
         }
+        if (network is AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<T> llavaNext && option is "MaxGenerationLength" or "MaxSequenceLength")
+        {
+            // Both bound the written answer: one directly, the other by the room the prompt leaves in the context.
+            var answer = llavaNext.AnswerAlternatives(new[] { input }, "What is this?", 1)[0];
+            return OptionSensitivityHarness.Combine(fingerprint,
+                OptionSensitivityHarness.Fingerprint(answer.Tokens.Select(token => (double)token.Id).Append(answer.TokenCount)));
+        }
         if (network is AiDotNet.VisionLanguage.ThreeD.PointLLM<T> pointLlm && option == "MaxGenerationLength")
         {
             // Predict encodes the cloud. MaxGenerationLength bounds the number of decoding rows.
@@ -1700,6 +1715,7 @@ internal static class OptionSensitivityFixtureSetup
         : network is AiDotNet.TextToSpeech.VoiceCloning.Chatterbox<T> && option == "Watermark" ? 0
         : network is AiDotNet.TextToSpeech.CodecBased.SPEARTTS<T> && SpearOptionFixture.Handles(option) ? 0
         : network is AiDotNet.TextToSpeech.Latest.OuteTTS<T> && OuteOptionFixture.Handles(option) ? 0
+        : network is AiDotNet.TextToSpeech.Classic.FastSpeech<T> && option == "DurationScale" ? 0
         : network is AiDotNet.Video.Enhancement.Upscale4KAgent<T> && option == "RollbackThreshold" ? 0
         : network is AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLab<T> && KMaXSemanticAtrousOptionFixture.Handles(option) ? 0
         // Graph, inference and dropout probes already observe their native path directly; reserve the
@@ -1786,9 +1802,56 @@ internal static class OptionSensitivityFixtureSetup
         return handled;
     }
 
+    /// <summary>A 4x4 grid of points one metre in front of one camera, each on the pixel it projects to.</summary>
+    private static AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoPretrainingSample<T> ConcertoSample<T>(
+        AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T> model, Tensor<T> input)
+    {
+        const int side = 4;
+        var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        var options = (AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions)model.GetOptions();
+        int width = input.Shape[input.Rank - 1];
+        Tensor<T> Fill(int[] shape, Func<int, double> value)
+        {
+            var tensor = new Tensor<T>(shape);
+            for (int i = 0; i < tensor.Length; i++) tensor[i] = ops.FromDouble(value(i));
+            return tensor;
+        }
+
+        double Coordinate(int point, int axis) => axis == 0 ? point % side : axis == 1 ? point / side : 1.0;
+        int features = options.EncoderChannels.Skip(options.EncoderChannels.Length - 1 - options.CrossModalUpcastLevel).Sum();
+        return new AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoPretrainingSample<T>
+        {
+            Input = Fill(new[] { side * side, width }, i => i % width < 3 ? Coordinate(i / width, i % width) : Math.Sin(0.7 * i)),
+            PointCoordinates = Fill(new[] { side * side, 3 }, i => Coordinate(i / 3, i % 3)),
+            Views = new[]
+            {
+                new AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoPairedView<T>
+                {
+                    ImagePatchFeatures = Fill(new[] { side * side, features }, i => Math.Cos(0.9 * i)),
+                    Intrinsics = Fill(new[] { 3, 3 }, i => i % 4 == 0 ? 1.0 : 0.0),
+                    Extrinsics = Fill(new[] { 4, 4 }, i => i % 5 == 0 ? 1.0 : 0.0),
+                    DepthMap = Fill(new[] { side, side }, _ => 1.0),
+                    PatchGridSize = side,
+                },
+            },
+        };
+    }
+
     private static bool TryTrainOptionCore<T>(INeuralNetworkModel<T> network, Tensor<T> input, string option)
     {
         if (ForecasterOptionFixture.TryTrain(network, input, option)) return true;
+        if (network is AiDotNet.PhysicsInformed.PINNs.MultiScalePINN<T> multiScale && option == "ManualScaleWeights")
+        {
+            // The weights scale the equation's residuals, which only Solve trains on.
+            multiScale.Solve(epochs: 1, verbose: false);
+            return true;
+        }
+        if (network is AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T> concerto && option == "LearningRate")
+        {
+            // The rate belongs to self-supervised pretraining, not to the supervised step on the fixture's labels.
+            concerto.Pretrain(new[] { ConcertoSample(concerto, input) });
+            return true;
+        }
         if (network is AiDotNet.NeuralNetworks.Tabular.TabularNeuralNetworkBase<T> table
             && table.GetOptions() is AiDotNet.Models.Options.TabularNetworkOptions
             && TabularOptionFixture.TryTrain(table, input.Shape[input.Rank - 1], option))
@@ -2242,6 +2305,24 @@ internal static class OptionSensitivityFixtureSetup
         }
     }
 
+    /// <summary>The frames FastSpeech's length regulator expands four phonemes to. An untrained duration predictor stays
+    /// near zero frames, which no scale changes, so its output bias is set to predict five each.</summary>
+    private static long ObserveDurationScale<T>(AiDotNet.TextToSpeech.Classic.FastSpeech<T> model)
+    {
+        var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        var adaptor = model.VarianceAdaptor;
+        var predictor = adaptor.GetSubLayers().OfType<AiDotNet.NeuralNetworks.Layers.VariancePredictorLayer<T>>().First();
+        var hidden = new Tensor<T>(new[] { 4, predictor.InputSize });
+        adaptor.SetTrainingMode(false);
+        adaptor.Forward(hidden);                    // sizes the projection
+        var projection = predictor.GetSubLayers().OfType<AiDotNet.NeuralNetworks.Layers.DenseLayer<T>>().Single();
+        var weights = projection.GetParameters();
+        for (int i = 0; i < weights.Length; i++) weights[i] = ops.Zero;
+        weights[weights.Length - 1] = ops.FromDouble(Math.Log(6.0));
+        projection.SetParameters(weights);
+        return OptionSensitivityHarness.Fingerprint(new[] { (double)adaptor.Forward(hidden).Shape[0] });
+    }
+
     internal static void PrepareOptions(AiDotNet.Models.Options.ModelOptions options, string option)
     {
         ForecasterOptionFixture.PrepareOptions(options, option);
@@ -2610,11 +2691,41 @@ internal static class OptionSensitivityFixtureSetup
             // Fish Speech 1.5 trains without dropout, so its training seed would draw nothing.
             if (option == "TrainingSeed") fishOptions.DropoutRate = 0.1;
         }
+        if (options is AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions concertoOptions && option == "LearningRate")
+        {
+            concertoOptions.PretrainingEpochs = 1;
+            concertoOptions.ImagesPerPointCloud = 1;
+            concertoOptions.IntraModalUpcastLevel = Math.Min(concertoOptions.IntraModalUpcastLevel, concertoOptions.EncoderChannels.Length - 1);
+            concertoOptions.CrossModalUpcastLevel = Math.Min(concertoOptions.CrossModalUpcastLevel, concertoOptions.EncoderChannels.Length - 1);
+        }
+        if (options is AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions llavaNextOptions)
+        {
+            // The fixture's image needs exactly 52 visual tokens at its best resolution; one fewer selects the next.
+            if (option == "MaxVisualTokens") llavaNextOptions.MaxVisualTokens = 52;
+            if (option is "MaxGenerationLength" or "MaxSequenceLength")
+            {
+                llavaNextOptions.Tokenizer = new AiDotNet.Tests.VisionLanguage.VisualChatReference.CharacterPieces(
+                    new[] { "<unk>", "<s>", "</s>", "<image>", "\n" }, "</s>");
+                llavaNextOptions.VocabSize = 100;
+                if (option == "MaxGenerationLength") llavaNextOptions.MaxGenerationLength = 8;
+            }
+        }
+        // LearningRate is the reconstruction stage's rate; the fixture starts in the adversarial stage.
+        if (options is AiDotNet.Video.Options.RealViformerOptions viformer && option == "LearningRate")
+            viformer.ReconstructionIterations = 1000;
+        // During the warmup the decay of a step (rate times decay) is below single precision.
+        if (options is AiDotNet.VisionLanguage.Foundational.UNITEROptions uniter && option == "WeightDecay")
+            uniter.WarmupSteps = 0;
+        // The fixture trains without dropout, which leaves its rate nothing to act on.
+        if (options is AiDotNet.Models.Options.PointNetPlusPlusOptions pointNet && option == "DropoutRate")
+            pointNet.UseDropout = true;
         if (options is AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions omniOptions)
         {
             // The CTC weight scales the speech loss only in the release's joint stage; top-p applies only when sampling.
             if (option == "CtcLossWeight") omniOptions.Stage = AiDotNet.TextToSpeech.MultiModal.LlamaOmniTrainingStage.Joint;
             if (option == "TopP") omniOptions.Temperature = 1.0;
+            // LearningRate is the text stage's rate; the speech decoder's stage has its own.
+            if (option == "LearningRate") omniOptions.Stage = AiDotNet.TextToSpeech.MultiModal.LlamaOmniTrainingStage.TextResponse;
         }
         // The prefix MLP's width exists only when P-tuning v2 reparameterizes the prefixes (prefix_projection).
         if (options is AiDotNet.TextToSpeech.DescriptionBased.PromptTTSOptions promptTts && option == "PrefixHiddenSize")
@@ -3104,7 +3215,7 @@ internal static class OptionSensitivityFixtureSetup
     /// <returns>Whether any field was emptied.</returns>
     internal static bool UseConstructorDefaults(object model)
     {
-        var parameters = model.GetType().GetConstructors().SelectMany(constructor => constructor.GetParameters()).ToArray();
+        var constructors = model.GetType().GetConstructors().Select(constructor => constructor.GetParameters()).ToArray();
         bool emptied = false;
         for (var type = model.GetType(); type is not null; type = type.BaseType)
         {
@@ -3114,8 +3225,12 @@ internal static class OptionSensitivityFixtureSetup
                 if (!field.FieldType.IsInterface
                     || !(field.FieldType.Name.StartsWith("IGradientBasedOptimizer", StringComparison.Ordinal)
                         || field.FieldType.Name.StartsWith("ILossFunction", StringComparison.Ordinal))) continue;
-                var accepting = parameters.Where(parameter => parameter.ParameterType == field.FieldType).ToArray();
-                if (!accepting.Any(parameter => parameter.IsOptional)) continue;
+                var accepting = constructors.Where(parameters => parameters.Any(parameter => parameter.ParameterType == field.FieldType)).ToArray();
+                // APNet2 has no optional parameter for it, but an overload with only the options.
+                if (accepting.Length == 0
+                    || !accepting.Any(parameters => parameters.Any(parameter => parameter.ParameterType == field.FieldType && parameter.IsOptional))
+                    && !constructors.Except(accepting).Any(parameters => parameters.Any(parameter =>
+                        typeof(AiDotNet.Models.Options.ModelOptions).IsAssignableFrom(parameter.ParameterType)))) continue;
                 if (field.GetValue(model) is null) continue;
                 field.SetValue(model, null);
                 emptied = true;
@@ -3127,6 +3242,9 @@ internal static class OptionSensitivityFixtureSetup
 
     internal static void Prepare<T>(INeuralNetworkModel<T> network)
     {
+        // The rebuild copies the constructor's arguments, not a file loaded afterwards.
+        if (network is AiDotNet.TextToSpeech.CodecBased.OrpheusTTS<T> orpheusText)
+            AiDotNet.Tests.TextToSpeech.SmallLlamaTokenizer.Load(orpheusText);
         if (network is AiDotNet.TextToSpeech.EndToEnd.VITS<T> or AiDotNet.TextToSpeech.EndToEnd.Piper<T>
             or AiDotNet.TextToSpeech.EndToEnd.VITS2<T>
             && ((AiDotNet.TextToSpeech.TtsModelBase<T>)network).GetOptions() is AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions vits

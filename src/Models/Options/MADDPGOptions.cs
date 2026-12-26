@@ -105,6 +105,11 @@ public class MADDPGOptions<T> : ReinforcementLearningOptions<T>
     /// earlier 1e-4 / 1e-3 learning rates and τ = 0.001 were single-agent DDPG's, not MADDPG's. Any of them can
     /// still be overridden in an object initializer.
     /// </para>
+    /// <para>
+    /// The paper names no gradient clipping. The authors' code (openai/maddpg) clips the gradient of each weight and bias
+    /// tensor on its own to norm 0.5, so <c>MaxGradientNorm</c> is 0.5 here and bounds each tensor, not all together;
+    /// 0 turns clipping off. An optimizer from <see cref="OptimizerFactory"/> clips as it is configured.
+    /// </para>
     /// <para><b>For Beginners:</b> Creating the options with no arguments gives you the settings the MADDPG paper
     /// trained with.</para>
     /// </remarks>
@@ -117,6 +122,10 @@ public class MADDPGOptions<T> : ReinforcementLearningOptions<T>
         DiscountFactor = numOps.FromDouble(0.95);
         BatchSize = 1024;
         ReplayBufferSize = 1000000;
+        // The target networks follow every update by TargetUpdateTau (Lowe et al. 2017, Algorithm 1).
+        TargetUpdateFrequency = 1;
+        // openai/maddpg 3ceefa0, maddpg/trainer/maddpg.py: grad_norm_clipping=0.5 for actor and critic. The paper names none.
+        MaxGradientNorm = 0.5;
     }
 
     /// <summary>
@@ -141,6 +150,9 @@ public class MADDPGOptions<T> : ReinforcementLearningOptions<T>
         UsePrioritizedReplay = other.UsePrioritizedReplay;
         EpsilonStart = other.EpsilonStart;
         EpsilonEnd = other.EpsilonEnd;
+        EpsilonDecay = other.EpsilonDecay;
+        WarmupSteps = other.WarmupSteps;
+        MaxGradientNorm = other.MaxGradientNorm;
 
         // Copy MADDPG-specific properties
         NumAgents = other.NumAgents;

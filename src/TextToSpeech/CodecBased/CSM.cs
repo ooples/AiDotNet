@@ -176,13 +176,16 @@ public partial class CSM<T> : TtsModelBase<T>, ICodecTts<T>
 
     private bool UsesReleaseWatermarkKey => _options.WatermarkKey is { } key && key.SequenceEqual(new CSMOptions().WatermarkKey);
 
-    // Audio must not carry the release's key when the saved model had its own.
-    private void RequireOwnWatermarkKey()
+    // Every synthesis asks this first, so a watermark that cannot be applied is reported before any audio is made. Audio must
+    // not carry the release's key when the saved model had its own.
+    private void RequireWatermark()
     {
-        if (!_options.Watermark || !_ownWatermarkKeyNotLoaded || !UsesReleaseWatermarkKey) return;
-        throw new InvalidOperationException(
-            "This model was saved with its own watermark key, which is not part of the file. Set CSMOptions.WatermarkKey to that key "
-            + "before generating audio, or set CSMOptions.Watermark to false.");
+        if (!_options.Watermark) return;
+        if (_ownWatermarkKeyNotLoaded && UsesReleaseWatermarkKey)
+            throw new InvalidOperationException(
+                "This model was saved with its own watermark key, which is not part of the file. Set CSMOptions.WatermarkKey to that key "
+                + "before generating audio, or set CSMOptions.Watermark to false.");
+        _ = Watermarker;
     }
 
     int ITtsModel<T>.SampleRate => _options.SampleRate;

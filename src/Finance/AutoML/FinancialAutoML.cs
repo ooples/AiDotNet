@@ -132,7 +132,8 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
 
     /// <summary>
     /// Sizes the candidates for this data: a risk model takes a row of features, a forecaster a window of time steps by
-    /// features (a two-dimensional table is one feature per time step), and both give what a row of the targets holds.
+    /// features (a two-dimensional table is one feature per time step). A risk model gives what a row of the targets holds, a
+    /// forecaster as many steps as the targets' second axis.
     /// </summary>
     private void TakeShapeFrom(Tensor<T> inputs, Tensor<T> targets)
     {
@@ -141,9 +142,18 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
         if (_options.Domain == FinancialDomain.Forecasting)
         {
             int steps = inputs.Shape[1];
+            int features = Math.Max(1, inputs.Length / samples / Math.Max(1, steps));
+            // Targets are [samples, horizon] or [samples, horizon, features], and a forecaster forecasts every feature it reads.
+            if (targets.Rank > 3 || (targets.Rank == 3 && targets.Shape[2] != 1 && targets.Shape[2] != features))
+            {
+                throw new ArgumentException(
+                    $"A forecaster of {features} features needs targets of shape [samples, horizon] or [samples, horizon, {features}], " +
+                    $"got [{string.Join(", ", targets.Shape.ToArray())}].", nameof(targets));
+            }
+
             var window = new NeuralNetworkArchitecture<T>(
                 InputType.TwoDimensional, NeuralNetworkTaskType.Regression,
-                inputHeight: steps, inputWidth: Math.Max(1, inputs.Length / samples / Math.Max(1, steps)), outputSize: outputs);
+                inputHeight: steps, inputWidth: features, outputSize: targets.Rank == 3 ? Math.Max(1, targets.Shape[1]) : outputs);
             _modelFactory.UseWindow(window, rowsAreFlat: inputs.Rank == 2);
         }
         else

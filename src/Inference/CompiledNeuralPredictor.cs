@@ -463,9 +463,11 @@ internal sealed class CompiledNeuralPredictor<T>
                 }
             }, example.Clone(), options);
         }
-        catch (Exception) when (replaced)
+        catch (Exception ex) when (replaced)
         {
             // Restored below, and traced again.
+            System.Diagnostics.Trace.TraceWarning(
+                $"Compiling {_model.GetType().Name} again at the size of its input: the trace at other sizes ended with {ex.GetType().Name}: {ex.Message}");
         }
 
         if (!replaced || own is null)

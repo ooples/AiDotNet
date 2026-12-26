@@ -100,13 +100,15 @@ public abstract partial class NeuralNetworkBase<T>
     /// <paramref name="predict"/> on every batch of <paramref name="rows"/> rows, concatenated. The caller of a prediction
     /// owns its result, so each batch's is released here.
     /// </summary>
-    internal static Tensor<T> PredictBatches(Tensor<T> input, int rows, Func<Tensor<T>, Tensor<T>> predict)
+    /// <param name="first">The answer for the first batch when it is already known. It is released too.</param>
+    internal static Tensor<T> PredictBatches(Tensor<T> input, int rows, Func<Tensor<T>, Tensor<T>> predict, Tensor<T>? first = null)
     {
         int count = input.Shape[0];
         var outputs = new List<Tensor<T>>((count + rows - 1) / rows);
         try
         {
-            for (int start = 0; start < count; start += rows)
+            if (first is not null) outputs.Add(first);
+            for (int start = first is null ? 0 : rows; start < count; start += rows)
                 outputs.Add(KeepPastNextBatch(predict(SliceAlongAxis0(input, start, Math.Min(start + rows, count)))));
             return Tensor<T>.Concatenate(outputs.ToArray(), axis: 0);
         }

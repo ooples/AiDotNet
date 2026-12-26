@@ -40,7 +40,9 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
     private protected bool MustBuildForWidth(int builtWidth, int width)
     {
         if (width <= 0 || width == builtWidth) return false;
-        if (!Layers.Any(layer => layer is Layers.LayerBase<T> { WeightsInUse: true })) return true;
+        // The first width replaces no layer the caller supplied, so one already in use elsewhere does not stand in its way.
+        var kept = builtWidth == 0 ? Architecture.Layers : null;
+        if (!Layers.Any(layer => layer is Layers.LayerBase<T> { WeightsInUse: true } && kept?.Contains(layer) != true)) return true;
         throw new Exceptions.TensorShapeMismatchException(
             new[] { builtWidth }, new[] { width }, GetType().Name, "input features of a generator whose weights are in use");
     }
