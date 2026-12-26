@@ -492,10 +492,11 @@ public static partial class CloneEngine
     {
         var choices = new List<RecordedChoice>();
         object options = NewOptions(type);
-        var fields = InstanceFields(type).Where(field => !field.IsInitOnly && !IsCacheOwnership(field) && IsSingleValue(field.FieldType)).ToList();
+        var fields = InstanceFields(type).Where(field => !field.IsInitOnly && field.Name.IndexOf(CacheOwnership, StringComparison.Ordinal) < 0 && IsSingleValue(field.FieldType)).ToList();
         foreach (var entry in CloneRegistry.GetPlan(type).Entries)
         {
-            var before = fields.Select(field => field.GetValue(options)).ToList();
+            var before = new List<object?>();
+            foreach (var field in fields) before.Add(field.GetValue(options));
             try
             {
                 entry.Property.SetValue(options, entry.Property.GetValue(options));
@@ -506,8 +507,12 @@ public static partial class CloneEngine
                 continue;
             }
 
-            var marks = fields.Select((field, i) => (Field: field, Untouched: before[i]))
-                .Where(mark => !Equals(mark.Field.GetValue(options), mark.Untouched)).ToList();
+            var marks = new List<(FieldInfo Field, object? Untouched)>();
+            for (int i = 0; i < fields.Count; i++)
+            {
+                if (!Equals(fields[i].GetValue(options), before[i])) marks.Add((fields[i], before[i]));
+            }
+
             if (marks.Count > 0) choices.Add(new RecordedChoice(entry.Property, marks));
         }
 
@@ -525,19 +530,18 @@ public static partial class CloneEngine
             // This constructor rejects its own defaults: an instance without values also has nothing chosen.
         }
 
-#if NETFRAMEWORK
-        return System.Runtime.Serialization.FormatterServices.GetUninitializedObject(type);
-#else
+#if NET8_0_OR_GREATER
         return System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type);
+#else
+        return System.Runtime.Serialization.FormatterServices.GetUninitializedObject(type);
 #endif
     }
 
     /// <summary>
     /// A copy shares its source's cache, so neither of the two may empty it as its own: this mark stays as the setter
-    /// left it.
+    /// left it. It says who owns an object in memory, so a file does not hold it either.
     /// </summary>
-    private static bool IsCacheOwnership(FieldInfo field)
-        => field.Name.IndexOf(nameof(Options.OptimizationAlgorithmOptions<double, double, double>.ModelCacheSuppliedByCaller), StringComparison.Ordinal) >= 0;
+    private const string CacheOwnership = nameof(Options.OptimizationAlgorithmOptions<double, double, double>.ModelCacheSuppliedByCaller);
 
     private static bool IsSingleValue(Type type)
     {

@@ -1332,6 +1332,32 @@ public sealed class RecordedChoicesTests
             return loaded;
         });
 
+    /// <summary>Older files hold whose the optimizer's cache was; that says nothing about the loading optimizer.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnOlderFile_DoesNotSayWhoseTheCacheIs(bool saved)
+    {
+        const string mark = "ModelCacheSuppliedByCaller";
+        var options = new AdamOptimizerOptions<double, Matrix<double>, Vector<double>>();
+        using var stream = new System.IO.MemoryStream();
+        using var writer = new System.IO.BinaryWriter(stream);
+        Method("WriteSavedValue").Invoke(null, new object?[] { writer, options });
+        writer.Flush();
+        stream.Position = 0;
+        using var reader = new System.IO.BinaryReader(stream);
+        object file = Method("ReadSavedValue").Invoke(null, new object?[] { reader, 0 })!;
+        var hidden = (List<KeyValuePair<string, object?>>)file.GetType().GetProperty("Hidden", All)!.GetValue(file)!;
+        Assert.DoesNotContain(hidden, setting => setting.Key == mark);
+        hidden.Add(new KeyValuePair<string, object?>(mark, saved));
+
+        options.ModelCacheSuppliedByCaller = !saved;
+        Assert.True((bool)Method("Matches").Invoke(null, new object?[] { file, options })!);
+        var loaded = (AdamOptimizerOptions<double, Matrix<double>, Vector<double>>)Method("RestoreOptions")
+            .Invoke(null, new object?[] { file, options.GetType(), "options" })!;
+        Assert.False(loaded.ModelCacheSuppliedByCaller);
+    }
+
     private static ModelStateRegistry<double> StateOf(object options)
     {
         var state = new ModelStateRegistry<double>();

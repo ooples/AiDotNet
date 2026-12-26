@@ -515,6 +515,7 @@ public static partial class CloneEngine
     private static IEnumerable<PropertyInfo> HiddenSettings(Type type)
         => type.GetProperties(BindingFlags.Instance | BindingFlags.NonPublic)
             .Where(property => property.CanRead && property.CanWrite && property.GetIndexParameters().Length == 0
+                && property.Name != CacheOwnership
                 && (!property.PropertyType.IsValueType || IsSavedElement(property.PropertyType)));
 
     private static IEnumerable<FieldInfo> InstanceFields(Type type)
@@ -1040,6 +1041,8 @@ public static partial class CloneEngine
         {
             foreach (var hidden in saved.Hidden)
             {
+                // Older files hold it.
+                if (hidden.Key == CacheOwnership) continue;
                 if (type.GetProperty(hidden.Key, BindingFlags.Instance | BindingFlags.NonPublic) is not { CanWrite: true } property) continue;
                 object? current = property.GetValue(options);
                 // A constructor that sets it again leaves nothing missing.
@@ -1109,7 +1112,7 @@ public static partial class CloneEngine
                     var entries = CloneRegistry.GetPlan(type).Entries.ToDictionary(entry => entry.Property.Name, StringComparer.Ordinal);
                     return reference.Properties.All(property => !entries.TryGetValue(property.Key, out var entry)
                         || Matches(property.Value, entry.Property.GetValue(current)))
-                        && reference.Hidden.All(hidden => type.GetProperty(hidden.Key, BindingFlags.Instance | BindingFlags.NonPublic) is not { } own
+                        && reference.Hidden.All(hidden => hidden.Key == CacheOwnership || type.GetProperty(hidden.Key, BindingFlags.Instance | BindingFlags.NonPublic) is not { } own
                             || (hidden.Value is SavedReference { Kind: SavedValueKind.Unsaved } ? own.GetValue(current) is not null
                                 : Matches(hidden.Value, own.GetValue(current))));
                 }
