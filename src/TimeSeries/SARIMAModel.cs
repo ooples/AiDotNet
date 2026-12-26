@@ -123,6 +123,61 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
     internal const int StateFormatMarker = 0x41524D46; // "ARMF"
     internal const int CurrentStateFormat = 3;
 
+    // A model loaded from format 2 and saved again. Versions that know only format 2 or 3 refuse it.
+    internal const int SavedRecursionStateFormat = 4;
+
+    // A model saved in state format 2 keeps the recursion it was fitted as: a constant for the differenced series, and
+    // regular and seasonal coefficients that multiply (an exact fit) or add up (the fallback fit). It forecasts with that
+    // recursion as before; a new fit replaces it. The field names are those of that format.
+    private bool _savedRecursion;
+    private bool _multiplicativeRecursion = true;
+    private T _constant = MathHelper.GetNumericOperations<T>().Zero;
+
+    private ArmaFit SavedRecursion() => ArimaEstimation.Compose(
+        ArimaEstimation.ToDoubles(_arCoefficients), ArimaEstimation.ToDoubles(_sarCoefficients),
+        ArimaEstimation.ToDoubles(_maCoefficients), ArimaEstimation.ToDoubles(_smaCoefficients),
+        NumOps.ToDouble(_constant), _fitPeriod, _multiplicativeRecursion);
+
+    private double[] SavedDifferencing() => ArimaEstimation.DifferencingPolynomial(_fitD, _fitSeasonalD, _fitPeriod);
+
+    // Format 2 read a lag vector this way: max(p, P*s) recent values, newest first, then recent errors, with the regular
+    // and seasonal terms added up.
+    private T PredictSingleFromSavedRecursion(Vector<T> input)
+    {
+        int lags = Math.Max(_arCoefficients.Length, _sarCoefficients.Length * _fitPeriod);
+        int errors = Math.Max(_maCoefficients.Length, _smaCoefficients.Length > 0 ? ((_smaCoefficients.Length - 1) * _fitPeriod) + 1 : 0);
+        if (input.Length < lags || input.Length > lags + errors)
+        {
+            throw new ArgumentException(
+                $"Input vector length is {input.Length}, but it must hold {lags} recent values, newest first, then up to {errors} " +
+                "recent errors. To forecast the values after a history, use Forecast(history, steps).", nameof(input));
+        }
+
+        double prediction = NumOps.ToDouble(_constant);
+        for (int j = 0; j < _arCoefficients.Length; j++) prediction += NumOps.ToDouble(_arCoefficients[j]) * NumOps.ToDouble(input[j]);
+        for (int j = 0; j < _sarCoefficients.Length; j++)
+            prediction += NumOps.ToDouble(_sarCoefficients[j]) * NumOps.ToDouble(input[((j + 1) * _fitPeriod) - 1]);
+        for (int j = 0; j < _maCoefficients.Length && lags + j < input.Length; j++)
+            prediction += NumOps.ToDouble(_maCoefficients[j]) * NumOps.ToDouble(input[lags + j]);
+        for (int j = 0; j < _smaCoefficients.Length && lags + (j * _fitPeriod) < input.Length; j++)
+            prediction += NumOps.ToDouble(_smaCoefficients[j]) * NumOps.ToDouble(input[lags + (j * _fitPeriod)]);
+        return NumOps.FromDouble(prediction);
+    }
+
+    private double[] SavedRecursionAt(Matrix<T> input)
+    {
+        if (!IsTrained || _trainingSeries.Length == 0)
+        {
+            throw new InvalidOperationException("The model must be trained before it can predict. Call Train first.");
+        }
+
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        int[] positions = ArimaEstimation.ResolvePositions(
+            ArimaEstimation.FirstColumn(input), input.Rows, _timeIndexKnown, _timeIndexStart, _timeIndexStep, _trainingSeries.Length);
+        return ArimaEstimation.PredictAt(
+            SavedRecursion(), SavedDifferencing(), ArimaEstimation.ToDoubles(_trainingSeries), positions, exact: true);
+    }
+
     private SarimaxForm FittedForm() => new(
         _arCoefficients.Length, _fitD, _maCoefficients.Length, _sarCoefficients.Length, _fitSeasonalD, _smaCoefficients.Length, _fitPeriod);
 
@@ -138,6 +193,13 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
             throw new InvalidOperationException("The model must be trained before it can predict. Call Train first.");
         }
 
+        if (_savedRecursion)
+        {
+            throw new InvalidOperationException(
+                "This model was saved by an earlier version, which kept no variance of the errors. It still predicts and forecasts, " +
+                "but intervals and fit statistics need the model to be trained again.");
+        }
+
         return _trained ??= PredictorOver(ArimaEstimation.ToDoubles(_trainingSeries), TrainingRegressors());
     }
 
@@ -147,6 +209,7 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
     // The recursion's constant for the differenced series: what the lags of a series at its mean leave over.
     private double RecursionConstant()
     {
+        if (_savedRecursion) return NumOps.ToDouble(_constant);
         if (_regressionCoefficients.Length == 0 || !(_fitConstant || _fitLinear)) return 0.0;
         double first = NumOps.ToDouble(_regressionCoefficients[0]);
         // SARIMAX's trend is this constant already; a slope alone leaves none.
@@ -175,6 +238,7 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
         _trainingSeries = Vector<T>.Empty();
         _trainingRegressors = new Matrix<T>(0, 0);
         _innovationVariance = 0.0;
+        _savedRecursion = false;
         _trained = null;
     }
 
@@ -209,7 +273,7 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
     protected override void SerializeCore(BinaryWriter writer)
     {
         writer.Write(StateFormatMarker);
-        writer.Write(CurrentStateFormat);
+        writer.Write(_savedRecursion ? SavedRecursionStateFormat : CurrentStateFormat);
     }
 
     /// <summary>
@@ -226,13 +290,25 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
             format = reader.ReadInt32();
         }
 
-        if (format != CurrentStateFormat)
+        _savedRecursion = format is 2 or SavedRecursionStateFormat;
+        if (format != CurrentStateFormat && !_savedRecursion)
         {
             throw new InvalidDataException(
-                $"This {GetType().Name} was saved in state format {format}; only format {CurrentStateFormat} can be " +
+                $"This {GetType().Name} was saved in state format {format}; only formats 2 to {SavedRecursionStateFormat} can be " +
                 "loaded. Earlier formats composed the regular and seasonal coefficients differently, so the saved model " +
                 "would forecast with a different equation than it was estimated under. Retrain the model and save it again.");
         }
+
+        if (_savedRecursion)
+        {
+            // Format 2 had neither; an earlier fit of this instance must not leave its own behind.
+            _regressionCoefficients = Vector<T>.Empty();
+            _trainingRegressors = new Matrix<T>(0, 0);
+            _innovationVariance = 0.0;
+            _fitConstant = _fitLinear = false;
+        }
+
+        _trained = null;
     }
 
     /// <inheritdoc/>
@@ -367,7 +443,8 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
     /// <para><b>For Beginners:</b> Ask for the next months and you get forecasts. Ask for the months the model was trained
     /// on and you see how well it would have predicted each of them.</para>
     /// </remarks>
-    public override Vector<T> Predict(Matrix<T> input) => Guarded(PredictionsFor(input).Mean);
+    public override Vector<T> Predict(Matrix<T> input)
+        => Guarded(_savedRecursion ? SavedRecursionAt(input) : PredictionsFor(input).Mean);
 
     private (double[] Mean, double[] Variance) PredictionsFor(Matrix<T> input)
     {
@@ -476,6 +553,7 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
         _smaCoefficients = ArimaEstimation.ToVector<T>(fit.Parameters.SeasonalMa);
         _regressionCoefficients = ArimaEstimation.ToVector<T>(fit.Regression);
         _innovationVariance = fit.Parameters.Variance;
+        _savedRecursion = false;
         _trainingSeries = y.Clone();
         _trainingRegressors = new Matrix<T>(y.Length, regressors.Length);
         for (int k = 0; k < regressors.Length; k++) _trainingRegressors.SetColumn(k, x.GetColumn(k + 1));
@@ -514,6 +592,8 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
         {
             throw new InvalidOperationException("The model must be trained before making predictions.");
         }
+
+        if (_savedRecursion) return PredictSingleFromSavedRecursion(input);
 
         // The regular and seasonal polynomials multiply, so the lags reach to p + sP and the errors to q + sQ.
         if (_trainingRegressors.Columns > 0 || _fitLinear)
@@ -581,6 +661,19 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
                 "This model has regressors, and a forecast needs their future values: call Predict with the time and the regressors of each step.");
         }
 
+        if (_savedRecursion)
+        {
+            long required = Math.Max(_arCoefficients.Length, (long)_sarCoefficients.Length * _fitPeriod) + _fitD + (long)_fitSeasonalD * _fitPeriod;
+            if (history.Length < required)
+            {
+                throw new ArgumentException(
+                    $"History length ({history.Length}) is too short for the fitted model, which needs {required} values.", nameof(history));
+            }
+
+            return Guarded(ArimaEstimation.ForecastSeries(
+                SavedRecursion(), SavedDifferencing(), ArimaEstimation.ToDoubles(history), steps, exact: true));
+        }
+
         SarimaxForm form = FittedForm();
         if (history.Length < form.Degree)
         {
@@ -642,6 +735,7 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
+        if (_savedRecursion) metadata.AdditionalInfo.Remove("InnovationVariance");
 
         return metadata;
     }
