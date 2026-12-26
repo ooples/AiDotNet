@@ -504,11 +504,11 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
     /// <summary>The discriminator and losses of <see cref="CreateAdversary"/>.</summary>
     internal InpaintingAdversary<T>? Adversary => _adversary ??= CreateAdversary();
 
-    /// <summary>The network on raw frames [N, C, H, W] with the holes of a mask [N, 1, H, W], on its own scale.</summary>
+    /// <summary>The network on frames [N, C, H, W] in pixels or 0 to 1 with the holes of a mask [N, 1, H, W], on its own scale.</summary>
     private protected virtual Tensor<T> ReconstructMasked(Tensor<T> frames, Tensor<T> mask)
         => throw new NotSupportedException($"{GetType().Name} trains with a discriminator but does not say how it reconstructs.");
 
-    /// <summary>A further loss term from raw frames, complete frames on the network's scale and mask, or null for none.</summary>
+    /// <summary>A further loss term from frames in 0 to 1, complete frames on the network's scale and mask, or null for none.</summary>
     private protected virtual Func<Tensor<T>, Tensor<T>, Tensor<T>, Tensor<T>>? ExtraTrainingLoss() => null;
 
     /// <inheritdoc/>
@@ -533,14 +533,21 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
     protected override IReadOnlyList<TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
     {
         if (Adversary is not { } adversary) return null;
-        var frames = AsFrameBatch(input);
+        // The step gets the caller's pair, before PrepareTrainingPair.
+        var (frames, complete) = PrepareReleasePair(input, target);
         var mask = CreateTrainingMask(frames.Shape[0], frames.Shape[2], frames.Shape[3]);
         // The generator's first: a network adopts the first optimizer built for it as its own.
         var generatorOptimizer = TrainingOptimizer ?? GetOrCreateBaseOptimizer();
         _discriminatorOptimizer ??= adversary.ReleaseAdam(this);
-        return adversary.Objectives(frames, PreprocessFrames(AsFrameBatch(target)), mask, ReconstructMasked,
+        return adversary.Objectives(frames, complete, mask, ReconstructMasked,
             () => TapeTrainingStep<T>.CollectParameters(Layers), generatorOptimizer, _discriminatorOptimizer,
             ExtraTrainingLoss(), loss => LastLoss = loss);
+    }
+
+    private (Tensor<T> Frames, Tensor<T> Complete) PrepareReleasePair(Tensor<T> input, Tensor<T> target)
+    {
+        var (frames, complete) = PrepareTrainingFrames(AsFrameBatch(input), AsFrameBatch(target));
+        return (frames, complete ?? throw new InvalidOperationException($"{GetType().Name} trains without complete frames."));
     }
 
     private Tensor<T> AsFrameBatch(Tensor<T> frames)
@@ -553,10 +560,10 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
     {
         using var noGrad = new NoGradScope<T>();
         if (Adversary is null) return LossFunction.ComputeTapeLoss(Predict(input), target)[0];
-        var frames = AsFrameBatch(input);
+        var (frames, complete) = PrepareReleasePair(input, target);
         var mask = CreateDefaultInpaintingMask(frames.Shape[0], frames.Shape[2], frames.Shape[3]);
         return InpaintingAdversary<T>.ReconstructionLoss(
-            ReconstructMasked(frames, mask), PreprocessFrames(AsFrameBatch(target)), mask)[0];
+            ReconstructMasked(frames, mask), complete, mask)[0];
     }
 
     #endregion
