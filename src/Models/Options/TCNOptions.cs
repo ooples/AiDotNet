@@ -108,31 +108,31 @@ public class TCNOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the number of channels (filters) in each convolutional layer.
     /// </summary>
-    /// <value>The number of channels, defaulting to 64.</value>
+    /// <value>The number of channels, defaulting to 30: the paper's tables give one value per task, and this is --nhid of the authors' regression task (adding_problem/add_test.py).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Each channel learns to detect a different pattern.
     /// More channels mean the network can recognize more diverse patterns but requires
     /// more computation. 64 is a good balance for most tasks.
     /// </para>
     /// </remarks>
-    public int NumChannels { get; set; } = 64;
+    public int NumChannels { get; set; } = 30;
 
     /// <summary>
     /// Gets or sets the kernel size for convolutional layers.
     /// </summary>
-    /// <value>The kernel size, defaulting to 3.</value>
+    /// <value>The kernel size, defaulting to 7 (--ksize in adding_problem/add_test.py).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> The size of the sliding window used to scan the time series.
     /// A kernel size of 3 means each convolution looks at 3 consecutive time steps.
     /// Combined with dilation, even small kernels can have a large receptive field.
     /// </para>
     /// </remarks>
-    public int KernelSize { get; set; } = 3;
+    public int KernelSize { get; set; } = 7;
 
     /// <summary>
     /// Gets or sets the number of TCN layers.
     /// </summary>
-    /// <value>The number of layers, defaulting to 8.</value>
+    /// <value>The number of layers, defaulting to 8 (--levels in adding_problem/add_test.py).</value>
     /// <remarks>
     /// <para>
     /// The number of layers determines the receptive field of the network:
@@ -151,14 +151,14 @@ public class TCNOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the dropout rate for regularization.
     /// </summary>
-    /// <value>The dropout rate, defaulting to 0.2.</value>
+    /// <value>The dropout rate, defaulting to 0 (--dropout in adding_problem/add_test.py).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Dropout helps prevent overfitting by randomly
     /// ignoring some neurons during training. A value of 0.2 means 20% are ignored.
     /// TCN typically uses dropout between convolutional layers.
     /// </para>
     /// </remarks>
-    public double DropoutRate { get; set; } = 0.2;
+    public double DropoutRate { get; set; } = 0.0;
 
     /// <summary>
     /// Gets or sets whether to use residual connections.
@@ -190,18 +190,18 @@ public class TCNOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the number of training epochs.
     /// </summary>
-    /// <value>The number of epochs, defaulting to 100.</value>
+    /// <value>The number of epochs, defaulting to 10 (--epochs in adding_problem/add_test.py).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> How many times to go through the entire training dataset.
     /// TCN often trains faster than RNNs, so you may need fewer epochs.
     /// </para>
     /// </remarks>
-    public int Epochs { get; set; } = 100;
+    public int Epochs { get; set; } = 10;
 
     /// <summary>
     /// Gets or sets the batch size for training.
     /// </summary>
-    /// <value>The batch size, defaulting to 32.</value>
+    /// <value>The batch size, defaulting to 32 (--batch_size in adding_problem/add_test.py).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> How many training examples to process at once.
     /// TCN can often handle larger batches than RNNs because it processes

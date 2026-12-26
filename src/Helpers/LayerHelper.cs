@@ -13503,58 +13503,34 @@ public static partial class LayerHelper<T>
         if (dropout < 0 || dropout >= 1)
             throw new ArgumentOutOfRangeException(nameof(dropout), "Dropout must be between 0 and 1.");
 
-        // === Input Projection ===
-        // A linear 1x1 projection of the input features to the channel width: the reference's 1x1 "downsample"
-        // convolution that matches the residual's width. A ReLU here would zero every negative input value.
-        yield return new DenseLayer<T>(
-            outputSize: numChannels,
-            activationFunction: null);
-
-        // === Dilated Causal Convolution Blocks (Bai et al. 2018, Fig. 1b) ===
-        // Block i holds two dilated convolutions with dilation 2^i, each followed by ReLU and dropout. They are
-        // built with zero padding: the model prepends (kernelSize - 1) * dilation zeros on the time axis
-        // (FinancialModelBase.CausalConv1D), which gives the reference's outputs (symmetric padding, then
-        // Chomp1d) so step t sees only steps t, t - d, ..., t - (k - 1)d.
+        // The network of github.com/locuslab/TCN (TCN/tcn.py, adding_problem/model.py; Bai et al. 2018, Fig. 1b). Block i
+        // has two weight-normalized convolutions with dilation 2^i, each followed by ReLU and dropout; TCN prepends
+        // (kernelSize - 1) * 2^i zeros on the time axis, which is the reference's symmetric padding and Chomp1d.
+        // The reference redraws conv.weight with a standard deviation of 0.01, but weight_norm recomputes that weight from
+        // its two factors before every forward, so the convolutions start from PyTorch's default, as here.
         for (int layer = 0; layer < numLayers; layer++)
         {
-            int dilation = 1 << layer; // 2^layer
-
-            // First convolution in the block
-            yield return new Conv1DLayer<T>(
-                inputChannels: numChannels,
-                outputChannels: numChannels,
-                kernelSize: kernelSize,
-                dilation: dilation,
-                padding: 0,
-                activation: new ReLUActivation<T>());
-
-            if (dropout > 0)
+            int inputs = layer == 0 ? numFeatures : numChannels;
+            for (int step = 0; step < 2; step++)
             {
-                yield return new DropoutLayer<T>(dropout);
+                yield return new WeightNormConv1DLayer<T>(
+                    inChannels: step == 0 ? inputs : numChannels, outChannels: numChannels, kernelSize: kernelSize,
+                    dilation: 1 << layer, padding: 0);
+                if (dropout > 0) yield return new DropoutLayer<T>(dropout);
             }
 
-            // Second convolution in the block
-            yield return new Conv1DLayer<T>(
-                inputChannels: numChannels,
-                outputChannels: numChannels,
-                kernelSize: kernelSize,
-                dilation: dilation,
-                padding: 0,
-                activation: new ReLUActivation<T>());
-
-            if (dropout > 0)
-            {
-                yield return new DropoutLayer<T>(dropout);
-            }
-
-            // The residual connection, relu(block(x) + x), is applied in the model's forward.
+            // "downsample": a 1x1 convolution of the residual when its width changes.
+            if (useResidualConnections && inputs != numChannels)
+                yield return new Conv1DLayer<T>(
+                    inputChannels: inputs, outputChannels: numChannels, kernelSize: 1, padding: 0,
+                    initializationStrategy: new Initialization.NormalTorchBiasInitializationStrategy<T>(0.01));
         }
 
-        // === Output Projection ===
-        // Project from channels to forecast horizon
+        // The last step's channels to the horizon.
         yield return new DenseLayer<T>(
             outputSize: forecastHorizon,
-            activationFunction: null);
+            activationFunction: null,
+            initializationStrategy: new Initialization.NormalTorchBiasInitializationStrategy<T>(0.01));
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
