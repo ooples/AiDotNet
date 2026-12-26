@@ -97,6 +97,27 @@ public static class ModelStateEnvelope
         }
     }
 
+    /// <summary>Where the declared-state block of a payload begins, or null when it has none. The stream keeps its position.</summary>
+    internal static long? BlockStart(Stream payload)
+    {
+        long length = payload.Length;
+        if (length < TrailerLength) return null;
+        long resumeAt = payload.Position;
+        try
+        {
+            var trailer = new byte[TrailerLength];
+            payload.Position = length - TrailerLength;
+            ReadExactly(payload, trailer);
+            int blockLength = BitConverter.ToInt32(trailer, 0);
+            long start = length - TrailerLength - blockLength;
+            return BitConverter.ToInt32(trailer, sizeof(int)) == Magic && blockLength >= 0 && start >= 0 ? start : null;
+        }
+        finally
+        {
+            payload.Position = resumeAt;
+        }
+    }
+
     /// <summary>Whether a payload ends with a declared-state block.</summary>
     /// <param name="payload">The whole payload.</param>
     internal static bool HasState(byte[] payload)
@@ -174,6 +195,7 @@ public static class ModelStateEnvelope
         if (destination is null) throw new ArgumentNullException(nameof(destination));
         if (state is null || state.Count == 0) return;
 
+        int pending = CloneEngine.PendingSegments;
         using var block = new AiDotNet.Helpers.ChunkedMemoryStream(int.MaxValue, length => new NotSupportedException(
             $"The declared-state block would be {length:N0} bytes; its trailer records the length as a 32-bit value."));
         using (AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation())
@@ -183,6 +205,8 @@ public static class ModelStateEnvelope
             writer.Flush();
         }
 
+        // Networks the block names by number: they may be larger than the block can be.
+        NestedNetworkSegments.Write(destination, CloneEngine.TakeSegments(pending));
         block.Position = 0;
         block.CopyTo(destination);
         using var trailer = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen: true);
@@ -219,10 +243,10 @@ public static class ModelStateEnvelope
             long candidateInner = length - TrailerLength - blockLength;
             if (magic == Magic && blockLength >= 0 && candidateInner >= 0)
             {
-                innerLength = candidateInner;
+                innerLength = NestedNetworkSegments.Read(payload, candidateInner)?.Start ?? candidateInner;
                 if (state is not null && state.Count > 0)
                 {
-                    using var block = new AiDotNet.Helpers.PayloadWindowStream(payload, innerLength, blockLength);
+                    using var block = new AiDotNet.Helpers.PayloadWindowStream(payload, candidateInner, blockLength);
                     using var reader = new BinaryReader(block, System.Text.Encoding.UTF8, leaveOpen: true);
                     using var memberScope = AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation();
                     if (!restoreAfterParameters.HasValue) state.ReadAll(reader);

@@ -64,7 +64,6 @@ public static partial class CloneEngine
         Model = 16,
         Digest = 17,
         ModelWithWeights = 18,
-        ModelWithoutWeights = 19,
         SameModel = 20,
         PartWithWeights = 21,
         Tokenizer = 22,
@@ -93,10 +92,10 @@ public static partial class CloneEngine
 
         public double[] Values { get; set; } = Array.Empty<double>();
 
-        /// <summary>A nested network's own saved bytes.</summary>
-        public byte[] Payload { get; set; } = Array.Empty<byte>();
+        /// <summary>Which of the file's nested networks this is, or -1.</summary>
+        public int Segment { get; set; } = -1;
 
-        /// <summary>The network built from <see cref="Payload"/>, for another argument that was the same one.</summary>
+        /// <summary>The network built from <see cref="Segment"/>, for another argument that was the same one.</summary>
         public object? Restored { get; set; }
     }
 
@@ -108,6 +107,7 @@ public static partial class CloneEngine
     internal static void WriteConstruction(BinaryWriter writer, object source)
     {
         using var buffer = new MemoryStream();
+        int segments = PendingSegments;
         try
         {
             using var record = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true);
@@ -116,6 +116,7 @@ public static partial class CloneEngine
         catch (Exception ex) when (ex is TargetInvocationException or InvalidOperationException or NotSupportedException)
         {
             buffer.SetLength(0);
+            if (t_fileSave is { } save) save.Segments.RemoveRange(segments, save.Segments.Count - segments);
             using var record = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true);
             record.Write(ConstructionFormat);
             record.Write(-1);
@@ -809,7 +810,6 @@ public static partial class CloneEngine
                 return model.Descriptor.Length == length ? model : throw new InvalidDataException("A construction record ends inside a network.");
             }
             case SavedValueKind.ModelWithWeights: return ReadModelWithWeights(reader);
-            case SavedValueKind.ModelWithoutWeights: return new SavedReference(kind, reader.ReadString());
             case SavedValueKind.SameModel: return ReadSameModel(reader);
             case SavedValueKind.PartWithWeights: return ReadPartWithWeights(reader);
             case SavedValueKind.Tokenizer: return new SavedReference(kind, reader.ReadString()) { Descriptor = ReadBlock(reader) };
@@ -903,8 +903,6 @@ public static partial class CloneEngine
                 return RestorePart(part, bare, path);
             case SavedReference { Kind: SavedValueKind.Tokenizer } tokenizer:
                 return AiDotNet.Tokenization.TokenizerState.FromBytes(tokenizer.Descriptor).ToTokenizer();
-            case SavedReference { Kind: SavedValueKind.ModelWithoutWeights } missing:
-                throw WeightsNotHeld(path, missing.TypeName.Split(',')[0]);
             case SavedReference component:
                 return CreateComponent(component, bare, path);
             default:
@@ -1028,7 +1026,7 @@ public static partial class CloneEngine
         switch (saved)
         {
             case SavedReference { Kind: SavedValueKind.Unsaved or SavedValueKind.ModelWithWeights
-                or SavedValueKind.ModelWithoutWeights or SavedValueKind.PartWithWeights }:
+                or SavedValueKind.PartWithWeights }:
                 return false;
             case SavedReference { Kind: SavedValueKind.Architecture }:
                 return true;
