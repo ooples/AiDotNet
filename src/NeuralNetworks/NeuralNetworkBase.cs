@@ -25665,7 +25665,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 && used.GetType() == read.GetType() && HoldsOtherWeightShapes(used, read))
             {
                 replacesUsedLayer = true;
-                read.RandomSeed ??= used.RandomSeed;
+                read.RandomSeed = used.RandomSeed;
             }
 
             // Prefer restoring into the constructor-created layer at the same canonical slot when
