@@ -563,8 +563,9 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
             TrainingSet = trainingSet,
             ValidationSet = validationSet ?? new DataSetStats<T, TInput, TOutput>(),
             TestSet = inputData.XTest is not null && inputData.YTest is not null
-                && InputHelper<T, TInput>.GetBatchSize(inputData.XTest) > 0
+                // First: the empty tensor of a search without test data has no batch axis to read.
                 && InputHelper<T, TInput>.GetInputSize(inputData.XTest) > 0
+                && InputHelper<T, TInput>.GetBatchSize(inputData.XTest) > 0
                 ? CalculateDataSetStatsForGenetics(model, inputData.XTest, inputData.YTest, predictionType)
                 : new DataSetStats<T, TInput, TOutput>(),
             ModelStats = ModelStats<T, TInput, TOutput>.Empty()
