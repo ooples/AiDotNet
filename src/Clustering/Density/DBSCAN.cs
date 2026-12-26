@@ -46,9 +46,10 @@ namespace AiDotNet.Clustering.Density;
 /// </para>
 /// <para><b>Privacy:</b> a saved file contains the core points, because the rule for new rows compares with them, and in
 /// dense data most rows are core points. Do not share the file if the data is private. The other rows, which are border
-/// points and noise, are left out unless <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Without them, a loaded
-/// model labels them by that rule: noise stays noise, but a border point within reach of two clusters joins the one with the
-/// nearest core point, which may not be the cluster that the fit put it in.</para>
+/// points and noise, are left out unless <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. A border
+/// point within reach of two clusters belongs to the one that the fit expanded first, while a new row joins the one with the
+/// nearest core point. Of a border point where the two differ, the file has a hash, which tells whether a guessed row was a
+/// training row.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -394,6 +395,9 @@ public partial class DBSCAN<T> : ClusteringBase<T>
 
         return neighbors;
     }
+
+    /// <inheritdoc/>
+    private protected override Func<Matrix<T>, int[]>? RuleForNewRows => AssignByCorePoints;
 
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
