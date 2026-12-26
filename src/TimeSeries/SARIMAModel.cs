@@ -153,14 +153,19 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
                 "recent errors. To forecast the values after a history, use Forecast(history, steps).", nameof(input));
         }
 
+        double[] values = ArimaEstimation.ToDoubles(input);
         double prediction = NumOps.ToDouble(_constant);
-        for (int j = 0; j < _arCoefficients.Length; j++) prediction += NumOps.ToDouble(_arCoefficients[j]) * NumOps.ToDouble(input[j]);
-        for (int j = 0; j < _sarCoefficients.Length; j++)
-            prediction += NumOps.ToDouble(_sarCoefficients[j]) * NumOps.ToDouble(input[((j + 1) * _fitPeriod) - 1]);
-        for (int j = 0; j < _maCoefficients.Length && lags + j < input.Length; j++)
-            prediction += NumOps.ToDouble(_maCoefficients[j]) * NumOps.ToDouble(input[lags + j]);
-        for (int j = 0; j < _smaCoefficients.Length && lags + (j * _fitPeriod) < input.Length; j++)
-            prediction += NumOps.ToDouble(_smaCoefficients[j]) * NumOps.ToDouble(input[lags + (j * _fitPeriod)]);
+        void Add(Vector<T> coefficients, int first, int spacing)
+        {
+            double[] weights = ArimaEstimation.ToDoubles(coefficients);
+            for (int j = 0; j < weights.Length && first + (j * spacing) < values.Length; j++)
+                prediction += weights[j] * values[first + (j * spacing)];
+        }
+
+        Add(_arCoefficients, 0, 1);
+        Add(_sarCoefficients, _fitPeriod - 1, _fitPeriod);
+        Add(_maCoefficients, lags, 1);
+        Add(_smaCoefficients, lags, _fitPeriod);
         return NumOps.FromDouble(prediction);
     }
 

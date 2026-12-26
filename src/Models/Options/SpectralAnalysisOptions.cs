@@ -1,6 +1,6 @@
+global using AiDotNet.WindowFunctions;
 using AiDotNet.Attributes;
 
-global using AiDotNet.WindowFunctions;
 
 namespace AiDotNet.Models.Options;
 
