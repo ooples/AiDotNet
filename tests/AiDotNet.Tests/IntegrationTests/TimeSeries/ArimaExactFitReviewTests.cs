@@ -168,6 +168,43 @@ public class ArimaExactFitReviewTests
         }
     }
 
+    /// <summary>With a root next to the unit circle, a noisy series goes on from its values as the ARMA equation says.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void A_root_next_to_the_unit_circle_goes_on_from_the_values(int differences)
+    {
+        var random = new Random(3);
+        var model = new SarimaxParameters(new SarimaxForm(1, differences, 1, 0, 0, 0, 1))
+        {
+            Ar = new[] { 0.9999999 }, Ma = new[] { 0.95 }, Variance = 0.25,
+        };
+        double[] y = Enumerable.Range(0, 60).Select(t => 40.0 + 0.3 * t + random.NextDouble()).ToArray();
+        double[] w = differences == 0 ? y : y.Skip(1).Select((value, t) => value - y[t]).ToArray();
+        double innovation = 0.0;
+        for (int t = 2; t < w.Length; t++) innovation = w[t] - 0.9999999 * w[t - 1] - 0.95 * innovation;
+        double expected = 0.9999999 * w[w.Length - 1] + 0.95 * innovation + (differences == 0 ? 0.0 : y[y.Length - 1]);
+        double actual = SarimaxFilter.Run(model, y, Array.Empty<double[]>()).Forecast(Array.Empty<double[]>(), 1).Mean[0];
+        Assert.Equal(expected, actual, 6);
+    }
+
+    /// <summary>Every fitted value is the forecast from the values before it, also while the start is being settled.</summary>
+    [Fact]
+    public void A_fitted_value_at_the_start_is_the_forecast_from_the_values_before_it()
+    {
+        var model = new SarimaxParameters(new SarimaxForm(1, 1, 1, 0, 0, 0, 1))
+        {
+            Ar = new[] { 0.999999 }, Ma = new[] { 0.9 }, Variance = 1e-5,
+        };
+        double[] y = { 100.0, 101.0, 102.0, 103.0, 104.5, 105.0 };
+        double[] fitted = SarimaxFilter.Run(model, y, Array.Empty<double[]>()).Fitted;
+        for (int n = 1; n < y.Length; n++)
+        {
+            double next = SarimaxFilter.Run(model, y.Take(n).ToArray(), Array.Empty<double[]>()).Forecast(Array.Empty<double[]>(), 1).Mean[0];
+            Assert.Equal(next, fitted[n], 9);
+        }
+    }
+
     [Fact(Timeout = 60000)]
     public async Task A_season_without_noise_repeats()
     {

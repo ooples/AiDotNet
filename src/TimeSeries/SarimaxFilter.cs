@@ -152,39 +152,40 @@ internal sealed class SarimaxFilter
 
     // The filter once its start is settled, and the time of the row after that; null if the prior serves, as it does in
     // statsmodels. For a series that is nearly regular it does not: the rounding errors its large variance leaves in the
-    // covariance outweigh the innovations.
-    private static (SarimaxFilter Filter, int Next)? AfterStart(SarimaxParameters model, double[] series, double[][] regressors)
+    // covariance outweigh the innovations. The unknown levels are settled first. A regular series is also fitted with roots
+    // next to the unit circle, whose stationary variance is just as large, so in the conditional start the next values take
+    // the place of that distribution, as in a conditional likelihood.
+    private static (SarimaxFilter Filter, int Next)? AfterStart(SarimaxParameters model, double[] series, double[][] regressors, bool conditional)
     {
         SarimaxForm form = model.Form;
         var filter = new SarimaxFilter(model);
         double spread = Enumerable.Range(filter._arma, form.States).Max(i => filter._covariance[i, i]) / filter.Unit;
         bool vague = form.Degree > 0 && DiffuseVariance * Math.Max(1.0, model.Variance) / filter.Unit > LargestPrior;
-        if (!vague && spread < LargestSpread) return null;
+        if (conditional ? spread < LargestSpread : !vague) return null;
         int last = -1;
         var levels = InitialLevels(form, series);
         if (levels.Count < form.Degree) return null;
         if (levels.Count > 0) last = levels.Keys.Max();
 
-        // A regular series is fitted with roots next to the unit circle, whose stationary variance is just as large. The
-        // first values then take the place of that distribution, as in a conditional likelihood.
-        bool conditional = !(spread < LargestSpread) && series.Length > last + form.States
-            && !series.Take(last + form.States + 1).Any(double.IsNaN);
-        if (!vague && !conditional) return null;
+        if (conditional && (series.Length <= last + form.States || series.Take(last + form.States + 1).Any(double.IsNaN))) return null;
         for (int i = 0; i < form.Degree; i++) filter._covariance[i, i] = 0.0;
+        int given = last + 1;
         if (conditional)
         {
             last += form.States;
             Array.Clear(filter._state, 0, filter._size);
-            for (int i = 0; i < form.States; i++)
-            {
-                for (int j = 0; j < form.States; j++)
-                    filter._covariance[filter._arma + i, filter._arma + j] = filter.Unit * filter._impulse[i] * filter._impulse[j];
-            }
         }
 
         var gain = new double[filter._size];
         for (int t = 0; t <= last; t++)
         {
+            if (conditional && t == given)
+            {
+                // The levels are the values before this one, and no innovation has been seen yet.
+                Array.Clear(filter._covariance, 0, filter._covariance.Length);
+                filter.AddInnovation();
+            }
+
             if (!double.IsNaN(series[t]))
             {
                 double error = series[t] - filter.RegressionAt(regressors, t) - filter.Observe(gain, out double variance);
@@ -194,7 +195,9 @@ internal sealed class SarimaxFilter
                 }
                 else if (variance > 0.0)
                 {
-                    // Conditioning takes a value as given: no innovation explains it.
+                    // Conditioning takes a value as given, with an innovation of 0: only the value itself moves. As an
+                    // innovation, the difference from the prior's mean would stay in the moving-average part, for good
+                    // with a root next to the unit circle. Nothing is left unknown either way.
                     if (conditional) filter._state[filter._stateAt[filter._arma]] += error;
                     else filter.MoveState(gain, error / variance);
                     filter.ReduceCovariance(gain, variance);
@@ -219,17 +222,17 @@ internal sealed class SarimaxFilter
         var filter = new SarimaxFilter(model) { Fitted = new double[series.Length], FittedVariance = new double[series.Length] };
         var gain = new double[filter._size];
         double variance = 0.0;
-        var started = AfterStart(model, series, regressors);
+        var starts = new[] { AfterStart(model, series, regressors, conditional: false), AfterStart(model, series, regressors, conditional: true) };
 
         // Between observations the covariance does not depend on the values, and it settles: from then on only the state is
         // carried forward, until a missing value disturbs it. Comparing costs as much as a step, so it is done now and then.
         bool settled = false;
         for (int t = 0; t < series.Length; t++)
         {
-            if (started is { } known && known.Next == t)
+            foreach (var start in starts)
             {
-                (known.Filter.Fitted, known.Filter.FittedVariance) = (filter.Fitted, filter.FittedVariance);
-                filter = known.Filter;
+                if (start is not { } known || known.Next != t) continue;
+                filter = known.Filter.TakeOver(filter);
                 settled = false;
             }
 
@@ -259,13 +262,16 @@ internal sealed class SarimaxFilter
             if (settled) filter.Observe(gain, out variance);
         }
 
-        if (started is { } final && final.Next == series.Length)
-        {
-            (final.Filter.Fitted, final.Filter.FittedVariance) = (filter.Fitted, filter.FittedVariance);
-            return final.Filter;
-        }
-
+        foreach (var start in starts)
+            if (start is { } last && last.Next == series.Length) filter = last.Filter.TakeOver(filter);
         return filter;
+    }
+
+    // Goes on in the place of another filter of the same series, and keeps the predictions that one has made.
+    private SarimaxFilter TakeOver(SarimaxFilter earlier)
+    {
+        (Fitted, FittedVariance) = (earlier.Fitted, earlier.FittedVariance);
+        return this;
     }
 
     /// <summary>
@@ -471,10 +477,15 @@ internal sealed class SarimaxFilter
             foreach (int lag in _lags) p[i, _at[_arma + lag]] += _ar[lag] * first;
         }
 
+        AddInnovation();
+    }
+
+    private void AddInnovation()
+    {
         for (int i = 0; i < _impulse.Length; i++)
         {
             if (_impulse[i] == 0.0) continue;
-            for (int j = 0; j < _impulse.Length; j++) p[_at[_arma + i], _at[_arma + j]] += Unit * _impulse[i] * _impulse[j];
+            for (int j = 0; j < _impulse.Length; j++) _covariance[_at[_arma + i], _at[_arma + j]] += Unit * _impulse[i] * _impulse[j];
         }
     }
 }
