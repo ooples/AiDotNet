@@ -137,15 +137,18 @@ public class ClassifierDefaultsReferenceTests
         Assert.Equal(0.5, ((LinearClassifierOptions<double>)new SGDClassifier<double>(chosen).GetOptions()).LearningRate);
     }
 
-    /// <summary>Files from before the settings were saved go on with the defaults of their release, a decaying rate and an
-    /// L2 penalty of 0.0001, whichever other settings the caller gives.</summary>
+    /// <summary>Files from before the settings were saved go on with what the caller gives, also when that is today's
+    /// default, and otherwise with the defaults of their release: a decaying rate and an L2 penalty of 0.0001.</summary>
     [Theory]
-    [InlineData(0.01, 0.0, 0.0)]
-    [InlineData(0.5, 0.0, 0.0)]
-    [InlineData(0.01, 0.001, 0.0)]
-    [InlineData(0.5, 0.001, 0.0)]
-    [InlineData(0.5, 0.0, 0.2)]
-    public void OnlineSGDClassifier_OlderFile_TrainsOnAsBefore(double rate, double l1, double l2)
+    [InlineData(0.01, null, 0.0, null)]
+    [InlineData(0.5, null, 0.0, null)]
+    [InlineData(0.01, null, 0.001, null)]
+    [InlineData(0.01, LearningRateSchedule.Constant, 0.0, null)]
+    [InlineData(0.5, LearningRateSchedule.Constant, 0.001, null)]
+    [InlineData(0.01, null, 0.0, 0.0)]
+    [InlineData(0.5, LearningRateSchedule.Constant, 0.0, 0.0)]
+    [InlineData(0.5, LearningRateSchedule.StepDecay, 0.0, 0.2)]
+    public void OnlineSGDClassifier_OlderFile_TrainsOnAsBefore(double rate, LearningRateSchedule? schedule, double l1, double? l2)
     {
         void Learn(OnlineSGDClassifier<double> model, int first)
         {
@@ -156,16 +159,14 @@ public class ClassifierDefaultsReferenceTests
         double[] Learned(OnlineSGDClassifier<double> model) => model.GetWeights()!.ToArray().Append(model.GetBias()).ToArray();
 
         // The settings as the older release had them.
-        OnlineSGDClassifier<double> Before() => new(rate, LearningRateSchedule.InverseScaling, l1, l2 == 0.0 ? 0.0001 : l2);
+        OnlineSGDClassifier<double> Before() => new(rate, schedule ?? LearningRateSchedule.InverseScaling, l1, l2 ?? 0.0001);
         var saved = Before();
         Learn(saved, 0);
         byte[] file = ModelStateEnvelope.Extract(new ModelStateRegistry<double>(), saved.Serialize());
 
         var before = Before();
         before.Deserialize(file);
-        var today = l2 == 0.0
-            ? new OnlineSGDClassifier<double>(learningRate: rate, l1Penalty: l1)
-            : new OnlineSGDClassifier<double>(learningRate: rate, l1Penalty: l1, l2Penalty: l2);
+        var today = new OnlineSGDClassifier<double>(rate, schedule, l1, l2);
         today.Deserialize(file);
         var learned = Learned(saved);
         Assert.Equal(learned, Learned(today));

@@ -69,32 +69,37 @@ public partial class OnlineSGDClassifier<T> : OnlineLinearClassifierBase<T>
 {
     private double _l1Penalty;
 
-    private double _l2Penalty;
+    private double _currentL2Penalty;
 
     private bool _fitIntercept;
+
+    // What the caller chose, which a file without these settings doesn't replace and a copy is built with. Null: the default.
+    private readonly LearningRateSchedule? _learningRateSchedule;
+    private readonly double? _l2Penalty;
 
     /// <summary>
     /// Creates an online logistic-regression classifier trained by stochastic gradient descent.
     /// </summary>
     /// <param name="learningRate">The initial learning rate.</param>
-    /// <param name="learningRateSchedule">How the learning rate changes as samples arrive.</param>
+    /// <param name="learningRateSchedule">How the learning rate changes as samples arrive; null for the default, Constant.</param>
     /// <param name="l1Penalty">The L1 (lasso) penalty, applied by soft thresholding; zero for none.</param>
-    /// <param name="l2Penalty">The L2 (ridge) penalty.</param>
+    /// <param name="l2Penalty">The L2 (ridge) penalty; null for the default, no penalty.</param>
     /// <param name="fitIntercept">Whether each learner has an intercept.</param>
     /// <remarks>
-    /// Files of releases before these settings were saved are read with the defaults of those releases: a model with a
-    /// constant rate gets the InverseScaling schedule, and one without an L2 penalty gets 0.0001, because the file can't
-    /// tell a default from the same value given on purpose.
+    /// A file of a release that didn't save these settings trains on with the schedule and the L2 penalty given here. The
+    /// ones left at null get the defaults of that release, InverseScaling and 0.0001.
     /// </remarks>
     public OnlineSGDClassifier(
         double learningRate = 0.01,
-        LearningRateSchedule learningRateSchedule = LearningRateSchedule.Constant,
+        LearningRateSchedule? learningRateSchedule = null,
         double l1Penalty = 0.0,
-        double l2Penalty = 0.0,
+        double? l2Penalty = null,
         bool fitIntercept = true)
-        : base(learningRate, learningRateSchedule)
+        : base(learningRate, learningRateSchedule ?? LearningRateSchedule.Constant)
     {
         _l1Penalty = l1Penalty;
+        _currentL2Penalty = l2Penalty ?? 0.0;
+        _learningRateSchedule = learningRateSchedule;
         _l2Penalty = l2Penalty;
         _fitIntercept = fitIntercept;
     }
@@ -104,12 +109,12 @@ public partial class OnlineSGDClassifier<T> : OnlineLinearClassifierBase<T>
     {
         base.RegisterState(state);
 
-        // Files without the settings come from releases whose defaults were a decaying rate and a penalty of 0.0001. Each
-        // setting that has today's default gets its earlier one, whatever the others are; other values stay.
-        state.ResetWhenAbsent("OnlineSGDClassifier._l2Penalty", () =>
+        // Files without the settings come from releases whose defaults were a decaying rate and a penalty of 0.0001. They
+        // apply to each setting the caller left open.
+        state.ResetWhenAbsent("OnlineSGDClassifier._currentL2Penalty", () =>
         {
-            if (Rate.Schedule == LearningRateSchedule.Constant) Rate = (Rate.InitialRate, LearningRateSchedule.InverseScaling);
-            if (_l2Penalty == 0.0) _l2Penalty = 0.0001;
+            Rate = (InitialLearningRate, _learningRateSchedule ?? LearningRateSchedule.InverseScaling);
+            _currentL2Penalty = _l2Penalty ?? 0.0001;
         });
     }
 
@@ -117,7 +122,11 @@ public partial class OnlineSGDClassifier<T> : OnlineLinearClassifierBase<T>
     private protected override bool IsPositiveAlone(double label) => label > 0.5;
 
     private protected override OnlineLinearClassifierBase<T> CreateWithSameSettings() =>
-        new OnlineSGDClassifier<T>(Rate.InitialRate, Rate.Schedule, _l1Penalty, _l2Penalty, _fitIntercept);
+        new OnlineSGDClassifier<T>(Rate.InitialRate, _learningRateSchedule, _l1Penalty, _l2Penalty, _fitIntercept)
+        {
+            Rate = Rate,
+            _currentL2Penalty = _currentL2Penalty,
+        };
 
     // One step down the gradient of the log loss of this learner's "is it my class?" problem.
     private protected override void UpdateLearner(double[] learners, int offset, double[] x, bool positive)
@@ -130,7 +139,7 @@ public partial class OnlineSGDClassifier<T> : OnlineLinearClassifierBase<T>
             double weight = learners[offset + i];
 
             // Gradient of the log loss, error * x, plus that of the L2 penalty, l2 * w.
-            weight -= lr * (error * x[i] + _l2Penalty * weight);
+            weight -= lr * (error * x[i] + _currentL2Penalty * weight);
 
             // The L1 penalty is applied by soft thresholding (a proximal step).
             if (_l1Penalty > 0) weight = SoftThreshold(weight, lr * _l1Penalty);
