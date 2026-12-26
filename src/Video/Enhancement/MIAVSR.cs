@@ -74,8 +74,10 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>
 {
     #region Fields
 
-    // The reconstruction loss of the paper, sqrt(||I_hat - I||^2 + eps^2) with eps = 1e-3 (Sec. 3.3).
-    private const double CharbonnierEpsilon = 1e-3;
+    // The release trains with BasicSR's CharbonnierLoss and sets no eps in its yml, so basicsr/losses/basic_loss.py's
+    // default applies: sqrt(d^2 + 1e-12), and ours is squared, hence 1e-6. The paper's text (Sec. 3.3) gives 1e-3;
+    // the code's value is used because the released weights and results come from it.
+    private const double CharbonnierEpsilon = 1e-6;
 
     private readonly MIAVSROptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -191,9 +193,7 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        ThrowIfDisposed();
-        if (IsOnnxMode) return RunOnnxInference(input);
-        return ForwardNative(input, training: false);
+        return Upscale(input);
     }
 
     /// <inheritdoc />
@@ -204,8 +204,11 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
         if (_stepDepth == 0 && _network is not null) BeginTrainingStep();
-        return ForwardNative(input, training: true);
+        return ForwardNative(PreprocessFrames(input), training: true);
     }
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     /// <inheritdoc />
     /// <remarks>
@@ -406,6 +409,12 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>
     /// write on every parameter surface, so the guard is stated once here instead of being
     /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
     protected override bool SupportsParameterMutation => _useNativeMode;
+    /// <summary>Frames are pixels on the 0-255 scale; the network divides them by 255.</summary>
+    public override AiDotNet.NeuralNetworks.Layers.LayerInputDomain GetInputDomain(int[]? inputShape) => VideoPixelInputDomain.Value;
+
+    /// <summary>The output frames come back on the same 0-255 scale.</summary>
+    public override AiDotNet.NeuralNetworks.Layers.LayerInputDomain GetOutputDomain(int[]? outputShape) => VideoPixelInputDomain.Value;
+
     /// <inheritdoc />
     protected override Tensor<T> PreprocessFrames(Tensor<T> rawFrames) => NormalizeFrames(rawFrames);
 

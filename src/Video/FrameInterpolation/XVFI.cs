@@ -256,7 +256,10 @@ public partial class XVFI<T> : FrameInterpolationBase<T>, ITrainingObjectiveProv
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => _usingCustomLayers ? base.ForwardForTraining(input) : RunPairs(PreprocessFrames(input), 0.5);
+        => _usingCustomLayers ? base.ForwardForTraining(PreprocessFrames(input)) : RunPairs(PreprocessFrames(input), 0.5);
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     /// <inheritdoc />
     /// <remarks>Every level's frame (finest first) and level 0's refined flows from the midpoint.</remarks>

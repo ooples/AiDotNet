@@ -149,6 +149,11 @@ public partial class RealBasicVSRSharp<T> : VideoSuperResolutionBase<T>
     #region Layers and network
 
     /// <inheritdoc />
+    internal override bool HasPerceptualNetwork => _vgg is not null;
+
+    private protected override void CopyPerceptualWeights(AiDotNet.ModelLoading.TorchTensorSource weights) => _vgg?.Load(weights, Layers);
+
+    /// <inheritdoc />
     protected override void InitializeLayers()
     {
         if (!_useNativeMode) return;
@@ -240,7 +245,10 @@ public partial class RealBasicVSRSharp<T> : VideoSuperResolutionBase<T>
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => _usingCustomLayers ? base.ForwardForTraining(input) : RunClips(PreprocessFrames(input), TrainingCleaningThreshold).Output;
+        => _usingCustomLayers ? base.ForwardForTraining(PreprocessFrames(input)) : RunClips(PreprocessFrames(input), TrainingCleaningThreshold).Output;
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     // The cleaning passes stop on a host read of the residue, and spectral normalization's power iteration runs on the
     // host, both of which a compiled plan would bake at trace time.
@@ -308,7 +316,7 @@ public partial class RealBasicVSRSharp<T> : VideoSuperResolutionBase<T>
                 _lastFake = Engine.StopGradient(output);
                 var images = AsImages(output);
                 var loss = Weighted(LossFunction.ComputeTapeLoss(output, data[1]), _options.PixelLossWeight);
-                if (_vgg is not null)
+                if (_vgg is not null && UsesPerceptualTerm("VGG19 perceptual", _options.PerceptualWeight))
                     loss = Engine.TensorAdd(loss, Weighted(_vgg.Loss(Engine, Layers, images, AsImages(data[1])), _options.PerceptualWeight));
                 loss = Engine.TensorAdd(loss, Weighted(VanillaGanLoss(Discriminator.Run(Engine, Layers, images, training: true), true), _options.GANWeight));
                 return Engine.TensorAdd(loss, Weighted(LossFunction.ComputeTapeLoss(cleaned, data[2]), _options.CleaningLossWeight));

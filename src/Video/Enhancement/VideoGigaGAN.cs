@@ -6,7 +6,9 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Training;
 using AiDotNet.Video.Options;
 
 namespace AiDotNet.Video.Enhancement;
@@ -62,12 +64,16 @@ namespace AiDotNet.Video.Enhancement;
     "https://arxiv.org/abs/2404.12388",
     Year = 2024,
     Authors = "Yiran Xu, Taesung Park, Richard Zhang, Yang Zhou, Eli Shechtman, Feng Liu, Jia-Bin Huang, Difan Liu")]
-public partial class VideoGigaGAN<T> : VideoSuperResolutionBase<T>
+public partial class VideoGigaGAN<T> : VideoSuperResolutionBase<T>, ITrainingObjectiveProvider<T>
 {
     #region Fields
 
     private readonly VideoGigaGANOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _discriminatorOptimizer;
+    private VideoGigaGanLosses<T>? _losses;
+    private LpipsHolder<T>? _lpipsNetwork;
+    private Tensor<T>? _lastFake;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -100,15 +106,121 @@ public partial class VideoGigaGAN<T> : VideoSuperResolutionBase<T>
         _options = options ?? new VideoGigaGANOptions();
         Options = _options;
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
-            this,
-            new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                InitialLearningRate = _options.LearningRate,
-                UseAdaptiveLearningRate = false
-            });
+        _optimizer = optimizer ?? PaperOptimizer();
         ScaleFactor = _options.ScaleFactor;
         InitializeLayers();
+    }
+
+    #endregion
+
+    #region Losses and training
+
+    private int FrameChannels => Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
+
+    // Sec. 4.1: "a fixed learning rate of 5e-5 for both generator and discriminator". The paper doesn't name the optimizer.
+    private AdamWOptimizer<T, Tensor<T>, Tensor<T>> PaperOptimizer()
+        => new(this, new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        {
+            InitialLearningRate = _options.LearningRate,
+            UseAdaptiveLearningRate = false
+        });
+
+    /// <summary>The paper's losses, with the discriminator they need.</summary>
+    internal VideoGigaGanLosses<T> Losses => _losses ??= CreateTrainingNetwork("Discriminator", () => new VideoGigaGanLosses<T>(FrameChannels));
+
+    /// <inheritdoc/>
+    internal override bool HasPerceptualNetwork => _useNativeMode && _options.PerceptualWeight > 0 && FrameChannels == 3;
+
+    private protected override void CopyPerceptualWeights(AiDotNet.ModelLoading.TorchTensorSource weights)
+    {
+        var lpips = new LpipsVgg16<T>();
+        lpips.Load(weights);
+        _lpipsNetwork = new LpipsHolder<T>(lpips);
+    }
+
+    private LpipsVgg16<T>? Lpips
+    {
+        get
+        {
+            LoadPerceptualNetworkFrom(_options.LpipsWeightsPath);
+            return UsesPerceptualTerm("LPIPS", _options.PerceptualWeight, "VideoGigaGANOptions.LpipsWeightsPath") ? _lpipsNetwork?.Network : null;
+        }
+    }
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // Files from before the discriminator existed lack this entry; they load and it starts fresh.
+        state.Declare(nameof(VideoGigaGAN<T>) + ".Discriminator", () => _losses?.State, saved =>
+        {
+            if (saved is not null) Losses.State = saved;
+        });
+        state.Declare(nameof(VideoGigaGAN<T>) + ".Lpips", () => _lpipsNetwork?.Network.GetParameters(), saved =>
+        {
+            if (saved is null) return;
+            var lpips = new LpipsVgg16<T>();
+            lpips.SetParameters(saved);
+            _lpipsNetwork = new LpipsHolder<T>(lpips);
+        });
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Eq. 2 of the paper: the generator on the Charbonnier, LPIPS and GAN losses, then the discriminator on the GAN loss and
+    /// R1. The paper doesn't give the order of the two steps.
+    /// </remarks>
+    protected override IReadOnlyList<TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
+    {
+        if (!_useNativeMode) return null;
+        var losses = Losses;
+        losses.Prepare();
+        _discriminatorOptimizer ??= PaperOptimizer();
+        var target = PreprocessFrames(expectedOutput);
+        var lpips = Lpips;
+        T generatorLoss = NumOps.Zero;
+        _lastFake = null;
+        return
+        [
+            new TrainingObjective<T>([input, target], data =>
+            {
+                var output = ForwardForTraining(data[0]);
+                _lastFake = Engine.StopGradient(output);
+                return Engine.TensorAdd(
+                    losses.Reconstruction(output, data[1], lpips, _options.PerceptualWeight),
+                    Engine.TensorMultiplyScalar(losses.Adversarial(output), NumOps.FromDouble(_options.GANWeight)));
+            })
+            {
+                Optimizer = _optimizer,
+                Parameters = () => TapeTrainingStep<T>.CollectParameters(Layers),
+                EagerReason = "the discriminator it reads is trained by another step",
+                OnLoss = loss => generatorLoss = loss,
+            },
+            new TrainingObjective<T>(
+                () => [target, _lastFake ?? throw new InvalidOperationException("The generator step did not run.")],
+                data => losses.Discriminator(data[0], data[1]))
+            {
+                Optimizer = _discriminatorOptimizer,
+                Parameters = () => losses.DiscriminatorParameters,
+                EagerReason = "R1 regularization differentiates a nested tape (createGraph: true)",
+                // The model's loss is the generator's, though the discriminator steps last.
+                OnLoss = _ => LastLoss = generatorLoss,
+                AfterStep = () => _lastFake = null,
+            },
+        ];
+    }
+
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <inheritdoc/>
+    /// <remarks>The reconstruction terms, without the GAN's, whose value depends on the discriminator of the moment.</remarks>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        using var noGrad = new NoGradScope<T>();
+        if (!_useNativeMode) return LossFunction.ComputeTapeLoss(Predict(input), target)[0];
+        return Losses.Reconstruction(ForwardForTraining(input), PreprocessFrames(target), Lpips, _options.PerceptualWeight)[0];
     }
 
     #endregion
@@ -154,16 +266,26 @@ public partial class VideoGigaGAN<T> : VideoSuperResolutionBase<T>
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        ThrowIfDisposed();
-        if (IsOnnxMode) return RunOnnxInference(input);
-        return Forward(input);
+        return Upscale(input);
     }
+
+    /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => base.ForwardForTraining(PreprocessFrames(input));
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     /// <inheritdoc />
     /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the
     /// write on every parameter surface, so the guard is stated once here instead of being
     /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
     protected override bool SupportsParameterMutation => _useNativeMode;
+    /// <summary>Frames are pixels on the 0-255 scale; the network divides them by 255.</summary>
+    public override AiDotNet.NeuralNetworks.Layers.LayerInputDomain GetInputDomain(int[]? inputShape) => VideoPixelInputDomain.Value;
+
+    /// <summary>The output frames come back on the same 0-255 scale.</summary>
+    public override AiDotNet.NeuralNetworks.Layers.LayerInputDomain GetOutputDomain(int[]? outputShape) => VideoPixelInputDomain.Value;
+
     /// <inheritdoc />
     protected override Tensor<T> PreprocessFrames(Tensor<T> rawFrames) => NormalizeFrames(rawFrames);
 

@@ -1252,7 +1252,8 @@ internal class PickleParser
                 // no Python constructor or attached metadata is executed.
                 return HandleRebuildTensor(wrapped[2]);
             }
-            if (gref.Module == "torch._utils" && gref.Name == "_rebuild_tensor_v2")
+            // _rebuild_tensor(storage, offset, size, stride) is what PyTorch wrote before 0.4, as in torchvision's vgg16-397923af.pth.
+            if (gref.Module == "torch._utils" && (gref.Name == "_rebuild_tensor_v2" || gref.Name == "_rebuild_tensor"))
             {
                 return HandleRebuildTensor(args);
             }
@@ -1276,11 +1277,28 @@ internal class PickleParser
             }
             if (gref.Module == "collections" && gref.Name == "OrderedDict")
             {
-                return new Dictionary<string, object?>();
+                return OrderedDictionary(args);
             }
         }
 
         return new ReduceResult { Func = func, Args = args };
+    }
+
+    // Python 2 pickled an OrderedDict with its entries as the argument, a list of [key, value] lists (LPIPS's released linear
+    // weights are such a file); Python 3 passes nothing and sets the entries afterwards.
+    private Dictionary<string, object?> OrderedDictionary(object? args)
+    {
+        var result = new Dictionary<string, object?>();
+        if (args is not object?[] { Length: > 0 } arguments) return result;
+        if (arguments[0] is not List<object?> entries) throw new InvalidDataException("An OrderedDict in the pickle has no list of entries.");
+        foreach (var entry in entries)
+        {
+            IReadOnlyList<object?>? pair = entry as object?[] ?? (IReadOnlyList<object?>?)(entry as List<object?>);
+            if (pair is not { Count: 2 } || pair[0] is not { } key) throw new InvalidDataException("An OrderedDict entry in the pickle is no key and value.");
+            result[DictionaryKey(key)] = pair[1];
+        }
+
+        return result;
     }
 
     private object? HandleRebuildTensor(object? args)

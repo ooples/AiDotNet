@@ -73,9 +73,9 @@ public class FlowLensOptions : ModelOptions
     public int NumResBlocks { get; set; } = 2;
 
     /// <summary>
-    /// Learning rate for training.
+    /// Learning rate for training: 0.25e-4 in the release's configs/KITTI360EX-I_FlowLens.json, for batches of 2.
     /// </summary>
-    public double LearningRate { get; set; } = 2e-4;
+    public double LearningRate { get; set; } = 2.5e-5;
 
     /// <summary>
     /// Dropout rate for regularization.

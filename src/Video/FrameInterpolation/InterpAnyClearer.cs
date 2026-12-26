@@ -285,7 +285,10 @@ public partial class InterpAnyClearer<T> : FrameInterpolationBase<T>, ITrainingO
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => _usingCustomLayers ? base.ForwardForTraining(input) : RunInput(PreprocessInput(input));
+        => _usingCustomLayers ? base.ForwardForTraining(PreprocessFrames(input)) : RunInput(PreprocessInput(input));
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     /// <inheritdoc />
     /// <remarks>Each student's flows and the blending mask and refined frame of one pass at index 0.5 from frame 0.</remarks>

@@ -237,7 +237,10 @@ public partial class BiMVFI<T> : FrameInterpolationBase<T>, ITrainingObjectivePr
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => _usingCustomLayers ? base.ForwardForTraining(input) : RunPairs(PreprocessFrames(input), 0.5);
+        => _usingCustomLayers ? base.ForwardForTraining(PreprocessFrames(input)) : RunPairs(PreprocessFrames(input), 0.5);
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     /// <inheritdoc />
     /// <remarks>Each pyramid level's synthesized frame and flows at the midpoint.</remarks>

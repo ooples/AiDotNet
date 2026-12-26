@@ -7,6 +7,7 @@ using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Training;
 using AiDotNet.Video.Options;
@@ -496,17 +497,23 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
         if (frames == null)
             throw new ArgumentNullException(nameof(frames));
 
+        return PostprocessOutput(EnhanceNormalized(PreprocessFrames(frames)));
+    }
+
+    // The network itself: frames in [0, 1] in, unclamped frames on the same scale out.
+    private Tensor<T> EnhanceNormalized(Tensor<T> frames, Dictionary<string, Tensor<T>>? activations = null)
+    {
         if (_useNativeMode)
         {
             if (frames.Rank == 3)
             {
                 // Recorded reshapes, so training through a single frame keeps its gradient path.
                 var clip = Engine.Reshape(frames, [1, frames.Shape[0], frames.Shape[1], frames.Shape[2]]);
-                var enhanced = EnhanceVideoNative(clip);
+                var enhanced = EnhanceVideoNative(clip, activations);
                 return Engine.Reshape(enhanced, [enhanced.Shape[1], enhanced.Shape[2], enhanced.Shape[3]]);
             }
 
-            return EnhanceVideoNative(frames);
+            return EnhanceVideoNative(frames, activations);
         }
         else
         {
@@ -535,7 +542,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
         {
             new Training.TrainingObjective<T>(
                 new[] { input, expectedOutput },
-                data => loss.ComputeTapeLoss(EnhanceVideo(data[0]), data[1]))
+                data => loss.ComputeTapeLoss(EnhanceNormalized(PreprocessFrames(data[0])), NormalizeFrames(data[1])))
             {
                 Optimizer = PlainSgd(),
                 Parameters = () => TapeTrainingStep<T>.CollectParameters(Layers),
@@ -547,13 +554,16 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
     /// <remarks>
     /// BasicVSR++ is recurrent, so the generic sequential <see cref="NeuralNetworkBase{T}.ForwardForTraining"/>
     /// (which would feed SPyNet a single frame and throw) does not model it. Route the tape forward
-    /// through the real recurrent <see cref="EnhanceVideo"/> so that <see cref="NeuralNetworkBase{T}.ComputeGradients"/>
+    /// through the real recurrent graph behind <see cref="EnhanceVideo"/> so that <see cref="NeuralNetworkBase{T}.ComputeGradients"/>
     /// — and the finite-difference gradient check built on it (#1872) — trace the true computation graph.
     /// </remarks>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
-        return _useNativeMode ? EnhanceVideo(input) : base.ForwardForTraining(input);
+        return _useNativeMode ? EnhanceNormalized(PreprocessFrames(input)) : base.ForwardForTraining(input);
     }
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     #endregion
 
@@ -583,7 +593,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
         return Engine.TensorAdd(hr, bilinear);
     }
 
-    private Tensor<T> EnhanceVideoNative(Tensor<T> frames)
+    private Tensor<T> EnhanceVideoNative(Tensor<T> frames, Dictionary<string, Tensor<T>>? activations = null)
     {
         int numFrames = frames.Shape[0];
 
@@ -595,6 +605,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
         {
             var frame = ExtractFrameTape(frames, i);
             frameFeatures.Add(FeatExtract.Forward(frame));
+            if (activations is not null) activations[$"FeatExtract_Frame{i}"] = frameFeatures[i].Clone();
         }
 
         // --- 2. Optical flow between adjacent frames (motion guidance) ---
@@ -605,9 +616,13 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
         // guide — but the warped FEATURES stay on the autodiff tape (via
         // Engine.GridSample), so their gradients reach the layers that produced them.
         var flows = ComputeFlows(frames, numFrames);
+        if (activations is not null && flows.Count > 0) activations["Flow_Forward_0"] = flows[0].forward.Clone();
 
         // --- 3. Flow-guided bidirectional grid propagation ---
         var propagated = BidirectionalPropagation(frameFeatures, flows, numFrames);
+
+        if (activations is not null)
+            for (int i = 0; i < numFrames; i++) activations[$"Propagated_Frame{i}"] = propagated[i].Clone();
 
         // --- 4. Per-frame reconstruction: residual blocks -> upsample -> head ---
         var outputFrames = new List<Tensor<T>>(numFrames);
@@ -619,6 +634,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
                 feat = block.Forward(feat);
 
             outputFrames.Add(Upsample(feat, ExtractFrameTape(frames, i)));
+            if (activations is not null) activations[$"Output_Frame{i}"] = outputFrames[i].Clone();
         }
 
         // --- 5. Stack the per-frame outputs into [numFrames, C, H*scale, W*scale] ---
@@ -691,8 +707,8 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
             var frame2 = ExtractFrameTape(frames, i + 1);
 
             // Forward flow: frame i -> frame i+1; backward flow: frame i+1 -> frame i.
-            var forwardFlow = FlowEstimator.EstimateFlow(frame1, frame2);
-            var backwardFlow = FlowEstimator.EstimateFlow(frame2, frame1);
+            var forwardFlow = FlowEstimator.EstimateFlowOfUnitFrames(frame1, frame2);
+            var backwardFlow = FlowEstimator.EstimateFlowOfUnitFrames(frame2, frame1);
 
             flows.Add((forwardFlow, backwardFlow));
         }
@@ -862,43 +878,18 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
     /// <c>Layers</c> sequentially, which is invalid here: the first layer is SPyNet,
     /// which needs two stacked frames and rejects a single RGB frame. This override runs
     /// the true forward — per-frame feature extraction, flow-guided bidirectional
-    /// propagation, and reconstruction — and records the meaningful stage outputs.
+    /// propagation, and reconstruction — and records the meaningful stage outputs. The
+    /// recorded frames are on the network's 0-1 scale, before they are turned back into pixels.
     /// </summary>
     public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
     {
         if (!_useNativeMode)
             return base.GetNamedLayerActivations(input);
 
+        // The recorded pass is the one Predict runs, on the same normalized frames.
+        using var noGrad = new NoGradScope<T>();
         var activations = new Dictionary<string, Tensor<T>>();
-        int numFrames = input.Shape[0];
-
-        // Shallow feature extraction per frame.
-        var frameFeatures = new List<Tensor<T>>(numFrames);
-        for (int i = 0; i < numFrames; i++)
-        {
-            var feat = FeatExtract.Forward(ExtractFrameTape(input, i));
-            frameFeatures.Add(feat);
-            activations[$"FeatExtract_Frame{i}"] = feat.Clone();
-        }
-
-        // Flow-guided bidirectional propagation.
-        var flows = ComputeFlows(input, numFrames);
-        if (flows.Count > 0)
-            activations["Flow_Forward_0"] = flows[0].forward.Clone();
-
-        var propagated = BidirectionalPropagation(frameFeatures, flows, numFrames);
-        for (int i = 0; i < numFrames; i++)
-            activations[$"Propagated_Frame{i}"] = propagated[i].Clone();
-
-        // Per-frame reconstruction output.
-        for (int i = 0; i < numFrames; i++)
-        {
-            var feat = propagated[i];
-            foreach (var block in _residualBlocks)
-                feat = block.Forward(feat);
-            activations[$"Output_Frame{i}"] = Upsample(feat, ExtractFrameTape(input, i)).Clone();
-        }
-
+        EnhanceNormalized(PreprocessFrames(input), activations);
         return activations;
     }
 
@@ -1010,8 +1001,14 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
     public override Tensor<T> Upscale(Tensor<T> lowResFrames)
     {
         if (lowResFrames is null) throw new ArgumentNullException(nameof(lowResFrames));
-        return PostprocessOutput(EnhanceVideo(PreprocessFrames(lowResFrames)));
+        return EnhanceVideo(lowResFrames);
     }
+
+    /// <summary>Frames are pixels on the 0-255 scale; the network divides them by 255.</summary>
+    public override AiDotNet.NeuralNetworks.Layers.LayerInputDomain GetInputDomain(int[]? inputShape) => VideoPixelInputDomain.Value;
+
+    /// <summary>The output frames come back on the same 0-255 scale.</summary>
+    public override AiDotNet.NeuralNetworks.Layers.LayerInputDomain GetOutputDomain(int[]? outputShape) => VideoPixelInputDomain.Value;
 
     /// <inheritdoc/>
     protected override Tensor<T> PreprocessFrames(Tensor<T> rawFrames)

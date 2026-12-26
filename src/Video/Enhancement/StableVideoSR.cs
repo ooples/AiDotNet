@@ -249,12 +249,7 @@ public partial class StableVideoSR<T> : VideoSuperResolutionBase<T>
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        ThrowIfDisposed();
-        if (IsOnnxMode) return RunOnnxInference(input);
-        EnsureFlowContract();
-        return _diffusionCore is not null
-            ? UpscaleNative(input, null, null)
-            : Forward(input);
+        return Upscale(input);
     }
 
     private void EnsureFlowContract()
@@ -272,13 +267,11 @@ public partial class StableVideoSR<T> : VideoSuperResolutionBase<T>
         SetTrainingMode(true);
         try
         {
-            var normalizedInput = PreprocessFrames(input);
-            var normalizedExpected = PreprocessFrames(expected);
             if (_diffusionCore is not null)
                 _diffusionCore.TrainConditioned(
-                    normalizedInput, normalizedExpected, _options.Prompt, _options.NoiseLevel);
+                    PreprocessFrames(input), PreprocessFrames(expected), _options.Prompt, _options.NoiseLevel);
             else
-                TrainWithTape(normalizedInput, normalizedExpected, _optimizer);
+                TrainWithTape(input, expected, _optimizer);
         }
         finally
         {
@@ -289,17 +282,29 @@ public partial class StableVideoSR<T> : VideoSuperResolutionBase<T>
     }
 
     /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => base.ForwardForTraining(PreprocessFrames(input));
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
+
+    /// <inheritdoc />
     public override Vector<T> GetParameterGradients()
     {
         if (_diffusionCore is not null)
             return _diffusionCore.GetLastTrainingParameterGradients();
         return base.GetParameterGradients();
     }
-    /// <inheritdoc />
-    protected override Tensor<T> PreprocessFrames(Tensor<T> rawFrames) => NormalizeFrames(rawFrames);
+    /// <summary>Frames are pixels on the 0-255 scale; the network sees them in [-1, 1], as the released pipeline does.</summary>
+    public override AiDotNet.NeuralNetworks.Layers.LayerInputDomain GetInputDomain(int[]? inputShape) => VideoPixelInputDomain.Value;
+
+    /// <summary>The output frames come back on the same 0-255 scale.</summary>
+    public override AiDotNet.NeuralNetworks.Layers.LayerInputDomain GetOutputDomain(int[]? outputShape) => VideoPixelInputDomain.Value;
 
     /// <inheritdoc />
-    protected override Tensor<T> PostprocessOutput(Tensor<T> modelOutput) => DenormalizeFrames(modelOutput);
+    protected override Tensor<T> PreprocessFrames(Tensor<T> rawFrames) => ToSignedFrames(rawFrames);
+
+    /// <inheritdoc />
+    protected override Tensor<T> PostprocessOutput(Tensor<T> modelOutput) => FromSignedFrames(modelOutput);
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()

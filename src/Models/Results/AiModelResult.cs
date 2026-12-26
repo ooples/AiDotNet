@@ -6566,6 +6566,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
                 // Reset transient runtime state (will be reinitialized lazily)
                 JitCompiledFunction = null;
+                _compiledPredictor?.Dispose();
                 _compiledPredictor = null;
                 _loadedProgram = LoadCompiledProgram(CompiledProgram);
                 _inferenceOptimizer = null;
@@ -8479,6 +8480,13 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             using (var engine = System.Threading.Interlocked.Exchange(ref _modelEngine, null))
             using (engine?.Enter())
             {
+                // Before the models: its plans read their parameters.
+                lock (_compiledPredictorGate)
+                {
+                    owned.Insert(0, _compiledPredictor);
+                    _compiledPredictor = null;
+                    _loadedProgram = null;
+                }
                 AiDotNet.Helpers.DisposeOnceGuard.DisposeAll(owned, nameof(AiModelResult<T, TInput, TOutput>));
             }
             return;
@@ -8506,6 +8514,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             lock (_inferenceOptimizationLock)
             {
                 if (_inferenceOptimizedNeuralModel is null || ReferenceEquals(_inferenceOptimizedNeuralModel, Model)) return;
+                _compiledPredictor?.Dispose();
                 _compiledPredictor = null;
                 _inferenceOptimizer = null;
                 ReleaseInferenceOptimizedModel();
