@@ -282,6 +282,12 @@ public partial class RealViformer<T> : VideoSuperResolutionBase<T>, ITrainingObj
             UseAMSGrad = false,
         });
 
+    /// <inheritdoc />
+    // A network of caller-supplied layers has no training objectives of its own, so it takes the base step, which must
+    // use the supplied optimizer or the options' rate too.
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer
+        => _usingCustomLayers ? BuildPaperOptimizer() : base.TrainingOptimizer;
+
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> BuildPaperOptimizer()
         => _optimizer ??= PaperOptimizerFactory.VerifyHandBuilt(this, ReleaseAdam(_options.LearningRate), "reconstruction");
 

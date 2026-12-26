@@ -82,12 +82,15 @@ public class SpeechModelsSavedByOlderReleaseTests
 
     private sealed class FailingProDiff(CountingAdam optimizer) : ProDiff<double>(SmallArchitecture(), SmallOptions(), optimizer)
     {
+        /// <summary>Rejects the next read, which is the file's: a rollback then reads the model's own copy with the same method.</summary>
         public bool Reject { get; set; } = true;
 
         protected override void DeserializeNetworkSpecificData(BinaryReader reader)
         {
             base.DeserializeNetworkSpecificData(reader);
-            if (Reject) throw new InvalidDataException("Injected failure after layer restoration.");
+            if (!Reject) return;
+            Reject = false;
+            throw new InvalidDataException("Injected failure after layer restoration.");
         }
     }
 
@@ -116,7 +119,7 @@ public class SpeechModelsSavedByOlderReleaseTests
             for (int i = 0; i < layers.Length; i++) Assert.Same(layers[i], model.Layers[i]);
             Assert.Equal(before, model.GetParameters().ToArray());
 
-            model.Reject = false;
+            Assert.False(model.Reject);
             model.LoadModel(path);
             Assert.Equal(ProDiffRecipe.Paper, options.Recipe);
             Assert.Equal(resets + 1, optimizer.Resets);

@@ -422,6 +422,32 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
     }
 
+    /// <summary>Tells the optimizer that steps the model how much of the streamed run is left to train.</summary>
+    /// <param name="stepsLeft">The updates left, or 0 when that is not known.</param>
+    /// <param name="epochsLeft">The epochs left, a partly done one included, or 0 when that is not known.</param>
+    private void BeginStreamingRun(long stepsLeft, long epochsLeft)
+    {
+        // A distillation step hands the network its optimizer, so the network does not know it.
+        if (_knowledgeDistillationOptions is null && _model is IOwnTrainingSetup<T> network)
+            network.BeginTrainingRun(stepsLeft, epochsLeft);
+        else
+            (_optimizer as Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>)?.BeginTrainingRun(stepsLeft, epochsLeft);
+    }
+
+    /// <summary>
+    /// Keeps the rate from falling further in a streamed run whose number of updates turned out not to be known. Call it
+    /// before each update until it returns true.
+    /// </summary>
+    private bool HoldStreamingRate()
+    {
+        if (_knowledgeDistillationOptions is null && _model is NeuralNetworks.NeuralNetworkBase<T> network)
+            return network.HoldRateInsteadOfDecaying();
+        if (_knowledgeDistillationOptions is null && _model is IOwnTrainingSetup<T> own)
+            return (own.ResolveTrainingOptimizer() as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)
+                ?.HoldRateInsteadOfDecaying() ?? true;
+        return (_optimizer as Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>)?.HoldRateInsteadOfDecaying() ?? true;
+    }
+
     /// <summary>
     /// Ends a streamed epoch, so a scheduler stepping per epoch advances: on the optimizer that steps a neural network,
     /// or on the configured one for a model the streaming loop updates itself.

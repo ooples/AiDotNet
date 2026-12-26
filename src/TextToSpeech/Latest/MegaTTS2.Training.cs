@@ -345,7 +345,8 @@ public partial class MegaTTS2<T>
                 LearningRateScheduler = scheduler,
                 SchedulerStepMode = SchedulerStepMode.StepPerBatch,
             };
-            return PaperOptimizerFactory.VerifyHandBuilt(this, new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, options), component);
+            return PaperOptimizerFactory.VerifyHandBuilt(this, new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
+                PaperOptimizerFactory.ApplyCoupledWeightDecay<T, Tensor<T>, Tensor<T>, AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>>(options, o.WeightDecay)), component);
         }
         return turn switch
         {
