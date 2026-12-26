@@ -152,11 +152,23 @@ internal static class WassersteinCriticStep<T>
         Tensor<T> fake,
         Func<Tensor<T>, Tensor<T>> criticForward,
         Random random)
+        => GradientPenalty(engine, real, fake, criticForward,
+            CompiledStepRandom<T>.Uniform(new[] { Math.Max(1, real.Shape[0]), 1 }, random));
+
+    /// <summary>
+    /// The penalty at interpolation weights the caller drew, <c>[batch, 1]</c>: a step that takes them as data replays the
+    /// same draws whether or not it is compiled.
+    /// </summary>
+    internal static Tensor<T> GradientPenalty(
+        IEngine engine,
+        Tensor<T> real,
+        Tensor<T> fake,
+        Func<Tensor<T>, Tensor<T>> criticForward,
+        Tensor<T> epsilon)
     {
         int batchSize = Math.Max(1, real.Shape[0]);
         int elementsPerSample = Math.Max(1, real.Length / batchSize);
 
-        var epsilon = CompiledStepRandom<T>.Uniform(new[] { batchSize, 1 }, random);
         var epsilonBroadcast = engine.TensorTile(epsilon, new[] { 1, elementsPerSample });
         var realRows = engine.Reshape(real, new[] { batchSize, elementsPerSample });
         var fakeRows = engine.Reshape(fake, new[] { batchSize, elementsPerSample });

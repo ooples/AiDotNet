@@ -528,8 +528,8 @@ public partial class SpeechEmotionRecognizer<T> : AudioClassifierBase<T>, IEmoti
     /// <para>
     /// Reshaping goes through <c>Engine</c> so the operation is recorded on the autodiff tape:
     /// a bare <c>tensor.Reshape</c> here would sever gradient flow for every training invariant.
-    /// Rank-4 input (already batched) passes through untouched; a rank-3 <c>[C,H,W]</c> input gets
-    /// the batch axis it is missing.
+    /// Rank-4 input passes through untouched; a rank-3 input is one <c>[numFrames, numMels]</c> spectrogram per
+    /// recording and gets the channel axis it is missing.
     /// </para>
     /// </remarks>
     private Tensor<T> AddChannelAxisIfNeeded(Tensor<T> input)
@@ -540,10 +540,18 @@ public partial class SpeechEmotionRecognizer<T> : AudioClassifierBase<T>, IEmoti
             return Engine.Reshape(input, new[] { 1, 1, input.Shape[0], input.Shape[1] });
 
         if (rank == 3)
-            return Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1], input.Shape[2] });
+            return Engine.Reshape(input, new[] { input.Shape[0], 1, input.Shape[1], input.Shape[2] });
 
         return input;
     }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Trains on the normalized mel spectrogram the prediction is made from, not on the samples. As in prediction, a
+    /// ready-made spectrogram (rank 3 or 4) is used as it is.
+    /// </remarks>
+    protected override Tensor<T> PrepareInputForTraining(Tensor<T> input)
+        => AddChannelAxisIfNeeded(input.Rank >= 3 ? input : PreprocessAudio(input));
 
     /// <inheritdoc/>
     protected override Tensor<T> Forward(Tensor<T> input)
@@ -808,7 +816,7 @@ public partial class SpeechEmotionRecognizer<T> : AudioClassifierBase<T>, IEmoti
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        // Pre-extracted mel-spectrogram tensors ([B, C, H, W] or [C, H, W]) match ForwardForTraining:
+        // Ready-made mel spectrograms ([B, C, H, W], or [recordings, frames, mels]) are what training runs on too:
         // run the network directly and apply softmax along the class axis without re-extracting mel features
         // as if the input were a raw 1D waveform.
         if (input.Rank >= 3)

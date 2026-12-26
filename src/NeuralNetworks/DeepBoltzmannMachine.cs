@@ -541,11 +541,18 @@ public partial class DeepBoltzmannMachine<T> : VectorModelLayoutBase<T>
     }
 
     /// <summary>
-    /// Adapts the first layer weights and biases when actual input size differs from architecture.
+    /// Adapts the first layer weights and biases when actual input size differs from architecture and nothing used them yet.
     /// </summary>
+    /// <exception cref="Exceptions.TensorShapeMismatchException">The weights are in use and are for another width.</exception>
     private void AdaptInputWeights(int actualInputSize)
     {
         int oldInputSize = _layerSizes[0];
+        if (_connectionsInUse)
+        {
+            throw new Exceptions.TensorShapeMismatchException(new[] { oldInputSize }, new[] { actualInputSize },
+                nameof(DeepBoltzmannMachine<T>), "visible units of a network whose weights are in use");
+        }
+
         int hiddenSize = _layerWeights[0].Shape[1];
 
         // Resize first weight matrix
@@ -664,6 +671,7 @@ public partial class DeepBoltzmannMachine<T> : VectorModelLayoutBase<T>
             hidden = ActivationFunction(withBias);
         }
 
+        _connectionsInUse = true;
         return hidden;
     }
 
@@ -695,6 +703,16 @@ public partial class DeepBoltzmannMachine<T> : VectorModelLayoutBase<T>
 
         return visible;
     }
+
+    /// <inheritdoc />
+    private protected override void OnDeserialized()
+    {
+        base.OnDeserialized();
+        _connectionsInUse = true;
+    }
+
+    // Whether the connections between the units have answered an input or were loaded; then no input width may change them.
+    private bool _connectionsInUse;
 
     /// <summary>
     /// Applies the activation function to a tensor.

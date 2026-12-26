@@ -190,8 +190,9 @@ internal sealed class ParameterAverage<T>
     private void Split(IReadOnlyList<Tensor<T>> parameters)
     {
         if (_restored is not { } flat) return;
-        _restored = null;
+        // Weights a loaded model has not built yet: the average waits for them.
         if (parameters.Sum(p => p.Length) != flat.Length) return;
+        _restored = null;
         _average = new List<T[]>(parameters.Count);
         var flatValues = flat.ToArray();
         int offset = 0;
@@ -210,6 +211,7 @@ internal sealed class ParameterAverage<T>
         if (_average is null || _average.Count != parameters.Count)
         {
             _average = parameters.Select(p => p.ToArray()).ToList();
+            _restored = null;
             return;
         }
         for (int k = 0; k < parameters.Count; k++)

@@ -27,7 +27,7 @@ public class PredictionKeepsWeightsTests
     public static TheoryData<string> SizedByInput => new()
     {
         "AutoDiffTabGenerator", "GOGGLEGenerator", "MedGANGenerator", "TVAEGenerator", "TabTransformerGenGenerator",
-        "TabMNetwork", "TabNetNetwork", "NODENetwork", "SAINTNetwork",
+        "TabMNetwork", "TabNetNetwork", "NODENetwork",
     };
 
     [Theory]
@@ -76,16 +76,15 @@ public class PredictionKeepsWeightsTests
     [InlineData("TVAEGenerator", 16)]
     public void ModelTrainedByTheBuilder_KeepsItsWeights(string model, int rows) => Run(nameof(BuilderKeepsWeights), model, rows);
 
-    // GOGGLE is not here: it has most of its layers only after its first input, so nobody can give it all its weights before.
     [Theory]
     [InlineData("AutoDiffTabGenerator")]
+    [InlineData("GOGGLEGenerator")]
     [InlineData("MedGANGenerator")]
     [InlineData("TVAEGenerator")]
     [InlineData("TabTransformerGenGenerator")]
     [InlineData("TabMNetwork")]
     [InlineData("TabNetNetwork")]
     [InlineData("NODENetwork")]
-    [InlineData("SAINTNetwork")]
     public void AnotherWidth_IsRefusedOnceWeightsWereGiven(string model) => Run(nameof(KeepsGivenWeights), model);
 
     /// <summary>

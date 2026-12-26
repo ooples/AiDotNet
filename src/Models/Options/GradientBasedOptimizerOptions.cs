@@ -295,8 +295,8 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
     }
 
     /// <summary>
-    /// A configuration clone assigns <see cref="Regularization"/> through its setter, which would mark even the untouched
-    /// default as chosen; the clone takes whether it was chosen from its source instead.
+    /// A configuration clone assigns <see cref="Regularization"/> and <see cref="LossFunction"/> through their setters,
+    /// which would mark even the untouched defaults as chosen; the clone takes whether they were chosen from its source.
     /// </summary>
     private protected override void CompleteConfigurationCopy(object source)
     {
@@ -304,6 +304,7 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
         if (source is GradientBasedOptimizerOptions<T, TInput, TOutput> other)
         {
             RegularizationExplicitlySet = other.RegularizationExplicitlySet;
+            LossFunctionExplicitlySet = other.LossFunctionExplicitlySet;
             CopyParameterGroupSettingsFrom(other);
         }
     }

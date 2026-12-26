@@ -331,8 +331,9 @@ public class CompiledTapeTrainingStepTests
     {
         // Force initialization by doing a dry-run forward
         var dummy = CreateRandomTensor(new[] { 1, 4 }, 99);
-        foreach (var l in src) l.Forward(dummy);
-        foreach (var l in dst) l.Forward(dummy);
+        // Each layer's input is the output before it: another width would size it for an input it never gets.
+        src.Aggregate(dummy, (x, l) => l.Forward(x));
+        dst.Aggregate(dummy, (x, l) => l.Forward(x));
 
         for (int i = 0; i < src.Count; i++)
         {

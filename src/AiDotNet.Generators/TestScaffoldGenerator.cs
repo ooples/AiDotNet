@@ -7963,6 +7963,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
                     "NumLabels = 9, MaxSequenceLength = 8, LearningRate = 5e-5, DropoutRate = 0.0 }))";
             }
+            else if (model.ClassName == "SAINT" && model.TypeParameterCount == 1)
+            {
+                // Attention between rows reads all 51 tokens of a row at once: 65 million weights at the published token width
+                // of 32. The paper goes down to 8 for wide tables (appendix C). The published dropout of 0.8 makes the loss of
+                // a single step a draw, so the loss checks run without it; SAINTNetwork's fixture keeps it.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputSize: 50, outputSize: 1), " +
+                    "new AiDotNet.Models.Options.SAINTOptions<double> { NumFeatures = 50, EmbeddingDimension = 8, DropoutRate = 0.0 })";
+            }
             else if (model.ClassName == "TabPFNNetwork" && model.TypeParameterCount == 1)
             {
                 // TabPFN's 1e-4 (Hollmann et al., ICLR 2023) drives the loss to a ~1e-4 floor within
@@ -18583,7 +18594,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 16 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 4 };");
             }
-            else if (model.ClassName is "TabPFNNetwork" or "AutoIntNetwork" or "FTTransformerNetwork" or "GANDALFNetwork")
+            else if (model.ClassName is "TabPFNNetwork" or "AutoIntNetwork" or "FTTransformerNetwork" or "GANDALFNetwork" or "SAINTNetwork")
             {
                 // They read [rows, columns], not a bare feature vector, and refuse any column count but their own ten.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 10 };");

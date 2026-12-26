@@ -1,5 +1,7 @@
 using System.Linq;
+using System.Reflection;
 using AiDotNet.Finance.Trading.Agents;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
 using Xunit;
@@ -69,6 +71,40 @@ public sealed class FinancialDqnOptionTests
         }
 
         return true;
+    }
+
+    /// <summary>The count of updates ends at the largest int; the targets go on following their interval.</summary>
+    [Theory]
+    [Trait("category", "unit")]
+    [InlineData(FinancialAgentKind.Dqn, "_targetNetwork")]
+    [InlineData(FinancialAgentKind.MarketMaking, "_targetCritic")]
+    public void AfterTheLargestCount_TheTargetsStillFollowTheInterval(FinancialAgentKind kind, string target)
+    {
+        var options = Options(kind, StateSize, kind == Dqn ? ActionSize : 1, seed: 61);
+        options.WarmupSteps = 0;
+        options.BatchSize = 4;
+        options.LearningRate = 0.01;
+        options.TargetUpdateFrequency = 3;
+        using var agent = Create(kind, options);
+        for (int i = 0; i < 8; i++)
+        {
+            var action = kind == Dqn ? OneHot(ActionSize, i % ActionSize) : new Vector<double>(new[] { i % 2 == 0 ? 0.5 : -0.5 });
+            agent.StoreExperience(State(StateSize, i), action, 0.1 * i, State(StateSize, i + 1), done: false);
+        }
+
+        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        var network = (INeuralNetwork<double>)agent.GetType().GetField(target, hidden)!.GetValue(agent)!;
+        agent.GetType().GetField("_updateCount", hidden)!.SetValue(agent, int.MaxValue - 2);
+        var moved = new bool[6];
+        for (int i = 0; i < moved.Length; i++)
+        {
+            double[] before = network.GetParameters().ToArray();
+            agent.Train();
+            moved[i] = !before.SequenceEqual(network.GetParameters().ToArray());
+        }
+
+        // int.MaxValue - 1 is a multiple of 3.
+        Assert.Equal(new[] { true, false, false, true, false, false }, moved);
     }
 
     [Fact]

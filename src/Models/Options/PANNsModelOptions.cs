@@ -31,6 +31,8 @@ public class PANNsModelOptions : AudioNeuralNetworkOptions
     {
         if (other is null) throw new ArgumentNullException(nameof(other));
         // Inherited properties — base classes don't expose a copy ctor.
+        MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         Seed = other.Seed;
         SampleRate = other.SampleRate;
         StftWindowSize = other.StftWindowSize;
