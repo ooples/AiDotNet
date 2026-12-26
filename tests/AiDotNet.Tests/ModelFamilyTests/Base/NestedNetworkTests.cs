@@ -23,6 +23,9 @@ internal interface INestedNetworkFixture : IAsyncLifetime
 
     object CreateFixtureModel();
 
+    /// <summary>An input the fixture's model takes.</summary>
+    object CreateFixtureInput();
+
     double[] Answer(object model);
 }
 
@@ -31,6 +34,8 @@ public abstract partial class NeuralNetworkModelTestBase<T> : INestedNetworkFixt
     Type INestedNetworkFixture.NumericType => typeof(T);
 
     object INestedNetworkFixture.CreateFixtureModel() => CreateNetwork();
+
+    object INestedNetworkFixture.CreateFixtureInput() => CreateRandomTensor(EffectiveInputShape, ModelTestHelpers.CreateSeededRandom());
 
     double[] INestedNetworkFixture.Answer(object model)
     {
@@ -47,6 +52,8 @@ public abstract partial class DiffusionModelTestBase<TNum> : INestedNetworkFixtu
 
     object INestedNetworkFixture.CreateFixtureModel() => CreateModel();
 
+    object INestedNetworkFixture.CreateFixtureInput() => CreateRandomTensor(InputShape, ModelTestHelpers.CreateSeededRandom());
+
     double[] INestedNetworkFixture.Answer(object model)
         => PredictModel((IDiffusionModel<TNum>)model, CreateRandomTensor(InputShape, ModelTestHelpers.CreateSeededRandom())).ToArray()
             .Select(value => Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
@@ -57,6 +64,8 @@ public abstract partial class SelfSupervisedLearningMethodTestBase : INestedNetw
     Type INestedNetworkFixture.NumericType => typeof(double);
 
     object INestedNetworkFixture.CreateFixtureModel() => CreateMethod();
+
+    object INestedNetworkFixture.CreateFixtureInput() => Batch(CreateMethod(), seed: 3);
 
     double[] INestedNetworkFixture.Answer(object model)
     {
@@ -252,7 +261,7 @@ public class NestedNetworkTests
         => Unwrap(() => typeof(NestedNetworkTests).GetMethod(method, BindingFlags.Static | BindingFlags.NonPublic)!
             .MakeGenericMethod(numeric).Invoke(null, arguments)!);
 
-    private static object Unwrap(Func<object> call)
+    internal static object Unwrap(Func<object> call)
     {
         try
         {
