@@ -71,6 +71,40 @@ internal sealed class CompiledNeuralPredictor<T>
         internal Tensor<T>? StagedInput;
         internal T[]? TracedValues;
         internal volatile bool Confirmed;
+
+        // For a plan the reversed input could not check (the model refuses it): the positions at which one input that was
+        // compared with the network differed from the traced one. Positions compared in different inputs are not joined:
+        // the plan may hold a value that depends on several of them together.
+        internal bool[]? CheckedPositions;
+        internal bool ProbeRefused;
+
+        /// <summary>Whether <paramref name="input"/> differs from the traced input only where one compared input did too.</summary>
+        internal bool Covers(Tensor<T> input)
+        {
+            if (CheckedPositions is not { } seen || TracedValues is not { } traced || input.Length != traced.Length) return false;
+            var current = input.Contiguous().AsSpan();
+            for (int i = 0; i < traced.Length; i++)
+                if (!seen[i] && !EqualityComparer<T>.Default.Equals(traced[i], current[i])) return false;
+            return true;
+        }
+
+        /// <summary>Records that the plan agreed with the network on <paramref name="input"/>.</summary>
+        /// <returns>Whether this input differs from the traced one at every position.</returns>
+        internal bool MarkChecked(Tensor<T> input)
+        {
+            if (TracedValues is not { } traced || input.Length != traced.Length) return false;
+            var differs = new bool[traced.Length];
+            var current = input.Contiguous().AsSpan();
+            int count = 0;
+            for (int i = 0; i < traced.Length; i++)
+            {
+                differs[i] = !EqualityComparer<T>.Default.Equals(traced[i], current[i]);
+                if (differs[i]) count++;
+            }
+
+            if (CheckedPositions is null || count > CheckedPositions.Count(position => position)) CheckedPositions = differs;
+            return count == traced.Length;
+        }
     }
 
     private sealed class ParameterMutationStamp
@@ -185,6 +219,17 @@ internal sealed class CompiledNeuralPredictor<T>
         {
             return null;
         }
+    }
+
+    /// <summary>How many answers came from a compiled program or plan; one that was refused for its answer does not count.</summary>
+    internal int CompiledPredictionCount => System.Threading.Volatile.Read(ref _compiledPredictions);
+
+    private int _compiledPredictions;
+
+    private Tensor<T>[] Compiled(Tensor<T> answer)
+    {
+        System.Threading.Interlocked.Increment(ref _compiledPredictions);
+        return new[] { answer };
     }
 
     /// <summary>Predicts through the best available tier.</summary>
@@ -311,13 +356,18 @@ internal sealed class CompiledNeuralPredictor<T>
             {
                 using var noGrad = new NoGradScope<T>();
                 if (!package.TryExecuteCompiled(AiDotNetEngine.Current, new[] { input }, out output)) return false;
-                if (_programConfirmed || (_programTracedValues is { } traced && IsTracedOrReversed(input, traced))) return true;
+                if (_programConfirmed || (_programTracedValues is { } traced && IsTracedOrReversed(input, traced)))
+                {
+                    System.Threading.Interlocked.Increment(ref _compiledPredictions);
+                    return true;
+                }
 
                 var reference = CaptureCompatiblePredict(_model, input);
                 if (Agrees(output[0], reference))
                 {
                     _programConfirmed = true;
                     _programTracedValues = null;
+                    System.Threading.Interlocked.Increment(ref _compiledPredictions);
                     return true;
                 }
 
@@ -386,11 +436,13 @@ internal sealed class CompiledNeuralPredictor<T>
             try
             {
                 using var noGrad = new NoGradScope<T>();
-                return borrowedFn(package, AiDotNetEngine.Current, new[] { input }, t =>
+                bool answered = borrowedFn(package, AiDotNetEngine.Current, new[] { input }, t =>
                 {
                     consumerEntered = true;
                     consumer(t);
                 });
+                if (answered) System.Threading.Interlocked.Increment(ref _compiledPredictions);
+                return answered;
             }
             catch (ArgumentException) when (!consumerEntered)
             {
@@ -736,7 +788,7 @@ internal sealed class CompiledNeuralPredictor<T>
                 if (stability.IsVerified)
                 {
                     if (slot.Confirmed || (slot.TracedValues is { } traced && IsTracedOrReversed(input, traced)))
-                        return new[] { ClonePlanOutput(plan.Execute()) };
+                        return Compiled(ClonePlanOutput(plan.Execute()));
 
                     var answer = ClonePlanOutput(plan.Execute());
                     var expected = CaptureCompatiblePredict(_model, input);
@@ -744,7 +796,7 @@ internal sealed class CompiledNeuralPredictor<T>
                     {
                         slot.Confirmed = true;
                         slot.TracedValues = null;
-                        return new[] { answer };
+                        return Compiled(answer);
                     }
 
                     if (stability.TryMarkPermanentlyDisabled())
@@ -757,9 +809,11 @@ internal sealed class CompiledNeuralPredictor<T>
                     return new[] { expected };
                 }
 
-                if (TryCreateReversedProbe(input, out var probe))
+                if (slot.Covers(input)) return Compiled(ClonePlanOutput(plan.Execute()));
+
+                Tensor<T>? probeReference = null;
+                if (!slot.ProbeRefused && TryCreateReversedProbe(input, out var probe) && !(slot.ProbeRefused = !TryPredictProbe(probe, out probeReference)))
                 {
-                    var probeReference = CaptureCompatiblePredict(_model, probe);
                     AiDotNetEngine.Current.TensorCopy(probe, staged);
                     var probeReplayed = plan.Execute();
                     double probeDiscrepancy = MaxAbsoluteDifference(probeReplayed, probeReference);
@@ -768,7 +822,7 @@ internal sealed class CompiledNeuralPredictor<T>
                         slot.TracedValues = input.Contiguous().AsSpan().ToArray();
                         stability.MarkVerified();
                         AiDotNetEngine.Current.TensorCopy(input.Contiguous(), staged);
-                        return new[] { ClonePlanOutput(plan.Execute()) };
+                        return Compiled(ClonePlanOutput(plan.Execute()));
                     }
                     if (stability.TryMarkPermanentlyDisabled())
                     {
@@ -782,15 +836,24 @@ internal sealed class CompiledNeuralPredictor<T>
 
                 var reference = CaptureCompatiblePredict(_model, input);
                 // At the traced input a broken plan and a correct one agree, so wait for an input that differs.
-                if (!stability.RecordAndCheckDiffers(input)) return new[] { reference };
+                if (!stability.RecordAndCheckDiffers(input))
+                {
+                    slot.TracedValues ??= input.Contiguous().AsSpan().ToArray();
+                    return new[] { reference };
+                }
 
                 replayed = ClonePlanOutput(plan.Execute());
                 double discrepancy = MaxAbsoluteDifference(replayed, reference);
                 if (discrepancy <= ValueStabilityTolerance)
                 {
-                    slot.Confirmed = true;
-                    stability.MarkVerified();
-                    return new[] { replayed };
+                    if (slot.MarkChecked(input))
+                    {
+                        slot.Confirmed = true;
+                        slot.TracedValues = null;
+                        slot.CheckedPositions = null;
+                        stability.MarkVerified();
+                    }
+                    return Compiled(replayed);
                 }
                 if (stability.TryMarkPermanentlyDisabled())
                 {
@@ -962,6 +1025,22 @@ internal sealed class CompiledNeuralPredictor<T>
 
             return _graphDerivedStamp is not { } graphStamp
                 || (AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheSettings.IsEnabled && graphStamp.IsCurrent());
+        }
+    }
+
+    // Reversed values need not be an input the model accepts: in rows of a token id and a box, a coordinate lands in the
+    // id's place. The plan is then checked on the next input that differs.
+    private bool TryPredictProbe(Tensor<T> probe, out Tensor<T> reference)
+    {
+        try
+        {
+            reference = CaptureCompatiblePredict(_model, probe);
+            return true;
+        }
+        catch (AiDotNet.NeuralNetworks.InputContractViolationException)
+        {
+            reference = probe;
+            return false;
         }
     }
 

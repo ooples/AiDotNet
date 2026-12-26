@@ -240,6 +240,90 @@ public sealed class BestEpochScoreTests
     }
 
 
+    /// <summary>The loss of a step that a line search only tried was averaged into the epoch's training loss.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task ALineSearch_ReportsTheLossOfTheBatchAndNotOfItsTrials()
+    {
+        await Task.Yield();
+        var (x, _) = Labelled(indices: true, noise: 0.5);
+        var y = new Tensor<float>(new[] { Rows, 1 });
+        for (int r = 0; r < Rows; r++) y[r, 0] = 0.5f * x[r, 0] - 0.3f * x[r, 1] + 0.1f;
+        var loss = new MeanSquaredErrorLoss<float>();
+        using var network = Linear(1, NeuralNetworkTaskType.Regression, loss);
+        network.Predict(x);
+        float before = network.EvaluateHeldOutLoss(x, y, loss);
+        var optimizer = new AiDotNet.Optimizers.BFGSOptimizer<float, Tensor<float>, Tensor<float>>(network,
+            new BFGSOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                MaxIterations = 1,
+                FitnessCalculator = new RSquaredFitnessCalculator<float, Tensor<float>, Tensor<float>>(),
+            });
+        var reported = new List<float>();
+        optimizer.SetEpochProgressCallback((_, value) => { reported.Add(value); return true; });
+
+        optimizer.Optimize(Splits(x, y));
+
+        Assert.Equal(before, Assert.Single(reported), 5);
+    }
+
+    private sealed class ObservedHalfAdam()
+        : AiDotNet.Optimizers.AdamOptimizer<Half, Tensor<Half>, Tensor<Half>>(null, new AdamOptimizerOptions<Half, Tensor<Half>, Tensor<Half>>())
+    {
+        public void ObserveBatch(NeuralNetwork<Half> network, Half loss)
+        {
+            long before = RecordedLosses(network);
+            network.SetLastLossFromStepper(loss);
+            ObserveBatchLoss(network, before);
+        }
+
+        public void EndEpoch() => ObserveEpoch(0, default);
+    }
+
+    /// <summary>
+    /// The batch losses were added up in the model's own type. Two losses of 40000 pass Half's largest value, 65504, so the
+    /// epoch's loss was infinite although their mean fits.
+    /// </summary>
+    [Fact]
+    public void EpochLoss_InHalf_IsTheMeanWhenTheSumDoesNotFit()
+    {
+        var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<Half>();
+        using var network = new NeuralNetwork<Half>(
+            new NeuralNetworkArchitecture<Half>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: Classes, outputSize: 1,
+                layers: new List<ILayer<Half>> { new DenseLayer<Half>(1, activationFunction: new IdentityActivation<Half>()) }),
+            lossFunction: new MeanSquaredErrorLoss<Half>());
+        var optimizer = new ObservedHalfAdam();
+        var reported = new List<Half>();
+        optimizer.SetEpochProgressCallback((_, value) => { reported.Add(value); return true; });
+
+        optimizer.ObserveBatch(network, ops.FromDouble(40000));
+        optimizer.ObserveBatch(network, ops.FromDouble(40000));
+        optimizer.EndEpoch();
+
+        Assert.Equal(40000.0, ops.ToDouble(Assert.Single(reported)));
+    }
+
+    /// <summary>The squared distance of class labels was reported as the loss, so that taking class 100 for 0 looked like divergence.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DistancesOfClassLabels_AreNoLoss(bool labels)
+    {
+        var actual = new Vector<float>(new[] { 0f, 1f, 100f });
+        var predicted = new Vector<float>(new[] { 100f, 1f, 100f });
+        var stats = new DataSetStats<float, Tensor<float>, Tensor<float>>
+        {
+            ErrorStats = new AiDotNet.Statistics.ErrorStats<float>(new ErrorStatsInputs<float>
+                { Actual = actual, Predicted = predicted, FeatureCount = 1, PredictionType = PredictionType.Regression }),
+            PredictionStats = new AiDotNet.Statistics.PredictionStats<float>(new PredictionStatsInputs<float>
+                { Actual = actual, Predicted = predicted, NumberOfParameters = 1, ConfidenceLevel = 0.95, LearningCurveSteps = 2, PredictionType = PredictionType.Regression }),
+            IsDataProvided = true,
+            HoldsClassLabels = labels,
+        };
+
+        Assert.Equal(!labels, Adam.TryErrorOf(stats, out float error));
+        Assert.Equal(labels ? 0f : 10000f / 3f, error, 1);
+    }
+
     /// <summary>One linear layer that gives a score per class.</summary>
     private static NeuralNetwork<float> Linear(int outputs, NeuralNetworkTaskType task, ILossFunction<float> loss, Adam? own = null)
         => new(
@@ -761,6 +845,210 @@ public sealed class BestEpochScoreTests
         Assert.Equal(1, result.ReturnedEpoch);
         Assert.Same(before, optimizer.GetOptions().FitnessCalculator);
     }
+
+    /// <summary>The share of rows whose highest class score is that of the label.</summary>
+    private sealed class HighestScoreAccuracy()
+        : FitnessCalculatorBase<float, Tensor<float>, Tensor<float>>(isHigherScoreBetter: true)
+    {
+        public int Calls { get; private set; }
+
+        protected override float GetFitnessScore(DataSetStats<float, Tensor<float>, Tensor<float>> dataSet)
+        {
+            Calls++;
+            return ShareOfRightLabels(dataSet.Predicted, dataSet.Actual);
+        }
+    }
+
+    private static float ShareOfRightLabels(Tensor<float> scores, Tensor<float> labels)
+    {
+        int rows = scores.Shape[0];
+        int right = Enumerable.Range(0, rows).Count(
+            r => Enumerable.Range(0, Classes).OrderByDescending(c => scores[r, c]).First() == (int)labels[r]);
+        return (float)right / rows;
+    }
+
+    /// <summary>Rows around one point per class, with room between the classes.</summary>
+    private static (Tensor<float> X, Tensor<float> Y) Clusters(int rows, int seed)
+    {
+        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed);
+        var x = new Tensor<float>(new[] { rows, Classes });
+        var y = new Tensor<float>(new[] { rows });
+        for (int r = 0; r < rows; r++)
+        {
+            int label = random.Next(Classes);
+            y[r] = label;
+            for (int c = 0; c < Classes; c++) x[r, c] = (float)(0.8 * (random.NextDouble() - 0.5)) + (c == label ? 1f : 0f);
+        }
+
+        return (x, y);
+    }
+
+    /// <summary>
+    /// A small classifier with a configured optimizer came back nearly untrained: its epochs were judged by R-squared, a
+    /// calculator given to the builder was ignored, and callbacks read the score as the loss.
+    /// </summary>
+    [Theory(Timeout = 300000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASmallClassifier_Learns_HonoursTheCalculator_AndReportsItsLoss(bool choosesCalculator)
+    {
+        var loss = new CrossEntropyWithLogitsLoss<float>();
+        var network = new NeuralNetwork<float>(
+            new NeuralNetworkArchitecture<float>(
+                InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification, inputSize: Classes, outputSize: Classes,
+                layers: new List<ILayer<float>>
+                {
+                    new DenseLayer<float>(16, activationFunction: new ReLUActivation<float>()),
+                    new DenseLayer<float>(Classes, activationFunction: new IdentityActivation<float>()),
+                }) { RandomSeed = 5 },
+            lossFunction: loss);
+        var (x, y) = Clusters(600, seed: 5);
+        var calculator = new HighestScoreAccuracy();
+        var seen = new List<TrainingProgress<float>>();
+        IAiModelBuilder<float, Tensor<float>, Tensor<float>> builder = new Builder()
+            .ConfigureTrainingCallback(progress => { seen.Add(progress); return true; });
+        // The optimizer keeps its default settings.
+        builder = builder.ConfigureModel(network).ConfigureOptimizer(new Adam(null, new AdamOptions()));
+        if (choosesCalculator) builder = builder.ConfigureFitnessCalculator(calculator);
+
+        var result = await builder.ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+
+        // It learned: rows it never saw get the right label.
+        var (newX, newY) = Clusters(300, seed: 6);
+        Assert.InRange(ShareOfRightLabels(result.Predict(newX), newY), 0.95f, 1f);
+
+        // The returned epoch is the best by the validation loss, or by the calculator.
+        string judgedBy = choosesCalculator ? "score" : "validation_loss";
+        float[] judged = seen.Select(progress => progress.Metrics[judgedBy]).ToArray();
+        Assert.Equal(1 + Array.IndexOf(judged, choosesCalculator ? judged.Max() : judged.Min()), result.ReturnedEpoch);
+        if (choosesCalculator)
+        {
+            Assert.True(calculator.Calls >= seen.Count, $"{calculator.Calls} calls in {seen.Count} epochs");
+            Assert.All(judged, score => Assert.InRange(score, 0f, 1f));
+        }
+
+        // The reported loss is the cross-entropy: that of guessing at first, and that of the returned model at its epoch.
+        Assert.All(seen, progress => Assert.Null(progress.NoLossReason));
+        Assert.InRange(seen[0].Loss, 0.5f, 2.5f);
+        int returned = result.ReturnedEpoch ?? throw new InvalidOperationException("No epoch was returned.");
+        var scores = result.Predict(x);
+        double expected = Enumerable.Range(0, x.Shape[0]).Average(r =>
+            Math.Log(Enumerable.Range(0, Classes).Sum(c => Math.Exp(scores[r, c]))) - scores[r, (int)y[r]]);
+        Assert.InRange(seen[returned - 1].Loss, 0.7 * expected, 1.5 * expected);
+    }
+
+    /// <summary>
+    /// Accuracy often stays the same for some epochs while the loss falls. One such epoch ended the training, whatever the
+    /// patience was.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(1)]
+    [InlineData(4)]
+    public async Task AFlatScore_StopsTrainingOnlyAfterThePatience(int patience)
+    {
+        var (x, y) = Clusters(120, seed: 5);
+        int epochs = 0;
+        var result = await new Builder()
+            .ConfigureTrainingCallback(_ => { epochs++; return true; })
+            .ConfigureModel(Linear(Classes, NeuralNetworkTaskType.MultiClassClassification, new CrossEntropyWithLogitsLoss<float>()))
+            .ConfigureOptimizer(new Adam(null, new AdamOptions { MaxIterations = 20, EarlyStoppingPatience = patience }))
+            .ConfigureFitnessCalculator(new SameScore())
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+
+        Assert.Equal(1 + patience, epochs);
+        Assert.Equal(1, result.ReturnedEpoch);
+    }
+
+    private sealed class SameScore() : FitnessCalculatorBase<float, Tensor<float>, Tensor<float>>(isHigherScoreBetter: true)
+    {
+        protected override float GetFitnessScore(DataSetStats<float, Tensor<float>, Tensor<float>> dataSet) => 0.5f;
+    }
+
+    /// <summary>
+    /// A genetic search that only compares scores has no loss. A callback that stops on a loss that is not finite must still
+    /// let it finish, so the loss it sees is the finite score, with the reason beside it.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task ASearchWithoutALoss_DoesNotLookDivergedToACallback()
+    {
+        const int generations = 3;
+        var (x, _) = Labelled(indices: true, noise: 0.5);
+        var y = new Tensor<float>(new[] { Rows, 1 });
+        for (int r = 0; r < Rows; r++) y[r, 0] = 0.5f * x[r, 0] - 0.3f * x[r, 1] + 0.1f;
+        var network = Linear(1, NeuralNetworkTaskType.Regression, new MeanSquaredErrorLoss<float>());
+        network.Predict(x);
+        var search = new AiDotNet.Optimizers.GeneticAlgorithmOptimizer<float, Tensor<float>, Tensor<float>>(
+            network, new GeneticAlgorithmOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                MaxGenerations = generations, MaxGenerationsWithoutImprovement = generations, PopulationSize = 10, Seed = 5,
+            });
+        var seen = new List<TrainingProgress<float>>();
+
+        await new Builder()
+            .ConfigureTrainingCallback(progress =>
+            {
+                seen.Add(progress);
+                return !float.IsNaN(progress.Loss) && !float.IsInfinity(progress.Loss);
+            })
+            .ConfigureModel(network).ConfigureOptimizer(search)
+            .ConfigureFitnessCalculator(new RSquaredFitnessCalculator<float, Tensor<float>, Tensor<float>>())
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+
+        Assert.Equal(generations, seen.Count);
+        Assert.All(seen, progress =>
+        {
+            Assert.Contains("measures no loss", progress.NoLossReason ?? string.Empty);
+            Assert.Equal(progress.Metrics["score"], progress.Loss);
+            Assert.False(progress.Metrics.ContainsKey("loss"));
+        });
+    }
+
+    /// <summary>
+    /// A callback read the fitness calculator's score as the loss. The score here falls below zero and gets worse, while the
+    /// loss of the training batches is positive and falls. The optimizer's own loss sends training down the other path.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task ACallback_GetsTheTrainingLoss_AndTheScoreAsAMetric(bool choosesCalculator, bool optimizersLoss)
+    {
+        const int epochs = 6;
+        var options = new AdamOptions
+        {
+            InitialLearningRate = 0.05, MaxIterations = epochs, BatchSize = 7, UseAdaptiveLearningRate = false,
+            UseEarlyStopping = false, Tolerance = 0.0,
+        };
+        if (optimizersLoss) options.LossFunction = new CrossEntropyWithLogitsLoss<float>();
+        var (x, y) = Labelled(indices: true, noise: 0.1);
+        var seen = new List<TrainingProgress<float>>();
+        IAiModelBuilder<float, Tensor<float>, Tensor<float>> builder = new Builder()
+            .ConfigureTrainingCallback(progress => { seen.Add(progress); return true; });
+        builder = builder.ConfigureModel(Classifier()).ConfigureOptimizer(new Adam(null, options));
+        if (choosesCalculator) builder = builder.ConfigureFitnessCalculator(new CountingCalculator());
+
+        await builder.ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+
+        Assert.Equal(epochs, seen.Count);
+        Assert.All(seen, progress =>
+        {
+            Assert.Null(progress.NoLossReason);
+            Assert.True(progress.Loss > 0f, $"The loss of epoch {progress.Epoch} was {progress.Loss}.");
+            Assert.Equal(progress.Loss, progress.Metrics["loss"]);
+        });
+        Assert.True(seen[epochs - 1].Loss < seen[0].Loss, $"The loss went from {seen[0].Loss} to {seen[epochs - 1].Loss}.");
+        if (choosesCalculator)
+        {
+            Assert.All(seen, progress => Assert.True(progress.Metrics["score"] < 0f));
+            Assert.True(seen[epochs - 1].Metrics["score"] < seen[0].Metrics["score"]);
+        }
+        else
+        {
+            Assert.All(seen, progress => Assert.True(progress.Metrics["validation_loss"] > 0f));
+            Assert.All(seen, progress => Assert.NotEqual(progress.Loss, progress.Metrics["validation_loss"]));
+        }
+    }
 }
 
 /// <summary>Builds of tabular models: what a search leaves in the builder, and ensembles that train on shared columns.</summary>
@@ -804,6 +1092,43 @@ public class TabularBuildTests
             Assert.NotNull(result.HyperparameterOptimizationResult?.BestTrial);
             Assert.Null(view.ConfiguredOptimizer);
         }
+    }
+
+    /// <summary>
+    /// Trials of a classifier were compared by the squared difference of class labels, so that taking class 9 for class 0
+    /// counted 81 times as much as taking 1 for 0. The labels have nothing to do with the inputs, so there are errors.
+    /// </summary>
+    [Theory(Timeout = 300000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASearch_JudgesAClassifierByItsWrongLabels_UnlessACalculatorIsChosen(bool choosesCalculator)
+    {
+        const int rows = 200;
+        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(11);
+        var x = new Matrix<double>(rows, 2);
+        var y = new Vector<double>(rows);
+        for (int i = 0; i < rows; i++)
+        {
+            (x[i, 0], x[i, 1]) = (random.NextDouble(), random.NextDouble());
+            y[i] = random.Next(3) switch { 0 => 0.0, 1 => 1.0, _ => 9.0 };
+        }
+
+        var space = new HyperparameterSearchSpace();
+        space.AddCategorical("max_iterations", 2, 3);
+        var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
+        builder.ConfigureHyperparameterOptimizer(
+            new GridSearchOptimizer<double, Matrix<double>, Vector<double>>(maximize: false), space, 2);
+        if (choosesCalculator)
+            builder.ConfigureFitnessCalculator(new MeanSquaredErrorFitnessCalculator<double, Matrix<double>, Vector<double>>());
+
+        var result = await builder
+            .ConfigureModel(new RandomForestClassifier<double>(new RandomForestClassifierOptions<double> { Seed = 7 }))
+            .ConfigureDataLoader(new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(x, y))
+            .BuildAsync();
+
+        var best = result.HyperparameterOptimizationResult?.BestTrial ?? throw new InvalidOperationException("No trial finished.");
+        if (choosesCalculator) Assert.True(best.ObjectiveValue > 1.0, $"The squared error was {best.ObjectiveValue}.");
+        else Assert.InRange(best.ObjectiveValue, 0.01, 1.0);
     }
 
     /// <summary>The ensembles that train their member trees on shared columns, with their default options and a seed.</summary>
@@ -854,5 +1179,64 @@ public class TabularBuildTests
         Assert.True(first.Distinct().Count() > 1, "The model learned nothing.");
         Assert.All(first, value => Assert.False(double.IsNaN(value)));
         if (seed is not null) Assert.Equal(first, await Predictions());
+    }
+
+    /// <summary>
+    /// The model's own epoch loop threw on the token, so the model trained so far was lost.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task ACancelledForecaster_ReturnsTheModelTrainedSoFar()
+    {
+        var x = new Matrix<double>(96, 8);
+        var y = new Vector<double>(96);
+        for (int i = 0; i < 96; i++)
+        {
+            for (int lag = 0; lag < 8; lag++) x[i, lag] = Math.Sin(0.3 * (i + lag));
+            y[i] = Math.Sin(0.3 * (i + 8));
+        }
+
+        using var source = new System.Threading.CancellationTokenSource();
+        int epochs = 0;
+        var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new AiDotNet.TimeSeries.DLinearModel<double>(new DLinearOptions<double>
+            {
+                LookbackWindow = 8, MovingAverageKernel = 3, Epochs = 1000, Seed = 42,
+            }))
+            .ConfigureTrainingCallback(_ =>
+            {
+                if (++epochs == 3) source.Cancel();
+                return true;
+            })
+            .BuildAsync(x, y, source.Token);
+
+        Assert.Equal(3, epochs);
+        Assert.True(result.EarlyStopTriggered);
+        Assert.Contains("cancellation requested", result.StopReason ?? string.Empty, StringComparison.Ordinal);
+        Assert.All(result.Predict(x).ToArray(), value => Assert.False(double.IsNaN(value) || double.IsInfinity(value)));
+    }
+
+    /// <summary>
+    /// Before the first epoch is done there is no trained model to return.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task AForecasterCancelledInItsFirstEpoch_Throws()
+    {
+        var x = new Matrix<double>(40, 4);
+        var y = new Vector<double>(40);
+        for (int i = 0; i < 40; i++) y[i] = x[i, i % 4] = Math.Sin(i);
+        using var source = new System.Threading.CancellationTokenSource();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new CancelledBeforeItsFirstEpoch(source)).BuildAsync(x, y, source.Token));
+    }
+
+    private sealed class CancelledBeforeItsFirstEpoch(System.Threading.CancellationTokenSource source)
+        : AiDotNet.TimeSeries.DLinearModel<double>(new DLinearOptions<double> { LookbackWindow = 4, MovingAverageKernel = 3, Epochs = 5 })
+    {
+        protected override void TrainCore(Matrix<double> x, Vector<double> y)
+        {
+            source.Cancel();
+            base.TrainCore(x, y);
+        }
     }
 }
