@@ -1,3 +1,5 @@
+using AiDotNet.OnlineLearning;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -24,8 +26,15 @@ namespace AiDotNet.Models.Options;
 /// - You want interpretable models (feature importance = weight magnitude)
 /// </para>
 /// </remarks>
-public class LinearClassifierOptions<T> : ClassifierOptions<T>
+public class LinearClassifierOptions<T> : ClassifierOptions<T>, AiDotNet.Models.ISavedOptionsUpgrade
 {
+    /// <inheritdoc/>
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        // Files from before the schedule was an option were trained with a constant rate.
+        if (!savedNames.Contains(nameof(LearningRateSchedule))) LearningRateSchedule = LearningRateSchedule.Constant;
+    }
+
     /// <summary>
     /// Gets or sets the learning rate for gradient-based optimization.
     /// </summary>
@@ -38,6 +47,10 @@ public class LinearClassifierOptions<T> : ClassifierOptions<T>
     /// - Too high: Training may oscillate or diverge
     /// - Too low: Training will be slow to converge
     /// </para>
+    /// <para>
+    /// <b>It has no effect on <c>SGDClassifier</c> unless you also set <see cref="LearningRateSchedule"/></b> to another value
+    /// than Optimal, its default, for example to Constant. scikit-learn's eta0 behaves the same.
+    /// </para>
     /// </remarks>
     public double LearningRate
     {
@@ -47,6 +60,8 @@ public class LinearClassifierOptions<T> : ClassifierOptions<T>
 
     // A classifier's own default counts only while nobody has set the value.
     private double? _learningRate;
+    private LearningRateSchedule? _learningRateSchedule;
+    private LearningRateSchedule _defaultLearningRateSchedule = LearningRateSchedule.Constant;
     private double _defaultLearningRate = 0.01;
     private LinearPenalty? _penalty;
     private LinearPenalty _defaultPenalty = LinearPenalty.L2;
@@ -54,11 +69,35 @@ public class LinearClassifierOptions<T> : ClassifierOptions<T>
     private double _defaultTolerance = 1e-3;
 
     /// <summary>Sets what the settings are while nobody has set them.</summary>
-    internal void UseDefaults(double learningRate, LinearPenalty penalty, double tolerance)
+    internal void UseDefaults(double learningRate, LinearPenalty penalty, double tolerance,
+        LearningRateSchedule schedule = LearningRateSchedule.Constant)
     {
+        _defaultLearningRateSchedule = schedule;
         _defaultLearningRate = learningRate;
         _defaultPenalty = penalty;
         _defaultTolerance = tolerance;
+    }
+
+    /// <summary>
+    /// Gets or sets how <c>SGDClassifier</c> changes its learning rate during training. The other linear classifiers don't
+    /// read it.
+    /// </summary>
+    /// <value>
+    /// Default is Optimal for <c>SGDClassifier</c>, as in scikit-learn (learning_rate="optimal").
+    /// </value>
+    /// <remarks>
+    /// <para>
+    /// Optimal is 1 / (alpha (t0 + t)) after t samples, with 1 / (alpha t0) = alpha^(-1/4) for the first one (L. Bottou,
+    /// "Stochastic Gradient Descent Tricks", 2012). <b><see cref="Alpha"/> sets the rate, and <see cref="LearningRate"/> has
+    /// no effect.</b> With every other schedule training starts at <see cref="LearningRate"/>.
+    /// </para>
+    /// <para><b>For Beginners:</b> Optimal starts with large steps and makes them smaller by itself, so there is no
+    /// learning rate to choose. To choose one yourself, set this to Constant and set <see cref="LearningRate"/>.</para>
+    /// </remarks>
+    public LearningRateSchedule LearningRateSchedule
+    {
+        get => _learningRateSchedule ?? _defaultLearningRateSchedule;
+        set => _learningRateSchedule = value;
     }
 
     /// <summary>

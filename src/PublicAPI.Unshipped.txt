@@ -36369,3 +36369,6 @@ AiDotNet.NER.Options.BiaffineNEROptions.FfnnDepth.get -> int
 AiDotNet.NER.Options.BiaffineNEROptions.FfnnDepth.set -> void
 AiDotNet.Data.Vision.ImageFolderDatasetOptions.Layout.get -> AiDotNet.Data.Vision.Benchmarks.ImageTensorLayout
 AiDotNet.Data.Vision.ImageFolderDatasetOptions.Layout.set -> void
+AiDotNet.Models.Options.LinearClassifierOptions<T>.LearningRateSchedule.get -> AiDotNet.OnlineLearning.LearningRateSchedule
+AiDotNet.Models.Options.LinearClassifierOptions<T>.LearningRateSchedule.set -> void
+AiDotNet.OnlineLearning.LearningRateSchedule.Optimal = 4 -> AiDotNet.OnlineLearning.LearningRateSchedule

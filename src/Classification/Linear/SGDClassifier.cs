@@ -1,6 +1,7 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
+using AiDotNet.OnlineLearning;
 
 namespace AiDotNet.Classification.Linear;
 
@@ -71,6 +72,8 @@ public class SGDClassifier<T> : LinearClassifierBase<T>
         IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
         : base(options, regularization)
     {
+        // scikit-learn's SGDClassifier: learning_rate="optimal", penalty="l2", tol=1e-3.
+        Options.UseDefaults(0.01, LinearPenalty.L2, 1e-3, LearningRateSchedule.Optimal);
     }
 
     /// <summary>
@@ -115,7 +118,18 @@ public class SGDClassifier<T> : LinearClassifierBase<T>
         }
 
         BeginPenalizedFit();
-        T learningRate = NumOps.FromDouble(Options.LearningRate);
+        bool optimal = Options.LearningRateSchedule == LearningRateSchedule.Optimal;
+        if (optimal && !(Options.Alpha > 0.0))
+        {
+            throw new InvalidOperationException(
+                "SGDClassifier's Optimal learning rate schedule needs an Alpha above 0. Set Alpha, or set " +
+                "LearningRateSchedule to Constant and choose a LearningRate.");
+        }
+
+        // scikit-learn (_sgd_fast.pyx): the first rate is typw / max(1, dloss(1, -typw)) with typw = alpha^(-1/4). The
+        // derivative is negative there for every loss, so the first rate is typw.
+        double firstSample = optimal ? 1.0 / (Math.Pow(Options.Alpha, -0.25) * Options.Alpha) : 0.0;
+        long samples = 0;
         T alpha = NumOps.FromDouble(Options.Alpha);
         T prevLoss = NumOps.MaxValue;
         T tolerance = NumOps.FromDouble(Options.Tolerance);
@@ -134,6 +148,7 @@ public class SGDClassifier<T> : LinearClassifierBase<T>
             {
                 // Penalty and data step per sample, in scikit-learn's order: the objective is
                 // alpha (l1_ratio ||w||_1 + (1 - l1_ratio) / 2 ||w||^2) + mean loss.
+                T learningRate = NextRate(optimal, firstSample, samples++);
                 if (!KeepsEarlierStopping) objective += PenaltyTerm();
                 T loss = SgdStep(GetSample(x, i), yBinary[i], learningRate, alpha, ref objective);
                 sampleLosses[sampleCount++] = loss;
@@ -241,6 +256,11 @@ public class SGDClassifier<T> : LinearClassifierBase<T>
                 break;
         }
     }
+
+    private T NextRate(bool optimal, double firstSample, long samples)
+        => NumOps.FromDouble(optimal
+            ? 1.0 / (Options.Alpha * (firstSample + samples))
+            : OnlineLearningModelBase<T>.ScheduledRate(Options.LearningRateSchedule, Options.LearningRate, samples));
 
     /// <summary>
     /// One SGD step on a single sample, in scikit-learn's order: the loss gradient at the current weights, the L2

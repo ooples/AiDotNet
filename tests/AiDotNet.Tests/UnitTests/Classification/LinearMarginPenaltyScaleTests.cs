@@ -3,6 +3,7 @@ using AiDotNet.Classification.Linear;
 using AiDotNet.Classification.SVM;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
+using AiDotNet.OnlineLearning;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -125,6 +126,7 @@ public class LinearMarginPenaltyScaleTests
             Penalty = penalty,
             Alpha = 0.05,
             L1Ratio = l1Ratio,
+            LearningRateSchedule = LearningRateSchedule.Constant,
             LearningRate = 0.01,
             MaxIterations = 20,
             Tolerance = double.NegativeInfinity, // tol=None
@@ -141,6 +143,99 @@ public class LinearMarginPenaltyScaleTests
 
         Assert.True(Math.Abs(intercept - expectedIntercept) < 1e-8,
             $"{loss}/{penalty} intercept = {intercept:R}, scikit-learn gives {expectedIntercept:R}");
+    }
+
+    /// <summary>
+    /// The Optimal schedule and the default stopping rule, step for step: scikit-learn 1.10's
+    /// SGDClassifier(loss, penalty, alpha=0.01, shuffle=False), which stops after the number of epochs behind each row.
+    /// </summary>
+    public static TheoryData<LinearLoss, LinearPenalty, double[], double> OptimalReferences => new()
+    {
+        { LinearLoss.Hinge, LinearPenalty.L2, new[] { 2.1030596964454036, 1.2054274999428314, 0.11903011173858173, 0.02403301616170818 }, -0.0715716686155891 }, // 27 epochs
+        { LinearLoss.Hinge, LinearPenalty.L1, new[] { 2.5255734083115295, 1.4046866359490406, 0.0, 0.0 }, 0.02435307624883675 }, // 16 epochs
+        { LinearLoss.Hinge, LinearPenalty.ElasticNet, new[] { 2.1645790024883973, 1.279600006302667, 0.11597950514548414, 0.0 }, 0.022293533388241932 }, // 19 epochs
+        { LinearLoss.Hinge, LinearPenalty.None, new[] { 4.690040669381318, 2.6044132583323494, -0.007837150605217709, 0.2996500771123601 }, 0.15151264254777833 }, // 49 epochs
+        { LinearLoss.Log, LinearPenalty.L2, new[] { 2.5632381360503267, 1.459751943661273, 0.084204002169227, 0.10941895297073828 }, 0.03431530285812448 }, // 14 epochs
+        { LinearLoss.Log, LinearPenalty.L1, new[] { 3.271752516057356, 1.7919950641837197, 0.0, 0.059130764582717224 }, 0.07399519452848491 }, // 10 epochs
+        { LinearLoss.Log, LinearPenalty.ElasticNet, new[] { 2.623234202060725, 1.4816202486360088, 0.049552472432809413, 0.1003179835197736 }, 0.03312824444975357 }, // 13 epochs
+        { LinearLoss.Log, LinearPenalty.None, new[] { 4.955290659116623, 2.778331744843536, 0.0012278077433473403, 0.2761949272843707 }, 0.19218871665631668 }, // 18 epochs
+        { LinearLoss.ModifiedHuber, LinearPenalty.L2, new[] { 1.3135964973284915, 0.696594481448739, 0.05980457011435393, 0.016866381978260972 }, 0.06085763239354501 }, // 35 epochs
+        { LinearLoss.ModifiedHuber, LinearPenalty.ElasticNet, new[] { 1.2945922296792225, 0.6685243272523339, 0.0, 0.008895834535646454 }, 0.05387638930691639 }, // 32 epochs
+        { LinearLoss.Perceptron, LinearPenalty.L2, new[] { 0.2075188791600087, 0.05195276215228885, -0.010042377484437776, 0.00369777347475349 }, 0.03407708048124962 }, // 18 epochs
+        { LinearLoss.Perceptron, LinearPenalty.ElasticNet, new[] { 0.11164338450386323, 0.0030090520134470073, 0.0, 0.0 }, 0.04449521288714786 }, // 16 epochs
+    };
+
+    [Theory]
+    [Trait("category", "unit")]
+    [MemberData(nameof(OptimalReferences))]
+    public void SgdClassifier_OptimalSchedule_MatchesScikitLearnStepForStep(
+        LinearLoss loss, LinearPenalty penalty, double[] expectedWeights, double expectedIntercept)
+        => AssertFit(new SGDClassifier<double>(new LinearClassifierOptions<double>
+        {
+            Loss = loss, Penalty = penalty, Alpha = 0.01, Shuffle = false,
+        }), expectedWeights, expectedIntercept);
+
+    /// <summary>scikit-learn 1.10's SGDClassifier(shuffle=False) and Perceptron(shuffle=False).</summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void OnlyShuffleSet_EverythingElseIsScikitLearnsDefault()
+    {
+        var options = new LinearClassifierOptions<double> { Shuffle = false };
+        AssertFit(new SGDClassifier<double>(options),
+            new[] { 10.125857777053161, 2.408615234395303, 0.04633351641385018, -0.8096298814334157 }, 0.50216644);
+        AssertFit(new PerceptronClassifier<double>(new LinearClassifierOptions<double> { Shuffle = false }),
+            new[] { 8.404446596601716, 1.2909146729140748, 0.6707716400959858, -0.11068196974400835 }, 0.0);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void SgdClassifier_LearningRateCountsOnlyWithoutTheOptimalSchedule()
+    {
+        var (x, y) = SparseData();
+        double[] Weights(double rate, LearningRateSchedule? schedule)
+        {
+            var options = new LinearClassifierOptions<double> { LearningRate = rate, Shuffle = false };
+            if (schedule is { } chosen) options.LearningRateSchedule = chosen;
+            var model = new SGDClassifier<double>(options);
+            model.Train(x, y);
+            return Coefficients(model.DecisionFunctionBatch, 4).Weights;
+        }
+
+        Assert.Equal(Weights(0.01, null), Weights(0.1, null));
+        Assert.Equal(Weights(0.01, null), Weights(0.01, LearningRateSchedule.Optimal));
+        foreach (var schedule in new[] { LearningRateSchedule.Constant, LearningRateSchedule.InverseScaling })
+        {
+            Assert.NotEqual(Weights(0.01, schedule), Weights(0.1, schedule));
+        }
+
+        Assert.NotEqual(Weights(0.01, LearningRateSchedule.Constant), Weights(0.01, LearningRateSchedule.InverseScaling));
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void OptimalSchedule_WithoutAlphaOrOnline_IsRefused()
+    {
+        var (x, y) = SparseData();
+        var error = Assert.Throws<InvalidOperationException>(
+            () => new SGDClassifier<double>(new LinearClassifierOptions<double> { Alpha = 0.0 }).Train(x, y));
+        Assert.Contains("Alpha", error.Message);
+        Assert.Throws<ArgumentException>(
+            () => new OnlineSGDClassifier<double>(0.01, LearningRateSchedule.Optimal));
+    }
+
+    private static void AssertFit(LinearClassifierBase<double> model, double[] expectedWeights, double expectedIntercept)
+    {
+        var (x, y) = SparseData();
+        model.Train(x, y);
+        var (weights, intercept) = Coefficients(model.DecisionFunctionBatch, 4);
+        for (int j = 0; j < 4; j++)
+        {
+            Assert.True(Math.Abs(weights[j] - expectedWeights[j]) < 1e-7,
+                $"w[{j}] = {weights[j]:R}, scikit-learn gives {expectedWeights[j]:R}");
+        }
+
+        Assert.True(Math.Abs(intercept - expectedIntercept) < 1e-7,
+            $"intercept = {intercept:R}, scikit-learn gives {expectedIntercept:R}");
     }
 
     /// <summary>

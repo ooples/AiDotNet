@@ -250,6 +250,12 @@ public abstract partial class OnlineLearningModelBase<T> : IRecordsUsedSeed, IOn
         double initialLearningRate = 0.01,
         LearningRateSchedule learningRateSchedule = LearningRateSchedule.InverseScaling)
     {
+        if (learningRateSchedule == LearningRateSchedule.Optimal)
+        {
+            throw new ArgumentException("Only SGDClassifier has the Optimal schedule. Choose another one for online learning.",
+                nameof(learningRateSchedule));
+        }
+
         InitialLearningRate = initialLearningRate;
         LearningRateScheduleType = learningRateSchedule;
         _defaultLossFunction = new MeanSquaredErrorLoss<T>();
@@ -323,23 +329,24 @@ public abstract partial class OnlineLearningModelBase<T> : IRecordsUsedSeed, IOn
     /// </remarks>
     public virtual T GetLearningRate()
     {
-        double effectiveRate = LearningRateScheduleType switch
+        return NumOps.FromDouble(Math.Max(ScheduledRate(LearningRateScheduleType, InitialLearningRate, SampleCount), 1e-10));
+    }
+
+    /// <summary>The learning rate after a number of samples, for every schedule that depends on nothing else.</summary>
+    internal static double ScheduledRate(LearningRateSchedule schedule, double initialRate, long samples)
+        => schedule switch
         {
-            LearningRateSchedule.Constant => InitialLearningRate,
-            LearningRateSchedule.InverseScaling => InitialLearningRate / (1.0 + 0.0001 * SampleCount),
-            LearningRateSchedule.Exponential => InitialLearningRate * Math.Pow(0.9999, SampleCount),
+            LearningRateSchedule.InverseScaling => initialRate / (1.0 + 0.0001 * samples),
+            LearningRateSchedule.Exponential => initialRate * Math.Pow(0.9999, samples),
             // The truncation here is DELIBERATE and is what makes this a step decay:
             // the rate halves once per 10,000 samples and is flat between steps.
             // Written as an explicit integer division so it reads as intent rather
             // than as the accidental int/int that a reviewer (and CodeQL) sees. Using
             // 10000.0 would silently turn this into a smooth exponential decay and
             // change every schedule that selects StepDecay.
-            LearningRateSchedule.StepDecay => InitialLearningRate * Math.Pow(0.5, Math.Floor(SampleCount / 10000.0)),
-            _ => InitialLearningRate
+            LearningRateSchedule.StepDecay => initialRate * Math.Pow(0.5, Math.Floor(samples / 10000.0)),
+            _ => initialRate
         };
-
-        return NumOps.FromDouble(Math.Max(effectiveRate, 1e-10));
-    }
 
     #endregion
 
@@ -756,5 +763,11 @@ public enum LearningRateSchedule
     /// <summary>
     /// Learning rate drops by half every N samples.
     /// </summary>
-    StepDecay
+    StepDecay,
+
+    /// <summary>
+    /// scikit-learn's "optimal" schedule, 1 / (alpha (t0 + t)), for <c>SGDClassifier</c> only. The strength of the penalty,
+    /// alpha, sets the rate, so a learning rate has no effect.
+    /// </summary>
+    Optimal
 }
