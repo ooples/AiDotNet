@@ -1283,6 +1283,23 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Restore-ArtifactFolders self-test failed' }
           ./tools/TestImpact/Invoke-GitHubApiWithRetry.ps1 -SelfTest
           if ($LASTEXITCODE -ne 0) { throw 'GitHub API retry self-test failed' }
+          # These three take about two thirds of the step when run in turn, and on a busy self-hosted runner that passed the
+          # step's limit (run 51967301074). They run beside the rest, each in its own process because they set environment
+          # variables, and are judged at the end. They start after the transport self-tests, whose curl limits are one second.
+          $longProofs = @(
+            @{ Script = './tools/TestImpact/Test-TestImpactEndToEnd.ps1'; Failure = 'Test-impact end-to-end proof failed' }
+            @{ Script = './tools/ModelDone/Test-CompareKnownProblems.ps1'; Failure = 'Known-problem list proof failed' }
+            @{ Script = './tools/ModelDone/Test-UpdateModelRecords.ps1'; Failure = 'Model record proof failed' }
+          )
+          foreach ($proof in $longProofs) {
+            $proof.Job = Start-ThreadJob -ThrottleLimit 3 -ArgumentList $PWD.Path, $proof.Script -ScriptBlock {
+              param($directory, $script)
+              Set-Location -LiteralPath $directory
+              $clock = [Diagnostics.Stopwatch]::StartNew()
+              $output = @(& pwsh -NoProfile -File $script 2>&1 | ForEach-Object { [string] $_ })
+              [pscustomobject]@{ Exit = $LASTEXITCODE; Seconds = [int] $clock.Elapsed.TotalSeconds; Output = $output }
+            }
+          }
           # #2131: the cancellation reporter only ever runs on a cancelled run, so its three
           # arms (a build failure, an eviction by a newer run, and neither) are proved here.
           ./tools/TestImpact/Report-CancelledRun.ps1 -SelfTest
@@ -1301,14 +1318,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Test-level selection pass-through proof failed' }
           ./tools/TestImpact/Test-SelectAffectedTestsInertPaths.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Test-level selection inert-path proof failed' }
-          ./tools/TestImpact/Test-TestImpactEndToEnd.ps1
-          if ($LASTEXITCODE -ne 0) { throw 'Test-impact end-to-end proof failed' }
           ./tools/TestImpact/Test-CiGateModes.ps1
           if ($LASTEXITCODE -ne 0) { throw 'CI Gate mode proof failed' }
-          ./tools/ModelDone/Test-CompareKnownProblems.ps1
-          if ($LASTEXITCODE -ne 0) { throw 'Known-problem list proof failed' }
-          ./tools/ModelDone/Test-UpdateModelRecords.ps1
-          if ($LASTEXITCODE -ne 0) { throw 'Model record proof failed' }
           ./tools/TestImpact/Test-CiWorkloads.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Workload partition proof failed' }
           ./tools/TestImpact/Test-CiPolicyImpact.ps1
@@ -1330,6 +1341,14 @@ jobs:
           # runs in the aggregate analysis job, and only while the variable is report or on.
           ./tools/TestImpact/Test-ShardPacking.ps1 -RulesOnly
           if ($LASTEXITCODE -ne 0) { throw 'Shard packing rules proof failed' }
+          $failedProofs = @(foreach ($proof in $longProofs) {
+            $result = Receive-Job -Job $proof.Job -Wait
+            Write-Host "$($proof.Script): exit $($result.Exit) after $($result.Seconds) s"
+            $result.Output | Write-Host
+            # No result at all counts as a failure too.
+            if ($null -eq $result -or $result.Exit -ne 0) { $proof.Failure }
+          })
+          if ($failedProofs.Count -gt 0) { throw ($failedProofs -join '; ') }
 
       - name: Select
         id: select
