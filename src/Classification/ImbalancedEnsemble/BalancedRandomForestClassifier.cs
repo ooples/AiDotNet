@@ -160,6 +160,17 @@ public partial class BalancedRandomForestClassifier<T> : ClassifierBase<T>
     /// </summary>
     private Random _random;
 
+    // A file from before every fit started its own stream holds the stream but no seed. Such a model trains on with that
+    // stream, as the version that saved it did.
+    private bool _continuesStream;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("BalancedRandomForestClassifier._continuesStream", () => _continuesStream = true);
+    }
+
     /// <summary>
     /// Whether to use bootstrap sampling (with replacement).
     /// </summary>
@@ -178,7 +189,8 @@ public partial class BalancedRandomForestClassifier<T> : ClassifierBase<T>
     /// <param name="minSamplesSplit">Minimum samples to split. Default is 2.</param>
     /// <param name="minSamplesLeaf">Minimum samples per leaf. Default is 1.</param>
     /// <param name="samplingStrategy">How to sample. Default is "auto".</param>
-    /// <param name="bootstrap">Use bootstrap sampling. Default is true.</param>
+    /// <param name="bootstrap">Whether each tree draws its rows with replacement, as in Chen, Liaw and Breiman (2004) and
+    /// imbalanced-learn (replacement=True). Default is true; false uses every row at most once per tree.</param>
     /// <param name="seed">Random seed for reproducibility.</param>
     /// <remarks>
     /// <para><b>For Beginners:</b> Default parameters work well for most cases. Key tuning:
@@ -242,8 +254,14 @@ public partial class BalancedRandomForestClassifier<T> : ClassifierBase<T>
         }
 
         // Every fit starts its own stream from the seed in the options, so one seed always gives the same model.
-        _random = AiDotNet.Helpers.FitSeed.Start(Options.Seed, out int usedSeed);
-        UsedSeed = usedSeed;
+        // A seed set after loading ends the stream of an older file.
+        _continuesStream &= Options.Seed is null;
+        if (!_continuesStream)
+        {
+            _random = AiDotNet.Helpers.FitSeed.Start(Options.Seed, out int usedSeed);
+            UsedSeed = usedSeed;
+        }
+
 
         NumFeatures = x.Columns;
         ClassLabels = ExtractClassLabels(y);
@@ -306,6 +324,20 @@ public partial class BalancedRandomForestClassifier<T> : ClassifierBase<T>
 
         foreach (var (classIdx, samples) in classSamples)
         {
+            if (!_bootstrap)
+            {
+                // Every row at most once: the first draws of a shuffle.
+                int[] rows = samples.ToArray();
+                for (int i = 0; i < samplesPerClass; i++)
+                {
+                    int pick = i + _random.Next(rows.Length - i);
+                    (rows[i], rows[pick]) = (rows[pick], rows[i]);
+                    selected.Add(rows[i]);
+                }
+
+                continue;
+            }
+
             for (int i = 0; i < samplesPerClass; i++)
             {
                 int idx = _random.Next(samples.Count);
@@ -337,6 +369,8 @@ public partial class BalancedRandomForestClassifier<T> : ClassifierBase<T>
     private DecisionTreeNode BuildTree(Tensor<T> x, Vector<T> y, int[] sampleIndices,
         int depth, int maxFeatures)
     {
+        if (!DeepRecursion.HasRoom()) return DeepRecursion.OnNewStack(() => BuildTree(x, y, sampleIndices, depth, maxFeatures));
+
         // Class distribution, majority class (the first wins ties) and class probabilities
         var engine = Engine;
         var sampleClasses = new Tensor<int>(_sampleClasses, new[] { _sampleClasses.Length });
@@ -454,6 +488,12 @@ public partial class BalancedRandomForestClassifier<T> : ClassifierBase<T>
     /// </remarks>
     private void AssignPredictions(DecisionTreeNode node, Tensor<T> x, int[] rows, int[] predicted)
     {
+        if (!DeepRecursion.HasRoom())
+        {
+            DeepRecursion.OnNewStack(() => AssignPredictions(node, x, rows, predicted));
+            return;
+        }
+
         if (rows.Length == 0)
         {
             return;
@@ -531,6 +571,12 @@ public partial class BalancedRandomForestClassifier<T> : ClassifierBase<T>
     /// </remarks>
     private void CountFeatureUsage(DecisionTreeNode node, List<int> splitFeatures)
     {
+        if (!DeepRecursion.HasRoom())
+        {
+            DeepRecursion.OnNewStack(() => CountFeatureUsage(node, splitFeatures));
+            return;
+        }
+
         if (node.LeftChild is null || node.RightChild is null)
         {
             return;

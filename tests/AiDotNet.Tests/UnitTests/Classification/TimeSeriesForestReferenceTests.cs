@@ -124,6 +124,19 @@ public class TimeSeriesForestReferenceTests
         Assert.Equal(fromFlat.PredictSequences(flat).ToArray(), fromCube.PredictSequences(cube).ToArray());
     }
 
+    /// <summary>The paper's 500 trees are the default, but a loaded forest keeps its own number, also when trained again.</summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void A_loaded_forest_keeps_its_number_of_trees()
+    {
+        Assert.Equal(500, new TimeSeriesForestOptions<double>().NumTrees);
+        var saved = new TimeSeriesForestClassifier<double>(new TimeSeriesForestOptions<double> { NumTrees = 3, Seed = 4 });
+        saved.TrainOnSequences(Series(6, 12), new Vector<double>(new[] { 0.0, 1, 0, 1, 0, 1 }));
+        var loaded = new TimeSeriesForestClassifier<double>();
+        loaded.Deserialize(saved.Serialize());
+        Assert.Equal(3, ((TimeSeriesForestOptions<double>)loaded.GetOptions()).NumTrees);
+    }
+
     [Fact]
     [Trait("category", "unit")]
     public void A_midpoint_that_rounds_onto_the_upper_value_still_splits()

@@ -88,11 +88,18 @@ public partial class VisionMamba<T> : Common.SemanticSegmentationBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         VisionMambaOptions? options = null)
-        : base(architecture, optimizer, lossFunction, (options ??= new VisionMambaOptions()).NumClasses)
+        : base(architecture, optimizer, lossFunction, Validated(options ??= new VisionMambaOptions()).NumClasses)
     {
         _options = options; Options = _options;
         ApplyVisionMambaInputFallback(architecture);
         InitializeLayers();
+    }
+
+    // Refuses options this model can't train with, such as a single class, before the layers are built.
+    private static VisionMambaOptions Validated(VisionMambaOptions options)
+    {
+        options.Validate();
+        return options;
     }
 
     /// <summary>Initializes VisionMamba in ONNX (inference-only) mode.</summary>

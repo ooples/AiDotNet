@@ -16,6 +16,11 @@ namespace AiDotNet.NeuralNetworks;
 /// that occurs in very deep networks, enabling the training of networks with many more layers than previously possible.
 /// ResNets were a breakthrough in deep learning that significantly improved performance on image recognition and other tasks.
 /// </para>
+/// <para>
+/// For pictures, <see cref="ResidualNeuralNetworkOptions.NumResidualBlocks"/> is the number of stages: each stage has two
+/// blocks of two 3x3 convolutions, and every stage after the first halves the picture and doubles the channels, so 4 gives
+/// the layout of ResNet-18 (Table 1 of the paper).
+/// </para>
 /// <para><b>For Beginners:</b> A Residual Neural Network is like a highway system for information in a neural network.
 /// 
 /// Think of it like this:
@@ -219,12 +224,14 @@ public partial class ResidualNeuralNetwork<T> : VectorModelLayoutBase<T>
         else
         {
             // Use default layer configuration if no layers are provided
-            Layers.AddRange(LayerHelper<T>.CreateDefaultResNetLayers(Architecture, _options.NumResidualBlocks));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultResNetLayers(Architecture, _options.NumResidualBlocks, blockSize: 2, LossFunction));
         }
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
     // exactly the same enumeration, so this said nothing the base does not already say.
+    private protected override bool PromotesSinglePictures => Architecture.InputType == InputType.ThreeDimensional;
+
     /// <summary>
     /// Makes a prediction using the Residual Neural Network.
     /// </summary>
@@ -260,16 +267,16 @@ public partial class ResidualNeuralNetwork<T> : VectorModelLayoutBase<T>
 
         // CPU path: perform forward pass through all layers sequentially (wrapped in the #1622
         // verify-then-trust compiled gate; no-op unless acceleration is engaged).
-        return Accelerate(input, () =>
+        return ForwardPictures(input, pictures => Accelerate(pictures, () =>
         {
-            var current = input;
+            var current = pictures;
             foreach (var layer in Layers)
             {
                 current = layer.Forward(current);
             }
 
             return current;
-        });
+        }));
     }
 
     /// <summary>

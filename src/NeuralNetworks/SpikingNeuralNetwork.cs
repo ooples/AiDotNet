@@ -384,6 +384,8 @@ public partial class SpikingNeuralNetwork<T> : SequenceModelLayoutBase<T>
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
     // exactly the same enumeration, so this said nothing the base does not already say.
+    private protected override bool PromotesSinglePictures => Architecture.InputType == InputType.ThreeDimensional;
+
     /// <summary>
     /// Makes a prediction using the spiking neural network.
     /// </summary>
@@ -425,10 +427,12 @@ public partial class SpikingNeuralNetwork<T> : SequenceModelLayoutBase<T>
         // One pass is the forward Train evaluates through the tape.
         if (!HasStatefulSpikingLayers())
         {
-            Tensor<T> output = input;
-            foreach (var layer in Layers)
-                output = layer.Forward(output);
-            return output;
+            return ForwardPictures(input, output =>
+            {
+                foreach (var layer in Layers)
+                    output = layer.Forward(output);
+                return output;
+            });
         }
 
         // SpikingLayers handle their own LIF dynamics (membrane, spikes, refractory).
@@ -558,8 +562,10 @@ public partial class SpikingNeuralNetwork<T> : SequenceModelLayoutBase<T>
         // "parameters did not change"). Route the composite topology through
         // TrainWithTape; the legacy loop remains for custom SpikingLayer
         // stacks supplied via Architecture.Layers.
-        if (LastTrainableLayer() == 0)
+        // A picture is flattened before the core, which is then the second layer and still the only one with weights.
+        if (LastTrainableLayer() is var last && (last == 0 || (last == 1 && Layers[0] is FlattenLayer<T>)))
         {
+            if (PromotesSinglePictures) (input, expectedOutput) = NormalizeBatchDim(input, expectedOutput);
             SetTrainingMode(true);
             try
             {

@@ -100,8 +100,8 @@ public class LinearClassifierIntegrationTests
     public async Task Perceptron_Multiclass_MatchesScikitLearnOneVsRest()
     {
         // The perceptron trains one binary perceptron per class for more than two classes, as scikit-learn's
-        // Perceptron does: Perceptron(max_iter=1000, tol=None, shuffle=False) on these rows predicts 0,0,0,2,2,2
-        // (coef [-2,0],[-4,0],[2,0], intercepts 4,0,-9; class 1 never wins).
+        // Perceptron does: Perceptron(max_iter=1000, shuffle=False), with its default tol=1e-3, on these rows predicts
+        // 0,0,2,2,2,2 (coef [-2,0],[-4,0],[5,0], intercepts 4,0,-8; class 1 never wins). scikit-learn 1.10.0.
         // Arrange: 3-class data
         var x = new Matrix<double>(6, 2);
         var y = new Vector<double>(6);
@@ -125,7 +125,7 @@ public class LinearClassifierIntegrationTests
         perceptron.Train(x, y);
         var predicted = perceptron.Predict(x);
 
-        Assert.Equal(new double[] { 0, 0, 0, 2, 2, 2 }, Enumerable.Range(0, predicted.Length).Select(i => predicted[i]).ToArray());
+        Assert.Equal(new double[] { 0, 0, 2, 2, 2, 2 }, Enumerable.Range(0, predicted.Length).Select(i => predicted[i]).ToArray());
     }
 
     [Fact(Timeout = 120000)]
@@ -354,6 +354,7 @@ public class LinearClassifierIntegrationTests
         var options = new LinearClassifierOptions<double>
         {
             Loss = LinearLoss.Hinge,
+            LearningRateSchedule = AiDotNet.OnlineLearning.LearningRateSchedule.Constant,
             LearningRate = 0.01,
             MaxIterations = 500,
             Alpha = 0.001,
@@ -392,6 +393,7 @@ public class LinearClassifierIntegrationTests
         var options = new LinearClassifierOptions<double>
         {
             Loss = LinearLoss.Log,
+            LearningRateSchedule = AiDotNet.OnlineLearning.LearningRateSchedule.Constant,
             LearningRate = 0.1,
             MaxIterations = 500,
             Alpha = 0.001,
@@ -430,6 +432,7 @@ public class LinearClassifierIntegrationTests
         var options = new LinearClassifierOptions<double>
         {
             Loss = LinearLoss.SquaredHinge,
+            LearningRateSchedule = AiDotNet.OnlineLearning.LearningRateSchedule.Constant,
             LearningRate = 0.05,
             MaxIterations = 200,
             Seed = 42
@@ -475,6 +478,7 @@ public class LinearClassifierIntegrationTests
         var options = new LinearClassifierOptions<double>
         {
             Loss = LinearLoss.Hinge,
+            LearningRateSchedule = AiDotNet.OnlineLearning.LearningRateSchedule.Constant,
             LearningRate = 0.01,
             MaxIterations = 500,
             Alpha = 0.1,
@@ -518,6 +522,7 @@ public class LinearClassifierIntegrationTests
         var options = new LinearClassifierOptions<double>
         {
             Loss = LinearLoss.Hinge,
+            LearningRateSchedule = AiDotNet.OnlineLearning.LearningRateSchedule.Constant,
             LearningRate = 0.1,
             MaxIterations = 10000,  // High max, but should stop early
             Tolerance = 1e-3,
@@ -955,6 +960,7 @@ public class LinearClassifierIntegrationTests
 
         var options = new LinearClassifierOptions<double>
         {
+            LearningRateSchedule = AiDotNet.OnlineLearning.LearningRateSchedule.Constant,
             LearningRate = 1e-8,  // Small learning rate for large features
             MaxIterations = 100,
             Seed = 42

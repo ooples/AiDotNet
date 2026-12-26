@@ -147,6 +147,13 @@ public partial class SparseNeuralNetwork<T> : VectorModelLayoutBase<T>
             var hiddenSizes = Architecture.GetHiddenLayerSizes();
 
             int inputFeatures = inputShape[0];
+            if (Architecture.InputType == InputType.ThreeDimensional)
+            {
+                // A fully connected network reads a picture as one row of pixels, as the paper's Lenet does with MNIST.
+                Layers.Add(new FlattenLayer<T>());
+                inputFeatures = Architecture.CalculatedInputSize;
+            }
+
             int outputFeatures = Architecture.OutputSize;
 
             // Output layer uses identity activation regardless of hidden-layer
@@ -183,6 +190,8 @@ public partial class SparseNeuralNetwork<T> : VectorModelLayoutBase<T>
         }
     }
 
+    private protected override bool PromotesSinglePictures => Architecture.InputType == InputType.ThreeDimensional;
+
     /// <summary>
     /// Makes a prediction using the sparse neural network for the given input tensor.
     /// </summary>
@@ -216,13 +225,15 @@ public partial class SparseNeuralNetwork<T> : VectorModelLayoutBase<T>
         TensorValidator.ValidateSampleOrBatchShape(input, Architecture.GetInputShape(),
             nameof(SparseNeuralNetwork<T>), "forward pass");
 
-        Tensor<T> output = input;
-        foreach (var layer in Layers)
+        return ForwardPictures(input, output =>
         {
-            output = layer.Forward(output);
-        }
+            foreach (var layer in Layers)
+            {
+                output = layer.Forward(output);
+            }
 
-        return output;
+            return output;
+        });
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks

@@ -17,9 +17,9 @@ public class TimeSeriesForestOptions<T> : TimeSeriesClassifierOptions<T>
     /// <remarks>
     /// <para><b>For Beginners:</b> More trees generally improve accuracy but increase training time.
     /// The ensemble averages predictions from all trees.</para>
-    /// <para>Default: 200</para>
+    /// <para>Default: 500, as in Deng et al. (2013), Section 5.1. sktime uses 200.</para>
     /// </remarks>
-    public int NumTrees { get; set; } = 200;
+    public int NumTrees { get; set; } = 500;
 
     /// <summary>
     /// Gets or sets the minimum interval length as a fraction of sequence length.
@@ -27,9 +27,9 @@ public class TimeSeriesForestOptions<T> : TimeSeriesClassifierOptions<T>
     /// <remarks>
     /// <para><b>For Beginners:</b> Intervals shorter than this won't be considered.
     /// Too short intervals may capture noise rather than patterns.</para>
-    /// <para>Default: 0.05 (5% of sequence length)</para>
+    /// <para>Default: 0, no limit besides <see cref="MinIntervalLength"/>, as in Deng et al. (2013) and sktime.</para>
     /// </remarks>
-    public double MinIntervalFraction { get; set; } = 0.05;
+    public double MinIntervalFraction { get; set; }
 
     /// <summary>
     /// Gets or sets the minimum interval length in time steps.
@@ -48,9 +48,9 @@ public class TimeSeriesForestOptions<T> : TimeSeriesClassifierOptions<T>
     /// <remarks>
     /// <para><b>For Beginners:</b> Intervals longer than this won't be considered.
     /// This limits how much of the sequence each tree can see.</para>
-    /// <para>Default: 0.5 (50% of sequence length)</para>
+    /// <para>Default: 1. An interval may cover the whole sequence, as in Deng et al. (2013) and sktime.</para>
     /// </remarks>
-    public double MaxIntervalFraction { get; set; } = 0.5;
+    public double MaxIntervalFraction { get; set; } = 1.0;
 
     /// <summary>
     /// Gets or sets the maximum depth of each tree.

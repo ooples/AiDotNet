@@ -86,7 +86,7 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
     /// <param name="regularization">Optional regularization strategy.</param>
     protected LinearClassifierBase(LinearClassifierOptions<T>? options = null,
         IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options ?? new LinearClassifierOptions<T>(), regularization, new HingeLoss<T>())
+        : base((options ?? new LinearClassifierOptions<T>()).Own(), regularization, new HingeLoss<T>())
     {
         Intercept = NumOps.Zero;
     }
@@ -256,6 +256,52 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
         Weights = Engine.Multiply(Weights, shrink);
     }
 
+    /// <summary>
+    /// True for a model from a file saved before the stopping rule became scikit-learn's. It keeps its own rule when it is
+    /// trained again.
+    /// </summary>
+    private bool _keepsEarlierStopping;
+
+    /// <summary>Whether the model stops by the rule of the release that saved it.</summary>
+    private protected bool KeepsEarlierStopping => _keepsEarlierStopping;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("LinearClassifierBase._keepsEarlierStopping", () =>
+        {
+            _keepsEarlierStopping = true;
+            Options.UseDefaults(0.01, Options.Penalty, 1e-4);
+        });
+    }
+
+    private const int EpochsWithoutImprovementToStop = 5;
+    private double _bestObjective;
+    private int _epochsWithoutImprovement;
+
+    /// <summary>
+    /// scikit-learn's stopping rule (SGDClassifier, tol and n_iter_no_change = 5): true after five epochs in a row whose
+    /// mean objective is above the best one minus <see cref="LinearClassifierOptions{T}.Tolerance"/>.
+    /// </summary>
+    private protected bool StopsAfter(double epochObjective, int rows)
+    {
+        double mean = epochObjective / rows;
+        _epochsWithoutImprovement = mean > _bestObjective - Options.Tolerance ? _epochsWithoutImprovement + 1 : 0;
+        _bestObjective = Math.Min(_bestObjective, mean);
+        return _epochsWithoutImprovement >= EpochsWithoutImprovementToStop;
+    }
+
+    /// <summary>alpha (l1_ratio ||w||_1 + (1 - l1_ratio) / 2 ||w||^2) at the current weights.</summary>
+    private protected double PenaltyTerm()
+    {
+        if (Weights is null || Options.Penalty == LinearPenalty.None || Options.Alpha == 0.0) return 0.0;
+        double share = L1Share;
+        double term = share < 1.0 ? (1.0 - share) * 0.5 * NumOps.ToDouble(Engine.DotProduct(Weights, Weights)) : 0.0;
+        if (share > 0.0) term += share * NumOps.ToDouble(Engine.TensorSum(Engine.TensorAbs(Weights.AsTensor())));
+        return Options.Alpha * term;
+    }
+
     // Cumulative L1 penalty state of the current fit (Tsuruoka, Tsujii and Ananiadou 2009, as scikit-learn's SGD):
     // the total L1 penalty every weight could have received so far, and the penalty each weight actually received.
     private double _totalL1Penalty;
@@ -285,6 +331,8 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
 
         _totalL1Penalty = 0.0;
         _receivedL1Penalty = null;
+        _bestObjective = double.PositiveInfinity;
+        _epochsWithoutImprovement = 0;
     }
 
     /// <summary>

@@ -1,9 +1,11 @@
 using System.Globalization;
 using System.Text;
 using AiDotNet.Attributes;
+using AiDotNet.Classification.Ensemble;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.Models.Options;
 using AiDotNet.Tensors.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -73,9 +75,26 @@ namespace AiDotNet.Classification.ImbalancedEnsemble;
 public partial class EasyEnsembleClassifier<T> : ClassifierBase<T>
 {
 
-    // Returned _subClassifiers.Count. Same as its two siblings.
+    // One AdaBoost classifier per balanced subset, as in imbalanced-learn's EasyEnsembleClassifier.
+    [Scratch] // declared in RegisterState
+    private List<AdaBoostClassifier<T>> _members = [];
+
+    // A model of an older file keeps that version's stumps, which minimize the weighted error, also when fitted again.
+    private bool _errorStumps;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        const string members = "EasyEnsembleClassifier.Members";
+        state.DeclareChildList(members, () => _members, value => _members = value ?? []);
+        state.ResetWhenAbsent(members, () => _members = []);
+        state.ResetWhenAbsent("EasyEnsembleClassifier._errorStumps", () => _errorStumps = true);
+    }
+
     /// <summary>
-    /// The ensemble of AdaBoost classifiers.
+    /// The AdaBoost classifiers of a model from before <see cref="_members"/>. Their stumps minimize the weighted error;
+    /// a stump of a decision tree, which the paper and imbalanced-learn boost, minimizes the Gini impurity.
     /// </summary>
     /// <remarks>
     /// <para><b>For Beginners:</b> Each AdaBoost classifier is trained on a different balanced
@@ -234,6 +253,7 @@ public partial class EasyEnsembleClassifier<T> : ClassifierBase<T>
         }
 
         _subClassifiers.Clear();
+        _members = [];
 
         // Group samples by class
         var classSamples = new Dictionary<int, List<int>>();
@@ -278,8 +298,20 @@ public partial class EasyEnsembleClassifier<T> : ClassifierBase<T>
             }
 
             // Train AdaBoost on this subset
-            var adaBoost = TrainAdaBoost(subX, subY);
-            _subClassifiers.Add(adaBoost);
+            if (_errorStumps)
+            {
+                _subClassifiers.Add(TrainAdaBoost(subX, subY));
+                continue;
+            }
+
+            var adaBoost = new AdaBoostClassifier<T>(new AdaBoostClassifierOptions<T>
+            {
+                NEstimators = _nEstimatorsPerSubset,
+                LearningRate = _learningRate,
+                Seed = _random.Next(),
+            });
+            adaBoost.Train(subX, subY, _maxDepth);
+            _members.Add(adaBoost);
         }
     }
 
@@ -514,7 +546,7 @@ public partial class EasyEnsembleClassifier<T> : ClassifierBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        if (ClassLabels is null || _subClassifiers.Count == 0)
+        if (ClassLabels is null || _subClassifiers.Count + _members.Count == 0)
         {
             throw new InvalidOperationException("Model has not been trained.");
         }
@@ -530,6 +562,16 @@ public partial class EasyEnsembleClassifier<T> : ClassifierBase<T>
         var classOne = new Tensor<T>(new[] { rows });
         var classZero = new Tensor<T>(new[] { rows });
         T two = NumOps.FromDouble(2.0);
+
+        foreach (var member in _members)
+        {
+            // P(class 1), or 1 where the member predicts class 1
+            var support = _softVoting
+                ? member.PredictProbabilities(input).GetColumn(1).AsTensor()
+                : engine.TensorEquals(member.Predict(input).AsTensor(), ClassLabels[1]);
+            classOne = engine.TensorAdd(classOne, support);
+            classZero = engine.TensorAdd(classZero, engine.ScalarMinusTensor(NumOps.One, support));
+        }
 
         foreach (var subClassifier in _subClassifiers)
         {
@@ -623,6 +665,18 @@ public partial class EasyEnsembleClassifier<T> : ClassifierBase<T>
         T total = NumFeatures == 0 ? NumOps.Zero : engine.TensorSum(importance);
         if (NumOps.Equals(total, NumOps.Zero)) total = NumOps.One;
         var values = engine.TensorDivideScalar(importance, total).ToArray();
+
+        if (_members.Count > 0)
+        {
+            // The mean of the members' own importances
+            var sum = new Vector<T>(NumFeatures);
+            foreach (var member in _members)
+            {
+                if (member.FeatureImportances is { } own) sum = engine.Add(sum, own);
+            }
+
+            values = engine.Divide(sum, NumOps.FromDouble(_members.Count)).ToArray();
+        }
 
         var result = new Dictionary<string, T>();
         for (int i = 0; i < NumFeatures; i++)

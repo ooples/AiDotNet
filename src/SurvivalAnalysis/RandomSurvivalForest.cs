@@ -105,16 +105,37 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
     private List<SurvivalTree>? _trees;
 
     /// <summary>
-    /// Nelson-Aalen cumulative hazard of every terminal node at the training event times, one row per leaf.
+    /// Nelson-Aalen cumulative hazard of every terminal node at the training event times, one row per leaf. Only a forest
+    /// from a file saved before the leaves kept their steps has it.
     /// </summary>
-    [FittedParameter]
+    [FittedParameter(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Matrix<T>? _leafCumulativeHazards;
 
     /// <summary>
-    /// Kaplan-Meier survival of every terminal node at the training event times, one row per leaf.
+    /// Kaplan-Meier survival of every terminal node at the training event times, one row per leaf. Only a forest from a
+    /// file saved before the leaves kept their steps has it.
     /// </summary>
-    [FittedParameter]
+    [FittedParameter(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Matrix<T>? _leafSurvival;
+
+    // A forest has either the whole curves above or the steps below, and neither without an event in the training rows.
+    // The absent ones are Conditional, or the forest would count as not fitted and could not be saved or copied.
+    // The curves of the leaves, kept only where they change: leaf i has the steps _leafStarts[i] to _leafStarts[i + 1] - 1.
+    // A leaf holds a few rows, so its curves have a few steps, while the training data can have an event time per row.
+    [FittedParameter(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
+    private int[]? _leafStarts;
+
+    /// <summary>The position of each step among the training event times.</summary>
+    [FittedParameter(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
+    private int[]? _leafStepTimes;
+
+    /// <summary>The cumulative hazard from each step on.</summary>
+    [FittedParameter(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
+    private Vector<T>? _leafStepHazards;
+
+    /// <summary>The survival from each step on.</summary>
+    [FittedParameter(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
+    private Vector<T>? _leafStepSurvival;
 
     /// <summary>
     /// Creates a new Random Survival Forest.
@@ -140,7 +161,7 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         int p = x.Columns;
 
         // From the setting, not from an earlier training, whose data may have had another number of features.
-        MaxFeatures = Math.Min(_options.MaxFeatures > 0 ? _options.MaxFeatures : (int)Math.Ceiling(Math.Sqrt(p)), p);
+        MaxFeatures = Math.Min(_options.MaxFeatures > 0 ? _options.MaxFeatures : DefaultMaxFeatures(p), p);
 
         // Build trees
         _trees = new List<SurvivalTree>();
@@ -166,25 +187,34 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
                 for (int i = 0; i < n; i++) rows[i] = _random.Next(n);
             }
 
-            _trees.Add(BuildTree(growing, rows, 0));
+            _trees.Add(BuildTree(growing, rows));
         }
 
+        _leafCumulativeHazards = null;
+        _leafSurvival = null;
         if (TrainedEventTimes.Length > 0)
         {
-            _leafCumulativeHazards = ToMatrix(growing.LeafHazards);
-            _leafSurvival = ToMatrix(growing.LeafSurvival);
+            _leafStarts = growing.LeafStarts.ToArray();
+            _leafStepTimes = growing.StepTimes.ToArray();
+            _leafStepHazards = ToVector(growing.StepHazards);
+            _leafStepSurvival = ToVector(growing.StepSurvival);
 
-            // Baseline survival: the ensemble survival averaged over the training subjects
-            // Use internal method to avoid EnsureFitted() check during fitting
-            var survivalProbs = Tensor<T>.FromMatrix(PredictSurvivalProbabilityInternal(x, TrainedEventTimes));
-            BaselineSurvivalFunction = engine.ReduceMean(survivalProbs, new[] { 0 }, keepDims: false).ToVector();
+            BaselineSurvivalFunction = MeanSurvival(x, growing);
         }
         else
         {
-            _leafCumulativeHazards = null;
-            _leafSurvival = null;
+            _leafStarts = null;
+            _leafStepTimes = null;
+            _leafStepHazards = null;
+            _leafStepSurvival = null;
         }
     }
+
+    /// <summary>True for a forest from a file saved when the square root was rounded up. It keeps that when trained again.</summary>
+    private bool _roundsFeaturesUp;
+
+    private int DefaultMaxFeatures(int features)
+        => Math.Max(1, (int)(_roundsFeaturesUp ? Math.Ceiling(Math.Sqrt(features)) : Math.Sqrt(features)));
 
     /// <summary>
     /// The rank of each value among the distinct values, 0 for the smallest. The trees need only the order of values and
@@ -242,23 +272,52 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         /// <summary>The ranks of the distinct event times of the whole training data, at which every leaf's curves are stored.</summary>
         public double[] EventTimes { get; }
 
-        public List<double[]> LeafHazards { get; } = new();
+        /// <summary>Where the steps of each leaf begin, and the end of the last.</summary>
+        public List<int> LeafStarts { get; } = new() { 0 };
 
-        public List<double[]> LeafSurvival { get; } = new();
+        public List<int> StepTimes { get; } = new();
+
+        public List<double> StepHazards { get; } = new();
+
+        public List<double> StepSurvival { get; } = new();
     }
 
     /// <summary>
     /// Grows a tree on the given rows: each node tries a random selection of features and takes the split with the
     /// largest log-rank statistic (<see cref="LogRankSplitRule"/>).
     /// </summary>
-    private SurvivalTree BuildTree(Growing growing, int[] rows, int depth)
+    /// <remarks>
+    /// The nodes that wait for their split are on a list of their own, as in scikit-survival: without a depth limit a tree
+    /// can grow deeper than the call stack.
+    /// </remarks>
+    private SurvivalTree BuildTree(Growing growing, int[] rows)
+    {
+        var root = new SurvivalTree();
+        var waiting = new Stack<(SurvivalTree Node, int[] Rows, int Depth)>();
+        waiting.Push((root, rows, 0));
+        while (waiting.Count > 0)
+        {
+            var (node, nodeRows, depth) = waiting.Pop();
+            if (Split(growing, node, nodeRows, depth) is not { } children) continue;
+            node.Left = new SurvivalTree();
+            node.Right = new SurvivalTree();
+            waiting.Push((node.Right, children.Right, depth + 1));
+            waiting.Push((node.Left, children.Left, depth + 1));
+        }
+
+        return root;
+    }
+
+    /// <summary>Makes a node a split and returns the rows of its two sides, or makes it a leaf and returns null.</summary>
+    private (int[] Left, int[] Right)? Split(Growing growing, SurvivalTree node, int[] rows, int depth)
     {
         int n = rows.Length;
 
         // A node without events cannot be split by the log-rank statistic.
         if (depth >= MaxDepth || n / 2 < MinSamplesLeaf || !Array.Exists(rows, row => growing.Events[row] != 0))
         {
-            return CreateLeaf(growing, rows);
+            MakeLeaf(growing, node, rows);
+            return null;
         }
 
         int[] features = Enumerable.Range(0, growing.Columns.Length).OrderBy(_ => _random.Next()).Take(MaxFeatures).ToArray();
@@ -285,7 +344,8 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
 
         if (best is not LogRankSplit chosen)
         {
-            return CreateLeaf(growing, rows);
+            MakeLeaf(growing, node, rows);
+            return null;
         }
 
         // The midpoint, halved before adding so that it stays in range. It can round to the value on the right, or be
@@ -303,38 +363,70 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         var rightRows = new int[n - chosen.LeftCount];
         Array.Copy(bestOrder, leftRows, leftRows.Length);
         Array.Copy(bestOrder, leftRows.Length, rightRows, 0, rightRows.Length);
-        return new SurvivalTree
-        {
-            IsLeaf = false,
-            SplitFeature = bestFeature,
-            SplitThreshold = threshold,
-            Left = BuildTree(growing, leftRows, depth + 1),
-            Right = BuildTree(growing, rightRows, depth + 1)
-        };
+        node.IsLeaf = false;
+        node.SplitFeature = bestFeature;
+        node.SplitThreshold = threshold;
+        return (leftRows, rightRows);
     }
 
-    /// <summary>One curve per row, in the model's number type.</summary>
-    private static Matrix<T> ToMatrix(List<double[]> curves)
+    /// <summary>
+    /// The ensemble survival averaged over the training subjects. Each leaf counts once, weighted by the subjects that reach
+    /// it, so the work doesn't grow with subjects times event times.
+    /// </summary>
+    private Vector<T> MeanSurvival(Matrix<T> x, Growing growing)
     {
-        int width = curves[0].Length;
-        var values = new double[curves.Count * width];
-        for (int i = 0; i < curves.Count; i++) curves[i].CopyTo(values, i * width);
-        return new Tensor<double>(values, new[] { curves.Count, width }).Cast<T>().ToMatrix();
-    }
-
-    /// <summary>Makes a terminal node with the Nelson-Aalen and Kaplan-Meier curves of its rows.</summary>
-    private SurvivalTree CreateLeaf(Growing growing, int[] rows)
-    {
-        if (growing.EventTimes.Length == 0)
+        var trees = _trees ?? throw new InvalidOperationException("_trees is null where it is required.");
+        var reached = new int[growing.LeafStarts.Count - 1];
+        for (int row = 0; row < x.Rows; row++)
         {
-            return new SurvivalTree { IsLeaf = true, LeafIndex = -1, SplitThreshold = NumOps.Zero };
+            foreach (var tree in trees) reached[LeafOf(tree, x.GetRowReadOnlySpan(row))]++;
         }
 
-        var (hazard, survival) = SurvivalForestCurves.Leaf(Array.ConvertAll(rows, row => growing.Times[row]),
-            Array.ConvertAll(rows, row => growing.Events[row]), growing.EventTimes);
-        growing.LeafHazards.Add(hazard);
-        growing.LeafSurvival.Add(survival);
-        return new SurvivalTree { IsLeaf = true, LeafIndex = growing.LeafHazards.Count - 1, SplitThreshold = NumOps.Zero };
+        var drops = new double[growing.EventTimes.Length];
+        for (int leaf = 0; leaf < reached.Length; leaf++)
+        {
+            double before = 1.0;
+            for (int step = growing.LeafStarts[leaf]; step < growing.LeafStarts[leaf + 1]; step++)
+            {
+                double after = growing.StepSurvival[step];
+                drops[growing.StepTimes[step]] += reached[leaf] * (before - after);
+                before = after;
+            }
+        }
+
+        double paths = (double)x.Rows * trees.Count;
+        double dropped = 0.0;
+        var mean = new double[drops.Length];
+        for (int k = 0; k < mean.Length; k++)
+        {
+            dropped += drops[k];
+            mean[k] = Math.Max(0.0, 1.0 - dropped / paths);
+        }
+
+        return new Vector<double>(mean).AsTensor().Cast<T>().ToVector();
+    }
+
+    private Vector<T> ToVector(List<double> values) => new Vector<double>(values.ToArray()).AsTensor().Cast<T>().ToVector();
+
+    /// <summary>Makes a terminal node with the Nelson-Aalen and Kaplan-Meier curves of its rows.</summary>
+    private void MakeLeaf(Growing growing, SurvivalTree node, int[] rows)
+    {
+        node.IsLeaf = true;
+        node.SplitThreshold = NumOps.Zero;
+        node.LeafIndex = -1;
+        if (growing.EventTimes.Length == 0) return;
+
+        // The curves change only at the leaf's own event times.
+        double[] times = Array.ConvertAll(rows, row => growing.Times[row]);
+        int[] steps = rows.Where(row => growing.Events[row] != 0)
+            .Select(row => Array.BinarySearch(growing.EventTimes, growing.Times[row])).Distinct().OrderBy(step => step).ToArray();
+        var (hazard, survival) = SurvivalForestCurves.Leaf(times, Array.ConvertAll(rows, row => growing.Events[row]),
+            Array.ConvertAll(steps, step => growing.EventTimes[step]));
+        growing.StepTimes.AddRange(steps);
+        growing.StepHazards.AddRange(hazard);
+        growing.StepSurvival.AddRange(survival);
+        growing.LeafStarts.Add(growing.StepTimes.Count);
+        node.LeafIndex = growing.LeafStarts.Count - 2;
     }
 
     /// <summary>
@@ -364,42 +456,75 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         var covariates = features is null
             ? new Matrix<T>(1, NumFeatures > 0 ? NumFeatures : 1)
             : ExtractCovariates(features);
-        return StepLookup(EnsembleCurve(covariates, _leafCumulativeHazards), covariates.Rows, times, NumOps.Zero);
+        return StepLookup(EnsembleCurve(covariates, survival: false), covariates.Rows, times, NumOps.Zero);
     }
 
     private Matrix<T> PredictSurvivalProbabilityInternal(Matrix<T> x, Vector<T> times)
     {
         // Average of the terminal-node Kaplan-Meier curves, as a step function of time.
-        return StepLookup(EnsembleCurve(x, _leafSurvival), x.Rows, times, NumOps.One);
+        return StepLookup(EnsembleCurve(x, survival: true), x.Rows, times, NumOps.One);
     }
 
     /// <summary>
     /// The mean over the trees of the curve in the leaf that each subject reaches, at the training event times, [n, K].
     /// Null when the forest has no leaf curves because no training subject had the event.
     /// </summary>
-    private Tensor<T>? EnsembleCurve(Matrix<T> x, Matrix<T>? leafCurves)
+    private Tensor<T>? EnsembleCurve(Matrix<T> x, bool survival)
     {
-        var trees = _trees ?? throw new InvalidOperationException("_trees is null where it is required.");
         int k = TrainedEventTimes?.Length ?? 0;
-        if (k == 0 || x.Rows == 0 || leafCurves is null)
+        if (k == 0 || x.Rows == 0 || !HasLeafCurves)
             return null;
 
         var mean = new Matrix<T>(x.Rows, k);
         var values = mean.AsWritableSpan();
-        T treeCount = NumOps.FromDouble(trees.Count);
-        for (int i = 0; i < x.Rows; i++)
+        for (int i = 0; i < x.Rows; i++) EnsembleCurveOf(x.GetRowReadOnlySpan(i), survival, values.Slice(i * k, k));
+        return Tensor<T>.FromMatrix(mean);
+    }
+
+    private T Mortality(ReadOnlySpan<T> subject, Span<T> curve)
+    {
+        EnsembleCurveOf(subject, survival: false, curve);
+        return NumOps.Sum(curve);
+    }
+
+    private bool HasLeafCurves => _leafStarts is not null || _leafSurvival is not null;
+
+    /// <summary>The mean over the trees of the curve in the leaf that one subject reaches.</summary>
+    [AiDotNet.Attributes.ScalarKernel("One vector call per constant stretch of a leaf's step curve.")]
+    private void EnsembleCurveOf(ReadOnlySpan<T> subject, bool survival, Span<T> sum)
+    {
+        var trees = _trees ?? throw new InvalidOperationException("_trees is null where it is required.");
+        sum.Clear();
+        if (_leafStarts is { } starts)
         {
-            var subject = x.GetRowReadOnlySpan(i);
-            var sum = values.Slice(i * k, k);
+            var stepTimes = _leafStepTimes ?? throw new InvalidOperationException("The steps of the leaf curves are missing.");
+            var curve = (survival ? _leafStepSurvival : _leafStepHazards)
+                ?? throw new InvalidOperationException("The values of the leaf curves are missing.");
+            T before = survival ? NumOps.One : NumOps.Zero;
             foreach (var tree in trees)
             {
-                NumOps.Add(sum, leafCurves.GetRowReadOnlySpan(LeafOf(tree, subject)), sum);
-            }
+                int leaf = LeafOf(tree, subject);
+                T value = before;
+                int at = 0;
+                for (int step = starts[leaf]; step < starts[leaf + 1]; step++)
+                {
+                    int next = stepTimes[step];
+                    NumOps.AddScalar(sum.Slice(at, next - at), value, sum.Slice(at, next - at));
+                    value = curve[step];
+                    at = next;
+                }
 
-            NumOps.DivideScalar(sum, treeCount, sum);
+                NumOps.AddScalar(sum.Slice(at), value, sum.Slice(at));
+            }
+        }
+        else
+        {
+            var leafCurves = (survival ? _leafSurvival : _leafCumulativeHazards)
+                ?? throw new InvalidOperationException("The curves of the leaves are missing.");
+            foreach (var tree in trees) NumOps.Add(sum, leafCurves.GetRowReadOnlySpan(LeafOf(tree, subject)), sum);
         }
 
-        return Tensor<T>.FromMatrix(mean);
+        NumOps.DivideScalar(sum, NumOps.FromDouble(trees.Count), sum);
     }
 
     /// <summary>The leaf a subject reaches. A value at or below the threshold goes left; a missing one goes right.</summary>
@@ -449,11 +574,18 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         if (TrainedEventTimes is null || TrainedEventTimes.Length == 0)
             return new Vector<T>(covariates.Rows);
 
-        var hazard = EnsembleCurve(covariates, _leafCumulativeHazards);
-        if (hazard is null)
+        if (!HasLeafCurves)
             return new Vector<T>(covariates.Rows);
 
-        return AiDotNetEngine.Current.ReduceSum(hazard, new[] { 1 }, keepDims: false).ToVector();
+        // One subject at a time: a table of subjects by event times can be larger than the training data by far.
+        var curve = new T[TrainedEventTimes.Length];
+        var mortalities = new T[covariates.Rows];
+        for (int i = 0; i < covariates.Rows; i++)
+        {
+            mortalities[i] = Mortality(covariates.GetRowReadOnlySpan(i), curve);
+        }
+
+        return new Vector<T>(mortalities);
     }
 
     /// <summary>
@@ -472,6 +604,22 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
             new[] { Tensor<T>.CreateDefault(new[] { 1 }, NumOps.One), BaselineSurvivalFunction.AsTensor() }, 0);
         var positions = engine.TensorSearchSorted(TrainedEventTimes.AsTensor(), times.AsTensor(), right: true);
         return engine.TensorIndexSelect(padded, positions, 0).ToVector();
+    }
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+
+        state.ResetWhenAbsent("RandomSurvivalForest._roundsFeaturesUp", () => _roundsFeaturesUp = true);
+
+        // A file from before the leaves kept their steps has the whole curves instead.
+        state.ResetWhenAbsent("RandomSurvivalForest._leafStarts", () => _leafStarts = null);
+        state.ResetWhenAbsent("RandomSurvivalForest._leafStepTimes", () => _leafStepTimes = null);
+        state.ResetWhenAbsent("RandomSurvivalForest._leafStepHazards", () => _leafStepHazards = null);
+        state.ResetWhenAbsent("RandomSurvivalForest._leafStepSurvival", () => _leafStepSurvival = null);
+        state.ResetWhenAbsent("RandomSurvivalForest._leafCumulativeHazards", () => _leafCumulativeHazards = null);
+        state.ResetWhenAbsent("RandomSurvivalForest._leafSurvival", () => _leafSurvival = null);
     }
 
     /// <summary>

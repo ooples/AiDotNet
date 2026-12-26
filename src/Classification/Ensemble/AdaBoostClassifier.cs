@@ -108,7 +108,10 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
     /// <summary>
     /// Trains the AdaBoost classifier on the provided data.
     /// </summary>
-    public override void Train(Matrix<T> x, Vector<T> y)
+    public override void Train(Matrix<T> x, Vector<T> y) => Train(x, y, treeDepth: 1);
+
+    /// <summary>Boosts trees of the given depth, scikit-learn's estimator=DecisionTreeClassifier(max_depth).</summary>
+    internal void Train(Matrix<T> x, Vector<T> y, int treeDepth)
     {
         if (x.Rows != y.Length)
         {
@@ -142,10 +145,10 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
 
             var stump = new DecisionTreeClassifier<T>(new DecisionTreeClassifierOptions<T>
             {
-                MaxDepth = 1,
+                MaxDepth = treeDepth,
                 Seed = _random.Next()
             });
-            stump.TrainWeightedStump(x, ClassLabels, classIndex, sampleWeights);
+            stump.TrainWeightedStump(x, ClassLabels, classIndex, sampleWeights, treeDepth);
 
             var probabilities = ToDoubles(stump.PredictProbabilities(x));
             double weightSum = 0.0, wrongWeight = 0.0;
