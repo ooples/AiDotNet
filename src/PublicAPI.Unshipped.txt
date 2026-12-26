@@ -36382,3 +36382,4 @@ override AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>.RegisterState(
 override AiDotNet.SurvivalAnalysis.RandomSurvivalForest<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Classification.Linear.LinearClassifierBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.OnlineLearning.OnlineSGDClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.OnlineLearning.OnlineSGDClassifier<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
