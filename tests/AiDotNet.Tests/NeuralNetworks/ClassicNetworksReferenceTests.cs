@@ -243,7 +243,8 @@ public class ClassicNetworksReferenceTests
     {
         using var network = DenseNetNetwork<float>.DenseNet121();
         network.Predict(new Tensor<float>(new[] { 1, 3, 224, 224 }));
-        Assert.Equal((long)Get(Get(Fixture.Value, "counts"), "densenet121"), network.ParameterCount);
+        Assert.Equal((long)Get(Get(Fixture.Value, "counts"), "densenet121"),
+            TapeTrainingStep<float>.CollectParameters(network.Layers, structureVersion: -1).Sum(w => (long)w.Length));   // without running statistics
     }
 
     private static NeuralNetworkArchitecture<float> Image32() => new(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
