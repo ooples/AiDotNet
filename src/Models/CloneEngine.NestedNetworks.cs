@@ -440,7 +440,7 @@ public static partial class CloneEngine
             int known = loaded.FindIndex(earlier => ReferenceEquals(earlier.Live, live));
             if (known >= 0)
             {
-                if (SameWeights(loaded[known].Saved, saved)) continue;
+                if (HoldsBoth(live, loaded[known].Saved, saved)) continue;
                 string kind = live.GetType().Name.Split('`')[0];
                 throw new InvalidOperationException(
                     $"The file holds two different {kind} networks, and the model being loaded uses one {kind} for both; {path} is the second. "
@@ -454,12 +454,52 @@ public static partial class CloneEngine
         }
     }
 
-    private static bool SameWeights(SavedReference first, SavedReference second)
+    /// <summary>
+    /// Whether the second saved network is the one <paramref name="live"/> was just loaded from. It is loaded to find out: the
+    /// files of two equal networks differ in the seeds each one drew.
+    /// </summary>
+    private static bool HoldsBoth(object live, SavedReference first, SavedReference second)
     {
         if (first.Segment == second.Segment) return true;
-        using var left = new BufferedStream(OpenSegment(first), 1 << 16);
-        using var right = new BufferedStream(OpenSegment(second), 1 << 16);
-        if (left.Length != right.Length) return false;
+        using var left = OpenSegment(first);
+        using var right = OpenSegment(second);
+        var network = live.GetType();
+        while (network is not null && !(network.IsGenericType && network.GetGenericTypeDefinition() == typeof(NeuralNetworkBase<>)))
+            network = network.BaseType;
+        // Networks inside this one have weights that are not among its own.
+        if (network is null || NestedNetworkSegments.Of(left) is not null || NestedNetworkSegments.Of(right) is not null)
+            return SameBytes(left, right);
+        if (!(ModelStateEnvelope.FindEntry(left, ModelStateEnvelope.ConstructionEntry) ?? Array.Empty<byte>())
+            .SequenceEqual(ModelStateEnvelope.FindEntry(right, ModelStateEnvelope.ConstructionEntry) ?? Array.Empty<byte>())) return false;
+
+        var compare = (Func<object, Action, bool>)Delegate.CreateDelegate(typeof(Func<object, Action, bool>), typeof(CloneEngine)
+            .GetMethod(nameof(SameValuesAfter), System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!
+            .MakeGenericMethod(network.GetGenericArguments()));
+        return compare(live, () => LoadNested(live, right));
+    }
+
+    private static bool SameValuesAfter<T>(object live, Action load)
+    {
+        var network = (NeuralNetworkBase<T>)live;
+        var before = Values(network);
+        load();
+        var after = Values(network);
+        return before.Count == after.Count && before.Zip(after, (left, right) => left.SequenceEqual(right)).All(same => same);
+
+        static List<T[]> Values(NeuralNetworkBase<T> network)
+        {
+            var values = new List<T[]> { network.GetParameters().ToArray() };
+            values.AddRange(network.CollectRegisteredBuffers().Select(buffer => buffer.ToArray()));
+            return values;
+        }
+    }
+
+    private static bool SameBytes(Stream first, Stream second)
+    {
+        if (first.Length != second.Length) return false;
+        first.Position = second.Position = 0;
+        using var left = new BufferedStream(first, 1 << 16);
+        using var right = new BufferedStream(second, 1 << 16);
         int value;
         while ((value = left.ReadByte()) >= 0)
             if (value != right.ReadByte()) return false;
