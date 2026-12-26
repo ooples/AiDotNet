@@ -33,7 +33,9 @@ namespace AiDotNet.AnomalyDetection.Ensemble;
 /// <para>
 /// <b>Industry Standard Defaults:</b>
 /// - N estimators: 10
-/// - Max features: 0.5 (50% of features per detector)
+/// - Max features: 1.0. Each detector gets a random number of features between half of them and this share, as in the paper
+///   (which stops one short of all) and in PyOD
+/// - Base detector: Local Outlier Factor with 20 neighbours, as in PyOD
 /// - Contamination: 0.1 (10%)
 /// </para>
 /// <para>
@@ -96,12 +98,13 @@ public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
     /// </summary>
     /// <param name="nEstimators">Number of base detectors. Default is 10.</param>
     /// <param name="maxFeatures">
-    /// Fraction of features to use per detector. Default is 0.5 (50%).
+    /// Largest share of the features a detector gets. Each draws its own number of features between half of them and this
+    /// share; a share of 0.5 or less is the size of every subset. Default is 1.0, as in PyOD.
     /// </param>
     /// <param name="combination">Method for combining scores. Default is Average.</param>
     /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public FeatureBaggingDetector(int nEstimators = 10, double maxFeatures = 0.5,
+    public FeatureBaggingDetector(int nEstimators = 10, double maxFeatures = 1.0,
         CombinationMethod combination = CombinationMethod.Average,
         double contamination = 0.1, int randomSeed = 42)
         : base(contamination, randomSeed)
@@ -115,7 +118,7 @@ public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
         if (maxFeatures <= 0 || maxFeatures > 1)
         {
             throw new ArgumentOutOfRangeException(nameof(maxFeatures),
-                "MaxFeatures must be between 0 (exclusive) and 1 (inclusive). Recommended is 0.5.");
+                "MaxFeatures must be between 0 (exclusive) and 1 (inclusive). Recommended is 1.0.");
         }
 
         _nEstimators = nEstimators;
@@ -129,7 +132,8 @@ public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
         ValidateInput(X);
 
         int nFeatures = X.Columns;
-        int subsetSize = Math.Max(1, (int)(nFeatures * _maxFeatures));
+        int largest = Math.Max(1, (int)(nFeatures * _maxFeatures));
+        int smallest = Math.Min(largest, Math.Max(1, nFeatures / 2));
 
         // Create base detectors and feature subsets
         _baseDetectors = new List<IAnomalyDetector<T>>();
@@ -138,7 +142,7 @@ public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
         for (int e = 0; e < _nEstimators; e++)
         {
             // Generate random feature subset
-            var featureSubset = GenerateFeatureSubset(nFeatures, subsetSize, e);
+            var featureSubset = GenerateFeatureSubset(nFeatures, smallest, largest, e);
             _featureSubsets.Add(featureSubset);
 
             // Create subset data
@@ -146,7 +150,7 @@ public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
 
             // Create and train base detector (using LOF as default)
             var detector = new DistanceBased.LocalOutlierFactor<T>(
-                numNeighbors: Math.Min(10, X.Rows - 1),
+                numNeighbors: Math.Min(20, X.Rows - 1),
                 contamination: _contamination,
                 randomSeed: _randomSeed + e);
 
@@ -155,7 +159,7 @@ public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
         }
 
         // Calculate scores for training data to set threshold
-        var trainingScores = ScoreAnomaliesInternal(X);
+        var trainingScores = Combine(_baseDetectors.Select(DetectorScores.OfTraining));
         SetThresholdFromContamination(trainingScores);
 
         _isFitted = true;
@@ -195,9 +199,13 @@ public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
             allScores.Add(detectorScores);
         }
 
-        // Combine scores
+        return Combine(allScores);
+    }
+
+    private Vector<T> Combine(IEnumerable<Vector<T>> scores)
+    {
         T nEst = NumOps.FromDouble(_nEstimators);
-        var stacked = Engine.TensorStack(allScores.Select(s => s.AsTensor()).ToArray(), 0);
+        var stacked = Engine.TensorStack(scores.Select(s => s.AsTensor()).ToArray(), 0);
 
         if (_combination == CombinationMethod.Average)
         {
@@ -209,9 +217,10 @@ public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
         return DetectorScores.Finite(Engine.ReduceMax(comparable, new[] { 0 }, false).ToVector());
     }
 
-    private int[] GenerateFeatureSubset(int totalFeatures, int subsetSize, int seed)
+    private int[] GenerateFeatureSubset(int totalFeatures, int smallest, int largest, int seed)
     {
         var random = RandomHelper.CreateSeededRandom(_randomSeed + seed);
+        int subsetSize = random.Next(smallest, largest + 1);
         var allFeatures = Enumerable.Range(0, totalFeatures).ToList();
 
         // Shuffle

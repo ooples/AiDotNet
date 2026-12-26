@@ -845,7 +845,18 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     /// </para>
     /// </remarks>
     protected virtual IFullModel<T, Matrix<T>, Vector<T>> CreateNewInstance()
-        => (IFullModel<T, Matrix<T>, Vector<T>>)AiDotNet.Models.CloneEngine.CopyConfiguration(this);
+    {
+        var instance = (IFullModel<T, Matrix<T>, Vector<T>>)AiDotNet.Models.CloneEngine.CopyConfiguration(this);
+        (instance as ClusteringBase<T>)?.ShareOptions();
+        return instance;
+    }
+
+    // A model keeps its options in its own field and here. Copying the configuration duplicates each reference, so a
+    // setting changed through GetOptions, such as the seed, would not reach a training that reads this property.
+    private void ShareOptions()
+    {
+        if (GetOptions() is ClusteringOptions<T> options) Options = options;
+    }
 
     /// <inheritdoc/>
     public virtual IFullModel<T, Matrix<T>, Vector<T>> DeepCopy()

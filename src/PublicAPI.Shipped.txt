@@ -2969,7 +2969,7 @@ AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>
 AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod
 AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod.Average = 0 -> AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod
 AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod.Maximum = 1 -> AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod
-AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.FeatureBaggingDetector(int nEstimators = 10, double maxFeatures = 0.5, AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod combination = AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod.Average, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.FeatureBaggingDetector(int nEstimators = 10, double maxFeatures = 1, AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod combination = AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod.Average, double contamination = 0.1, int randomSeed = 42) -> void
 AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.MaxFeatures.get -> double
 AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.NEstimators.get -> int
 AiDotNet.AnomalyDetection.Ensemble.LSCPDetector<T>
