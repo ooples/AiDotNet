@@ -91,8 +91,8 @@ OPTIMIZERS = {
 
 def run(name, net, x, y, kind, optimizer, clip):
     ps = list(net.parameters())
-    owner = {id(m.weight): type(m) for m in net.modules() if isinstance(m, (nn.BatchNorm2d, nn.Linear))}
-    scales = [k for k, p in enumerate(ps) if owner.get(id(p)) is nn.BatchNorm2d]
+    owner = {id(m.weight): type(m) for m in net.modules() if isinstance(m, (nn.BatchNorm2d, nn.LayerNorm, nn.Linear))}
+    scales = [k for k, p in enumerate(ps) if owner.get(id(p)) in (nn.BatchNorm2d, nn.LayerNorm)]
     linear = [k for k, p in enumerate(ps) if owner.get(id(p)) is nn.Linear]
     with torch.no_grad():
         for k, p in enumerate(ps):

@@ -33,31 +33,31 @@ public class ClassicNetworksReferenceTests
 
     public ClassicNetworksReferenceTests(ITestOutputHelper output) => _output = output;
 
-    private static string FixturePath()
+    internal static string FixturePath(string file = "classic_networks_reference.json")
     {
-        string relative = Path.Combine("tests", "AiDotNet.Tests", "NeuralNetworks", "ReferenceData", "classic_networks_reference.json");
+        string relative = Path.Combine("tests", "AiDotNet.Tests", "NeuralNetworks", "ReferenceData", file);
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, relative))) dir = dir.Parent;
         return Path.Combine(dir?.FullName ?? throw new FileNotFoundException(relative), relative);
     }
 
-    private static JToken Get(JToken parent, string name) => parent[name] ?? throw new InvalidDataException($"The fixture has no '{name}'.");
+    internal static JToken Get(JToken parent, string name) => parent[name] ?? throw new InvalidDataException($"The fixture has no '{name}'.");
 
-    private static double[] Values(JToken token) => token.Select(value => (double)value).ToArray();
+    internal static double[] Values(JToken token) => token.Select(value => (double)value).ToArray();
 
     // The formulas of the Python script.
-    private static double[] Formula(int[] shape, int k)
+    internal static double[] Formula(int[] shape, int k)
     {
         int count = shape.Aggregate(1, (a, b) => a * b);
         double scale = shape.Length > 1 ? Math.Sqrt(3.0 / (count / shape[0])) : 0.05;
         return Enumerable.Range(0, count).Select(i => scale * Math.Sin(i * 12.9898 + k * 78.233 + 0.5)).ToArray();
     }
 
-    private static Tensor<double> Data(params int[] shape) => new(
+    internal static Tensor<double> Data(params int[] shape) => new(
         Enumerable.Range(0, shape.Aggregate(1, (a, b) => a * b))
             .Select(i => Math.Sin(i * 0.7391 + 0.3) + 0.5 * Math.Cos((double)i * i * 0.0137)).ToArray(), shape);
 
-    private static Tensor<double> Targets(string kind, params int[] shape)
+    internal static Tensor<double> Targets(string kind, params int[] shape)
     {
         int count = shape.Aggregate(1, (a, b) => a * b);
         double[] values = kind switch
@@ -157,17 +157,17 @@ public class ClassicNetworksReferenceTests
             InputChannels = channels, InputHeight = side, InputWidth = side,
         });
 
-    private static void Same(double expected, double actual, string what)
+    internal static void Same(double expected, double actual, string what)
         => Assert.True(Math.Abs(expected - actual) <= 1e-8 * Math.Max(1, Math.Abs(expected)), $"{what}: PyTorch {expected:R}, here {actual:R}");
 
-    private static void Same(double[] expected, Tensor<double> actual, string what)
+    internal static void Same(double[] expected, Tensor<double> actual, string what)
     {
         Assert.Equal(expected.Length, actual.Length);
         var values = actual.ToArray();
         for (int i = 0; i < expected.Length; i++) Same(expected[i], values[i], $"{what}[{i}]");
     }
 
-    private static void SameSums(JToken expected, IReadOnlyList<Tensor<double>> actual, string what)
+    internal static void SameSums(JToken expected, IReadOnlyList<Tensor<double>> actual, string what)
     {
         for (int k = 0; k < actual.Count; k++)
         {
@@ -187,6 +187,12 @@ public class ClassicNetworksReferenceTests
         var expected = Get(Fixture.Value, "cases").Single(c => (string)Get(c, "name")! == name);
         var (network, input, target) = Case(name);
         using var owned = network;
+        MatchesTorch(expected, network, input, target);
+    }
+
+    /// <summary>Gives the network the reference's weights and compares outputs, loss, gradients and five training steps.</summary>
+    internal static void MatchesTorch(JToken expected, NeuralNetworkBase<double> network, Tensor<double> input, Tensor<double> target)
+    {
         network.Predict(input);   // creates the weights
         var weights = TapeTrainingStep<double>.CollectParameters(network.Layers, structureVersion: -1);
         var linear = Get(expected, "linear").Select(v => (int)v).ToHashSet();
@@ -209,7 +215,7 @@ public class ClassicNetworksReferenceTests
         Same(Values(Get(expected, "output")), network.Predict(input), "output");
 
         network.SetTrainingMode(true);
-        if (scales.Count == 0)   // an extra forward would move batch normalization's running statistics
+        if (!network.Layers.Any(layer => layer is BatchNormalizationLayer<double> or BottleneckBlock<double>) && (scales.Count == 0 || network is Transformer<double>))   // an extra forward would move batch normalization's running statistics
         {
             using var tape = new GradientTape<double>();
             var loss = ((LossFunctionBase<double>)network.DefaultLossFunction).ComputeTapeLoss(network.ForwardForTraining(input), target);
