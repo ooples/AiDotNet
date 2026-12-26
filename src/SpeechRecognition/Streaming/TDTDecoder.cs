@@ -22,9 +22,8 @@ namespace AiDotNet.SpeechRecognition.Streaming;
 /// convolutions, and encodes it with Conformer blocks, each mixing self-attention (long-range context) with a convolution
 /// (local patterns). A small LSTM remembers the words written so far and a joint network combines it with each audio frame to pick the next token or "nothing yet".</para>
 /// <para>
-/// The paper trains Conformer TDT models in NeMo; the encoder here is a Conformer-Large (17 blocks, width 512, 8 heads, 31-wide depthwise kernel) and the decoder a 640-unit LSTM prediction network with a 640-wide joint network that predicts the token and, independently, how many frames the emission advances among 0 to 4 (the paper's best configuration, section 5). Training uses the TDT loss (Equations 3 to 5) and greedy decoding skips the predicted frames (Algorithm 1). SpecAugment masks the features in training (section 3.1). The decoder trains with the token-and-duration transducer loss and decodes greedily. The paper's blocks use relative
-/// positional encoding; these use rotary position encoding, the relative scheme
-/// <see cref="AiDotNet.NeuralNetworks.Layers.ConformerBlockLayer{T}"/> provides.
+/// The paper trains Conformer TDT models in NeMo; the encoder here is a Conformer-Large (17 blocks, width 512, 8 heads, 31-wide depthwise kernel) and the decoder a 640-unit LSTM prediction network with a 640-wide joint network that predicts the token and, independently, how many frames the emission advances among 0 to 4 (the paper's best configuration, section 5). Training uses the TDT loss (Equations 3 to 5) and greedy decoding skips the predicted frames (Algorithm 1). SpecAugment masks the features in training (section 3.1). The decoder trains with the token-and-duration transducer loss and decodes greedily. The attention uses
+/// Transformer-XL relative positions (Dai et al. 2019) as NeMo computes them.
 /// </para>
 /// </remarks>
 /// <example>
@@ -94,16 +93,17 @@ public partial class TDTDecoder<T> : AudioNeuralNetworkBase<T>, ISpeechRecognize
         if (ResolveReturnTimestamps(includeTimestamps)) throw new NotSupportedException("Word-level timestamps are not supported for TDTDecoder.");
         var waveform = PreprocessAudio(audio);
         List<int> tokens;
-        if (_network is null) tokens = ConformerAsrNetwork<T>.GreedyCtc(Logits(waveform, training: false));
+        double confidence;
+        if (_network is null) (tokens, confidence) = CtcGreedyDecoding.Decode(Logits(waveform, training: false), int.MaxValue);
         else
         {
             using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
             var encoded = _network.Encode(_network.FeatureTensor(waveform), training: false);
-            tokens = _network.GreedyTransducer(encoded);
+            tokens = _network.GreedyTransducer(encoded, out confidence);
         }
         return new TranscriptionResult<T>
         {
-            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(tokens.Count > 0 ? 1.0 : 0.0),
+            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(confidence),
             DurationSeconds = audio.Length / (double)SampleRate, Segments = Array.Empty<TranscriptionSegment<T>>(),
         };
     }

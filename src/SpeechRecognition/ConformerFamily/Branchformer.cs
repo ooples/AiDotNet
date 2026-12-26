@@ -22,9 +22,8 @@ namespace AiDotNet.SpeechRecognition.ConformerFamily;
 /// convolutions, and encodes it with Conformer blocks, each mixing self-attention (long-range context) with a convolution
 /// (local patterns). A linear layer gives every frame a probability for each token; collapsing repeats and blanks gives the transcript.</para>
 /// <para>
-/// Each block runs pre-norm self-attention (global context) and a convolutional gating MLP (local context) side by side and merges them by concatenation and a linear projection (section 3). The defaults are the Branchformer of the ESPnet LibriSpeech recipe (train_asr_branchformer_hop_length160_e18_linear3072): 18 blocks, width 512, 8 heads, 3072 gating-MLP units and a 31-wide gating convolution, with a 6-layer Transformer decoder trained jointly with CTC (CTC weight 0.3, label smoothing 0.1) and a 5000-token vocabulary. SpecAugment masks the features in training (section 3.1). Training minimizes the joint CTC/attention loss (Watanabe et al. 2017); transcription decodes the attention decoder greedily. The paper's blocks use relative
-/// positional encoding; these use rotary position encoding, the relative scheme
-/// <see cref="AiDotNet.NeuralNetworks.Layers.ConformerBlockLayer{T}"/> provides.
+/// Each block runs pre-norm self-attention (global context) and a convolutional gating MLP (local context) side by side and merges them by concatenation and a linear projection (section 3). The defaults are the Branchformer of the ESPnet LibriSpeech recipe (train_asr_branchformer_hop_length160_e18_linear3072): 18 blocks, width 512, 8 heads, 3072 gating-MLP units and a 31-wide gating convolution, with a 6-layer Transformer decoder trained jointly with CTC (CTC weight 0.3, label smoothing 0.1) and a 5000-token vocabulary. SpecAugment masks the features in training (section 3.1). Training minimizes the joint CTC/attention loss (Watanabe et al. 2017); transcription decodes the attention decoder greedily. The attention uses
+/// Transformer-XL relative positions (Dai et al. 2019) as ESPnet computes them.
 /// </para>
 /// </remarks>
 /// <example>

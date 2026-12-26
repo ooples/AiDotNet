@@ -20,7 +20,7 @@ namespace AiDotNet.SpeechRecognition.ProprietaryAPI;
 /// <remarks>
 /// <para><b>For Beginners:</b> This model turns 16 kHz audio into an 80-band log-mel spectrogram, shortens it 4x with two convolutions and encodes it with Conformer blocks that attend only within short chunks plus a bounded history, so it can run as audio arrives. A two-layer LSTM remembers the tokens written so far and a joint network combines it with each audio frame to pick the next token or "nothing yet".</para>
 /// <para>
-/// This is a stand-in, not Microsoft's production Azure model, whose architecture and weights are not published. It is the nearest architecture Microsoft has disclosed for streaming recognition at Azure scale: the Conformer transducer (C-T) of Chen et al. 2021, section 4.1, with chunk-wise attention over a truncated history (section 3.2). From the paper: a Conformer encoder of width 640 with a 3-wide depthwise kernel, a prediction network of two LSTM layers of 720 units, a joint network, 4,000 sentence pieces, and chunks of 24 frames of 30 ms (720 ms) attending 60 frames (1.8 s) of history. Inferred: 18 layers and 1,024 feed-forward units (the paper gives them for its Transformer transducer and sizes C-T to match it), 8 heads (not stated), and a 640-wide joint network. The paper stacks eight 10 ms frames into a 30 ms step; this uses 4x convolution subsampling, so a chunk is 18 frames of 40 ms (the same 720 ms), and the history is 3 chunks (2.16 s, the nearest whole number of chunks above 1.8 s). The paper's blocks use relative positional encoding; these use rotary position encoding. The paper gives no optimizer, so the default is AdamW.
+/// This is a stand-in, not Microsoft's production Azure model, whose architecture and weights are not published. It is the nearest architecture Microsoft has disclosed for streaming recognition at Azure scale: the Conformer transducer (C-T) of Chen et al. 2021, section 4.1, with chunk-wise attention over a truncated history (section 3.2). From the paper: a Conformer encoder of width 640 with a 3-wide depthwise kernel, a prediction network of two LSTM layers of 720 units, a joint network, 4,000 sentence pieces, and chunks of 24 frames of 30 ms (720 ms) attending 60 frames (1.8 s) of history. Inferred: 18 layers and 1,024 feed-forward units (the paper gives them for its Transformer transducer and sizes C-T to match it), 8 heads (not stated), and a 640-wide joint network. The paper stacks eight 10 ms frames into a 30 ms step; this uses 4x convolution subsampling, so a chunk is 18 frames of 40 ms (the same 720 ms), and the history is 3 chunks (2.16 s, the nearest whole number of chunks above 1.8 s). The attention uses Transformer-XL relative positions (Dai et al. 2019), as the paper's does. The paper gives no optimizer, so the default is AdamW.
 /// </para>
 /// </remarks>
 /// <example>
@@ -90,16 +90,17 @@ public partial class AzureSpeechSTT<T> : AudioNeuralNetworkBase<T>, ISpeechRecog
         if (ResolveReturnTimestamps(includeTimestamps)) throw new NotSupportedException("Word-level timestamps are not supported for AzureSpeechSTT.");
         var waveform = PreprocessAudio(audio);
         List<int> tokens;
-        if (_network is null) tokens = ConformerAsrNetwork<T>.GreedyCtc(Logits(waveform, training: false));
+        double confidence;
+        if (_network is null) (tokens, confidence) = CtcGreedyDecoding.Decode(Logits(waveform, training: false), int.MaxValue);
         else
         {
             using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
             var encoded = _network.Encode(_network.FeatureTensor(waveform), training: false);
-            tokens = _network.GreedyTransducer(encoded);
+            tokens = _network.GreedyTransducer(encoded, out confidence);
         }
         return new TranscriptionResult<T>
         {
-            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(tokens.Count > 0 ? 1.0 : 0.0),
+            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(confidence),
             DurationSeconds = audio.Length / (double)SampleRate, Segments = Array.Empty<TranscriptionSegment<T>>(),
         };
     }

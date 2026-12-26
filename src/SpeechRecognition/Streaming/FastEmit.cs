@@ -22,9 +22,8 @@ namespace AiDotNet.SpeechRecognition.Streaming;
 /// convolutions, and encodes it with Conformer blocks, each mixing self-attention (long-range context) with a convolution
 /// (local patterns). A small LSTM remembers the words written so far and a joint network combines it with each audio frame to pick the next token or "nothing yet".</para>
 /// <para>
-/// The model is the paper's streaming Conformer-T on LibriSpeech: Conformer (M) (16 blocks, width 256, 4 heads, kernel 32) whose blocks see no future frames (left-context attention and causal convolution, section 3.3), a single-layer LSTM prediction network (section 3.2) and a 1,024 word-piece vocabulary. Training adds FastEmit's regularization with lambda = 0.004, the value the paper sets for Conformer (section 4.1): label emissions' gradients are scaled by 1 + lambda, which pushes the model to emit earlier. SpecAugment masks the features in training (section 3.1). The RNN-T decoder (Graves 2012) trains with the transducer loss and decodes greedily, at most ten labels per frame. The paper's blocks use relative
-/// positional encoding; these use rotary position encoding, the relative scheme
-/// <see cref="AiDotNet.NeuralNetworks.Layers.ConformerBlockLayer{T}"/> provides.
+/// The model is the paper's streaming Conformer-T on LibriSpeech: Conformer (M) (16 blocks, width 256, 4 heads, kernel 32) whose blocks see no future frames (left-context attention and causal convolution, section 3.3), a single-layer LSTM prediction network (section 3.2) and a 1,024 word-piece vocabulary. Training adds FastEmit's regularization with lambda = 0.004, the value the paper sets for Conformer (section 4.1): label emissions' gradients are scaled by 1 + lambda, which pushes the model to emit earlier. SpecAugment masks the features in training (section 3.1). The RNN-T decoder (Graves 2012) trains with the transducer loss and decodes greedily, at most ten labels per frame. The attention uses
+/// Transformer-XL relative positions (Dai et al. 2019) as NeMo computes them.
 /// </para>
 /// </remarks>
 /// <example>
@@ -98,16 +97,17 @@ public partial class FastEmit<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<
         if (ResolveReturnTimestamps(includeTimestamps)) throw new NotSupportedException("Word-level timestamps are not supported for FastEmit.");
         var waveform = PreprocessAudio(audio);
         List<int> tokens;
-        if (_network is null) tokens = ConformerAsrNetwork<T>.GreedyCtc(Logits(waveform, training: false));
+        double confidence;
+        if (_network is null) (tokens, confidence) = CtcGreedyDecoding.Decode(Logits(waveform, training: false), int.MaxValue);
         else
         {
             using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
             var encoded = _network.Encode(_network.FeatureTensor(waveform), training: false);
-            tokens = _network.GreedyTransducer(encoded);
+            tokens = _network.GreedyTransducer(encoded, out confidence);
         }
         return new TranscriptionResult<T>
         {
-            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(tokens.Count > 0 ? 1.0 : 0.0),
+            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(confidence),
             DurationSeconds = audio.Length / (double)SampleRate, Segments = Array.Empty<TranscriptionSegment<T>>(),
         };
     }

@@ -20,7 +20,7 @@ namespace AiDotNet.SpeechRecognition.ProprietaryAPI;
 /// <remarks>
 /// <para><b>For Beginners:</b> This model turns 16 kHz audio into an 80-band log-mel spectrogram, shortens it 4x with two convolutions and encodes it with Conformer blocks. A linear layer gives every frame a probability for each character of the Latin and Indic scripts; collapsing repeats and blanks gives the transcript.</para>
 /// <para>
-/// This is a stand-in, not Sarvam's production model. Sarvam has not published Saarika's architecture; for Saaras V4 it has said only that an audio encoder feeds a temporal-downsampling adapter and an in-house 3B language model. The stand-in is the encoder side of that design as a self-contained recognizer: a Conformer encoder (Gulati et al. 2020) of 18 blocks, width 512, 8 heads and a 31-wide kernel, and a CTC layer (Graves et al. 2006) whose token ids are Unicode code points from 1 through U+0D7F, covering Latin and the Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada and Malayalam blocks of Sarvam's eleven languages; token 0 is the blank. The adapter and language model are not modelled. The paper's blocks use relative positional encoding; these use rotary position encoding.
+/// This is a stand-in, not Sarvam's production model. Sarvam has not published Saarika's architecture; for Saaras V4 it has said only that an audio encoder feeds a temporal-downsampling adapter and an in-house 3B language model. The stand-in is the encoder side of that design as a self-contained recognizer: a Conformer encoder (Gulati et al. 2020) of 18 blocks, width 512, 8 heads and a 31-wide kernel, and a CTC layer (Graves et al. 2006) whose token ids are Unicode code points from 1 through U+0D7F, covering Latin and the Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada and Malayalam blocks of Sarvam's eleven languages; token 0 is the blank. The adapter and language model are not modelled. The attention uses Transformer-XL relative positions (Dai et al. 2019), as the paper's does.
 /// </para>
 /// </remarks>
 /// <example>
@@ -90,16 +90,17 @@ public partial class SarvamASR<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer
         if (ResolveReturnTimestamps(includeTimestamps)) throw new NotSupportedException("Word-level timestamps are not supported for SarvamASR.");
         var waveform = PreprocessAudio(audio);
         List<int> tokens;
-        if (_network is null) tokens = ConformerAsrNetwork<T>.GreedyCtc(Logits(waveform, training: false));
+        double confidence;
+        if (_network is null) (tokens, confidence) = CtcGreedyDecoding.Decode(Logits(waveform, training: false), int.MaxValue);
         else
         {
             using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
             var encoded = _network.Encode(_network.FeatureTensor(waveform), training: false);
-            tokens = ConformerAsrNetwork<T>.GreedyCtc(_network.CtcLogits(encoded));
+            (tokens, confidence) = CtcGreedyDecoding.Decode(_network.CtcLogits(encoded), int.MaxValue);
         }
         return new TranscriptionResult<T>
         {
-            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(tokens.Count > 0 ? 1.0 : 0.0),
+            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(confidence),
             DurationSeconds = audio.Length / (double)SampleRate, Segments = Array.Empty<TranscriptionSegment<T>>(),
         };
     }

@@ -27,6 +27,9 @@ public class RecognitionModelsThroughTheBuilderTests
     [InlineData("TitaNet")]
     [InlineData("CREPE")]
     [InlineData("MarbleNet")]
+    [InlineData("Conformer")]
+    [InlineData("ConformerCTC")]
+    [InlineData("ConformerTransducer")]
     public async Task Model_TrainsPredictsAndCarriesItsStateOver(string name)
     {
         // The generated suite's small model, input and target.

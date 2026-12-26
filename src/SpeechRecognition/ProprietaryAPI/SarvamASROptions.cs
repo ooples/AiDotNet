@@ -31,7 +31,7 @@ public class SarvamASROptions : ModelOptions
         NumAttentionHeads = other.NumAttentionHeads;
         FeedForwardMultiplier = other.FeedForwardMultiplier;
         ConvKernel = other.ConvKernel;
-        RopeTheta = other.RopeTheta;
+        DropoutRate = other.DropoutRate;
         FrequencyMasks = other.FrequencyMasks;
         FrequencyMaskWidth = other.FrequencyMaskWidth;
         TimeMasks = other.TimeMasks;
@@ -68,8 +68,9 @@ public class SarvamASROptions : ModelOptions
     /// <summary>Depthwise convolution kernel (31).</summary>
     public int ConvKernel { get; set; } = 31;
 
-    /// <summary>Rotary base standing in for the relative sinusoidal encoding.</summary>
-    public double RopeTheta { get; set; } = 10000.0;
+    /// <summary>Dropout of the Conformer blocks in training: inside the feed-forward modules, on the attention weights and at the
+    /// end of each module (0.1).</summary>
+    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>SpecAugment frequency masks (Park et al. 2019; Gulati et al. 2020, section 3.1: 2).</summary>
     public int FrequencyMasks { get; set; } = 2;
@@ -101,7 +102,7 @@ public class SarvamASROptions : ModelOptions
     internal ConformerAsrConfiguration ToConfiguration() => new()
     {
         SampleRate = SampleRate, NumMels = NumMels, EncoderDim = EncoderDim, NumEncoderLayers = NumEncoderLayers, NumAttentionHeads = NumAttentionHeads,
-        FeedForwardMultiplier = FeedForwardMultiplier, ConvKernel = ConvKernel, RopeTheta = RopeTheta,
+        FeedForwardMultiplier = FeedForwardMultiplier, ConvKernel = ConvKernel, RelativePositions = true, DropoutRate = DropoutRate,
         FrequencyMasks = FrequencyMasks, FrequencyMaskWidth = FrequencyMaskWidth, TimeMasks = TimeMasks, TimeMaskRatio = TimeMaskRatio, VocabSize = VocabSize,
     };
 }

@@ -34,7 +34,7 @@ public class FireRedASRLLMOptions : ModelOptions
         NumEncoderLayers = other.NumEncoderLayers;
         NumAttentionHeads = other.NumAttentionHeads;
         ConvKernel = other.ConvKernel;
-        RopeTheta = other.RopeTheta;
+        DropoutRate = other.DropoutRate;
         AdapterFrameSplicingFactor = other.AdapterFrameSplicingFactor;
         LlmDim = other.LlmDim;
         LlmFeedForwardDim = other.LlmFeedForwardDim;
@@ -72,8 +72,9 @@ public class FireRedASRLLMOptions : ModelOptions
     public int NumAttentionHeads { get; set; } = 20;
     /// <summary>The encoder's depthwise convolution kernel (33).</summary>
     public int ConvKernel { get; set; } = 33;
-    /// <summary>The rotary base standing in for the encoder's relative positional encoding, as in FireRedASR-AED.</summary>
-    public double RopeTheta { get; set; } = 10000.0;
+    /// <summary>Dropout of the Conformer blocks in training: inside the feed-forward modules, on the attention weights and at the
+    /// end of each module (0.1).</summary>
+    public double DropoutRate { get; set; } = 0.1;
     /// <summary>Encoder frames the adapter concatenates into one (2).</summary>
     public int AdapterFrameSplicingFactor { get; set; } = 2;
     /// <summary>Qwen2-7B's width (3,584), which the adapter projects to.</summary>

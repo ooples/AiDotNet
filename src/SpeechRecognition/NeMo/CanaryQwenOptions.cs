@@ -35,6 +35,7 @@ public class CanaryQwenOptions : ModelOptions
         NumAttentionHeads = other.NumAttentionHeads;
         FeedForwardMultiplier = other.FeedForwardMultiplier;
         ConvKernel = other.ConvKernel;
+        DropoutRate = other.DropoutRate;
         SubsamplingChannels = other.SubsamplingChannels;
         DecoderDim = other.DecoderDim;
         DecoderFeedForwardDim = other.DecoderFeedForwardDim;
@@ -74,6 +75,9 @@ public class CanaryQwenOptions : ModelOptions
     public int FeedForwardMultiplier { get; set; } = 4;
     /// <summary>The encoder's depthwise convolution kernel (9).</summary>
     public int ConvKernel { get; set; } = 9;
+    /// <summary>Dropout of the Conformer blocks in training: inside the feed-forward modules, on the attention weights and at the
+    /// end of each module (0.1).</summary>
+    public double DropoutRate { get; set; } = 0.1;
     /// <summary>Channels of the encoder's subsampling convolutions (256).</summary>
     public int SubsamplingChannels { get; set; } = 256;
     /// <summary>Qwen3-1.7B's width (2,048), the projection's output.</summary>

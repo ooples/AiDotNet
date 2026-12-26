@@ -159,7 +159,8 @@ public partial class CanaryQwen<T> : AudioNeuralNetworkBase<T>, ISpeechRecognize
         {
             SampleRate = o.SampleRate, NumMels = o.NumMels, EncoderDim = o.EncoderDim,
             NumEncoderLayers = o.NumEncoderLayers, NumAttentionHeads = o.NumAttentionHeads, FeedForwardMultiplier = o.FeedForwardMultiplier,
-            ConvKernel = o.ConvKernel, Subsampling = ConformerAsrSubsampling.DepthwiseStriding8x, SubsamplingChannels = o.SubsamplingChannels,
+            ConvKernel = o.ConvKernel, RelativePositions = true, DropoutRate = o.DropoutRate,
+            Subsampling = ConformerAsrSubsampling.DepthwiseStriding8x, SubsamplingChannels = o.SubsamplingChannels,
             VocabSize = 1,
         }, new LlamaConfiguration
         {

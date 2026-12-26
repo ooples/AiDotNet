@@ -22,9 +22,8 @@ namespace AiDotNet.SpeechRecognition.NeMo;
 /// depthwise-separable convolutions, and encodes it with Conformer blocks, each mixing self-attention (long-range context) with a convolution
 /// (local patterns). A Transformer decoder writes the transcript token by token while reading the encoded audio.</para>
 /// <para>
-/// The defaults are Canary-1B (section 3): a Fast Conformer XL encoder (8x subsampling, 24 blocks of width 1024, 4096 feed-forward units, kernel 9, 8 heads) over 128-dimensional log-mel features, and a 24-layer Transformer decoder (width 1024, 4096 feed-forward units, 8 heads, fixed positional encoding) trained with cross-entropy. The vocabulary is 4,128 tokens: four 1024-token language tokenizers and 32 special tokens. The decoder here reads only its start token, not the language, task and punctuation prompt. SpecAugment masks the features in training (section 3.1). Training minimizes the decoder's cross-entropy and transcription decodes greedily. The paper's blocks use relative
-/// positional encoding; these use rotary position encoding, the relative scheme
-/// <see cref="AiDotNet.NeuralNetworks.Layers.ConformerBlockLayer{T}"/> provides.
+/// The defaults are Canary-1B (section 3): a Fast Conformer XL encoder (8x subsampling, 24 blocks of width 1024, 4096 feed-forward units, kernel 9, 8 heads) over 128-dimensional log-mel features, and a 24-layer Transformer decoder (width 1024, 4096 feed-forward units, 8 heads, fixed positional encoding) trained with cross-entropy. The vocabulary is 4,128 tokens: four 1024-token language tokenizers and 32 special tokens. The decoder here reads only its start token, not the language, task and punctuation prompt. SpecAugment masks the features in training (section 3.1). Training minimizes the decoder's cross-entropy and transcription decodes greedily. The attention uses
+/// Transformer-XL relative positions (Dai et al. 2019) as NeMo computes them.
 /// </para>
 /// </remarks>
 /// <example>

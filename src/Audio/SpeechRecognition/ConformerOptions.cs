@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Audio.Foundations;
 using AiDotNet.Models.Options;
 using AiDotNet.Onnx;
@@ -23,6 +24,7 @@ public class ConformerOptions : ModelOptions
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
+        Seed = other.Seed;
         SampleRate = other.SampleRate;
         MaxAudioLengthSeconds = other.MaxAudioLengthSeconds;
         NumMels = other.NumMels;
@@ -31,7 +33,7 @@ public class ConformerOptions : ModelOptions
         NumAttentionHeads = other.NumAttentionHeads;
         FeedForwardMultiplier = other.FeedForwardMultiplier;
         ConvKernel = other.ConvKernel;
-        RopeTheta = other.RopeTheta;
+        DropoutRate = other.DropoutRate;
         PredictionDim = other.PredictionDim;
         PredictionLayers = other.PredictionLayers;
         JointDim = other.JointDim;
@@ -53,47 +55,60 @@ public class ConformerOptions : ModelOptions
     public int MaxAudioLengthSeconds { get; set; } = 30;
 
     /// <summary>Log-mel bins (section 3.1: 80-channel filterbanks over 25 ms windows with a 10 ms stride).</summary>
+    [PaperDefault(80, Source = "Sec. 3.1: 80-channel filterbanks")]
     public int NumMels { get; set; } = 80;
 
     /// <summary>Conformer width.</summary>
+    [PaperDefault(256, Source = "Table 1, Conformer (M), encoder dim")]
     public int EncoderDim { get; set; } = 256;
 
     /// <summary>Conformer blocks.</summary>
+    [PaperDefault(16, Source = "Table 1, Conformer (M), encoder layers")]
     public int NumEncoderLayers { get; set; } = 16;
 
     /// <summary>Attention heads per block.</summary>
+    [PaperDefault(4, Source = "Table 1, Conformer (M), attention heads")]
     public int NumAttentionHeads { get; set; } = 4;
 
     /// <summary>Expansion of each half-step feed-forward module (section 2.3: 4).</summary>
+    [PaperDefault(4, Source = "Sec. 2.3: expansion factor 4")]
     public int FeedForwardMultiplier { get; set; } = 4;
 
     /// <summary>Depthwise convolution kernel (Table 1: 32).</summary>
+    [PaperDefault(32, Source = "Table 1, Conformer (M), conv kernel size")]
     public int ConvKernel { get; set; } = 32;
 
-    /// <summary>Rotary base of the attention's relative position encoding, standing in for the paper's relative
-    /// sinusoidal encoding (section 2.1).</summary>
-    public double RopeTheta { get; set; } = 10000.0;
+    /// <summary>Dropout of the Conformer blocks in training: inside the feed-forward modules, on the attention weights and at the
+    /// end of each module (0.1).</summary>
+    [PaperDefault(0.1, Source = "Sec. 3.2: residual dropout of 0.1")]
+    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>LSTM units of the prediction network (section 3.1: a single-layer LSTM of 640 units for Conformer M and L,
     /// 320 for S).</summary>
+    [PaperDefault(640, Source = "Table 1, Conformer (M), decoder dim")]
     public int PredictionDim { get; set; } = 640;
 
     /// <summary>LSTM layers of the prediction network (section 3.1: 1).</summary>
+    [PaperDefault(1, Source = "Table 1, Conformer (M), decoder layers")]
     public int PredictionLayers { get; set; } = 1;
 
     /// <summary>Width of the joint network.</summary>
     public int JointDim { get; set; } = 640;
 
     /// <summary>SpecAugment frequency masks (section 3.1: 2).</summary>
+    [PaperDefault(2, Source = "Sec. 3.1: SpecAugment")]
     public int FrequencyMasks { get; set; } = 2;
 
     /// <summary>Largest frequency mask, in mel bins (section 3.1: F = 27).</summary>
+    [PaperDefault(27, Source = "Sec. 3.1: F = 27")]
     public int FrequencyMaskWidth { get; set; } = 27;
 
     /// <summary>SpecAugment time masks (section 3.1: 10).</summary>
+    [PaperDefault(10, Source = "Sec. 3.1: ten time masks")]
     public int TimeMasks { get; set; } = 10;
 
     /// <summary>Largest time mask as a fraction of the utterance (section 3.1: pS = 0.05).</summary>
+    [PaperDefault(0.05, Source = "Sec. 3.1: pS = 0.05")]
     public double TimeMaskRatio { get; set; } = 0.05;
 
     /// <summary>Output vocabulary size, blank (token 0) included.</summary>
@@ -121,7 +136,7 @@ public class ConformerOptions : ModelOptions
         NumAttentionHeads = NumAttentionHeads,
         FeedForwardMultiplier = FeedForwardMultiplier,
         ConvKernel = ConvKernel,
-        RopeTheta = RopeTheta,
+        RelativePositions = true, DropoutRate = DropoutRate,
         Decoder = ConformerAsrDecoder.Transducer,
         PredictionDim = PredictionDim,
         PredictionLayers = PredictionLayers,

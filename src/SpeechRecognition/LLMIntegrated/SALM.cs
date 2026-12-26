@@ -163,11 +163,13 @@ public partial class SALM<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>, 
         {
             SampleRate = o.SampleRate, NumMels = o.NumMels, EncoderDim = o.EncoderDim, NumEncoderLayers = o.NumEncoderLayers,
             NumAttentionHeads = o.NumAttentionHeads, FeedForwardMultiplier = o.FeedForwardMultiplier, ConvKernel = o.ConvKernel,
+            RelativePositions = true, DropoutRate = o.DropoutRate,
             Subsampling = ConformerAsrSubsampling.DepthwiseStriding8x, SubsamplingChannels = o.SubsamplingChannels, VocabSize = 1,
         }, new ConformerAsrConfiguration
         {
             SampleRate = o.SampleRate, EncoderDim = o.AdapterDim, NumEncoderLayers = o.NumAdapterLayers, NumAttentionHeads = o.NumAdapterHeads,
-            FeedForwardMultiplier = o.FeedForwardMultiplier, ConvKernel = o.ConvKernel, Subsampling = ConformerAsrSubsampling.DepthwiseStriding4x,
+            FeedForwardMultiplier = o.FeedForwardMultiplier, ConvKernel = o.ConvKernel, RelativePositions = true, DropoutRate = o.DropoutRate,
+            Subsampling = ConformerAsrSubsampling.DepthwiseStriding4x,
             SubsamplingChannels = o.SubsamplingChannels, VocabSize = 1,
         }, new LlamaConfiguration
         {

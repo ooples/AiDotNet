@@ -6139,7 +6139,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
                     "inputSize: 3200, outputSize: 16), " +
-                    "new AiDotNet.SpeechRecognition.LLMIntegrated.SALMOptions { " +
+                    "new AiDotNet.SpeechRecognition.LLMIntegrated.SALMOptions { DropoutRate = 0, " +
                     "NumMels = 16, EncoderDim = 16, NumEncoderLayers = 1, NumAttentionHeads = 2, ConvKernel = 3, SubsamplingChannels = 4, " +
                     "AdapterDim = 16, NumAdapterLayers = 1, NumAdapterHeads = 2, LlmDim = 16, LlmFeedForwardDim = 32, NumLlmLayers = 1, " +
                     "NumLlmAttentionHeads = 2, VocabSize = 16, LoraRank = 2, LoraAlpha = 2, WarmupSteps = 0, MaxTextLength = 4, " +
@@ -9085,7 +9085,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
                     "inputSize: 3200, outputSize: 16), " +
-                    "new AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASROptions { EncoderDim = 16, NumEncoderLayers = 1, " +
+                    "new AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASROptions { DropoutRate = 0, EncoderDim = 16, NumEncoderLayers = 1, " +
                     "NumDecoderLayers = 1, DecoderFeedForwardDim = 32, NumAttentionHeads = 2, ConvKernel = 3, NumMels = 32, " +
                     "VocabSize = 16, MaxTextLength = 4, MaxAudioLengthSeconds = 1, FrequencyMasks = 0, TimeMasks = 0 })";
             }
@@ -9100,7 +9100,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
                     "inputSize: 3200, outputSize: 16), " +
-                    "new AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions { " +
+                    "new AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions { DropoutRate = 0, " +
                     "EncoderDim = 16, EncoderFeedForwardDim = 64, NumEncoderLayers = 1, NumAttentionHeads = 2, ConvKernel = 3, " +
                     "NumMels = 32, LlmDim = 16, LlmFeedForwardDim = 32, NumLlmLayers = 1, NumLlmAttentionHeads = 2, " +
                     "NumLlmKvHeads = 1, VocabSize = 16, LoraRank = 2, LoraDropout = 0.0, MaxTextLength = 4, " +
@@ -10170,7 +10170,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
                     "inputSize: 3200, outputSize: 16), " +
-                    "new AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions { " +
+                    "new AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions { DropoutRate = 0, " +
                     "EncoderDim = 16, NumEncoderLayers = 1, NumAttentionHeads = 2, ConvKernel = 3, NumMels = 32, SubsamplingChannels = 8, " +
                     "LookaheadFrames = 1, LeftContextFrames = 2, PredictionDim = 16, PredictionLayers = 1, JointDim = 16, VocabSize = 16, " +
                     "MaxAudioLengthSeconds = 1, FrequencyMasks = 0, TimeMasks = 0 })";
@@ -10243,6 +10243,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     (model.ClassName is "InterCTC" or "SelfConditionedCTC" or "CTCSegmentation" or "DeepgramNova2" ? string.Empty : "NumEncoderLayers = 1, ConvKernel = 3, ") + decoderOptions + "VocabSize = 16, MaxAudioLengthSeconds = 1, " +
                     // SpecAugment draws new masks each step (up to 27 of the 32 bins), so the step-to-step training losses
                     // the invariants compare would measure the masks; the fixture trains on unmasked features.
+                    // Dropout draws new masks each step too.
+                    (model.ClassName is "Conformer" or "ConformerCTC" or "ConformerTransducer" or "StreamingConformer" or "ParakeetCTC" or "ParakeetRNNT"
+                        or "ParakeetTDT" or "FastEmit" or "TDTDecoder" or "ESPnetASR" or "RevAI" or "AzureSpeechSTT" or "AWSTranscribe"
+                        or "SpeechmaticsASR" or "SarvamASR" ? "DropoutRate = 0, " : string.Empty) +
                     "FrequencyMasks = 0, TimeMasks = 0 })";
             }
             else if (model.ClassName == "MusicSourceSeparator" && model.TypeParameterCount == 1)
@@ -12697,7 +12701,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
                     "inputSize: 3200, outputSize: 16), " +
-                    "new AiDotNet.SpeechRecognition.NeMo.CanaryQwenOptions { NumMels = 16, EncoderDim = 16, NumEncoderLayers = 1, " +
+                    "new AiDotNet.SpeechRecognition.NeMo.CanaryQwenOptions { DropoutRate = 0, NumMels = 16, EncoderDim = 16, NumEncoderLayers = 1, " +
                     "NumAttentionHeads = 2, ConvKernel = 3, SubsamplingChannels = 4, DecoderDim = 16, DecoderFeedForwardDim = 32, " +
                     "NumDecoderLayers = 1, NumDecoderHeads = 2, NumDecoderKvHeads = 1, DecoderHeadDim = 8, VocabSize = 16, " +
                     "LoraRank = 2, LoraAlpha = 4, LoraDropout = 0, WarmupSteps = 0, MaxTextLength = 4, MaxAudioLengthSeconds = 1 })";

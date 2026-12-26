@@ -30,9 +30,8 @@ namespace AiDotNet.SpeechRecognition.ProprietaryAPI;
 /// defaults for the rest: a kernel-15 convolution, CTC weight 0.3, reverse weight 0.3 and label smoothing 0.1. The
 /// loss is w L_CTC + (1 - w)((1 - r) L_left-to-right + r L_right-to-left). Transcription decodes the left-to-right decoder
 /// greedily; the release also offers CTC prefix beam search with attention rescoring. The release's language-specific
-/// layers, which control verbatimicity, are not modelled. WeNet's blocks use relative positional encoding; these use
-/// rotary position encoding, the relative scheme <see cref="AiDotNet.NeuralNetworks.Layers.ConformerBlockLayer{T}"/>
-/// provides.
+/// layers, which control verbatimicity, are not modelled. The attention uses Transformer-XL
+/// relative positions (Dai et al. 2019) with the relative shift of the paper; WeNet's own code leaves that shift out.
 /// </para>
 /// </remarks>
 /// <example>

@@ -20,7 +20,7 @@ namespace AiDotNet.SpeechRecognition.ProprietaryAPI;
 /// <remarks>
 /// <para><b>For Beginners:</b> This model turns 16 kHz audio into an 80-band log-mel spectrogram, shortens it 4x with two convolutions and encodes it with Conformer blocks that attend within short chunks, so each output depends on bounded context. A small LSTM remembers the tokens written so far and a joint network combines it with each audio frame to pick the next token or "nothing yet".</para>
 /// <para>
-/// This is a stand-in, not Amazon's production model. Amazon has not published the architecture of Transcribe; the streaming recognizers in Amazon's published speech research are RNN transducers (for example ConvRNN-T, Radfar et al. 2022, arXiv 2209.14868). The stand-in is therefore the standard streaming transducer: Conformer (L) of Gulati et al. 2020, Table 1 (17 blocks, width 512, 8 heads, a 32-wide depthwise kernel), a single-layer 640-unit LSTM prediction network and a 640-wide joint network (section 3.1), with attention limited to chunks of 10 encoder frames for streaming. SpecAugment masks the features in training. The paper's blocks use relative positional encoding; these use rotary position encoding.
+/// This is a stand-in, not Amazon's production model. Amazon has not published the architecture of Transcribe; the streaming recognizers in Amazon's published speech research are RNN transducers (for example ConvRNN-T, Radfar et al. 2022, arXiv 2209.14868). The stand-in is therefore the standard streaming transducer: Conformer (L) of Gulati et al. 2020, Table 1 (17 blocks, width 512, 8 heads, a 32-wide depthwise kernel), a single-layer 640-unit LSTM prediction network and a 640-wide joint network (section 3.1), with attention limited to chunks of 10 encoder frames for streaming. SpecAugment masks the features in training. The attention uses Transformer-XL relative positions (Dai et al. 2019), as the paper's does.
 /// </para>
 /// </remarks>
 /// <example>
@@ -95,16 +95,17 @@ public partial class AWSTranscribe<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         if (ResolveReturnTimestamps(includeTimestamps)) throw new NotSupportedException("Word-level timestamps are not supported for AWSTranscribe.");
         var waveform = PreprocessAudio(audio);
         List<int> tokens;
-        if (_network is null) tokens = ConformerAsrNetwork<T>.GreedyCtc(Logits(waveform, training: false));
+        double confidence;
+        if (_network is null) (tokens, confidence) = CtcGreedyDecoding.Decode(Logits(waveform, training: false), int.MaxValue);
         else
         {
             using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
             var encoded = _network.Encode(_network.FeatureTensor(waveform), training: false);
-            tokens = _network.GreedyTransducer(encoded);
+            tokens = _network.GreedyTransducer(encoded, out confidence);
         }
         return new TranscriptionResult<T>
         {
-            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(tokens.Count > 0 ? 1.0 : 0.0),
+            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(confidence),
             DurationSeconds = audio.Length / (double)SampleRate, Segments = Array.Empty<TranscriptionSegment<T>>(),
         };
     }

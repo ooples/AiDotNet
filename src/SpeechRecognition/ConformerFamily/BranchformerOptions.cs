@@ -30,7 +30,6 @@ public class BranchformerOptions : ModelOptions
         NumEncoderLayers = other.NumEncoderLayers;
         NumAttentionHeads = other.NumAttentionHeads;
         ConvKernel = other.ConvKernel;
-        RopeTheta = other.RopeTheta;
         CgmlpDim = other.CgmlpDim;
         AttentionDecoderLayers = other.AttentionDecoderLayers;
         AttentionDecoderFeedForward = other.AttentionDecoderFeedForward;
@@ -68,10 +67,6 @@ public class BranchformerOptions : ModelOptions
 
     /// <summary>Depthwise convolution kernel (Table 1: 32).</summary>
     public int ConvKernel { get; set; } = 31;
-
-    /// <summary>Rotary base of the attention's relative position encoding, standing in for the paper's relative
-    /// sinusoidal encoding (section 2.1).</summary>
-    public double RopeTheta { get; set; } = 10000.0;
 
     /// <summary>Hidden units of the convolutional gating MLP (its gating unit splits them in half).</summary>
     public int CgmlpDim { get; set; } = 3072;
@@ -122,7 +117,7 @@ public class BranchformerOptions : ModelOptions
     internal ConformerAsrConfiguration ToConfiguration() => new()
     {
         SampleRate = SampleRate, NumMels = NumMels, EncoderDim = EncoderDim, NumEncoderLayers = NumEncoderLayers,
-        NumAttentionHeads = NumAttentionHeads, ConvKernel = ConvKernel, RopeTheta = RopeTheta,
+        NumAttentionHeads = NumAttentionHeads, ConvKernel = ConvKernel, RelativePositions = true,
         Block = ConformerAsrBlock.Branchformer, CgmlpDim = CgmlpDim, AttentionDecoderLayers = AttentionDecoderLayers, AttentionDecoderFeedForward = AttentionDecoderFeedForward, CtcWeight = CtcWeight, LabelSmoothing = LabelSmoothing, FrequencyMasks = FrequencyMasks, FrequencyMaskWidth = FrequencyMaskWidth, TimeMasks = TimeMasks, TimeMaskRatio = TimeMaskRatio,
         VocabSize = VocabSize,
     };

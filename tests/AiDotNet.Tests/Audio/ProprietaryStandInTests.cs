@@ -128,7 +128,7 @@ public class ProprietaryStandInTests
         using var model = new SpeechmaticsASR<double>(Architecture(), new SpeechmaticsASROptions
         {
             EncoderDim = 16, NumEncoderLayers = 1, NumAttentionHeads = 2, ConvKernel = 3, NumMels = 16,
-            FrequencyMasks = 0, TimeMasks = 0, MaxAudioLengthSeconds = 1, Seed = 5,
+            FrequencyMasks = 0, TimeMasks = 0, DropoutRate = 0, MaxAudioLengthSeconds = 1, Seed = 5,
         });
         var o = new SpeechmaticsASROptions();
         // HH AH L OW: tokens 2 + the phoneme's index.
