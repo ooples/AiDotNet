@@ -16,6 +16,9 @@ settings; this file proves what a caller gets who changes nothing, and the detec
 A randomized model is compared by distribution: for every row the mean and standard deviation of its score over the seeds, for
 a clustering the objective it reaches.
 
+The property "savedByPackage" is not computed here: it holds model files written by package 0.238.0-beta.20261223.4 (commit
+a7fa169184c) and what those models answered there. A run keeps it; it cannot be made again with later code.
+
     python -I scripts/reference-fixtures/offered_models.py
 """
 import importlib.metadata
@@ -566,6 +569,11 @@ def neural(result):
 
 
 def save(result):
+    if "savedByPackage" not in result and os.path.exists(OUTPUT):
+        with open(OUTPUT, encoding="utf-8") as existing:
+            saved = json.load(existing).get("savedByPackage")
+        if saved is not None:
+            result["savedByPackage"] = saved
     with open(OUTPUT, "w", encoding="utf-8", newline="\n") as handle:
         json.dump(result, handle, separators=(",", ":"))
         handle.write("\n")
