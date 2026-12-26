@@ -1,0 +1,27 @@
+Class	Settings
+Autoformer	
+ChronosBolt	
+Crossformer	ForecastHorizon=1; ModelDimension=32; NumHeads=4; NumLayers=2; DropoutRate=0; LearningRate=0.005; NumFeatures=1; Seed=401
+DeepAR	
+DeepFactor	
+FEDformer	NumEncoderLayers=2; NumDecoderLayers=1; ModelDimension=32; NumHeads=4; FeedForwardDimension=64; Dropout=0; UseInstanceNormalization=false; LearningRate=0.005; PredictionHorizon=1; NumFeatures=1; Seed=401
+FlowState	ForecastHorizon=1; HiddenDimension=32; NumLayers=2; DropoutRate=0; EnableCompilation=false; Seed=401
+Hippo	ForecastHorizon=1; ModelDimension=32; NumLayers=2; DropoutRate=0; NumFeatures=1; Seed=401
+ITransformer	ModelDimension=32; NumHeads=4; NumLayers=2; DropoutRate=0; LearningRate=0.005; PredictionHorizon=1; Seed=401
+Kairos	
+LagLlama	
+LLMTime	
+LSTNet	ForecastHorizon=1; DropoutRate=0; LearningRate=0.005; NumFeatures=1; Seed=401
+MQCNN	
+NHiTSFinance	HiddenLayerSize=32; ForecastHorizon=1; LearningRate=0.005; Seed=401
+NonStationaryTransformer	NumEncoderLayers=2; NumDecoderLayers=1; ModelDimension=32; FeedForwardDimension=64; NumHeads=4; Dropout=0; UseInstanceNormalization=false; LearningRate=0.005; PredictionHorizon=1; NumFeatures=1; Seed=401
+PatchTST	ForecastHorizon=1; ModelDimension=32; NumHeads=4; NumLayers=2; DropoutRate=0; LearningRate=0.005; NumFeatures=1; Seed=401
+SimMTM	ForecastHorizon=1; ModelDimension=32; NumLayers=2; DropoutRate=0; EnableCompilation=false; Seed=401
+Sundial	ForecastHorizon=1; HiddenDimension=32; NumLayers=2; DropoutRate=0; EnableCompilation=false; Seed=401
+TCN	ForecastHorizon=1; HiddenChannels=32; NumLevels=2; DropoutRate=0; LearningRate=0.005; NumFeatures=1; Seed=401
+TEST	ForecastHorizon=1; ModelDimension=32; NumLayers=2; DropoutRate=0; Seed=401
+TimeGPT	ForecastHorizon=1; ModelDimension=32; NumLayers=2; DropoutRate=0; EnableCompilation=false; Seed=401
+TimeMoE	ForecastHorizon=1; ModelDimension=32; NumLayers=2; DropoutRate=0; Seed=401
+TimesNet	
+TS2Vec	ForecastHorizon=1; HiddenDimension=32; NumLayers=2; DropoutRate=0; EnableCompilation=false; Seed=401
+WaveNet	

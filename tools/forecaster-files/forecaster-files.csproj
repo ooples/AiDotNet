@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Against a checkout: -p:Repo=CHECKOUT. Against a published package: -p:Package=0.238.0-beta.20261223.4 -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <ImplicitUsings>enable</ImplicitUsings><ServerGarbageCollection>false</ServerGarbageCollection>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(Package)'==''"><ProjectReference Include="$(Repo)/src/AiDotNet.csproj" /></ItemGroup>
+  <ItemGroup Condition="'$(Package)'!=''"><PackageReference Include="AiDotNet" Version="$(Package)" /></ItemGroup>
+</Project>

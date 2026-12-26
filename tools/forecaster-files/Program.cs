@@ -1,0 +1,231 @@
+// Compares the finance forecasters of two library versions. Build it once per version (see forecaster-files.csproj):
+//   save    <settings.tsv> <folder>  <parallel> [Class,Class]   trains each network three steps, writes it and its answers
+//   load    <settings.tsv> <folder>  <parallel> [Class,Class]   opens those files, compares the answers and trains on
+//   recipes <settings.tsv> <out.tsv> [Class,Class]              the default optimizer each model really builds
+//   steps   <settings.tsv> <out.tsv> <parallel> [Class,Class]   trains batch by batch by hand, with no run length given
+// save and load go through the library's normal licence check.
+using System.Collections;
+using System.Diagnostics;
+using System.Globalization;
+using System.Reflection;
+using AiDotNet;
+using AiDotNet.Enums;
+using AiDotNet.Finance.Base;
+using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.TimeSeries;
+
+CultureInfo.DefaultThreadCurrentCulture = CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+return args[0] is "recipes" or "steps" or "save" or "load" ? await Compare() : Single();
+
+ForecastingModelBase<double> Create(string name, int seed, string[] settings, ref string notes)
+{
+    var open = typeof(ForecastingModelBase<>).Assembly.GetTypes().Single(t => t.Name == name + "`1" && t.Namespace!.StartsWith("AiDotNet.Finance.Forecasting"));
+    var type = open.MakeGenericType(typeof(double));
+    var constructor = type.GetConstructors().Where(c =>
+        {
+            var p = c.GetParameters();
+            return p.Length > 1 && p[0].ParameterType == typeof(NeuralNetworkArchitecture<double>) && p[1].ParameterType != typeof(string)
+                && p.Any(q => q.ParameterType.Name.Contains("Options"));
+        }).OrderByDescending(c => c.GetParameters().Length).First();
+    var optionsType = constructor.GetParameters().First(p => p.ParameterType.Name.Contains("Options")).ParameterType;
+    object options = Activator.CreateInstance(optionsType)!;
+    ILossFunction<double>? loss = null;
+    string[][] same =
+    {
+        new[] { "ForecastHorizon", "PredictionHorizon" }, new[] { "ModelDimension", "HiddenDimension", "HiddenSize" },
+        new[] { "DropoutRate", "Dropout" }, new[] { "LookbackWindow", "ContextLength", "SequenceLength", "ContextWindow" },
+    };
+    PropertyInfo? Property(string key) => same.Where(s => s.Contains(key)).SelectMany(s => s).Prepend(key)
+        .Select(k => optionsType.GetProperty(k)).FirstOrDefault(p => p is { CanWrite: true });
+    Property("Seed")?.SetValue(options, seed);
+    foreach (string setting in settings)
+    {
+        var (key, text) = (setting.Split('=')[0], setting.Split('=')[1]);
+        if (key == "loss") { loss = text == "mae" ? new MeanAbsoluteErrorLoss<double>() : new MeanSquaredErrorLoss<double>(); continue; }
+        if (key == "Seed") continue;
+        if (Property(key) is not { } property) { notes += $"no option {key}; "; continue; }
+        if (property.Name != key) notes += $"{key} is {property.Name}; ";
+        var target = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
+        property.SetValue(options, target.IsEnum ? Enum.Parse(target, text) : Convert.ChangeType(text, target));
+    }
+
+    int horizon = (int)(Property("ForecastHorizon")?.GetValue(options) ?? 1);
+    var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.TimeSeriesForecasting, inputSize: 1, outputSize: horizon);
+    object?[] given = constructor.GetParameters().Select(p =>
+        p.ParameterType == typeof(NeuralNetworkArchitecture<double>) ? architecture
+        : p.ParameterType == optionsType ? options
+        : loss is not null && p.ParameterType == typeof(ILossFunction<double>) ? loss
+        : p.HasDefaultValue ? p.DefaultValue : null).ToArray();
+    return (ForecastingModelBase<double>)constructor.Invoke(given);
+}
+
+// probe step1|recipe1|save1|load1 <Class> <variant> <folder or -> <seed> [Option=Value ...]
+int Single()
+{
+    string mode = args[0], name = args[1], variant = args[2], folder = args[3], notes = "";
+    string answer;
+    try
+    {
+        var network = Create(name, int.Parse(args[4]), args.Skip(5).ToArray(), ref notes);
+        answer = mode switch { "recipe1" => Recipe(network), "step1" => Steps(network), "save1" => Save(network), _ => Load(network) };
+    }
+    catch (Exception problem)
+    {
+        var inner = problem is TargetInvocationException { InnerException: { } i } ? i : problem;
+        answer = "ERROR\t" + inner.GetType().Name + ": " + inner.Message.Replace('\n', ' ').Replace('\r', ' ');
+    }
+    Console.WriteLine($"RESULT\t{name}\t{variant}\t{answer}\t{notes}");
+    return 0;
+
+    string Recipe(ForecastingModelBase<double> network)
+    {
+        var setup = typeof(ForecastingModelBase<>).Assembly.GetTypes().First(t => t.Name == "IOwnTrainingSetup`1").MakeGenericType(typeof(double));
+        object optimizer = setup.GetMethod("ResolveTrainingOptimizer")!.Invoke(network, null)!;
+        object options = optimizer.GetType().GetMethod("GetOptions", Type.EmptyTypes)!.Invoke(optimizer, null)!;
+        object? Of(object from, string property) => from.GetType().GetProperties().FirstOrDefault(p => p.Name == property)?.GetValue(from);
+        object? schedule = Of(optimizer, "LearningRateScheduler");
+        string[] rates = Array.Empty<string>();
+        if (schedule is not null)
+            rates = Enumerable.Range(0, 12).Select(_ =>
+            {
+                object? rate = Of(schedule, "CurrentLearningRate");
+                schedule.GetType().GetMethod("Step", Type.EmptyTypes)!.Invoke(schedule, null);
+                return Convert.ToDouble(rate).ToString("G4");
+            }).ToArray();
+        string[] shown = { "InitialLearningRate", "BatchSize", "MaxIterations", "Beta1", "Beta2", "Epsilon", "WeightDecay", "EnableGradientClipping",
+            "GradientClippingMethod", "MaxGradientNorm", "MaxGradientValue", "SchedulerStepMode", "UseAMSGrad" };
+        return optimizer.GetType().Name.Split('`')[0] + "\t" + (schedule?.GetType().Name ?? "no schedule") + " " + string.Join(",", rates) + "\t"
+            + string.Join("; ", shown.Select(n => $"{n}={Of(options, n)}"));
+    }
+
+    static (Tensor<double> X, Tensor<double> Y, double[] Series) Batch(ForecastingModelBase<double> network, double[] z, int[] starts)
+    {
+        int l = network.SequenceLength, h = network.PredictionHorizon;
+        var x = starts.SelectMany(s => z.Skip(s).Take(l)).ToArray();
+        var y = starts.SelectMany(s => z.Skip(s + l).Take(h)).ToArray();
+        return (new Tensor<double>(new[] { starts.Length, l, 1 }, new Vector<double>(x)),
+            new Tensor<double>(new[] { starts.Length, h, 1 }, new Vector<double>(y)), z);
+    }
+
+    static double[] Wave(int length)
+    {
+        var random = new Random(5);
+        double[] v = Enumerable.Range(0, length).Select(t => 10 * Math.Sin(2 * Math.PI * t / 12) + 3 * Math.Cos(2 * Math.PI * t / 6) + 2 * (random.NextDouble() - 0.5)).ToArray();
+        double mean = v.Average(), deviation = Math.Sqrt(v.Average(a => (a - mean) * (a - mean)));
+        return v.Select(a => (a - mean) / deviation).ToArray();
+    }
+
+    static double Error(ForecastingModelBase<double> network, double[] z, int from, int count)
+    {
+        int h = network.PredictionHorizon;
+        double sum = 0;
+        for (int i = 0; i < count; i++)
+        {
+            var (x, y, _) = Batch(network, z, new[] { from + i });
+            double[] f = network.Forecast(x).ToArray(), actual = y.ToArray();
+            sum += actual.Select((a, t) => Math.Abs(a - f[t])).Average();
+        }
+        return sum / count;
+    }
+
+    static string Steps(ForecastingModelBase<double> network)
+    {
+        const int Rows = 32, Total = 600, Held = 24;
+        int span = network.SequenceLength + network.PredictionHorizon, windows = 400;
+        double[] z = Wave(windows + span + span + Held);
+        int test = windows + network.SequenceLength; // the held-out targets begin after every training target
+        double before = Error(network, z, test, Held);
+        var random = new Random(1);
+        var clock = Stopwatch.StartNew();
+        int done = 0;
+        for (; done < Total && clock.Elapsed.TotalMinutes < 10; done++)
+        {
+            var (x, y, _) = Batch(network, z, Enumerable.Range(0, Rows).Select(_ => random.Next(windows)).ToArray());
+            network.Train(x, y);
+        }
+        double after = Error(network, z, test, Held);
+        double naive = Enumerable.Range(test + network.SequenceLength, Held).Average(t => Math.Abs(z[t] - z[t - 1]));
+        return string.Join('\t', after < 0.7 * before || after < 0.15 ? "learns" : "DOES NOT LEARN", "steps " + done, "error before " + before.ToString("F4"),
+            "after " + after.ToString("F4"), "last value " + naive.ToString("F4"), clock.Elapsed.TotalSeconds.ToString("F0") + " s");
+    }
+
+    string PathOf(string end) => Path.Combine(folder, $"{name}.{variant.Replace('/', '-')}.{end}");
+
+    static Tensor<double> Probe(ForecastingModelBase<double> network) => Batch(network, Wave(200 + network.SequenceLength + network.PredictionHorizon), new[] { 0, 50 }).X;
+
+    string Save(ForecastingModelBase<double> network)
+    {
+        double[] z = Wave(200 + network.SequenceLength + network.PredictionHorizon);
+        for (int step = 0; step < 3; step++)
+        {
+            var (x, y, _) = Batch(network, z, Enumerable.Range(step * 8, 8).ToArray());
+            network.Train(x, y);
+        }
+        Directory.CreateDirectory(folder);
+        File.WriteAllBytes(PathOf("bin"), network.Serialize());
+        File.WriteAllLines(PathOf("answers"), network.Forecast(Probe(network)).ToArray().Select(v => v.ToString("R")));
+        return "saved\t" + network.GetParameters().Length + " parameters";
+    }
+
+    string Load(ForecastingModelBase<double> network)
+    {
+        if (!File.Exists(PathOf("bin"))) return "no file";
+        try { network.Deserialize(File.ReadAllBytes(PathOf("bin"))); }
+        catch (Exception refusal) { return "refused\t" + refusal.GetType().Name + ": " + refusal.Message.Replace('\n', ' ').Replace('\r', ' '); }
+        double[] old = File.ReadAllLines(PathOf("answers")).Select(double.Parse).ToArray(), now = network.Forecast(Probe(network)).ToArray();
+        if (old.Length != now.Length) return $"DIFFERENT\t{old.Length} values then, {now.Length} now";
+        double gap = old.Zip(now, (p, q) => Math.Abs(p - q)).Max();
+        if (!(gap <= 1e-9)) return "DIFFERENT\tlargest gap " + gap.ToString("G4");
+        var (tx, ty, _) = Batch(network, Wave(200 + network.SequenceLength + network.PredictionHorizon), Enumerable.Range(0, 8).ToArray());
+        network.Train(tx, ty);
+        return "same answers\tlargest gap " + gap.ToString("G4") + ", trains on";
+    }
+}
+
+async Task<int> Compare()
+{
+    string mode = args[0];
+    int parallel = mode == "recipes" ? 4 : int.Parse(args[3]);
+    int at = mode == "recipes" ? 3 : 4;
+    string[]? wanted = args.Length > at ? args[at].Split(',') : null;
+    string output = mode is "save" or "load" ? Path.Combine(args[2], mode + ".tsv") : args[2];
+    if (mode is "save" or "load") Directory.CreateDirectory(args[2]);
+    File.WriteAllText(output, "model\tsettings\tresult\n");
+    using var gate = new SemaphoreSlim(parallel);
+    object write = new();
+    var runs = new List<string[]>();
+    foreach (string line in File.ReadAllLines(args[1]).Skip(1))
+    {
+        string[] cell = line.Split('\t');
+        string type = cell[0];
+        if (wanted?.Contains(type) == false) continue;
+        string[] given = cell.Length < 2 ? Array.Empty<string>() : cell[1].Split("; ").Where(x => x.Contains('=')).ToArray();
+        string single = mode == "recipes" ? "recipe1" : mode == "steps" ? "step1" : mode + "1", folder = mode is "save" or "load" ? args[2] : "-";
+        runs.Add(new[] { single, type, "default", folder, "401" });
+        if (given.Length > 0) runs.Add(new[] { single, type, "small", folder, "401" }.Concat(given).ToArray());
+    }
+    await Task.WhenAll(runs.Select(async run =>
+    {
+        await gate.WaitAsync();
+        try
+        {
+            var info = new ProcessStartInfo(Environment.ProcessPath!) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+            foreach (string a in run) info.ArgumentList.Add(a);
+            info.Environment["OMP_NUM_THREADS"] = info.Environment["DOTNET_PROCESSOR_COUNT"] = Math.Max(1, Environment.ProcessorCount / parallel).ToString();
+            using var child = Process.Start(info)!;
+            var error = child.StandardError.ReadToEndAsync();
+            var text = child.StandardOutput.ReadToEndAsync();
+            var limit = Task.Delay(TimeSpan.FromMinutes(20));
+            if (await Task.WhenAny(child.WaitForExitAsync(), limit) == limit) child.Kill(true);
+            string problem = (await error).Replace('\n', ' ').Replace('\r', ' ');
+            string line = (await text).Split('\n').LastOrDefault(l => l.StartsWith("RESULT"))?.Trim()
+                ?? $"RESULT\t{run[1]}\t{run[2]}\tCRASH OR OVER 20 MINUTES\t{problem[..Math.Min(400, problem.Length)]}";
+            lock (write) { File.AppendAllText(output, line["RESULT\t".Length..] + "\n"); Console.WriteLine(line); }
+        }
+        finally { gate.Release(); }
+    }));
+    return 0;
+}
