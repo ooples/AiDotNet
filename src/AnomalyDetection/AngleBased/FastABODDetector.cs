@@ -55,12 +55,26 @@ public partial class FastABODDetector<T> : AnomalyDetectorBase<T>
     private protected override int ScoringVersion => 1;
 
     /// <inheritdoc/>
+    /// <remarks>Files saved after release 0.237.1 have the present formula, except for a row with fewer than two usable neighbours.</remarks>
+    private protected override bool CanLoad(int savedVersion) => !LoadedFromRelease;
+
+    /// <inheritdoc/>
+    private protected override void AdoptOldFile(int savedVersion)
+    {
+        _distanceWeighted = false;
+        _scoresPilesHighest = true;
+        AllowForRounding();
+    }
+
+    /// <inheritdoc/>
     private protected override string? RetrainReason(int savedVersion) =>
         "Older versions left the squared distances out of the formula, or gave a row on a pile of duplicates the highest score.";
 
     // Not readonly: a saved detector keeps its settings
     private int _k;
     private bool _distanceWeighted;
+    // True for a file of version 0: a row on a pile of duplicates has an angle variance of 0, the highest score
+    private bool _scoresPilesHighest;
     [Buffer]
     private Matrix<T>? _trainingData;
 
@@ -114,6 +128,7 @@ public partial class FastABODDetector<T> : AnomalyDetectorBase<T>
 
         // A copy: changing the caller's matrix afterwards must not change the fitted model
         _trainingData = X.Clone();
+        _scoresPilesHighest = false;
         SetThresholdFromContamination(scores);
         _isFitted = true;
     }
@@ -142,6 +157,7 @@ public partial class FastABODDetector<T> : AnomalyDetectorBase<T>
         var scores = new double[query.Count];
         CpuParallelSettings.ParallelForOrSerial(0, scores.Length, (long)scores.Length * k * k * d, i =>
             scores[i] = -AngleVariance.Compute(training, neighbors, i * k, k, d, query.Values, i * d, _distanceWeighted));
+        if (_scoresPilesHighest) scores = Array.ConvertAll(scores, score => double.IsNegativeInfinity(score) ? 0.0 : score);
         return RowDistances.ToVector<T>(scores);
     }
 }
