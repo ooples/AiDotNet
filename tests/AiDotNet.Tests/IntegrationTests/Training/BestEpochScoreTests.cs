@@ -938,6 +938,45 @@ public sealed class BestEpochScoreTests
     }
 
     /// <summary>
+    /// A genetic search that only compares scores has no loss. A callback that stops on a loss that is not finite must still
+    /// let it finish, so the loss it sees is the finite score, with the reason beside it.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task ASearchWithoutALoss_DoesNotLookDivergedToACallback()
+    {
+        const int generations = 3;
+        var (x, _) = Labelled(indices: true, noise: 0.5);
+        var y = new Tensor<float>(new[] { Rows, 1 });
+        for (int r = 0; r < Rows; r++) y[r, 0] = 0.5f * x[r, 0] - 0.3f * x[r, 1] + 0.1f;
+        var network = Linear(1, NeuralNetworkTaskType.Regression, new MeanSquaredErrorLoss<float>());
+        network.Predict(x);
+        var search = new AiDotNet.Optimizers.GeneticAlgorithmOptimizer<float, Tensor<float>, Tensor<float>>(
+            network, new GeneticAlgorithmOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                MaxGenerations = generations, MaxGenerationsWithoutImprovement = generations, PopulationSize = 10, Seed = 5,
+            });
+        var seen = new List<TrainingProgress<float>>();
+
+        await new Builder()
+            .ConfigureTrainingCallback(progress =>
+            {
+                seen.Add(progress);
+                return !float.IsNaN(progress.Loss) && !float.IsInfinity(progress.Loss);
+            })
+            .ConfigureModel(network).ConfigureOptimizer(search)
+            .ConfigureFitnessCalculator(new RSquaredFitnessCalculator<float, Tensor<float>, Tensor<float>>())
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+
+        Assert.Equal(generations, seen.Count);
+        Assert.All(seen, progress =>
+        {
+            Assert.Contains("measures no loss", progress.NoLossReason ?? string.Empty);
+            Assert.Equal(progress.Metrics["score"], progress.Loss);
+            Assert.False(progress.Metrics.ContainsKey("loss"));
+        });
+    }
+
+    /// <summary>
     /// A callback read the fitness calculator's score as the loss. The score here falls below zero and gets worse, while the
     /// loss of the training batches is positive and falls. The optimizer's own loss sends training down the other path.
     /// </summary>

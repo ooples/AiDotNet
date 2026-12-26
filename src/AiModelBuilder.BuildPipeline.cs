@@ -108,12 +108,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         /// <summary>
         /// Drives one completed epoch of an optimizer's own loop, with what it compares its epochs by as a metric, and the
-        /// reason when it measures no loss.
+        /// reason when it measures no loss. The loss is then the score: a callback that takes a value that is not finite for
+        /// a diverged training must not stop a sound search.
         /// </summary>
         public bool OnOptimizerEpoch(int epoch, T loss, IReadOnlyDictionary<string, T>? metrics, string? noLossReason)
         {
             NoLossReason = noLossReason;
-            return OnEpoch(epoch, 0, noLossReason is null ? loss : NoLoss(), metrics, noLossReason);
+            return OnEpoch(epoch, 0, loss, metrics, noLossReason);
         }
 
         /// <summary>Why the training had no loss, or null when it had one.</summary>
