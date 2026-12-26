@@ -108,7 +108,7 @@ public class CompiledStepHostReadTests
                 parameters[step] = network.GetParameters().ToArray();
             }
 
-            string miss = network.FusedSession.LastMissReason ?? network.LastFusedGateMissReason ?? "none recorded";
+            string miss = network.LastFusedGateMissReason ?? network.FusedSession.LastMissReason ?? "none recorded";
             return new Run(start, losses, parameters, CompiledTapeTrainingStep<double>.GetFusedStepCount(), miss, Statistics(network));
         }
         finally
