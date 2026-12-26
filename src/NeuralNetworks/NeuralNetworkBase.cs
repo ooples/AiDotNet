@@ -449,6 +449,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.RestoreScope(enclosing);
         }
+
+        ApplyInferenceModeToLayersBuiltWhilePredicting();
     }
 
     /// <summary>
@@ -481,6 +483,20 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.RestoreScope(enclosing);
         }
+
+        ApplyInferenceModeToLayersBuiltWhilePredicting();
+    }
+
+    // How many calls of Predict run in inference mode now. Calls on several threads can overlap and end in any order.
+    private int _activePredictions;
+
+    // A new layer starts in training mode. Layers built during a prediction missed Predict's switch to inference mode, so
+    // the first prediction used the training forward (active dropout, another rounding) and later ones did not.
+    private void ApplyInferenceModeToLayersBuiltWhilePredicting()
+    {
+        if (System.Threading.Volatile.Read(ref _activePredictions) == 0) return;
+        foreach (var layer in _layers) layer.SetTrainingMode(false);
+        foreach (var layer in GetExtraTrainableLayers()) layer?.SetTrainingMode(false);
     }
 
     private ModelOptions _modelOptions = new NeuralNetworkOptions();
@@ -8243,6 +8259,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             ? TensorScope.Begin()
             : null;
         IDisposable? noGrad = differentiable ? null : new NoGradScope<T>();
+        System.Threading.Interlocked.Increment(ref _activePredictions);
         try
         {
             var engine = !differentiable && !GraphCaptureCompatibility.IsActive ? Engine : null;
@@ -8250,6 +8267,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
         finally
         {
+            System.Threading.Interlocked.Decrement(ref _activePredictions);
             try
             {
                 _deferLazyShapeResolutionToForward = true;
@@ -16408,16 +16426,18 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             var objective = objectives[i];
             Guard.NotNull(objective);
-            var owner = objective.Network;
             // A custom parameter provider is only valid after the objective's forward.
             // Never force a lazy initialization or claim read-only networks outside the step.
-            if (owner is null || objective.Parameters is not null || owner.HasUninitializedParameters)
-                continue;
-
-            var parameters = owner.CollectModelTrainableTensors();
-            for (int p = 0; p < parameters.Count; p++)
-                if (parameters[p].HasPendingCopyOnWritePeer)
-                    parameters[p].EnsureOwnedForDeviceWrite();
+            if (objective.Parameters is not null) continue;
+            if (objective.TrainedNetworks is { } networks)
+            {
+                foreach (var network in networks)
+                    if (!network.HasUninitializedParameters) network.OwnTrainableWeights();
+            }
+            else if (objective.Network is { HasUninitializedParameters: false } owner)
+            {
+                owner.OwnTrainableWeights();
+            }
         }
     }
 
@@ -16536,7 +16556,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             },
             static (loss, _) => loss,
             objective.Optimizer,
-            objective.Parameters,
+            objective.TrainedParameters,
             sessionPerOptimizer: true,
             eagerReason: objective.EagerReason);
     }
@@ -24889,8 +24909,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             }
 
             // Write constructor-level metadata needed to reconstruct layers during cloning/serialization.
+            // The values follow below, so layers inside this one are described without theirs.
             var metadata = layer is AiDotNet.NeuralNetworks.Layers.LayerBase<T> layerBase
-                ? layerBase.GetMetadata()
+                ? AiDotNet.Serialization.NestedLayerValues.Describe(layerBase)
                 : new Dictionary<string, string>(StringComparer.Ordinal);
 
             writer.Write(metadata.Count);
@@ -25103,6 +25124,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         ValidateCheckpointBeforeRestore(source);
         using var rollback = new CheckpointRollback();
         var rebuild = BeginCheckpointGraphRebuild();
+        var maskedOptimizers = OptimizersWithNamedMasks();
+        var trainedBefore = maskedOptimizers.Count > 0 ? TrainedTensorLists() : null;
         try
         {
             DeserializeInternalUnchecked(source, rollback, rebuild?.Prepare);
@@ -25110,6 +25133,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             rollback.ConfigurationRestoreStarted = true;
             OnMutableConstructorConfigurationRestored();
             InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+            if (trainedBefore is not null)
+            {
+                var loaded = TrainedTensorLists();
+                rollback.Add(() => RenameMasks(OptimizersWithNamedMasks(), PairTensors(loaded, trainedBefore)));
+                RenameMasks(maskedOptimizers, PairTensors(trainedBefore, loaded));
+            }
+
+            // An optimizer with an entry per weight can be created only now that the network has its final tensors.
+            rollback.Add(CaptureOwnOptimizers());
+            AiDotNet.Models.CloneEngine.RestoreMaskedOptimizers(this, ResolveTrainingOptimizer, rollback.Add);
+            OnDeserialized();
         }
         catch (Exception rejection)
         {
@@ -25120,8 +25154,53 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
 
         rebuild?.Finish(true);
+        AiDotNet.Models.CloneEngine.AcceptMaskedOptimizers(this);
         MarkWeightsInUse();
-        OnDeserialized();
+    }
+
+    /// <summary>
+    /// Remembers which optimizers the network's fields hold. The returned action puts them back, so that an optimizer made
+    /// on first use while a file is loaded doesn't outlast a refusal of that file.
+    /// </summary>
+    private Action CaptureOwnOptimizers()
+    {
+        var rate = _baseTrainOptimizerLearningRate;
+        var held = GetOwnedOptimizerPlan(GetType()).Optimizers.Select(field => (Field: field, Value: field.GetValue(this))).ToList();
+        return () =>
+        {
+            foreach (var (field, value) in held)
+            {
+                if (!ReferenceEquals(field.GetValue(this), value)) field.SetValue(this, value);
+            }
+
+            _baseTrainOptimizerLearningRate = rate;
+        };
+    }
+
+    private static void RenameMasks(
+        IEnumerable<AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>> optimizers, Dictionary<Tensor<T>, Tensor<T>> counterparts)
+    {
+        foreach (var options in optimizers)
+        {
+            if (options.MaskParameters is { } named && Renamed(named, counterparts) is { } renamed) options.MaskParameters = renamed;
+        }
+    }
+
+    /// <summary>The options of this network's own optimizers whose masks name the tensors they describe.</summary>
+    /// <remarks>Also those in a collection: MaskGCT has one per training stage.</remarks>
+    private List<AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>> OptimizersWithNamedMasks()
+    {
+        var found = new List<AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>>();
+        VisitOwnedOptimizers(
+            optimizer =>
+            {
+                if (optimizer is AdamWOptimizer<T, Tensor<T>, Tensor<T>> adamW
+                    && adamW.GetOptions() is AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> { MaskParameters: not null } options
+                    && !found.Contains(options))
+                    found.Add(options);
+            },
+            network => { }, NewReferenceSet(), NewReferenceSet());
+        return found;
     }
 
     /// <summary>
@@ -25505,6 +25584,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             if (parametersVector != null)
             {
                 layer.SetParameters(parametersVector);
+                if (parameterLayout is not null && layer is AiDotNet.NeuralNetworks.Layers.LayerBase<T> restoredValues)
+                    restoredValues.CompleteParameterRestore(parameterLayout);
             }
 
             if (extraParametersVector != null && layer is AiDotNet.NeuralNetworks.Layers.ILayerSerializationExtras<T> extrasLayer)
@@ -25915,7 +25996,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 WriteInt32Array(writer, layer.GetOutputShape());
 
                 var metadata = layer is LayerBase<T> layerBase
-                    ? layerBase.GetMetadata()
+                    ? AiDotNet.Serialization.NestedLayerValues.Describe(layerBase)
                     : new Dictionary<string, string>(StringComparer.Ordinal);
                 writer.Write(metadata.Count);
                 foreach (var pair in metadata)
@@ -26154,12 +26235,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
     }
 
-    // The metadata a rebuild would construct the layer from (WriteGeneratedAdditionalLayerState saves GetMetadata).
+    // The metadata a rebuild would construct the layer from. Older files have the values of inner layers in it.
     private static bool ConstructionMetadataMatches(ILayer<T> layer, Dictionary<string, object>? saved)
+        => layer is LayerBase<T> layerBase
+            ? MetadataMatches(AiDotNet.Serialization.NestedLayerValues.Describe(layerBase), saved) || MetadataMatches(layerBase.GetMetadata(), saved)
+            : MetadataMatches(new Dictionary<string, string>(StringComparer.Ordinal), saved);
+
+    private static bool MetadataMatches(Dictionary<string, string> constructed, Dictionary<string, object>? saved)
     {
-        var constructed = layer is LayerBase<T> layerBase
-            ? layerBase.GetMetadata()
-            : new Dictionary<string, string>(StringComparer.Ordinal);
         int savedCount = saved?.Count ?? 0;
         if (constructed.Count != savedCount) return false;
         foreach (var pair in constructed)
@@ -26686,23 +26769,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     continue;
 
                 counterparts ??= CounterpartsIn(copy);
-                var renamed = new Tensor<T>[named.Count];
-                bool complete = true;
-                for (int i = 0; i < renamed.Length && complete; i++)
-                {
-                    // A placeholder without values has no mask entries, so it needs no counterpart: it keeps its place.
-                    if (named[i].Length == 0)
-                    {
-                        renamed[i] = named[i];
-                        continue;
-                    }
-
-                    complete = counterparts.TryGetValue(named[i], out var counterpart) && counterpart.Length == named[i].Length;
-                    if (complete && counterpart is not null) renamed[i] = counterpart;
-                }
-
                 // Masks over tensors this network does not train (a caller's own) stay as they are.
-                if (!complete) continue;
+                if (Renamed(named, counterparts) is not { } renamed) continue;
 
                 if (!replacements.TryGetValue(copied, out var optimizer))
                 {
@@ -26721,19 +26789,38 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     /// <summary>Each trained tensor of this network with the tensor at its place in <paramref name="copy"/>.</summary>
     private Dictionary<Tensor<T>, Tensor<T>> CounterpartsIn(NeuralNetworkBase<T> copy)
+        => PairTensors(TrainedTensorLists(), copy.TrainedTensorLists());
+
+    // A model may train a selection of its layers' parameters while its masks name all of them.
+    private IReadOnlyList<Tensor<T>>[] TrainedTensorLists() =>
+        [CollectModelTrainableTensors().ToArray(), Training.TapeTrainingStep<T>.CollectParameters(Layers, -1).ToArray()];
+
+    private static Dictionary<Tensor<T>, Tensor<T>> PairTensors(IReadOnlyList<Tensor<T>>[] own, IReadOnlyList<Tensor<T>>[] others)
     {
         var pairs = new Dictionary<Tensor<T>, Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
-        Pair(CollectModelTrainableTensors(), copy.CollectModelTrainableTensors());
-        // A model may train a selection of its layers' parameters while its masks name all of them.
-        Pair(Training.TapeTrainingStep<T>.CollectParameters(Layers, -1), Training.TapeTrainingStep<T>.CollectParameters(copy.Layers, -1));
-        return pairs;
-
-        void Pair(IReadOnlyList<Tensor<T>> own, IReadOnlyList<Tensor<T>> copied)
+        for (int list = 0; list < own.Length; list++)
         {
-            if (own.Count != copied.Count) return;
-            for (int i = 0; i < own.Count; i++)
-                pairs[own[i]] = copied[i];
+            if (own[list].Count != others[list].Count) continue;
+            for (int i = 0; i < own[list].Count; i++)
+                pairs[own[list][i]] = others[list][i];
         }
+
+        return pairs;
+    }
+
+    /// <summary>The counterpart of every named tensor, or null when one has none of its size.</summary>
+    private static Tensor<T>[]? Renamed(IReadOnlyList<Tensor<T>> named, Dictionary<Tensor<T>, Tensor<T>> counterparts)
+    {
+        var renamed = new Tensor<T>[named.Count];
+        for (int i = 0; i < renamed.Length; i++)
+        {
+            // A placeholder without values has no mask entries, so it needs no counterpart: it keeps its place.
+            if (named[i].Length == 0) renamed[i] = named[i];
+            else if (counterparts.TryGetValue(named[i], out var counterpart) && counterpart.Length == named[i].Length) renamed[i] = counterpart;
+            else return null;
+        }
+
+        return renamed;
     }
 
     private IFullModel<T, Tensor<T>, Tensor<T>> DeepCopyRestoredInInferenceMode()

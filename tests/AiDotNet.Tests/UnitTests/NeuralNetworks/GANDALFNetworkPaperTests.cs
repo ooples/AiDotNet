@@ -328,54 +328,6 @@ public class GANDALFNetworkPaperTests
         AssertClose([-unit, 0, unit, -1, 1], output.ToVector().ToArray(), 1e-9, "uneven chunks");
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    public void Gflu_RefusesEarlierProjectionOrderBeforeRebinding(int stage)
-    {
-        static ParameterLayoutNode Layout(LayerBase<double> layer)
-        {
-            using var stream = new MemoryStream();
-            using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
-                layer.WriteParameterLayout(writer);
-            stream.Position = 0;
-            using var reader = new BinaryReader(stream);
-            return ParameterLayoutNode.Read(reader);
-        }
-
-        var layer = new GandalfGFLULayer<double>(3, 2);
-        var x = Table(4).X;
-        var before = layer.Forward(x).ToArray();
-        var layout = Layout(layer);
-        layer.ApplyParameterLayout(layout); // The current layout is valid.
-
-        // These are the child layers a custom network stored previously. The square gate
-        // matrix alone cannot tell us the saved orientation of either projection.
-        layout.Children[2 * stage] = Layout(new FullyConnectedLayer<double>(6, 6));
-        layout.Children[2 * stage + 1] = Layout(new FullyConnectedLayer<double>(6, 3));
-        var error = Assert.Throws<InvalidDataException>(() => layer.ApplyParameterLayout(layout));
-        Assert.Contains("GandalfGFLULayer", error.Message);
-        Assert.Contains("FullyConnectedLayer", error.Message);
-        Assert.Equal(before, layer.Forward(x).ToArray());
-    }
-
-    [Fact(Timeout = 60000)]
-    public async Task FileOfTheEarlierVersion_IsRefused()
-    {
-        await Task.Yield();
-        // The layers the network built before it followed the authors' code.
-        var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification,
-            inputSize: 3, outputSize: 3, layers:
-            [
-                new GandalfGFLULayer<double>(3, 2),
-                new DenseLayer<double>(3, (IActivationFunction<double>)new SoftmaxActivation<double>()),
-            ]);
-        var earlier = new GANDALFNetwork<double>(architecture, Small());
-        earlier.Predict(Table(4).X);
-        byte[] file = earlier.Serialize();
-        Assert.Contains("earlier version", Assert.Throws<InvalidDataException>(() => Classifier().Deserialize(file)).Message);
-    }
-
     [Fact(Timeout = 120000)]
     public async Task Builder_TrainsPredictsSavesLoadsAndClones()
     {

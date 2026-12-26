@@ -45,7 +45,8 @@ namespace AiDotNet.Optimizers;
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
-public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : OptimizerBase<T, TInput, TOutput>, IGradientBasedOptimizer<T, TInput, TOutput>, IFunctionOptimizer<T>
+public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : OptimizerBase<T, TInput, TOutput>, IGradientBasedOptimizer<T, TInput, TOutput>, IFunctionOptimizer<T>,
+    ISavedScheduleReceiver
 {
     /// <summary>
     /// Whether <paramref name="backing"/> holds all <paramref name="length"/> elements from <paramref name="offset"/>.
@@ -3640,6 +3641,23 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// <summary>Whether the schedule in use is a paper recipe's and not one the caller configured.</summary>
     internal bool ScheduleIsRecipes => _recipeSchedule is not null && ReferenceEquals(_recipeSchedule, _learningRateScheduler);
 
+    // Whether a loaded schedule whose owner the file does not name is of a type this optimizer's recipe makes.
+    private bool CouldBeRecipes(ILearningRateScheduler loaded) => ScheduleIsRecipes
+        && (loaded.GetType() == _learningRateScheduler?.GetType()
+            || ScheduleForRun?.Invoke(int.MaxValue)?.GetType() == loaded.GetType()
+            || ScheduleForRun?.Invoke(0)?.GetType() == loaded.GetType());
+
+    void ISavedScheduleReceiver.ReceiveSavedSchedule(ILearningRateScheduler? saved, Action<Action> onUndo)
+    {
+        var (replaced, replacedIsRecipes, stepsOnFitness) = (_learningRateScheduler, ScheduleIsRecipes, _adaptiveSchedulerStepsOnFitness);
+        onUndo(() =>
+        {
+            SetLearningRateScheduler(replaced, replacedIsRecipes);
+            _adaptiveSchedulerStepsOnFitness = stepsOnFitness;
+        });
+        SetLearningRateScheduler(saved, saved is not null && CouldBeRecipes(saved));
+    }
+
     /// <summary>
     /// Fits the paper recipe's schedule to a training run, before its first step: warmup and decay span the steps already
     /// taken and the ones this run adds.
@@ -6061,10 +6079,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             {
                 // Earlier versions did not record whose schedule it is; there only one of a type this optimizer's recipe
                 // makes can be the recipe's.
-                bool recipes = parsed.ScheduleIsRecipes
-                    ?? (ScheduleIsRecipes && (prepared.Scheduler.GetType() == _learningRateScheduler?.GetType()
-                        || ScheduleForRun?.Invoke(int.MaxValue)?.GetType() == prepared.Scheduler.GetType()
-                        || ScheduleForRun?.Invoke(0)?.GetType() == prepared.Scheduler.GetType()));
+                bool recipes = parsed.ScheduleIsRecipes ?? CouldBeRecipes(prepared.Scheduler);
                 ApplyLearningRateScheduler(prepared);
                 _recipeSchedule = recipes ? _learningRateScheduler : null;
             }

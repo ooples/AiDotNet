@@ -52,6 +52,18 @@ namespace AiDotNet.AnomalyDetection.Ensemble;
 [ResearchPaper("Feature Bagging for Outlier Detection", "https://doi.org/10.1145/1081870.1081891", Year = 2005, Authors = "Aleksandar Lazarevic, Vipin Kumar")]
 public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
 {
+    /// <inheritdoc/>
+    /// <remarks>Version 1: the base detectors have fewer values in the parameter vector. The scores are the same.</remarks>
+    private protected override int ScoringVersion => 1;
+
+    private protected override bool ReadsOldFilesByName => true;
+
+    /// <inheritdoc/>
+    private protected override bool CanLoad(int savedVersion) => true;
+
+    /// <inheritdoc/>
+    private protected override void AdoptOldFile(int savedVersion) => AllowForRounding();
+
     private readonly int _nEstimators;
     private readonly double _maxFeatures;
     private readonly CombinationMethod _combination;
@@ -189,12 +201,12 @@ public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
 
         if (_combination == CombinationMethod.Average)
         {
-            return Engine.TensorDivideScalar(Engine.ReduceSum(stacked, new[] { 0 }, false), nEst).ToVector();
+            return DetectorScores.Finite(Engine.TensorDivideScalar(Engine.ReduceSum(stacked, new[] { 0 }, false), nEst).ToVector());
         }
 
         // Maximum: a NaN score never wins the comparison, so it counts as MinValue.
         var comparable = Engine.TensorMaskedFill(stacked, Engine.TensorIsNan(stacked), NumOps.MinValue);
-        return Engine.ReduceMax(comparable, new[] { 0 }, false).ToVector();
+        return DetectorScores.Finite(Engine.ReduceMax(comparable, new[] { 0 }, false).ToVector());
     }
 
     private int[] GenerateFeatureSubset(int totalFeatures, int subsetSize, int seed)
