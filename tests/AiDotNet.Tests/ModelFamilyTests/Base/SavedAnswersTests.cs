@@ -39,55 +39,7 @@ public abstract partial class NeuralNetworkModelTestBase<T> : ISavedAnswersFixtu
                 for (int i = 0; i < iterations; i++) TrainOn(created, input, target);
             }
 
-            double[] Answers(NeuralNetworkBase<T> model, bool compiled)
-            {
-                model.SetTrainingMode(false);
-                var predictor = compiled ? new CompiledNeuralPredictor<T>(model, JitCompilationConfig.Default) : null;
-                return probes.SelectMany(probe => (predictor is null ? model.Predict(probe) : predictor.Predict(new[] { probe })[0])
-                    .ToArray().Select(value => ConvertToDouble(value))).ToArray();
-            }
-
-            var plain = Answers(network, compiled: false);
-            var problems = new List<string>();
-            void Compare(string what, Func<double[]> answers)
-            {
-                try
-                {
-                    if (SavedAnswersTests.Difference(plain, answers()) is { } difference) problems.Add($"{what}: {difference}");
-                }
-                // Every exception is an answer this model failed to give; the test lists it with the others.
-                catch (Exception error) { problems.Add($"{what}: {error.GetType().Name}: {error.Message}"); }
-            }
-
-            string path = Path.Combine(Path.GetTempPath(), "aidotnet-answers-" + Guid.NewGuid().ToString("N") + ".bin");
-            try
-            {
-                Compare("asked again", () => Answers(network, compiled: false));
-                using (var copy = (NeuralNetworkBase<T>)network.DeepCopy())
-                {
-                    Compare("copied", () => Answers(copy, compiled: false));
-                    Compare("copied, compiled", () => Answers(copy, compiled: true));
-                }
-
-                network.SaveModel(path);
-                using (var loaded = (NeuralNetworkBase<T>)CreateNetwork())
-                {
-                    Compare("loaded", () =>
-                    {
-                        loaded.LoadModel(path);
-                        return Answers(loaded, compiled: false);
-                    });
-                    Compare("loaded, compiled", () => Answers(loaded, compiled: true));
-                }
-
-                Compare("after saving", () => Answers(network, compiled: false));
-                Compare("compiled", () => Answers(network, compiled: true));
-                Compare("after compiling", () => Answers(network, compiled: false));
-            }
-            catch (Exception error) { problems.Add($"{error.GetType().Name}: {error.Message}"); }
-            finally { File.Delete(path); }
-
-            return problems.Count == 0 ? null : string.Join(Environment.NewLine, problems);
+            return SavedAnswersTests.CompareAnswers(network, () => (NeuralNetworkBase<T>)CreateNetwork(), probes);
         }
         finally
         {
@@ -205,6 +157,61 @@ public class SavedAnswersTests
         using var loaded = Create();
         loaded.Deserialize(trained.Serialize());
         Assert.Null(Difference(expected, loaded.Predict(x).ToArray()));
+    }
+
+    /// <summary>Compares what loaded and copied networks answer with the trained one's own answers; null when they agree.</summary>
+    internal static string? CompareAnswers<T>(NeuralNetworkBase<T> network, Func<NeuralNetworkBase<T>> create, Tensor<T>[] probes)
+    {
+        var numbers = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        double[] Answers(NeuralNetworkBase<T> model, bool compiled)
+        {
+            model.SetTrainingMode(false);
+            var predictor = compiled ? new CompiledNeuralPredictor<T>(model, JitCompilationConfig.Default) : null;
+            return probes.SelectMany(probe => (predictor is null ? model.Predict(probe) : predictor.Predict(new[] { probe })[0])
+                .ToArray().Select(value => numbers.ToDouble(value))).ToArray();
+        }
+
+        var plain = Answers(network, compiled: false);
+        var problems = new List<string>();
+        void Compare(string what, Func<double[]> answers)
+        {
+            try
+            {
+                if (Difference(plain, answers()) is { } difference) problems.Add($"{what}: {difference}");
+            }
+            // Every exception is an answer this model failed to give; the test lists it with the others.
+            catch (Exception error) { problems.Add($"{what}: {error.GetType().Name}: {error.Message}"); }
+        }
+
+        string path = Path.Combine(Path.GetTempPath(), "aidotnet-answers-" + Guid.NewGuid().ToString("N") + ".bin");
+        try
+        {
+            Compare("asked again", () => Answers(network, compiled: false));
+            using (var copy = (NeuralNetworkBase<T>)network.DeepCopy())
+            {
+                Compare("copied", () => Answers(copy, compiled: false));
+                Compare("copied, compiled", () => Answers(copy, compiled: true));
+            }
+
+            network.SaveModel(path);
+            using (var loaded = create())
+            {
+                Compare("loaded", () =>
+                {
+                    loaded.LoadModel(path);
+                    return Answers(loaded, compiled: false);
+                });
+                Compare("loaded, compiled", () => Answers(loaded, compiled: true));
+            }
+
+            Compare("after saving", () => Answers(network, compiled: false));
+            Compare("compiled", () => Answers(network, compiled: true));
+            Compare("after compiling", () => Answers(network, compiled: false));
+        }
+        catch (Exception error) { problems.Add($"{error.GetType().Name}: {error.Message}"); }
+        finally { File.Delete(path); }
+
+        return problems.Count == 0 ? null : string.Join(Environment.NewLine, problems);
     }
 
     /// <summary>Describes how two lists of answers differ by more than the last digits of a float, or returns null.</summary>

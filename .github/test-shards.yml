@@ -332,7 +332,7 @@ shard:
   - name: ModelFamily - Saved Answers
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
-    filter: '(FullyQualifiedName~ModelFamilyTests.Base.SavedAnswersTests|FullyQualifiedName~ModelFamilyTests.Base.NestedNetworkTests)'
+    filter: '(FullyQualifiedName~ModelFamilyTests.Base.SavedAnswersTests|FullyQualifiedName~ModelFamilyTests.Base.NestedNetworkTests|FullyQualifiedName~ModelFamilyTests.Base.EncodeMethodsTests)'
   # Holds the time-series reference oracle (#2809): every TimeSeries model class's
   # Reference_MatchesAStandardEstimator_OnARealSeries and the coverage gate
   # TimeSeriesReferenceCoverageTests. The exact-answer classes the gate's exemptions name live in
