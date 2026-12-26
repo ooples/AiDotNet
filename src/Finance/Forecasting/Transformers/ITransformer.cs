@@ -469,13 +469,6 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
 
     #region NeuralNetworkBase Overrides
 
-    // Earlier releases also listed the layers of Layers under these names, without a copy of their weights.
-    private protected override bool IsUnusedSavedLayerGroup(string stableId)
-        => stableId is "AiDotNet.Finance.Forecasting.Transformers.ITransformer<T>::_variateEmbedding"
-            or "AiDotNet.Finance.Forecasting.Transformers.ITransformer<T>::_encoderLayers"
-            or "AiDotNet.Finance.Forecasting.Transformers.ITransformer<T>::_finalNorm"
-            or "AiDotNet.Finance.Forecasting.Transformers.ITransformer<T>::_outputProjection" || base.IsUnusedSavedLayerGroup(stableId);
-
     /// <inheritdoc/>
     /// <remarks>
     /// <para>
