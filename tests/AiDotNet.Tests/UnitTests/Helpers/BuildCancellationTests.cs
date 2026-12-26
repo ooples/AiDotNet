@@ -1,7 +1,4 @@
 using System.Runtime.CompilerServices;
-using AiDotNet.AutoML.Registry;
-using AiDotNet.Classification.Ensemble;
-using AiDotNet.Classification.Trees;
 using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
@@ -39,42 +36,6 @@ public class BuildCancellationTests
         source.Cancel();
         using var scope = BuildCancellation.Enter(source.Token);
         AssertCancelled(() => new MultilayerPerceptronRegression<double>().Train(x, Targets(x)), source.Token);
-    }
-
-    [Theory]
-    [InlineData(typeof(SupportVectorRegression<>), false)]
-    [InlineData(typeof(KernelRidgeRegression<>), false)]
-    [InlineData(typeof(GaussianProcessRegression<>), false)]
-    [InlineData(typeof(RandomForestRegression<>), false)]
-    [InlineData(typeof(ExtremelyRandomizedTreesRegression<>), false)]
-    [InlineData(typeof(DecisionTreeRegression<>), false)]
-    [InlineData(typeof(ConditionalInferenceTreeRegression<>), false)]
-    [InlineData(typeof(M5ModelTree<>), false)]
-    [InlineData(typeof(AdaBoostR2Regression<>), false)]
-    [InlineData(typeof(QuantileRegressionForests<>), false)]
-    [InlineData(typeof(GradientBoostingRegression<>), false)]
-    [InlineData(typeof(RadialBasisFunctionRegression<>), false)]
-    [InlineData(typeof(GeneralizedAdditiveModel<>), false)]
-    [InlineData(typeof(QuantileRegression<>), false)]
-    [InlineData(typeof(RobustRegression<>), false)]
-    [InlineData(typeof(NeuralNetworkRegression<>), false)]
-    [InlineData(typeof(LogisticRegression<>), true)]
-    [InlineData(typeof(RandomForestClassifier<>), true)]
-    [InlineData(typeof(GradientBoostingClassifier<>), true)]
-    [InlineData(typeof(DecisionTreeClassifier<>), true)]
-    [InlineData(typeof(ExtraTreesClassifier<>), true)]
-    public void EveryIterativeAutoMLCandidate_StopsInTraining(Type modelType, bool classifies)
-    {
-        var x = Rows(60, 3);
-        var y = Targets(x);
-        if (classifies)
-            for (int r = 0; r < y.Length; r++) y[r] = y[r] > 0 ? 1.0 : 0.0;
-        var parameters = new Dictionary<string, object>();
-
-        using var source = new CancellationTokenSource();
-        source.Cancel();
-        using var scope = BuildCancellation.Enter(source.Token);
-        AssertCancelled(() => AutoMLTabularModelFactory<double>.Create(modelType, parameters).Train(x, y), source.Token);
     }
 
     [Fact]

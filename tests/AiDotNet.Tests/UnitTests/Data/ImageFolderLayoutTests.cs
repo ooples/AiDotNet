@@ -74,6 +74,21 @@ public class ImageFolderLayoutTests
     }
 
     [Fact(Timeout = 60000)]
+    public async Task AnUnknownLayout_IsRefused()
+    {
+        string root = WriteFolder();
+        try
+        {
+            var error = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => LoadAsync(root, (ImageTensorLayout)7));
+            Assert.Equal("Layout", error.ParamName);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact(Timeout = 60000)]
     public async Task Nhwc_KeepsPicturesChannelLast()
     {
         string root = WriteFolder();

@@ -224,6 +224,42 @@ public class PredictInBatchesByDefaultTests
         Assert.All(outputs, output => Assert.True(IsDisposed(output)));
     }
 
+    // Keeps what it answered, to see what became of it.
+    private sealed class RemembersAnswers(NeuralNetworkArchitecture<float> architecture) : NeuralNetwork<float>(architecture)
+    {
+        internal readonly List<Tensor<float>> Answers = new();
+
+        internal bool FailsOnTheLast;
+
+        public override Tensor<float> Predict(Tensor<float> input)
+        {
+            if (FailsOnTheLast && input.Shape[0] < 32) throw new InvalidOperationException("the last batch");
+            Answers.Add(input.Clone());
+            return Answers[Answers.Count - 1];
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PredictInBatches_ReleasesEveryBatchOutput(bool lastFails)
+    {
+        var network = new RemembersAnswers(Flat(6, new DenseLayer<float>(6, new IdentityActivation<float>() as IActivationFunction<float>)))
+        {
+            FailsOnTheLast = lastFails,
+        };
+        var input = Values(9, Rows, 6);
+        Assert.False(network.ReleasesPredictResults);
+
+        if (lastFails)
+            Assert.Throws<InvalidOperationException>(() => network.PredictInBatches(input, 32));
+        else
+            AssertClose(input, network.PredictInBatches(input, 32), 0f);
+
+        Assert.Equal(lastFails ? 2 : 3, network.Answers.Count);
+        Assert.All(network.Answers, output => Assert.True(IsDisposed(output)));
+    }
+
     private static bool IsDisposed(Tensor<float> tensor)
     {
         for (var type = tensor.GetType(); type is not null; type = type.BaseType)

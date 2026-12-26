@@ -4,10 +4,15 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AiDotNet.AutoML;
+using AiDotNet.AutoML.Policies;
+using AiDotNet.AutoML.Registry;
+using AiDotNet.Classification.Ensemble;
+using AiDotNet.Classification.Trees;
 using AiDotNet.Configuration;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -151,6 +156,114 @@ public class AutoMLTimeLimitTests
         Assert.Equal(new[] { false, true }, search.GetTrialHistory().Select(t => t.Success));
     }
 
+    /// <summary>A parallel loop reports the cancel together with what failed in it.</summary>
+    [Theory(Timeout = 120_000)]
+    [InlineData("random")]
+    [InlineData("bayesian")]
+    [InlineData("multi-fidelity, parallel")]
+    public async Task ACancelReportedTogetherWithAFailure_EndsTheSearch(string kind)
+    {
+        using var cancel = new CancellationTokenSource();
+        var search = Search(kind);
+        search.TrialLimit = 1;
+        search.OnCandidateCreated += _ =>
+        {
+            cancel.Cancel();
+            throw new AggregateException(new OperationCanceledException(), new InvalidOperationException("half done"));
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Run(search, TimeSpan.FromMinutes(10), cancel.Token));
+        Assert.Equal(AutoMLStatus.Cancelled, search.Status);
+    }
+
+    // Two searches, each with a model of its own, without training anything.
+    private sealed class ModelPerSearch : RandomSearchAutoML<double, Matrix<double>, Vector<double>>
+    {
+        internal void Begin(IFullModel<double, Matrix<double>, Vector<double>>? found)
+        {
+            BeginSearch(TimeSpan.FromMinutes(1));
+            BestModel = found;
+        }
+    }
+
+    private sealed class DisposableModel : MultipleRegression<double>, IDisposable
+    {
+        internal int Disposals { get; private set; }
+
+        void IDisposable.Dispose() => Disposals++;
+    }
+
+    /// <summary>The caller of the first search may still use its model, so only the search's own disposal releases it.</summary>
+    [Fact]
+    public void Dispose_ReleasesTheModelsOfEverySearch()
+    {
+        var first = new DisposableModel();
+        var second = new DisposableModel();
+        var search = new ModelPerSearch();
+        search.Begin(first);
+        search.Begin(second);
+        search.Begin(null);
+        Assert.Equal((0, 0), (first.Disposals, second.Disposals));
+
+        search.Dispose();
+
+        Assert.Equal((1, 1), (first.Disposals, second.Disposals));
+    }
+
+    [Theory]
+    [InlineData(5000, true)]
+    [InlineData(5001, false)]
+    public void ModelsThatSolveAMatrixOfAllRows_AreDefaultsOnlyUpToTheDocumentedRows(int rows, bool tried)
+    {
+        var candidates = AutoMLDefaultCandidateModelsPolicy.GetDefaultCandidates(
+            AutoMLTaskFamily.Regression, featureCount: 8, AutoMLBudgetPreset.Thorough, rows);
+
+        Assert.Equal(tried, candidates.Contains(typeof(AiDotNet.Regression.KernelRidgeRegression<>)));
+        Assert.Equal(tried, candidates.Contains(typeof(AiDotNet.Regression.GaussianProcessRegression<>)));
+        Assert.Contains(typeof(AiDotNet.Regression.SupportVectorRegression<>), candidates);
+
+        // A list of one's own is never shortened.
+        var named = new List<Type> { typeof(AiDotNet.Regression.KernelRidgeRegression<>) };
+        Assert.Equal(named, new AiDotNet.Configuration.AutoMLSearchSpace { CandidateModels = named }.ResolveCandidates(candidates));
+    }
+
+    [Theory]
+    [InlineData(typeof(SupportVectorRegression<>), false)]
+    [InlineData(typeof(KernelRidgeRegression<>), false)]
+    [InlineData(typeof(GaussianProcessRegression<>), false)]
+    [InlineData(typeof(RandomForestRegression<>), false)]
+    [InlineData(typeof(ExtremelyRandomizedTreesRegression<>), false)]
+    [InlineData(typeof(DecisionTreeRegression<>), false)]
+    [InlineData(typeof(ConditionalInferenceTreeRegression<>), false)]
+    [InlineData(typeof(M5ModelTree<>), false)]
+    [InlineData(typeof(AdaBoostR2Regression<>), false)]
+    [InlineData(typeof(QuantileRegressionForests<>), false)]
+    [InlineData(typeof(GradientBoostingRegression<>), false)]
+    [InlineData(typeof(RadialBasisFunctionRegression<>), false)]
+    [InlineData(typeof(GeneralizedAdditiveModel<>), false)]
+    [InlineData(typeof(QuantileRegression<>), false)]
+    [InlineData(typeof(RobustRegression<>), false)]
+    [InlineData(typeof(NeuralNetworkRegression<>), false)]
+    [InlineData(typeof(LogisticRegression<>), true)]
+    [InlineData(typeof(RandomForestClassifier<>), true)]
+    [InlineData(typeof(GradientBoostingClassifier<>), true)]
+    [InlineData(typeof(DecisionTreeClassifier<>), true)]
+    [InlineData(typeof(ExtraTreesClassifier<>), true)]
+    public void EveryIterativeAutoMLCandidate_StopsInTraining(Type modelType, bool classifies)
+    {
+        var (x, y) = Table(60);
+        if (classifies)
+            for (int r = 0; r < y.Length; r++) y[r] = y[r] > 0 ? 1.0 : 0.0;
+        var parameters = new Dictionary<string, object>();
+
+        using var source = new CancellationTokenSource();
+        source.Cancel();
+        using var scope = BuildCancellation.Enter(source.Token);
+        var error = Record.Exception(() => AutoMLTabularModelFactory<double>.Create(modelType, parameters).Train(x, y));
+        Assert.True(error is OperationCanceledException || (error is AggregateException many && BuildCancellation.Caused(many, source.Token)),
+            $"expected a cancellation, got {error?.GetType().Name ?? "no exception"}: {error?.Message}");
+    }
+
     /// <summary>An agent's episodes went on past the limit, however many the trial had left.</summary>
     [Theory(Timeout = 120_000)]
     [InlineData(false)]
@@ -206,7 +319,12 @@ public class AutoMLTimeLimitTests
     private static Task<IFullModel<double, Matrix<double>, Vector<double>>> Run(
         AutoMLModelBase<double, Matrix<double>, Vector<double>> search, TimeSpan limit, CancellationToken cancel = default)
     {
-        const int rows = 40;
+        var (x, y) = Table(40);
+        return search.SearchAsync(x, y, x, y, limit, cancel);
+    }
+
+    private static (Matrix<double> X, Vector<double> Y) Table(int rows)
+    {
         var x = new Matrix<double>(rows, 2);
         var y = new Vector<double>(rows);
         for (int i = 0; i < rows; i++)
@@ -216,6 +334,104 @@ public class AutoMLTimeLimitTests
             y[i] = 3.0 * x[i, 0] - x[i, 1] + 0.1 * Math.Sin(7.0 * i);
         }
 
-        return search.SearchAsync(x, y, x, y, limit, cancel);
+        return (x, y);
+    }
+}
+
+/// <summary>A search candidate does not hold an entry per pair of training rows when its method does not need that.</summary>
+public class LargeTableMemoryTests
+{
+    /// <summary>A large kernel matrix is built in blocks, which must not change what is refused.</summary>
+    [Theory]
+    [InlineData(3)]
+    [InlineData(2100)] // More entries than one block holds.
+    public void KernelMatrix_RefusesRowsOfDifferentLengths(int rows)
+    {
+        var left = new Matrix<double>(rows, 2);
+        var right = new Matrix<double>(rows, 3);
+        var options = new NonLinearRegressionOptions();
+
+        var error = Assert.Throws<System.ArgumentException>(() => RegressionEngineOps2.KernelMatrix(left, right, options));
+        Assert.Equal("right", error.ParamName);
+
+        var empty = RegressionEngineOps2.KernelMatrix(new Matrix<double>(0, 2), right, options);
+        Assert.Equal((0, rows), (empty.Rows, empty.Columns));
+    }
+
+    [Fact(Timeout = 300_000)]
+    public async System.Threading.Tasks.Task SupportVectors_LearnFromMoreRowsThanTheKernelMatrixIsBuiltFor()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        const int rows = 6000; // The whole kernel matrix is built up to 5120 rows of doubles (200 MB).
+        var (x, y) = Curve(rows);
+        var model = new SupportVectorRegression<double>(new SupportVectorRegressionOptions { C = 10 });
+
+        model.Train(x, y);
+
+        AssertFits(model, x, y, within: 0.2);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void KernelModels_DoNotKeepTheKernelMatrix(bool ridge)
+    {
+        const int rows = 300;
+        var (x, y) = Curve(rows);
+        IFullModel<double, Matrix<double>, Vector<double>> model =
+            ridge ? new KernelRidgeRegression<double>() : new GaussianProcessRegression<double>();
+
+        model.Train(x, y);
+        var predictions = model.Predict(x);
+        byte[] saved = model.Serialize();
+
+        Assert.True(saved.Length < rows * rows * sizeof(double) / 2,
+            $"The saved model takes {saved.Length} bytes; the kernel matrix alone would take {rows * rows * sizeof(double)}.");
+        IFullModel<double, Matrix<double>, Vector<double>> loaded =
+            ridge ? new KernelRidgeRegression<double>() : new GaussianProcessRegression<double>();
+        loaded.Deserialize(saved);
+        var again = loaded.Predict(x);
+        for (int i = 0; i < rows; i++) Assert.Equal(predictions[i], again[i], 12);
+    }
+
+    [Fact(Timeout = 300_000)]
+    public async System.Threading.Tasks.Task RobustRegression_WeighsManyRowsWithoutADiagonalMatrix()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        const int rows = 20_000; // A diagonal matrix of the weights would take 3.2 GB.
+        var x = new Matrix<double>(rows, 1);
+        var y = new Vector<double>(rows);
+        for (int i = 0; i < rows; i++)
+        {
+            x[i, 0] = Math.Sin(i);
+            y[i] = 1.0 + (2.0 * x[i, 0]) + (0.01 * Math.Sin(3.0 * i)) + (i % 50 == 0 ? 100.0 : 0.0);
+        }
+
+        var model = new RobustRegression<double>();
+        model.Train(x, y);
+
+        var line = model.Predict(new Matrix<double>(new double[,] { { 0.0 }, { 1.0 } }));
+        Assert.InRange(line[0], 0.95, 1.05);
+        Assert.InRange(line[1], 2.95, 3.05);
+    }
+
+    private static (Matrix<double> X, Vector<double> Y) Curve(int rows)
+    {
+        var x = new Matrix<double>(rows, 1);
+        var y = new Vector<double>(rows);
+        for (int i = 0; i < rows; i++)
+        {
+            x[i, 0] = 4.0 * i / rows;
+            y[i] = Math.Sin(2.0 * x[i, 0]);
+        }
+
+        return (x, y);
+    }
+
+    private static void AssertFits(
+        IFullModel<double, Matrix<double>, Vector<double>> model, Matrix<double> x, Vector<double> y, double within)
+    {
+        var predicted = model.Predict(x);
+        for (int i = 0; i < y.Length; i++) Assert.InRange(predicted[i], y[i] - within, y[i] + within);
     }
 }

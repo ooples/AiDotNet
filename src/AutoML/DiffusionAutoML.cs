@@ -402,6 +402,7 @@ namespace AiDotNet.AutoML
                     }
                     catch (Exception ex)
                     {
+                        SearchLimit.ThrowIfCancelled(ex, cancellationToken, outer);
                         trialStopwatch.Stop();
                         await ReportTrialFailureAsync(parameters, ex, trialStopwatch.Elapsed).ConfigureAwait(false);
                     }

@@ -128,6 +128,41 @@ public class FinancialAutoMLTests
         Assert.All(predictions.ToArray(), v => Assert.False(double.IsNaN(v)));
     }
 
+    /// <summary>The horizon is the targets' second axis, not every value a sample's target holds.</summary>
+    [Theory]
+    [InlineData(new[] { 2, 3 }, 2)]
+    [InlineData(new[] { 2, 1 }, 2)]
+    public async Task AForecastOfSeveralFeatures_TakesItsHorizonFromTheTimeAxis(int[] target, int horizon)
+    {
+        var automl = OneTrial(typeof(AiDotNet.Finance.Forecasting.Transformers.PatchTST<>), FinancialDomain.Forecasting);
+        FinancialModelBase<double>? created = null;
+        automl.OnCandidateCreated += model => created = (FinancialModelBase<double>)model;
+
+        // One target feature for three input features is up to the model's loss.
+        var error = await Record.ExceptionAsync(() => automl.SearchAsync(Filled(24, 12, 3), Filled(24, target[0], target[1]),
+            Filled(8, 12, 3), Filled(8, target[0], target[1]), TimeSpan.FromMinutes(2)));
+
+        Assert.Equal((12, 3, horizon), (created!.SequenceLength, created.NumFeatures, created.PredictionHorizon));
+        if (target[1] == 3)
+        {
+            Assert.Null(error);
+            Assert.Equal(new[] { 4, 2, 3 }, created.Predict(Filled(4, 12, 3)).Shape.ToArray());
+        }
+    }
+
+    [Theory]
+    [InlineData(new[] { 24, 2, 4 })] // Another number of features than the inputs have.
+    [InlineData(new[] { 24, 2, 3, 1 })]
+    public async Task ForecastTargetsOfAnotherLayout_AreRefusedBeforeATrial(int[] targets)
+    {
+        var automl = OneTrial(typeof(AiDotNet.Finance.Forecasting.Transformers.PatchTST<>), FinancialDomain.Forecasting);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => automl.SearchAsync(
+            Filled(24, 12, 3), Filled(targets), Filled(8, 12, 3), Filled(targets), TimeSpan.FromMinutes(2)));
+
+        Assert.Empty(automl.GetTrialHistory());
+    }
+
     /// <summary>A risk model reads rows of features, so windows of several time steps are not turned into a size for it.</summary>
     [Fact]
     public async Task ARiskModel_DoesNotTakeItsSizeFromAForecastingWindow()

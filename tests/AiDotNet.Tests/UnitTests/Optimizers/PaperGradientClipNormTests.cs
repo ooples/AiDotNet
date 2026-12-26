@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using AiDotNet.ComputerVision.Segmentation.InstanceSegmentation;
+using AiDotNet.ComputerVision.Segmentation.PointCloud;
 using AiDotNet.ComputerVision.Segmentation.Semantic;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
@@ -96,6 +98,115 @@ public class PaperGradientClipNormTests
             var norms = networks.Cast<NeuralNetworkBase<double>>().Select(OptimizerNorm).ToArray();
             Assert.Equal(new[] { 0.5, 0.5 }, norms);
         }
+    }
+
+    /// <summary>openai/maddpg clips the gradient of each weight and bias tensor on its own, not all of them together.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MADDPG_ClipsTheGradientOfEachTensorOnItsOwn(bool copied)
+    {
+        var agent = new MADDPGAgent<double>(new MADDPGOptions<double>
+        {
+            NumAgents = 2, StateSize = 3, ActionSize = 2,
+            ActorHiddenLayers = new List<int> { 4 }, CriticHiddenLayers = new List<int> { 4 },
+        });
+        var critic = Assert.IsAssignableFrom<NeuralNetworkBase<double>>(
+            agent.GetNetworks()[2]); // Actor, target actor, critic, target critic.
+        if (copied) critic = Assert.IsAssignableFrom<NeuralNetworkBase<double>>(critic.DeepCopy());
+        var input = new Tensor<double>(new[] { 2, 10 }, new Vector<double>(Enumerable.Range(1, 20).Select(i => Math.Sin(i) * 3).ToArray()));
+        critic.Train(input, new Tensor<double>(new[] { 2, 1 }, new Vector<double>(new[] { 1e4, 1e4 })));
+
+        var gradients = critic.GetParameterGradients().ToArray();
+        // Weights and biases of both dense layers: 10 x 4, 4, 4 x 1, 1.
+        Assert.Equal(49, gradients.Length);
+        int start = 0;
+        var norms = new[] { 40, 4, 4, 1 }.Select(length =>
+        {
+            var part = gradients.Skip(start).Take(length);
+            start += length;
+            return Math.Sqrt(part.Sum(value => value * value));
+        }).ToArray();
+        Assert.All(norms, norm => Assert.InRange(norm, 0.5 - 1e-6, 0.5 + 1e-6));
+    }
+
+    /// <summary>A norm the caller assigns holds, also when it equals the library's default.</summary>
+    [Theory]
+    [InlineData(null, 10.0)]
+    [InlineData(1.0, 0.0)] // The network clips, and the optimizer not at the paper's norm.
+    [InlineData(2.0, 0.0)]
+    public void AnAssignedNorm_IsNotReplacedByThePapers(double? assigned, double optimizerNorm)
+    {
+        var options = new YOLO11SegOptions { NumClasses = 3 };
+        if (assigned is { } norm) options.MaxGradNorm = norm;
+        using var model = new YOLO11Seg<float>(new NeuralNetworkArchitecture<float>(InputType.ThreeDimensional,
+            NeuralNetworkTaskType.Regression, inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 3), options: options);
+
+        Assert.Equal(optimizerNorm, OptimizerNorm(model));
+        Assert.Equal(assigned ?? 10.0, model.StepMaxGradNorm(model.ResolveTrainingOptimizer()));
+    }
+
+    /// <summary>Pretraining clips at the norm the caller assigned, like training.</summary>
+    [Fact]
+    public void ConcertoPretraining_ClipsAtTheAssignedNorm()
+    {
+        // Adam divides by its epsilon of 1e-8 once the gradient is far below it, so the weights hardly move.
+        Assert.InRange(LargestPretrainingChange(1e-14), 0.0, 1e-5);
+        Assert.True(LargestPretrainingChange(null) > 1e-3);
+    }
+
+    private static double LargestPretrainingChange(double? norm)
+    {
+        var options = AiDotNet.Tests.ComputerVision.PointCloud.PointCloudTestOptions.SmallConcerto(4);
+        options.PretrainingEpochs = 1;
+        options.ImagesPerPointCloud = 1;
+        options.IntraModalUpcastLevel = options.CrossModalUpcastLevel = 1;
+        options.VisibilityDepthToleranceMeters = 10.0;
+        options.LearningRate = 0.01;
+        if (norm is { } assigned) options.MaxGradNorm = assigned;
+        using var model = new Concerto<double>(new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional,
+            NeuralNetworkTaskType.Regression, NetworkComplexity.Deep, 0, 0, 0, 9, 0), options: options);
+
+        // A 4 x 4 grid of points one metre before the camera, each on the pixel of its own image patch.
+        const int grid = 4;
+        var random = new Random(3);
+        var points = new Tensor<double>(new[] { grid * grid, 3 });
+        var input = new Tensor<double>(new[] { grid * grid, 9 });
+        for (int i = 0; i < input.Length; i++) input.SetFlat(i, (random.NextDouble() * 2) - 1);
+        for (int p = 0; p < grid * grid; p++)
+        {
+            points[p, 0] = input[p, 0] = p % grid;
+            points[p, 1] = input[p, 1] = p / grid;
+            points[p, 2] = input[p, 2] = 1.0;
+        }
+
+        Tensor<double> Identity(int size)
+        {
+            var matrix = new Tensor<double>(new[] { size, size });
+            for (int i = 0; i < size; i++) matrix[i, i] = 1.0;
+            return matrix;
+        }
+
+        var features = new Tensor<double>(new[] { grid * grid, 24 }); // The up-cast width of the small backbone.
+        for (int i = 0; i < features.Length; i++) features.SetFlat(i, (random.NextDouble() * 2) - 1);
+        var depth = new Tensor<double>(new[] { grid, grid });
+        for (int i = 0; i < depth.Length; i++) depth.SetFlat(i, 1.0);
+        var sample = new ConcertoPretrainingSample<double>
+        {
+            Input = input,
+            PointCoordinates = points,
+            Views = new[]
+            {
+                new ConcertoPairedView<double>
+                {
+                    ImagePatchFeatures = features, Intrinsics = Identity(3), Extrinsics = Identity(4), DepthMap = depth, PatchGridSize = grid,
+                },
+            },
+        };
+        model.Predict(input);
+        var before = model.GetParameters().ToArray();
+        model.Pretrain(new[] { sample });
+        return before.Zip(model.GetParameters().ToArray(), (a, b) => Math.Abs(a - b)).Max();
     }
 
     private static MethodInfo? Factory(Type fixture)

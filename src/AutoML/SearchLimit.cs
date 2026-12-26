@@ -35,6 +35,16 @@ internal static class SearchLimit
             || error is AggregateException several && several.Flatten().InnerExceptions is { Count: > 0 } all
                 && all.All(inner => inner is OperationCanceledException);
 
+    /// <summary>
+    /// Ends the search instead of recording <paramref name="error"/> as a failed trial when it was cancelled: a parallel loop
+    /// reports what the cancel stopped together with what failed.
+    /// </summary>
+    internal static void ThrowIfCancelled(Exception error, CancellationToken caller, CancellationToken outer)
+    {
+        if (caller.IsCancellationRequested || outer.IsCancellationRequested)
+            throw new OperationCanceledException("The AutoML search was cancelled.", error, caller.IsCancellationRequested ? caller : outer);
+    }
+
     /// <summary>What a trial that the limit stopped is recorded with.</summary>
     internal static TimeoutException Stopped(Exception cause) => new("The trial was stopped at the time limit of the search.", cause);
 
