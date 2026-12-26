@@ -763,15 +763,13 @@ public static partial class CloneEngine
         var saved = settings?.Properties.Where(property => property.Key == ScheduleSetting).ToList();
         if (saved is not { Count: 1 } || OptimizerOptions(optimizer) is not { } options) return;
         if (options.GetType().GetProperty(ScheduleSetting) is not { } own) return;
-        object? replaced = own.GetValue(options);
-        if (saved[0].Value is null && replaced is null) return;
+        if (saved[0].Value is null && own.GetValue(options) is null) return;
 
         // Also when the settings match: the network's own schedule is at its start, the saved one where training left it.
         object? schedule = Restore(saved[0].Value, own.PropertyType, $"{part.Path}'s options.{ScheduleSetting}");
-        var install = optimizer.GetType().GetMethod("Set" + ScheduleSetting, BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? throw NotHeld($"{part.Path}'s options.{ScheduleSetting}", own.PropertyType.Name);
-        onUndo(() => install.Invoke(optimizer, new[] { replaced }));
-        install.Invoke(optimizer, new[] { ReferenceEquals(schedule, Type.Missing) ? null : schedule });
+        if (optimizer is not AiDotNet.Optimizers.ISavedScheduleReceiver receiver)
+            throw NotHeld($"{part.Path}'s options.{ScheduleSetting}", own.PropertyType.Name);
+        receiver.ReceiveSavedSchedule(schedule as AiDotNet.LearningRateSchedulers.ILearningRateScheduler, onUndo);
     }
 
     private static object Invoke(ConstructorInfo constructor, object?[] arguments)

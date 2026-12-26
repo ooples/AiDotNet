@@ -117,6 +117,47 @@ public class CombinedDetectorScoresTests
         }
     }
 
+    /// <summary>
+    /// The version without limits combined every finite score as it was, also one above the limit of today. Its files give
+    /// those answers, because their threshold was set for them.
+    /// </summary>
+    [Fact]
+    public void XGBODFileWithoutLimits_CombinesLargeFiniteScoresAsBefore()
+    {
+        var fitted = new XGBODDetector<float>(contamination: 0.05);
+        fitted.Fit(ToSingle(Table(mostlyConstant: false)));
+        var loaded = new XGBODDetector<float>();
+        loaded.Deserialize(AsEarlierVersion(fitted.Serialize(), limits: true));
+        var rows = ToSingle(new Matrix<double>(new double[,] { { 0.1, 0.2, 5 }, { 1e18, 0.2, 5 } }));
+
+        TField Field<TField>(string name) => Assert.IsAssignableFrom<TField>(typeof(XGBODDetector<float>)
+            .GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.GetValue(loaded));
+        var detectors = Field<System.Collections.IEnumerable>("_baseDetectors").Cast<AnomalyDetectorBase<float>>()
+            .Select(detector => detector.ScoreAnomalies(rows).ToArray()).ToList();
+        Assert.Contains(detectors, scores => scores[1] > 1.9e16f && !float.IsInfinity(scores[1]));
+        var (mean, std, weights) = (Field<Vector<float>>("_featureMean"), Field<Vector<float>>("_featureStd"), Field<Vector<float>>("_weights"));
+        var answers = loaded.ScoreAnomalies(rows).ToArray();
+        for (int row = 0; row < rows.Rows; row++)
+        {
+            double expected = 0;
+            for (int f = 0; f < weights.Length; f++)
+            {
+                double value = f < rows.Columns ? rows[row, f] : detectors[f - rows.Columns][row];
+                expected += weights[f] * ((value - mean[f]) / std[f]);
+            }
+
+            Assert.InRange(answers[row], expected - 1e-3 * Math.Abs(expected) - 1e-3, expected + 1e-3 * Math.Abs(expected) + 1e-3);
+        }
+    }
+
+    private static Matrix<float> ToSingle(Matrix<double> table)
+    {
+        var single = new Matrix<float>(table.Rows, table.Columns);
+        for (int i = 0; i < table.Rows; i++)
+            for (int j = 0; j < table.Columns; j++) single[i, j] = (float)table[i, j];
+        return single;
+    }
+
     // The file as an earlier version wrote it: a longer parameter vector, no limits, and XGBOD's scoring version 1 or none
     private static byte[] AsEarlierVersion(byte[] file, bool limits)
     {

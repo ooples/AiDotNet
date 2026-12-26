@@ -75,9 +75,9 @@ internal sealed class Qwen2VLNetwork<T> : ILayerAliasOwner<T>
     /// </summary>
     public (int Height, int Width) Resolution(int height, int width)
     {
+        if (_options.ImageSize > 0) height = width = _options.ImageSize;
         if ((double)Math.Max(height, width) / Math.Min(height, width) > 200)
             throw new ArgumentException($"An image of {height} x {width} is too narrow: one side may be at most 200 times the other.");
-        if (_options.ImageSize > 0) height = width = _options.ImageSize;
         int factor = _options.PatchSize * _options.SpatialMergeSize;
         double most = Math.Min(_options.MaxPixels, (double)_options.MaxVisualTokens * factor * factor);
         // Python's round, to even on a tie.

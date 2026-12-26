@@ -62,6 +62,14 @@ public class TrainingLabelPredictionTests
         Assert.Empty(ClusteringTensorOps.FirstEqualRows(new Matrix<double>(0, 2), y));
     }
 
+    /// <summary>The two rows are the same number as a double.</summary>
+    [Fact]
+    public void FirstEqualRows_KeepsDecimalRowsApartThatDifferBelowDoublePrecision()
+    {
+        var rows = new Matrix<decimal>(new[,] { { 9007199254740992m }, { 9007199254740993m } });
+        Assert.Equal(new[] { 0, 1 }, ClusteringTensorOps.FirstEqualRows(rows, rows));
+    }
+
     /// <summary>
     /// Single linkage joins 1 to 10 and leaves -2 alone, while 1 is nearer to -2 than to the center of its own cluster. The
     /// rows are so small that the square of every difference is zero.

@@ -408,41 +408,48 @@ internal static class ClusteringTensorOps
     /// </summary>
     internal static int[] FirstEqualRows<T>(Matrix<T> x, Matrix<T> y)
     {
-        double[] known = HostDoubles.Of(y);
-        double[] queries = HostDoubles.Of(x);
-        var first = new Dictionary<(double[] Values, int Row), int>(new RowValues(x.Columns));
+        var known = Values(y);
+        var queries = Values(x);
+        var first = new Dictionary<((T[] Exact, double[] Hashed) Values, int Row), int>(new RowValues<T>(x.Columns));
         for (int row = 0; row < y.Rows; row++)
         {
             if (!first.ContainsKey((known, row))) first.Add((known, row), row);
         }
 
         return Enumerable.Range(0, x.Rows).Select(row => first.TryGetValue((queries, row), out int equal) ? equal : -1).ToArray();
+
+        static (T[] Exact, double[] Hashed) Values(Matrix<T> rows) =>
+            (rows.Rows == 0 || rows.Columns == 0 ? Array.Empty<T>() : ToTensor(rows).Contiguous().ToArray(), HostDoubles.Of(rows));
     }
 
-    /// <summary>Compares rows of row-major arrays by their values, with 0.0 equal to -0.0.</summary>
-    private sealed class RowValues : IEqualityComparer<(double[] Values, int Row)>
+    /// <summary>
+    /// Compares rows of row-major arrays by their values in <typeparamref name="T"/>, with 0.0 equal to -0.0. A double cannot
+    /// hold every decimal, so it only gives the hash.
+    /// </summary>
+    private sealed class RowValues<T> : IEqualityComparer<((T[] Exact, double[] Hashed) Values, int Row)>
     {
         private readonly int _columns;
 
         public RowValues(int columns) => _columns = columns;
 
-        public bool Equals((double[] Values, int Row) a, (double[] Values, int Row) b)
+        public bool Equals(((T[] Exact, double[] Hashed) Values, int Row) a, ((T[] Exact, double[] Hashed) Values, int Row) b)
         {
             for (int column = 0; column < _columns; column++)
             {
-                if (!a.Values[a.Row * _columns + column].Equals(b.Values[b.Row * _columns + column])) return false;
+                if (!EqualityComparer<T>.Default.Equals(a.Values.Exact[a.Row * _columns + column], b.Values.Exact[b.Row * _columns + column]))
+                    return false;
             }
 
             return true;
         }
 
-        public int GetHashCode((double[] Values, int Row) row)
+        public int GetHashCode(((T[] Exact, double[] Hashed) Values, int Row) row)
         {
             int hash = 17;
             for (int column = 0; column < _columns; column++)
             {
                 // Adding 0.0 turns -0.0 into 0.0.
-                hash = unchecked(hash * 31 + (row.Values[row.Row * _columns + column] + 0.0).GetHashCode());
+                hash = unchecked(hash * 31 + (row.Values.Hashed[row.Row * _columns + column] + 0.0).GetHashCode());
             }
 
             return hash;

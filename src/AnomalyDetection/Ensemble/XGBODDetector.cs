@@ -81,7 +81,8 @@ public partial class XGBODDetector<T> : AnomalyDetectorBase<T>
     private Vector<T>? _featureMean;
     [Buffer]
     private Vector<T>? _featureStd;
-    // Per base detector, what replaces a score too large to combine; 0 or no entry if no training score was
+    // Per base detector, what replaces a score too large to combine; 0 if no training score was. Empty after loading a
+    // file of the version without limits
     // An array is saved by its name only and is no parameter, so the parameter vector stays as it was
     private double[]? _scoreLimits;
     private int _nOriginalFeatures;
@@ -303,7 +304,7 @@ public partial class XGBODDetector<T> : AnomalyDetectorBase<T>
 
     private protected override Action<AiDotNet.Models.ModelStateRegistry<T>>? EarlierState => state =>
     {
-        // Without limits training failed on a score too large to combine, so a file without them had none
+        // The version without limits combined every score as it was, and its threshold belongs to those answers
         state.ResetWhenAbsent("XGBODDetector._scoreLimits", () => _scoreLimits = Array.Empty<double>());
     };
 
@@ -340,12 +341,22 @@ public partial class XGBODDetector<T> : AnomalyDetectorBase<T>
         }
 
         // Normalized enhanced features, scored by the weighted sum with the boosting weights
-        var limits = _scoreLimits is { Length: > 0 } known
-            ? RowDistances.ToVector<T>(known)
-            : new Vector<T>(_nEstimators);
-        var tos = DetectorScores.Bound(StackScores(tosScores), limits, out var beyond);
-        var enhanced = AnomalyTensorOps.DivideRow(
-            AnomalyTensorOps.SubtractRow(BuildEnhancedFeatures(X, tos), featureMean.AsTensor()), featureStd.AsTensor());
-        return DetectorScores.Raise(Engine.MatrixVectorMultiply(enhanced.ToMatrix(), weights).AsTensor(), beyond).ToVector();
+        var raw = StackScores(tosScores);
+        bool hasLimits = _scoreLimits is { Length: > 0 };
+        var limits = hasLimits ? RowDistances.ToVector<T>(_scoreLimits ?? Array.Empty<double>()) : new Vector<T>(_nEstimators);
+        var bounded = DetectorScores.Raise(Combine(DetectorScores.Bound(raw, limits, out var beyond)), beyond);
+        if (hasLimits) return bounded.ToVector();
+
+        // As the version without limits scored; only where that overflowed the row counts as beyond the training rows
+        var unbounded = Combine(raw);
+        var finite = Engine.TensorEquals(Engine.TensorSubtract(unbounded, unbounded), NumOps.Zero);
+        return Engine.TensorWhere(finite, unbounded, bounded).ToVector();
+
+        Tensor<T> Combine(Tensor<T> tos)
+        {
+            var enhanced = AnomalyTensorOps.DivideRow(
+                AnomalyTensorOps.SubtractRow(BuildEnhancedFeatures(X, tos), featureMean.AsTensor()), featureStd.AsTensor());
+            return Engine.MatrixVectorMultiply(enhanced.ToMatrix(), weights).AsTensor();
+        }
     }
 }

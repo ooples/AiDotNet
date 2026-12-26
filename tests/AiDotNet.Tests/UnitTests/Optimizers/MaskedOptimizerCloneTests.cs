@@ -158,6 +158,9 @@ public class MaskedOptimizerCloneTests
         using var loaded = Load(network);
         AssertSamePositions();
         Assert.Empty(Schedules(network).Intersect(Schedules(loaded)));
+        // A recipe's schedule is still fitted to the length of a later run.
+        Assert.Equal(Optimizers(network).Select(optimizer => optimizer.ScheduleIsRecipes),
+            Optimizers(loaded).Select(optimizer => optimizer.ScheduleIsRecipes));
         foreach (var each in new[] { network, loaded })
         {
             each.SetTrainingMode(true);

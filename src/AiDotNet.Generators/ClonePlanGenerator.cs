@@ -596,7 +596,8 @@ public partial class ClonePlanGenerator : IIncrementalGenerator
 
             foreach (var argument in initializer.ArgumentList.Arguments)
             {
-                if (argument.Expression is BaseObjectCreationExpressionSyntax { Initializer: { } members }
+                if (argument.Expression is BaseObjectCreationExpressionSyntax { Initializer: { } members } created
+                    && !CopiesOptionsParameter(constructor, created)
                     && members.DescendantNodes().OfType<IdentifierNameSyntax>().Any(name =>
                         !(name.Parent is AssignmentExpressionSyntax assignment && assignment.Left == name)
                         && constructor.Parameters.Any(parameter => parameter.Name == name.Identifier.ValueText)))
@@ -890,6 +891,29 @@ public partial class ClonePlanGenerator : IIncrementalGenerator
     }
 
     /// <summary>
+    /// Whether new options are a copy of the ones the constructor was given, as in <c>new FooOptions(options)</c>. They
+    /// carry every setting, so the constructor keeps its place, and with it the arguments only it takes.
+    /// </summary>
+    private static bool CopiesOptionsParameter(IMethodSymbol constructor, BaseObjectCreationExpressionSyntax created)
+    {
+        if (created.ArgumentList is not { } list) return false;
+        foreach (var argument in list.Arguments)
+        {
+            var value = argument.Expression;
+            if (value is BinaryExpressionSyntax coalesce && coalesce.IsKind(SyntaxKind.CoalesceExpression)) value = coalesce.Left;
+            if (value is PostfixUnaryExpressionSyntax suppressed) value = suppressed.Operand;
+            if (value is not IdentifierNameSyntax name) continue;
+            var parameter = constructor.Parameters.FirstOrDefault(candidate => candidate.Name == name.Identifier.ValueText);
+            for (var current = parameter?.Type as INamedTypeSymbol; current is not null; current = current.BaseType)
+            {
+                if (current.Name == "ModelOptions") return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Whether a constructor forwards to another one with options it creates itself, as in
     /// <c>: this(new FooOptions { Width = width })</c>, or to one that does.
     /// </summary>
@@ -910,7 +934,8 @@ public partial class ClonePlanGenerator : IIncrementalGenerator
 
             for (int i = 0; i < arguments.Count; i++)
             {
-                if (arguments[i].Expression is not BaseObjectCreationExpressionSyntax) continue;
+                if (arguments[i].Expression is not BaseObjectCreationExpressionSyntax created
+                    || CopiesOptionsParameter(constructor, created)) continue;
 
                 var targetParameter = arguments[i].NameColon is NameColonSyntax nameColon
                     ? target.Parameters.FirstOrDefault(candidate => string.Equals(

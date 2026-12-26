@@ -261,17 +261,20 @@ public sealed class Qwen2VLPaperTests : IDisposable
     public void ImageSize_ReadsEveryImageAtThatSquare()
     {
         Assert.Equal(0, new Qwen2VLOptions().ImageSize);
-        (int, int) Size(int imageSize)
+        (int, int) Size(int imageSize, int height = 20, int width = 40)
         {
             var options = Small();
             options.ImageSize = imageSize;
             using var model = Create(options);
-            return model.Network.Resolution(20, 40);
+            return model.Network.Resolution(height, width);
         }
 
         Assert.Equal((16, 40), Size(0));
         Assert.Equal((24, 24), Size(24));
         Assert.Equal((24, 24), Size(27));
+        // The square replaces the image's own sides, so their ratio no longer matters.
+        Assert.Equal((24, 24), Size(24, 1, 201));
+        Assert.Throws<ArgumentException>(() => Size(0, 1, 201));
         Assert.Equal((40, 40), Size(400));
         Assert.Equal((16, 16), Size(1));
         Assert.Throws<ArgumentOutOfRangeException>(() => Size(-1));
