@@ -1,4 +1,6 @@
+using System.Collections;
 using System.IO.Compression;
+using System.Reflection;
 using AiDotNet.Classification.Boosting;
 using AiDotNet.Classification.DiscriminantAnalysis;
 using AiDotNet.Classification.ImbalancedEnsemble;
@@ -6,10 +8,14 @@ using AiDotNet.Classification.Linear;
 using AiDotNet.Classification.NaiveBayes;
 using AiDotNet.Classification.Online;
 using AiDotNet.Classification.SemiSupervised;
+using AiDotNet.Classification.TimeSeries;
 using AiDotNet.Interfaces;
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
+using AiDotNet.Models.Parameters;
 using AiDotNet.SurvivalAnalysis;
 using AiDotNet.Tensors.LinearAlgebra;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Xunit;
 
@@ -192,4 +198,159 @@ public class OlderClassifierFilesTests
 
         return y;
     }
+}
+
+/// <summary>
+/// Trees that split off one value per level can be saved, loaded and copied. Their nodes nest once per level in the file,
+/// and Json.NET reads 64 levels unless told otherwise.
+/// </summary>
+public class DeepTreeFilesTests
+{
+    private const int Levels = 200;
+    private const BindingFlags Any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+    [Theory(Timeout = 300_000)]
+    [InlineData("BalancedBaggingClassifier")]
+    [InlineData("BalancedRandomForestClassifier")]
+    [InlineData("TimeSeriesForestClassifier")]
+    [InlineData("HoeffdingTreeClassifier")]
+    public async Task ATreeOf200Levels_IsSavedLoadedAndCopied(string name)
+    {
+        await Task.Yield();
+        IFullModel<double, Matrix<double>, Vector<double>> New() => name switch
+        {
+            "BalancedBaggingClassifier" => new BalancedBaggingClassifier<double>(nEstimators: 1, seed: 1),
+            "BalancedRandomForestClassifier" => new BalancedRandomForestClassifier<double>(nEstimators: 1, seed: 1),
+            "TimeSeriesForestClassifier" => new TimeSeriesForestClassifier<double>(
+                new TimeSeriesForestOptions<double> { NumTrees = 1, Seed = 1 }),
+            _ => new HoeffdingTreeClassifier<double>(),
+        };
+
+        // Row i holds i in every column and belongs to class i % 2. A constant series has i as its mean.
+        var x = new Matrix<double>(Levels + 1, 8);
+        var y = new Vector<double>(Levels + 1);
+        for (int i = 0; i <= Levels; i++)
+        {
+            for (int c = 0; c < x.Columns; c++) x[i, c] = i;
+            y[i] = i % 2;
+        }
+
+        var model = New();
+        model.Train(x, y);
+        GiveOneLevelPerRow(model);
+        Assert.Equal(y.ToArray(), model.Predict(x).ToArray());
+
+        var loaded = New();
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(y.ToArray(), loaded.Predict(x).ToArray());
+        Assert.Equal(y.ToArray(), model.DeepCopy().Predict(x).ToArray());
+    }
+
+    [Theory(Timeout = 300_000)]
+    [InlineData(60)]
+    [InlineData(200)]
+    [InlineData(2_900)]
+    public async Task NestedState_IsWrittenAsBeforeAndRead(int levels)
+    {
+        await Task.Yield();
+        var settings = new JsonSerializerSettings();
+        string json = DeepJson.Write(Chain(levels), settings);
+        if (levels <= Levels) Assert.Equal(JsonConvert.SerializeObject(Chain(levels), settings), json);
+        Assert.Equal(levels, Length((Link?)DeepJson.Read(json, typeof(Link), settings)));
+
+        object? held = Chain(levels);
+        var source = new SerializedObjectParameterSource<double>(() => held, value => held = value, typeof(Link));
+        var parameters = source.GetParameters();
+        held = null;
+        source.SetParameters(parameters);
+        Assert.Equal(levels, Length((Link?)held));
+    }
+
+    [Fact(Timeout = 300_000)]
+    public async Task StateBeyondTheLimit_IsRefusedWithAnError()
+    {
+        await Task.Yield();
+        var settings = new JsonSerializerSettings();
+        var error = Assert.Throws<InvalidOperationException>(() => DeepJson.Write(Chain(DeepJson.MaxDepth + 1), settings));
+        Assert.Contains("Limit the depth", error.Message);
+
+        string damaged = new string('[', 1_000_000);
+        Assert.ThrowsAny<JsonException>(() => DeepJson.Read(damaged, typeof(Link), settings));
+    }
+
+    private sealed class Link
+    {
+        public string Name { get; set; } = "a \"{[\\";
+        public Link? Next { get; set; }
+    }
+
+    private static Link Chain(int levels)
+    {
+        var first = new Link();
+        for (int i = 1; i < levels; i++) first = new Link { Next = first };
+        return first;
+    }
+
+    private static int Length(Link? link)
+    {
+        int length = 0;
+        for (; link is not null; link = link.Next) length++;
+        return length;
+    }
+
+    // Replaces the model's tree by one whose level i sends the value i to the left, into a leaf of class i % 2.
+    private static void GiveOneLevelPerRow(object model)
+    {
+        object owner = model;
+        string field = "_root";
+        if (model is BalancedBaggingClassifier<double> or BalancedRandomForestClassifier<double>)
+        {
+            field = model is BalancedBaggingClassifier<double> ? "_baseClassifiers" : "_trees";
+            var trees = (IList)model.GetType().GetField(field, Any)!.GetValue(model)!;
+            trees[0] = Tree(trees[0]!.GetType());
+            return;
+        }
+
+        if (model is TimeSeriesForestClassifier<double>)
+        {
+            owner = ((IList)model.GetType().GetField("_trees", Any)!.GetValue(model)!)[0]!;
+            var root = owner.GetType().GetProperty("Root", Any)!;
+            root.SetValue(owner, Tree(root.PropertyType));
+            return;
+        }
+
+        var held = owner.GetType().GetField(field, Any)!;
+        held.SetValue(owner, Tree(held.FieldType));
+    }
+
+    private static object Tree(Type type)
+    {
+        object below = Leaf(type, Levels % 2);
+        for (int i = Levels - 1; i >= 0; i--)
+        {
+            object node = Activator.CreateInstance(type, nonPublic: true)!;
+            Set(node, 0, "FeatureIndex", "SplitFeature");
+            Set(node, i + 0.5, "Threshold", "SplitThreshold");
+            Set(node, Leaf(type, i % 2), "LeftChild", "Left");
+            Set(node, below, "RightChild", "Right");
+            type.GetProperty("IsLeaf", Any)?.SetValue(node, false);
+            below = node;
+        }
+
+        return below;
+    }
+
+    private static object Leaf(Type type, int label)
+    {
+        object leaf = Activator.CreateInstance(type, nonPublic: true)!;
+        type.GetProperty("IsLeaf", Any)?.SetValue(leaf, true);
+        type.GetProperty("PredictedClass", Any)?.SetValue(leaf, label);
+        type.GetProperty("ClassProbabilities", Any)?.SetValue(leaf, new Vector<double>(new[] { 1.0 - label, label }));
+        if (type.GetProperty("ClassCounts", Any)?.GetValue(leaf) is Dictionary<int, double> counts) counts[label] = 1;
+        return leaf;
+    }
+
+    private static void Set(object node, object value, params string[] names)
+        => names.Select(name => node.GetType().GetProperty(name, Any)).First(property => property is not null)!
+            .SetValue(node, value);
 }
