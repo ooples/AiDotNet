@@ -36376,3 +36376,9 @@ AiDotNet.OnlineLearning.LearningRateSchedule.Optimal = 4 -> AiDotNet.OnlineLearn
 AiDotNet.Classification.NaiveBayes.ComplementNaiveBayes<T>.ComplementNaiveBayes(AiDotNet.Models.Options.NaiveBayesOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null, bool normalize = false) -> void
 *REMOVED*AiDotNet.OnlineLearning.OnlineSGDClassifier<T>.OnlineSGDClassifier(double learningRate = 0.01, AiDotNet.OnlineLearning.LearningRateSchedule learningRateSchedule = AiDotNet.OnlineLearning.LearningRateSchedule.InverseScaling, double l1Penalty = 0, double l2Penalty = 0.0001, bool fitIntercept = true) -> void
 AiDotNet.OnlineLearning.OnlineSGDClassifier<T>.OnlineSGDClassifier(double learningRate = 0.01, AiDotNet.OnlineLearning.LearningRateSchedule learningRateSchedule = AiDotNet.OnlineLearning.LearningRateSchedule.Constant, double l1Penalty = 0, double l2Penalty = 0, bool fitIntercept = true) -> void
+override AiDotNet.Classification.SemiSupervised.LabelSpreading<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Classification.SemiSupervised.LabelPropagation<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.SurvivalAnalysis.RandomSurvivalForest<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Classification.Linear.LinearClassifierBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.OnlineLearning.OnlineSGDClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
