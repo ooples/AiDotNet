@@ -18,6 +18,8 @@ namespace AiDotNet.Tests.UnitTests.Optimizers;
 /// </summary>
 public class StageTrainingOptimizerTests
 {
+    /// <remarks>The small networks of the family tests train at a rate of their own, so the recipe's rate is read from the
+    /// model's default options, and the optimizer must have the rate of the options its network was built with.</remarks>
     /// <param name="model">The model's name.</param>
     /// <param name="rate">The peak rate of its recipe; null for SPEAR-TTS, whose Adafactor sets the rate itself.</param>
     [Theory(Timeout = 300000)]
@@ -42,7 +44,13 @@ public class StageTrainingOptimizerTests
         // ChatTTS's authors state no optimizer; its declaration names AdamW as the library's own choice.
         Assert.Contains(kind, declared.Select(name => name == nameof(OptimizerKind.Unspecified) ? "AdamW" : name));
         var settings = Assert.IsAssignableFrom<GradientBasedOptimizerOptions<float, Tensor<float>, Tensor<float>>>(optimizer.GetOptions());
-        if (rate is { } expected) Assert.Equal(expected, settings.InitialLearningRate, 12);
+        if (rate is { } expected)
+        {
+            var options = network.GetOptions();
+            var defaults = Activator.CreateInstance(options.GetType()) ?? throw new MissingMethodException(options.GetType().Name, ".ctor");
+            Assert.Equal(expected, LearningRate(defaults), 12);
+            Assert.Equal(LearningRate(options), settings.InitialLearningRate, 12);
+        }
         else Assert.True(Assert.IsType<AdafactorOptimizerOptions<float, Tensor<float>, Tensor<float>>>(settings).UseRelativeStepSize);
         Assert.Same(optimizer, network.ResolveTrainingOptimizer());
         Assert.Same(optimizer, network.ActiveStepOptimizer);
@@ -65,6 +73,9 @@ public class StageTrainingOptimizerTests
         Assert.NotSame(before, loaded.ResolveTrainingOptimizer());
         Assert.Equal(2e-5, after.InitialLearningRate, 12);
     }
+
+    private static double LearningRate(object options)
+        => Assert.IsType<double>(options.GetType().GetProperty("LearningRate")?.GetValue(options));
 
     // The small network of the model's own generated family test.
     private static NeuralNetworkBase<float> Create(string model)
