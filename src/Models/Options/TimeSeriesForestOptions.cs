@@ -17,9 +17,9 @@ public class TimeSeriesForestOptions<T> : TimeSeriesClassifierOptions<T>
     /// <remarks>
     /// <para><b>For Beginners:</b> More trees generally improve accuracy but increase training time.
     /// The ensemble averages predictions from all trees.</para>
-    /// <para>Default: 200</para>
+    /// <para>Default: 500, as in Deng et al. (2013), Section 5.1. sktime uses 200.</para>
     /// </remarks>
-    public int NumTrees { get; set; } = 200;
+    public int NumTrees { get; set; } = 500;
 
     /// <summary>
     /// Gets or sets the minimum interval length as a fraction of sequence length.
