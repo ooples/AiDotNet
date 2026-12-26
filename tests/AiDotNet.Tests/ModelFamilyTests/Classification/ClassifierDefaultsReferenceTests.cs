@@ -3,6 +3,7 @@ using AiDotNet.Classification.ImbalancedEnsemble;
 using AiDotNet.Classification.NaiveBayes;
 using AiDotNet.Classification.Neighbors;
 using AiDotNet.Classification.SemiSupervised;
+using AiDotNet.Classification.Trees;
 using AiDotNet.Interfaces;
 using AiDotNet.Kernels;
 using AiDotNet.Models.Options;
@@ -148,6 +149,35 @@ public class ClassifierDefaultsReferenceTests
         var loaded = new RandomSurvivalForest<double>();
         loaded.Deserialize(model.Serialize());
         Assert.Equal(before, loaded.Predict(some).ToArray());
+    }
+
+    /// <summary>
+    /// Labels that alternate along one sorted column make the deepest tree there is: scikit-learn 1.10.0 reaches depth
+    /// n - 1 with n leaves too.
+    /// </summary>
+    [Fact(Timeout = 600000)]
+    public async Task DecisionTree_WithoutDepthLimit_GrowsAsDeepAsTheRowsNeed()
+    {
+        await Task.Yield();
+        const int n = 12_000;
+        var x = new Matrix<double>(n, 1);
+        var y = new Vector<double>(n);
+        for (int i = 0; i < n; i++)
+        {
+            x[i, 0] = i;
+            y[i] = i % 2;
+        }
+
+        var model = new DecisionTreeClassifier<double>();
+        model.Train(x, y);
+        Assert.Equal(n, model.LeafCount);
+        Assert.Equal(n - 1, model.MaxDepth);
+        Assert.Equal(y.ToArray(), model.Predict(x).ToArray());
+
+        var loaded = new DecisionTreeClassifier<double>();
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(y.ToArray(), loaded.Predict(x).ToArray());
+        Assert.Equal(y.ToArray(), ((DecisionTreeClassifier<double>)model.Clone()).Predict(x).ToArray());
     }
 
     private static IProbabilisticClassifier<double> Create(string name) => name switch
