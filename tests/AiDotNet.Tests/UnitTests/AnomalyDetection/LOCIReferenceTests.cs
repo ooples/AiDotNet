@@ -77,6 +77,7 @@ public class LOCIReferenceTests
             Assert.Equal(expectedTraining,
                 LociSweep.Scores(rows, rows.Fitted, Enumerable.Range(0, x.Rows).ToArray(), alpha, minimum, batch));
             Assert.Equal(expected, LociSweep.Scores(rows, query, newPoints, alpha, minimum, batch));
+            Assert.Equal(expected, LociSweep.Scores(rows, query, newPoints, alpha, minimum, batch, new LociSweep.PairOrder(rows)));
         }
     }
 
@@ -128,6 +129,58 @@ public class LOCIReferenceTests
         await Task.Yield();
         var error = Assert.Throws<ArgumentException>(() => new LOCIDetector<double>().Fit(new Matrix<double>(LociSweep.MaxRows + 1, 1)));
         Assert.Contains("sample", error.Message);
+    }
+
+    /// <summary>
+    /// What scoring needs of the training rows is kept between calls. It must not outlive them, enter the file, or make a row's
+    /// score depend on the other rows of the call.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task KeptTrainingPairs_FollowTheTrainingRows(bool allRadii)
+    {
+        await Task.Yield();
+        var random = new Random(5);
+        Matrix<double> Random(int count)
+        {
+            var values = new Matrix<double>(count, 2);
+            for (int i = 0; i < count; i++) for (int j = 0; j < 2; j++) values[i, j] = random.NextDouble();
+            return values;
+        }
+
+        var x = Random(37);
+        var other = Random(37);
+        var queries = Random(9);
+        LOCIDetector<double> New() => new LOCIDetector<double>(minNeighbors: 5, allRadii: allRadii);
+
+        var fitted = New();
+        fitted.Fit(x);
+        byte[] file = fitted.Serialize();
+        var scores = fitted.ScoreAnomalies(queries).ToArray();
+        if (allRadii)
+        {
+            Assert.Equal(Enumerable.Range(0, 9).Select(q => Slow(x, new[] { queries[q, 0], queries[q, 1] }, 37, 0.5, 5)), scores);
+        }
+
+        for (int q = 0; q < 9; q++)
+        {
+            Assert.Equal(scores[q], fitted.ScoreAnomalies(new Matrix<double>(new[,] { { queries[q, 0], queries[q, 1] } }))[0]);
+        }
+
+        Assert.Equal(file.Length, fitted.Serialize().Length);
+
+        // A file opened by a detector that was fitted on, and has scored with, other rows
+        var opened = New();
+        opened.Fit(other);
+        Assert.NotEqual(scores, opened.ScoreAnomalies(queries).ToArray());
+        opened.Deserialize(file);
+        Assert.Equal(scores, opened.ScoreAnomalies(queries).ToArray());
+
+        opened.Fit(other);
+        var refitted = New();
+        refitted.Fit(other);
+        Assert.Equal(refitted.ScoreAnomalies(queries).ToArray(), opened.ScoreAnomalies(queries).ToArray());
     }
 
     private static double Slow(Matrix<double> x, double[]? joined, int p, double alpha, int minimum)

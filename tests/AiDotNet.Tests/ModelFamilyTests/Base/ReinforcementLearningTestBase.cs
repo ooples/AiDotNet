@@ -516,7 +516,7 @@ public abstract class ReinforcementLearningTestBase<T>
         // 2017, Algorithm 1). PPO's paper default of 2048 exceeds the whole step budget, so its parameters never moved;
         // a 16-step rollout gives dozens of full updates, as the option-sensitivity probe already uses.
         bool loweredRollout = TryLowerInt(options, "StepsPerUpdate", 16);
-        // CQL only imitates its data for the first 40,000 updates (Kumar et al. 2020), whatever the rewards say.
+        // CQL only imitates its data for the first 40,000 updates (our default, not the paper's), whatever the rewards say.
         TryLowerInt(options, "BehaviorCloningSteps", 2);
 
         // Off-policy agents read their options once, when they are built; afterwards they change through this call.
