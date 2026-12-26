@@ -23,5 +23,10 @@
     "exemption": "WhisperOptions.EncoderLayerCount",
     "reason": "Whisper's native network has its checkpoint's encoder and decoder; the option splits layers the caller supplies. Covered by WhisperModelPaperTests.",
     "acceptedBecause": "The option only splits layers that the caller supplies. The built-in network has a fixed split, so the option test cannot show it. The owner accepted this exemption on Dec 24, 2026."
+  },
+  {
+    "exemption": "TimeSeriesRegressionOptions.Target",
+    "reason": "Read only by a forecasting network used as a series model, whose own tests cover it; every other time series model refuses to train with a target other than Value, and a network trained on tensors gets targets the caller prepared.",
+    "acceptedBecause": "Only a forecasting network used as a series model reads the option, and ForecasterFinalFitTests covers it there. Every other time series model refuses a target other than Value. The owner accepted this exemption on Dec 26, 2026."
   }
 ]

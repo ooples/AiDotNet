@@ -506,10 +506,13 @@ public class DeepFactorReferenceTests
     [Fact(Timeout = 120000)]
     public async Task TheBuilderUsesTheEpochsAndTheBatchSizeOfTheOptions()
     {
-        var x = new Tensor<double>(new[] { 12, 8, 1 },
-            new Vector<double>(Enumerable.Range(0, 96).Select(i => Math.Sin(0.5 * i)).ToArray()));
-        var y = new Tensor<double>(new[] { 12, 4 },
-            new Vector<double>(Enumerable.Range(0, 48).Select(i => 2.0 + Math.Cos(0.5 * i)).ToArray()));
+        // Use enough windows that, after the chronological split and horizon embargo (4 steps),
+        // the training split still has more than 4 rows so BatchSize = 4 and BatchSize = 2 differ.
+        const int windows = 24;
+        var x = new Tensor<double>(new[] { windows, 8, 1 },
+            new Vector<double>(Enumerable.Range(0, windows * 8).Select(i => Math.Sin(0.5 * i)).ToArray()));
+        var y = new Tensor<double>(new[] { windows, 4 },
+            new Vector<double>(Enumerable.Range(0, windows * 4).Select(i => 2.0 + Math.Cos(0.5 * i)).ToArray()));
 
         async Task<(double[] Parameters, List<double> Losses, int? Returned)> Train(int epochs, int batchSize)
         {
@@ -531,8 +534,10 @@ public class DeepFactorReferenceTests
         Assert.Equal(control.Losses, repeated.Losses);
 
         var oneEpoch = await Train(1, 4);
-        Assert.Equal(2, control.Losses.Count);
-        Assert.Equal(control.Losses[0], Assert.Single(oneEpoch.Losses));
+        // The chosen epochs are trained once more, on all rows.
+        Assert.Equal(2 + control.Returned, control.Losses.Count);
+        Assert.Equal(2, oneEpoch.Losses.Count);
+        Assert.Equal(control.Losses[0], oneEpoch.Losses[0]);
         Assert.Equal(1, oneEpoch.Returned);
 
         // The builder returns the epoch with the best validation score, so two epochs end in the parameters of one
@@ -541,7 +546,7 @@ public class DeepFactorReferenceTests
         Assert.Equal(control.Returned == 1, control.Parameters.SequenceEqual(oneEpoch.Parameters));
 
         var smallBatches = await Train(2, 2);
-        Assert.Equal(2, smallBatches.Losses.Count);
+        Assert.Equal(2 + smallBatches.Returned, smallBatches.Losses.Count);
         Assert.NotEqual(control.Losses[0], smallBatches.Losses[0]);
         Assert.NotEqual(control.Parameters, smallBatches.Parameters);
     }

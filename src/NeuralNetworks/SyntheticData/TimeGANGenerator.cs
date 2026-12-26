@@ -154,7 +154,7 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new TimeGAN generator with the specified architecture.
@@ -358,6 +358,8 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         // described in the class docs is no longer what's being trained.
         if (epochCount <= 0)
             throw new ArgumentOutOfRangeException(nameof(epochCount), epochCount, "epochCount must be greater than 0.");
+        RequireRowMakerEpochs(epochCount / 3, $"{epochCount} epochs were asked for, and TimeGAN divides them over three phases, of which "
+            + "the last trains the generator. Use at least 3 epochs.");
         if (_options.SequenceLength < 2)
             throw new InvalidOperationException(
                 "TimeGAN requires SequenceLength >= 2 for the supervisor + temporal-supervision objectives. "
@@ -406,27 +408,32 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         // Phase 1: embedder + recovery learn the latent space via reconstruction.
         for (int epoch = 0; epoch < phase1Epochs; epoch++)
         {
+            if (!BeginFitEpoch(epoch, epochCount)) break;
             for (int b = 0; b < sequences.Count; b += batchSize)
             {
                 int end = Math.Min(b + batchSize, sequences.Count);
                 TrainEmbeddingStepBatched(sequences, b, end);
             }
+            EndFitEpoch(trainsRowMaker: false);
         }
 
         // Phase 2: supervisor learns next-step prediction in latent space.
         for (int epoch = 0; epoch < phase2Epochs; epoch++)
         {
+            if (!BeginFitEpoch(phase1Epochs + epoch, epochCount)) break;
             for (int b = 0; b < sequences.Count; b += batchSize)
             {
                 int end = Math.Min(b + batchSize, sequences.Count);
                 TrainSupervisedStepBatched(sequences, b, end);
             }
+            EndFitEpoch(trainsRowMaker: false);
         }
 
         // Phase 3: joint adversarial training. Per Yoon 2019 §3.3 schedule:
         // generator/supervisor step + critic step + embedder fine-tune per batch.
         for (int epoch = 0; epoch < phase3Epochs; epoch++)
         {
+            if (!BeginFitEpoch(phase1Epochs + phase2Epochs + epoch, epochCount)) break;
             for (int b = 0; b < sequences.Count; b += batchSize)
             {
                 int end = Math.Min(b + batchSize, sequences.Count);
@@ -434,6 +441,7 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 TrainGeneratorStepBatched(sequences, b, end);
                 TrainEmbeddingStepBatched(sequences, b, end);
             }
+            EndFitEpoch();
         }
 
         IsFitted = true;
@@ -446,6 +454,7 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         return Task.Run(() =>
         {
             ct.ThrowIfCancellationRequested();
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(ct);
             Fit(data, columns, epochCount);
         }, ct);
     }

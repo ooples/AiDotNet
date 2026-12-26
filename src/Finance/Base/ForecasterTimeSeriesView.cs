@@ -15,7 +15,9 @@ namespace AiDotNet.Finance.Base;
 /// </summary>
 /// <remarks>
 /// Unless the network reads raw values, the series is taken less its fitted trend, standardized with the mean and population standard deviation of the
-/// training series, and cut into every window of the network's input length plus its horizon. The network trains on them
+/// training series, and cut into every window of the network's input length plus its horizon. With
+/// <see cref="AiDotNet.Enums.ForecastTarget.ChangeFromLastValue"/> each window is taken less the last value of its history instead, and
+/// divided by the usual size of what is left. The network trains on the windows
 /// with its own optimizer, schedule, epochs and batch size, and forecasts are mapped back. A saved view contains the training
 /// series and covariates, because its forecasts continue them.
 /// </remarks>
@@ -42,6 +44,22 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
     private double[] _covariateDeviations = Array.Empty<double>();
     private int _trainedLength;
 
+    // One fit's extra data: the training series with the rows that follow it, on which the passes are compared, or the
+    // number of passes to train for.
+    [Scratch]
+    private Matrix<T>? _followedCovariates;
+    [Scratch]
+    private Vector<T>? _followedSeries;
+    [Scratch]
+    private bool _startsOverLater;
+    [Scratch]
+    private int? _passes;
+    [Scratch]
+    private int? _bestPass;
+    // The network before a fit that only chooses the passes.
+    [Scratch]
+    private AiDotNet.Training.TrainedStateCopy<T>? _untrained;
+
     /// <summary>For loading a saved model: the network comes from the saved data.</summary>
     public ForecasterTimeSeriesView()
         : base(new TimeSeriesRegressionOptions<T>())
@@ -51,7 +69,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
     /// <param name="network">The forecaster this is a view of. Training the view trains it.</param>
     /// <param name="options">The settings that apply to the series rather than the network.</param>
     public ForecasterTimeSeriesView(ForecastingModelBase<T> network, TimeSeriesRegressionOptions<T> options)
-        : base(WithTrainingSeed(network, options))
+        : base(ForNetwork(network, options))
     {
         if (network.NumFeatures != 1)
             throw new NotSupportedException(
@@ -76,6 +94,10 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
             throw new ArgumentException(
                 $"{network.GetType().Name} reads the raw series, so {nameof(options.Trend)} = {options.Trend} would have no " +
                 "effect. Set the trend on the network's own options.", nameof(options));
+        if (network.ReadsRawValues && LearnsChanges)
+            throw new ArgumentException(
+                $"{network.GetType().Name} reads and forecasts the raw series, so it cannot learn " +
+                $"{nameof(options.Target)} = {Options.Target}.", nameof(options));
         if (options.SeasonalPeriod != defaults.SeasonalPeriod
             && (network.ReadsRawValues || options.Trend == AiDotNet.Enums.AutoRegressiveTrend.None))
             throw new ArgumentException(
@@ -85,9 +107,18 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
     }
 
     // The view shuffles training windows. Unless the caller gives that shuffle its own seed,
-    // use the network's recorded run seed so a seeded model can reproduce the entire fit.
-    private static TimeSeriesRegressionOptions<T> WithTrainingSeed(ForecastingModelBase<T> network, TimeSeriesRegressionOptions<T> options)
-        => options.Seed is null ? new TimeSeriesRegressionOptions<T>(options) { Seed = network.UsedSeed } : options;
+    // use the network's recorded run seed so a seeded model can reproduce the entire fit. The target is the network's own
+    // unless the caller chose one.
+    private static TimeSeriesRegressionOptions<T> ForNetwork(ForecastingModelBase<T> network, TimeSeriesRegressionOptions<T> options)
+        => new(options)
+        {
+            Seed = options.Seed ?? network.UsedSeed,
+            Target = options.ConfiguredTarget ?? network.SeriesTarget,
+        };
+
+    private protected override bool LearnsOtherTargets => true;
+
+    private bool LearnsChanges => Options.Target == AiDotNet.Enums.ForecastTarget.ChangeFromLastValue;
 
     // The parameter generator excludes nested NeuralNetworkBase instances. The live accessor
     // also covers a network installed later by DeserializeCore, which owns its architecture.
@@ -99,6 +130,9 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
     }
 
     [ParameterAlias(nameof(_network))]
+    /// <summary>The optimizer that trains the network.</summary>
+    internal IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> TrainingOptimizer => ((IOwnTrainingSetup<T>)Network).ResolveTrainingOptimizer();
+
     private ForecastingModelBase<T> Network => _network
         ?? throw new InvalidOperationException("This time-series model holds no network yet: load a saved one first.");
 
@@ -174,39 +208,108 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
             : new[] { 1, Lookback, 1 }));
     }
 
+    /// <summary>The pass, counted from 1, after which the last fit did best on the rows that followed its own.</summary>
+    [JsonIgnore]
+    internal int? BestPass => _bestPass;
+
+    /// <summary>
+    /// Makes the next <c>Train</c> keep the pass that does best on the rows after its own.
+    /// <paramref name="series"/> starts with the training series and goes on past it; without one the passes are not
+    /// compared on later rows. Either way <see cref="StartOver"/> can follow.
+    /// </summary>
+    internal void CompareNextFitOn(Matrix<T>? covariates, Vector<T>? series)
+        => (_followedCovariates, _followedSeries, _startsOverLater) = (covariates, series, true);
+
+    /// <summary>Makes the next <c>Train</c> start from the network the last fit started from, for this many passes.</summary>
+    internal void StartOver(int passes) => _passes = passes;
+
+    /// <summary>Gives up the way back to the network the last fit started from.</summary>
+    internal void KeepFit() => _untrained = null;
+
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
-        int lookback = Lookback, horizon = Horizon, samples = y.Length - lookback - horizon + 1;
-        _series = y.Clone();
-        _trainedLength = y.Length;
-        FitCovariates(x);
-
-        Vector<T> prepared = y;
-        (_mean, _deviation) = (0.0, 1.0);
-        if (Network.ReadsRawValues)
+        var (covariates, series, passes) = (_followedCovariates, _followedSeries, _passes);
+        bool startsOver = _startsOverLater;
+        (_followedCovariates, _followedSeries, _passes, _startsOverLater) = (null, null, null, false);
+        int learned = y.Length - Math.Max(Horizon, y.Length / 5);
+        if (startsOver || passes is not null || !Options.UseEarlyStopping || learned < Lookback + Horizon)
         {
-            KeepSeriesAsIs();
+            // A series too short to keep rows apart is watched by its training loss.
+            Fit(x, y, covariates, series, passes, startsOver);
+            return;
         }
-        else
+
+        var firstX = CovariateCount > 0 ? x.GetSubMatrix(0, 0, learned, x.Columns) : x;
+        var firstY = y.GetSubVector(0, learned);
+        AiDotNet.Training.TrainedStateCopy<T>? chosen = null;
+        byte[]? chosenOptimizer = null;
+        bool completed = false;
+        try
         {
-            prepared = ArimaEstimation.ToVector<T>(RemoveFittedTrend(ArimaEstimation.ToDoubles(y)));
-            if (!Network.ScalesWindows)
+            Fit(firstX, firstY, x, y, null, startsOver: true);
+            if (!StoppedFromOutside && _bestPass is int best)
             {
-                (_mean, _deviation) = TimeSeriesEngineOps<T>.PopulationMeanStd(prepared);
-                if (_deviation < 1e-12) _deviation = 1.0;
+                chosen = new AiDotNet.Training.TrainedStateCopy<T>(Network);
+                chosen.Capture();
+                chosenOptimizer = AiDotNet.Training.OptimizerStateCopy.Capture(TrainingOptimizer);
+                Fit(x, y, null, null, best, startsOver: false);
+                // A cancellation between two epochs only ends the loop; the base notes it after this method.
+                completed = !StoppedFromOutside && !TrainingCancellationToken.IsCancellationRequested;
             }
         }
+        finally
+        {
+            _untrained = null;
+            if (!completed)
+            {
+                // Stopped: the first fit is finished and the second is not. Its forecasts still go on from the whole series.
+                if (chosen is not null)
+                {
+                    Prepare(firstX, firstY);
+                    chosen.Restore();
+                    AiDotNet.Training.OptimizerStateCopy.Restore(TrainingOptimizer, chosenOptimizer);
+                }
 
-        var windows = Engine.TensorUnfold(Scale(Tensor<T>.FromVector(prepared)), 0, lookback + horizon, 1);
+                _series = y.Clone();
+                if (CovariateCount > 0) _covariates = Standardized(x);
+            }
+        }
+    }
 
-        if (ReportsDefaultLength && DefaultLengthNotice is { } notice)
-            System.Diagnostics.Trace.TraceWarning("[AiDotNet] " + notice);
+    // Trains on every window of the series. `following`, when given, is the series and what comes after it: the pass with
+    // the lowest loss there is kept. `passes` trains for exactly that many, from where the last such fit started.
+    // `startsOver` keeps the untrained network for that.
+    private void Fit(
+        Matrix<T> x, Vector<T> y, Matrix<T>? followingCovariates, Vector<T>? following, int? passes, bool startsOver)
+    {
+        int lookback = Lookback, horizon = Horizon, samples = y.Length - lookback - horizon + 1;
+        var windows = Prepare(x, y);
+        var laterLoss = LaterLoss(followingCovariates, following, y.Length);
         IOwnTrainingSetup<T> network = Network;
+        if (passes is null)
+        {
+            _untrained = null;
+            _bestPass = null;
+            if (startsOver)
+            {
+                _untrained = new AiDotNet.Training.TrainedStateCopy<T>(Network);
+                _untrained.Capture();
+            }
+        }
+        else if (_untrained is not null)
+        {
+            _untrained.Restore();
+            _untrained = null;
+            (network.ResolveTrainingOptimizer() as OptimizerBase<T, Tensor<T>, Tensor<T>>)?.Reset();
+        }
+
+        if (ReportsDefaultLength && passes is null && DefaultLengthNotice is { } notice)
+            System.Diagnostics.Trace.TraceWarning("[AiDotNet] " + notice);
         var optimizer = network.ResolveTrainingOptimizer().GetOptions();
         var recipe = PaperOptimizerFactory.Find(Network);
-        int epochs = optimizer.ConfiguredMaxIterations ?? (recipe is { Epochs: > 0 } ? recipe.Epochs : optimizer.MaxIterations);
+        int epochs = passes ?? optimizer.ConfiguredMaxIterations ?? (recipe is { Epochs: > 0 } ? recipe.Epochs : optimizer.MaxIterations);
         int batchSize = Math.Min(samples, (optimizer as AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>)?.BatchSize ?? 32);
-        long stepsLeft = optimizer.ConfiguredMaxIterations is null && recipe is { Epochs: <= 0, TrainingSteps: > 0 }
+        long stepsLeft = passes is null && optimizer.ConfiguredMaxIterations is null && recipe is { Epochs: <= 0, TrainingSteps: > 0 }
             ? recipe.TrainingSteps
             : long.MaxValue;
         long stepsPerEpoch = samples / batchSize;
@@ -214,10 +317,13 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         var length = Training.TrainingRunLength.Of(stepsPerEpoch, epochs, stepsLeft);
         network.BeginTrainingRun(length.Updates, length.Epochs);
 
-        // Early stopping leaves the epoch with the lowest loss, not the ones it waited through.
-        byte[]? best = null;
+        // The pass with the lowest loss is left, not the ones waited through after it.
+        bool keepsBest = passes is null && (laterLoss is not null || Options.UseEarlyStopping);
+        var best = keepsBest ? new AiDotNet.Training.TrainedStateCopy<T>(Network) : null;
         double bestLoss = double.PositiveInfinity;
-        bool lastIsBest = true;
+        int lastPass = 0, bestPass = 0;
+        bool trainedSinceBest = false;
+        _stopsWithoutImprovement = passes is null;
         var random = RandomHelper.CreateSeededRandom(SeedOr(1));
         var order = Enumerable.Range(0, samples).ToArray();
         try
@@ -241,6 +347,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
                     var history = Engine.TensorSlice(picked, new[] { 0, 0 }, new[] { batchSize, lookback });
                     var target = Engine.TensorSlice(picked, new[] { 0, lookback }, new[] { batchSize, horizon });
                     int[] firstTimes = new ArraySegment<int>(order, start, batchSize).ToArray();
+                    trainedSinceBest = true;
                     Network.Train(
                         Input(history, lookback, horizon, Trained, (b, t) => firstTimes[b] + t), Engine.Reshape(target, new[] { batchSize, horizon, 1 }));
                     lossSum += NumOps.ToDouble(network.GetLastLoss());
@@ -249,24 +356,102 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
 
                 T loss = NumOps.FromDouble(lossSum / batches);
                 network.EndTrainingEpoch(loss);
-                if (Options.UseEarlyStopping)
+                lastPass = epoch + 1;
+                double watched = laterLoss is null ? lossSum / batches : laterLoss();
+                if (best is not null && watched < bestLoss)
                 {
-                    lastIsBest = lossSum / batches < bestLoss;
-                    if (lastIsBest)
-                    {
-                        bestLoss = lossSum / batches;
-                        best = SaveNetwork();
-                    }
+                    bestLoss = watched;
+                    bestPass = lastPass;
+                    best.Capture();
+                    trainedSinceBest = false;
                 }
 
-                if (!ReportEpoch(epoch, epochs == int.MaxValue ? 0 : epochs, loss)) break;
+                if (!ReportEpoch(epoch, epochs == int.MaxValue ? 0 : epochs, NumOps.FromDouble(watched))) break;
             }
         }
         finally
         {
-            if (best is not null && !lastIsBest) LoadNetwork(best);
+            if (best is not null && bestPass > 0 && trainedSinceBest) best.Restore();
+            // Without a finite loss to compare, the passes that were made.
+            if (startsOver && lastPass > 0) _bestPass = bestPass > 0 ? bestPass : lastPass;
             Network.SetTrainingMode(false);
         }
+    }
+
+    // Takes over the training series, and gives its windows [samples, input length + horizon] as the network reads them.
+    private Tensor<T> Prepare(Matrix<T> x, Vector<T> y)
+    {
+        _series = y.Clone();
+        _trainedLength = y.Length;
+        FitCovariates(x);
+        (_mean, _deviation) = (0.0, 1.0);
+        double[] values = ArimaEstimation.ToDoubles(y);
+        if (Network.ReadsRawValues) KeepSeriesAsIs();
+        else values = RemoveFittedTrend(values);
+
+        var windows = Windows(values, 0);
+        if (!Network.ReadsRawValues && !Network.ScalesWindows)
+        {
+            if (LearnsChanges)
+            {
+                // The usual size of a change. Its mean stays in: a change of nothing has to stay nothing.
+                var (mean, deviation) = TimeSeriesEngineOps<T>.PopulationMeanStd(windows.ToVector());
+                _deviation = Math.Sqrt(mean * mean + deviation * deviation);
+            }
+            else
+            {
+                (_mean, _deviation) = TimeSeriesEngineOps<T>.PopulationMeanStd(ArimaEstimation.ToVector<T>(values));
+            }
+
+            if (!(_deviation >= 1e-12)) _deviation = 1.0;
+        }
+
+        return Scale(windows);
+    }
+
+    // Every window from `first` on, less the last value of its history when the network learns changes.
+    private Tensor<T> Windows(double[] values, int first)
+    {
+        int lookback = Lookback, length = lookback + Horizon;
+        var windows = Engine.TensorUnfold(
+            Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(values.AsSpan(first).ToArray())), 0, length, 1);
+        if (!LearnsChanges) return windows;
+
+        double[] observed = LastObserved(values);
+        int count = windows.Shape[0];
+        double[] last = observed.AsSpan(first + lookback - 1, count).ToArray();
+        return Engine.TensorSubtract(windows, Engine.TensorTile(
+            Engine.Reshape(Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(last)), new[] { count, 1 }), new[] { 1, length }));
+    }
+
+    // The last value known at each time; a missing one is passed over.
+    private static double[] LastObserved(double[] values)
+    {
+        var observed = (double[])values.Clone();
+        for (int t = 0; t < observed.Length; t++)
+            if (double.IsNaN(observed[t])) observed[t] = t == 0 ? 0.0 : observed[t - 1];
+        return observed;
+    }
+
+    // The network's loss on the windows whose targets come after the first `learned` values, or null without such windows.
+    private Func<double>? LaterLoss(Matrix<T>? covariates, Vector<T>? series, int learned)
+    {
+        int lookback = Lookback, horizon = Horizon, first = learned - lookback;
+        int count = series is null ? 0 : series.Length - learned - horizon + 1;
+        if (series is null || count < 1) return null;
+
+        double[] values = ArimaEstimation.ToDoubles(series);
+        for (int t = 0; t < values.Length; t++) values[t] -= TrendOffsetAt(t);
+        var windows = Scale(Windows(values, first));
+        var known = CovariateCount > 0 && covariates is not null ? new KnownCovariates(Standardized(covariates), 0) : Trained;
+        var input = Input(
+            Engine.TensorSlice(windows, new[] { 0, 0 }, new[] { count, lookback }), lookback, horizon, known, (b, t) => first + b + t);
+        var target = Engine.TensorSlice(windows, new[] { 0, lookback }, new[] { count, horizon });
+
+        // Copies: the memory of training's own tensors is used again by later steps.
+        var inputs = new Tensor<T>(input.ToArray(), input.Shape.ToArray());
+        var targets = new Tensor<T>(target.ToArray(), new[] { count, horizon, 1 });
+        return () => NumOps.ToDouble(Network.EvaluateHeldOutLoss(inputs, targets, Network.DefaultLossFunction, WindowsPerBatch));
     }
 
     private void FitCovariates(Matrix<T> x)
@@ -383,23 +568,34 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         int lookback = Lookback, horizon = samples && steps is int wanted ? wanted : Horizon;
         bool marksMissing = Network.ReadsMissingValues;
         var source = Tensor<T>.FromVector(values);
+        double[] numbersGiven = LearnsChanges ? ArimaEstimation.ToDoubles(values) : Array.Empty<double>();
         var result = new double[ends.Length][][];
         for (int start = 0; start < ends.Length; start += WindowsPerBatch)
         {
             int count = Math.Min(WindowsPerBatch, ends.Length - start);
             var positions = new int[count * lookback];
             var removed = new double[count * lookback];
+            var lastValues = new double[count];
             for (int b = 0; b < count; b++)
             {
                 int first = firsts[start + b], end = ends[start + b];
                 if (end <= first) throw new ArgumentException("A forecast needs at least one observed value.");
+                if (LearnsChanges)
+                {
+                    int last = end - 1;
+                    while (last > first && double.IsNaN(numbersGiven[last])) last--;
+                    lastValues[b] = double.IsNaN(numbersGiven[last])
+                        ? 0.0
+                        : numbersGiven[last] - TrendOffsetAt(times[start + b] - (end - last));
+                }
+
                 for (int t = 0; t < lookback; t++)
                 {
                     int index = Math.Max(first, end - lookback + t);
                     positions[b * lookback + t] = index;
                     removed[b * lookback + t] = marksMissing && end - lookback + t < first
                         ? double.NaN
-                        : TrendOffsetAt(times[start + b] - (end - index));
+                        : TrendOffsetAt(times[start + b] - (end - index)) + lastValues[b];
                 }
             }
 
@@ -425,7 +621,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
                 var forecasts = new double[horizon][];
                 for (int h = 0; h < horizon; h++)
                 {
-                    double trend = TrendOffsetAt(times[start + b] + h);
+                    double trend = TrendOffsetAt(times[start + b] + h) + lastValues[b];
                     forecasts[h] = new double[outputs];
                     for (int o = 0; o < outputs; o++) forecasts[h][o] = numbers[(b * horizon + h) * outputs + o] + trend;
                 }
@@ -693,7 +889,8 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         byte[] network = SaveNetwork();
         writer.Write(network.Length);
         writer.Write(network);
-        writer.Write((int)Options.Trend);
+        // The target shares the trend's number: files from before it have zero there, which is Value.
+        writer.Write((int)Options.Trend | (int)Options.Target << 8);
         writer.Write(_series.Length);
         foreach (double value in ArimaEstimation.ToDoubles(_series)) writer.Write(value);
         writer.Write(_mean);
@@ -720,7 +917,9 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         _network ??= ModelTypeRegistry.CreateRegistered<T, ForecastingModelBase<T>>(name);
 
         using (SerializedArchitectureAdoption.Begin()) LoadNetwork(network);
-        Options.Trend = (AiDotNet.Enums.AutoRegressiveTrend)reader.ReadInt32();
+        int settings = reader.ReadInt32();
+        Options.Trend = (AiDotNet.Enums.AutoRegressiveTrend)(settings & 0xFF);
+        Options.Target = (AiDotNet.Enums.ForecastTarget)(settings >> 8);
         var series = new double[reader.ReadInt32()];
         for (int i = 0; i < series.Length; i++) series[i] = reader.ReadDouble();
         _series = ArimaEstimation.ToVector<T>(series);
