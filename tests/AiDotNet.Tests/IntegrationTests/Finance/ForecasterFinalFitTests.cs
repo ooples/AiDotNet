@@ -274,14 +274,14 @@ public class ForecasterFinalFitTests
     {
         // The network went back to its first fit, but its optimizer kept the steps of the second.
         var (times, series) = Data();
-        var optimizer = Optimizer(2);
+        var optimizer = Optimizer(4);
         int steps = 0, stepsOfTheSecond = 0;
         await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureTrainingCallback(progress =>
             {
-                if (progress.Epoch == 1) steps = optimizer.CurrentStep;
-                if (progress.Epoch == 2) stepsOfTheSecond = optimizer.CurrentStep;
-                return progress.Epoch < 2;
+                if (progress.Epoch == 3) steps = optimizer.CurrentStep;
+                if (progress.Epoch == 4) stepsOfTheSecond = optimizer.CurrentStep;
+                return progress.Epoch < 4;
             })
             .ConfigureModel(new TCN<double>(Architecture(), Settings(), optimizer).AsTimeSeriesModel()).BuildAsync(times, series);
 
