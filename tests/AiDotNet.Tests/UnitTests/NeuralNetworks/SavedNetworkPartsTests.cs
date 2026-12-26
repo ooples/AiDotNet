@@ -252,6 +252,30 @@ public class SavedNetworkPartsTests
         Assert.True(PartOwner.Created > 0);
     }
 
+    [Fact]
+    public void ASparseLossFromAnOlderFile_LeavesOutWhatItOnlyRemembered()
+    {
+        const byte integer = 3, component = 9;
+        var remembered = new[] { ("_lastValidatedClasses", 3L), ("_indexTargetPredictedRank", -1L), ("_indexTargetClasses", 0L) };
+        using var owner = Assert.IsType<PartOwner>(Read(Record(writer =>
+        {
+            writer.Write(component);
+            writer.Write(typeof(SparseCategoricalCrossEntropyLoss<double>).AssemblyQualifiedName ?? string.Empty);
+            writer.Write(remembered.Length);
+            foreach (var (name, value) in remembered)
+            {
+                writer.Write(name);
+                writer.Write(integer);
+                writer.Write(value);
+            }
+        })));
+
+        var restored = Assert.IsType<SparseCategoricalCrossEntropyLoss<double>>(owner.Loss);
+        var scores = new Tensor<double>(new[] { 2, 3 }, new Vector<double>(new[] { 0.2, 0.5, 0.3, 0.6, 0.1, 0.3 }));
+        var labels = new Tensor<double>(new[] { 2 }, new Vector<double>(new[] { 1.0, 0.0 }));
+        Assert.Equal(new SparseCategoricalCrossEntropyLoss<double>().ComputeTapeLoss(scores, labels)[0], restored.ComputeTapeLoss(scores, labels)[0], 12);
+    }
+
     private sealed class PartOwner : IDisposable
     {
         [ThreadStatic] public static int Open;
