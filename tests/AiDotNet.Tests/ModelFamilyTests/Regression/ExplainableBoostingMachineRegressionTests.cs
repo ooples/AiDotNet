@@ -9,8 +9,6 @@ namespace AiDotNet.Tests.ModelFamilyTests.Regression;
 
 public class ExplainableBoostingMachineRegressionTests : RegressionModelTestBase
 {
-    protected override bool AcceptsMissingFeatures => true;
-
     /// <summary>
     /// Squared-error boosting from the mean commutes with an affine map of the targets: the cuts compare gains that all
     /// scale by the same factor and the leaves are mean residuals (issue #2809). Only a cut whose gain ties another one
