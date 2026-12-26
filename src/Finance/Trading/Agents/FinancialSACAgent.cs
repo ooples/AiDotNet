@@ -300,6 +300,26 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
 
     #endregion
 
+    #region Saved State
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // Older files of an agent with plain trading options hold the temperature itself; this version learns its logarithm.
+        state.DeclareLayoutVersion("FinancialSACAgent.$temperature", 1, saved =>
+        {
+            if (saved != 0 || _temperature is null || TradingOptions is FinancialSACAgentOptions<T>) return;
+            double alpha = NumOps.ToDouble(_temperature[0]);
+            if (!(alpha > 0))
+                throw new InvalidDataException(
+                    $"This SAC agent was saved with a learned temperature of {alpha}, which must be positive. Train the agent again.");
+            _temperature[0] = NumOps.FromDouble(Math.Log(alpha));
+        });
+    }
+
+    #endregion
+
     #region Policy
 
     internal SacActorHead ActorHead => _actorHead;

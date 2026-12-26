@@ -90,6 +90,11 @@ public partial class TabTransformer<T> : RiskModelBase<T>
     {
     }
 
+    // Cross-entropy for classes and squared error for numbers, as TabTransformerNetwork trains.
+    private static ILossFunction<T> ResolveLoss(
+        NeuralNetworkArchitecture<T> architecture, TabTransformerOptions<T>? options, ILossFunction<T>? lossFunction)
+        => lossFunction ?? options?.LossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
+
     /// <summary>
     /// Builds the default optimizer from the model's own configured settings.
     /// </summary>
@@ -104,11 +109,6 @@ public partial class TabTransformer<T> : RiskModelBase<T>
     ///
     /// A caller-supplied optimizer still wins; this only fills the default.
     /// </remarks>
-    // Cross-entropy for classes and squared error for numbers, as TabTransformerNetwork trains.
-    private static ILossFunction<T> ResolveLoss(
-        NeuralNetworkArchitecture<T> architecture, TabTransformerOptions<T>? options, ILossFunction<T>? lossFunction)
-        => lossFunction ?? options?.LossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
-
     private AdamWOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer(TabTransformerOptions<T> options)
         => new(this, new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
