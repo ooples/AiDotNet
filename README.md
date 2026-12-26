@@ -16,7 +16,7 @@
 
 ![Models](https://img.shields.io/badge/Models-2%2C100%2B-blue)
 ![Neural Networks](https://img.shields.io/badge/Neural_Networks-1%2C400%2B-blue)
-![Classical ML](https://img.shields.io/badge/Classical_ML-390%2B-green)
+![Classical ML](https://img.shields.io/badge/Classical_ML-380%2B-green)
 ![Vision](https://img.shields.io/badge/Vision-650%2B-orange)
 ![Audio](https://img.shields.io/badge/Audio-340%2B-purple)
 ![Video](https://img.shields.io/badge/Video-180%2B-red)
@@ -30,7 +30,7 @@
 |---|---|
 | Models (all families) | **2,100+** |
 | Neural network architectures | **1,400+** |
-| Classical ML algorithms | **390+** |
+| Classical ML algorithms | **380+** |
 | Computer vision models | **650+** |
 | Language models | **430+** |
 | Audio models | **340+** |
