@@ -430,7 +430,7 @@ public static partial class CloneEngine
                 foreach (var entry in optionPlan.Entries)
                     pending.Add((entry, entry.Property.GetValue(sourceValue)));
                 Assign(sourceValue.GetType(), destinationValue, pending);
-                CopyMaxGradNormOrigin(sourceValue, destinationValue);
+                CompleteRestoredOptions(sourceValue, destinationValue);
             }
         }
     }
@@ -443,6 +443,16 @@ public static partial class CloneEngine
     {
         if (source is Options.NeuralNetworkOptions from && destination is Options.NeuralNetworkOptions to)
             to.CopyMaxGradNormOriginFrom(from);
+    }
+
+    /// <summary>
+    /// Takes from the source's options what assigning their public settings again has changed, such as whether the caller
+    /// chose a value.
+    /// </summary>
+    private static void CompleteRestoredOptions(object source, object destination)
+    {
+        CopyMaxGradNormOrigin(source, destination);
+        if (destination is IConfigurationCopyCompletion completion) completion.CompleteConfigurationCopy(source);
     }
 
     /// <summary>
