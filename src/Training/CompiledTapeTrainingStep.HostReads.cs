@@ -39,7 +39,42 @@ public static partial class CompiledTapeTrainingStep<T>
     internal static void ThrowIfTraceReadStepValuesOnHost()
     {
         if (GraphMode.Current is { IsProbe: false, TraceKind: GraphTraceKind.Training, HostReadOp: { } read })
-            throw new InvalidOperationException(HostReadGraphBreakReason(read));
+            throw new HostReadGraphBreakException(HostReadGraphBreakReason(read));
+    }
+
+    /// <summary>The refusal behind <paramref name="failure"/> when a trace read a step value on the host, or null.</summary>
+    internal static HostReadGraphBreakException? HostReadRefusal(Exception? failure)
+    {
+        while (failure is not null and not HostReadGraphBreakException) failure = failure.InnerException;
+        return failure as HostReadGraphBreakException;
+    }
+
+    // The batch shapes whose trace the plain step refused, per plan cache: tracing them again would be refused again.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<CompiledModelCache<T>, HashSet<string>> s_refusedShapes = new();
+
+    private static string PlainStepShape(Tensor<T> input, Tensor<T> target)
+        => string.Join(",", input._shape) + "|" + string.Join(",", target._shape);
+
+    private static bool PlainStepWasRefused(IReadOnlyList<Interfaces.ITrainableLayer<T>> layers, Tensor<T> input, Tensor<T> target)
+        => _cache is { } cache && s_refusedShapes.TryGetValue(cache, out var refused) && !HasLayerSetChanged(layers)
+            && refused.Contains(PlainStepShape(input, target));
+
+    private static void RememberPlainStepRefusal(Exception failure, Tensor<T> input, Tensor<T> target)
+    {
+        if (_cache is { } cache && HostReadRefusal(failure) is not null)
+            s_refusedShapes.GetOrCreateValue(cache).Add(PlainStepShape(input, target));
+    }
+
+    /// <summary>
+    /// A new batch shape's trace was refused. The plan of the earlier shapes stays configured, because it holds the
+    /// optimizer's state; only the refused shape's buffers are dropped.
+    /// </summary>
+    private static bool KeepsConfiguredPlanAfterRefusal(Exception failure)
+    {
+        if (_configuredPlan is null || _shapeSwitchFrom is null || HostReadRefusal(failure) is null) return false;
+        _shapeSwitchFrom = null;
+        _persistentByShape?.RemoveAll(pair => ReferenceEquals(pair.Input, _persistentInput));
+        return true;
     }
 
     /// <summary>The miss reason of a training trace refused for a host read of <paramref name="op"/>'s output.</summary>
@@ -49,6 +84,9 @@ public static partial class CompiledTapeTrainingStep<T>
             + "the eager tape, which computes it from each batch (compute it with engine ops, or declare it through "
             + "CompiledStepHostValue or CompiledStepRandom, to keep the compiled step)";
 }
+
+/// <summary>A training trace refused because the forward read one of the step's traced values on the host.</summary>
+internal sealed class HostReadGraphBreakException(string message) : InvalidOperationException(message);
 
 /// <summary>
 /// What a training trace advances before its plan is refused: per-step draws and running buffers. The eager step that then
