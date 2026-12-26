@@ -62,7 +62,7 @@ public sealed class TrainingProgress<T>
     /// Gets why there is no loss, or <c>null</c> when there is one.
     /// </summary>
     /// <remarks>
-    /// <para>Causal models have none. <see cref="Loss"/> is then not a number, or the largest value of a type
+    /// <para>Causal models have none, nor has a search that only compares scores, such as a genetic algorithm. <see cref="Loss"/> is then not a number, or the largest value of a type
     /// that has no such value, so it never counts as the best loss, and <see cref="Metrics"/> has no "loss".</para>
     /// <para><b>For Beginners:</b> Check this before you use <see cref="Loss"/> in a callback of your own.</para>
     /// </remarks>
@@ -70,7 +70,8 @@ public sealed class TrainingProgress<T>
 
     /// <summary>
     /// Gets any additional named metrics recorded for the epoch (e.g. "accuracy",
-    /// "validation_loss"). Never null; may be empty.
+    /// "validation_loss"). What an optimizer compares its epochs by is here as "validation_loss", or as "score" when
+    /// a fitness calculator gives it. Never null; may be empty.
     /// </summary>
     /// <remarks>
     /// <b>For Beginners:</b> Besides loss, a trainer might also track other measurements.

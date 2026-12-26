@@ -106,6 +106,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return OnEpoch(epoch, totalEpochs, epochLoss, extraMetrics, noLossReason: null);
         }
 
+        /// <summary>
+        /// Drives one completed epoch of an optimizer's own loop, with what it compares its epochs by as a metric, and the
+        /// reason when it measures no loss.
+        /// </summary>
+        public bool OnOptimizerEpoch(int epoch, T loss, IReadOnlyDictionary<string, T>? metrics, string? noLossReason)
+        {
+            NoLossReason = noLossReason;
+            return OnEpoch(epoch, 0, noLossReason is null ? loss : NoLoss(), metrics, noLossReason);
+        }
+
         /// <summary>Why the training had no loss, or null when it had one.</summary>
         public string? NoLossReason { get; private set; }
 
@@ -3455,10 +3465,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
-        // (c) Consult a configured stopping criterion, which decides from the losses.
-        if (_configuredStoppingCriterion is not null && noLossReason is null)
+        // (c) Consult a configured stopping criterion, which decides from the losses. A search that only has scores still
+        // goes on epoch by epoch, so a criterion of time or count applies to it.
+        if (_configuredStoppingCriterion is not null && (noLossReason is null || extraMetrics is not null))
         {
-            _stoppingLossHistory.Add(epochLoss);
+            if (noLossReason is null) _stoppingLossHistory.Add(epochLoss);
 
             // IStoppingCriterion is defined over an active-learning context, whose labeling fields
             // (budget, unlabeled pool) have no meaning for a supervised epoch loop. The criteria
@@ -7769,7 +7780,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 else if (epochBridge is not null && finalOptimizer is OptimizerBase<T, TInput, TOutput> epochHookOptimizer)
                 {
                     RequireOptimizerTrainsObjective(finalOptimizer, model, XTrain, yTrain);
-                    epochHookOptimizer.SetEpochProgressCallback(epochBridge.OnEpoch);
+                    epochHookOptimizer.SetEpochProgressCallback((epoch, loss) => epochBridge.OnOptimizerEpoch(
+                        epoch, loss, epochHookOptimizer.ObservedMetrics, epochHookOptimizer.ObservedNoLossReason));
                     try
                     {
                         // Zero-alloc training scope (#1804): reuse Engine-op scratch across steps.
