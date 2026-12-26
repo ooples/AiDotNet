@@ -1153,4 +1153,63 @@ public class TabularBuildTests
         Assert.All(first, value => Assert.False(double.IsNaN(value)));
         if (seed is not null) Assert.Equal(first, await Predictions());
     }
+
+    /// <summary>
+    /// The model's own epoch loop threw on the token, so the model trained so far was lost.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task ACancelledForecaster_ReturnsTheModelTrainedSoFar()
+    {
+        var x = new Matrix<double>(96, 8);
+        var y = new Vector<double>(96);
+        for (int i = 0; i < 96; i++)
+        {
+            for (int lag = 0; lag < 8; lag++) x[i, lag] = Math.Sin(0.3 * (i + lag));
+            y[i] = Math.Sin(0.3 * (i + 8));
+        }
+
+        using var source = new System.Threading.CancellationTokenSource();
+        int epochs = 0;
+        var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new AiDotNet.TimeSeries.DLinearModel<double>(new DLinearOptions<double>
+            {
+                LookbackWindow = 8, MovingAverageKernel = 3, Epochs = 1000, Seed = 42,
+            }))
+            .ConfigureTrainingCallback(_ =>
+            {
+                if (++epochs == 3) source.Cancel();
+                return true;
+            })
+            .BuildAsync(x, y, source.Token);
+
+        Assert.Equal(3, epochs);
+        Assert.True(result.EarlyStopTriggered);
+        Assert.Contains("cancellation requested", result.StopReason ?? string.Empty, StringComparison.Ordinal);
+        Assert.All(result.Predict(x).ToArray(), value => Assert.False(double.IsNaN(value) || double.IsInfinity(value)));
+    }
+
+    /// <summary>
+    /// Before the first epoch is done there is no trained model to return.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task AForecasterCancelledInItsFirstEpoch_Throws()
+    {
+        var x = new Matrix<double>(40, 4);
+        var y = new Vector<double>(40);
+        for (int i = 0; i < 40; i++) y[i] = x[i, i % 4] = Math.Sin(i);
+        using var source = new System.Threading.CancellationTokenSource();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new CancelledBeforeItsFirstEpoch(source)).BuildAsync(x, y, source.Token));
+    }
+
+    private sealed class CancelledBeforeItsFirstEpoch(System.Threading.CancellationTokenSource source)
+        : AiDotNet.TimeSeries.DLinearModel<double>(new DLinearOptions<double> { LookbackWindow = 4, MovingAverageKernel = 3, Epochs = 5 })
+    {
+        protected override void TrainCore(Matrix<double> x, Vector<double> y)
+        {
+            source.Cancel();
+            base.TrainCore(x, y);
+        }
+    }
 }
