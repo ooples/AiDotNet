@@ -221,6 +221,10 @@ public partial class FILM<T> : FrameInterpolationBase<T>
     /// <param name="timestep">Interpolation position (0.0 = frame1, 1.0 = frame2, 0.5 = middle).</param>
     /// <returns>Interpolated frame at the specified timestep.</returns>
     public override Tensor<T> Interpolate(Tensor<T> frame1, Tensor<T> frame2, double timestep = 0.5)
+        => PostprocessOutput(InterpolateNormalized(PreprocessFrames(frame1), PreprocessFrames(frame2), timestep));
+
+    // The network itself: frames in [0, 1] in, a frame in [0, 1] out.
+    private Tensor<T> InterpolateNormalized(Tensor<T> frame1, Tensor<T> frame2, double timestep)
     {
         // Re-sync per-role layer refs to the current Layers (a clone/deserialize replaces Layers with the
         // loaded trained layers after construction; without this the forward would run the ctor's
@@ -319,19 +323,22 @@ public partial class FILM<T> : FrameInterpolationBase<T>
     }
 
     /// <inheritdoc/>
-    protected override Tensor<T> PredictCore(Tensor<T> input) => InterpolatePair(input);
+    protected override Tensor<T> PredictCore(Tensor<T> input) => PostprocessOutput(InterpolatePair(PreprocessFrames(input)));
 
     /// <inheritdoc/>
     // Training forward must run the SAME custom forward as inference (split the concatenated pair, then
     // Interpolate). Without this override the base tape-training runs the flat Layers list on the raw
     // 2-frame input, feeding the 3-channel feature conv a 6-channel tensor ("Expected input depth 3, got
     // 6"). The forward is fully tape-connected, so ComputeGradients reaches every parameter.
-    public override Tensor<T> ForwardForTraining(Tensor<T> input) => InterpolatePair(input);
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => InterpolatePair(PreprocessFrames(input));
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     /// <summary>
     /// Splits a concatenated frame pair (rank-4 [B, C*2, H, W] or, as the ModelFamily harness feeds,
     /// rank-3 [C*2, H, W]) along the channel axis with the tape-aware Engine slice, then interpolates at
-    /// t=0.5. Interpolate is rank-flexible (hasBatch = frame1.Rank == 4).
+    /// t=0.5. The frames are already in [0, 1]. The network is rank-flexible (hasBatch = frame1.Rank == 4).
     /// </summary>
     private Tensor<T> InterpolatePair(Tensor<T> input)
     {
@@ -348,7 +355,7 @@ public partial class FILM<T> : FrameInterpolationBase<T>
 
         var frame1 = Engine.TensorSlice(input, begin1, size);
         var frame2 = Engine.TensorSlice(input, begin2, size);
-        return Interpolate(frame1, frame2, 0.5);
+        return InterpolateNormalized(frame1, frame2, 0.5);
     }
 
     #endregion
@@ -611,6 +618,12 @@ public partial class FILM<T> : FrameInterpolationBase<T>
     #endregion
 
     #region Base Class Abstract Methods
+
+    /// <summary>Frames are pixels on the 0-255 scale; the network divides them by 255.</summary>
+    public override AiDotNet.NeuralNetworks.Layers.LayerInputDomain GetInputDomain(int[]? inputShape) => VideoPixelInputDomain.Value;
+
+    /// <summary>The output frames come back on the same 0-255 scale.</summary>
+    public override AiDotNet.NeuralNetworks.Layers.LayerInputDomain GetOutputDomain(int[]? outputShape) => VideoPixelInputDomain.Value;
 
     /// <inheritdoc/>
     protected override Tensor<T> PreprocessFrames(Tensor<T> rawFrames)

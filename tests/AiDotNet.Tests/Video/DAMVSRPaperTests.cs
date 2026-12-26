@@ -21,15 +21,16 @@ public class DAMVSRPaperTests
 {
     private const int Low = 4;
 
-    private static DAMVSR<double> Small(int controlNetIterations = 60000, int backwardIterations = 45000, double learningRate = 8e-5) =>
+    internal static DAMVSR<double> Small(int controlNetIterations = 60000, int backwardIterations = 45000, double learningRate = 8e-5,
+        double perceptual = 0, int low = Low) =>
         new(new NeuralNetworkArchitecture<double>(inputType: InputType.FourDimensional, taskType: NeuralNetworkTaskType.Regression,
-                inputFrames: 2, inputDepth: 3, inputHeight: Low, inputWidth: Low, outputSize: 3 * 4 * Low * Low),
+                inputFrames: 2, inputDepth: 3, inputHeight: low, inputWidth: low, outputSize: 3 * 4 * low * low),
             new DAMVSROptions
             {
                 Seed = 1, UNetChannels = new[] { 32, 32 }, UNetHeads = new[] { 1, 1 }, LayersPerBlock = 1, AddedTimeEmbedDim = 8,
                 VaeChannels = new[] { 32, 32 }, VaeLayersPerBlock = 1, ImageEncoderSize = 28, ImageEncoderPatchSize = 14,
                 ImageEncoderWidth = 32, ImageEncoderDepth = 1, ImageEncoderHeads = 2, ImageEncoderMlpDim = 64, ImageEmbedDim = 32,
-                ScaleFactor = 2, NumFrames = 2, NumInferenceSteps = 2, DecoderSamplingSteps = 1, PerceptualWeight = 0,
+                ScaleFactor = 2, NumFrames = 2, NumInferenceSteps = 2, DecoderSamplingSteps = 1, PerceptualWeight = perceptual,
                 DiscriminatorChannels = 4, ControlNetIterations = controlNetIterations, BackwardIterations = backwardIterations,
                 LearningRate = learningRate,
             });

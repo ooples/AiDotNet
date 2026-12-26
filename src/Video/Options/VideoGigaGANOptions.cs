@@ -55,6 +55,7 @@ public class VideoGigaGANOptions : NeuralNetworkOptions
         ScaleFactor = other.ScaleFactor;
         NumStyleLayers = other.NumStyleLayers;
         PerceptualWeight = other.PerceptualWeight;
+        LpipsWeightsPath = other.LpipsWeightsPath;
         GANWeight = other.GANWeight;
         HFShuttleWeight = other.HFShuttleWeight;
         FlowPyramidLevels = other.FlowPyramidLevels;
@@ -84,6 +85,20 @@ public class VideoGigaGANOptions : NeuralNetworkOptions
 
     /// <summary>Gets or sets the weight for the perceptual (LPIPS) loss component.</summary>
     public double PerceptualWeight { get; set; } = 5.0;
+
+    /// <summary>
+    /// The folder with the released weights of LPIPS, or null to train without the LPIPS term.
+    /// </summary>
+    /// <remarks>
+    /// <para>LPIPS is published as two files. Put both into one folder and give the folder:
+    /// <c>https://download.pytorch.org/models/vgg16-397923af.pth</c> (torchvision's VGG16) and
+    /// <c>https://raw.githubusercontent.com/richzhang/PerceptualSimilarity/master/lpips/weights/v0.1/vgg.pth</c> (the linear
+    /// weights). File names do not matter, and a single file that holds the tensors of both works too. The files are read
+    /// at the first training step; nothing is downloaded. Saved models carry the weights along.</para>
+    /// <para><b>For Beginners:</b> LPIPS judges whether two pictures look alike to a person. It needs a network that was
+    /// trained on many pictures; without its files the model trains on its other losses only.</para>
+    /// </remarks>
+    public string? LpipsWeightsPath { get; set; }
 
     /// <summary>Gets or sets the weight for the GAN adversarial loss component.</summary>
     public double GANWeight { get; set; } = 0.05;
