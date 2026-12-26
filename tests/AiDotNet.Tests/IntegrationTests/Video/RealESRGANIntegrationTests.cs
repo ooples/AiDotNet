@@ -318,7 +318,7 @@ public class RealESRGANIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task TrainStep_WithZeroLambdas_LeavesTheGeneratorUnchanged()
     {
-        var model = CreateTinyModel(new RealESRGANOptions { L1Lambda = 0.0, GanLambda = 0.0 });
+        var model = CreateTinyModel(new RealESRGANOptions { L1Lambda = 0.0, PerceptualLambda = 0.0, GanLambda = 0.0 });
         var (input, target) = CreateTinyPair(1);
         model.TrainStep(input, target);
         var generator = GeneratorWeights(model);
@@ -334,13 +334,15 @@ public class RealESRGANIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task TrainStep_ReducesTheL1DistanceToAFixedTarget()
     {
-        var model = CreateTinyModel();
+        var model = CreateTinyModel(generatorOptimizer: SuppliedAdam());
         var (input, target) = CreateTinyPair(1);
-        double before = MeanAbsoluteError(model.Predict(input), target);
+        var trained = model.Generator ?? throw new InvalidOperationException("No generator.");
+        double before = MeanAbsoluteError(trained.Forward(input), target);
 
         for (int i = 0; i < 30; i++) model.TrainStep(input, target);
 
-        double after = MeanAbsoluteError(model.Predict(input), target);
+        // Predict follows with the release's 0.999 moving average, so 30 steps hardly show there.
+        double after = MeanAbsoluteError(trained.Forward(input), target);
         Assert.True(after < 0.8 * before, $"L1 went from {before} to {after}.");
     }
 
@@ -409,7 +411,8 @@ public class RealESRGANIntegrationTests
         discriminator.SetTrainingMode(false);
         var normalized = discriminator.GetSubLayers().SelectMany(block => block.GetSubLayers())
             .OfType<SpectralNormalizationLayer<double>>().ToList();
-        Assert.Equal(4 * discriminator.NumBlocks, normalized.Count);
+        Assert.Equal(3, discriminator.NumBlocks);
+        Assert.Equal(8, normalized.Count);
         Assert.Equal(2, discriminator.GetSubLayers().OfType<ConvolutionalLayer<double>>().Count());
 
         foreach (var layer in normalized)
@@ -431,7 +434,7 @@ public class RealESRGANIntegrationTests
                 ? new Tensor<double>(weight.Shape.ToArray(), new Vector<double>(weight.ToVector().ToArray().Select(w => 3 * w).ToArray()))
                 : weight).ToArray());
         var after = discriminator.Forward(image).ToVector().ToArray();
-        for (int i = 0; i < before.Length; i++) Assert.Equal(before[i], after[i], 8);
+        for (int i = 0; i < before.Length; i++) Assert.InRange(Math.Abs(before[i] - after[i]), 0.0, 5e-9);
     }
 
     [Theory]
@@ -676,7 +679,8 @@ public class RealESRGANIntegrationTests
         AiDotNet.Interfaces.IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>? generatorOptimizer = null,
         AiDotNet.Interfaces.IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>? discriminatorOptimizer = null)
     {
-        options ??= new RealESRGANOptions();
+        // Without the 20-million-parameter VGG19, which a test of its own covers.
+        options ??= new RealESRGANOptions { PerceptualLambda = 0.0 };
         options.ScaleFactor = 2;
         options.NumRRDBBlocks = 1;
         options.NumFeatures = 8;

@@ -17,7 +17,8 @@ namespace AiDotNet.NeuralNetworks.Layers;
 /// It combines multiple RRDB blocks with upsampling for image super-resolution.
 /// </para>
 /// <para>
-/// The architecture is:
+/// The architecture is BasicSR's <c>RRDBNet</c> (basicsr/archs/rrdbnet_arch.py). It upsamples by 4; for a scale of 2 or 1
+/// the input first goes through a pixel-unshuffle by 2 or 4, so its height and width must be multiples of that:
 /// <code>
 /// Input (3 channels, LR image)
 ///   ↓
@@ -29,7 +30,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
 ///   ↓
 /// + (global residual connection from Conv1 output)
 ///   ↓
-/// Upsampling Blocks (PixelShuffle 2x each, repeated for scale)
+/// Upsampling Blocks (nearest-neighbour 2x, 3x3 conv, LeakyReLU each)
 ///   ↓
 /// HR Conv: numFeatures → numFeatures, LeakyReLU
 ///   ↓
@@ -79,11 +80,8 @@ public partial class RRDBNetGenerator<T> : LayerBase<T>, IShapeContract
     /// <remarks>
     /// <para>
     /// Read straight off <c>OnFirstForward</c>, which is the single place this layer states its own
-    /// arithmetic: the upsample loop runs <c>currentH *= 2; currentW *= 2;</c> once per stage, and the
-    /// constructor sets <c>numUpsampleStages = (int)Math.Round(Math.Log(scale, 2.0))</c>. Doubling
-    /// log2(scale) times is multiplying by <c>_scale</c>, so both spatial axes are
-    /// <c>Scaled(axis, _scale)</c> - and the layer restricts <c>scale</c> to 2, 4 or 8 precisely so that
-    /// identity holds. It then locks
+    /// arithmetic: the input is folded by <c>_unshuffle</c> and then doubled once per upsampling stage, which together
+    /// multiply both spatial axes by <c>_scale</c>. It then locks
     /// <c>ResolveShapes(new[] { _inputChannels, inH, inW }, new[] { _outputChannels, currentH, currentW })</c>,
     /// which is this contract in full.
     /// </para>
@@ -94,7 +92,7 @@ public partial class RRDBNetGenerator<T> : LayerBase<T>, IShapeContract
     /// right for the default and wrong for every colour-space or single-channel build.
     /// </para>
     /// <para>
-    /// <c>Scaled</c> rather than <c>Window</c>: this is a genuine pixel-shuffle expansion with no kernel,
+    /// <c>Scaled</c> rather than <c>Window</c>: this is a genuine expansion with no kernel,
     /// stride or boundary to model, and <c>Scaled</c> refuses uneven division, which is the correct
     /// behaviour for an axis that must double cleanly at every stage.
     /// </para>
@@ -136,15 +134,14 @@ public partial class RRDBNetGenerator<T> : LayerBase<T>, IShapeContract
     private readonly ConvolutionalLayer<T> _trunkConv;
 
     /// <summary>
-    /// Upsampling convolutions (one before each PixelShuffle).
-    /// For 4x upscaling: 2 convs (64 → 256 each for 2x PixelShuffle).
+    /// Upsampling convolutions, one after each nearest-neighbour doubling (two; a scale of 8 has a third).
     /// </summary>
     private readonly ConvolutionalLayer<T>[] _upsampleConvs;
 
     /// <summary>
-    /// PixelShuffle layers for upsampling.
+    /// How far the input is folded into channels first: 2 for a scale of 2, 4 for a scale of 1, otherwise 1.
     /// </summary>
-    private readonly PixelShuffleLayer<T>[] _pixelShuffleLayers;
+    private readonly int _unshuffle;
 
     /// <summary>
     /// High-resolution convolution (after upsampling).
@@ -181,7 +178,7 @@ public partial class RRDBNetGenerator<T> : LayerBase<T>, IShapeContract
     private readonly int _outputChannels;
 
     /// <summary>
-    /// Upscaling factor (2 or 4).
+    /// Upscaling factor (1, 2, 4 or 8).
     /// </summary>
     private readonly int _scale;
     private readonly int _growthChannels;
@@ -223,7 +220,7 @@ public partial class RRDBNetGenerator<T> : LayerBase<T>, IShapeContract
     /// <param name="numFeatures">Number of feature channels. Default: 64 (from paper).</param>
     /// <param name="growthChannels">Growth channels for RDB. Default: 32 (from paper).</param>
     /// <param name="numRRDBBlocks">Number of RRDB blocks. Default: 23 (from paper).</param>
-    /// <param name="scale">Upscaling factor (2 or 4). Default: 4.</param>
+    /// <param name="scale">Upscaling factor (1, 2, 4 or 8; the release has 1, 2 and 4). Default: 4.</param>
     /// <param name="residualScale">Residual scaling factor. Default: 0.2 (from paper).</param>
     /// <remarks>
     /// <para>
@@ -255,12 +252,9 @@ public partial class RRDBNetGenerator<T> : LayerBase<T>, IShapeContract
             [inputChannels, -1, -1],
             [outputChannels, -1, -1])
     {
-        // Real-ESRGAN paper (Wang et al. 2021) describes ×4 as the headline
-        // configuration but the RRDB + pixel-shuffle backbone generalises to
-        // any power of two by stacking 2× upsample stages. ×2 (one stage),
-        // ×4 (two stages), and ×8 (three stages) are all valid scales.
-        if (scale != 2 && scale != 4 && scale != 8)
-            throw new ArgumentOutOfRangeException(nameof(scale), "Scale must be 2, 4, or 8 (powers of two via stacked pixel-shuffle stages).");
+        // The release covers 1, 2 and 4. A scale of 8 is an extension: a third upsampling stage of the same kind.
+        if (scale != 1 && scale != 2 && scale != 4 && scale != 8)
+            throw new ArgumentOutOfRangeException(nameof(scale), "Scale must be 1, 2, 4, or 8.");
         if (numRRDBBlocks <= 0)
             throw new ArgumentOutOfRangeException(nameof(numRRDBBlocks), "Number of RRDB blocks must be positive.");
         if (numFeatures <= 0)
@@ -268,6 +262,7 @@ public partial class RRDBNetGenerator<T> : LayerBase<T>, IShapeContract
 
         _numFeatures = numFeatures;
         _scale = scale;
+        _unshuffle = scale == 1 ? 4 : scale == 2 ? 2 : 1;
         _inputChannels = inputChannels;
         _outputChannels = outputChannels;
         _growthChannels = growthChannels;
@@ -275,12 +270,7 @@ public partial class RRDBNetGenerator<T> : LayerBase<T>, IShapeContract
         _leakyReLU = new LeakyReLUActivation<T>(LeakyReLUSlope);
 
         // Initial convolution: inputChannels → numFeatures
-        _convFirst = new ConvolutionalLayer<T>(
-            outputDepth: numFeatures,
-            kernelSize: 3,
-            stride: 1,
-            padding: 1,
-            activationFunction: null);
+        _convFirst = Convolution(numFeatures);
 
         // RRDB blocks — lazy on spatial dims, channels are constant.
         _rrdbBlocks = new RRDBLayer<T>[numRRDBBlocks];
@@ -293,48 +283,20 @@ public partial class RRDBNetGenerator<T> : LayerBase<T>, IShapeContract
         }
 
         // Trunk convolution (after RRDB blocks)
-        _trunkConv = new ConvolutionalLayer<T>(
-            outputDepth: numFeatures,
-            kernelSize: 3,
-            stride: 1,
-            padding: 1,
-            activationFunction: null);
+        _trunkConv = Convolution(numFeatures);
 
-        // Upsampling: ×2 → 1 stage, ×4 → 2 stages, ×8 → 3 stages.
-        // Each stage: Conv (numFeatures → numFeatures × 4) + PixelShuffle(2) + LeakyReLU.
-        // log2(scale) gives the right number of stages for every supported scale.
-        // Math.Log2 is unavailable on net471; Math.Log(x, 2) is the portable form.
-        int numUpsampleStages = (int)Math.Round(Math.Log(scale, 2.0));
-        _upsampleConvs = new ConvolutionalLayer<T>[numUpsampleStages];
-        _pixelShuffleLayers = new PixelShuffleLayer<T>[numUpsampleStages];
-
-        for (int i = 0; i < numUpsampleStages; i++)
+        // Each stage: nearest-neighbour ×2, conv, LeakyReLU.
+        _upsampleConvs = new ConvolutionalLayer<T>[scale == 8 ? 3 : 2];
+        for (int i = 0; i < _upsampleConvs.Length; i++)
         {
-            _upsampleConvs[i] = new ConvolutionalLayer<T>(
-                outputDepth: numFeatures * 4,
-                kernelSize: 3,
-                stride: 1,
-                padding: 1,
-                activationFunction: null);
-
-            _pixelShuffleLayers[i] = new PixelShuffleLayer<T>(upscaleFactor: 2);
+            _upsampleConvs[i] = Convolution(numFeatures);
         }
 
         // HR convolution (after upsampling)
-        _hrConv = new ConvolutionalLayer<T>(
-            outputDepth: numFeatures,
-            kernelSize: 3,
-            stride: 1,
-            padding: 1,
-            activationFunction: null);
+        _hrConv = Convolution(numFeatures);
 
         // Final convolution: numFeatures → outputChannels
-        _convLast = new ConvolutionalLayer<T>(
-            outputDepth: outputChannels,
-            kernelSize: 3,
-            stride: 1,
-            padding: 1,
-            activationFunction: null);
+        _convLast = Convolution(outputChannels);
 
         RegisterSubLayer(_convFirst);
         RegisterSubLayer(_trunkConv);
@@ -342,7 +304,20 @@ public partial class RRDBNetGenerator<T> : LayerBase<T>, IShapeContract
         RegisterSubLayer(_convLast);
         foreach (var rrdb in _rrdbBlocks) RegisterSubLayer(rrdb);
         foreach (var conv in _upsampleConvs) RegisterSubLayer(conv);
-        foreach (var ps in _pixelShuffleLayers) RegisterSubLayer(ps);
+    }
+
+    // PyTorch's Conv2d(kernel_size=3, padding=1) with its default initialization, which the release keeps for every
+    // convolution outside the dense blocks.
+    private static ConvolutionalLayer<T> Convolution(int outChannels)
+        => new(outChannels, 3, 1, 1, (IActivationFunction<T>?)null,
+            new AiDotNet.Initialization.TorchDefaultInitializationStrategy<T>(), null, 1, AiDotNet.Enums.BiasMode.Always);
+
+    private void RequireFoldableSize(int height, int width)
+    {
+        if (height % _unshuffle != 0 || width % _unshuffle != 0)
+            throw new ArgumentException(
+                $"RRDBNetGenerator with scale {_scale} needs an input height and width that are multiples of {_unshuffle}; " +
+                $"got [{height}, {width}].");
     }
 
     /// <inheritdoc/>
@@ -367,19 +342,19 @@ public partial class RRDBNetGenerator<T> : LayerBase<T>, IShapeContract
                 $"RRDBNetGenerator expected {_inputChannels} input channels, got {inChannels}.",
                 nameof(input));
 
-        _convFirst.ResolveFromShape(new[] { _inputChannels, inH, inW });
+        RequireFoldableSize(inH, inW);
+        int currentH = inH / _unshuffle;
+        int currentW = inW / _unshuffle;
+        _convFirst.ResolveFromShape(new[] { _inputChannels * _unshuffle * _unshuffle, currentH, currentW });
         foreach (var block in _rrdbBlocks)
-            block.ResolveFromShape(new[] { _numFeatures, inH, inW });
-        _trunkConv.ResolveFromShape(new[] { _numFeatures, inH, inW });
+            block.ResolveFromShape(new[] { _numFeatures, currentH, currentW });
+        _trunkConv.ResolveFromShape(new[] { _numFeatures, currentH, currentW });
 
-        int currentH = inH;
-        int currentW = inW;
         for (int i = 0; i < _upsampleConvs.Length; i++)
         {
-            _upsampleConvs[i].ResolveFromShape(new[] { _numFeatures, currentH, currentW });
-            _pixelShuffleLayers[i].ResolveFromShape(new[] { _numFeatures * 4, currentH, currentW });
             currentH *= 2;
             currentW *= 2;
+            _upsampleConvs[i].ResolveFromShape(new[] { _numFeatures, currentH, currentW });
         }
 
         _hrConv.ResolveFromShape(new[] { _numFeatures, currentH, currentW });
@@ -392,7 +367,6 @@ public partial class RRDBNetGenerator<T> : LayerBase<T>, IShapeContract
         _convLast.SetTrainingMode(IsTrainingMode);
         foreach (var block in _rrdbBlocks) block.SetTrainingMode(IsTrainingMode);
         foreach (var conv in _upsampleConvs) conv.SetTrainingMode(IsTrainingMode);
-        foreach (var ps in _pixelShuffleLayers) ps.SetTrainingMode(IsTrainingMode);
 
         ResolveShapes(
             new[] { _inputChannels, inH, inW },
@@ -419,8 +393,14 @@ public partial class RRDBNetGenerator<T> : LayerBase<T>, IShapeContract
     {
         if (!IsShapeResolved) OnFirstForward(input);
 
+        // The interpolation takes batches of images.
+        bool batched = input.Rank == 4;
+        var images = batched ? input : Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1], input.Shape[2] });
+        RequireFoldableSize(images.Shape[2], images.Shape[3]);
+        if (_unshuffle > 1) images = Engine.TensorPixelUnshuffle(images, _unshuffle);
+
         // Initial feature extraction
-        var conv1Output = _convFirst.Forward(input);
+        var conv1Output = _convFirst.Forward(images);
         var x = conv1Output;
 
         // Deep feature extraction through RRDB blocks. Only the running activation is
@@ -437,9 +417,8 @@ public partial class RRDBNetGenerator<T> : LayerBase<T>, IShapeContract
         // Upsampling
         for (int i = 0; i < _upsampleConvs.Length; i++)
         {
-            x = _upsampleConvs[i].Forward(x);
-            x = _pixelShuffleLayers[i].Forward(x);
-            x = ApplyLeakyReLU(x);
+            x = Engine.Interpolate(x, new[] { x.Shape[2] * 2, x.Shape[3] * 2 }, InterpolateMode.Nearest, false);
+            x = ApplyLeakyReLU(_upsampleConvs[i].Forward(x));
         }
 
         // HR convolution + activation
@@ -449,7 +428,7 @@ public partial class RRDBNetGenerator<T> : LayerBase<T>, IShapeContract
         // Final convolution
         x = _convLast.Forward(x);
 
-        return x;
+        return batched ? x : Engine.Reshape(x, new[] { x.Shape[1], x.Shape[2], x.Shape[3] });
     }
 
     #endregion
@@ -561,10 +540,6 @@ public partial class RRDBNetGenerator<T> : LayerBase<T>, IShapeContract
         foreach (var conv in _upsampleConvs)
         {
             conv.ResetState();
-        }
-        foreach (var ps in _pixelShuffleLayers)
-        {
-            ps.ResetState();
         }
         _hrConv.ResetState();
         _convLast.ResetState();
