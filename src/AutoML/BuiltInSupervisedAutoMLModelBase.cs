@@ -50,11 +50,15 @@ public abstract class BuiltInSupervisedAutoMLModelBase<T, TInput, TOutput> : Sup
     /// <summary>
     /// Applies built-in default candidate models when the user has not configured candidates explicitly.
     /// </summary>
+    /// <remarks>
+    /// Kernel ridge and Gaussian process regression are among them only up to 5,000 training rows, because one step of their
+    /// training cannot be stopped at the time limit. Candidates set explicitly are always tried.
+    /// </remarks>
     protected void EnsureDefaultCandidateModels(TInput inputs, TOutput targets)
     {
         lock (_lock)
         {
-            if (_candidateModels.Count != 0)
+            if (_candidateModels.Count != 0 && !_candidateModelsAreDefaults)
             {
                 return;
             }
@@ -64,9 +68,13 @@ public abstract class BuiltInSupervisedAutoMLModelBase<T, TInput, TOutput> : Sup
                 return;
             }
 
+            // They depend on the data, so an earlier search's are not kept.
+            _candidateModels.Clear();
+            _candidateModelsAreDefaults = true;
             int featureCount = InputHelper<T, TInput>.GetInputSize(inputs);
             var taskFamily = AutoMLTaskFamilyInference.InferFromTargets<T, TOutput>(targets);
-            foreach (var candidate in AutoMLDefaultCandidateModelsPolicy.GetDefaultCandidates(taskFamily, featureCount, BudgetPreset))
+            foreach (var candidate in AutoMLDefaultCandidateModelsPolicy.GetDefaultCandidates(
+                taskFamily, featureCount, BudgetPreset, InputHelper<T, TInput>.GetBatchSize(inputs)))
             {
                 _candidateModels.Add(candidate);
             }

@@ -139,8 +139,8 @@ public partial class TabNetEncoderLayer<T> : LayerBase<T>, IShapeContract
     /// </para>
     /// <para>
     /// <c>Fixed(_decisionDim)</c> is read off the constructor argument, and it survives the rebuild
-    /// path: <c>BuildComponents</c> re-derives the internal widths whenever the fed input width
-    /// changes, but <c>_decisionDim</c> is readonly and is re-used unchanged. The input width is the
+    /// path: <c>BuildComponents</c> re-derives the internal widths when the first input has another
+    /// width, but <c>_decisionDim</c> is readonly and is re-used unchanged. The input width is the
     /// only thing that adapts.
     /// </para>
     /// </remarks>
@@ -232,13 +232,16 @@ public partial class TabNetEncoderLayer<T> : LayerBase<T>, IShapeContract
             // unexpected exception type — otherwise the layer is left in eval mode.
             SetTrainingMode(prevTraining);
         }
+
+        // The probe answered zeros, not an input: the weights are still an untouched draw.
+        WeightsInUse = false;
     }
 
     /// <inheritdoc/>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
         int features = input.Shape[input.Rank - 1];
-        if (!_built || _numFeatures != features)
+        if (MustBuildForWidth(_built, _numFeatures, features))
         {
             BuildComponents(features);
         }

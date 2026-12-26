@@ -24628,7 +24628,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // reciprocal lagged influences are valid and are explicitly present in the paper's examples.
         // Keep every statistical/recovery invariant enabled, but do not impose DAG-only acyclicity or
         // asymmetric-bidirectionality assertions on a model whose research contract permits cycles.
-        if (category == AlgorithmCategory.CausalDiscovery && testClassName == "NeuralGrangerAlgorithmTests")
+        // oCSE's edges lead from one time point to the next, and its paper studies directed loops (Section 3.3.2).
+        if (category == AlgorithmCategory.CausalDiscovery
+            && testClassName is ("NeuralGrangerAlgorithmTests" or "OCSEAlgorithmTests"))
         {
             sb.AppendLine("    protected override bool GuaranteesDAG => false;");
         }

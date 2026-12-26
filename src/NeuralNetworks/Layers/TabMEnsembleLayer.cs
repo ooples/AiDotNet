@@ -139,7 +139,7 @@ public partial class TabMEnsembleLayer<T> : LayerBase<T>, IShapeContract
     /// </para>
     /// <para>
     /// <c>Fixed(_outputDim)</c> is read off the constructor argument, and it survives the rebuild path:
-    /// <c>BuildComponents</c> re-derives every width when the fed input width changes, but
+    /// <c>BuildComponents</c> re-derives every width when the first input has another width, but
     /// <c>_outputDim</c> is readonly and is re-used unchanged. The input width is the only thing that
     /// adapts.
     /// </para>
@@ -226,7 +226,7 @@ public partial class TabMEnsembleLayer<T> : LayerBase<T>, IShapeContract
     internal Tensor<T> ForwardMembers(Tensor<T> input)
     {
         int features = input.Shape[input.Rank - 1];
-        if (!_built || _numFeatures != features)
+        if (MustBuildForWidth(_built, _numFeatures, features))
         {
             BuildComponents(features);
         }
@@ -251,6 +251,8 @@ public partial class TabMEnsembleLayer<T> : LayerBase<T>, IShapeContract
             current = _ensembleLayers[l].ForwardExpanded(current);
         }
 
+        // TabMNetwork calls this directly, past Forward, which would note it.
+        if (!IsInferringShapes) WeightsInUse = true;
         return current;
     }
 

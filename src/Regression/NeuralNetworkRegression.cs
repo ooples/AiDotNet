@@ -300,6 +300,7 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
 
             for (int batch = 0; batch < numBatches; batch++)
             {
+                BuildCancellation.ThrowIfRequested();
                 int startIdx = batch * batchSize;
                 int endIdx = Math.Min(startIdx + batchSize, X.Rows);
 
