@@ -10,6 +10,7 @@ using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Training;
 using AiDotNet.Video.ActionRecognition;
 using AiDotNet.Video.Denoising;
+using AiDotNet.Video.Inpainting;
 using AiDotNet.Video.Options;
 using AiDotNet.Video.Understanding;
 using Xunit;
@@ -87,7 +88,32 @@ public class VideoClipTrainingTests
         return target;
     }
 
-    private static double[] TrainOnThreeClips(string kind, bool compiled, double[] start, out long fusedSteps)
+    /// <summary>
+    /// Trains a new model on a different batch each step, from the same weights, on the compiled plan (twice) and on the
+    /// eager tape. A tensor the forward builds outside the engine keeps its first value in the plan, so the weights part.
+    /// </summary>
+    internal static void AssertCompiledTrainingReadsEveryBatch(
+        Func<NeuralNetworkBase<double>> create, (Tensor<double> Input, Tensor<double> Target)[] batches)
+    {
+        var probe = create();
+        probe.Predict(batches[0].Input);
+        var start = probe.GetParameters().ToArray();
+
+        var compiled = TrainOnBatches(create, batches, compiled: true, start, out long fusedSteps);
+        var repeated = TrainOnBatches(create, batches, compiled: true, start, out _);
+        var eager = TrainOnBatches(create, batches, compiled: false, start, out _);
+
+        Assert.Equal(batches.Length, fusedSteps);
+        Assert.Equal(compiled, repeated);
+        Assert.Equal(eager.Length, compiled.Length);
+        double moved = start.Zip(eager, (a, b) => Math.Abs(a - b)).Max();
+        double divergence = compiled.Zip(eager, (a, b) => Math.Abs(a - b)).Max();
+        Assert.True(moved > 1e-6, $"Training moved no parameter (max {moved:G4}).");
+        Assert.True(divergence < 1e-3 * moved, $"Compiled training diverged from the eager tape by {divergence:G4} (moved {moved:G4}).");
+    }
+
+    private static double[] TrainOnBatches(Func<NeuralNetworkBase<double>> create,
+        (Tensor<double> Input, Tensor<double> Target)[] batches, bool compiled, double[] start, out long fusedSteps)
     {
         var previous = TensorCodecOptions.Current;
         try
@@ -95,15 +121,11 @@ public class VideoClipTrainingTests
             TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compiled });
             CompiledTapeTrainingStep<double>.Invalidate();
             CompiledTapeTrainingStep<double>.ResetFusedStepCount();
-            int frames = Frames(kind), outputs = IsClip(kind) ? 16 : Classes;
-            var model = Create(kind);
-            model.Predict(Clip(0, frames));
+            var model = create();
+            model.Predict(batches[0].Input);
             model.UpdateParameters(new Vector<double>(start));
-            for (int step = 0; step < 3; step++)
-            {
-                var target = Target(step, outputs);
-                model.Train(Clip(step, frames), IsClip(kind) ? target.Reshape(1, outputs) : target);
-            }
+            foreach (var (input, target) in batches)
+                model.Train(input, target);
 
             fusedSteps = CompiledTapeTrainingStep<double>.GetFusedStepCount();
             return model.GetParameters().ToArray();
@@ -124,20 +146,45 @@ public class VideoClipTrainingTests
     [InlineData("VideoCLIPNeuralNetwork")]
     public void CompiledTraining_SeesTheClipOfEachStep(string kind)
     {
-        var model = Create(kind);
-        model.Predict(Clip(0, Frames(kind)));
-        var start = model.GetParameters().ToArray();
-
-        var compiled = TrainOnThreeClips(kind, compiled: true, start, out long fusedSteps);
-        var eager = TrainOnThreeClips(kind, compiled: false, start, out _);
-
-        Assert.Equal(3, fusedSteps);
-        Assert.Equal(eager.Length, compiled.Length);
-        double moved = start.Zip(eager, (a, b) => Math.Abs(a - b)).Max();
-        double divergence = compiled.Zip(eager, (a, b) => Math.Abs(a - b)).Max();
-        Assert.True(moved > 1e-6, $"Training moved no parameter (max {moved:G4}).");
-        Assert.True(divergence < 1e-3 * moved, $"Compiled training diverged from the eager tape by {divergence:G4} (moved {moved:G4}).");
+        int outputs = IsClip(kind) ? 16 : Classes;
+        AssertCompiledTrainingReadsEveryBatch(() => Create(kind), Enumerable.Range(0, Classes).Select(k =>
+        {
+            var target = Target(k, outputs);
+            return (Clip(k, Frames(kind)), IsClip(kind) ? target.Reshape(1, outputs) : target);
+        }).ToArray());
     }
+
+    private static NeuralNetworkBase<double> CreateInpainting(string model) => model switch
+    {
+        "STTN" => new STTN<double>(Architecture(4, 3), new STTNOptions { NumFeatures = 8, NumTransformerLayers = 1, NumHeads = 2 }),
+        "AVID" => new AVID<double>(Architecture(4, 3), new AVIDOptions { NumFeatures = 8, NumResBlocks = 1, NumHeads = 2, DropoutRate = 0 }),
+        "FuseFormer" => new FuseFormer<double>(Architecture(4, 3), new FuseFormerOptions { NumFeatures = 8, NumTransformerLayers = 1, NumHeads = 2 }),
+        "FlowLens" => new FlowLens<double>(Architecture(4, 3), new FlowLensOptions { NumFeatures = 8, NumResBlocks = 1 }),
+        "E2FGVI" => new E2FGVI<double>(Architecture(4, 3), new E2FGVIOptions { NumFeatures = 8 }),
+        _ => throw new ArgumentOutOfRangeException(nameof(model))
+    };
+
+    // The hole mask is drawn at every step from the model's seeded generator, so compiled and eager training must draw the
+    // same masks. The clip stays the same in the "mask only" cases: there the masks are all that changes between steps.
+    [Theory]
+    [InlineData("STTN", true)]
+    [InlineData("AVID", true)]
+    [InlineData("FuseFormer", true)]
+    [InlineData("FlowLens", true)]
+    [InlineData("E2FGVI", true)]
+    [InlineData("STTN", false)]
+    [InlineData("AVID", false)]
+    [InlineData("FuseFormer", false)]
+    [InlineData("FlowLens", false)]
+    [InlineData("E2FGVI", false)]
+    public void CompiledInpaintingTraining_SeesTheClipAndMaskOfEachStep(string kind, bool newClips)
+        => AssertCompiledTrainingReadsEveryBatch(() => CreateInpainting(kind), Enumerable.Range(0, Classes)
+            .Select(k => Clip(newClips ? k : 0, 4)).Select(clip => (clip, clip)).ToArray());
+
+    [Fact]
+    public void CompiledE2fgviTraining_SeesEachUnbatchedFrame()
+        => AssertCompiledTrainingReadsEveryBatch(() => CreateInpainting("E2FGVI"), Enumerable.Range(0, Classes)
+            .Select(k => Clip(k, 1).Reshape(3, Side, Side)).Select(frame => (frame, frame)).ToArray());
 
     // Default optimizers. TimeSformer's is the paper's SGD at 0.005, which needs more steps on three clips from scratch.
     [Theory]

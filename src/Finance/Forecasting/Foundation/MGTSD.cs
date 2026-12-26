@@ -547,42 +547,37 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
 
         int segLen = _forecastHorizon;
         int condLen = Math.Min(condHidden.Length, _hiddenDimension);
-        int denoiseLen = segLen + condLen + segLen + 1;
-        int t = _trainTimestep;
-        T sqrtAbar = _sqrtAlphasCumprod[t];
-        T sqrtOneMinus = _sqrtOneMinusAlphasCumprod[t];
 
-        // Build the SAME [x_t | cond | guidance | t] pack used at inference, as a fresh leaf
-        // tensor (Span copy). Only the denoising-network Forward passes need to be tape-tracked —
-        // they ARE (the layers record their ops onto the active GradientTape), so gradients flow to
-        // _denoisingLayers + _outputProjection. We deliberately do NOT route the conditioning
-        // through a tape-connected concat (the sibling diffusion forecasters, e.g. CSDI, take the
-        // same copy-the-pack approach): the concat's gradient-split mis-mapped the per-segment
-        // gradients onto the wrong layers during the tape backward.
-        var denoisingInput = new Tensor<T>(new[] { 1, denoiseLen });
-        var span = denoisingInput.Data.Span;
-        var x0 = _trainX0;
-        var noise = _trainNoise;
-        // Vectorised x_t = √ᾱ_t·x_0 + √(1-ᾱ_t)·ε for the first segLen slots.
-        // x0 and noise are both [1, _forecastHorizon == segLen] by ForwardForTraining's
-        // construction, so the lengths match and Engine.TensorAdd /
-        // TensorMultiplyScalar take the SIMD path (guidance segment stays zero
-        // during training so we don't need it in the pack).
-        if (x0 is not null && noise is not null && x0.Length == segLen && noise.Length == segLen)
-        {
-            var scaledX0 = Engine.TensorMultiplyScalar(x0, sqrtAbar);
-            var scaledNoise = Engine.TensorMultiplyScalar(noise, sqrtOneMinus);
-            var xtSeg = Engine.TensorAdd(scaledX0, scaledNoise);
-            xtSeg.Data.Span.Slice(0, segLen).CopyTo(span.Slice(0, segLen));
-        }
-        condHidden.Data.Span.Slice(0, condLen).CopyTo(span.Slice(segLen, condLen));
-        span[segLen + condLen + segLen] = NumOps.FromDouble(Math.Sin(2.0 * Math.PI * t / Math.Max(1, _diffusionSteps - 1)));
+        // The SAME [x_t | cond | guidance | t] pack used at inference. x_t and the timestep are this step's draw, made by
+        // OnTrainingStepStarting; a compiled plan fills them in again before every replay. The conditioning is joined by
+        // the engine so that a replay reads each step's own window, and carries no gradient, as in the sibling diffusion
+        // forecasters: the denoising layers and the output projection are what this step trains.
+        var noised = Training.CompiledStepRandom<T>.Draw(new[] { 1, segLen }, FillNoisedTarget);
+        var guidanceAndStep = Training.CompiledStepRandom<T>.Draw(new[] { 1, segLen + 1 }, FillTimestep);
+        var conditioning = Engine.StopGradient(
+            Engine.TensorNarrow(Engine.Reshape(condHidden, new[] { 1, condHidden.Length }), 1, 0, condLen));
 
-        var predicted = denoisingInput;
+        var predicted = Engine.TensorConcatenate(new[] { noised, conditioning, guidanceAndStep }, 1);
         foreach (var layer in _denoisingLayers) predicted = layer.Forward(predicted);
         if (_outputProjection is not null) predicted = _outputProjection.Forward(predicted);
         return predicted; // x̂_0 (length _forecastHorizon)
     }
+
+    /// <summary>x_t = √ᾱ_t·x_0 + √(1-ᾱ_t)·ε for this step's target, noise and timestep; zeros outside a training step.</summary>
+    private void FillNoisedTarget(Tensor<T> noised)
+    {
+        if (_trainX0 is not { } x0 || _trainNoise is not { } noise)
+            return;
+
+        Engine.TensorAdd(
+            Engine.TensorMultiplyScalar(x0, _sqrtAlphasCumprod[_trainTimestep]),
+            Engine.TensorMultiplyScalar(noise, _sqrtOneMinusAlphasCumprod[_trainTimestep])).AsSpan().CopyTo(noised.AsWritableSpan());
+    }
+
+    /// <summary>The guidance slots stay zero in training; the last slot encodes this step's timestep.</summary>
+    private void FillTimestep(Tensor<T> guidanceAndStep)
+        => guidanceAndStep.AsWritableSpan()[guidanceAndStep.Length - 1] =
+            NumOps.FromDouble(Math.Sin(2.0 * Math.PI * _trainTimestep / Math.Max(1, _diffusionSteps - 1)));
 
     /// <summary>
     /// Per-instance (RevIN) statistics over the input series: mean and (eps-stabilized) std.

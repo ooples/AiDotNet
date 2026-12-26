@@ -15,6 +15,7 @@ namespace AiDotNet.Tests.IntegrationTests.NeuralNetworks;
 /// fused methods run and ClassifyEvent returns a distribution, and its audio front end is VGGish's log-mel. The
 /// log-mel reference is torchvggish 0.2's <c>mel_features.log_mel_spectrogram</c> with <c>vggish_params</c>.
 /// </summary>
+[Collection("FusedTrainingSerial")]
 public class AudioVisualEventLocalizationIssue3032Tests
 {
     private static AudioVisualEventLocalizationNetwork<double> Model() =>
@@ -52,6 +53,22 @@ public class AudioVisualEventLocalizationIssue3032Tests
         Assert.Throws<ArgumentException>(() => model.ClassifyEvent(Waveform(16000), frames, new[] { "cat" }));
 
         Assert.NotNull(model.DetectEvents(Waveform(16000), frames, 2.0).ToList());
+    }
+
+    // The VGGish patch was cut from the log-mel outside the engine, so compiled training heard the first waveform on every
+    // step. 4000 samples fill less than one patch (the last frame repeats), 32000 make two segments.
+    [Theory]
+    [InlineData(4000)]
+    [InlineData(32000)]
+    public void CompiledTraining_HearsTheWaveformOfEachStep(int length)
+    {
+        int outputs = Model().Predict(Waveform(length)).Length;
+        UnitTests.Video.VideoClipTrainingTests.AssertCompiledTrainingReadsEveryBatch(Model, Enumerable.Range(1, 3).Select(k =>
+        {
+            var wave = new Vector<double>(Enumerable.Range(0, length).Select(i => 0.5 * Math.Sin(2 * Math.PI * 300 * k * i / 16000.0)).ToArray());
+            var target = new Vector<double>(Enumerable.Range(0, outputs).Select(i => i % 3 == k - 1 ? 1.0 : 0.0).ToArray());
+            return (new Tensor<double>(new[] { length }, wave), new Tensor<double>(new[] { outputs }, target));
+        }).ToArray());
     }
 
     [Fact(Timeout = 60000)]
