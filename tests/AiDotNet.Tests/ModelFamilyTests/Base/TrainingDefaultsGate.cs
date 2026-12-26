@@ -250,11 +250,21 @@ internal static class TrainingDefaultsGate
                 (recipe.Epsilon, new[] { "Epsilon" }),
                 (recipe.Momentum, new[] { "Momentum", "InitialMomentum" }),
             }.Where(value => !double.IsNaN(value.Declared)).ToList();
-            if (values.All(value => States(options, value.Declared, value.Names)))
-                return new HashSet<string>(values.SelectMany(value => value.Names), StringComparer.Ordinal);
+            if (!values.All(value => States(options, value.Declared, value.Names)) || !StatesTheClip(options, recipe.MaxGradientNorm)) continue;
+            var stated = new HashSet<string>(values.SelectMany(value => value.Names), StringComparer.Ordinal);
+            if (!double.IsNaN(recipe.MaxGradientNorm)) stated.UnionWith(new[] { "EnableGradientClipping", "MaxGradientNorm" });
+            return stated;
         }
 
         return null;
+    }
+
+    // A declared norm of 0 says that the authors do not clip.
+    private static bool StatesTheClip(object options, double declared)
+    {
+        if (double.IsNaN(declared)) return true;
+        bool clips = Setting(options, "EnableGradientClipping") == bool.TrueString;
+        return declared == 0 ? !clips : clips && States(options, declared, "MaxGradientNorm");
     }
 
     private static bool States(object options, double declared, params string[] names)
@@ -267,7 +277,8 @@ internal static class TrainingDefaultsGate
             if (value is not null) return PaperDefaultsHarness.Matches(declared, value);
         }
 
-        return false;
+        // Plain Adam has no weight decay setting, which is a weight decay of 0.
+        return declared == 0 && names.Contains("WeightDecay");
     }
 
     /// <summary>A setting as text: a number, a name, a short list, or the type of a component such as an inner model.</summary>

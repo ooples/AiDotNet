@@ -16216,6 +16216,32 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageTrainingOptimizer => null;
 
+    // The optimizers of StageOptimizerFor by stage, each with the settings it was built from.
+    private Dictionary<object, (object Settings, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> Optimizer)>? _ownStageOptimizers;
+
+    /// <summary>
+    /// The optimizer of one training stage, created on first use and again when the model has other settings than it was
+    /// built from: loading a model brings that model's options. With the same settings it stays, and so do its moments.
+    /// </summary>
+    /// <param name="stage">What the optimizer trains, for example the value of the model's stage enum.</param>
+    /// <param name="settings">Every option <paramref name="create"/> reads, as a tuple.</param>
+    /// <param name="create">Builds the optimizer.</param>
+    private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> StageOptimizerFor(object stage, object settings, Func<IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> create)
+    {
+        _ownStageOptimizers ??= new();
+        if (_ownStageOptimizers.TryGetValue(stage, out var own))
+        {
+            if (own.Settings.Equals(settings)) return own.Optimizer;
+            // Its compiled plan holds the old rate and the old moments.
+            _objectiveSessions?.Remove(own.Optimizer);
+            Training.CompiledTapeTrainingStep<T>.Invalidate(this, own.Optimizer);
+        }
+
+        var optimizer = create();
+        _ownStageOptimizers[stage] = (settings, optimizer);
+        return optimizer;
+    }
+
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? DeclaredTrainingOptimizer
         // The stage's first: it notices options that a load changed, where the generated TrainingOptimizer returns the field.
         => StageTrainingOptimizer ?? TrainingOptimizer;
@@ -25562,6 +25588,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 (layer as IDisposable)?.Dispose();
                 throw new InvalidDataException($"Checkpoint layer {i} cannot be restored into the native {GetType().Name} graph.");
             }
+            else if (i < previousLayers.Length && previousLayers[i].GetType() == layer.GetType())
+            {
+                // The rebuilt layer drew its seeds from whatever this thread built last; those this model gave the
+                // layer it replaces make the loaded model train like any other built with the same seed.
+                CopyLayerRandomSeedRecursive(previousLayers[i], layer, copyUse: false);
+            }
 
             // Add the layer to the network
             if (!inPlace) _layers.Add(layer);
@@ -28087,21 +28119,21 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// instances of the same runtime type built the same way expose matching sub-layer order, so
     /// the walk pairs 1:1; the length guard tolerates any structural drift without throwing.
     /// </summary>
-    private static void CopyLayerRandomSeedRecursive(ILayer<T> src, ILayer<T> dst)
+    private static void CopyLayerRandomSeedRecursive(ILayer<T> src, ILayer<T> dst, bool copyUse = true)
     {
         if (src is not Layers.LayerBase<T> srcBase || dst is not Layers.LayerBase<T> dstBase)
             return;
 
         dstBase.RandomSeed = srcBase.RandomSeed;
         // A copy of a model that was never used may still size itself on its first input, as the model itself may.
-        dstBase.WeightsInUse = srcBase.WeightsInUse;
+        if (copyUse) dstBase.WeightsInUse = srcBase.WeightsInUse;
 
         var srcSubs = srcBase.GetSubLayers();
         var dstSubs = dstBase.GetSubLayers();
         int subCount = Math.Min(srcSubs.Count, dstSubs.Count);
         for (int i = 0; i < subCount; i++)
         {
-            CopyLayerRandomSeedRecursive(srcSubs[i], dstSubs[i]);
+            CopyLayerRandomSeedRecursive(srcSubs[i], dstSubs[i], copyUse);
         }
     }
 

@@ -153,7 +153,6 @@ public partial class SPEARTTS<T> : TtsModelBase<T>, ICodecTts<T>
     private readonly bool _useNativeMode;
     private readonly W2vBert<T>? _semanticTokenizer;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _suppliedOptimizer;
-    private readonly Dictionary<SPEARTTSTrainingStage, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> _stageOptimizers = new();
     private readonly Dictionary<string, int> _phonemeIds = new(StringComparer.Ordinal);
     private readonly string[] _phonemes = LibriTtsPhonemeTable.Symbols.ToArray();
     private readonly Random _trainingRandom;
@@ -649,7 +648,7 @@ public partial class SPEARTTS<T> : TtsModelBase<T>, ICodecTts<T>
     {
         if (_suppliedOptimizer is not null)
             return _suppliedOptimizer;
-        if (!_stageOptimizers.TryGetValue(CurrentStage, out var optimizer))
+        return StageOptimizerFor(CurrentStage, (_options.LearningRate, _options.WeightDecay), () =>
         {
             // Adafactor (Shazeer & Stern 2018) with its relative step size min(1e-2, 1/sqrt(step)): the inverse
             // square-root decay of §7.2. Each stage starts its own, as each finetuning starts from the checkpoint.
@@ -660,12 +659,10 @@ public partial class SPEARTTS<T> : TtsModelBase<T>, ICodecTts<T>
                 settings.InitialLearningRate = _options.LearningRate;
                 settings.UseRelativeStepSize = false;
             }
-            optimizer = PaperOptimizerFactory.VerifyHandBuilt(this,
+            return PaperOptimizerFactory.VerifyHandBuilt(this,
                 new AdafactorOptimizer<T, Tensor<T>, Tensor<T>>(this, settings),
                 CurrentStage == SPEARTTSTrainingStage.Speaking ? "speaking" : "reading");
-            _stageOptimizers[CurrentStage] = optimizer;
-        }
-        return optimizer;
+        });
     }
 
     /// <inheritdoc />

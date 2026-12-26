@@ -139,7 +139,6 @@ public partial class Pheme<T> : TtsModelBase<T>, ITtsModel<T>
     private readonly PhemeOptions _options;
     private readonly bool _useNativeMode;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _suppliedOptimizer;
-    private readonly Dictionary<PhemeTrainingStage, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> _stageOptimizers = new();
     private readonly Random _trainingRandom;
     private bool _disposed;
 
@@ -553,7 +552,8 @@ public partial class Pheme<T> : TtsModelBase<T>, ITtsModel<T>
     {
         if (_suppliedOptimizer is not null)
             return _suppliedOptimizer;
-        if (!_stageOptimizers.TryGetValue(CurrentStage, out var optimizer))
+        return StageOptimizerFor(CurrentStage, (_options.LearningRate, _options.WeightDecay, _options.TextWarmupSteps, _options.TextTrainingSteps,
+            _options.AcousticWarmupSteps, _options.AcousticTrainingSteps), () =>
         {
             var o = _options;
             bool text = CurrentStage == PhemeTrainingStage.TextToSemantic;
@@ -577,11 +577,9 @@ public partial class Pheme<T> : TtsModelBase<T>, ITtsModel<T>
                 SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerBatch,
                 LearningRateScheduler = schedule,
             };
-            optimizer = PaperOptimizerFactory.VerifyHandBuilt(this, new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, options),
+            return PaperOptimizerFactory.VerifyHandBuilt(this, new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, options),
                 text ? "text-to-semantic" : "semantic-to-acoustic");
-            _stageOptimizers[CurrentStage] = optimizer;
-        }
-        return optimizer;
+        });
     }
 
     /// <inheritdoc />

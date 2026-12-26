@@ -80,7 +80,6 @@ public partial class AudioLM<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>,
     private readonly AudioLMOptions _options;
     private readonly W2vBert<T>? _semanticTokenizer;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _suppliedOptimizer;
-    private readonly Dictionary<AudioLMStage, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> _stageOptimizers = new();
     private readonly Random _trainingRandom;
     private readonly List<LayerBase<T>> _semanticLayers = new();
     private readonly List<LayerBase<T>> _coarseLayers = new();
@@ -490,12 +489,17 @@ public partial class AudioLM<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>,
     Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
 
     T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target) => EvaluateTrainingObjective(input, target);
+
+    /// <inheritdoc />
+    /// <remarks>The current stage's optimizer.</remarks>
+    private protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageTrainingOptimizer => StageOptimizer();
+
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> StageOptimizer()
     {
         if (_suppliedOptimizer is not null) return _suppliedOptimizer;
-        if (!_stageOptimizers.TryGetValue(CurrentStage, out var optimizer))
+        return StageOptimizerFor(CurrentStage, (_options.LearningRate, _options.MaxGradientNorm), () =>
         {
-            optimizer = PaperOptimizerFactory.VerifyHandBuilt(this, new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
+            return PaperOptimizerFactory.VerifyHandBuilt(this, new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
                 new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
                     InitialLearningRate = _options.LearningRate,
@@ -510,9 +514,7 @@ public partial class AudioLM<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>,
                     AudioLMStage.CoarseAcoustic => "coarse",
                     _ => "fine",
                 });
-            _stageOptimizers[CurrentStage] = optimizer;
-        }
-        return optimizer;
+        });
     }
 
     /// <inheritdoc />

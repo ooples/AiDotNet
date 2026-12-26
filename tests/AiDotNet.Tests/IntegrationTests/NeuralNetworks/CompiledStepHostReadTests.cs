@@ -255,7 +255,7 @@ public class CompiledStepHostReadTests
                 network.Predict(Batch(0, 6));
                 return network;
             },
-            network => network.Train(Batch(0, 6), Batch(7, 2)));
+            network => network.Train(Batch(0, 6), Batch(0, 2)));
 
         Assert.Contains("Double.LearningRate", outcomes.Keys);
         Assert.All(outcomes, entry => Assert.Equal(entry.Key + " " + outcome, entry.Key + " " + entry.Value));
