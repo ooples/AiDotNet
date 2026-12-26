@@ -32,8 +32,7 @@ from scipy import stats  # noqa: E402
 
 warnings.filterwarnings("ignore")
 
-PINNED = {"numpy": "2.5.5", "scipy": "1.18.1", "scikit-learn": "1.10.0", "pyod": "3.6.10", "isotree": "0.6.1.post10",
-          "kmedoids": "0.5.5", "scikit-fuzzy": "0.5.0"}
+PINNED = {"numpy": "2.5.5", "scipy": "1.18.1", "scikit-learn": "1.10.0", "pyod": "3.6.10", "kmedoids": "0.5.5", "scikit-fuzzy": "0.5.0", "pandas": "3.1.2", "statsmodels": "0.15.0"}
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUTPUT = os.path.join(HERE, "..", "..", "tests", "AiDotNet.Tests", "UnitTests", "AnomalyDetection", "ReferenceData",
                       "offered_models_reference.json")
@@ -255,9 +254,63 @@ def deterministic(x, q):
     yield "ZScoreDetector", tuple((np.abs(r - x.mean(0)) / x.std(0)).max(1) for r in (x, q)), 3.0
     yield "IQRDetector", iqr(x, q), 0.0
     yield "PercentileDetector", percentile(x, q), 0.0
+    yield "DBSCANDetector", dbscan(x, q), 1.0
     yield "DixonQTestDetector", dixon(x, q), None
     yield "HampelDetector", hampel(x, q), 3.0
     yield "HampelDetector window 21", hampel(x, q, 21), 3.0
+
+
+def dbscan(x, q):
+    """DBSCANDetector's defaults: minPts 2 d, epsilon the 90th percentile of the distances to the minPts-th other row."""
+    from scipy.spatial.distance import cdist
+    from sklearn.cluster import DBSCAN
+    points = 2 * x.shape[1]
+    farthest = np.sort(np.sort(cdist(x, x), 1)[:, points])
+    eps = farthest[int(len(x) * 0.9)]
+    fitted = DBSCAN(eps=eps, min_samples=points).fit(x)
+    core = x[fitted.core_sample_indices_]
+    train, query = (cdist(rows, core).min(1) / eps for rows in (x, q))
+    assert np.array_equal(train > 1, fitted.labels_ == -1)
+    return train, query
+
+
+def by_means(kind):
+    """Detectors on scikit-learn's KMeans(8, n_init=10): PyOD's CBLOF, the distance to the center, and LDCOF (Amer and Goldstein 2012)."""
+    from sklearn.cluster import KMeans
+
+    def run(x, q, seed):
+        if kind == "cblof":
+            from pyod.models.cblof import CBLOF
+            return pyod(CBLOF(clustering_estimator=KMeans(8, n_init=10, random_state=seed), contamination=CONTAMINATION), x, q)
+        import anomaly_detectors as fixtures
+        m = KMeans(8, n_init=10, random_state=seed).fit(x)
+        d = m.transform(x), m.transform(q)
+        if kind == "means":
+            return tuple(v.min(1) for v in d)
+        large = np.array(sorted(fixtures.large_clusters(np.bincount(m.labels_), 0.9, 5)))
+        average = np.array([d[0][m.labels_ == c, c].mean() for c in range(8)])
+        own = [v.argmin(1) for v in d]
+        to = [np.where(np.isin(o, large), o, large[v[:, large].argmin(1)]) for v, o in zip(d, own)]
+        return tuple(v[np.arange(len(v)), t] / average[t] for v, t in zip(d, to))
+    return run
+
+
+def series(result):
+    """The time series detectors on the Nile flow at settings callers use: scores of the fitted series."""
+    import pandas as pd
+    from statsmodels.datasets import nile
+    from statsmodels.tsa.seasonal import STL
+    y = nile.load_pandas().data["volume"].to_numpy(float)
+    rolling = pd.Series(y).rolling(20)
+    residual = np.asarray(STL(y, period=2, seasonal=7, trend=25).fit().resid)
+    cases = {"MovingAverageDetector 20": np.nan_to_num(np.abs(y - rolling.mean().shift(1)) / rolling.std().shift(1)).tolist(),
+             "STLDetector 2 25": (np.abs(residual) / np.sqrt((residual ** 2).mean())).tolist()}
+    change = np.diff(y)
+    for p in (2, 5):  # ARIMA(p, 1, 0) by conditional sum of squares is least squares on p lags and a constant
+        lags = np.column_stack([np.ones(len(change) - p)] + [change[p - i - 1:len(change) - i - 1] for i in range(p)])
+        error = change[p:] - lags @ np.linalg.lstsq(lags, change[p:], rcond=None)[0]
+        cases[f"ARIMADetector {p} 1 0"] = [0.5] * (p + 1) + (np.abs(error) / np.sqrt((error ** 2).mean())).tolist()
+    result["series"] = {"values": y.tolist(), "scores": cases}
 
 
 def randomized():
@@ -271,6 +324,9 @@ def randomized():
     yield "LSCPDetector", lscp, 20
     yield "ExtendedIsolationForest", extended_forest, SEEDS
     yield "FairCutForest", range_cut_forest, SEEDS
+    yield "KMeansDetector", by_means("means"), SEEDS
+    yield "CBLOFDetector as PyOD", by_means("cblof"), SEEDS
+    yield "LDCOFDetector", by_means("ldcof"), SEEDS
 
 
 # --- clustering
@@ -408,6 +464,7 @@ def main():
         result["detectors"][name] = {"threshold": limit, "train": rounded(train), "query": rounded(query)}
         print(f"{name:28s} AUC {roc_auc_score(truth, train):.4f}", file=sys.stderr, flush=True)
     result["esdFlagged"] = np.flatnonzero(esd_flags(x)).tolist()
+    series(result)
     forests(result, x, q, truth)
     cluster(result)
     neural(result)
@@ -431,13 +488,14 @@ def forests(result, x, q, truth, only=None):
 
 
 if __name__ == "__main__":
-    # "clusterings", "neural" or the name of a randomized detector renews only that part
+    # "clusterings", "neural", "series" or the name of a randomized detector renews only that part
     if len(sys.argv) > 1:
         with open(OUTPUT, encoding="utf-8") as existing:
             kept = json.load(existing)
         kept["truth"] = detector_data()[2].tolist()
-        if sys.argv[1] in ("clusterings", "neural"):
-            {"clusterings": cluster, "neural": neural}[sys.argv[1]](kept)
+        parts = {"clusterings": cluster, "neural": neural, "series": series}
+        if sys.argv[1] in parts:
+            parts[sys.argv[1]](kept)
         else:
             forests(kept, *detector_data(), only=sys.argv[1])
         kept["esdFlagged"] = np.flatnonzero(esd_flags(detector_data()[0])).tolist()
