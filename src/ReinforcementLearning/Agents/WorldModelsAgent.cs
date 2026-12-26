@@ -338,7 +338,7 @@ public partial class WorldModelsAgent<T> : DeepReinforcementLearningAgentBase<T>
             inputSize: inputSize,
             outputSize: outputSize,
             layers: layers);
-        return new NeuralNetwork<T>(architecture, _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(LearningRate), new MeanSquaredErrorLoss<T>());
+        return new NeuralNetwork<T>(architecture, _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(LearningRate, GradientClip(_options.MaxGradientNorm)), new MeanSquaredErrorLoss<T>());
     }
 
     /// <summary>
@@ -390,7 +390,7 @@ public partial class WorldModelsAgent<T> : DeepReinforcementLearningAgentBase<T>
             inputSize: inputSize,
             outputSize: outputSize,
             layers: layers);
-        return new NeuralNetwork<T>(architecture, _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(LearningRate), new MeanSquaredErrorLoss<T>());
+        return new NeuralNetwork<T>(architecture, _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(LearningRate, GradientClip(_options.MaxGradientNorm)), new MeanSquaredErrorLoss<T>());
     }
 
     private NeuralNetwork<T> CreateMdnRnnNetwork()
@@ -412,7 +412,7 @@ public partial class WorldModelsAgent<T> : DeepReinforcementLearningAgentBase<T>
             inputWidth: _options.LatentSize + _options.ActionSize,
             outputSize: MdnOutputSize,
             layers: layers);
-        return new NeuralNetwork<T>(architecture, _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(LearningRate), new MeanSquaredErrorLoss<T>());
+        return new NeuralNetwork<T>(architecture, _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(LearningRate, GradientClip(_options.MaxGradientNorm)), new MeanSquaredErrorLoss<T>());
     }
 
     private Vector<T> InitializeControllerParameters()
@@ -515,7 +515,8 @@ public partial class WorldModelsAgent<T> : DeepReinforcementLearningAgentBase<T>
         // state outlive the tape that made them. Same rule as CreditAssignmentGradientComputer.
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         int batchSize = _options.BatchSize;
-        if (batchSize <= 0 || _replayBuffer.Count < batchSize)
+        if (batchSize <= 0 || _replayBuffer.Count < batchSize
+            || IsWarmingUp(_replayBuffer.Count, _options.WarmupSteps, _options.ReplayBufferSize))
         {
             return NumOps.Zero;
         }

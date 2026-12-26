@@ -653,6 +653,9 @@ public abstract partial class VAEModelBase<T> : IRecordsUsedSeed, IVAEModel<T>, 
 
     T IOwnTrainingSetup<T>.GetLastLoss() => _lastTrainingLoss;
 
+    void IOwnTrainingSetup<T>.BeginTrainingRun(long steps, long epochs)
+        => (GetOrCreateTrainingOptimizer() as GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.BeginTrainingRun(steps, epochs);
+
     void IOwnTrainingSetup<T>.EndTrainingEpoch(T epochLoss)
         => (_trainingOptimizer as GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.OnEpochEnd(
             MathHelper.GetNumericOperations<T>().ToDouble(epochLoss));

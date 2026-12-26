@@ -771,9 +771,11 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
                 foreach (var weight in new[] { _Wz, _Wr, _Wh, _Uz, _Ur, _Uh }) strategy.InitializeWeights(weight, weight.Shape[1], _hiddenSize);
                 strategy.InitializeBiases(_bz);
                 strategy.InitializeBiases(_br);
-                // The Torch weight draw is a single uniform sample per entry. Only
-                // biases that lie on the same side of a gate may use the summed draw.
-                if (SplitCandidateBias) strategy.InitializeWeights(_bh, _hiddenSize, _hiddenSize);
+                // The Torch weight draw is a single uniform sample per entry. Only biases that lie on the same side of a
+                // gate may use the summed draw: the candidate's hidden bias is inside the reset product, so without a
+                // split bias (reset before the matrix product) this layer holds torch's input bias alone.
+                if (strategy is AiDotNet.Initialization.TorchRecurrentInitializationStrategy<T>)
+                    strategy.InitializeWeights(_bh, _hiddenSize, _hiddenSize);
                 else strategy.InitializeBiases(_bh);
             }
             else

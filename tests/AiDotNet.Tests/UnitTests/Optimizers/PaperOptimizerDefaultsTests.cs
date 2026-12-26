@@ -453,7 +453,9 @@ public class PaperOptimizerDefaultsTests
         var optimizer = Assert.IsType<AdamOptimizer<double, object, object>>(
             PaperOptimizerFactory.CreateFromRecipe(model, recipe, batchSizeOverride: 32));
         var options = Assert.IsType<AdamOptimizerOptions<double, object, object>>(optimizer.GetOptions());
+        optimizer.BeginTrainingRun(steps: 500, epochs: 5);
         var scheduler = Assert.IsType<CosineAnnealingLRScheduler>(options.LearningRateScheduler);
+        Assert.Equal(500, scheduler.TMax);
         double expected = recipe.LearningRate * 32 / recipe.ReferenceBatchSize;
 
         Assert.Equal(32, options.BatchSize);
@@ -571,15 +573,17 @@ public class PaperOptimizerDefaultsTests
         {
             Source = "Synthetic fixture", LearningRate = 0.1, Schedule = schedule, WarmupFraction = 0.1, DecayRate = 0.5,
         };
-        var optimizer = PaperOptimizerFactory.CreateFromRecipe(new Mock<IFullModel<double, object, object>>().Object, recipe);
-        var options = Assert.IsType<AdamOptimizerOptions<double, object, object>>(
-            Assert.IsType<AdamOptimizer<double, object, object>>(optimizer).GetOptions());
-        int warmup = (int)Math.Round(options.MaxIterations * 0.1);
+        var optimizer = Assert.IsType<AdamOptimizer<double, object, object>>(
+            PaperOptimizerFactory.CreateFromRecipe(new Mock<IFullModel<double, object, object>>().Object, recipe));
+        var options = Assert.IsType<AdamOptimizerOptions<double, object, object>>(optimizer.GetOptions());
+        const int run = 300;
+        optimizer.BeginTrainingRun(steps: run, epochs: 3);
+        int warmup = (int)Math.Round(run * 0.1);
 
         if (schedule == LearningRateSchedulerType.OneCycle)
         {
             var oneCycle = Assert.IsType<OneCycleLRScheduler>(options.LearningRateScheduler);
-            Assert.Equal((double)warmup / options.MaxIterations, oneCycle.PctStart, precision: 12);
+            Assert.Equal((double)warmup / run, oneCycle.PctStart, precision: 12);
         }
         else
         {

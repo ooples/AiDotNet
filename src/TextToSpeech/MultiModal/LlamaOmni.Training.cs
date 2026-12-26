@@ -170,7 +170,7 @@ public partial class LlamaOmni<T>
         int total = Math.Max(1, o.TotalSteps), warmup = (int)Math.Ceiling(o.WarmupFraction * total);
         var options = new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
-            InitialLearningRate = peak, Beta1 = 0.9, Beta2 = 0.999, Epsilon = 1e-8, WeightDecay = 0.0,
+            InitialLearningRate = peak, Beta1 = 0.9, Beta2 = 0.999, Epsilon = 1e-8, WeightDecay = o.WeightDecay,
             EnableGradientClipping = o.MaxGradientNorm > 0, MaxGradientNorm = o.MaxGradientNorm > 0 ? o.MaxGradientNorm : 1.0,
             // §4.1: cosine, the first 3 % of steps warming up (transformers' get_cosine_schedule_with_warmup).
             LearningRateScheduler = new LinearWarmupScheduler(peak, warmup, total, 0.0, LinearWarmupScheduler.DecayMode.Cosine, 0.0),

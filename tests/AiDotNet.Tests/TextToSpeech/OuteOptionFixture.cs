@@ -10,7 +10,7 @@ namespace AiDotNet.Tests.TextToSpeech;
 internal static class OuteOptionFixture
 {
     internal static bool Handles(string option) => option is "DropoutRate" or "RopeHighFrequencyFactor"
-        or "RopeLowFrequencyFactor" or "RopeOriginalMaxPositions" or "Chunked" or "ChunkMinWords"
+        or "RopeLowFrequencyFactor" or "RopeOriginalMaxPositions" or "RopeTheta" or "RopeScalingFactor" or "Backbone" or "Chunked" or "ChunkMinWords"
         or "ChunkMaxWords" or "MaxSpeakerSeconds" or "AlignerTemperatures";
 
     internal static void Prepare(OuteTTSOptions options, string option)
@@ -43,6 +43,12 @@ internal static class OuteOptionFixture
 
     internal static double[] Observe<T>(OuteTTS<T> model, string option)
     {
+        if (option == "Backbone")
+        {
+            // The backbone decides how text is read: the Qwen3 tokenizer is built in, the Llama one has to be loaded.
+            try { return model.TextToTokens("one two").ToArray().Select(id => Convert.ToDouble(id)).ToArray(); }
+            catch (InvalidOperationException e) when (e.Message.Contains("LoadTokenizer")) { return new[] { -1.0 }; }
+        }
         if (option.StartsWith("Rope", StringComparison.Ordinal)) return model.LanguageModel.InverseFrequencies();
         if (option is "Chunked" or "ChunkMinWords" or "ChunkMaxWords")
             return model.SynthesisChunks(ChunkText(option)).SelectMany(s => new[] { (double)s.Length }

@@ -2572,6 +2572,9 @@ public abstract partial class NoisePredictorBase<T> : IRecordsUsedSeed, INoisePr
     /// </remarks>
     protected void ReportTrainingLoss(T loss) => _lastTrainingLoss = loss;
 
+    void IOwnTrainingSetup<T>.BeginTrainingRun(long steps, long epochs)
+        => (GetOrCreateTrainingOptimizer() as AiDotNet.Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.BeginTrainingRun(steps, epochs);
+
     void IOwnTrainingSetup<T>.EndTrainingEpoch(T epochLoss) => _trainingOptimizer?.OnEpochEnd();
 
     /// <inheritdoc />

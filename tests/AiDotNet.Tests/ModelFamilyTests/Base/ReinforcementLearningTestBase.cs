@@ -1403,7 +1403,7 @@ public abstract class ReinforcementLearningTestBase<T>
 
         int steps = OptionSensitivityTrainingSteps;
         var probe = new OptionSensitivityProbe<IFullModel<T, Vector<T>, Vector<T>>>(
-            CreateModel,
+            () => ForOption(CreateModel(), option),
             // Whether the replay buffer is saved shows in the saved agent, not in what it predicts.
             model => option == "SaveReplayBuffer"
                 ? OptionSensitivityHarness.Combine(ObserveAgent(model, battery), model.Serialize().Length)
@@ -1420,8 +1420,17 @@ public abstract class ReinforcementLearningTestBase<T>
                         var state = even ? stateA : stateB;
                         // The agent's own exploratory draw, so its action-provenance checks accept it.
                         var action = agent.SelectAction(state, explore: true);
-                        agent.StoreExperience(state, action, ToT(even ? 1.0 : -1.0), even ? stateB : stateA, i % 16 == 15);
+                        bool done = i % 16 == 15;
+                        agent.StoreExperience(state, action, ToT(even ? 1.0 : -1.0), even ? stateB : stateA, done);
+                        // REINFORCE learns from the whole trajectory collected since the last update, so an update per
+                        // step gives it one-step returns, in which there is nothing to discount.
+                        if (option == "DiscountFactor" && !done
+                            && agent is AiDotNet.ReinforcementLearning.Agents.REINFORCE.REINFORCEAgent<T>)
+                            continue;
                         agent.Train();
+                        // n-step Q-learning decays its exploration when the episode is reset.
+                        if (done && agent is AiDotNet.ReinforcementLearning.Agents.NStepQLearning.NStepQLearningAgent<T>)
+                            agent.ResetEpisode();
                     }
 
                     return;
@@ -1440,15 +1449,27 @@ public abstract class ReinforcementLearningTestBase<T>
                     warmup.SetValue(options, 16);
                 else
                     TryLowerInt(options, "WarmupSteps", 2);
+                // Agents that by default do not wait still need a wait whose length can be seen. QMIX learns when an
+                // episode ends, so its wait must end on the last step of one for a longer wait to skip an update.
+                if (option == "WarmupSteps"
+                    && options.GetType().GetProperty("WarmupSteps") is { CanWrite: true } wait
+                    && wait.PropertyType == typeof(int) && (int)wait.GetValue(options)! < 2)
+                    wait.SetValue(options, options is AiDotNet.Models.Options.QMIXOptions<T> ? 32 : 2);
                 // A batch of eight masks every warmup candidate around two: neither agent can update yet.
                 TryLowerInt(options, "BatchSize", option == "WarmupSteps" ? 1 : 8);
                 if (options is AiDotNet.Models.Options.QMIXOptions<T> qmixOptions)
                 {
                     // QMIX batches complete episodes, not transitions: this probe stores four episodes.
                     TryLowerInt(options, "BatchSize", 2);
+                    // Four episodes never fill the default buffer; two slots are overwritten and three are not alike.
+                    if (option == "ReplayBufferSize") TryLowerInt(options, "ReplayBufferSize", 2);
                     if (option == "HypernetEmbed")
                         options.GetType().GetProperty("HypernetLayers")!.SetValue(qmixOptions, 2);
                 }
+
+                // A2C's buffer bounds its rollout, so it acts only when it is shorter than NSteps.
+                if (option == "ReplayBufferSize" && options is AiDotNet.Models.Options.FinancialA2CAgentOptions<T>)
+                    TryLowerInt(options, "ReplayBufferSize", 2);
 
                 // Dreamer trains on min(BatchLength, longest stored run) steps; the loop above ends an episode
                 // every 16 steps, so the paper's 50 and every candidate near it clamped to 16 and measured
@@ -1511,6 +1532,9 @@ public abstract class ReinforcementLearningTestBase<T>
             model => DescribeAgent(model, battery),
             controlGroup: option == "WarmupSteps" ? "rl-warmup"
                 : option == "HypernetEmbed" ? "qmix-two-layer-hypernet"
+                : option == "ReplayBufferSize" ? "rl-replay-capacity"
+                : option == "TargetUpdateFrequency" ? "rl-target-interval"
+                : option == "DiscountFactor" ? "rl-discount"
                 // The EpsilonEnd probe also speeds up the decay, so its control must too and no other probe may reuse it.
                 : option == "EpsilonEnd" ? "rl-epsilon-floor"
                 : option is "EpsilonDecay" or "EpsilonDecayType" ? "rl-epsilon-schedule"
@@ -1523,6 +1547,47 @@ public abstract class ReinforcementLearningTestBase<T>
                 : option.StartsWith("Priority", StringComparison.Ordinal) ? "rl-prioritized"
                 : "rl-default");
         OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe);
+    }
+
+    /// <summary>
+    /// FinRL wraps the agent of the chosen algorithm. Epsilon-greedy exploration, the warm-up, the replay buffer and the
+    /// target network belong to DQN, so these options are measured with it and not with the fixture's PPO.
+    /// </summary>
+    private static IFullModel<T, Vector<T>, Vector<T>> ForOption(IFullModel<T, Vector<T>, Vector<T>> model, string option)
+    {
+        if (model is AiDotNet.Finance.Trading.Agents.FinancialSACAgent<T> sac && option == "TargetUpdateFrequency")
+            return WithSacOptions(sac);
+        if (model is not AiDotNet.Finance.Trading.Agents.FinRLAgent<T> finRl
+            || option is not ("EpsilonStart" or "EpsilonEnd" or "EpsilonDecay" or "WarmupSteps" or "ReplayBufferSize" or "TargetUpdateFrequency"))
+            return model;
+        var architecture = (AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>)typeof(AiDotNet.Finance.Trading.Agents.FinRLAgent<T>)
+            .GetField("_primaryArchitecture", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(finRl)!;
+        var options = (AiDotNet.Models.Options.TradingAgentOptions<T>)finRl.GetOptions();
+        finRl.Dispose();
+        return new AiDotNet.Finance.Trading.Agents.FinRLAgent<T>(architecture.CloneForModelConstruction(), options,
+            AiDotNet.Finance.Trading.Agents.FinRLAlgorithm.DQN);
+    }
+
+    /// <summary>
+    /// SAC takes its target interval from its own options type. The fixture passes the shared one, whose interval of
+    /// 1000 is DQN's.
+    /// </summary>
+    private static IFullModel<T, Vector<T>, Vector<T>> WithSacOptions(AiDotNet.Finance.Trading.Agents.FinancialSACAgent<T> sac)
+    {
+        AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T> Architecture(string field)
+            => ((AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>)typeof(AiDotNet.Finance.Trading.Agents.FinancialSACAgent<T>)
+                .GetField(field, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .GetValue(sac)!).CloneForModelConstruction();
+        var shared = (AiDotNet.Models.Options.TradingAgentOptions<T>)sac.GetOptions();
+        var own = new AiDotNet.Models.Options.FinancialSACAgentOptions<T>();
+        foreach (var property in typeof(AiDotNet.Models.Options.TradingAgentOptions<T>).GetProperties())
+            if (property.CanRead && property.CanWrite && property.Name != nameof(own.TargetUpdateFrequency))
+                property.SetValue(own, property.GetValue(shared));
+        var rebuilt = new AiDotNet.Finance.Trading.Agents.FinancialSACAgent<T>(
+            Architecture("_actorArchitecture"), Architecture("_criticArchitecture"), own);
+        sac.Dispose();
+        return rebuilt;
     }
 
     /// <summary>

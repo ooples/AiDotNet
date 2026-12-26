@@ -188,7 +188,8 @@ public partial class MegaTTS3<T>
             options.LearningRateScheduler = new LinearWarmupScheduler(o.LearningRate, o.WarmupSteps, 0, 0.0, LinearWarmupScheduler.DecayMode.Constant);
             options.SchedulerStepMode = SchedulerStepMode.StepPerBatch;
         }
-        return _optimizer = PaperOptimizerFactory.VerifyHandBuilt(this, new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, options));
+        return _optimizer = PaperOptimizerFactory.VerifyHandBuilt(this, new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
+            PaperOptimizerFactory.ApplyCoupledWeightDecay<T, Tensor<T>, Tensor<T>, AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>>(options, o.WeightDecay)));
     }
 
     /// <inheritdoc />

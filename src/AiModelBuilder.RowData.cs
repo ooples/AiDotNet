@@ -288,6 +288,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         bool stopsEarly = optimizer.GetOptions()?.UseEarlyStopping == true;
         var ops = MathHelper.GetNumericOperations<T>();
         var groups = TrainingRows.RowsByGroup(queryGroups);
+        network.BeginTrainingRun((long)groups.Length * epochs, epochs);
         for (int epoch = 0; epoch < epochs; epoch++)
         {
             T lossSum = ops.Zero;

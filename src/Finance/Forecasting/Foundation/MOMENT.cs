@@ -92,6 +92,9 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
                 WeightDecay = 0.05, ReferenceBatchSize = 2048, MinLearningRate = 1e-5,
                 MaxGradientNorm = 5.0,
                 Schedule = LearningRateSchedulerType.CosineAnnealing,
+                // The authors' released training code sets the cosine once per epoch, over the run's epochs
+                // (moment-research, moment/utils/optims.py, MIT licence).
+                ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
                 Source = "Goswami et al. 2024, Sec. 4: Adam with decoupled weight decay of 0.05, beta1 "
                         + "0.9 and beta2 0.999, gradients clipped at 5.0, a batch size of 2048, and a "
                         + "cosine schedule running from an initial learning rate of 1e-4 to a final "

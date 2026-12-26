@@ -103,7 +103,8 @@ internal static class GptSoVitsFixture
 
     internal static void PrepareOptions(GPTSoVITSOptions options, string option)
     {
-        if (option is "Beta1" or "Beta2" or "Epsilon" or "SynthesizerLearningRate" or "UpdatesPerEpoch" or "LearningRateDecay")
+        if (option is "Beta1" or "Beta2" or "Epsilon" or "SynthesizerLearningRate" or "UpdatesPerEpoch" or "LearningRateDecay"
+            or "WeightDecay")
         {
             options.CurrentStage = GptSoVitsStage.FlowMatching;
             options.SynthesizerLearningRate = 0.003;

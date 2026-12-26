@@ -689,7 +689,7 @@ public partial class MuZeroAgent<T> : DeepReinforcementLearningAgentBase<T>
         // already carries both o_0 and its NextState (o_1), which is enough for a 1-step unroll whose
         // value target bootstraps off NextState (see NStepValueTarget), so training can start as soon
         // as the buffer holds one transition.
-        if (_replayBuffer.Count < 1)
+        if (_replayBuffer.Count < 1 || IsWarmingUp(_replayBuffer.Count, _options.WarmupSteps, _options.ReplayBufferSize))
         {
             return NumOps.Zero;
         }
@@ -947,8 +947,8 @@ public partial class MuZeroAgent<T> : DeepReinforcementLearningAgentBase<T>
 
     /// <summary>
     /// The optimizer over the three networks' parameters together, built once per agent: the one
-    /// <c>Options.OptimizerFactory</c> returns when it is set, otherwise Adam (β1 = 0.9, β2 = 0.999, ε = 1e-8, no
-    /// clipping) at the agent's RESOLVED learning rate (the base-class value with its non-zero fallback, not the
+    /// <c>Options.OptimizerFactory</c> returns when it is set, otherwise Adam (β1 = 0.9, β2 = 0.999, ε = 1e-8, clipped
+    /// at <c>Options.MaxGradientNorm</c>, by default not at all) at the agent's RESOLVED learning rate (the base-class value with its non-zero fallback, not the
     /// nullable <c>Options.LearningRate</c>). Either way its state is keyed by tensor, so its moments follow the
     /// weights from step to step.
     /// </summary>
@@ -961,7 +961,9 @@ public partial class MuZeroAgent<T> : DeepReinforcementLearningAgentBase<T>
             Epsilon = 1e-8,
             UseAdaptiveLearningRate = false,
             UseAMSGrad = false,
-            EnableGradientClipping = false,
+            EnableGradientClipping = GradientClip(_options.MaxGradientNorm) is not null,
+            GradientClippingMethod = GradientClippingMethod.ByNorm,
+            MaxGradientNorm = GradientClip(_options.MaxGradientNorm) ?? 1.0,
         });
     private Vector<T> ConcatenateVectors(Vector<T> a, Vector<T> b)
     {

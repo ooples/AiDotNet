@@ -43,7 +43,7 @@ public class DreamerOptions<T> : ReinforcementLearningOptions<T>
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Two inherited defaults change here. <c>BatchSize</c> is 50 because the paper trains on batches of
+    /// Four inherited defaults change here. <c>MaxGradientNorm</c> is the paper's 100 and <c>WarmupSteps</c> is 0. <c>BatchSize</c> is 50 because the paper trains on batches of
     /// B = 50 sequences ("We draw batches of 50 sequences of length 50", Appendix A). <c>LearningRate</c> is
     /// 6e-4 because it is the world model's rate in this agent. The action and value models have their own
     /// rates, <see cref="ActorLearningRate"/> and <see cref="ValueLearningRate"/>, each 8e-5 ("learning rates
@@ -61,6 +61,10 @@ public class DreamerOptions<T> : ReinforcementLearningOptions<T>
         LearningRate = numOps.FromDouble(6e-4);
         ActorLearningRate = numOps.FromDouble(8e-5);
         ValueLearningRate = numOps.FromDouble(8e-5);
+        // "scale down gradient norms that exceed 100" (Appendix A).
+        MaxGradientNorm = 100.0;
+        // Learning starts once a batch can be drawn; set this to collect more (the paper's seed episodes) first.
+        WarmupSteps = 0;
     }
 
     /// <summary>

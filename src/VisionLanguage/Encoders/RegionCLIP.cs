@@ -118,11 +118,11 @@ public partial class RegionCLIP<T> : VisionLanguageModelBase<T>, IContrastiveVis
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
             new StochasticGradientDescentOptimizer<T, Tensor<T>, Tensor<T>>(
                 this,
-                new StochasticGradientDescentOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                PaperOptimizerFactory.ApplyCoupledWeightDecay<T, Tensor<T>, Tensor<T>, StochasticGradientDescentOptimizerOptions<T, Tensor<T>, Tensor<T>>>(new StochasticGradientDescentOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
                     InitialLearningRate = PaperOptimizerFactory.LearningRateFor(this, _options, OptimizerKind.Sgd),
                     UseAdaptiveLearningRate = false,
-                }));
+                }, PaperOptimizerFactory.ConfiguredWeightDecay(_options) ?? 0.0)));
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.VisionEmbeddingDim;

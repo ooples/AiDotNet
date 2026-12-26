@@ -767,8 +767,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
             else
             {
-                ILearningRateScheduler? liveScheduler =
-                    (_optimizer as GradientBasedOptimizerBase<T, TInput, TOutput>)?.LearningRateScheduler;
+                var liveOptimizer = _optimizer as GradientBasedOptimizerBase<T, TInput, TOutput>;
+                ILearningRateScheduler? liveScheduler = liveOptimizer?.LearningRateScheduler;
+                bool liveSchedulerIsRecipes = liveOptimizer?.ScheduleIsRecipes == true;
                 Exception? rank0Err = null;
                 if (distBackend.Rank == 0)
                 {
@@ -793,7 +794,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 if (liveScheduler is not null && _optimizer is GradientBasedOptimizerBase<T, TInput, TOutput> gboSched)
                 {
-                    gboSched.SetLearningRateScheduler(liveScheduler);
+                    gboSched.SetLearningRateScheduler(liveScheduler, liveSchedulerIsRecipes);
                 }
             }
         }

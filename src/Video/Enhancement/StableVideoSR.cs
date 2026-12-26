@@ -240,8 +240,9 @@ public partial class StableVideoSR<T> : VideoSuperResolutionBase<T>
         }
         else if (_diffusionCore is null)
         {
+            // The diffusion core trains itself with its own optimizer, so it needs this model's rate.
             _diffusionCore = new UpscaleAVideoModel<T>(
-                conditioner: _conditioner, seed: Architecture.RandomSeed);
+                options: new UpscaleAVideoOptions<T> { LearningRate = _options.LearningRate }, conditioner: _conditioner, seed: Architecture.RandomSeed);
         }
     }
 

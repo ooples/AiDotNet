@@ -40,6 +40,9 @@ public class MuZeroOptions<T> : ReinforcementLearningOptions<T>
     {
         // MuZero samples its replay by priority (Schrittwieser et al. 2020, Appendix G: alpha = beta = 1).
         UsePrioritizedReplay = true;
+        // Learning starts with the first stored transition, without gradient clipping.
+        WarmupSteps = 0;
+        MaxGradientNorm = 0.0;
     }
 
     /// <summary>

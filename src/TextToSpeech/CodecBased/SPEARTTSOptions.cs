@@ -99,7 +99,7 @@ public class SPEARTTSOptions : TtsModelOptions
         NumEncoderLayers = 24;
         NumDecoderLayers = 24;
         DropoutRate = 0.1;
-        // Adafactor's relative step size is its own learning rate.
+        // Zero: Adafactor's relative step size is its own learning rate. A positive rate replaces it.
         LearningRate = 0.0;
         WeightDecay = 0.0;
         MaxTextLength = 512;

@@ -134,6 +134,9 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
         {
             InitialLearningRate = NumOps.ToDouble(_options.ValueLearningRate),
             UseAdaptiveLearningRate = false,
+            // The policy step is bounded by MaxKL; the gradient bound applies to the baseline's Adam steps.
+            EnableGradientClipping = GradientClip(_options.MaxGradientNorm) is not null,
+            MaxGradientNorm = GradientClip(_options.MaxGradientNorm) ?? 1.0,
         }));
 
     private INeuralNetwork<T> CreateMlp(List<int> hidden, int outputSize, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)

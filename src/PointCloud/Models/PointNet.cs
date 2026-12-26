@@ -378,6 +378,9 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
     }
 
     /// <inheritdoc />
+    private protected override double? DefaultBaseOptimizerLearningRate => _options.LearningRate;
+
+    /// <inheritdoc />
     public override bool SupportsTraining => true;
 
     /// <inheritdoc />

@@ -102,6 +102,7 @@ public partial class CSM<T>
     // The turn as the voice's speaker, after the voice's recording and transcript when it has them.
     private Tensor<T> SpeakAsVoice(Func<int, List<CsmFrame>> turn)
     {
+        RequireWatermark();
         var voice = Voice;
         var frames = new List<CsmFrame>();
         if (voice?.ReferenceAudio is not null || voice?.ReferenceTokens is not null)
@@ -127,7 +128,7 @@ public partial class CSM<T>
         if (text is null) throw new ArgumentNullException(nameof(text));
         if (context is null) throw new ArgumentNullException(nameof(context));
         if (!HasPaperLayers) throw NotNative();
-        RequireOwnWatermarkKey();
+        RequireWatermark();
         var frames = new List<CsmFrame>();
         foreach (var segment in context)
         {
