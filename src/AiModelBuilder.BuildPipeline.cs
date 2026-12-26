@@ -110,6 +110,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return OnEpoch(epoch, totalEpochs, epochLoss, extraMetrics, noLossReason: null);
         }
 
+        /// <summary>
+        /// Drives one completed epoch of an optimizer's own loop, with what it compares its epochs by as a metric, and the
+        /// reason when it measures no loss. The loss is then the score: a callback that takes a value that is not finite for
+        /// a diverged training must not stop a sound search.
+        /// </summary>
+        public bool OnOptimizerEpoch(int epoch, T loss, IReadOnlyDictionary<string, T>? metrics, string? noLossReason)
+        {
+            NoLossReason = noLossReason;
+            return OnEpoch(epoch, 0, loss, metrics, noLossReason);
+        }
+
         /// <summary>Why the training had no loss, or null when it had one.</summary>
         public string? NoLossReason { get; private set; }
 
@@ -3512,10 +3523,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
-        // (c) Consult a configured stopping criterion, which decides from the losses.
-        if (_configuredStoppingCriterion is not null && noLossReason is null)
+        // (c) Consult a configured stopping criterion, which decides from the losses. A search that only has scores still
+        // goes on epoch by epoch, so a criterion of time or count applies to it.
+        if (_configuredStoppingCriterion is not null && (noLossReason is null || extraMetrics is not null))
         {
-            _stoppingLossHistory.Add(epochLoss);
+            if (noLossReason is null) _stoppingLossHistory.Add(epochLoss);
 
             // IStoppingCriterion is defined over an active-learning context, whose labeling fields
             // (budget, unlabeled pool) have no meaning for a supervised epoch loop. The criteria
@@ -7562,15 +7574,30 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 var epochReporter = model as ITrainingEpochReporter<T>;
                 Func<TrainingProgress<T>, bool>? previousEpochCallback = null;
                 bool bridgedEpochCallback = false;
+                bool epochReported = false;
                 if (epochReporter is not null && epochBridge is not null)
                 {
                     previousEpochCallback = epochReporter.TrainingEpochCallback;
-                    epochReporter.TrainingEpochCallback = Bridged(previousEpochCallback, epochBridge);
+                    var bridged = Bridged(previousEpochCallback, epochBridge);
+                    epochReporter.TrainingEpochCallback = progress =>
+                    {
+                        System.Threading.Volatile.Write(ref epochReported, true);
+                        return bridged(progress);
+                    };
                     bridgedEpochCallback = true;
                 }
 
                 try
                 {
+                    // Once the model has reported an epoch, the bridge above ends its training at the next one, and the
+                    // model trained so far is returned. Its loops must not throw on the token before that. Until then,
+                    // and in a model that trains without epochs, there is no such model, so they do.
+                    using var beforeFirstEpoch = new CancellationTokenSource();
+                    using var cancelled = cancellationToken.Register(() =>
+                    {
+                        if (!System.Threading.Volatile.Read(ref epochReported)) beforeFirstEpoch.Cancel();
+                    });
+                    using var trainingScope = bridgedEpochCallback ? Helpers.BuildCancellation.Enter(beforeFirstEpoch.Token) : null;
                     if (_model is ISyntheticTabularGenerator<T> rowGenerator)
                     {
                         // The rows as they were given: a generator scales the columns itself, and its rows have to come
@@ -7865,7 +7892,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 else if (epochBridge is not null && finalOptimizer is OptimizerBase<T, TInput, TOutput> epochHookOptimizer)
                 {
                     RequireOptimizerTrainsObjective(finalOptimizer, model, XTrain, yTrain);
-                    epochHookOptimizer.SetEpochProgressCallback(epochBridge.OnEpoch);
+                    epochHookOptimizer.SetEpochProgressCallback((epoch, loss) => epochBridge.OnOptimizerEpoch(
+                        epoch, loss, epochHookOptimizer.ObservedMetrics, epochHookOptimizer.ObservedNoLossReason));
                     try
                     {
                         // Zero-alloc training scope (#1804): reuse Engine-op scratch across steps.
