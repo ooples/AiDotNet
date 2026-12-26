@@ -46,11 +46,12 @@ public class DARTOptions : ModelOptions
     /// <summary>
     /// Gets or sets the learning rate (shrinkage factor).
     /// </summary>
-    /// <value>Default is 0.1.</value>
+    /// <value>Default is 1: the DART paper uses no shrinkage, dropout takes its place.</value>
     /// <remarks>
-    /// Lower values require more trees but often produce better results.
+    /// Lower values such as LightGBM's 0.1 require more trees but often produce better results.
     /// </remarks>
-    public double LearningRate { get; set; } = 0.1;
+    [PaperDefault(1.0, Source = "Rashmi and Gilad-Bachrach 2015, Algorithm 1 and Table 2: shrinkage 1")]
+    public double LearningRate { get; set; } = 1.0;
 
     /// <summary>
     /// Gets or sets the maximum depth of each tree.
@@ -67,7 +68,7 @@ public class DARTOptions : ModelOptions
     /// <summary>
     /// Gets or sets the dropout rate (probability of dropping a tree).
     /// </summary>
-    /// <value>Default is 0.1 (10% of trees are dropped).</value>
+    /// <value>Default is 0.1 (10% of trees are dropped), LightGBM's drop_rate; the DART paper tunes it per task.</value>
     /// <remarks>
     /// Higher values provide more regularization but may require more trees.
     /// Typical values range from 0.1 to 0.5.
@@ -197,17 +198,18 @@ public class DARTOptions : ModelOptions
     /// <summary>
     /// Gets or sets whether to use one-drop strategy.
     /// </summary>
-    /// <value>Default is false.</value>
+    /// <value>Default is true.</value>
     /// <remarks>
     /// When true, at least one tree is always dropped if the dropout rate is > 0.
     /// This ensures dropout is always applied after the initial iterations.
     /// </remarks>
-    public bool OneDrop { get; set; } = false;
+    [PaperDefault(true, Source = "Rashmi and Gilad-Bachrach 2015, Algorithm 1: if no tree was selected, a random one is dropped")]
+    public bool OneDrop { get; set; } = true;
 
     /// <summary>
     /// Gets or sets the probability of skipping dropout for a whole boosting round.
     /// </summary>
-    /// <value>Default is 0.5, as LightGBM's <c>skip_drop</c>; the drop rate of 0.1 is LightGBM's too.</value>
+    /// <value>Default is 0.0: the DART paper drops trees in every round.</value>
     /// <remarks>
     /// <para>
     /// This is XGBoost's and LightGBM's <c>skip_drop</c>. At the start of each round (after
@@ -234,7 +236,7 @@ public class DARTOptions : ModelOptions
         }
     }
 
-    private double _skipDropRate = 0.5;
+    private double _skipDropRate;
 }
 
 /// <summary>

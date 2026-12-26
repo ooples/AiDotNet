@@ -201,7 +201,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
             int[] batch = GetSampleIndices(n);
             int[] features = GetFeatureIndices(x.Columns);
             var xBatch = x.GetRows(batch);
-            if (features.Length < x.Columns) xBatch = SelectColumns(xBatch, features);
+            if (features.Length < x.Columns) xBatch = AiDotNet.Preprocessing.PreprocessingTensorOps.SelectColumns(xBatch, features);
 
             // Lines 3-4: the (natural) gradient of the score at every batch row, in the unconstrained parameters.
             var gradients = Gradients(current, batch, targets);
@@ -686,17 +686,6 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
         }
 
         return pool.Take(size).ToArray();
-    }
-
-    private static Matrix<T> SelectColumns(Matrix<T> x, int[] columns)
-    {
-        var selected = new Matrix<T>(x.Rows, columns.Length);
-        for (int i = 0; i < x.Rows; i++)
-        {
-            for (int j = 0; j < columns.Length; j++) selected[i, j] = x[i, columns[j]];
-        }
-
-        return selected;
     }
 
     /// <inheritdoc/>

@@ -30,14 +30,17 @@ internal static class TreeNodes
     /// <summary>How many splits use each feature, in the order the features first appear.</summary>
     public static Dictionary<int, T> SplitCounts<T>(DecisionTreeNode<T>? root)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var counts = new Dictionary<int, T>();
+        var counts = new Dictionary<int, double>();
         foreach (int feature in SplitFeatures(root))
         {
-            counts[feature] = numOps.Add(counts.TryGetValue(feature, out var count) ? count : numOps.Zero, numOps.One);
+            counts[feature] = counts.TryGetValue(feature, out double count) ? count + 1.0 : 1.0;
         }
 
-        return counts;
+        int[] features = counts.Keys.ToArray();
+        T[] values = ConversionsHelper.FromDoubles<T>(counts.Values.ToArray());
+        var result = new Dictionary<int, T>();
+        for (int i = 0; i < features.Length; i++) result[features[i]] = values[i];
+        return result;
     }
 
     /// <summary>Whether two trees ask the same questions in the same places.</summary>
@@ -146,14 +149,21 @@ internal static class TreeNodes
     /// </summary>
     public static void WriteTo<T>(DecisionTreeNode<T> root, Vector<T> parameters, ref int position)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        foreach (var node in ParentsFirst(root))
+        var nodes = ParentsFirst(root).ToArray();
+        T[] features = ConversionsHelper.FromDoubles<T>(nodes.Select(node => (double)node.FeatureIndex).ToArray());
+        T[] kinds = ConversionsHelper.FromDoubles<T>(
+            nodes.Select(node => node.IsLeaf ? 1.0 : node.MissingGoesLeft ? 2.0 : 0.0).ToArray());
+        var block = new T[nodes.Length * 4];
+        for (int i = 0; i < nodes.Length; i++)
         {
-            parameters[position++] = numOps.FromDouble(node.FeatureIndex);
-            parameters[position++] = node.SplitValue;
-            parameters[position++] = node.Prediction;
-            parameters[position++] = numOps.FromDouble(node.IsLeaf ? 1.0 : node.MissingGoesLeft ? 2.0 : 0.0);
+            block[4 * i] = features[i];
+            block[(4 * i) + 1] = nodes[i].SplitValue;
+            block[(4 * i) + 2] = nodes[i].Prediction;
+            block[(4 * i) + 3] = kinds[i];
         }
+
+        block.AsSpan().CopyTo(parameters.AsWritableSpan().Slice(position));
+        position += block.Length;
     }
 
     /// <summary>Reads the tree <see cref="WriteTo{T}"/> wrote; its values must end before <paramref name="end"/>.</summary>

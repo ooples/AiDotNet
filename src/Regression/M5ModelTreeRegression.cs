@@ -545,19 +545,19 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     /// </remarks>
     protected override Task CalculateFeatureImportancesAsync(int featureCount)
     {
-        FeatureImportances = new Vector<T>(featureCount);
-        var pending = new Stack<(DecisionTreeNode<T>? Node, T Weight)>();
-        pending.Push((Root, NumOps.One));
+        var importances = new double[featureCount];
+        var pending = new Stack<(DecisionTreeNode<T>? Node, double Weight)>();
+        pending.Push((Root, 1.0));
         while (pending.Count > 0)
         {
             var (node, weight) = pending.Pop();
             if (node is null || node.IsLeaf) continue;
-            FeatureImportances[node.FeatureIndex] = NumOps.Add(FeatureImportances[node.FeatureIndex], weight);
-            T half = NumOps.Multiply(weight, NumOps.FromDouble(0.5));
-            pending.Push((node.Right, half));
-            pending.Push((node.Left, half));
+            importances[node.FeatureIndex] += weight;
+            pending.Push((node.Right, 0.5 * weight));
+            pending.Push((node.Left, 0.5 * weight));
         }
 
+        FeatureImportances = new Vector<T>(ConversionsHelper.FromDoubles<T>(importances));
         FeatureImportances = FeatureImportances.Divide(FeatureImportances.Sum());
         return Task.CompletedTask;
     }
@@ -614,9 +614,14 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
                 for (int c = 0; c < value.Length; c++) value[c] = (n * value[c] + k * parent.Model[c]) / (n + k);
             }
 
-            node.Prediction = NumOps.FromDouble(value[0]);
-            _leafModels.Add(new Vector<T>(value.Select(NumOps.FromDouble)));
+            StoreLeafModel(node, value);
         }
+    }
+
+    private void StoreLeafModel(DecisionTreeNode<T> leaf, double[] model)
+    {
+        leaf.Prediction = NumOps.FromDouble(model[0]);
+        _leafModels.Add(new Vector<T>(ConversionsHelper.FromDoubles<T>(model)));
     }
 
     /// <summary>

@@ -312,8 +312,8 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
             }
         }
 
-        // OneDrop: ensure at least one boosted tree is dropped
-        if (_options.OneDrop && dropped.Count == 0)
+        // OneDrop: at least one boosted tree is dropped, the paper's "binomial-plus-one". A rate of 0 turns dropout off.
+        if (_options.OneDrop && _options.DropoutRate > 0 && dropped.Count == 0)
         {
             dropped.Add(1 + _random.Next(_trees.Count - 1));
         }

@@ -549,14 +549,11 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// </remarks>
     protected override Task CalculateFeatureImportancesAsync(int featureCount)
     {
-        var importances = new T[featureCount];
-        foreach (var node in TreeNodes.ParentsFirst<T>(_root).OfType<ConditionalInferenceTreeNode<T>>())
-        {
-            if (node.IsLeaf) continue;
-            importances[node.FeatureIndex] = NumOps.Add(importances[node.FeatureIndex], NumOps.Subtract(NumOps.One, node.PValue));
-        }
-
-        FeatureImportances = new Vector<T>(importances);
+        var splits = TreeNodes.ParentsFirst<T>(_root).OfType<ConditionalInferenceTreeNode<T>>().Where(node => !node.IsLeaf).ToArray();
+        double[] pValues = ConversionsHelper.ToDoubles<T>(splits.Select(node => node.PValue).ToArray());
+        var importances = new double[featureCount];
+        for (int i = 0; i < splits.Length; i++) importances[splits[i].FeatureIndex] += 1.0 - pValues[i];
+        FeatureImportances = new Vector<T>(ConversionsHelper.FromDoubles<T>(importances));
         return Task.CompletedTask;
     }
 

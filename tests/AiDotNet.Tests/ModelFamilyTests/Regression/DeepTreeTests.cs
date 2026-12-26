@@ -40,8 +40,10 @@ public class DeepTreeTests
         var m5 = new M5ModelTreeOptions();
         Assert.Equal((int.MaxValue, 0.0, 15.0), (m5.MaxDepth, m5.PruningFactor, m5.SmoothingConstant));
 
-        // LightGBM: skip_drop = 0.5, drop_rate = 0.1.
-        Assert.Equal((0.5, 0.1), (new DARTOptions().SkipDropRate, new DARTOptions().DropoutRate));
+        // Rashmi and Gilad-Bachrach (2015), Algorithm 1: no shrinkage, no skipped rounds, at least one dropped tree.
+        // LightGBM: drop_rate = 0.1.
+        var dart = new DARTOptions();
+        Assert.Equal((1.0, 0.0, true, 0.1), (dart.LearningRate, dart.SkipDropRate, dart.OneDrop, dart.DropoutRate));
 
         // partykit: ctree_control(minsplit = 20, minbucket = 7, maxdepth = Inf, alpha = 0.05).
         var conditional = new ConditionalInferenceTreeOptions();

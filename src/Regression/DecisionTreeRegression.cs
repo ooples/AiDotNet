@@ -677,13 +677,11 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
 
     private void ImportancesFromTree(int numFeatures)
     {
-        _featureImportances = new Vector<T>([.. Enumerable.Repeat(NumOps.Zero, numFeatures)]);
-        foreach (var node in TreeNodes.ParentsFirst(Root))
-        {
-            if (node.IsLeaf) continue;
-            _featureImportances[node.FeatureIndex] = NumOps.Add(_featureImportances[node.FeatureIndex], node.NodeImportance);
-        }
-
+        var splits = TreeNodes.ParentsFirst(Root).Where(node => !node.IsLeaf).ToArray();
+        double[] gains = ConversionsHelper.ToDoubles<T>(splits.Select(node => node.NodeImportance).ToArray());
+        var totals = new double[numFeatures];
+        for (int i = 0; i < splits.Length; i++) totals[splits[i].FeatureIndex] += gains[i];
+        _featureImportances = new Vector<T>(ConversionsHelper.FromDoubles<T>(totals));
         NormalizeFeatureImportances();
         // Copy to the public property from base class so ensemble methods can access it
         FeatureImportances = _featureImportances;
