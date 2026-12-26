@@ -71,7 +71,7 @@ namespace AiDotNet.Finance.Forecasting.Transformers;
 [ResearchPaper("Crossformer: Transformer Utilizing Cross-Dimension Dependency for Multivariate Time Series Forecasting", "https://openreview.net/forum?id=vSVLM2j9eie", Year = 2023, Authors = "Yunhao Zhang, Junchi Yan")]
 [PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-4, ReferenceBatchSize = 32,
                 Schedule = LearningRateSchedulerType.MultiStep, Milestones = [2, 4, 6, 8, 10], DecayRate = 0.5,
-                ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
+                ScheduleStepMode = SchedulerStepMode.StepPerEpoch, MaxGradientNorm = 0,
                 Source = "Thinklab-SJTU/Crossformer, main_crossformer.py and utils/tools.py: Adam at an initial learning "
                         + "rate of 1e-4 with batches of 32 for 20 epochs, the rate halved after epochs 2, 4, 6, 8 and "
                         + "10 (lradj 'type1'), without gradient clipping.")]

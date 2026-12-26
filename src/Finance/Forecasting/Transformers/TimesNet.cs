@@ -71,9 +71,9 @@ namespace AiDotNet.Finance.Forecasting.Transformers;
 [ResearchPaper("TimesNet: Temporal 2D-Variation Modeling for General Time Series Analysis", "https://arxiv.org/abs/2210.02186", Year = 2023, Authors = "Haixu Wu, Tengge Hu, Yong Liu, Hang Zhou, Jianmin Wang, Mingsheng Long")]
 [PaperOptimizer(OptimizerKind.Adam, Beta1 = 0.9, Beta2 = 0.999, LearningRate = 1e-4, ReferenceBatchSize = 32,
                 Schedule = LearningRateSchedulerType.MultiStep, Milestones = [2, 3, 4, 5, 6, 7, 8, 9], DecayRate = 0.5,
-                ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
+                ScheduleStepMode = SchedulerStepMode.StepPerEpoch, MaxGradientNorm = 0,
                 Provenance = RecipeProvenance.PerDataset,
-                Source = "Wu et al. 2023, Table 7: Adam with (beta1, beta2) of (0.9, 0.999) and, for long-term forecasting, a rate of 1e-4 and batches of 32 over 10 epochs; other tasks have other rates. The official code (thuml/Time-Series-Library utils/tools.py, lradj 'type1') halves the rate from the third epoch on.")]
+                Source = "Wu et al. 2023, Table 7: Adam with (beta1, beta2) of (0.9, 0.999) and, for long-term forecasting, a rate of 1e-4 and batches of 32 over 10 epochs; other tasks have other rates. The official code (thuml/Time-Series-Library utils/tools.py, lradj 'type1') halves the rate from the third epoch on and does not clip gradients.")]
 public partial class TimesNet<T> : ForecastingModelBase<T>
 {
     #region Execution Mode

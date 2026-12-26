@@ -232,6 +232,7 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
                 InitialLearningRate = _options.LearningRate,
                 LearningRateScheduler = ReferenceSchedule(_options.LearningRate),
                 SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerEpoch,
+                EnableGradientClipping = false, // The authors do not clip (PatchTST_supervised/exp/exp_main.py).
             });
 
         InitializeLayers();
@@ -355,6 +356,7 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
                 InitialLearningRate = _options.LearningRate,
                 LearningRateScheduler = ReferenceSchedule(_options.LearningRate),
                 SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerEpoch,
+                EnableGradientClipping = false, // The authors do not clip (PatchTST_supervised/exp/exp_main.py).
             });
 
         InitializeLayers();

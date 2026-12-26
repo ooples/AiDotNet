@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using AiDotNet.Finance.Forecasting.Foundation;
 using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -51,6 +52,14 @@ public class ChronosBoltReferenceTests
         return model;
     }
 
+    // Forecast returns the levels in order, as the official pipeline does; the network itself may cross them.
+    private static double[] Sorted(string output) => Reference.Values(output)
+        .Select((value, i) => (value, i)).GroupBy(p => p.i / 3).SelectMany(step => step.Select(p => p.value).OrderBy(v => v)).ToArray();
+
+    // Predict reads [batch, context, 1]; Forecast also reads [batch, length] of another length.
+    private static Tensor<double> WithFeature(Tensor<double> series) =>
+        new(new[] { series.Shape[0], series.Shape[1], 1 }, new Vector<double>(series.ToArray()));
+
     [Fact]
     [Trait("category", "unit")]
     public void QuantilesMatchTheOfficialModel()
@@ -58,7 +67,7 @@ public class ChronosBoltReferenceTests
         using var model = Model();
         Assert.Equal(Reference.ParameterCount, model.GetParameters().Length);
 
-        var output = model.Predict(Window());
+        var output = model.Predict(WithFeature(Window()));
 
         Assert.Equal(new[] { 2, Horizon, Reference.Setting("quantiles") }, output.Shape.ToArray());
         PublishedNetworkFixture.AssertClose(Reference.Values("output"), output.ToArray(), Tolerance, "output");
@@ -75,10 +84,10 @@ public class ChronosBoltReferenceTests
         var constant = new Tensor<double>(new[] { 1, Context });
         constant.Fill(3.0);
 
-        PublishedNetworkFixture.AssertClose(Reference.Values("short_output"), model.Predict(shorter).ToArray(), Tolerance, "short");
-        PublishedNetworkFixture.AssertClose(Reference.Values("long_output"),
-            model.Predict(Reference.Tensor("history", 2, 20)).ToArray(), Tolerance, "long");
-        PublishedNetworkFixture.AssertClose(Reference.Values("constant_output"), model.Predict(constant).ToArray(), Tolerance, "constant");
+        PublishedNetworkFixture.AssertClose(Sorted("short_output"), model.Forecast(shorter, new[] { 0.25, 0.5, 0.75 }).ToArray(), Tolerance, "short");
+        PublishedNetworkFixture.AssertClose(Sorted("long_output"),
+            model.Forecast(Reference.Tensor("history", 2, 20), new[] { 0.25, 0.5, 0.75 }).ToArray(), Tolerance, "long");
+        PublishedNetworkFixture.AssertClose(Reference.Values("constant_output"), model.Predict(WithFeature(constant)).ToArray(), Tolerance, "constant");
     }
 
     [Fact]
@@ -122,13 +131,13 @@ public class ChronosBoltReferenceTests
     {
         using var model = Model();
         model.Train(Window(), Target());
-        double[] expected = model.Predict(Window()).ToArray();
+        double[] expected = model.Predict(WithFeature(Window())).ToArray();
 
         using var loaded = new ChronosBolt<double>(PublishedNetworkFixture.Architecture(Context, Horizon), Options());
         loaded.Deserialize(model.Serialize());
 
-        Assert.Equal(expected, loaded.Predict(Window()).ToArray());
-        Assert.Equal(expected, ((ChronosBolt<double>)model.Clone()).Predict(Window()).ToArray());
+        Assert.Equal(expected, loaded.Predict(WithFeature(Window())).ToArray());
+        Assert.Equal(expected, ((ChronosBolt<double>)model.Clone()).Predict(WithFeature(Window())).ToArray());
     }
 
     [Theory]
@@ -157,6 +166,6 @@ public class ChronosBoltReferenceTests
         Assert.Throws<ArgumentOutOfRangeException>(() => Model(options => options.TotalSteps = 0));
         using var model = Model();
         Assert.Throws<ArgumentException>(() => model.TrainingLoss(Window(), new Tensor<double>(new[] { 2, Horizon + 1 })));
-        Assert.Throws<ArgumentException>(() => model.Predict(new Tensor<double>(new[] { 2, Context, 2 })));
+        Assert.Throws<InputContractViolationException>(() => model.Predict(new Tensor<double>(new[] { 2, Context, 2 })));
     }
 }
