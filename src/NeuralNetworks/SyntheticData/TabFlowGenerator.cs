@@ -109,7 +109,7 @@ public partial class TabFlowGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new TabFlow generator with the specified architecture.
@@ -316,6 +316,7 @@ public partial class TabFlowGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 int endRow = Math.Min(startRow + batchSize, data.Rows);
                 TrainBatch(transformedData, startRow, endRow);
             }
+            EndFitEpoch();
         }
 
         IsFitted = true;
@@ -354,6 +355,7 @@ public partial class TabFlowGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                     int endRow = Math.Min(startRow + batchSize, data.Rows);
                     TrainBatch(transformedData, startRow, endRow);
                 }
+                EndFitEpoch();
             }
         }, ct).ConfigureAwait(false);
 

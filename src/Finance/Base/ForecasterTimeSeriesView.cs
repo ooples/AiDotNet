@@ -315,6 +315,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         var best = keepsBest ? new AiDotNet.Training.TrainedStateCopy<T>(Network) : null;
         double bestLoss = double.PositiveInfinity;
         int lastPass = 0, bestPass = 0;
+        bool trainedSinceBest = false;
         _stopsWithoutImprovement = passes is null;
         var random = RandomHelper.CreateSeededRandom(SeedOr(1));
         var order = Enumerable.Range(0, samples).ToArray();
@@ -339,6 +340,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
                     var history = Engine.TensorSlice(picked, new[] { 0, 0 }, new[] { batchSize, lookback });
                     var target = Engine.TensorSlice(picked, new[] { 0, lookback }, new[] { batchSize, horizon });
                     int[] firstTimes = new ArraySegment<int>(order, start, batchSize).ToArray();
+                    trainedSinceBest = true;
                     Network.Train(
                         Input(history, lookback, horizon, Trained, (b, t) => firstTimes[b] + t), Engine.Reshape(target, new[] { batchSize, horizon, 1 }));
                     lossSum += NumOps.ToDouble(network.GetLastLoss());
@@ -354,6 +356,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
                     bestLoss = watched;
                     bestPass = lastPass;
                     best.Capture();
+                    trainedSinceBest = false;
                 }
 
                 if (!ReportEpoch(epoch, epochs == int.MaxValue ? 0 : epochs, NumOps.FromDouble(watched))) break;
@@ -361,7 +364,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         }
         finally
         {
-            if (best is not null && bestPass > 0 && bestPass != lastPass) best.Restore();
+            if (best is not null && bestPass > 0 && trainedSinceBest) best.Restore();
             // Without a finite loss to compare, the passes that were made.
             if (startsOver && lastPass > 0) _bestPass = bestPass > 0 ? bestPass : lastPass;
             Network.SetTrainingMode(false);

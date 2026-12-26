@@ -120,7 +120,7 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new GOGGLE generator with the specified architecture.
@@ -407,6 +407,7 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                         Train(inputTensor, inputTensor);
                     }
                 }
+                EndFitEpoch();
             }
         }
         finally

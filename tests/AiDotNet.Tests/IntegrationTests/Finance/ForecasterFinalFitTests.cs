@@ -7,6 +7,7 @@ using AiDotNet;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Forecasting.Neural;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -209,6 +210,147 @@ public class ForecasterFinalFitTests
 
         Assert.Equal(16, network.Windows);
         Assert.True(result.EarlyStopTriggered);
+    }
+
+    private sealed class Recorder(Func<TrainingProgress<double>, bool> onEpoch) : ITrainingCallback<double>
+    {
+        public TrainingProgress<double>? LastEpoch { get; private set; }
+
+        public TrainingProgress<double>? End { get; private set; }
+
+        public void OnTrainBegin(TrainingProgress<double> progress)
+        {
+        }
+
+        public bool OnEpochEnd(TrainingProgress<double> progress)
+        {
+            LastEpoch = progress;
+            return onEpoch(progress);
+        }
+
+        public void OnTrainEnd(TrainingProgress<double> progress) => End = progress;
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheEndOfTraining_ReportsTheEpochsOfBothFits(bool stops)
+    {
+        var (x, y) = Windows(60);
+        var recorder = new Recorder(progress => !stops || progress.Epoch < 2);
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureTrainingCallback(recorder).ConfigureOptimizer(Optimizer(2))
+            .ConfigureModel(Network(1)).ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+
+        Assert.NotNull(recorder.End);
+        Assert.NotNull(recorder.LastEpoch);
+        Assert.Equal(2 + result.ReturnedEpoch, recorder.End.TotalEpochs);
+        Assert.Equal(recorder.LastEpoch.TotalEpochs, recorder.End.TotalEpochs);
+        Assert.Equal(recorder.LastEpoch.Epoch, recorder.End.Epoch);
+    }
+
+    /// <summary>A checkpoint of the first fit needs the optimizer of the first fit.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task AStoppedFinalFit_LeavesTheOptimizerOfTheFirstOne()
+    {
+        var (x, y) = Windows(60);
+        var optimizer = Optimizer(3);
+        int steps = 0;
+        await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureTrainingCallback(progress =>
+            {
+                if (progress.Epoch == 2) steps = optimizer.CurrentStep;
+                return progress.Epoch < 3;
+            })
+            .ConfigureOptimizer(optimizer)
+            .ConfigureModel(Network(1)).ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+
+        Assert.True(steps > 0);
+        Assert.Equal(steps, optimizer.CurrentStep);
+    }
+
+    [Fact]
+    public void TheReasonOfAnEarlyStop_CountsEpochsFromOne()
+    {
+        var optimizer = new Adam(null, new AdamOptions { UseEarlyStopping = true, EarlyStoppingPatience = 3, MaxIterations = 50 });
+        int epoch = 0;
+        while (!AiDotNet.Optimizers.OptimizerBase<double, Tensor<double>, Tensor<double>>.RecordLossAndCheckEarlyStopping(
+                   optimizer, epoch, () => 1.0))
+            Assert.True(++epoch < 50);
+        Assert.StartsWith($"early stopping at epoch {epoch + 1}:", optimizer.EarlyStopReason);
+    }
+
+    [Fact]
+    public void ACancellationWithinAnEpoch_ReturnsTheBestCompletedOne()
+    {
+        var (times, series) = Data();
+        using var stop = new CancellationTokenSource();
+        var network = new CountingNetwork(5);
+        double[]? afterFirst = null;
+        network.AfterBatch = () => { if (afterFirst is not null) stop.Cancel(); };
+        var view = Assert.IsAssignableFrom<TimeSeriesModelBase<double>>(network.AsTimeSeriesModel(
+            new TimeSeriesRegressionOptions<double> { UseEarlyStopping = true, EarlyStoppingPatience = 5 }));
+        view.TrainingEpochCallback = _ => { afterFirst ??= network.GetParameters().ToArray(); return true; };
+        using (AiDotNet.Helpers.BuildCancellation.Enter(stop.Token)) view.Train(times, series);
+
+        Assert.True(view.StoppedFromOutside);
+        Assert.NotNull(afterFirst);
+        Assert.Equal(afterFirst, network.GetParameters().ToArray());
+    }
+
+    /// <summary>A shuffled split of a series that repeats its value has the values of an ordered one, but not its rows.</summary>
+    [Fact]
+    public void AShuffledSplitOfEqualValues_IsNotTakenForTheStartOfTheSeries()
+    {
+        var times = new Matrix<double>(6, 1);
+        for (int t = 0; t < 6; t++) times[t, 0] = t;
+        var values = new Vector<double>(Enumerable.Repeat(7.0, 6).ToArray());
+
+        (Matrix<double>, Vector<double>) Part(params int[] rows)
+        {
+            var x = new Matrix<double>(rows.Length, 1);
+            for (int i = 0; i < rows.Length; i++) x[i, 0] = rows[i];
+            return (x, new Vector<double>(rows.Select(_ => 7.0).ToArray()));
+        }
+
+        int? Rows((Matrix<double>, Vector<double>) train, (Matrix<double>, Vector<double>) test)
+            => AiModelBuilder<double, Matrix<double>, Vector<double>>.RowsBeforeTest((times, values), train, test).Y?.Length;
+
+        Assert.Equal(5, Rows(Part(0, 1, 2), Part(5)));
+        Assert.Null(Rows(Part(0, 4, 2), Part(5)));
+        Assert.Null(Rows(Part(0, 1, 2), Part(3)));
+    }
+
+    /// <summary>Takes both fits itself, because it cannot be copied, and is stopped at the end of the second.</summary>
+    private sealed class Uncopyable(CancellationTokenSource stop) : ExponentialSmoothingModel<double>(new ExponentialSmoothingOptions<double>())
+    {
+        private int _fits;
+
+        public override IFullModel<double, Matrix<double>, Vector<double>> DeepCopy() => throw new NotSupportedException("no copy");
+
+        protected override void TrainCore(Matrix<double> x, Vector<double> y)
+        {
+            base.TrainCore(x, y);
+            if (++_fits < 2) return;
+            stop.Cancel();
+            TrainingCancellationToken.ThrowIfCancellationRequested();
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AModelThatCannotBeCopied_GoesBackToItsFirstFitWhenTheSecondIsStopped()
+    {
+        var (times, series) = Data();
+        using var stop = new CancellationTokenSource();
+        var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new Uncopyable(stop)).BuildAsync(times, series, stop.Token);
+
+        Assert.True(stop.IsCancellationRequested);
+        int rows = Assert.IsType<Vector<double>>(result.OptimizationResult.TrainingResult.Y).Length;
+        var first = new ExponentialSmoothingModel<double>(new ExponentialSmoothingOptions<double>());
+        first.Train(times.GetSubMatrix(0, 0, rows, 1), series.GetSubVector(0, rows));
+        AssertClose(first.Forecast(series, 6).ToArray(),
+            Assert.IsAssignableFrom<TimeSeriesModelBase<double>>(result.Model).Forecast(series, 6).ToArray(), 1e-9);
     }
 
     private static TimeSeriesRegressionOptions<double> Learning(ForecastTarget target)

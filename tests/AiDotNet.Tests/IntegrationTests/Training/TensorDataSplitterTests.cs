@@ -2,8 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.Preprocessing.DataPreparation;
+using AiDotNet.Preprocessing.DataPreparation.Splitting.ActiveLearning;
 using AiDotNet.Preprocessing.DataPreparation.Splitting.Basic;
 using AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation;
+using AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific;
+using AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized;
 using AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -72,5 +75,52 @@ public class TensorDataSplitterTests
         int[] test = Ids(split.XTest);
         Assert.Equal(6, test.Count(id => Class(id) == 0));
         Assert.Equal(2, test.Count(id => Class(id) == 1));
+    }
+
+    private static DataSplitterBase<double> ByFeatures(string kind) => kind switch
+    {
+        "covariate shift" => new CovariateShiftSplitter<double>(testSize: 0.25, shiftStrength: 1.0, randomSeed: 5),
+        "out of distribution" => new OutOfDistributionSplitter<double>(testSize: 0.25, randomSeed: 5),
+        "similarity" => new SimilarityBasedSplitter<double>(testSize: 0.25, shuffle: false),
+        _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+    };
+
+    /// <summary>A rule on the feature values selects the same samples of a tensor as of a matrix, by those values.</summary>
+    [Theory]
+    [InlineData("covariate shift")]
+    [InlineData("out of distribution")]
+    [InlineData("similarity")]
+    public void ARuleOnFeatures_ReadsTheValuesOfTensors(string kind)
+    {
+        // One sample in four points the other way; its place is no multiple of anything.
+        var x = new Tensor<double>(new[] { 8, 2 });
+        for (int i = 0; i < 8; i++)
+        {
+            x[i, 0] = i is 2 or 5 ? -10 - i : 1 + 0.01 * i;
+            x[i, 1] = i is 2 or 5 ? 1 : 0;
+        }
+
+        var ofMatrix = ByFeatures(kind).Split(x.ToMatrix());
+        var ofTensor = ByFeatures(kind).SplitTensor(x);
+        Assert.Equal(ofMatrix.TestIndices, ofTensor.TestIndices);
+        Assert.Equal(ofMatrix.TrainIndices, ofTensor.TrainIndices);
+        Assert.Equal(ofTensor.TestIndices.SelectMany(i => new[] { x[i, 0], x[i, 1] }), ofTensor.XTest.ToArray());
+
+        // Without the values every sample would look the same.
+        var blind = ByFeatures(kind).Split(new Matrix<double>(8, 2));
+        Assert.NotEqual(blind.TestIndices.OrderBy(i => i), ofTensor.TestIndices.OrderBy(i => i));
+        if (kind == "similarity") Assert.Equal(new[] { 2, 5 }, ofTensor.TestIndices.OrderBy(i => i));
+    }
+
+    [Fact]
+    public void ARuleThatDoesNotLookAtFeatures_DoesNotCopyThem()
+    {
+        Assert.False(new PoolBasedSplitter<double>().ReadsFeatureValues);
+        Assert.False(new PoolBasedSplitter<double>(strategy: PoolBasedSplitter<double>.SelectionStrategy.Stratified).ReadsFeatureValues);
+        Assert.True(new PoolBasedSplitter<double>(strategy: PoolBasedSplitter<double>.SelectionStrategy.Diverse).ReadsFeatureValues);
+        Assert.True(new SequenceSplitter<double>().ReadsFeatureValues);
+        Assert.False(new SequenceSplitter<double>().WithSequenceIds(new[] { 0, 1 }).ReadsFeatureValues);
+        Assert.False(new MultiTaskSplitter<double>(taskColumn: 0).ReadsFeatureValues);
+        Assert.True(new MultiTaskSplitter<double>(taskColumn: 0, stratifyByTask: true).ReadsFeatureValues);
     }
 }

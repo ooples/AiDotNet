@@ -250,18 +250,18 @@ public class AudioFileDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
     /// </summary>
     private T[] LoadAudioSamples(string filePath)
     {
-        byte[] bytes = File.ReadAllBytes(filePath);
+        using var file = File.OpenRead(filePath);
         return Path.GetExtension(filePath).Equals(".wav", StringComparison.OrdinalIgnoreCase)
-            ? LoadWavSamples(filePath, bytes)
-            : LoadRawSamples(bytes);
+            ? LoadWavSamples(filePath, file)
+            : LoadRawSamples(file);
     }
 
-    private T[] LoadWavSamples(string filePath, byte[] bytes)
+    private T[] LoadWavSamples(string filePath, Stream file)
     {
         AudioHelper<double>.AudioLoadResult sound;
         try
         {
-            sound = AudioHelper<double>.DecodeWav(bytes, _options.Normalize);
+            sound = AudioHelper<double>.LoadWavStart(file, _options.Normalize, FramesNeeded);
         }
         catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException or NotSupportedException)
         {
@@ -286,20 +286,26 @@ public class AudioFileDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
 
         if (sound.SampleRate != _options.SampleRate)
         {
-            // Only the part that is kept, and the samples after it that the filter of the resampler reaches.
-            double ratio = sound.SampleRate / (double)_options.SampleRate;
-            double needed = Math.Ceiling(_samplesPerFile * ratio) + 64 * Math.Ceiling(Math.Max(1.0, ratio));
-            if (mono.Length > needed) mono = mono.AsSpan(0, (int)needed).ToArray();
             mono = AudioHelper<double>.ResampleSamples(mono, sound.SampleRate, _options.SampleRate);
         }
 
         return ConversionsHelper.FromDoubles<T>(mono);
     }
 
-    // Samples without a header: signed 16-bit, little-endian, one channel.
-    private T[] LoadRawSamples(byte[] bytes)
+    // The frames of a file at this rate that are kept, and those after them that the filter of the resampler reaches.
+    private long FramesNeeded(int sampleRate)
     {
-        int frames = Math.Min(bytes.Length / 2, _samplesPerFile);
+        if (sampleRate == _options.SampleRate) return _samplesPerFile;
+        double ratio = sampleRate / (double)_options.SampleRate;
+        return (long)(Math.Ceiling(_samplesPerFile * ratio) + 64 * Math.Ceiling(Math.Max(1.0, ratio)));
+    }
+
+    // Samples without a header: signed 16-bit, little-endian, one channel.
+    private T[] LoadRawSamples(Stream file)
+    {
+        using var reader = new BinaryReader(file, System.Text.Encoding.ASCII, leaveOpen: true);
+        byte[] bytes = reader.ReadBytes((int)Math.Min(file.Length, 2L * _samplesPerFile));
+        int frames = bytes.Length / 2;
         return frames == 0
             ? Array.Empty<T>()
             : Benchmarks.AudioLoaderHelper.DecodePcmSamples<T>(bytes, 0, frames, 16, 2, _options.Normalize).ToArray();

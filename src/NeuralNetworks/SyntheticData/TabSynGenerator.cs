@@ -147,7 +147,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new TabSyn generator with the specified architecture.
@@ -431,6 +431,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                     int endRow = Math.Min(startRow + vaeBatchSize, data.Rows);
                     TrainVAEBatch(transformedData, startRow, endRow, vaeLr);
                 }
+                EndFitEpoch(trainsRowMaker: false);
             }
         }
         finally { SetTrainingMode(false); }
@@ -458,6 +459,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                     int endRow = Math.Min(startRow + diffBatchSize, data.Rows);
                     TrainDiffusionBatch(latentCodes, startRow, endRow, diffLr);
                 }
+                EndFitEpoch();
             }
         }
         finally { SetTrainingMode(false); }
@@ -507,6 +509,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                         int endRow = Math.Min(startRow + vaeBatchSize, data.Rows);
                         TrainVAEBatch(transformedData, startRow, endRow, vaeLr);
                     }
+                    EndFitEpoch(trainsRowMaker: false);
                 }
             }
             finally { SetTrainingMode(false); }
@@ -533,6 +536,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                         int endRow = Math.Min(startRow + diffBatchSize, data.Rows);
                         TrainDiffusionBatch(latentCodes, startRow, endRow, diffLr);
                     }
+                    EndFitEpoch();
                 }
             }
             finally { SetTrainingMode(false); }

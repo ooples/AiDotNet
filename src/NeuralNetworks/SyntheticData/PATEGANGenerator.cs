@@ -103,7 +103,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// The privacy spent by the last <see cref="Fit"/>, ε̂ = min_l (α(l) + log(1/δ)) / l (Algorithm 1, line 25).
@@ -362,6 +362,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 }
                 if (!budgetLeft && studentSteps == 0) break;
                 TrainGenerator(n);
+                EndFitEpoch();
                 IterationsTrained++;
             }
 

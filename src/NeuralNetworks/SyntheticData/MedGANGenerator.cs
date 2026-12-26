@@ -179,7 +179,7 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Gets the dimension r of the random prior z, which equals the embedding dimension unless
@@ -481,6 +481,7 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
             {
                 PretrainAutoencoderStep(transformedData, b, Math.Min(b + batchSize, data.Rows));
             }
+            EndFitEpoch(trainsRowMaker: false);
         }
 
         // --- Stage 2: the GAN, with the decoder still training as part of theta_(g,dec) ---
@@ -496,6 +497,7 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                 }
                 TrainGeneratorStepBatched(end - b);
             }
+            EndFitEpoch();
         }
 
         IsFitted = true;

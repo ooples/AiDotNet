@@ -2717,7 +2717,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             }
 
             EarlyStopReason =
-                $"early stopping at epoch {iteration}: the score has not improved for {threshold?.Patience ?? Options.EarlyStoppingPatience} epochs";
+                $"early stopping at epoch {iteration + 1}: the score has not improved for {threshold?.Patience ?? Options.EarlyStoppingPatience} epochs";
             return true; // Signal to stop the optimization
         }
 

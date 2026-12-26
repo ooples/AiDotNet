@@ -110,7 +110,7 @@ public partial class OCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>The discriminator's current interior time points t_1..t_{m-1}.</summary>
     internal double[] TimePointValues => _timePoints.Cast<double>().ToArray();
@@ -350,6 +350,7 @@ public partial class OCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                 // Line 9: anneal λ_G and λ_D (whose optimizer also steps the time points) by ψ every ξ epochs.
                 if (_generatorOptimizer is GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> generatorBase) generatorBase.OnEpochEnd();
                 if (_discriminatorOptimizer is GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> discriminatorBase) discriminatorBase.OnEpochEnd();
+                EndFitEpoch();
             }
         }
         finally

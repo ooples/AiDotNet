@@ -146,7 +146,7 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new instance with default architecture settings.
@@ -347,6 +347,7 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
                 var generatorTargetBatch = BuildRealBatchTensor(transformedData, batchSize);
                 TrainGeneratorStepBatched(genNoise, generatorTargetBatch);
             }
+            EndFitEpoch();
         }
 
         IsFitted = true;

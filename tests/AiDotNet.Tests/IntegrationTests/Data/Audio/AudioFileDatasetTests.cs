@@ -90,6 +90,42 @@ public sealed class AudioFileDatasetTests : IDisposable
         AssertTone(await Load(), 2e-3);
     }
 
+    [Theory]
+    [InlineData(1, 16)]
+    [InlineData(3, 32)]
+    public void OnlyTheWantedStartOfAFile_IsRead(int format, int bits)
+    {
+        WriteWav("tone.wav", 8000, (short)format, (short)bits, channels: 2);
+        byte[] bytes = File.ReadAllBytes(Path.Combine(_folder, "tone.wav"));
+        double[] whole = AiDotNet.Helpers.AudioHelper<double>.DecodeWav(bytes).Audio.ToArray();
+        using var file = new CountingStream(bytes);
+        var start = AiDotNet.Helpers.AudioHelper<double>.LoadWavStart(file, true, rate => rate / 100);
+
+        Assert.Equal(new[] { 1, 2, 80 }, start.Audio.Shape.ToArray());
+        Assert.Equal(whole.Take(80).Concat(whole.Skip(8000).Take(80)), start.Audio.ToArray());
+        Assert.InRange(file.BytesRead, 80 * 2 * bits / 8, 80 * 2 * bits / 8 + 44);
+    }
+
+    private sealed class CountingStream(byte[] bytes) : MemoryStream(bytes, writable: false)
+    {
+        public long BytesRead { get; private set; }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            int read = base.Read(buffer, offset, count);
+            BytesRead += read;
+            return read;
+        }
+    }
+
+    [Fact]
+    public async Task FloatingPointSoundOfSixteenBits_IsRefused()
+    {
+        WriteWav("tone.wav", Rate, format: 3, bits: 16);
+        var dataset = new AudioFileDataset<double>(Options());
+        Assert.Contains("32 or 64 bits", (await Assert.ThrowsAsync<InvalidDataException>(() => dataset.LoadAsync())).Message);
+    }
+
     [Fact]
     public async Task AFileWithoutAHeader_IsTakenToHaveTheRateOfTheOptions()
     {

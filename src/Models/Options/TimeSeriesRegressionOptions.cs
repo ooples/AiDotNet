@@ -121,7 +121,12 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
         set => ConfiguredTarget = value;
     }
 
-    /// <summary>The target that was set, or null when it was left to the default.</summary>
+    /// <summary>Gets or sets the target that was set, or null when it was left to the default.</summary>
+    /// <value>The value given to <see cref="Target"/>, or null.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A network's own options can state a target too. With null here that one is used; a target
+    /// set here wins, also when it is <see cref="AiDotNet.Enums.ForecastTarget.Value"/>.</para>
+    /// </remarks>
     internal AiDotNet.Enums.ForecastTarget? ConfiguredTarget { get; set; }
 
     /// <summary>

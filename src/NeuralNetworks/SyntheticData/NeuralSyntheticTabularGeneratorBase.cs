@@ -43,10 +43,26 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
     private bool _fitStopped;
 
     [Scratch]
-    private int _fitEpochsBegun;
+    private int _fitEpoch;
 
     [Scratch]
     private int _fitEpochs;
+
+    [Scratch]
+    private bool _rowMakerTrained;
+
+    private bool _canMakeRows;
+
+    /// <summary>
+    /// Whether the generator can make rows: the value behind every generator's <c>IsFitted</c>. The first epoch of a fit
+    /// clears it, so a fit that is cancelled or fails leaves no half-trained network that passes for a fitted one. A fit
+    /// that was stopped sets it only when the networks that make the rows had an epoch.
+    /// </summary>
+    private protected bool CanMakeRows
+    {
+        get => _canMakeRows;
+        set => _canMakeRows = value && (!_fitStopped || _rowMakerTrained);
+    }
 
     /// <summary>
     /// Runs <paramref name="fit"/> and reports each finished epoch (its index and the planned number) to
@@ -56,12 +72,9 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
     {
         _fitEpochEnded = epochEnded;
         _fitStopped = false;
-        _fitEpochsBegun = 0;
-        _fitEpochs = 0;
         try
         {
             fit();
-            if (!_fitStopped && _fitEpochsBegun > 0) epochEnded?.Invoke(_fitEpochsBegun - 1, _fitEpochs);
         }
         finally
         {
@@ -70,25 +83,28 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
         }
     }
 
-    /// <summary>
-    /// Called at the start of every epoch of a fit: reports the epoch before it, and is false when the fit must end here.
-    /// </summary>
+    /// <summary>Called at the start of every epoch of a fit. False when the fit must end here.</summary>
     /// <param name="epoch">The epoch that is about to start, counted from 0 over all phases of the fit.</param>
     /// <param name="epochs">The planned number of epochs of all phases.</param>
     /// <exception cref="OperationCanceledException">The token given to <c>FitAsync</c> was cancelled.</exception>
     private protected bool BeginFitEpoch(int epoch, int epochs)
     {
+        if (epoch == 0) _canMakeRows = _rowMakerTrained = false;
         BuildCancellation.ThrowIfRequested();
-        if (_fitStopped) return false;
-        if (epoch > 0 && _fitEpochEnded is { } ended && !ended(epoch - 1, epochs))
-        {
-            _fitStopped = true;
-            return false;
-        }
+        (_fitEpoch, _fitEpochs) = (epoch, epochs);
+        return !_fitStopped;
+    }
 
-        _fitEpochsBegun = epoch + 1;
-        _fitEpochs = epochs;
-        return true;
+    /// <summary>Called when the epoch that <see cref="BeginFitEpoch"/> started is complete, to report it.</summary>
+    /// <param name="trainsRowMaker">
+    /// Whether the epoch trained the networks that make the rows. False in a phase that only prepares for them, such as the
+    /// training of an autoencoder before the network that makes its codes.
+    /// </param>
+    private protected void EndFitEpoch(bool trainsRowMaker = true)
+    {
+        _rowMakerTrained |= trainsRowMaker;
+        // After the last epoch there is nothing left to stop.
+        if (_fitEpochEnded?.Invoke(_fitEpoch, _fitEpochs) == false && _fitEpoch + 1 < _fitEpochs) _fitStopped = true;
     }
 
     /// <inheritdoc />

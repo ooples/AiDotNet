@@ -170,7 +170,7 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CausalGANGenerator{T}"/> class.
@@ -432,6 +432,7 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
             }
 
             UpdateAdjacencyAugmentedLagrangian();
+            EndFitEpoch();
         }
 
         IsFitted = true;
@@ -480,6 +481,7 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
                     TrainGeneratorStepBatched(batchSize);
                 }
                 UpdateAdjacencyAugmentedLagrangian();
+                EndFitEpoch();
             }
         }, ct).ConfigureAwait(false);
 

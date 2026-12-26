@@ -53,11 +53,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// other model, so that the caller's own one is still untrained when all rows come.
     /// </summary>
     private TimeSeriesModelBase<T> ModelForFirstFit(
-        TimeSeriesModelBase<T> series, (TInput X, TOutput Y) all, TOutput trainY, TOutput? testY)
+        TimeSeriesModelBase<T> series, (TInput X, TOutput Y) all, (TInput X, TOutput Y) train, (TInput? X, TOutput? Y) test)
     {
         if (series is ForecasterTimeSeriesView<T> view)
         {
-            var (covariates, later) = RowsBeforeTest(all, trainY, testY);
+            var (covariates, later) = RowsBeforeTest(all, train, test);
             view.CompareNextFitOn(covariates, later);
             return view;
         }
@@ -89,17 +89,28 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// The series without its test rows, on which a fit of the training rows can compare its passes. Nothing when the
     /// training rows are not its beginning and the test rows not its end, as after a split of the caller's own.
     /// </summary>
-    private static (Matrix<T>? X, Vector<T>? Y) RowsBeforeTest((TInput X, TOutput Y) all, TOutput trainY, TOutput? testY)
+    /// <remarks>Both the inputs and the values are compared: a shuffled split of a series that repeats a value has the same
+    /// values in the same places, but not the same inputs.</remarks>
+    internal static (Matrix<T>? X, Vector<T>? Y) RowsBeforeTest(
+        (TInput X, TOutput Y) all, (TInput X, TOutput Y) train, (TInput? X, TOutput? Y) heldOut)
     {
-        if (all.X is not Matrix<T> x || all.Y is not Vector<T> y || trainY is not Vector<T> training) return (null, null);
+        if (all.X is not Matrix<T> x || all.Y is not Vector<T> y || train.Y is not Vector<T> training) return (null, null);
         double[] values = ArimaEstimation.ToDoubles(y);
         double[] first = ArimaEstimation.ToDoubles(training);
-        double[] test = testY is Vector<T> held ? ArimaEstimation.ToDoubles(held) : Array.Empty<double>();
+        double[] test = heldOut.Y is Vector<T> held ? ArimaEstimation.ToDoubles(held) : Array.Empty<double>();
         int end = values.Length - test.Length;
         if (end <= first.Length || !values.Take(first.Length).SequenceEqual(first) || !values.Skip(end).SequenceEqual(test))
             return (null, null);
-        return (x.Rows == y.Length ? x.GetSubMatrix(0, 0, end, x.Columns) : x, y.GetSubVector(0, end));
+        if (x.Rows != y.Length) return (x, y.GetSubVector(0, end));
+        if (!AreRowsOf(x, 0, first.Length, train.X) || (test.Length > 0 && !AreRowsOf(x, end, test.Length, heldOut.X)))
+            return (null, null);
+        return (x.GetSubMatrix(0, 0, end, x.Columns), y.GetSubVector(0, end));
     }
+
+    private static bool AreRowsOf(Matrix<T> all, int start, int count, TInput? part)
+        => part is Matrix<T> rows && rows.Rows == count && rows.Columns == all.Columns
+            && Tensor<T>.FromMatrix(rows).ToArray().SequenceEqual(
+                Tensor<T>.FromMatrix(all.GetSubMatrix(start, 0, count, all.Columns)).ToArray());
 
     /// <summary>
     /// Trains <paramref name="series"/> from scratch on all rows. When something stops that, the result of the first fit,
@@ -128,10 +139,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         if (series is not IFullModel<T, TInput, TOutput> trainee) return first;
         ModelStateCopy? firstFit = null;
-        if (view is not null)
+        // A copy took the first fit, except for a view and for a model that could not be copied.
+        if (ReferenceEquals(series, first))
         {
-            firstFit = new ModelStateCopy(trainee);
-            firstFit.Capture();
+            try
+            {
+                firstFit = new ModelStateCopy(trainee);
+                firstFit.Capture();
+            }
+            catch (Exception ex) when (ex is NotSupportedException or NotImplementedException or InvalidOperationException)
+            {
+                _trainingNotices.Add($"{OnlyTrainingRows}its first fit could not be kept ({ex.Message}).");
+                view?.KeepFit();
+                return first;
+            }
         }
 
         int? passes = view?.BestPass;
@@ -243,6 +264,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         var firstFit = new ModelStateCopy(model);
         firstFit.Capture();
+        byte[]? firstOptimizer = OptimizerState(trainer);
         fit.Untrained.Restore();
         trainer.Reset();
         epochBridge?.StartFinalFit(passes);
@@ -283,5 +305,22 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         firstFit.Restore();
         first.BestSolution = model;
+        // A checkpoint pairs the network with the optimizer that trained it.
+        if (firstOptimizer is null) return;
+        using (ModelPersistenceGuard.InternalOperation()) trainer.Deserialize(firstOptimizer);
+    }
+
+    // Null for an optimizer that cannot be saved, which then has no checkpoint either.
+    private static byte[]? OptimizerState(GradientBasedOptimizerBase<T, TInput, TOutput> optimizer)
+    {
+        try
+        {
+            using (ModelPersistenceGuard.InternalOperation()) return optimizer.Serialize();
+        }
+        catch (NotSupportedException ex)
+        {
+            Trace.TraceInformation($"[AiDotNet] The state of {ModelName(optimizer)} could not be kept: {ex.Message}");
+            return null;
+        }
     }
 }

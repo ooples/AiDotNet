@@ -122,7 +122,7 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new TabLLM-Gen generator with the specified architecture.
@@ -350,6 +350,7 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
                     Array.Copy(order, start, batchRows, 0, count);
                     TrainBatch(tokenized, batchRows, layers);
                 }
+                EndFitEpoch();
             }
         }
         finally

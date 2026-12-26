@@ -135,7 +135,7 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new TabTransformer-Gen generator with the specified architecture.
@@ -358,6 +358,7 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
                     Train(inputTensor, targetTensor);
                 }
             }
+            EndFitEpoch();
         }
 
         IsFitted = true;

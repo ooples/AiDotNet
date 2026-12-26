@@ -154,7 +154,7 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new TimeGAN generator with the specified architecture.
@@ -412,6 +412,7 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 int end = Math.Min(b + batchSize, sequences.Count);
                 TrainEmbeddingStepBatched(sequences, b, end);
             }
+            EndFitEpoch(trainsRowMaker: false);
         }
 
         // Phase 2: supervisor learns next-step prediction in latent space.
@@ -423,6 +424,7 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 int end = Math.Min(b + batchSize, sequences.Count);
                 TrainSupervisedStepBatched(sequences, b, end);
             }
+            EndFitEpoch(trainsRowMaker: false);
         }
 
         // Phase 3: joint adversarial training. Per Yoon 2019 §3.3 schedule:
@@ -437,6 +439,7 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 TrainGeneratorStepBatched(sequences, b, end);
                 TrainEmbeddingStepBatched(sequences, b, end);
             }
+            EndFitEpoch();
         }
 
         IsFitted = true;

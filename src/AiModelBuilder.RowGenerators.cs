@@ -38,6 +38,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             epochBridge is null
                 ? null
                 : (epoch, epochs) => epochBridge.OnEpochWithoutLoss(epoch, epochs, "A generator of rows reports no loss."));
+        if (!generator.IsFitted)
+        {
+            _trainingNotices.Add(
+                $"The training of {ModelName(generator)} was stopped before the networks that make its rows had learned "
+                + "anything, so it makes no rows. Let it train longer.");
+        }
     }
 
     /// <summary>What the generator's options say the columns hold. A wrong guess would make half categories.</summary>

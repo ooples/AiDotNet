@@ -170,7 +170,7 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new CopulaGAN generator with the specified architecture.
@@ -495,6 +495,7 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
                 }
                 TrainGeneratorStepBatched(transformedData, numPacks);
             }
+            EndFitEpoch();
         }
 
         IsFitted = true;
@@ -559,6 +560,7 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
                     }
                     TrainGeneratorStepBatched(transformedData, numPacks);
                 }
+                EndFitEpoch();
             }
         }, ct).ConfigureAwait(false);
 

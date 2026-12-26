@@ -48,6 +48,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         /// </summary>
         public int EpochsObserved { get; private set; }
 
+        /// <summary>The planned number of epochs the callbacks were last told, both fits of a forecaster included.</summary>
+        public int PlannedEpochs { get; private set; }
+
         /// <summary>Loss reported for the last epoch observed.</summary>
         public T LastLoss { get; private set; }
 
@@ -71,6 +74,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _monitorSessionId = monitorSessionId;
             _cancellationToken = cancellationToken;
             _totalEpochs = totalEpochs;
+            PlannedEpochs = totalEpochs;
             _start = DateTime.UtcNow;
             LastLoss = zeroLoss;
         }
@@ -167,6 +171,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             LastLoss = epochLoss;
             EpochsObserved++;
             int effectiveTotal = totalEpochs > 0 ? totalEpochs : _totalEpochs;
+            PlannedEpochs = effectiveTotal;
             bool shouldContinue = _owner.InvokeTrainingEpoch(
                 epoch, effectiveTotal, epochLoss, _monitorSessionId, Elapsed, _cancellationToken, out var reason,
                 extraMetrics: extraMetrics, noLossReason: noLossReason);
@@ -7543,7 +7548,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 var allSeriesRows = ownSeries is null ? null : RowsForFinalFit(model, preparedX, preparedY, directX);
                 var firstFitTime = System.Diagnostics.Stopwatch.StartNew();
                 if (ownSeries is not null && allSeriesRows is { } seriesRows
-                    && ModelForFirstFit(ownSeries, seriesRows, directY, yTest) is IFullModel<T, TInput, TOutput> firstFitModel)
+                    && ModelForFirstFit(ownSeries, seriesRows, (directX, directY), (XTest, yTest)) is IFullModel<T, TInput, TOutput> firstFitModel)
                 {
                     model = firstFitModel;
                 }
@@ -7927,7 +7932,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 if (epochBridge is not null)
                 {
                     InvokeTrainingCallbacksEnd(
-                        epochBridge.LastEpoch, totalPlannedEpochs, epochBridge.LastLoss, epochBridge.Elapsed, epochBridge.NoLossReason);
+                        epochBridge.LastEpoch, epochBridge.PlannedEpochs, epochBridge.LastLoss, epochBridge.Elapsed, epochBridge.NoLossReason);
                 }
                 trainEndCallbacksCompleted = true;
             }

@@ -140,7 +140,7 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new AutoDiff-Tab generator with the specified architecture.
@@ -484,6 +484,7 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
                     int end = Math.Min(b + batchSize, data.Rows);
                     TrainBatch(transformedData, b, end, lr);
                 }
+                EndFitEpoch();
             }
         }
         finally { SetTrainingMode(false); }
@@ -532,6 +533,7 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
                         int end = Math.Min(b + batchSize, data.Rows);
                         TrainBatch(transformedData, b, end, lr);
                     }
+                    EndFitEpoch();
                 }
             }
             finally { SetTrainingMode(false); }

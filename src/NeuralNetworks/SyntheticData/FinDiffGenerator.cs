@@ -128,7 +128,7 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new FinDiff generator with the specified architecture.
@@ -293,6 +293,7 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 int end = Math.Min(b + batchSize, data.Rows);
                 TrainBatch(transformedData, b, end);
             }
+            EndFitEpoch();
         }
 
         IsFitted = true;
@@ -331,6 +332,7 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                     int end = Math.Min(b + batchSize, data.Rows);
                     TrainBatch(transformedData, b, end);
                 }
+                EndFitEpoch();
             }
         }, ct).ConfigureAwait(false);
 

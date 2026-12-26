@@ -154,7 +154,7 @@ public partial class CTABGANPlusGenerator<T> : NeuralSyntheticTabularGeneratorBa
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new CTAB-GAN+ generator with the specified architecture.
@@ -446,6 +446,7 @@ public partial class CTABGANPlusGenerator<T> : NeuralSyntheticTabularGeneratorBa
 
                 TrainNativeBatch(transformedData, numPacks, critic: false);
             }
+            EndFitEpoch();
         }
 
         IsFitted = true;
@@ -497,6 +498,7 @@ public partial class CTABGANPlusGenerator<T> : NeuralSyntheticTabularGeneratorBa
                         TrainNativeBatch(transformedData, numPacks, critic: true);
                     TrainNativeBatch(transformedData, numPacks, critic: false);
                 }
+                EndFitEpoch();
             }
         }, ct).ConfigureAwait(false);
 

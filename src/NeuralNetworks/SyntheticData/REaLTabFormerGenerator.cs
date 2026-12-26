@@ -132,7 +132,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new REaLTabFormer generator with the specified architecture.
@@ -443,6 +443,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
 
                     TrainBatch(batch, count, layers);
                 }
+                EndFitEpoch();
             }
         }
         finally

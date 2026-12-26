@@ -149,7 +149,7 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new MisGAN generator with the specified architecture.
@@ -425,6 +425,7 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                     SetTrainingMode(false);
                 }
             }
+            EndFitEpoch();
         }
 
         IsFitted = true;
@@ -446,7 +447,7 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     /// <inheritdoc />
     public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
     {
-        if (_transformer is null)
+        if (!IsFitted || _transformer is null)
         {
             throw new InvalidOperationException("Generator is not fitted. Call Fit() first.");
         }

@@ -1075,7 +1075,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
             else if (++_epochsWithoutImprovement >= Options.EarlyStoppingPatience)
             {
                 stopReason ??=
-                    $"early stopping at epoch {epoch}: no improvement greater than " +
+                    $"early stopping at epoch {epoch + 1}: no improvement greater than " +
                     $"{Options.EarlyStoppingMinDelta} for {Options.EarlyStoppingPatience} epochs";
             }
         }
