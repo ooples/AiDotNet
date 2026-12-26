@@ -2,6 +2,7 @@ using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.NeuralNetworks.Options;
 
 namespace AiDotNet.NeuralNetworks;
@@ -51,9 +52,16 @@ namespace AiDotNet.NeuralNetworks;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale", "https://arxiv.org/abs/2010.11929", Year = 2021, Authors = "Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov, Dirk Weissenborn, Xiaohua Zhai, Thomas Unterthiner, Mostafa Dehghani, Matthias Minderer, Georg Heigold, Sylvain Gelly, Jakob Uszkoreit, Neil Houlsby")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 3e-3, Beta1 = 0.9, Beta2 = 0.999, WeightDecay = 0.3, ReferenceBatchSize = 4096,
+                WarmupSteps = 10000, Schedule = LearningRateSchedulerType.CosineAnnealing, MaxGradientNorm = 1.0,
+                Source = "Dosovitskiy et al. 2021, Sec. 4.1 and Appendix B.1, Table 3 (ViT-B/16 trained on ImageNet): Adam with β1 0.9 and β2 0.999, batch size 4096, base learning rate 3e-3 with a linear warmup of 10k steps and cosine decay, weight decay 0.3, dropout 0.1, gradient clipping at global norm 1. The weight decay is decoupled in the authors' code (AdamW).")]
 public partial class VisionTransformer<T> : ImageClassifierModelLayoutBase<T>
 {
     private readonly VisionTransformerOptions _options;
+
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
+
+    private readonly Random _dropoutRandom;
 
     /// <summary>
     /// The size of each square patch.
@@ -220,6 +228,10 @@ public partial class VisionTransformer<T> : ImageClassifierModelLayoutBase<T>
         _options = options;
         Options = _options;
 
+        _optimizer = PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? throw new InvalidOperationException("VisionTransformer declares its paper recipe.");
+        _dropoutRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
+
         _imageHeight = _options.ImageHeight;
         _imageWidth = _options.ImageWidth;
         _channels = _options.InputChannels;
@@ -315,43 +327,132 @@ public partial class VisionTransformer<T> : ImageClassifierModelLayoutBase<T>
         else
         {
             Layers.AddRange(LayerHelper<T>.CreateVisionTransformerLayers(
-                _imageHeight, _imageWidth, _channels, _patchSize,
-                _hiddenDim, _numLayers, _numHeads, _mlpDim, _numClasses));
+                _patchSize, _hiddenDim, _numLayers, _numHeads, _mlpDim, _numClasses, _options.DropoutRate));
+            InitializeLikeReference(Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
         }
 
         // Last layer is the classification head
         _classificationHead = (DenseLayer<T>)Layers[^1];
         _headEmitsProbabilities = HeadEmitsProbabilities(_classificationHead);
 
-        InitializeClassificationToken();
-        InitializePositionalEmbeddings();
+        // The class token starts at zero, the positions at N(0, 0.02²) (the authors' code and torchvision).
+        _clsToken.AsWritableSpan().Clear();
+        TextToSpeech.CodecBased.TorchParameters.Gaussian<T>(
+                Tensors.Helpers.RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 2), _positionalEmbeddings.Length, 0.02)
+            .AsSpan().CopyTo(_positionalEmbeddings.AsWritableSpan());
     }
 
     /// <summary>
-    /// Initializes the classification token with random values.
+    /// torchvision's initialization: the patch projection truncated N(0, 1 / fan-in), the MLPs Xavier uniform with biases
+    /// N(0, 1e-6²), the head zero. The attention has PyTorch's default, which the layer draws itself.
     /// </summary>
-    private void InitializeClassificationToken()
+    private void InitializeLikeReference(Random random)
     {
-        T scale = NumOps.Sqrt(NumOps.FromDouble(1.0 / _hiddenDim));
-        for (int i = 0; i < _hiddenDim; i++)
+        int inputs = _channels * _patchSize * _patchSize;
+        double std = Math.Sqrt(1.0 / inputs);
+        var patch = new double[(inputs + 1) * _hiddenDim];
+        for (int i = 0; i < inputs * _hiddenDim; i++)
         {
-            _clsToken[i] = NumOps.Multiply(NumOps.FromDouble(Random.NextDouble() - 0.5), scale);
+            // torch truncates at ±2, which is far outside this distribution.
+            patch[i] = std * Gaussian();
+        }
+        SetParameters((LayerBase<T>)Layers[0], patch);
+        foreach (var block in Layers.OfType<TransformerEncoderBlock<T>>())
+        {
+            Mlp(block.FfnUpLayer, _hiddenDim, _mlpDim);
+            Mlp(block.FfnDownLayer, _mlpDim, _hiddenDim);
+        }
+        TextToSpeech.CodecBased.TorchParameters.Linear(Engine, (DenseLayer<T>)Layers[^1], _hiddenDim, _numClasses,
+            new double[_hiddenDim * _numClasses], new double[_numClasses]);
+
+        double Gaussian() => Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
+        void Mlp(LayerBase<T> layer, int from, int to)
+        {
+            double bound = Math.Sqrt(6.0 / (from + to));
+            TextToSpeech.CodecBased.TorchParameters.Linear(Engine, (DenseLayer<T>)layer, from, to,
+                () => bound * (2.0 * random.NextDouble() - 1.0), () => 1e-6 * Gaussian());
         }
     }
 
-    /// <summary>
-    /// Initializes the positional embeddings with random values.
-    /// </summary>
-    private void InitializePositionalEmbeddings()
+    private static void SetParameters(LayerBase<T> layer, double[] values)
     {
-        T scale = NumOps.Sqrt(NumOps.FromDouble(1.0 / _hiddenDim));
-        for (int i = 0; i < _positionalEmbeddings.Shape[0]; i++)
+        var parameters = new Vector<T>(values.Length);
+        ConversionsHelper.FromDoubles<T>(values, parameters.AsWritableSpan());
+        layer.SetParameters(parameters);
+    }
+
+    /// <summary>
+    /// Loads a torchvision VisionTransformer state dict (<c>class_token</c>, <c>conv_proj</c>, <c>encoder</c> and
+    /// <c>heads.head</c>). The bias of its key projections cancels in the softmax and is not read.
+    /// </summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
+    {
+        int d = _hiddenDim, inputs = _channels * _patchSize * _patchSize;
+        Write(_clsToken, source.Read("class_token", new[] { 1, 1, d }));
+        Write(_positionalEmbeddings, source.Read("encoder.pos_embedding", new[] { 1, _numPatches + 1, d }));
+
+        // [width, channels, patch, patch] there, [channels * patch * patch, width] and then the bias here.
+        var kernel = source.Read("conv_proj.weight", new[] { d, _channels, _patchSize, _patchSize });
+        var patch = new double[(inputs + 1) * d];
+        for (int o = 0; o < d; o++)
+            for (int i = 0; i < inputs; i++) patch[i * d + o] = kernel[o * inputs + i];
+        source.Read("conv_proj.bias", new[] { d }).CopyTo(patch, inputs * d);
+        SetParameters((LayerBase<T>)Layers[0], patch);
+
+        int index = 0;
+        foreach (var block in Layers.OfType<TransformerEncoderBlock<T>>())
         {
-            for (int j = 0; j < _positionalEmbeddings.Shape[1]; j++)
-            {
-                _positionalEmbeddings[i, j] = NumOps.Multiply(NumOps.FromDouble(Random.NextDouble() - 0.5), scale);
-            }
+            string prefix = $"encoder.layers.encoder_layer_{index++}.";
+            Norm(block.Norm1Layer, prefix + "ln_1");
+            Norm(block.Norm2Layer, prefix + "ln_2");
+            var attention = (MultiHeadAttentionLayer<T>)block.AttentionLayer;
+            var projections = source.Read(prefix + "self_attention.in_proj_weight", new[] { 3 * d, d });
+            var biases = source.Read(prefix + "self_attention.in_proj_bias", new[] { 3 * d });
+            Write(attention.GetQueryWeights(), Transposed(projections, 0));
+            Write(attention.GetKeyWeights(), Transposed(projections, 1));
+            Write(attention.GetValueWeights(), Transposed(projections, 2));
+            Write(attention.GetQueryBias(), biases.Take(d).ToArray());
+            Write(attention.GetValueBias(), biases.Skip(2 * d).ToArray());
+            Write(attention.GetOutputWeights(), Transposed(source.Read(prefix + "self_attention.out_proj.weight", new[] { d, d }), 0));
+            Write(attention.GetOutputBias(), source.Read(prefix + "self_attention.out_proj.bias", new[] { d }));
+            Linear(block.FfnUpLayer, d, _mlpDim, prefix + "mlp.0");
+            Linear(block.FfnDownLayer, _mlpDim, d, prefix + "mlp.3");
         }
+        Norm((LayerBase<T>)Layers[^2], "encoder.ln");
+        Linear((LayerBase<T>)Layers[^1], d, _numClasses, "heads.head");
+
+        void Linear(LayerBase<T> layer, int from, int to, string name) => TextToSpeech.CodecBased.TorchParameters.Linear(
+            Engine, (DenseLayer<T>)layer, from, to, source, name + ".weight", name + ".bias");
+        void Norm(LayerBase<T> layer, string name) => SetParameters(layer,
+            source.Read(name + ".weight", new[] { d }).Concat(source.Read(name + ".bias", new[] { d })).ToArray());
+        double[] Transposed(double[] weight, int part)
+        {
+            var result = new double[d * d];
+            for (int o = 0; o < d; o++)
+                for (int i = 0; i < d; i++) result[i * d + o] = weight[(part * d + o) * d + i];
+            return result;
+        }
+        void Write(Tensor<T>? target, double[] values)
+        {
+            if (target is null || target.Length != values.Length)
+                throw new InvalidOperationException("Weights can only be loaded into the generated Vision Transformer layers.");
+            ConversionsHelper.FromDoubles<T>(values, target.AsWritableSpan());
+            target.IncrementVersion();
+            Engine.InvalidatePersistentTensor(target);
+        }
+    }
+
+    // Layout 1 has the paper's attention biases, exact GELU and layer-norm ε. Earlier files would give other answers.
+    private const string LayoutEntry = "VisionTransformer.$layers";
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        if (Architecture.Layers is { Count: > 0 }) return;
+        state.DeclareLayoutVersion(LayoutEntry, 1, _ => { });
+        state.RefuseLayoutsBelow(LayoutEntry, 1, _ => SavedModelFormat.EarlierVersion(GetType(),
+            "Its attention had no query and value biases, and its GELU and layer normalization differed from the published network.").Message);
     }
 
     /// <summary>
@@ -485,6 +586,10 @@ public partial class VisionTransformer<T> : ImageClassifierModelLayoutBase<T>
         //    constant.
         var posEmbedding = Engine.Reshape(_positionalEmbeddings, new[] { 1, _numPatches + 1, _hiddenDim });
         var withPos = Engine.TensorAdd(sequence, posEmbedding);
+
+        // Dropout directly after adding the positions (Appendix B.1).
+        if (IsTrainingMode && !_options.FreezeBackbone && _options.DropoutRate > 0 && Architecture.Layers is not { Count: > 0 })
+            withPos = TextToSpeech.CodecBased.T5Seq2Seq<T>.Dropout(Engine, withPos, _options.DropoutRate, _dropoutRandom);
 
         // 5. Transformer encoder stack (Layers[1..count-2]) — each block is
         //    tape-aware via its own Forward.
