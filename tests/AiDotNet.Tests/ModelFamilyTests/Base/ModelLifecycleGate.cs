@@ -315,7 +315,8 @@ internal static class ModelLifecycleGate
         {
             if (expected[i].Equals(actual[i])) continue;
             double gap = Math.Abs(expected[i] - actual[i]);
-            if (gap <= tolerance * Math.Max(1.0, Math.Abs(expected[i]))) continue;
+            // An infinite answer allows an infinite gap, whatever the other answer is.
+            if (!double.IsInfinity(gap) && gap <= tolerance * Math.Max(1.0, Math.Abs(expected[i]))) continue;
             count++;
             if (double.IsNaN(gap)) gap = double.PositiveInfinity;
             if (gap <= largest) continue;

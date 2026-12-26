@@ -79,9 +79,9 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
 
             var baseline = ElementWiseAnalyzer.LoadBaseline(start.Options, BaselineFile, start.CancellationToken);
             var found = new ConcurrentBag<(string Key, Diagnostic Diagnostic)>();
-            start.RegisterSyntaxTreeAction(tree =>
+            start.RegisterSemanticModelAction(tree =>
             {
-                foreach (var hit in Find(tree.Tree.GetRoot(tree.CancellationToken)))
+                foreach (var hit in Find(tree.SemanticModel.SyntaxTree.GetRoot(tree.CancellationToken), tree.SemanticModel))
                     found.Add((hit.Member, Diagnostic.Create(TestJustifiedDefault, hit.Location, hit.Member, hit.Reference)));
             });
 
@@ -106,7 +106,7 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
     }
 
     /// <summary>Every place in a file where a default is set beside a comment that names a test, once per place.</summary>
-    private static IEnumerable<(string Member, Location Location, string Reference)> Find(SyntaxNode root)
+    private static IEnumerable<(string Member, Location Location, string Reference)> Find(SyntaxNode root, SemanticModel model)
     {
         var reported = new HashSet<SyntaxNode>();
         foreach (var trivia in root.DescendantTrivia())
@@ -115,7 +115,7 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
             var match = TestReference.Match(trivia.ToFullString());
             if (!match.Success) continue;
             var target = Target(trivia);
-            if (target is null || !SetsDefault(target) && !IntroducesSettings(trivia, target) || IsForTestsOrHasASource(target) || !reported.Add(target)) continue;
+            if (target is null || !SetsDefault(target, model) && !IntroducesSettings(trivia, target) || IsForTestsOrHasASource(target) || !reported.Add(target)) continue;
             yield return (MemberName(target), trivia.GetLocation(), match.Value);
         }
     }
@@ -173,7 +173,7 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
         => target is ConstructorDeclarationSyntax constructor && trivia.Token == constructor.GetFirstToken()
             && trivia.Kind() is SyntaxKind.SingleLineCommentTrivia or SyntaxKind.MultiLineCommentTrivia && BuildsSettings(constructor);
 
-    private static bool SetsDefault(SyntaxNode target)
+    private static bool SetsDefault(SyntaxNode target, SemanticModel model)
     {
         switch (target)
         {
@@ -195,9 +195,9 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
                     || BuildsSettings(assignment.Right);
             case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax set } statement:
                 return BuildsSettings(set.Right)
-                    || StatesAValue(set.Right) && statement.FirstAncestorOrSelf<ConstructorDeclarationSyntax>() is not null;
+                    || StatesAValue(set.Right, model) && statement.FirstAncestorOrSelf<ConstructorDeclarationSyntax>() is not null;
             case LocalDeclarationStatementSyntax { IsConst: true } constant:
-                return constant.Declaration.Variables.Any(v => v.Initializer is { } value && StatesAValue(value.Value));
+                return constant.Declaration.Variables.Any(v => v.Initializer is { } value && StatesAValue(value.Value, model));
             case LocalDeclarationStatementSyntax or ReturnStatementSyntax or IfStatementSyntax or ArgumentSyntax
                 or ConstructorInitializerSyntax or ExpressionStatementSyntax:
                 return BuildsSettings(target);
@@ -211,14 +211,12 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
 
     /// <summary>
     /// A value written out in a statement: a number, text, a truth value or a named constant such as
-    /// <c>OptimizerKind.Sgd</c>. Null resets a field, and <c>options.Rate</c> copies a value that is set elsewhere.
+    /// <c>OptimizerKind.Sgd</c>. Null resets a field, and <c>options.Rate</c> or <c>Settings.Rate</c> copies a value that is set elsewhere.
     /// </summary>
-    private static bool StatesAValue(ExpressionSyntax value) => value switch
+    private static bool StatesAValue(ExpressionSyntax value, SemanticModel model) => value switch
     {
         LiteralExpressionSyntax literal => !literal.IsKind(SyntaxKind.NullLiteralExpression),
-        MemberAccessExpressionSyntax member => member.DescendantNodes().OfType<SimpleNameSyntax>().First().Identifier.ValueText is var first
-            && first.Length > 0 && char.IsUpper(first[0]) && !first.EndsWith("Options", StringComparison.Ordinal)
-            && member.DescendantNodes().All(node => node is SimpleNameSyntax or MemberAccessExpressionSyntax),
+        MemberAccessExpressionSyntax member => model.GetSymbolInfo(member).Symbol is IFieldSymbol { IsConst: true } or IFieldSymbol { IsStatic: true, IsReadOnly: true },
         _ => IsNumber(value),
     };
 

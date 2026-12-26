@@ -552,14 +552,14 @@ public partial class Pheme<T> : TtsModelBase<T>, ITtsModel<T>
     {
         if (_suppliedOptimizer is not null)
             return _suppliedOptimizer;
-        return StageOptimizerFor(CurrentStage, (_options.LearningRate, _options.WeightDecay, _options.TextWarmupSteps, _options.TextTrainingSteps,
-            _options.AcousticWarmupSteps, _options.AcousticTrainingSteps), () =>
+        var o = _options;
+        bool text = CurrentStage == PhemeTrainingStage.TextToSemantic;
+        int warmup = text ? o.TextWarmupSteps : o.AcousticWarmupSteps;
+        int total = text ? o.TextTrainingSteps : o.AcousticTrainingSteps;
+        double peak = o.LearningRate, decay = text ? 0.0 : o.WeightDecay;
+        // This stage's settings only: changing the other stage's must not cost this one its moments.
+        return StageOptimizerFor(CurrentStage, (peak, decay, warmup, total), () =>
         {
-            var o = _options;
-            bool text = CurrentStage == PhemeTrainingStage.TextToSemantic;
-            int warmup = text ? o.TextWarmupSteps : o.AcousticWarmupSteps;
-            int total = text ? o.TextTrainingSteps : o.AcousticTrainingSteps;
-            double peak = o.LearningRate;
             var schedule = new LambdaLRScheduler(peak, step =>
             {
                 if (step < warmup) return (double)step / Math.Max(1, warmup);
@@ -571,7 +571,7 @@ public partial class Pheme<T> : TtsModelBase<T>, ITtsModel<T>
                 Beta1 = 0.9,
                 Beta2 = 0.98,
                 Epsilon = 1e-8,
-                WeightDecay = text ? 0.0 : o.WeightDecay,
+                WeightDecay = decay,
                 EnableGradientClipping = text,
                 MaxGradientNorm = 1.0,
                 SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerBatch,
