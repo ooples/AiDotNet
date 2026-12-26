@@ -119,26 +119,65 @@ public partial class FinancialDQNAgent<T> : TradingAgentBase<T>, IGradientComput
     }
 
     public FinancialDQNAgent(NeuralNetworkArchitecture<T> architecture, TradingAgentOptions<T> options)
-        : base(options)
+        : base(WithDefaultLoss(options))
     {
         _options = options;
         _architecture = architecture;
 
         EnsureDqnLayers(architecture, options);
 
-        // The network's default optimizer (Adam with AMSGrad) at the options' rate instead of the network's own.
+        // Mnih et al. 2015, Extended Data Table 1: centered RMSProp, decay 0.95 for both running averages, 0.01 under
+        // the square root, no momentum on the normalized step and no norm clipping. DQNAgent uses the same.
         _qNetwork = new NeuralNetwork<T>(architecture,
-            new AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(null, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                UseAMSGrad = true,
-                InitialLearningRate = NumOps.ToDouble(options.LearningRate),
-            }),
+            new AiDotNet.Optimizers.RootMeanSquarePropagationOptimizer<T, Tensor<T>, Tensor<T>>(null,
+                new RootMeanSquarePropagationOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                {
+                    InitialLearningRate = NumOps.ToDouble(options.LearningRate),
+                    UseAdaptiveLearningRate = false,
+                    InitialMomentum = 0.0,
+                    UseAdaptiveMomentum = false,
+                    Decay = 0.95,
+                    Epsilon = 0.01,
+                    Centered = true,
+                    EpsilonInsideRoot = true,
+                    EnableGradientClipping = false,
+                }),
             TradingOptions.LossFunction ?? new MeanSquaredErrorLoss<T>());
         _targetNetwork = new NeuralNetwork<T>(architecture.CloneForModelConstruction(), lossFunction: TradingOptions.LossFunction ?? new MeanSquaredErrorLoss<T>());
         Networks.Add(_qNetwork);
         Networks.Add(_targetNetwork);
         ReplayBuffer = new UniformReplayBuffer<T, Vector<T>, Vector<T>>(options.ReplayBufferSize, options.Seed, sampleWithReplacement: true);
         UpdateTargetNetwork();
+    }
+
+    // The Huber loss with its bend at 1 unless the caller chose a loss: Mnih et al. 2015 clip the TD error to [-1, 1],
+    // which gives the same gradient. Set before the base constructor falls back to squared error.
+    private static TradingAgentOptions<T> WithDefaultLoss(TradingAgentOptions<T> options)
+    {
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        options.LossFunction ??= new HuberLoss<T>();
+        return options;
+    }
+
+    // The shared TrainOnTakenActions step with the loss summed over the batch. Row i of the packed target is
+    // [one-hot(a_i), y_i], which a compiled step binds afresh on every update.
+    private T TrainOnSummedLoss(Tensor<T> states, IReadOnlyList<int> takenActions, Vector<T> tdTargets, int actionCount)
+    {
+        int n = tdTargets.Length;
+        var packed = AiDotNetEngine.Current.TensorConcatenate(new[]
+        {
+            TakenActionMask(takenActions, actionCount),
+            Tensor<T>.FromVector(tdTargets, new[] { n, 1 }),
+        }, 1);
+        var loss = TradingOptions.LossFunction ?? new HuberLoss<T>();
+        var network = (NeuralNetworkBase<T>)_qNetwork;
+        return network.TrainCustomTapeStep(states, packed, network.ForwardForTraining, (q, data) =>
+        {
+            var engine = AiDotNetEngine.Current;
+            var taken = engine.TensorSlice(data, new[] { 0, 0 }, new[] { n, actionCount });
+            var target = engine.Reshape(engine.TensorSlice(data, new[] { 0, actionCount }, new[] { n, 1 }), new[] { n });
+            return engine.TensorMultiplyScalar(loss.ComputeTapeLoss(TakenActionValues(q, taken), target), NumOps.FromDouble(n));
+        });
     }
 
     /// <summary>
@@ -391,14 +430,11 @@ public partial class FinancialDQNAgent<T> : TradingAgentBase<T>, IGradientComput
             batch.Select(exp => exp.Done).ToArray(),
             actionRows,
             gamma);
-        // One minibatch step on the loss of Q(s, a) for the action taken, averaged over the batch (Mnih et al. 2015;
-        // van Hasselt et al. 2016). Regressing every action's output averaged the loss over n x actionCount entries,
-        // dividing the reported loss and the gradient by actionCount. The returned value is that TD loss, as the A2C,
-        // SAC and market-making agents return their critics' losses.
+        // One minibatch step on the loss of Q(s, a) for the action taken, summed over the batch as in the code of Mnih
+        // et al. 2015 (the 0.01 in its RMSProp is not small against an averaged gradient; DQNAgent does the same).
         var takenActions = ActionIndices(actionRows).ToVector().ToArray();
         var tdTargets = TakenActionValues(expected, TakenActionMask(takenActions, actionCount)).ToVector();
-        T loss = TrainOnTakenActions(_qNetwork, states, takenActions, tdTargets, actionCount,
-            TradingOptions.LossFunction ?? new MeanSquaredErrorLoss<T>());
+        T loss = TrainOnSummedLoss(states, takenActions, tdTargets, actionCount);
 
         CompleteGradientUpdate();
 

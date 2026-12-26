@@ -184,13 +184,24 @@ public partial class MarketMakingAgent<T> : TradingAgentBase<T>, IGradientComput
         Networks.Add(_critic);
         Networks.Add(_targetCritic);
         Networks.Add(_targetPolicyNetwork);
-        UseConfiguredLearningRate(_policyNetwork);
-        UseConfiguredLearningRate(_critic);
+        UseUnclippedAdam(_policyNetwork);
+        UseUnclippedAdam(_critic);
         ReplayBuffer = new UniformReplayBuffer<T, Vector<T>, Vector<T>>(options.ReplayBufferSize, options.Seed, sampleWithReplacement: true);
 
         SoftUpdateTargetNetwork(_critic, _targetCritic, 1.0);
         SoftUpdateTargetNetwork(_policyNetwork, _targetPolicyNetwork, 1.0);
     }
+
+    // Lillicrap et al. 2016, section 7, and Stable-Baselines3 td3/td3.py: Adam, without gradient clipping.
+    private void UseUnclippedAdam(INeuralNetwork<T> network)
+        => ((NeuralNetworkBase<T>)network).SetBaseTrainOptimizer(new AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(
+            (IFullModel<T, Tensor<T>, Tensor<T>>)network,
+            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = NumOps.ToDouble(TradingOptions.LearningRate),
+                UseAdaptiveBetas = false,
+                EnableGradientClipping = false,
+            }));
 
     /// <summary>Action-space ascent step turning the deterministic policy gradient into a regression target.</summary>
     private const double ActorPolicyGradientStep = 0.05;
