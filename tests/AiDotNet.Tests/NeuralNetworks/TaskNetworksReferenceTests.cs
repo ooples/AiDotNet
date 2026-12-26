@@ -67,6 +67,29 @@ public class TaskNetworksReferenceTests
         }
     }
 
+    // Releases up to 0.239 ended the default network in a softmax under this loss too. Such a file keeps it.
+    [Fact]
+    public void FastTextFileOfAnOlderRelease_KeepsItsSoftmaxAndItsAnswers()
+    {
+        FastText<double> Create(bool older)
+        {
+            NeuralNetworkArchitecture<double> Shape(List<ILayer<double>>? layers) => new(InputType.OneDimensional,
+                NeuralNetworkTaskType.MultiClassClassification, inputSize: 6, outputSize: 11, layers: layers);
+            var layers = older ? AiDotNet.Helpers.LayerHelper<double>.CreateDefaultFastTextLayers(Shape(null), 11, 7, 5).ToList() : null;
+            return new FastText<double>(Shape(layers), new FastTextOptions { VocabSize = 11, BucketSize = 7, EmbeddingDimension = 5 },
+                lossFunction: new CrossEntropyWithLogitsLoss<double>());
+        }
+
+        var ids = new Tensor<double>(Enumerable.Range(0, 24).Select(i => (double)(i * 7 % 11)).ToArray(), new[] { 4, 6 });
+        using var old = Create(true);
+        var answers = old.Predict(ids).ToArray();
+        Assert.Equal(4.0, answers.Sum(), 9);
+        using var loaded = Create(false);
+        loaded.Deserialize(old.Serialize());
+        Assert.IsType<ActivationLayer<double>>(loaded.Layers.Last());
+        Assert.Equal(answers, loaded.Predict(ids).ToArray());
+    }
+
     [Fact]
     public void SimClr_ProjectorAndLoss_MatchTorch()
     {
