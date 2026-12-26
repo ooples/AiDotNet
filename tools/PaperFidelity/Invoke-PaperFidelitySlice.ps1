@@ -71,7 +71,7 @@ else {
 $classes = @(Select-PaperFidelitySlice -Classes $all -Slice $Slice -SliceCount $SliceCount)
 Write-Host "--- slice $Slice of ${SliceCount}: $($classes.Count) class(es) in chunks of $ChunkSize ---"
 
-$memTotal = Select-String -Path '/proc/meminfo' -Pattern '^MemTotal:\s+(\d+) kB' -ErrorAction SilentlyContinue
+$memTotal = if (Test-Path -LiteralPath '/proc/meminfo') { Select-String -Path '/proc/meminfo' -Pattern '^MemTotal:\s+(\d+) kB' }
 if ($null -ne $memTotal) {
     # The managed heap is capped below the runner's memory so an exhausted chunk fails with an
     # OutOfMemoryException in the host instead of the kernel killing the runner (see heavy-timeout-nightly.yml).
