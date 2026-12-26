@@ -53,6 +53,28 @@ public partial class BayesianDetector<T> : AnomalyDetectorBase<T>
     private protected override int ScoringVersion => 1;
 
     /// <inheritdoc/>
+    private protected override bool ReadsOldFilesByName => true;
+
+    /// <inheritdoc/>
+    /// <remarks>Files saved after release 0.237.1 have the present score with another prior and a share of the rows as threshold.</remarks>
+    private protected override bool CanLoad(int savedVersion) => !LoadedFromRelease;
+
+    /// <inheritdoc/>
+    private protected override void AdoptOldFile(int savedVersion)
+    {
+        if (_posteriorMean is not { } mean || _posteriorPrecision is not { } precision || !(_degreesOfFreedom > 0.0)
+            || precision.Rows != mean.Length || precision.Columns != mean.Length)
+        {
+            _isFitted = false;
+            throw new System.IO.InvalidDataException("BayesianDetector: the file has no complete posterior distribution.");
+        }
+
+        (_location, _precision, _logNormalizer) = (mean, precision, NumOps.ToDouble(_logNormalization));
+        (_posteriorMean, _posteriorPrecision) = (null, null);
+        AllowForRounding();
+    }
+
+    /// <inheritdoc/>
     private protected override string? RetrainReason(int savedVersion) =>
         "Older versions scored with a normal distribution whose covariance was far too small, or ignored the prior covariance.";
 
@@ -70,6 +92,11 @@ public partial class BayesianDetector<T> : AnomalyDetectorBase<T>
     private Matrix<T>? _precision;
     private double _degreesOfFreedom;
     private double _logNormalizer;
+
+    // The mean, the inverse shape matrix and the log normalizer in a file of version 0, null and zero otherwise
+    private Vector<T>? _posteriorMean;
+    private Matrix<T>? _posteriorPrecision;
+    private T _logNormalization = MathHelper.GetNumericOperations<T>().Zero;
     private double _criticalDistance;
 
     /// <summary>
