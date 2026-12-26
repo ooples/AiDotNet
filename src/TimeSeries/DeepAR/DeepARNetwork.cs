@@ -84,7 +84,9 @@ internal sealed class DeepARNetwork<T>
             if (restored[slot] is not TLayer saved ||
                 !saved.GetInputShape().SequenceEqual(new[] { inputs }) ||
                 !saved.GetOutputShape().SequenceEqual(new[] { outputs }))
-                throw new InvalidDataException($"Expected DeepAR layer {slot} to be a {typeof(TLayer).Name} mapping {inputs} to {outputs}.");
+                throw new InvalidDataException(
+                    "The saved DeepAR network does not fit this model. This file was saved by a version with other inputs. Train the model again.",
+                    new InvalidDataException($"Expected DeepAR layer {slot} to be a {typeof(TLayer).Name} mapping {inputs} to {outputs}."));
             slot++;
             return saved;
         }
