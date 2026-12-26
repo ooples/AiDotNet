@@ -3095,6 +3095,11 @@ internal static class OptionSensitivityFixtureSetup
             }
             if (option == "DecayRate") spans.DecayFrequency = 1;
         }
+        if (options is AiDotNet.VisionLanguage.Document.GOTOCR2Options got && option == "GlobalAttentionEvery")
+        {
+            // GlobalAttentionEvery must lie in 2..NumVisionLayers; compact fixtures use 2 layers, leaving no valid perturbation.
+            got.NumVisionLayers = Math.Max(got.NumVisionLayers, 4);
+        }
         // Text needs one embedding row per symbol of the published table; compact fixtures have rows for numeric inputs.
         if (options is AiDotNet.TextToSpeech.TtsModelOptions speech && option is "TextCleaner" or "UsePronunciationDictionary"
             && Activator.CreateInstance(speech.GetType()) is AiDotNet.TextToSpeech.TtsModelOptions published)

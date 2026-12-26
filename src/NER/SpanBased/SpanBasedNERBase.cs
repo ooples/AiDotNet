@@ -598,6 +598,11 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
             throw new ArgumentException(
                 $"Expected rank-2 [seqLen, hiddenDim] or rank-3 [batch, seqLen, hiddenDim] tensor. Got rank {rawEmbeddings.Rank}.");
 
+        int embDim = rawEmbeddings.Rank == 2 ? rawEmbeddings.Shape[1] : rawEmbeddings.Shape[2];
+        if (embDim != hidDim)
+            throw new ArgumentException(
+                $"Hidden dimension mismatch. Expected {hidDim}, got {embDim}.", nameof(rawEmbeddings));
+
         // Process the input's NATURAL sequence length: the transformer encoder is
         // length-agnostic, so only TRUNCATE sequences that exceed the configured
         // MaxSequenceLength — never pad shorter ones UP to it. Padding a single
