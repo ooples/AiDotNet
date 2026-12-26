@@ -291,8 +291,31 @@ def by_means(kind):
         average = np.array([d[0][m.labels_ == c, c].mean() for c in range(8)])
         own = [v.argmin(1) for v in d]
         to = [np.where(np.isin(o, large), o, large[v[:, large].argmin(1)]) for v, o in zip(d, own)]
+        if kind == "cblof paper":  # He et al. (2003): the distance times the size of the row's own cluster
+            sizes = np.bincount(m.labels_, minlength=8)
+            return tuple(v[np.arange(len(v)), t] * sizes[o] for v, t, o in zip(d, to, own))
         return tuple(v[np.arange(len(v)), t] / average[t] for v, t in zip(d, to))
     return run
+
+
+def arima_css(change, p, q):
+    """The scores of ARIMA(p, 1, q) with a constant at the lowest conditional sum of squares of 200 starts whose MA part is invertible."""
+    from scipy.optimize import least_squares
+
+    def errors(v):
+        e = np.zeros(len(change))
+        for t in range(p, len(change)):
+            e[t] = change[t] - v[0] - sum(v[1 + i] * change[t - 1 - i] for i in range(p)) \
+                - sum(v[1 + p + i] * e[t - 1 - i] for i in range(q) if t - 1 - i >= p)
+        return np.clip(e[p:], -1e8, 1e8)
+
+    rng = np.random.default_rng(0)
+    fits = [least_squares(errors, np.r_[0, rng.uniform(-0.9, 0.9, p + q)], x_scale=np.r_[100, np.ones(p + q)],
+                          xtol=1e-15, ftol=1e-15, gtol=1e-15) for _ in range(200)]
+    fits = [f for f in fits if (np.abs(np.roots(np.r_[1, f.x[1 + p:]])) < 1).all()]
+    best = min(fits, key=lambda f: f.cost)
+    print("ARIMA", p, q, "cost", best.cost, "starts that reach it", sum(f.cost < best.cost * (1 + 1e-8) for f in fits), best.x)
+    return [0.5] * (p + 1) + (np.abs(best.fun) / np.sqrt((best.fun ** 2).mean())).tolist()
 
 
 def series(result):
@@ -310,6 +333,11 @@ def series(result):
         lags = np.column_stack([np.ones(len(change) - p)] + [change[p - i - 1:len(change) - i - 1] for i in range(p)])
         error = change[p:] - lags @ np.linalg.lstsq(lags, change[p:], rcond=None)[0]
         cases[f"ARIMADetector {p} 1 0"] = [0.5] * (p + 1) + (np.abs(error) / np.sqrt((error ** 2).mean())).tolist()
+    import timeseries_detectors as fixtures
+    cases["STLDetector 7 15"] = fixtures.stl_detector_scores(y, 7, 15).tolist()
+    for length in (12, 50):  # the exclusion zone is a quarter of the length
+        cases[f"MatrixProfileDetector {length}"] = fixtures.matrix_profile_scores(y, length, length // 4).tolist()
+    cases["ARIMADetector 2 1 2"] = arima_css(change, 2, 2)
     result["series"] = {"values": y.tolist(), "scores": cases}
 
 
@@ -327,6 +355,7 @@ def randomized():
     yield "KMeansDetector", by_means("means"), SEEDS
     yield "CBLOFDetector as PyOD", by_means("cblof"), SEEDS
     yield "LDCOFDetector", by_means("ldcof"), SEEDS
+    yield "CBLOFDetector", by_means("cblof paper"), SEEDS
 
 
 # --- clustering
