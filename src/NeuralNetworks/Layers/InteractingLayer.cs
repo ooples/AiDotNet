@@ -115,7 +115,7 @@ public partial class InteractingLayer<T> : LayerBase<T>, IShapeContract
     {
         if (input.Rank != 3 || input.Shape[2] != _embeddingDim)
             throw new ArgumentException(
-                $"Expected embedded columns of [rows, columns, {_embeddingDim}]; got [{string.Join(", ", input.Shape.ToArray())}].",
+                $"Expected embedded columns of shape [rows, columns, {_embeddingDim}]; got [{string.Join(", ", input.Shape.ToArray())}].",
                 nameof(input));
         var mixed = TokenAttention.Attend(Engine, _query.Forward(input), _key.Forward(input), _value.Forward(input), _numHeads,
             _dropout, out attention);

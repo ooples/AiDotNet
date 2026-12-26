@@ -229,7 +229,13 @@ internal sealed partial class LogStdHeadLayer<T> : LayerBase<T>, IShapeContract
 
     /// <inheritdoc/>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
-        => Engine.TensorConcatenate(new[] { input, Engine.TensorTile(_logStd, new[] { input.Shape[0], 1 }) }, 1);
+    {
+        if (input.Rank != 2 || input.Shape[1] != _actionSize)
+            throw new ArgumentException(
+                $"Expected action means of shape [batch, {_actionSize}]; got [{string.Join(", ", input.Shape.ToArray())}].",
+                nameof(input));
+        return Engine.TensorConcatenate(new[] { input, Engine.TensorTile(_logStd, new[] { input.Shape[0], 1 }) }, 1);
+    }
 
     /// <inheritdoc/>
     public override void ResetState()
