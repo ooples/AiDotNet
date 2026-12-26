@@ -89,8 +89,11 @@ public class OfferedTabularModelsSaveLoadCopyTests
         ["VotingClassifier"] = () => new VotingClassifier<double>(),
     };
 
-    // These two online learners tell two classes apart.
-    private static readonly HashSet<string> TwoClasses = new() { "OnlinePassiveAggressiveClassifier", "OnlineSGDClassifier" };
+    // These models tell two classes apart.
+    private static readonly HashSet<string> TwoClasses = new()
+    {
+        "EasyEnsembleClassifier", "ExplainableBoostingClassifier", "OnlinePassiveAggressiveClassifier", "OnlineSGDClassifier",
+    };
 
     public static TheoryData<string> Names
     {
@@ -161,7 +164,8 @@ public class OfferedTabularModelsSaveLoadCopyTests
         double[][] Answers(SurvivalModelBase<double> model) => new[]
         {
             model.PredictSurvivalProbability(x, asked).ToArray(),
-            model.PredictHazardRatio(x).ToArray(),
+            // The hazard ratio of a log-normal model changes with time; its acceleration factor doesn't.
+            (model is LogNormalAFT<double> logNormal ? logNormal.PredictAccelerationFactor(x) : model.PredictHazardRatio(x)).ToArray(),
             model.GetBaselineSurvival(asked).ToArray(),
             model.Predict(x).ToArray(),
         };
