@@ -266,6 +266,8 @@ internal static class NeuralBatchHelper
             && xTensor.Shape[0] == yTensor.Shape[0]))
         {
             model.Train(X, Y);
+            // A time series model keeps its best epoch when it is stopped, instead of throwing as the other loops do.
+            if (model is AiDotNet.TimeSeries.TimeSeriesModelBase<T> { StoppedFromOutside: true }) BuildCancellation.ThrowIfRequested();
             return;
         }
 

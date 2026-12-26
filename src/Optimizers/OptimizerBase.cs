@@ -837,8 +837,12 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         // On the first call, always train (SkipTrainingInEvaluation is false initially).
         // After the first training, gradient-based optimizers skip Train() because they
         // update parameters via UpdateSolution() — re-training would overwrite those.
+        // The epochs of a network only have to be compared: the statistics of all sets are computed once, for the
+        // solution the run returns (see CompleteEvaluation).
+        bool scoreOnly = SkipTrainingInEvaluation && this is IGradientBasedOptimizer<T, TInput, TOutput>
+            && solution is NeuralNetworks.NeuralNetworkBase<T>;
         var (currentFitnessScore, fitDetectionResult, evaluationData) =
-            TrainAndEvaluateSolution(input, skipTraining: SkipTrainingInEvaluation);
+            TrainAndEvaluateSolution(input, skipTraining: SkipTrainingInEvaluation, scoreOnly: scoreOnly, trainsItself: false);
 
         // After first successful train+evaluate, enable skip for subsequent calls
         OnInitialTrainingCompleted();
@@ -893,7 +897,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// <returns>A tuple containing the fitness score, fit detection result, and evaluation data.</returns>
     private (T CurrentFitnessScore, FitDetectorResult<T> FitDetectionResult, ModelEvaluationData<T, TInput, TOutput> EvaluationData)
         TrainAndEvaluateSolution(
-            ModelEvaluationInput<T, TInput, TOutput> input, bool skipTraining = false, bool scoreOnly = false)
+            ModelEvaluationInput<T, TInput, TOutput> input, bool skipTraining = false, bool scoreOnly = false,
+            bool trainsItself = true)
     {
         // Skip training when the optimizer has already updated parameters externally
         // (e.g., gradient-based optimizers use UpdateSolution to set parameters directly).
@@ -928,12 +933,12 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             var scoredFit = new FitDetectorResult<T>();
             if (ScoresHeldOutSplitOnTrainingData(input.InputData) is { } scoredNotice)
                 scoredFit.Recommendations.Add(scoredNotice);
-            if (TryLossScore(input, trainsItself: true, scoredFit, out var epochScore))
-                return (epochScore, scoredFit, new ModelEvaluationData<T, TInput, TOutput>());
+            if (TryLossScore(input, trainsItself, scoredFit, out var epochScore))
+                return (epochScore, scoredFit, new ModelEvaluationData<T, TInput, TOutput> { IsScoreOnly = true });
             // A calculator that names no set may read any of them.
             bool readsOneSet = FitnessCalculator is IPreferredDataSetFitnessCalculator<T, TInput, TOutput>;
             return (FitnessCalculator.CalculateFitnessScore(EvaluateModelDirectly(input, scoredSetOnly: readsOneSet)),
-                scoredFit, new ModelEvaluationData<T, TInput, TOutput>());
+                scoredFit, new ModelEvaluationData<T, TInput, TOutput> { IsScoreOnly = true });
         }
 
         // Evaluate the model using inline evaluation
@@ -945,6 +950,40 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         if (TryLossScore(input, trainsItself: false, fitDetectionResult, out var lossScore)) currentFitnessScore = lossScore;
 
         return (currentFitnessScore, fitDetectionResult, evaluationData);
+    }
+
+    /// <summary>Adds the statistics of every set to a step that was only scored.</summary>
+    private void CompleteEvaluation(
+        OptimizationStepData<T, TInput, TOutput> step, IFullModel<T, TInput, TOutput> model,
+        OptimizationInputData<T, TInput, TOutput> data)
+    {
+        if (!step.EvaluationData.IsScoreOnly) return;
+
+        var network = model as NeuralNetworks.NeuralNetworkBase<T>;
+        bool wasTraining = network?.IsTrainingMode ?? false;
+        network?.SetTrainingMode(false);
+        try
+        {
+            var evaluation = EvaluateModelDirectly(new ModelEvaluationInput<T, TInput, TOutput>
+            {
+                Model = model,
+                InputData = new OptimizationInputData<T, TInput, TOutput>
+                {
+                    XTrain = step.XTrainSubset, YTrain = data.YTrain,
+                    XValidation = step.XValSubset, YValidation = data.YValidation,
+                    XTest = step.XTestSubset, YTest = data.YTest
+                },
+                PredictionTypeOverride = PredictionTypeInference.InferFromTargets<T, TOutput>(data.YTrain)
+            });
+            var fit = FitDetector.DetectFit(evaluation);
+            fit.Recommendations.AddRange(step.FitDetectionResult.Recommendations);
+            step.EvaluationData = evaluation;
+            step.FitDetectionResult = fit;
+        }
+        finally
+        {
+            network?.SetTrainingMode(wasTraining);
+        }
     }
 
     /// <summary>Scores the model by its own objective or its loss where one of them decides.</summary>
@@ -1821,6 +1860,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         var stepData = EvaluateSolution(solution, inputData);
         // A model scored by its training objective has no prediction statistics to recompute a score from.
         if (TrainsOnNonPredictInputs(solution)) return stepData.FitnessScore;
+        CompleteEvaluation(stepData, solution, inputData);
         return FitnessCalculator.CalculateFitnessScore(stepData.EvaluationData);
     }
 
@@ -1913,6 +1953,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
                 }
             }
         }
+
+        CompleteEvaluation(bestStepData, bestSolutionForResult, input);
 
         // ReleaseRunScratch already retired the run's targets. Do not cache them again.
         var finalPredictionType = PredictionTypeInference.InferFromTargets<T, TOutput>(input.YTrain);
@@ -2194,6 +2236,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
 
     /// <summary>The epoch, counted from 1, of the solution the last run returns; null when none was recorded.</summary>
     internal int? ReturnedEpoch { get; private set; }
+
+    /// <summary>Why early stopping ended the last run, or null when it did not.</summary>
+    internal string? EarlyStopReason { get; set; }
 
     /// <summary>
     /// Makes the next evaluated step the best solution regardless of earlier ones, so best-epoch tracking starts over.
@@ -2597,6 +2642,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             _earlyStopHistoryFloor = recorded;
         }
 
+        EarlyStopReason = null;
         _historyHoldsLosses = isLoss;
         if (_bestChanged) ReturnedEpoch = iteration + 1;
         _bestChanged = false;
@@ -2629,6 +2675,10 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
                 return true; // Observer requested an early stop
             }
         }
+
+        // The build was cancelled, possibly in the middle of this epoch. Processes that train together agree on a stop
+        // elsewhere.
+        if (DataParallel is null && BuildCancellation.Token.IsCancellationRequested) return true;
 
         // Divergence guard — ALWAYS on, independent of any configured observer. A non-finite live fitness means
         // the optimization has blown up (NaN/Inf gradients/loss); stop now so the run returns the best FINITE
@@ -2666,6 +2716,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
                 return false; // keep training at the lower learning rate
             }
 
+            EarlyStopReason =
+                $"early stopping at epoch {iteration + 1}: the score has not improved for {threshold?.Patience ?? Options.EarlyStoppingPatience} epochs";
             return true; // Signal to stop the optimization
         }
 

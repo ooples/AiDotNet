@@ -1,7 +1,7 @@
-using AiDotNet.Configuration;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 
 namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
@@ -28,7 +28,5 @@ public class VGGNetworkTests : NeuralNetworkModelTestBase<float>
     // Every other test keeps the published size. This one compares two ways to take the same steps, and on 138 million
     // weights it ran into its 120 s limit: VGG11 with batch normalization on 32 x 32 images takes the same code paths.
     protected override (Func<INeuralNetworkModel<float>> Create, int[] InputShape, int[] OutputShape) OuterOptimizerStepFixture
-        => (() => new VGGNetwork<float>(new NeuralNetworkArchitecture<float>(InputType.ThreeDimensional,
-                NeuralNetworkTaskType.MultiClassClassification, inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 10),
-            VGGConfiguration.CreateForCIFAR(VGGVariant.VGG11_BN, 10)), [1, 3, 32, 32], [10]);
+        => (() => new VGGNetwork<float>(VGGOptions.CreateForCIFAR(VGGVariant.VGG11_BN, 10)), [1, 3, 32, 32], [10]);
 }
