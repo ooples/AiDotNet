@@ -68,9 +68,9 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>, ITrainingNot
     private int _nRows;
 
     // The mean and the axes in a file of version 1, null otherwise
-    [Buffer]
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Vector<T>? _mean;
-    [Buffer]
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Matrix<T>? _components;
     // Whether the score is the distance to the axes, as in version 1
     private bool _scoresDistanceToAxes;

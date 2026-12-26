@@ -60,11 +60,11 @@ public partial class PCADetector<T> : AnomalyDetectorBase<T>
     private Vector<T>? _weights;
 
     // What a file of version 0 holds besides the mean, null otherwise
-    [Buffer]
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Matrix<T>? _components;
-    [Buffer]
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Vector<T>? _explainedVariance;
-    [Buffer]
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Vector<T>? _statisticScales;
     // What the squared residual is divided by in the score of version 0, or 0 for the present score
     private double _residualSize;
