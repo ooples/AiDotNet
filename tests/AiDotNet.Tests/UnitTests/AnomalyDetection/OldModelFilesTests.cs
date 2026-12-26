@@ -15,22 +15,19 @@ namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
 
 /// <summary>
 /// Files written by commit a7fa169184c (WriteSavedModelsTests on the branch proven/detectors-old-files) with every detector and
-/// clustering at its default settings. Each either gives the scores, threshold and labels it gave there, also after saving it again,
-/// or is refused with the detector's name and the reason. Nothing may load and answer differently.
+/// clustering at its default settings. Each gives the scores, threshold and labels it gave there, also
+/// after saving it again and after copying it. No file may be refused.
 /// </summary>
 public class OldModelFilesTests
 {
     private static readonly Lazy<JsonElement> Fixture = new(() => JsonDocument.Parse(File.ReadAllText(FixturePath())).RootElement.Clone());
-
-    // Their scores changed after that commit, and the old ones are not computed any more
-    private static readonly string[] Refused = { "INFLODetector", "PCADetector" };
 
     public static IEnumerable<object[]> Names() => Fixture.Value.EnumerateObject()
         .Where(entry => entry.Value.TryGetProperty("Gzip", out _)).Select(entry => new object[] { entry.Name });
 
     [Theory(Timeout = 120000)]
     [MemberData(nameof(Names))]
-    public async Task OldFile_AnswersAsBeforeOrIsRefused(string name)
+    public async Task OldFile_AnswersAsBefore(string name)
     {
         await Task.Yield();
         var saved = Fixture.Value.GetProperty(name);
@@ -41,14 +38,7 @@ public class OldModelFilesTests
 
         if (Create(name) is AnomalyDetectorBase<double> detector)
         {
-            var refusal = Record.Exception(() => detector.Deserialize(file));
-            if (refusal is not null)
-            {
-                Assert.Contains(name, Refused);
-                Assert.StartsWith(name + ":", Assert.IsType<InvalidDataException>(refusal).Message);
-                return;
-            }
-
+            detector.Deserialize(file);
             var again = (AnomalyDetectorBase<double>)Create(name);
             again.Deserialize(detector.Serialize());
             foreach (var model in new[] { detector, again, (AnomalyDetectorBase<double>)detector.DeepCopy() })
