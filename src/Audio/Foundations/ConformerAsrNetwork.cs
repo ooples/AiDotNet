@@ -230,6 +230,14 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
             return layer;
         }
         var identity = (IActivationFunction<T>)new IdentityActivation<T>();
+        // The layer before a dense layer in the list is not always the one that feeds it, so each states its input width:
+        // sized on the wrong one when the weights are read first, it was replaced in the first training step.
+        DenseLayer<T> Dense(int inputs, int outputs)
+        {
+            var layer = Own(new DenseLayer<T>(outputs, identity));
+            layer.ResolveShapesOnly(new[] { inputs });
+            return layer;
+        }
         int d = _o.EncoderDim;
         if (d % _o.NumAttentionHeads != 0)
             throw new ArgumentException($"EncoderDim {d} must divide into {_o.NumAttentionHeads} heads.", nameof(options));
@@ -288,7 +296,7 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
             _channels = c;
         }
         if (_subsampledBins <= 0) throw new ArgumentException("Too few mel bins for two stride-2 3x3 convolutions.", nameof(options));
-        if (_o.Subsampling != ConformerAsrSubsampling.RawWaveformStem) InputProjection = Own(new DenseLayer<T>(d, identity));
+        if (_o.Subsampling != ConformerAsrSubsampling.RawWaveformStem) InputProjection = Dense(_channels * _subsampledBins, d);
         for (int i = 0; i < _o.NumEncoderLayers; i++)
         {
             if (_o.Block == ConformerAsrBlock.Conformer)
@@ -310,9 +318,9 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
         if (_o.Decoder == ConformerAsrDecoder.None) return;
         if (_o.Decoder is ConformerAsrDecoder.Ctc or ConformerAsrDecoder.Attention)
         {
-            if (_o.Decoder == ConformerAsrDecoder.Ctc) CtcHead = Own(new DenseLayer<T>(_o.VocabSize, identity));
+            if (_o.Decoder == ConformerAsrDecoder.Ctc) CtcHead = Dense(d, _o.VocabSize);
             else if (_o.AttentionDecoderLayers <= 0) throw new ArgumentException("An attention-only network needs decoder layers.", nameof(options));
-            if (_o.SelfConditioning) Conditioning = Own(new DenseLayer<T>(d, identity));
+            if (_o.SelfConditioning) Conditioning = Dense(_o.VocabSize, d);
             if (_o.AttentionDecoderLayers > 0)
             {
                 // The last token is the start and end of a sentence, as ESPnet sets them.
@@ -323,10 +331,10 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
                     DecoderContextConvs.Add(Own(new Conv1DLayer<T>(inputChannels: embedding, outputChannels: embedding, kernelSize: 3, dilation: 1, stride: 1, padding: 0, activation: identity)));
                     DecoderContextNorms.Add(Own(new LayerNormalizationLayer<T>(embedding)));
                 }
-                if (embedding != d) DecoderEmbeddingProjection = Own(new DenseLayer<T>(d, identity));
+                if (embedding != d) DecoderEmbeddingProjection = Dense(embedding, d);
                 for (int i = 0; i < _o.AttentionDecoderLayers; i++) DecoderBlocks.Add(new DecoderBlock(_o, layer => Own(layer)));
                 DecoderNorm = Own(new LayerNormalizationLayer<T>(d));
-                DecoderOutput = _o.DecoderTiedOutput ? Own(new TiedEmbeddingHeadLayer<T>(TokenEmbedding)) : Own(new DenseLayer<T>(_o.VocabSize, identity));
+                DecoderOutput = _o.DecoderTiedOutput ? Own(new TiedEmbeddingHeadLayer<T>(TokenEmbedding)) : Dense(d, _o.VocabSize);
                 if (_o.ReverseDecoderLayers > 0)
                 {
                     // WeNet's right decoder: its own embedding, layers, norm and output over the reversed transcript.
@@ -335,7 +343,7 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
                     ReverseTokenEmbedding = Own(new EmbeddingLayer<T>(_o.VocabSize, d));
                     for (int i = 0; i < _o.ReverseDecoderLayers; i++) ReverseDecoderBlocks.Add(new DecoderBlock(_o, layer => Own(layer)));
                     ReverseDecoderNorm = Own(new LayerNormalizationLayer<T>(d));
-                    ReverseDecoderOutput = Own(new DenseLayer<T>(_o.VocabSize, identity));
+                    ReverseDecoderOutput = Dense(d, _o.VocabSize);
                 }
             }
             return;
@@ -343,9 +351,9 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
         // The prediction network reads the previous label, the blank (0) standing for "no label yet".
         Embedding = Own(new EmbeddingLayer<T>(_o.VocabSize, _o.PredictionEmbeddingDim > 0 ? _o.PredictionEmbeddingDim : _o.PredictionDim));
         for (int i = 0; i < _o.PredictionLayers; i++) PredictionLstms.Add(Own(new LSTMLayer<T>(_o.PredictionDim)));
-        JointEncoder = Own(new DenseLayer<T>(_o.JointDim, identity));
+        JointEncoder = Dense(d, _o.JointDim);
         JointPrediction = Own(new BiasFreeLinearLayer<T>(_o.PredictionDim, _o.JointDim));
-        JointOutput = Own(new DenseLayer<T>(_o.VocabSize + (_o.Decoder == ConformerAsrDecoder.TokenAndDuration ? _o.Durations.Length : 0), identity));
+        JointOutput = Dense(_o.JointDim, _o.VocabSize + (_o.Decoder == ConformerAsrDecoder.TokenAndDuration ? _o.Durations.Length : 0));
     }
 
     private readonly int _channels;
