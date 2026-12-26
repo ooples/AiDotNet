@@ -65,7 +65,56 @@ public partial class INFLODetector<T> : AnomalyDetectorBase<T>
         // Version 0 knew only this distance
         _metric = DistanceMetricType.Euclidean;
         _scoresDuplicatesAsOne = true;
+        FindNeighborCount();
         AllowForRounding();
+    }
+
+    /// <inheritdoc/>
+    private protected override bool ReadsOldFilesByName => true;
+
+    /// <inheritdoc/>
+    private protected override Action<AiDotNet.Models.ModelStateRegistry<T>>? EarlierState => state =>
+        state.ResetWhenAbsent("INFLODetector._scoresDuplicatesAsOne", () => _scoresDuplicatesAsOne = false);
+
+    // A file of version 0 does not say how many neighbours it was trained with. It holds the distance of every row to the last of them.
+    private void FindNeighborCount()
+    {
+        if (_trainingData is { } data && _kDistances is { } saved && saved.Length == data.Rows)
+        {
+            var rows = RowDistances.Create(data, _metric);
+            var distances = new double[rows.Count];
+            double rounding = typeof(T) == typeof(double) ? 1e-9 : 1e-5;
+            int least = 1;
+            int most = rows.Count - 1;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                rows.Fill(rows.Fitted, i, distances);
+                int nearer = 0;
+                int within = 0;
+                for (int j = 0; j < rows.Count; j++)
+                {
+                    if (j == i) continue;
+                    if (distances[j] < saved[i] * (1.0 - rounding)) nearer++;
+                    if (distances[j] <= saved[i] * (1.0 + rounding)) within++;
+                }
+
+                least = Math.Max(least, nearer + 1);
+                most = Math.Min(most, within);
+            }
+
+            // Rows at equal distances can leave more than one number; then only the one this detector was created with is sure
+            if (least <= _k && _k <= most) return;
+            if (least == most)
+            {
+                _k = least;
+                return;
+            }
+        }
+
+        _isFitted = false;
+        throw new System.IO.InvalidDataException(
+            $"INFLODetector: this file does not say how many neighbors it was trained with, and its distances do not fit k = {_k}. " +
+            "Load it into a detector created with the k it was trained with, or train it again.");
     }
 
     /// <inheritdoc/>

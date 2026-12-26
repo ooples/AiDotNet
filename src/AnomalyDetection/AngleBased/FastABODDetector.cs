@@ -63,7 +63,62 @@ public partial class FastABODDetector<T> : AnomalyDetectorBase<T>
     {
         _distanceWeighted = false;
         _scoresPilesHighest = true;
+        FindNeighborCount();
         AllowForRounding();
+    }
+
+    /// <inheritdoc/>
+    private protected override Action<AiDotNet.Models.ModelStateRegistry<T>>? EarlierState => state =>
+        state.ResetWhenAbsent("FastABODDetector._scoresPilesHighest", () => _scoresPilesHighest = false);
+
+    // A file of version 0 does not say how many neighbours it was trained with, but only that number gives its threshold: the
+    // one this detector was created with, the default of that version (10), or another one up to 100.
+    private void FindNeighborCount()
+    {
+        double saved = NumOps.ToDouble(_threshold);
+        double tolerance = typeof(T) == typeof(double) ? 1e-6 : 1e-4;
+        if (_trainingData is { } data && saved < 0.0)
+        {
+            var rows = RowDistances.Create(data);
+            double Difference(int k)
+            {
+                _k = k;
+                var scores = AnomalyTensorOps.ToDoubles(Score(rows, rows.Fitted, true).AsTensor());
+                Array.Sort(scores);
+                return new[] { _contamination, 0.1 }.Min(share => Math.Abs(Percentile(scores, 1.0 - share) / saved - 1.0));
+            }
+
+            int most = data.Rows - 1;
+            int own = _k;
+            foreach (int k in own == 5 ? new[] { 10, own } : new[] { own, 10 })
+            {
+                if (k <= most && Difference(k) <= tolerance) return;
+            }
+
+            var differences = Enumerable.Range(2, Math.Max(0, Math.Min(most, 100) - 1)).Select(k => (K: k, Difference: Difference(k))).ToArray();
+            _k = own;
+            if (differences.Length > 0)
+            {
+                var best = differences.OrderBy(pair => pair.Difference).First();
+                if (best.Difference <= tolerance)
+                {
+                    _k = best.K;
+                    return;
+                }
+            }
+        }
+
+        _isFitted = false;
+        throw new System.IO.InvalidDataException(
+            $"FastABODDetector: this file does not say how many neighbors it was trained with, and its threshold fits neither k = {_k} " +
+            "nor another k up to 100. Load it into a detector created with the k and the contamination it was trained with, or train it again.");
+    }
+
+    private static double Percentile(double[] sorted, double share)
+    {
+        double position = Math.Max(0.0, share * (sorted.Length - 1));
+        int lower = (int)position;
+        return sorted[lower] + (position - lower) * (sorted[Math.Min(lower + 1, sorted.Length - 1)] - sorted[lower]);
     }
 
     /// <inheritdoc/>

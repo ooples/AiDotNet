@@ -102,6 +102,11 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     private double _trendSlope;
     private double[] _seasonalEffects = Array.Empty<double>();
 
+    // The mean of the training series in a file of release 0.237.1 or older, zero otherwise. Those fitted
+    // y[t] - mean = Σ φ_i (y[t-i] - mean), which is the present equation with the intercept mean · (1 - Σ φ_i).
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
+    private T _seriesMean;
+
     // The time index the training rows were labelled with (the first column of X), so Predict can tell which
     // time a row asks for.
     private bool _timeIndexKnown;
@@ -146,6 +151,30 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
         _arCoefficients = Vector<T>.Empty();
         _trainedSeries = Vector<T>.Empty();
         _intercept = NumOps.Zero;
+        _seriesMean = NumOps.Zero;
+    }
+
+    /// <summary>Clears what a file of release 0.237.1 or older does not hold, so that nothing of an earlier fit stays.</summary>
+    private protected override void ClearStateBeforeRestore()
+    {
+        _intercept = NumOps.Zero;
+        _seriesMean = NumOps.Zero;
+        _trendSlope = 0.0;
+        _seasonalEffects = Array.Empty<double>();
+        _timeIndexKnown = false;
+    }
+
+    /// <summary>Turns the series mean of a file of release 0.237.1 or older into the intercept; nothing is ever missing.</summary>
+    private protected override string? MissingFittedState()
+    {
+        double mean = NumOps.ToDouble(_seriesMean);
+        if (mean != 0.0)
+        {
+            _intercept = NumOps.FromDouble(mean * (1.0 - ArimaEstimation.ToDoubles(_arCoefficients).Sum()));
+            _seriesMean = NumOps.Zero;
+        }
+
+        return null;
     }
 
     /// <summary>
