@@ -572,6 +572,9 @@ public partial class QMIXAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
     public override T Train()
     {
         if (_completedEpisodes == _trainedAtEpisode || _episodesInBuffer < _options.BatchSize) return NumOps.Zero;
+        // WarmupSteps counts environment steps; a full buffer ends the wait, since it cannot hold any more of them.
+        if (_episodesInBuffer < _episodes.Length && StoredEpisodes.Sum(episode => episode.Length) < _options.WarmupSteps)
+            return NumOps.Zero;
         _trainedAtEpisode = _completedEpisodes;
 
         var batch = SampleEpisodes();
