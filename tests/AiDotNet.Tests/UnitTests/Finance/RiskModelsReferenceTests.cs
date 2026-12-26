@@ -5,6 +5,7 @@ using System.Text.Json;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Base;
 using AiDotNet.Finance.Risk;
+using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
