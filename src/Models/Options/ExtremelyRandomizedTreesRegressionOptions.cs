@@ -22,6 +22,16 @@ namespace AiDotNet.Models.Options;
 /// </remarks>
 public class ExtremelyRandomizedTreesRegressionOptions : DecisionTreeOptions
 {
+    /// <summary>Creates options with the default values.</summary>
+    /// <remarks>
+    /// <see cref="DecisionTreeOptions.MinSamplesSplit"/> starts at 5 here, the n_min Geurts, Ernst and Wehenkel (2006) use
+    /// for regression, with all features (K = n) and 100 trees. scikit-learn uses 2.
+    /// </remarks>
+    public ExtremelyRandomizedTreesRegressionOptions()
+    {
+        MinSamplesSplit = 5;
+    }
+
     /// <summary>
     /// Gets or sets the number of decision trees to build in the ensemble.
     /// </summary>

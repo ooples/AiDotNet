@@ -200,17 +200,6 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
         ReplaceRoots(_trees, roots);
     }
 
-    private static bool SameSplits(DecisionTreeNode<T>? first, DecisionTreeNode<T>? second)
-    {
-        if (first is null || second is null) return first is null && second is null;
-        if (first.IsLeaf || second.IsLeaf) return first.IsLeaf && second.IsLeaf;
-        return first.FeatureIndex == second.FeatureIndex
-            && first.MissingGoesLeft == second.MissingGoesLeft
-            && EqualityComparer<T>.Default.Equals(first.SplitValue, second.SplitValue)
-            && SameSplits(first.Left, second.Left)
-            && SameSplits(first.Right, second.Right);
-    }
-
     /// <summary>
     /// Asynchronously trains the Quantile Regression Forests model on the provided data.
     /// </summary>

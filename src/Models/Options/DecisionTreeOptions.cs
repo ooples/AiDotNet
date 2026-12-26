@@ -21,14 +21,16 @@ public class DecisionTreeOptions : ModelOptions
     /// Gets or sets the maximum depth (number of levels) of the decision tree.
     /// </summary>
     /// <value>
-    /// The maximum depth of the tree, defaulting to 10.
+    /// The maximum depth of the tree, defaulting to int.MaxValue (no limit).
     /// </value>
     /// <remarks>
     /// <para><b>For Beginners:</b> This controls how many questions the tree can ask in sequence before making a prediction.
     /// A higher value allows the tree to learn more complex patterns but might cause "overfitting" (memorizing the training data
-    /// instead of learning general patterns). The default value of 10 is a good starting point for most problems.</para>
+    /// instead of learning general patterns). By default the tree grows until every leaf is pure or too small to split, as
+    /// scikit-learn's <c>max_depth=None</c> does for its decision tree, random forest and extra trees; Breiman (2001) also
+    /// grows a forest's trees without pruning. Set a limit such as 10 for a smaller, faster model.</para>
     /// </remarks>
-    public int MaxDepth { get; set; } = 10;
+    public int MaxDepth { get; set; } = int.MaxValue;
 
     /// <summary>
     /// Gets or sets the minimum number of samples required to split an internal node.

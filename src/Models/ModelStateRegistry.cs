@@ -2174,26 +2174,44 @@ public sealed class ModelStateRegistry<T>
             r => Assign(setRoot, ReadNode(r, shape)));
     }
 
-    private static void WriteNode<TNode>(BinaryWriter w, TNode? node, NodeShape<TNode> shape)
+    private static void WriteNode<TNode>(BinaryWriter w, TNode? root, NodeShape<TNode> shape)
         where TNode : class
     {
-        // A presence flag per node, so an absent child costs one byte and a null root is representable.
-        if (node is null) { w.Write(false); return; }
-
-        w.Write(true);
-        foreach (var field in shape.Fields) field.Write(node, w);
-        foreach (var child in shape.Children) WriteNode(w, child.Get(node), shape);
+        // A presence flag per node, so an absent child costs one byte and a null root is representable. The open nodes are on
+        // a stack of their own: a tree without a depth limit can be deeper than the thread's stack.
+        var pending = new Stack<TNode?>();
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            var node = pending.Pop();
+            w.Write(node is not null);
+            if (node is null) continue;
+            foreach (var field in shape.Fields) field.Write(node, w);
+            for (int child = shape.Children.Count - 1; child >= 0; child--) pending.Push(shape.Children[child].Get(node));
+        }
     }
 
     private static TNode? ReadNode<TNode>(BinaryReader r, NodeShape<TNode> shape)
         where TNode : class
     {
-        if (!r.ReadBoolean()) return null;
+        var pending = new Stack<(TNode Parent, int Child)>();
+        var root = Next();
+        while (pending.Count > 0)
+        {
+            var (parent, child) = pending.Pop();
+            shape.Children[child].Set(parent, Next());
+        }
 
-        var node = (shape.Factory ?? throw new InvalidOperationException("shape.Factory is null where it is required."))();
-        foreach (var field in shape.Fields) field.Read(node, r);
-        foreach (var child in shape.Children) child.Set(node, ReadNode(r, shape));
-        return node;
+        return root;
+
+        TNode? Next()
+        {
+            if (!r.ReadBoolean()) return null;
+            var node = (shape.Factory ?? throw new InvalidOperationException("shape.Factory is null where it is required."))();
+            foreach (var field in shape.Fields) field.Read(node, r);
+            for (int child = shape.Children.Count - 1; child >= 0; child--) pending.Push((node, child));
+            return node;
+        }
     }
 
     /// <summary>Declares a LIST of node graphs — a forest, where each entry is its own root.</summary>
@@ -2862,8 +2880,24 @@ public sealed class ModelStateRegistry<T>
         Func<DecisionTreeNode<T>?> get,
         Action<DecisionTreeNode<T>?> set)
         => Add(name,
-            w => { w.Write(TreeWithMissingRoute); WriteNode(w, get()); },
+            w => { w.Write(TreeWithMissingRoute); WriteTree(w, get()); },
             r => Assign(set, ReadTree(r, name)));
+
+    // A parent before its children, left before right, and one byte for a side without a node. The stack is the walk's own:
+    // a tree without a depth limit can be deeper than the thread's stack.
+    private static void WriteTree(BinaryWriter w, DecisionTreeNode<T>? root)
+    {
+        var pending = new Stack<DecisionTreeNode<T>?>();
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            var node = pending.Pop();
+            WriteNode(w, node);
+            if (node is null) continue;
+            pending.Push(node.Right);
+            pending.Push(node.Left);
+        }
+    }
 
     private static void WriteNode(BinaryWriter w, DecisionTreeNode<T>? node)
     {
@@ -2890,9 +2924,6 @@ public sealed class ModelStateRegistry<T>
             w.Write(payload.Length);
             w.Write(payload);
         }
-
-        WriteNode(w, node.Left);
-        WriteNode(w, node.Right);
     }
 
     // An older tree starts directly with the root's presence flag (0 or 1). Its nodes hold no side for missing values,
@@ -2902,18 +2933,36 @@ public sealed class ModelStateRegistry<T>
     private static DecisionTreeNode<T>? ReadTree(BinaryReader r, string name)
     {
         byte first = r.ReadByte();
-        if (first == TreeWithMissingRoute) return r.ReadBoolean() ? ReadNodeBody(r, name, hasMissingRoute: true) : null;
+        if (first == TreeWithMissingRoute) return r.ReadBoolean() ? ReadNodes(r, name, hasMissingRoute: true) : null;
         if (first > 1)
         {
             throw new InvalidDataException(
                 $"State '{name}' holds a tree in an unknown format ({first}). Load it with the AiDotNet version that saved it.");
         }
 
-        return first == 0 ? null : ReadNodeBody(r, name, hasMissingRoute: false);
+        return first == 0 ? null : ReadNodes(r, name, hasMissingRoute: false);
     }
 
-    private static DecisionTreeNode<T>? ReadNode(BinaryReader r, string name, bool hasMissingRoute)
-        => r.ReadBoolean() ? ReadNodeBody(r, name, hasMissingRoute) : null;
+    // The root whose presence flag was just read, and every node below it, in the order WriteTree wrote them.
+    private static DecisionTreeNode<T> ReadNodes(BinaryReader r, string name, bool hasMissingRoute)
+    {
+        var root = ReadNodeBody(r, name, hasMissingRoute);
+        var pending = new Stack<(DecisionTreeNode<T> Parent, bool Left)>();
+        pending.Push((root, false));
+        pending.Push((root, true));
+        while (pending.Count > 0)
+        {
+            var (parent, left) = pending.Pop();
+            if (!r.ReadBoolean()) continue;
+            var child = ReadNodeBody(r, name, hasMissingRoute);
+            if (left) parent.Left = child;
+            else parent.Right = child;
+            pending.Push((child, false));
+            pending.Push((child, true));
+        }
+
+        return root;
+    }
 
     private static DecisionTreeNode<T> ReadNodeBody(BinaryReader r, string name, bool hasMissingRoute)
     {
@@ -2946,8 +2995,6 @@ public sealed class ModelStateRegistry<T>
             node.LinearModel = leaf as RegressionBase<T>;
         }
 
-        node.Left = ReadNode(r, name, hasMissingRoute);
-        node.Right = ReadNode(r, name, hasMissingRoute);
         return node;
     }
 

@@ -20,6 +20,17 @@ public partial class DecisionTreeRegression<T>
     /// <summary>Replaces the fitted tree, keeping the model's settings.</summary>
     internal void SetRoot(DecisionTreeNode<T> root) => Root = root;
 
+    /// <summary>Turns the features of a tree trained on some columns of a wider matrix into that matrix's own.</summary>
+    internal void RenumberFeatures(int[] columns, int featureCount)
+    {
+        foreach (var node in TreeNodes.ParentsFirst(Root))
+        {
+            if (!node.IsLeaf) node.FeatureIndex = columns[node.FeatureIndex];
+        }
+
+        ImportancesFromTree(featureCount);
+    }
+
     /// <summary>
     /// Fits the tree on the given rows of feature-major columns, without copying the rows into a matrix first.
     /// </summary>
@@ -66,7 +77,7 @@ public partial class DecisionTreeRegression<T>
             {
                 Spreads = used.Length == target.Length ? spreads : null,
             };
-            Root = BuildNode(fit, 0, used.Length, 0);
+            Root = BuildTree(fit, used.Length);
         }
 
         ImportancesFromTree(columns.Length);
@@ -146,6 +157,33 @@ public partial class DecisionTreeRegression<T>
         public bool SawMissing;
     }
 
+    // Depth first and left before right, as scikit-learn's DepthFirstTreeBuilder, with the open nodes on a stack of its own:
+    // without a depth limit a tree can be deeper than the thread's stack.
+    private DecisionTreeNode<T> BuildTree(TreeFit fit, int count)
+    {
+        var root = BuildNode(fit, 0, count, 0);
+        var pending = new Stack<(DecisionTreeNode<T> Parent, bool Left, int Start, int Depth)>();
+        Expect(root, 0, 0);
+        while (pending.Count > 0)
+        {
+            var (parent, left, start, depth) = pending.Pop();
+            var child = BuildNode(fit, start, left ? parent.LeftSampleCount : parent.RightSampleCount, depth);
+            if (left) parent.Left = child;
+            else parent.Right = child;
+            Expect(child, start, depth);
+        }
+
+        return root;
+
+        void Expect(DecisionTreeNode<T> node, int start, int depth)
+        {
+            if (node.IsLeaf) return;
+            pending.Push((node, false, start + node.LeftSampleCount, depth + 1));
+            pending.Push((node, true, start, depth + 1));
+        }
+    }
+
+    // One node, without its children; its rows are left in the order left side, right side.
     private DecisionTreeNode<T> BuildNode(TreeFit fit, int start, int count, int depth)
     {
         BuildCancellation.ThrowIfRequested();
@@ -220,8 +258,6 @@ public partial class DecisionTreeRegression<T>
             NodeImpurity = NumOps.FromDouble(totals.Impurity),
             LeftSampleCount = leftCount,
             RightSampleCount = rightCount,
-            Left = BuildNode(fit, start, leftCount, depth + 1),
-            Right = BuildNode(fit, start + leftCount, rightCount, depth + 1),
         };
     }
 

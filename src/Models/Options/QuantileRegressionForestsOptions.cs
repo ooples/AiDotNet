@@ -46,10 +46,22 @@ namespace AiDotNet.Models.Options;
 /// </remarks>
 public class QuantileRegressionForestsOptions : DecisionTreeOptions
 {
+    /// <summary>Creates options with the default values.</summary>
+    /// <remarks>
+    /// Meinshausen (2006) grows 1000 trees, considers one third of the variables at each split and keeps more than 10
+    /// observations in each node, so <see cref="DecisionTreeOptions.MaxFeatures"/> starts at 1/3 and
+    /// <see cref="DecisionTreeOptions.MinSamplesLeaf"/> at 11 here.
+    /// </remarks>
+    public QuantileRegressionForestsOptions()
+    {
+        MaxFeatures = 1.0 / 3.0;
+        MinSamplesLeaf = 11;
+    }
+
     /// <summary>
     /// Gets or sets the number of trees to grow in the forest.
     /// </summary>
-    /// <value>The number of trees, defaulting to 100.</value>
+    /// <value>The number of trees, defaulting to 1000 as in Meinshausen (2006).</value>
     /// <remarks>
     /// <para>
     /// This parameter determines how many individual decision trees will be constructed in the Quantile
@@ -62,17 +74,17 @@ public class QuantileRegressionForestsOptions : DecisionTreeOptions
     /// </para>
     /// <para><b>For Beginners:</b> This setting controls how many different decision trees the algorithm builds.
     /// 
-    /// The default value of 100 means:
-    /// - The algorithm will create 100 different trees
+    /// The default value of 1000 means:
+    /// - The algorithm will create 1000 different trees
     /// - Each tree is slightly different because it uses randomly selected data and features
-    /// - The final prediction combines information from all 100 trees
+    /// - The final prediction combines information from all 1000 trees
     /// 
     /// Think of it like getting opinions from multiple experts:
     /// - Each tree is like a different expert with a slightly different perspective
     /// - More experts (trees) generally give you more reliable opinions
     /// - But there's a point where adding more experts doesn't help much more
     /// 
-    /// You might want more trees (like 500 or 1000):
+    /// You might want more trees:
     /// - When you need more precise quantile estimates
     /// - When you have a complex problem with many variables
     /// - When you have enough computational resources available
@@ -85,10 +97,10 @@ public class QuantileRegressionForestsOptions : DecisionTreeOptions
     /// - When your dataset is relatively simple
     /// 
     /// Adding more trees almost never hurts performance (just computation time), so this is 
-    /// one of the easier parameters to tune: start with 100 and increase if needed.
+    /// one of the easier parameters to tune: lower it only when training takes too long.
     /// </para>
     /// </remarks>
-    public int NumberOfTrees { get; set; } = 100;
+    public int NumberOfTrees { get; set; } = 1000;
 
     /// <summary>
     /// Gets or sets the maximum degree of parallelism for tree building.

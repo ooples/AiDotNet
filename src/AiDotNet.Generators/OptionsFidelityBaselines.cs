@@ -235,7 +235,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.MQCNNOptions<T>.Epochs",
             "AiDotNet.Models.Options.MTGNNOptions<T>.DropoutRate",
             "AiDotNet.Models.Options.NGBoostClassifierOptions<T>.ColumnSubsampleRatio",
-            "AiDotNet.Models.Options.NGBoostRegressionOptions<T>.ColumnSubsampleRatio",
             "AiDotNet.Models.Options.NGBoostRegressionOptions<T>.Verbose",
             "AiDotNet.Models.Options.NGBoostRegressionOptions<T>.VerboseEval",
             "AiDotNet.Models.Options.NonStationaryTransformerOptions<T>.LossFunction",
