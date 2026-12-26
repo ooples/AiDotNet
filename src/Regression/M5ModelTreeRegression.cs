@@ -124,11 +124,25 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     /// </remarks>
     private protected override bool SupportsSoftTree => true;
 
+    /// <inheritdoc/>
+    private protected override Action<AiDotNet.Models.ModelStateRegistry<T>>? EarlierState => state =>
+    {
+        state.ResetWhenAbsent("M5ModelTree._leafModels", () => _leafModels = new List<Vector<T>>());
+    };
+
     /// <summary>The models of 0.236.1 and earlier sat on the leaves; this version keeps them in leaf order.</summary>
     private protected override void RestoreEarlierVersion()
     {
         var leaves = new Dictionary<DecisionTreeNode<T>, int>();
         NumberLeaves(Root, leaves);
+        // Files from after 0.236.1 can lack the header too, but have the models in leaf order: they need no change.
+        if (_leafModels.Count > 0)
+        {
+            if (_leafModels.Count != leaves.Count || _leafModels.Any(model => model.Length != FeatureImportances.Length + 1))
+                throw new System.IO.InvalidDataException("The saved leaf models do not match the tree's leaves or features.");
+            return;
+        }
+
         _leafModels = leaves.OrderBy(leaf => leaf.Value).Select(leaf =>
         {
             var model = new T[FeatureImportances.Length + 1];
@@ -325,6 +339,7 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     private DecisionTreeNode<T> Grow(
         double[][] columns, double[] y, int[] rows, int depth, double rootDeviation, Dictionary<DecisionTreeNode<T>, M5NodeInfo> info)
     {
+        BuildCancellation.ThrowIfRequested();
         var nodeInfo = new M5NodeInfo { Rows = rows };
         int minLeaf = Math.Max(1, _options.MinInstancesPerLeaf);
         double deviation = Deviation(y, rows);
@@ -507,6 +522,7 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     /// <summary>Prunes bottom-up and returns the node's estimated error after pruning.</summary>
     private double Prune(DecisionTreeNode<T>? node, Dictionary<DecisionTreeNode<T>, M5NodeInfo> info)
     {
+        BuildCancellation.ThrowIfRequested();
         if (node is null) return 0.0;
         var nodeInfo = info[node];
         if (node.IsLeaf || node.Left is null || node.Right is null)

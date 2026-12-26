@@ -218,6 +218,10 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
     #endregion
 
     #region Private Methods
+    /// <summary>microsoft/BiomedParse db5c107 (v1), configs/biomed_seg_lang_v1.yaml:
+    /// SOLVER.CLIP_GRADIENTS, CLIP_TYPE "full_model", CLIP_VALUE 5.0.</summary>
+    private protected override double PaperGradientClipNorm => 5.0;
+
     /// <inheritdoc />
     protected override Tensor<T> Forward(Tensor<T> input)
     {

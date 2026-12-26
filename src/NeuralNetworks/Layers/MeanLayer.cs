@@ -161,7 +161,41 @@ public partial class MeanLayer<T> : LayerBase<T>, IShapeContract
     protected override void OnFirstForward(Tensor<T> input)
     {
         var shape = input.Shape.ToArray();
+        if (ShapeProbeIsSampleShape)
+        {
+            // Shape-only walks pass a per-sample shape without a leading batch axis.
+            // If the probed shape is too low-rank for this layer's reduction axis, stay dynamic
+            // so the first real forward resolves the exact output shape instead of locking [1].
+            if (Axis == 0)
+            {
+                if (shape.Length <= 1) return;
+                var sampleIn = SampleShapeOf(shape);
+                ResolveShapes(sampleIn, CalculateOutputShape(sampleIn, 0));
+                return;
+            }
+
+            int sampleAxis = Axis - 1;
+            if (sampleAxis < 0 || sampleAxis >= shape.Length || shape.Length <= 1) return;
+            var batchedSampleIn = SampleShapeOf(shape);
+            ResolveShapes(batchedSampleIn, CalculateOutputShape(batchedSampleIn, sampleAxis));
+            return;
+        }
+
+        if (shape.Length <= 1)
+        {
+            ResolveShapes(shape, [1]);
+            return;
+        }
+
         var output = CalculateOutputShape(shape, Axis);
+        if (Axis > 0 && output.Length >= 2)
+        {
+            // Reported shapes exclude the leading batch axis so VerifyReportedOutputShape
+            // matches per-sample output dimensions (e.g. [batch, seq, dim] -> [dim]).
+            ResolveShapes(SampleShapeOf(shape), SampleShapeOf(output));
+            return;
+        }
+
         ResolveShapes(shape, output);
     }
 

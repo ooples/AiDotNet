@@ -1,7 +1,7 @@
 using System.Linq;
-using AiDotNet.Configuration;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Options;
 using Xunit;
 using System.Threading.Tasks;
 
@@ -12,7 +12,7 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 /// </summary>
 public class VGGNetworkTests
 {
-    #region VGGConfiguration Tests
+    #region VGGOptions Tests
 
     /// <summary>A batch-normalized VGG block is conv, BatchNorm, ReLU (torchvision's make_layers); the plain one conv with ReLU.</summary>
     [Fact(Timeout = 120000)]
@@ -22,22 +22,22 @@ public class VGGNetworkTests
         var architecture = new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
             inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 10);
         var bn = AiDotNet.Helpers.LayerHelper<double>.CreateDefaultVGGLayers(architecture,
-            new VGGConfiguration(VGGVariant.VGG11_BN, numClasses: 10, inputHeight: 32, inputWidth: 32)).Take(4).ToList();
+            new VGGOptions { Variant = VGGVariant.VGG11_BN, NumClasses = 10, InputHeight = 32, InputWidth = 32 }).Take(4).ToList();
         Assert.IsType<AiDotNet.NeuralNetworks.Layers.ConvolutionalLayer<double>>(bn[0]);
         Assert.IsType<AiDotNet.ActivationFunctions.IdentityActivation<double>>(((AiDotNet.NeuralNetworks.Layers.LayerBase<double>)bn[0]).ScalarActivation);
         Assert.IsType<AiDotNet.NeuralNetworks.Layers.BatchNormalizationLayer<double>>(bn[1]);
         Assert.IsType<AiDotNet.NeuralNetworks.Layers.ActivationLayer<double>>(bn[2]);
         var plain = AiDotNet.Helpers.LayerHelper<double>.CreateDefaultVGGLayers(architecture,
-            new VGGConfiguration(VGGVariant.VGG11, numClasses: 10, inputHeight: 32, inputWidth: 32)).Take(2).ToList();
+            new VGGOptions { Variant = VGGVariant.VGG11, NumClasses = 10, InputHeight = 32, InputWidth = 32 }).Take(2).ToList();
         Assert.IsType<AiDotNet.ActivationFunctions.ReLUActivation<double>>(((AiDotNet.NeuralNetworks.Layers.LayerBase<double>)plain[0]).ScalarActivation);
         Assert.IsNotType<AiDotNet.NeuralNetworks.Layers.BatchNormalizationLayer<double>>(plain[1]);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task VGGConfiguration_Constructor_ValidParameters_CreatesConfiguration()
+    public async Task VGGOptions_Constructor_ValidParameters_CreatesOptions()
     {
         // Arrange & Act
-        var config = new VGGConfiguration(VGGVariant.VGG16, numClasses: 10);
+        var config = new VGGOptions { Variant = VGGVariant.VGG16, NumClasses = 10 };
 
         // Assert
         Assert.Equal(VGGVariant.VGG16, config.Variant);
@@ -48,40 +48,42 @@ public class VGGNetworkTests
         Assert.Equal(0.5, config.DropoutRate);
         Assert.False(config.UseBatchNormalization);
         Assert.True(config.IncludeClassifier);
+        Assert.False(config.Pretrained);
+        Assert.False(config.FreezeBackbone);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task VGGConfiguration_BNVariant_UsesBatchNormalization()
+    public async Task VGGOptions_BNVariant_UsesBatchNormalization()
     {
         // Arrange & Act
-        var config = new VGGConfiguration(VGGVariant.VGG16_BN, numClasses: 10);
+        var config = new VGGOptions { Variant = VGGVariant.VGG16_BN, NumClasses = 10 };
 
         // Assert
         Assert.True(config.UseBatchNormalization);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task VGGConfiguration_InvalidNumClasses_ThrowsArgumentOutOfRangeException()
+    public async Task VGGOptions_InvalidNumClasses_ThrowsArgumentOutOfRangeException()
     {
         // Act & Assert
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new VGGConfiguration(VGGVariant.VGG16, numClasses: 0));
+            new VGGOptions { Variant = VGGVariant.VGG16, NumClasses = 0 }.Validate());
     }
 
     [Fact(Timeout = 120000)]
-    public async Task VGGConfiguration_InvalidInputDimensions_ThrowsArgumentOutOfRangeException()
+    public async Task VGGOptions_InvalidInputDimensions_ThrowsArgumentOutOfRangeException()
     {
         // Act & Assert
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new VGGConfiguration(VGGVariant.VGG16, numClasses: 10, inputHeight: 16));
+            new VGGOptions { Variant = VGGVariant.VGG16, NumClasses = 10, InputHeight = 16 }.Validate());
     }
 
     [Fact(Timeout = 120000)]
-    public async Task VGGConfiguration_InvalidDropoutRate_ThrowsArgumentOutOfRangeException()
+    public async Task VGGOptions_InvalidDropoutRate_ThrowsArgumentOutOfRangeException()
     {
         // Act & Assert
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new VGGConfiguration(VGGVariant.VGG16, numClasses: 10, dropoutRate: 1.5));
+            new VGGOptions { Variant = VGGVariant.VGG16, NumClasses = 10, DropoutRate = 1.5 }.Validate());
     }
 
     [Theory]
@@ -93,10 +95,10 @@ public class VGGNetworkTests
     [InlineData(VGGVariant.VGG16_BN, 13)]
     [InlineData(VGGVariant.VGG19, 16)]
     [InlineData(VGGVariant.VGG19_BN, 16)]
-    public void VGGConfiguration_NumConvLayers_ReturnsCorrectCount(VGGVariant variant, int expectedConvLayers)
+    public void VGGOptions_NumConvLayers_ReturnsCorrectCount(VGGVariant variant, int expectedConvLayers)
     {
         // Arrange & Act
-        var config = new VGGConfiguration(variant, numClasses: 10);
+        var config = new VGGOptions { Variant = variant, NumClasses = 10 };
 
         // Assert
         Assert.Equal(expectedConvLayers, config.NumConvLayers);
@@ -107,21 +109,20 @@ public class VGGNetworkTests
     [InlineData(VGGVariant.VGG13, 13)]
     [InlineData(VGGVariant.VGG16, 16)]
     [InlineData(VGGVariant.VGG19, 19)]
-    public void VGGConfiguration_NumWeightLayers_ReturnsCorrectCount(VGGVariant variant, int expectedWeightLayers)
+    public void VGGOptions_NumWeightLayers_ReturnsCorrectCount(VGGVariant variant, int expectedWeightLayers)
     {
         // Arrange & Act
-        var config = new VGGConfiguration(variant, numClasses: 10);
+        var config = new VGGOptions { Variant = variant, NumClasses = 10 };
 
         // Assert
         Assert.Equal(expectedWeightLayers, config.NumWeightLayers);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task VGGConfiguration_InputShape_ReturnsCorrectShape()
+    public async Task VGGOptions_InputShape_ReturnsCorrectShape()
     {
         // Arrange
-        var config = new VGGConfiguration(VGGVariant.VGG16, numClasses: 10,
-            inputHeight: 224, inputWidth: 224, inputChannels: 3);
+        var config = new VGGOptions { Variant = VGGVariant.VGG16, NumClasses = 10, InputHeight = 224, InputWidth = 224, InputChannels = 3 };
 
         // Act
         var inputShape = config.InputShape;
@@ -134,10 +135,10 @@ public class VGGNetworkTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task VGGConfiguration_BlockConfiguration_VGG16_ReturnsCorrectBlocks()
+    public async Task VGGOptions_BlockConfiguration_VGG16_ReturnsCorrectBlocks()
     {
         // Arrange
-        var config = new VGGConfiguration(VGGVariant.VGG16, numClasses: 10);
+        var config = new VGGOptions { Variant = VGGVariant.VGG16, NumClasses = 10 };
 
         // Act
         var blocks = config.BlockConfiguration;
@@ -152,10 +153,10 @@ public class VGGNetworkTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task VGGConfiguration_CreateVGG16BN_CreatesCorrectConfiguration()
+    public async Task VGGOptions_CreateVGG16BN_CreatesCorrectOptions()
     {
         // Act
-        var config = VGGConfiguration.CreateVGG16BN(numClasses: 1000);
+        var config = VGGOptions.CreateVGG16BN(numClasses: 1000);
 
         // Assert
         Assert.Equal(VGGVariant.VGG16_BN, config.Variant);
@@ -164,10 +165,10 @@ public class VGGNetworkTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task VGGConfiguration_CreateForCIFAR_Creates32x32Input()
+    public async Task VGGOptions_CreateForCIFAR_Creates32x32Input()
     {
         // Act
-        var config = VGGConfiguration.CreateForCIFAR(VGGVariant.VGG16, numClasses: 10);
+        var config = VGGOptions.CreateForCIFAR(VGGVariant.VGG16, numClasses: 10);
 
         // Assert
         Assert.Equal(32, config.InputHeight);
@@ -183,8 +184,7 @@ public class VGGNetworkTests
     public async Task VGGNetwork_Construction_CreatesValidNetwork()
     {
         // Arrange
-        var config = new VGGConfiguration(VGGVariant.VGG11, numClasses: 10,
-            inputHeight: 32, inputWidth: 32);
+        var options = new VGGOptions { Variant = VGGVariant.VGG11, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -195,13 +195,14 @@ public class VGGNetworkTests
         );
 
         // Act
-        var network = new VGGNetwork<float>(architecture, config);
+        var network = new VGGNetwork<float>(architecture, options: options);
 
         // Assert
         Assert.NotNull(network);
-        Assert.Equal(VGGVariant.VGG11, network.Variant);
-        Assert.Equal(10, network.NumClasses);
-        Assert.False(network.UsesBatchNormalization);
+        var netOpts = Assert.IsType<VGGOptions>(network.GetOptions());
+        Assert.Equal(VGGVariant.VGG11, netOpts.Variant);
+        Assert.Equal(10, netOpts.NumClasses);
+        Assert.False(netOpts.UseBatchNormalization);
         Assert.True(network.LayerCount > 0);
     }
 
@@ -209,8 +210,7 @@ public class VGGNetworkTests
     public async Task VGGNetwork_WithBatchNormalization_CreatesValidNetwork()
     {
         // Arrange
-        var config = new VGGConfiguration(VGGVariant.VGG11_BN, numClasses: 10,
-            inputHeight: 32, inputWidth: 32);
+        var options = new VGGOptions { Variant = VGGVariant.VGG11_BN, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -221,36 +221,25 @@ public class VGGNetworkTests
         );
 
         // Act
-        var network = new VGGNetwork<float>(architecture, config);
+        var network = new VGGNetwork<float>(architecture, options: options);
 
         // Assert
-        Assert.True(network.UsesBatchNormalization);
+        Assert.True(Assert.IsType<VGGOptions>(network.GetOptions()).UseBatchNormalization);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task VGGNetwork_NullConfiguration_ThrowsArgumentNullException()
+    public async Task VGGNetwork_NullOptions_ThrowsArgumentNullException()
     {
-        // Arrange
-        var architecture = new NeuralNetworkArchitecture<float>(
-            inputType: InputType.ThreeDimensional,
-            inputHeight: 32,
-            inputWidth: 32,
-            inputDepth: 3,
-            outputSize: 10,
-            taskType: NeuralNetworkTaskType.MultiClassClassification
-        );
-
         // Act & Assert
         Assert.Throws<ArgumentNullException>(() =>
-            new VGGNetwork<float>(architecture, global::AiDotNet.Tests.TestNull.Of<AiDotNet.Configuration.VGGConfiguration>()));
+            new VGGNetwork<float>(global::AiDotNet.Tests.TestNull.Of<VGGOptions>()));
     }
 
     [Fact(Timeout = 120000)]
     public async Task VGGNetwork_MismatchedOutputSize_ThrowsArgumentException()
     {
         // Arrange
-        var config = new VGGConfiguration(VGGVariant.VGG11, numClasses: 10,
-            inputHeight: 32, inputWidth: 32);
+        var options = new VGGOptions { Variant = VGGVariant.VGG11, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -262,15 +251,14 @@ public class VGGNetworkTests
 
         // Act & Assert
         Assert.Throws<ArgumentException>(() =>
-            new VGGNetwork<float>(architecture, config));
+            new VGGNetwork<float>(architecture, options: options));
     }
 
     [Fact(Timeout = 120000)]
     public async Task VGGNetwork_MismatchedInputShape_ThrowsArgumentException()
     {
         // Arrange
-        var config = new VGGConfiguration(VGGVariant.VGG11, numClasses: 10,
-            inputHeight: 64, inputWidth: 64);  // 64x64
+        var options = new VGGOptions { Variant = VGGVariant.VGG11, NumClasses = 10, InputHeight = 64, InputWidth = 64 };  // 64x64
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,   // 32x32 - Mismatch!
@@ -282,7 +270,7 @@ public class VGGNetworkTests
 
         // Act & Assert
         Assert.Throws<ArgumentException>(() =>
-            new VGGNetwork<float>(architecture, config));
+            new VGGNetwork<float>(architecture, options: options));
     }
 
     #endregion
@@ -293,8 +281,7 @@ public class VGGNetworkTests
     public async Task VGGNetwork_Forward_ReturnsCorrectShape()
     {
         // Arrange
-        var config = new VGGConfiguration(VGGVariant.VGG11, numClasses: 10,
-            inputHeight: 32, inputWidth: 32);
+        var config = new VGGOptions { Variant = VGGVariant.VGG11, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -303,7 +290,7 @@ public class VGGNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new VGGNetwork<float>(architecture, config);
+        var network = new VGGNetwork<float>(architecture, options: config);
 
         // Create input tensor [channels, height, width]
         var input = new Tensor<float>([3, 32, 32]);
@@ -324,8 +311,7 @@ public class VGGNetworkTests
     public async Task VGGNetwork_Predict_ReturnsCorrectShape()
     {
         // Arrange
-        var config = new VGGConfiguration(VGGVariant.VGG11, numClasses: 10,
-            inputHeight: 32, inputWidth: 32);
+        var config = new VGGOptions { Variant = VGGVariant.VGG11, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -334,7 +320,7 @@ public class VGGNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new VGGNetwork<float>(architecture, config);
+        var network = new VGGNetwork<float>(architecture, options: config);
 
         var input = new Tensor<float>([3, 32, 32]);
         for (int i = 0; i < input.Length; i++)
@@ -353,8 +339,7 @@ public class VGGNetworkTests
     public async Task VGGNetwork_Predict_With4DInput_ReturnsCorrectShape()
     {
         // Arrange - test with batch dimension [B, C, H, W]
-        var config = new VGGConfiguration(VGGVariant.VGG11, numClasses: 10,
-            inputHeight: 32, inputWidth: 32);
+        var config = new VGGOptions { Variant = VGGVariant.VGG11, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -363,7 +348,7 @@ public class VGGNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new VGGNetwork<float>(architecture, config);
+        var network = new VGGNetwork<float>(architecture, options: config);
 
         // Create 4D input with batch size 1: [1, 3, 32, 32]
         var input = new Tensor<float>([1, 3, 32, 32]);
@@ -393,8 +378,7 @@ public class VGGNetworkTests
     public async Task VGGNetwork_Train_CompletesWithoutError()
     {
         // Arrange
-        var config = new VGGConfiguration(VGGVariant.VGG11, numClasses: 10,
-            inputHeight: 32, inputWidth: 32);
+        var config = new VGGOptions { Variant = VGGVariant.VGG11, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -403,7 +387,7 @@ public class VGGNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new VGGNetwork<float>(architecture, config);
+        var network = new VGGNetwork<float>(architecture, options: config);
 
         var input = new Tensor<float>([3, 32, 32]);
         var target = new Tensor<float>([10]);
@@ -419,8 +403,7 @@ public class VGGNetworkTests
     public async Task VGGNetwork_Train_LossDecreases()
     {
         // Arrange
-        var config = new VGGConfiguration(VGGVariant.VGG11, numClasses: 10,
-            inputHeight: 32, inputWidth: 32, dropoutRate: 0.0);  // No dropout for deterministic test
+        var config = new VGGOptions { Variant = VGGVariant.VGG11, NumClasses = 10, InputHeight = 32, InputWidth = 32, DropoutRate = 0.0 };  // No dropout for deterministic test
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -429,7 +412,7 @@ public class VGGNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new VGGNetwork<float>(architecture, config);
+        var network = new VGGNetwork<float>(architecture, options: config);
 
         var input = new Tensor<float>([3, 32, 32]);
         var target = new Tensor<float>([10]);
@@ -458,8 +441,7 @@ public class VGGNetworkTests
     public async Task VGGNetwork_GetModelMetadata_ReturnsValidMetadata()
     {
         // Arrange
-        var config = new VGGConfiguration(VGGVariant.VGG16_BN, numClasses: 10,
-            inputHeight: 32, inputWidth: 32);
+        var config = new VGGOptions { Variant = VGGVariant.VGG16_BN, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -468,7 +450,7 @@ public class VGGNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new VGGNetwork<float>(architecture, config);
+        var network = new VGGNetwork<float>(architecture, options: config);
 
         // Act
         var metadata = network.GetModelMetadata();
@@ -488,8 +470,7 @@ public class VGGNetworkTests
     public async Task VGGNetwork_GetParameterCount_ReturnsPositiveValue()
     {
         // Arrange
-        var config = new VGGConfiguration(VGGVariant.VGG11, numClasses: 10,
-            inputHeight: 32, inputWidth: 32);
+        var config = new VGGOptions { Variant = VGGVariant.VGG11, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             inputHeight: 32,
@@ -498,7 +479,7 @@ public class VGGNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new VGGNetwork<float>(architecture, config);
+        var network = new VGGNetwork<float>(architecture, options: config);
 
         // Act
         var paramCount = network.GetParameterCount();

@@ -170,7 +170,7 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CausalGANGenerator{T}"/> class.
@@ -416,6 +416,7 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
         for (int epoch = 0; epoch < epochCount; epoch++)
         {
+            if (!BeginFitEpoch(epoch, epochCount)) break;
             for (int batch = 0; batch < numBatches; batch++)
             {
                 // Paper-faithful CausalGAN training schedule (Kocaoglu et al.
@@ -431,6 +432,7 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
             }
 
             UpdateAdjacencyAugmentedLagrangian();
+            EndFitEpoch();
         }
 
         IsFitted = true;
@@ -468,6 +470,7 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
             for (int epoch = 0; epoch < epochCount; epoch++)
             {
+                if (!BeginFitEpoch(epoch, epochCount)) break;
                 ct.ThrowIfCancellationRequested();
                 for (int batch = 0; batch < numBatches; batch++)
                 {
@@ -478,6 +481,7 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
                     TrainGeneratorStepBatched(batchSize);
                 }
                 UpdateAdjacencyAugmentedLagrangian();
+                EndFitEpoch();
             }
         }, ct).ConfigureAwait(false);
 
@@ -1195,7 +1199,7 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
     private static Tensor<T> VectorToTensor(Vector<T> v) => Tensor<T>.FromVector(v);
 
-    private static Tensor<T> ConcatTensors(Tensor<T> a, Tensor<T> b) => SyntheticTensorOps<T>.Concat1D(a, b);
+    private static Tensor<T> ConcatTensors(Tensor<T> a, Tensor<T> b) => SyntheticTensorOps<T>.ConcatFeatures(a, b);
 
     #endregion
 

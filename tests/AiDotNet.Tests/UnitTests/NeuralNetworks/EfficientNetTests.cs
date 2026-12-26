@@ -1,8 +1,8 @@
 using AiDotNet.ActivationFunctions;
-using AiDotNet.Configuration;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.NeuralNetworks.Options;
 using Xunit;
 using System.Threading.Tasks;
 
@@ -23,9 +23,10 @@ public class EfficientNetTests
 
         // Assert
         Assert.NotNull(network);
-        Assert.Equal(EfficientNetVariant.B0, network.Variant);
-        Assert.Equal(10, network.NumClasses);
-        Assert.Equal(224, network.InputResolution);
+        var options = Assert.IsType<EfficientNetOptions>(network.GetOptions());
+        Assert.Equal(EfficientNetVariant.B0, options.Variant);
+        Assert.Equal(10, options.NumClasses);
+        Assert.Equal(224, options.GetInputHeight());
         Assert.True(network.Layers.Count > 0);
     }
 
@@ -122,8 +123,9 @@ public class EfficientNetTests
         };
 
         // Assert
-        Assert.Equal(variant, network.Variant);
-        Assert.Equal(expectedResolution, network.InputResolution);
+        var options = Assert.IsType<EfficientNetOptions>(network.GetOptions());
+        Assert.Equal(variant, options.Variant);
+        Assert.Equal(expectedResolution, options.GetInputHeight());
     }
 
     [Fact(Timeout = 120000)]
@@ -134,9 +136,10 @@ public class EfficientNetTests
 
         // Assert
         Assert.NotNull(network);
-        Assert.Equal(EfficientNetVariant.B1, network.Variant);
-        Assert.Equal(100, network.NumClasses);
-        Assert.Equal(240, network.InputResolution);
+        var options = Assert.IsType<EfficientNetOptions>(network.GetOptions());
+        Assert.Equal(EfficientNetVariant.B1, options.Variant);
+        Assert.Equal(100, options.NumClasses);
+        Assert.Equal(240, options.GetInputHeight());
     }
 
     [Fact(Timeout = 120000)]
@@ -147,8 +150,9 @@ public class EfficientNetTests
 
         // Assert
         Assert.NotNull(network);
-        Assert.Equal(EfficientNetVariant.B2, network.Variant);
-        Assert.Equal(260, network.InputResolution);
+        var options = Assert.IsType<EfficientNetOptions>(network.GetOptions());
+        Assert.Equal(EfficientNetVariant.B2, options.Variant);
+        Assert.Equal(260, options.GetInputHeight());
     }
 
     [Fact(Timeout = 120000)]
@@ -159,8 +163,9 @@ public class EfficientNetTests
 
         // Assert
         Assert.NotNull(network);
-        Assert.Equal(EfficientNetVariant.B3, network.Variant);
-        Assert.Equal(300, network.InputResolution);
+        var options = Assert.IsType<EfficientNetOptions>(network.GetOptions());
+        Assert.Equal(EfficientNetVariant.B3, options.Variant);
+        Assert.Equal(300, options.GetInputHeight());
     }
 
     [Fact(Timeout = 120000)]
@@ -171,8 +176,9 @@ public class EfficientNetTests
 
         // Assert
         Assert.NotNull(network);
-        Assert.Equal(EfficientNetVariant.B4, network.Variant);
-        Assert.Equal(380, network.InputResolution);
+        var options = Assert.IsType<EfficientNetOptions>(network.GetOptions());
+        Assert.Equal(EfficientNetVariant.B4, options.Variant);
+        Assert.Equal(380, options.GetInputHeight());
     }
 
     [Fact(Timeout = 120000)]
@@ -183,8 +189,9 @@ public class EfficientNetTests
 
         // Assert
         Assert.NotNull(network);
-        Assert.Equal(EfficientNetVariant.B5, network.Variant);
-        Assert.Equal(456, network.InputResolution);
+        var options = Assert.IsType<EfficientNetOptions>(network.GetOptions());
+        Assert.Equal(EfficientNetVariant.B5, options.Variant);
+        Assert.Equal(456, options.GetInputHeight());
     }
 
     [Fact(Timeout = 120000)]
@@ -195,8 +202,9 @@ public class EfficientNetTests
 
         // Assert
         Assert.NotNull(network);
-        Assert.Equal(EfficientNetVariant.B6, network.Variant);
-        Assert.Equal(528, network.InputResolution);
+        var options = Assert.IsType<EfficientNetOptions>(network.GetOptions());
+        Assert.Equal(EfficientNetVariant.B6, options.Variant);
+        Assert.Equal(528, options.GetInputHeight());
     }
 
     [Fact(Timeout = 120000)]
@@ -207,31 +215,32 @@ public class EfficientNetTests
 
         // Assert
         Assert.NotNull(network);
-        Assert.Equal(EfficientNetVariant.B7, network.Variant);
-        Assert.Equal(600, network.InputResolution);
+        var options = Assert.IsType<EfficientNetOptions>(network.GetOptions());
+        Assert.Equal(EfficientNetVariant.B7, options.Variant);
+        Assert.Equal(600, options.GetInputHeight());
     }
 
     #endregion
 
-    #region Configuration Tests
+    #region Options Tests
 
     [Fact(Timeout = 120000)]
-    public async Task EfficientNetConfiguration_GetScalingCoefficients_ReturnsCorrectValues()
+    public async Task EfficientNetOptions_GetScalingCoefficients_ReturnsCorrectValues()
     {
         // Test B0
-        var configB0 = new EfficientNetConfiguration(EfficientNetVariant.B0, numClasses: 10);
+        var configB0 = new EfficientNetOptions { Variant = EfficientNetVariant.B0, NumClasses = 10 };
         Assert.Equal(1.0, configB0.GetWidthMultiplier());
         Assert.Equal(1.0, configB0.GetDepthMultiplier());
         Assert.Equal(224, configB0.GetInputHeight());
 
         // Test B3
-        var configB3 = new EfficientNetConfiguration(EfficientNetVariant.B3, numClasses: 10);
+        var configB3 = new EfficientNetOptions { Variant = EfficientNetVariant.B3, NumClasses = 10 };
         Assert.Equal(1.2, configB3.GetWidthMultiplier());
         Assert.Equal(1.4, configB3.GetDepthMultiplier());
         Assert.Equal(300, configB3.GetInputHeight());
 
         // Test B7
-        var configB7 = new EfficientNetConfiguration(EfficientNetVariant.B7, numClasses: 10);
+        var configB7 = new EfficientNetOptions { Variant = EfficientNetVariant.B7, NumClasses = 10 };
         Assert.Equal(2.0, configB7.GetWidthMultiplier());
         Assert.Equal(3.1, configB7.GetDepthMultiplier());
         Assert.Equal(600, configB7.GetInputHeight());

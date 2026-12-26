@@ -142,17 +142,9 @@ public partial class BSVD<T> : VideoDenoisingBase<T>
             int ch = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
             int h = Architecture.InputHeight > 0 ? Architecture.InputHeight : 128;
             int w = Architecture.InputWidth > 0 ? Architecture.InputWidth : 128;
-            // Honour the architecture's temporal frame count when the caller
-            // built it via InputType.FourDimensional. The default helper
-            // multiplies inputChannels × temporalFrames (frames stacked as
-            // additional channels in the first conv); without this the
-            // generated test feeds a [frames, channels, h, w] input whose
-            // depth dimension is just `channels`, but the conv was built for
-            // `channels * 5` (the helper's default temporalFrames=5).
-            int temporalFrames = Architecture.InputFrames > 0 ? Architecture.InputFrames : 5;
             Layers.AddRange(LayerHelper<T>.CreateDefaultBSVDLayers(
                 inputChannels: ch, inputHeight: h, inputWidth: w,
-                numFeatures: _options.NumFeatures, temporalFrames: temporalFrames,
+                numFeatures: _options.NumFeatures,
                 numUNetStages: _options.NumUNetStages,
                 shiftedChannelRatio: _options.ShiftedChannelRatio));
         }
@@ -162,10 +154,8 @@ public partial class BSVD<T> : VideoDenoisingBase<T>
     /// Route the generic inspection path (used by
     /// <see cref="AiDotNet.NeuralNetworks.NeuralNetworkBase{T}.GetNamedLayerActivations"/>
     /// and test harnesses) through the same preprocessing that
-    /// <see cref="Denoise"/> applies. Without this override the base walks
-    /// each <see cref="Layers"/> entry directly and the first conv — built
-    /// for `inputChannels * temporalFrames` folded channels — rejects a raw
-    /// [frames, channels, h, w] input.
+    /// <see cref="Denoise"/> applies, so the inspected activations are the ones
+    /// a prediction computes from normalized frames.
     /// </summary>
     public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
     {
@@ -174,11 +164,7 @@ public partial class BSVD<T> : VideoDenoisingBase<T>
     }
 
     /// <summary>
-    /// Same rationale as <see cref="GetNamedLayerActivations"/>: the
-    /// tape-based <see cref="AiDotNet.NeuralNetworks.NeuralNetworkBase{T}.TrainWithTape"/>
-    /// path runs <c>ForwardForTraining</c> on the raw input. Without this
-    /// override the first conv sees [frames, channels, h, w] directly and
-    /// rejects the unfolded channel depth.
+    /// Normalizes the frames as <see cref="Denoise"/> does, then runs the layers on the tape.
     /// </summary>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
@@ -196,24 +182,9 @@ public partial class BSVD<T> : VideoDenoisingBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> PreprocessFrames(Tensor<T> rawFrames)
     {
-        // CreateDefaultVideoDenoisingLayers builds the first conv with
-        // (inputChannels * temporalFrames) input channels — i.e. the temporal
-        // axis is folded into the channel axis before the conv. A raw video
-        // input of shape [frames, channels, h, w] therefore needs reshaping
-        // to [1, frames * channels, h, w] before normalisation. Anything
-        // already in the [1, C, h, w] layout (or higher rank with batch=1)
-        // passes straight through.
-        var shape = rawFrames.Shape;
-        if (shape.Length == 4
-            && Architecture.InputType == AiDotNet.Enums.InputType.FourDimensional
-            && shape[0] == Architecture.InputFrames
-            && shape[1] == Architecture.InputDepth
-            && shape[2] == Architecture.InputHeight
-            && shape[3] == Architecture.InputWidth)
-        {
-            int folded = shape[0] * shape[1];
-            rawFrames = rawFrames.Reshape(new[] { 1, folded, shape[2], shape[3] });
-        }
+        // The frames stay on their own axis: the convolutions run per frame, the temporal shifts mix neighboring frames,
+        // and each input frame comes back denoised. Folding them into channels left the shifts one frame to work on and
+        // returned a single frame for the whole clip.
         return NormalizeFrames(rawFrames);
     }
 

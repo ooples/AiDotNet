@@ -1,8 +1,10 @@
 using AiDotNet.ActivationFunctions;
-using AiDotNet.Configuration;
 using AiDotNet.Enums;
+using AiDotNet.ModelLoading;
+using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.NeuralNetworks.Options;
 using Xunit;
 using System.Threading.Tasks;
 
@@ -13,13 +15,13 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 /// </summary>
 public class MobileNetTests
 {
-    #region MobileNetV2 Configuration Tests
+    #region MobileNetV2 Options Tests
 
     [Fact(Timeout = 120000)]
-    public async Task MobileNetV2Configuration_DefaultValues_AreCorrect()
+    public async Task MobileNetV2Options_DefaultValues_AreCorrect()
     {
         // Arrange & Act - Use the standard factory method
-        var config = MobileNetV2Configuration.CreateStandard(numClasses: 1000);
+        var config = MobileNetV2Options.CreateStandard(numClasses: 1000);
 
         // Assert
         Assert.Equal(MobileNetV2WidthMultiplier.Alpha100, config.WidthMultiplier);
@@ -28,6 +30,8 @@ public class MobileNetTests
         Assert.Equal(224, config.InputWidth);
         Assert.Equal(1000, config.NumClasses);
         Assert.Equal(1.0, config.Alpha);
+        Assert.False(config.Pretrained);
+        Assert.False(config.FreezeBackbone);
     }
 
     [Theory]
@@ -36,11 +40,11 @@ public class MobileNetTests
     [InlineData(MobileNetV2WidthMultiplier.Alpha075, 0.75)]
     [InlineData(MobileNetV2WidthMultiplier.Alpha100, 1.0)]
     [InlineData(MobileNetV2WidthMultiplier.Alpha140, 1.4)]
-    public void MobileNetV2Configuration_WidthMultiplier_ReturnsCorrectAlpha(
+    public void MobileNetV2Options_WidthMultiplier_ReturnsCorrectAlpha(
         MobileNetV2WidthMultiplier multiplier, double expectedAlpha)
     {
         // Arrange
-        var config = new MobileNetV2Configuration(multiplier, numClasses: 10);
+        var config = new MobileNetV2Options { WidthMultiplier = multiplier, NumClasses = 10 };
 
         // Assert
         Assert.Equal(expectedAlpha, config.Alpha);
@@ -58,8 +62,9 @@ public class MobileNetTests
 
         // Assert
         Assert.NotNull(network);
-        Assert.Equal(MobileNetV2WidthMultiplier.Alpha100, network.WidthMultiplier);
-        Assert.Equal(10, network.NumClasses);
+        var options = Assert.IsType<MobileNetV2Options>(network.GetOptions());
+        Assert.Equal(MobileNetV2WidthMultiplier.Alpha100, options.WidthMultiplier);
+        Assert.Equal(10, options.NumClasses);
         Assert.True(network.Layers.Count > 0);
     }
 
@@ -71,8 +76,9 @@ public class MobileNetTests
 
         // Assert
         Assert.NotNull(network);
-        Assert.Equal(MobileNetV2WidthMultiplier.Alpha035, network.WidthMultiplier);
-        Assert.Equal(10, network.NumClasses);
+        var options = Assert.IsType<MobileNetV2Options>(network.GetOptions());
+        Assert.Equal(MobileNetV2WidthMultiplier.Alpha035, options.WidthMultiplier);
+        Assert.Equal(10, options.NumClasses);
     }
 
     [Fact(Timeout = 120000)]
@@ -107,7 +113,7 @@ public class MobileNetTests
 
         // Assert
         Assert.NotNull(network);
-        Assert.Equal(multiplier, network.WidthMultiplier);
+        Assert.Equal(multiplier, Assert.IsType<MobileNetV2Options>(network.GetOptions()).WidthMultiplier);
     }
 
     #endregion
@@ -162,13 +168,13 @@ public class MobileNetTests
 
     #endregion
 
-    #region MobileNetV3 Configuration Tests
+    #region MobileNetV3 Options Tests
 
     [Fact(Timeout = 120000)]
-    public async Task MobileNetV3Configuration_DefaultValues_AreCorrect()
+    public async Task MobileNetV3Options_DefaultValues_AreCorrect()
     {
         // Arrange & Act - Use the Large factory method
-        var config = MobileNetV3Configuration.CreateLarge(numClasses: 1000);
+        var config = MobileNetV3Options.CreateLarge(numClasses: 1000);
 
         // Assert
         Assert.Equal(MobileNetV3Variant.Large, config.Variant);
@@ -177,16 +183,18 @@ public class MobileNetTests
         Assert.Equal(224, config.InputHeight);
         Assert.Equal(224, config.InputWidth);
         Assert.Equal(1000, config.NumClasses);
+        Assert.False(config.Pretrained);
+        Assert.False(config.FreezeBackbone);
     }
 
     [Theory]
     [InlineData(MobileNetV3WidthMultiplier.Alpha075, 0.75)]
     [InlineData(MobileNetV3WidthMultiplier.Alpha100, 1.0)]
-    public void MobileNetV3Configuration_WidthMultiplier_ReturnsCorrectAlpha(
+    public void MobileNetV3Options_WidthMultiplier_ReturnsCorrectAlpha(
         MobileNetV3WidthMultiplier multiplier, double expectedAlpha)
     {
         // Arrange
-        var config = new MobileNetV3Configuration(MobileNetV3Variant.Large, numClasses: 10, widthMultiplier: multiplier);
+        var config = new MobileNetV3Options { Variant = MobileNetV3Variant.Large, NumClasses = 10, WidthMultiplier = multiplier };
 
         // Assert
         Assert.Equal(expectedAlpha, config.Alpha);
@@ -204,8 +212,9 @@ public class MobileNetTests
 
         // Assert
         Assert.NotNull(network);
-        Assert.Equal(MobileNetV3Variant.Large, network.Variant);
-        Assert.Equal(10, network.NumClasses);
+        var options = Assert.IsType<MobileNetV3Options>(network.GetOptions());
+        Assert.Equal(MobileNetV3Variant.Large, options.Variant);
+        Assert.Equal(10, options.NumClasses);
         Assert.True(network.Layers.Count > 0);
     }
 
@@ -217,8 +226,9 @@ public class MobileNetTests
 
         // Assert
         Assert.NotNull(network);
-        Assert.Equal(MobileNetV3Variant.Small, network.Variant);
-        Assert.Equal(10, network.NumClasses);
+        var options = Assert.IsType<MobileNetV3Options>(network.GetOptions());
+        Assert.Equal(MobileNetV3Variant.Small, options.Variant);
+        Assert.Equal(10, options.NumClasses);
         Assert.True(network.Layers.Count > 0);
     }
 
@@ -248,7 +258,7 @@ public class MobileNetTests
 
         // Assert
         Assert.NotNull(network);
-        Assert.Equal(variant, network.Variant);
+        Assert.Equal(variant, Assert.IsType<MobileNetV3Options>(network.GetOptions()).Variant);
     }
 
     #endregion
@@ -561,8 +571,10 @@ public class MobileNetTests
         Assert.IsType<MobileNetV2Network<double>>(clone);
 
         var clonedNetwork = (MobileNetV2Network<double>)clone;
-        Assert.Equal(original.WidthMultiplier, clonedNetwork.WidthMultiplier);
-        Assert.Equal(original.NumClasses, clonedNetwork.NumClasses);
+        var origOpts = Assert.IsType<MobileNetV2Options>(original.GetOptions());
+        var cloneOpts = Assert.IsType<MobileNetV2Options>(clonedNetwork.GetOptions());
+        Assert.Equal(origOpts.WidthMultiplier, cloneOpts.WidthMultiplier);
+        Assert.Equal(origOpts.NumClasses, cloneOpts.NumClasses);
     }
 
     [Fact(Timeout = 120000)]
@@ -580,8 +592,10 @@ public class MobileNetTests
         Assert.IsType<MobileNetV3Network<double>>(clone);
 
         var clonedNetwork = (MobileNetV3Network<double>)clone;
-        Assert.Equal(original.Variant, clonedNetwork.Variant);
-        Assert.Equal(original.NumClasses, clonedNetwork.NumClasses);
+        var origOpts = Assert.IsType<MobileNetV3Options>(original.GetOptions());
+        var cloneOpts = Assert.IsType<MobileNetV3Options>(clonedNetwork.GetOptions());
+        Assert.Equal(origOpts.Variant, cloneOpts.Variant);
+        Assert.Equal(origOpts.NumClasses, cloneOpts.NumClasses);
     }
 
     #endregion
@@ -651,6 +665,78 @@ public class MobileNetTests
 
         // Act & Assert - should not throw
         network.Train(input, target);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task MobileNetV2_FreezeBackbone_UpdatesOnlyClassificationHead()
+    {
+        await Task.Yield();
+        var options = new MobileNetV2Options
+        {
+            WidthMultiplier = MobileNetV2WidthMultiplier.Alpha035,
+            NumClasses = 3,
+            InputHeight = 32,
+            InputWidth = 32,
+            InputChannels = 3,
+            FreezeBackbone = true
+        };
+        var network = new MobileNetV2Network<float>(options);
+
+        var input = new Tensor<float>([2, 3, 32, 32]);
+        var target = new Tensor<float>([2, 3]);
+        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(7);
+        for (int i = 0; i < input.Length; i++) input[i] = (float)rng.NextDouble();
+        target[0, 0] = 1f;
+        target[1, 2] = 1f;
+
+        // Materialize lazy layers before snapshot.
+        network.Predict(input);
+        var stemBefore = network.Layers[0].GetParameters().ToArray();
+        var headBefore = network.Layers[^1].GetParameters().ToArray();
+
+        network.Train(input, target);
+
+        var stemAfter = network.Layers[0].GetParameters().ToArray();
+        var headAfter = network.Layers[^1].GetParameters().ToArray();
+        Assert.Equal(stemBefore, stemAfter);
+        Assert.NotEqual(headBefore, headAfter);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task MobileNetV2_PretrainedArchitectures_ResolvesAndLoadsTorchWeights()
+    {
+        await Task.Yield();
+        var config = HuggingFaceConfig.Parse("{\"model_type\":\"mobilenet_v2\",\"architectures\":[\"MobileNetV2ForImageClassification\"],\"image_size\":32,\"num_channels\":3,\"num_labels\":5,\"depth_multiplier\":1.0}");
+        Assert.True(PretrainedArchitectures<float>.TryResolve(config, null, out _));
+
+        // Verify torchvision 262-tensor backbone mapping loads cleanly and preserves custom 5-class head.
+        var network = new MobileNetV2Network<float>(new MobileNetV2Options
+        {
+            WidthMultiplier = MobileNetV2WidthMultiplier.Alpha100,
+            NumClasses = 5,
+            InputHeight = 32,
+            InputWidth = 32,
+            InputChannels = 3
+        });
+
+        var loadedNames = new HashSet<string>(StringComparer.Ordinal);
+        var source = TorchTensorSource.From((name, shape) =>
+        {
+            loadedNames.Add(name);
+            int length = 1;
+            foreach (var d in shape) length *= d;
+            var values = new double[length];
+            for (int i = 0; i < length; i++)
+                values[i] = name.EndsWith("running_var", StringComparison.Ordinal) ? 1.0 : 0.05;
+            return values;
+        });
+
+        network.LoadTorchWeights(source);
+
+        // 260 backbone tensors (stem 5 + block0 10 + 16*15 + final 5); 5-class head is kept initialized.
+        Assert.Equal(260, loadedNames.Count);
+        var stemConv = Assert.IsType<ConvolutionalLayer<float>>(network.Layers[0]);
+        Assert.Equal(0.05f, stemConv.GetFilters().AsSpan()[0], 4);
     }
 
     #endregion

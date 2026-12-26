@@ -140,7 +140,7 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new AutoDiff-Tab generator with the specified architecture.
@@ -244,6 +244,22 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
         ExtractLayerReferences();
     }
 
+    /// <inheritdoc />
+    /// <remarks>The time step has its own projection; the denoiser reads a row joined with it.</remarks>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (_usingCustomLayers)
+        {
+            base.ResolveLazyLayerShapes();
+            return;
+        }
+
+        int time = _options.TimestepEmbeddingDimension;
+        if (_timestepProjection is not null) ResolveChain(new ILayer<T>[] { _timestepProjection }, time);
+        int hidden = ResolveChain(_denoiserHidden, _dataWidth + time);
+        if (_denoiserOutput is not null) ResolveChain(new ILayer<T>[] { _denoiserOutput }, hidden);
+    }
+
     /// <summary>
     /// Extracts private layer references from the unified Layers list.
     /// </summary>
@@ -287,7 +303,7 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
     {
         // Sized from the feature (last) axis: a [batch, width] input is batch rows of width features.
         int width = SyntheticTensorOps<T>.FeatureCount(input);
-        if (!_usingCustomLayers && !IsFitted && width > 0 && width != _dataWidth)
+        if (!_usingCustomLayers && MustBuildForWidth(_dataWidth, width))
         {
             _dataWidth = width;
             int teDim = _options.TimestepEmbeddingDimension;
@@ -478,11 +494,13 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
         {
             for (int epoch = 0; epoch < epochCount; epoch++)
             {
+                if (!BeginFitEpoch(epoch, epochCount)) break;
                 for (int b = 0; b < data.Rows; b += batchSize)
                 {
                     int end = Math.Min(b + batchSize, data.Rows);
                     TrainBatch(transformedData, b, end, lr);
                 }
+                EndFitEpoch();
             }
         }
         finally { SetTrainingMode(false); }
@@ -524,12 +542,14 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
             {
                 for (int epoch = 0; epoch < epochCount; epoch++)
                 {
+                    if (!BeginFitEpoch(epoch, epochCount)) break;
                     ct.ThrowIfCancellationRequested();
                     for (int b = 0; b < data.Rows; b += batchSize)
                     {
                         int end = Math.Min(b + batchSize, data.Rows);
                         TrainBatch(transformedData, b, end, lr);
                     }
+                    EndFitEpoch();
                 }
             }
             finally { SetTrainingMode(false); }

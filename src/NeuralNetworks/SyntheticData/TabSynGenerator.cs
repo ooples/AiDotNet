@@ -147,7 +147,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new TabSyn generator with the specified architecture.
@@ -396,6 +396,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     {
         int epochCount = epochs ?? _options.VAEEpochs;
         ValidateFitInputs(data, columns, epochCount);
+        RequireRowMakerEpochs(_options.DiffusionEpochs, $"Set {nameof(_options.DiffusionEpochs)} to 1 or more.");
 
         _columns = PrepareColumns(data, columns);
 
@@ -424,12 +425,14 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         {
             for (int epoch = 0; epoch < vaeEpochs; epoch++)
             {
+                if (!BeginFitEpoch(epoch, vaeEpochs + _options.DiffusionEpochs)) break;
                 for (int batch = 0; batch < vaeNumBatches; batch++)
                 {
                     int startRow = batch * vaeBatchSize;
                     int endRow = Math.Min(startRow + vaeBatchSize, data.Rows);
                     TrainVAEBatch(transformedData, startRow, endRow, vaeLr);
                 }
+                EndFitEpoch(trainsRowMaker: false);
             }
         }
         finally { SetTrainingMode(false); }
@@ -450,12 +453,14 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         {
             for (int epoch = 0; epoch < _options.DiffusionEpochs; epoch++)
             {
+                if (!BeginFitEpoch(vaeEpochs + epoch, vaeEpochs + _options.DiffusionEpochs)) break;
                 for (int batch = 0; batch < diffNumBatches; batch++)
                 {
                     int startRow = batch * diffBatchSize;
                     int endRow = Math.Min(startRow + diffBatchSize, data.Rows);
                     TrainDiffusionBatch(latentCodes, startRow, endRow, diffLr);
                 }
+                EndFitEpoch();
             }
         }
         finally { SetTrainingMode(false); }
@@ -468,6 +473,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     {
         int epochCount = epochs ?? _options.VAEEpochs;
         ValidateFitInputs(data, columns, epochCount);
+        RequireRowMakerEpochs(_options.DiffusionEpochs, $"Set {nameof(_options.DiffusionEpochs)} to 1 or more.");
 
         _columns = PrepareColumns(data, columns);
 
@@ -497,6 +503,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
             {
                 for (int epoch = 0; epoch < vaeEpochs; epoch++)
                 {
+                    if (!BeginFitEpoch(epoch, vaeEpochs + _options.DiffusionEpochs)) break;
                     ct.ThrowIfCancellationRequested();
                     for (int batch = 0; batch < vaeNumBatches; batch++)
                     {
@@ -504,6 +511,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                         int endRow = Math.Min(startRow + vaeBatchSize, data.Rows);
                         TrainVAEBatch(transformedData, startRow, endRow, vaeLr);
                     }
+                    EndFitEpoch(trainsRowMaker: false);
                 }
             }
             finally { SetTrainingMode(false); }
@@ -522,6 +530,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
             {
                 for (int epoch = 0; epoch < _options.DiffusionEpochs; epoch++)
                 {
+                    if (!BeginFitEpoch(vaeEpochs + epoch, vaeEpochs + _options.DiffusionEpochs)) break;
                     ct.ThrowIfCancellationRequested();
                     for (int batch = 0; batch < diffNumBatches; batch++)
                     {
@@ -529,6 +538,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                         int endRow = Math.Min(startRow + diffBatchSize, data.Rows);
                         TrainDiffusionBatch(latentCodes, startRow, endRow, diffLr);
                     }
+                    EndFitEpoch();
                 }
             }
             finally { SetTrainingMode(false); }

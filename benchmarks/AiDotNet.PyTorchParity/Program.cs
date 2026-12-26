@@ -1481,19 +1481,18 @@ internal sealed class AiDotNetVisionModel(int seed, VisionFamily family) : AiDot
         var loss = new CrossEntropyWithLogitsLoss<float>();
         return _family switch
         {
-            VisionFamily.ResNet18 => new ResNetNetwork<float>(arch,
-                new ResNetConfiguration(ResNetVariant.ResNet18, Classes, ImageSize, ImageSize), lossFunction: loss),
-            VisionFamily.ResNet50 => new ResNetNetwork<float>(arch,
-                new ResNetConfiguration(ResNetVariant.ResNet50, Classes, ImageSize, ImageSize), lossFunction: loss),
-            VisionFamily.Vgg11 => new VGGNetwork<float>(arch,
-                new VGGConfiguration(VGGVariant.VGG11, Classes, ImageSize, ImageSize, dropoutRate: 0.0), lossFunction: loss),
-            VisionFamily.MobileNetV2 => new MobileNetV2Network<float>(arch,
-                new MobileNetV2Configuration(MobileNetV2WidthMultiplier.Alpha100, Classes, ImageSize, ImageSize), lossFunction: loss),
-            VisionFamily.DenseNet121 => new DenseNetNetwork<float>(arch,
-                new DenseNetConfiguration(DenseNetVariant.DenseNet121, Classes, ImageSize, ImageSize), lossFunction: loss),
-            VisionFamily.VisionTransformer => new VisionTransformer<float>(arch, ImageSize, ImageSize, 3, patchSize: 4,
-                numClasses: Classes, lossFunction: loss,
-                options: new VisionTransformerOptions { HiddenDim = 192, NumLayers = 6, NumHeads = 3, MlpDim = 768 }),
+            VisionFamily.ResNet18 => new ResNetNetwork<float>(arch, lossFunction: loss,
+                options: new ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = Classes, InputHeight = ImageSize, InputWidth = ImageSize }),
+            VisionFamily.ResNet50 => new ResNetNetwork<float>(arch, lossFunction: loss,
+                options: new ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = Classes, InputHeight = ImageSize, InputWidth = ImageSize }),
+            VisionFamily.Vgg11 => new VGGNetwork<float>(arch, lossFunction: loss,
+                options: new VGGOptions { Variant = VGGVariant.VGG11, NumClasses = Classes, InputHeight = ImageSize, InputWidth = ImageSize, DropoutRate = 0.0 }),
+            VisionFamily.MobileNetV2 => new MobileNetV2Network<float>(arch, lossFunction: loss,
+                options: new MobileNetV2Options { WidthMultiplier = MobileNetV2WidthMultiplier.Alpha100, NumClasses = Classes, InputHeight = ImageSize, InputWidth = ImageSize }),
+            VisionFamily.DenseNet121 => new DenseNetNetwork<float>(arch, lossFunction: loss,
+                options: new DenseNetOptions { Variant = DenseNetVariant.DenseNet121, NumClasses = Classes, InputHeight = ImageSize, InputWidth = ImageSize }),
+            VisionFamily.VisionTransformer => new VisionTransformer<float>(arch, lossFunction: loss,
+                options: new VisionTransformerOptions { ImageHeight = ImageSize, ImageWidth = ImageSize, InputChannels = 3, PatchSize = 4, NumClasses = Classes, HiddenDim = 192, NumLayers = 6, NumHeads = 3, MlpDim = 768 }),
             _ => throw new ArgumentOutOfRangeException(nameof(_family), _family, null),
         };
     }

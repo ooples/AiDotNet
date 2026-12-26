@@ -923,7 +923,6 @@ virtual AiDotNet.Safety.Watermarking.AudioWatermarkerBase<T>.ReportThreshold.get
 virtual AiDotNet.Safety.Watermarking.TextWatermarkerBase<T>.DetectWatermark(string! text) -> double
 virtual AiDotNet.Safety.Watermarking.TextWatermarkerBase<T>.ReportThreshold.get -> double
 *REMOVED*AiDotNet.Configuration.ResNetConfiguration.ResNetConfiguration(AiDotNet.Enums.ResNetVariant variant, int numClasses, int inputHeight = 224, int inputWidth = 224, int inputChannels = 3, bool includeClassifier = true, bool zeroInitResidual = true) -> void
-AiDotNet.Configuration.ResNetConfiguration.ResNetConfiguration(AiDotNet.Enums.ResNetVariant variant, int numClasses, int inputHeight = 224, int inputWidth = 224, int inputChannels = 3, bool includeClassifier = true, bool zeroInitResidual = false) -> void
 AiDotNet.Models.Checkpoint<T, TInput, TOutput>.ShouldSerializeModel() -> bool
 AiDotNet.Models.Checkpoint<T, TInput, TOutput>.OptimizerDataInSidecar.get -> bool
 AiDotNet.Models.Checkpoint<T, TInput, TOutput>.OptimizerDataInSidecar.set -> void
@@ -2694,8 +2693,6 @@ AiDotNet.ContinualLearning.Strategies.LearningWithoutForgetting<T, TInput, TOutp
 AiDotNet.ContinualLearning.Interfaces.IContinualLearningStrategy<T, TInput, TOutput>.AdjustGradients(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.ContinualLearning.Strategies.GradientEpisodicMemory<T, TInput, TOutput>.AdjustGradients(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.ContinualLearning.Strategies.ExpectedGradientLength<T, TInput, TOutput>.AdjustGradients(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-AiDotNet.Configuration.EfficientNetConfiguration.DropConnectRate.init -> void
-AiDotNet.Configuration.EfficientNetConfiguration.DropConnectRate.get -> double
 AiDotNet.ComputerVision.Weights.TensorData.StorageKey.get -> string!
 AiDotNet.ComputerVision.Weights.TensorData.StorageKey.set -> void
 AiDotNet.ComputerVision.Weights.TensorData.StorageOffset.get -> long
@@ -15015,6 +15012,9 @@ override AiDotNet.NeuralNetworks.Layers.AcousticConditionEncoderLayer<T>.GetSubL
 override AiDotNet.NeuralNetworks.Layers.ActNormFlowLayer<T>.ReturnPooledParameters() -> void
 virtual AiDotNet.NeuralNetworks.Layers.ActNormFlowLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
 override AiDotNet.NeuralNetworks.SyntheticData.OCTGANGenerator<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.NeuralNetworks.SyntheticData.AutoDiffTabGenerator<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.NeuralNetworks.SyntheticData.OCTGANGenerator<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.NeuralNetworks.SyntheticData.OCTGANGenerator<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
 override AiDotNet.Finance.Forecasting.Neural.DeepAR<T>.SupportsTraining.get -> bool
@@ -15110,8 +15110,6 @@ override AiDotNet.VisionLanguage.VisualChatModelBase<T>.SelectTrainableParameter
 override AiDotNet.VisionLanguage.VisualChatModelBase<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
 AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.DecoderFfnDim.get -> int
 AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.DecoderFfnDim.set -> void
-AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.DecoderNumHeads.get -> int
-AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.DecoderNumHeads.set -> void
 AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.DecoderNumKeyValueHeads.get -> int
 AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.DecoderNumKeyValueHeads.set -> void
 AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.ImageGridPinpoints.get -> int[]![]!
@@ -15130,8 +15128,6 @@ AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.VisionNumHeads.get -> 
 AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.VisionNumHeads.set -> void
 AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.DecoderFfnDim.get -> int
 AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.DecoderFfnDim.set -> void
-AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.DecoderNumHeads.get -> int
-AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.DecoderNumHeads.set -> void
 AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.DecoderNumKeyValueHeads.get -> int
 AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.DecoderNumKeyValueHeads.set -> void
 AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.MaxPixels.get -> int
@@ -25683,6 +25679,8 @@ AiDotNet.Models.Options.CTABGANPlusOptions<T>.CTABGANPlusOptions(AiDotNet.Models
 AiDotNet.Models.Options.DPCTGANOptions<T>.DPCTGANOptions(AiDotNet.Models.Options.DPCTGANOptions<T>! other) -> void
 AiDotNet.Models.Options.FinancialNeuralNetworkOptions.FinancialNeuralNetworkOptions(AiDotNet.Models.Options.FinancialNeuralNetworkOptions! other) -> void
 AiDotNet.Models.Options.RiskModelOptions<T>.RiskModelOptions(AiDotNet.Models.Options.RiskModelOptions<T>! other) -> void
+AiDotNet.Models.Options.SyntheticDataGeneratorOptions<T>.Columns.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.SyntheticData.ColumnMetadata!>?
+AiDotNet.Models.Options.SyntheticDataGeneratorOptions<T>.Columns.set -> void
 AiDotNet.Models.Options.SyntheticDataGeneratorOptions<T>.SyntheticDataGeneratorOptions(AiDotNet.Models.Options.SyntheticDataGeneratorOptions<T>! other) -> void
 *REMOVED*AiDotNet.NeuralNetworks.Layers.MixtureOfExpertsLayer<T>.MixtureOfExpertsLayer(System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<T>!>! experts, AiDotNet.Interfaces.ILayer<T>! router, int[]! inputShape, int[]! outputShape, int topK = 0, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, bool useLoadBalancing = false, T? loadBalancingWeight = default(T?)) -> void
 AiDotNet.NeuralNetworks.Layers.MixtureOfExpertsLayer<T>.MixtureOfExpertsLayer(System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<T>!>! experts, AiDotNet.Interfaces.ILayer<T>! router, int[]! inputShape, int[]! outputShape, int topK = 0, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, bool useLoadBalancing = false, T? loadBalancingWeight = default(T?), AiDotNet.Enums.MixtureOfExpertsGatingNoise gatingNoise = AiDotNet.Enums.MixtureOfExpertsGatingNoise.LearnedNoiseWeights) -> void
@@ -30118,6 +30116,11 @@ AiDotNet.Enums.SeasonalComponent.Auto = 0 -> AiDotNet.Enums.SeasonalComponent
 AiDotNet.Enums.SeasonalComponent.Additive = 1 -> AiDotNet.Enums.SeasonalComponent
 AiDotNet.Enums.SeasonalComponent.Multiplicative = 2 -> AiDotNet.Enums.SeasonalComponent
 AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.Seasonality.set -> void
+AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Target.get -> AiDotNet.Enums.ForecastTarget
+AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Target.set -> void
+AiDotNet.Enums.ForecastTarget
+AiDotNet.Enums.ForecastTarget.ChangeFromLastValue = 1 -> AiDotNet.Enums.ForecastTarget
+AiDotNet.Enums.ForecastTarget.Value = 0 -> AiDotNet.Enums.ForecastTarget
 AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Trend.set -> void
 AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Trend.get -> AiDotNet.Enums.AutoRegressiveTrend
 override AiDotNet.TimeSeries.GARCHModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
@@ -36362,3 +36365,336 @@ static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTabMLayers(AiDotNet.NeuralNe
 virtual AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
 *REMOVED*override AiDotNet.NeuralNetworks.Layers.SpikingLayer<T>.ClearGradients() -> void
 *REMOVED*override AiDotNet.NeuralNetworks.Layers.SpikingLayer<T>.UpdateParameters(T learningRate) -> void
+AiDotNet.NeuralNetworks.DenseNetNetwork<T>.DenseNetNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.NeuralNetworks.Options.DenseNetOptions? options = null) -> void
+AiDotNet.NeuralNetworks.EfficientNetNetwork<T>.EfficientNetNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.NeuralNetworks.Options.EfficientNetOptions? options = null) -> void
+AiDotNet.NeuralNetworks.MobileNetV2Network<T>.MobileNetV2Network(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.NeuralNetworks.Options.MobileNetV2Options? options = null) -> void
+AiDotNet.NeuralNetworks.MobileNetV3Network<T>.MobileNetV3Network(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.NeuralNetworks.Options.MobileNetV3Options? options = null) -> void
+AiDotNet.NeuralNetworks.Options.VGGOptions.FreezeBackbone.set -> void
+AiDotNet.NeuralNetworks.Options.VGGOptions.IncludeClassifier.get -> bool
+AiDotNet.NeuralNetworks.Options.VGGOptions.IncludeClassifier.set -> void
+AiDotNet.NeuralNetworks.Options.VGGOptions.InputHeight.get -> int
+AiDotNet.NeuralNetworks.Options.VGGOptions.InputShape.get -> int[]!
+AiDotNet.NeuralNetworks.Options.VGGOptions.InputWidth.get -> int
+AiDotNet.NeuralNetworks.Options.VGGOptions.InputWidth.set -> void
+AiDotNet.NeuralNetworks.Options.VGGOptions.NumClasses.set -> void
+AiDotNet.NeuralNetworks.Options.VGGOptions.Pretrained.set -> void
+AiDotNet.NeuralNetworks.Options.VGGOptions.TotalInputSize.get -> int
+AiDotNet.NeuralNetworks.Options.VGGOptions.VGGOptions(AiDotNet.NeuralNetworks.Options.VGGOptions! other) -> void
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.FreezeBackbone.get -> bool
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.FreezeBackbone.set -> void
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.ImageHeight.get -> int
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.ImageHeight.set -> void
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.ImageWidth.get -> int
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.ImageWidth.set -> void
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.InputChannels.get -> int
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.InputChannels.set -> void
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.NumClasses.get -> int
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.NumClasses.set -> void
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.PatchSize.get -> int
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.PatchSize.set -> void
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.Pretrained.get -> bool
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.Pretrained.set -> void
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.VisionTransformerOptions(AiDotNet.NeuralNetworks.Options.VisionTransformerOptions! other) -> void
+AiDotNet.NeuralNetworks.ResNetNetwork<T>.ResNetNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.NeuralNetworks.Options.ResNetOptions? options = null) -> void
+AiDotNet.NeuralNetworks.VGGNetwork<T>.VGGNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.NeuralNetworks.Options.VGGOptions? options = null) -> void
+AiDotNet.NeuralNetworks.VisionTransformer<T>.VisionTransformer(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.NeuralNetworks.Options.VisionTransformerOptions? options = null) -> void
+override AiDotNet.NeuralNetworks.DenseNetNetwork<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.DenseNetNetwork<T>.SetTrainingMode(bool isTrainingMode) -> void
+override AiDotNet.NeuralNetworks.EfficientNetNetwork<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.EfficientNetNetwork<T>.SetTrainingMode(bool isTrainingMode) -> void
+override AiDotNet.NeuralNetworks.MobileNetV2Network<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.MobileNetV2Network<T>.SetTrainingMode(bool isTrainingMode) -> void
+override AiDotNet.NeuralNetworks.MobileNetV3Network<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.MobileNetV3Network<T>.SetTrainingMode(bool isTrainingMode) -> void
+override AiDotNet.NeuralNetworks.ResNetNetwork<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.ResNetNetwork<T>.SetTrainingMode(bool isTrainingMode) -> void
+override AiDotNet.NeuralNetworks.VGGNetwork<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.VGGNetwork<T>.SetTrainingMode(bool isTrainingMode) -> void
+override AiDotNet.NeuralNetworks.VisionTransformer<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.VisionTransformer<T>.SetTrainingMode(bool isTrainingMode) -> void
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDenseNetLayers(AiDotNet.NeuralNetworks.Options.DenseNetOptions! configuration) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMobileNetV2Layers(AiDotNet.NeuralNetworks.Options.MobileNetV2Options! configuration) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMobileNetV3Layers(AiDotNet.NeuralNetworks.Options.MobileNetV3Options! configuration) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultVGGLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.NeuralNetworks.Options.VGGOptions! configuration) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.NeuralNetworks.DenseNetNetwork<T>.DenseNetNetwork(AiDotNet.NeuralNetworks.Options.DenseNetOptions! options) -> void
+AiDotNet.NeuralNetworks.DenseNetNetwork<T>.DenseNetNetwork(AiDotNet.NeuralNetworks.Options.DenseNetOptions! options, AiDotNet.Interfaces.ILossFunction<T>! lossFunction) -> void
+AiDotNet.NeuralNetworks.EfficientNetNetwork<T>.EfficientNetNetwork(AiDotNet.NeuralNetworks.Options.EfficientNetOptions! options) -> void
+AiDotNet.NeuralNetworks.MobileNetV2Network<T>.MobileNetV2Network(AiDotNet.NeuralNetworks.Options.MobileNetV2Options! options) -> void
+AiDotNet.NeuralNetworks.MobileNetV3Network<T>.MobileNetV3Network(AiDotNet.NeuralNetworks.Options.MobileNetV3Options! options) -> void
+AiDotNet.NeuralNetworks.MobileNetV3Network<T>.MobileNetV3Network(AiDotNet.NeuralNetworks.Options.MobileNetV3Options! options, AiDotNet.Interfaces.ILossFunction<T>! lossFunction) -> void
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.CompressionFactor.get -> double
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.CompressionFactor.set -> void
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.DenseNetOptions(AiDotNet.NeuralNetworks.Options.DenseNetOptions! other) -> void
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.FreezeBackbone.get -> bool
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.GetExpectedLayerCount() -> int
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.GrowthRate.get -> int
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.GrowthRate.set -> void
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.InputChannels.get -> int
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.InputChannels.set -> void
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.InputHeight.set -> void
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.InputWidth.get -> int
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.InputWidth.set -> void
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.NumClasses.get -> int
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.NumClasses.set -> void
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.Pretrained.get -> bool
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.Pretrained.set -> void
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.Validate() -> void
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.Variant.get -> AiDotNet.Enums.DenseNetVariant
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.Variant.set -> void
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.CustomDepthMultiplier.get -> double?
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.CustomDepthMultiplier.set -> void
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.CustomInputHeight.get -> int?
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.CustomInputHeight.set -> void
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.CustomWidthMultiplier.get -> double?
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.CustomWidthMultiplier.set -> void
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.DropConnectRate.get -> double
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.EfficientNetOptions(AiDotNet.NeuralNetworks.Options.EfficientNetOptions! other) -> void
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.FreezeBackbone.get -> bool
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.GetDropoutRate() -> double
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.GetInputHeight() -> int
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.GetInputWidth() -> int
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.GetWidthMultiplier() -> double
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.InputChannels.get -> int
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.InputShape.get -> int[]!
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.NumClasses.set -> void
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.Pretrained.get -> bool
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.Validate() -> void
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.Variant.get -> AiDotNet.Enums.EfficientNetVariant
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.Variant.set -> void
+AiDotNet.NeuralNetworks.Options.ResNetOptions.BaseChannels.get -> int[]!
+AiDotNet.NeuralNetworks.Options.ResNetOptions.BlockCounts.get -> int[]!
+AiDotNet.NeuralNetworks.Options.ResNetOptions.FreezeBackbone.get -> bool
+AiDotNet.NeuralNetworks.Options.ResNetOptions.IncludeClassifier.get -> bool
+AiDotNet.NeuralNetworks.Options.ResNetOptions.IncludeClassifier.set -> void
+AiDotNet.NeuralNetworks.Options.ResNetOptions.InputChannels.set -> void
+AiDotNet.NeuralNetworks.Options.ResNetOptions.InputShape.get -> int[]!
+AiDotNet.NeuralNetworks.Options.ResNetOptions.InputWidth.get -> int
+AiDotNet.NeuralNetworks.Options.ResNetOptions.InputWidth.set -> void
+AiDotNet.NeuralNetworks.Options.ResNetOptions.NumConvLayers.get -> int
+AiDotNet.NeuralNetworks.Options.ResNetOptions.NumWeightLayers.get -> int
+AiDotNet.NeuralNetworks.Options.ResNetOptions.Pretrained.get -> bool
+AiDotNet.NeuralNetworks.Options.ResNetOptions.TotalInputSize.get -> int
+AiDotNet.NeuralNetworks.Options.ResNetOptions.UsesBottleneck.get -> bool
+AiDotNet.NeuralNetworks.Options.ResNetOptions.Variant.get -> AiDotNet.Enums.ResNetVariant
+AiDotNet.NeuralNetworks.Options.ResNetOptions.ZeroInitResidual.get -> bool
+AiDotNet.NeuralNetworks.Options.ResNetOptions.ZeroInitResidual.set -> void
+AiDotNet.NeuralNetworks.Options.VGGOptions.DropoutRate.set -> void
+AiDotNet.NeuralNetworks.Options.VGGOptions.InputChannels.set -> void
+AiDotNet.NeuralNetworks.Options.VGGOptions.InputHeight.set -> void
+AiDotNet.NeuralNetworks.Options.VGGOptions.NumClasses.get -> int
+AiDotNet.NeuralNetworks.Options.VGGOptions.NumWeightLayers.get -> int
+AiDotNet.NeuralNetworks.Options.VGGOptions.Pretrained.get -> bool
+AiDotNet.NeuralNetworks.Options.VGGOptions.UseBatchNormalization.get -> bool
+AiDotNet.NeuralNetworks.Options.VGGOptions.Variant.get -> AiDotNet.Enums.VGGVariant
+AiDotNet.NeuralNetworks.ResNetNetwork<T>.ResNetNetwork(AiDotNet.NeuralNetworks.Options.ResNetOptions! options) -> void
+AiDotNet.NeuralNetworks.VGGNetwork<T>.VGGNetwork(AiDotNet.NeuralNetworks.Options.VGGOptions! options) -> void
+AiDotNet.NeuralNetworks.VisionTransformer<T>.VisionTransformer(AiDotNet.NeuralNetworks.Options.VisionTransformerOptions! options) -> void
+AiDotNet.NeuralNetworks.VisionTransformer<T>.VisionTransformer(AiDotNet.NeuralNetworks.Options.VisionTransformerOptions! options, AiDotNet.Interfaces.ILossFunction<T>! lossFunction) -> void
+static AiDotNet.NeuralNetworks.Options.DenseNetOptions.CreateDenseNet121(int numClasses) -> AiDotNet.NeuralNetworks.Options.DenseNetOptions!
+static AiDotNet.NeuralNetworks.Options.EfficientNetOptions.CreateB0(int numClasses) -> AiDotNet.NeuralNetworks.Options.EfficientNetOptions!
+static AiDotNet.NeuralNetworks.Options.ResNetOptions.CreateForCIFAR(AiDotNet.Enums.ResNetVariant variant, int numClasses) -> AiDotNet.NeuralNetworks.Options.ResNetOptions!
+*REMOVED*AiDotNet.Configuration.DenseNetConfiguration
+*REMOVED*AiDotNet.Configuration.DenseNetConfiguration.CompressionFactor.get -> double
+*REMOVED*AiDotNet.Configuration.DenseNetConfiguration.CustomBlockLayers.get -> int[]?
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.CustomBlockLayers.get -> int[]?
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.CustomBlockLayers.set -> void
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.FreezeBackbone.set -> void
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.GetBlockLayers() -> int[]!
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.InputHeight.get -> int
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.InputShape.get -> int[]!
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.DropConnectRate.set -> void
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.FreezeBackbone.set -> void
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.GetDepthMultiplier() -> double
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.InputChannels.set -> void
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.NumClasses.get -> int
+AiDotNet.NeuralNetworks.Options.EfficientNetOptions.Pretrained.set -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV2Options.Alpha.get -> double
+AiDotNet.NeuralNetworks.Options.MobileNetV2Options.FreezeBackbone.get -> bool
+AiDotNet.NeuralNetworks.Options.MobileNetV2Options.FreezeBackbone.set -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV2Options.InputChannels.get -> int
+AiDotNet.NeuralNetworks.Options.MobileNetV2Options.InputChannels.set -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV2Options.InputHeight.get -> int
+AiDotNet.NeuralNetworks.Options.MobileNetV2Options.InputHeight.set -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV2Options.InputShape.get -> int[]!
+AiDotNet.NeuralNetworks.Options.MobileNetV2Options.InputWidth.get -> int
+AiDotNet.NeuralNetworks.Options.MobileNetV2Options.InputWidth.set -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV2Options.NumClasses.get -> int
+AiDotNet.NeuralNetworks.Options.MobileNetV2Options.NumClasses.set -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV2Options.Pretrained.get -> bool
+AiDotNet.NeuralNetworks.Options.MobileNetV2Options.Pretrained.set -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV2Options.PretrainedWeightsPath.get -> string?
+AiDotNet.NeuralNetworks.Options.MobileNetV2Options.PretrainedWeightsPath.set -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV2Options.Validate() -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV2Options.WidthMultiplier.get -> AiDotNet.Enums.MobileNetV2WidthMultiplier
+AiDotNet.NeuralNetworks.Options.MobileNetV2Options.WidthMultiplier.set -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.Alpha.get -> double
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.FreezeBackbone.get -> bool
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.FreezeBackbone.set -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.InputChannels.get -> int
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.InputChannels.set -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.InputHeight.get -> int
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.InputHeight.set -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.InputShape.get -> int[]!
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.InputWidth.get -> int
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.InputWidth.set -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.MobileNetV3Options(AiDotNet.NeuralNetworks.Options.MobileNetV3Options! other) -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.NumClasses.get -> int
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.NumClasses.set -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.Pretrained.get -> bool
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.Pretrained.set -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.Validate() -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.Variant.get -> AiDotNet.Enums.MobileNetV3Variant
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.Variant.set -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.WidthMultiplier.get -> AiDotNet.Enums.MobileNetV3WidthMultiplier
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.WidthMultiplier.set -> void
+AiDotNet.NeuralNetworks.Options.ResNetOptions.Expansion.get -> int
+AiDotNet.NeuralNetworks.Options.ResNetOptions.FreezeBackbone.set -> void
+AiDotNet.NeuralNetworks.Options.ResNetOptions.InputChannels.get -> int
+AiDotNet.NeuralNetworks.Options.ResNetOptions.InputHeight.get -> int
+AiDotNet.NeuralNetworks.Options.ResNetOptions.InputHeight.set -> void
+AiDotNet.NeuralNetworks.Options.ResNetOptions.NumClasses.get -> int
+AiDotNet.NeuralNetworks.Options.ResNetOptions.NumClasses.set -> void
+AiDotNet.NeuralNetworks.Options.ResNetOptions.Pretrained.set -> void
+AiDotNet.NeuralNetworks.Options.ResNetOptions.ResNetOptions(AiDotNet.NeuralNetworks.Options.ResNetOptions! other) -> void
+AiDotNet.NeuralNetworks.Options.ResNetOptions.Validate() -> void
+AiDotNet.NeuralNetworks.Options.ResNetOptions.Variant.set -> void
+AiDotNet.NeuralNetworks.Options.VGGOptions.BlockConfiguration.get -> int[]![]!
+AiDotNet.NeuralNetworks.Options.VGGOptions.DropoutRate.get -> double
+AiDotNet.NeuralNetworks.Options.VGGOptions.FreezeBackbone.get -> bool
+AiDotNet.NeuralNetworks.Options.VGGOptions.InputChannels.get -> int
+AiDotNet.NeuralNetworks.Options.VGGOptions.NumConvLayers.get -> int
+AiDotNet.NeuralNetworks.Options.VGGOptions.Validate() -> void
+AiDotNet.NeuralNetworks.Options.VGGOptions.Variant.set -> void
+static AiDotNet.NeuralNetworks.Options.MobileNetV2Options.CreateStandard(int numClasses) -> AiDotNet.NeuralNetworks.Options.MobileNetV2Options!
+static AiDotNet.NeuralNetworks.Options.MobileNetV3Options.CreateLarge(int numClasses) -> AiDotNet.NeuralNetworks.Options.MobileNetV3Options!
+static AiDotNet.NeuralNetworks.Options.MobileNetV3Options.CreateSmall(int numClasses) -> AiDotNet.NeuralNetworks.Options.MobileNetV3Options!
+static AiDotNet.NeuralNetworks.Options.ResNetOptions.CreateLightweight(int numClasses) -> AiDotNet.NeuralNetworks.Options.ResNetOptions!
+static AiDotNet.NeuralNetworks.Options.ResNetOptions.CreateResNet50(int numClasses) -> AiDotNet.NeuralNetworks.Options.ResNetOptions!
+static AiDotNet.NeuralNetworks.Options.VGGOptions.CreateForCIFAR(AiDotNet.Enums.VGGVariant variant, int numClasses) -> AiDotNet.NeuralNetworks.Options.VGGOptions!
+static AiDotNet.NeuralNetworks.Options.VGGOptions.CreateVGG16BN(int numClasses) -> AiDotNet.NeuralNetworks.Options.VGGOptions!
+*REMOVED*AiDotNet.Configuration.DenseNetConfiguration.DenseNetConfiguration(AiDotNet.Enums.DenseNetVariant variant, int numClasses, int inputHeight = 224, int inputWidth = 224, int inputChannels = 3, int growthRate = 32, double compressionFactor = 0.5, int[]? customBlockLayers = null) -> void
+*REMOVED*AiDotNet.Configuration.DenseNetConfiguration.GetBlockLayers() -> int[]!
+*REMOVED*AiDotNet.Configuration.DenseNetConfiguration.GetExpectedLayerCount() -> int
+*REMOVED*AiDotNet.Configuration.DenseNetConfiguration.GrowthRate.get -> int
+*REMOVED*AiDotNet.Configuration.DenseNetConfiguration.InputChannels.get -> int
+*REMOVED*AiDotNet.Configuration.DenseNetConfiguration.InputHeight.get -> int
+*REMOVED*AiDotNet.Configuration.DenseNetConfiguration.InputShape.get -> int[]!
+*REMOVED*AiDotNet.Configuration.DenseNetConfiguration.InputWidth.get -> int
+*REMOVED*AiDotNet.Configuration.DenseNetConfiguration.NumClasses.get -> int
+*REMOVED*AiDotNet.Configuration.DenseNetConfiguration.Variant.get -> AiDotNet.Enums.DenseNetVariant
+*REMOVED*AiDotNet.Configuration.EfficientNetConfiguration
+*REMOVED*AiDotNet.Configuration.EfficientNetConfiguration.CustomDepthMultiplier.get -> double?
+*REMOVED*AiDotNet.Configuration.EfficientNetConfiguration.CustomInputHeight.get -> int?
+*REMOVED*AiDotNet.Configuration.EfficientNetConfiguration.CustomWidthMultiplier.get -> double?
+*REMOVED*AiDotNet.Configuration.EfficientNetConfiguration.EfficientNetConfiguration(AiDotNet.Enums.EfficientNetVariant variant, int numClasses, int inputChannels = 3, int? customInputHeight = null, double? customWidthMultiplier = null, double? customDepthMultiplier = null) -> void
+*REMOVED*AiDotNet.Configuration.EfficientNetConfiguration.GetDepthMultiplier() -> double
+*REMOVED*AiDotNet.Configuration.EfficientNetConfiguration.GetDropoutRate() -> double
+*REMOVED*AiDotNet.Configuration.EfficientNetConfiguration.GetInputHeight() -> int
+*REMOVED*AiDotNet.Configuration.EfficientNetConfiguration.GetInputWidth() -> int
+*REMOVED*AiDotNet.Configuration.EfficientNetConfiguration.GetWidthMultiplier() -> double
+*REMOVED*AiDotNet.Configuration.EfficientNetConfiguration.InputChannels.get -> int
+*REMOVED*AiDotNet.Configuration.EfficientNetConfiguration.InputShape.get -> int[]!
+*REMOVED*AiDotNet.Configuration.EfficientNetConfiguration.NumClasses.get -> int
+*REMOVED*AiDotNet.Configuration.EfficientNetConfiguration.Variant.get -> AiDotNet.Enums.EfficientNetVariant
+*REMOVED*AiDotNet.Configuration.MobileNetV2Configuration
+*REMOVED*AiDotNet.Configuration.MobileNetV2Configuration.Alpha.get -> double
+*REMOVED*AiDotNet.Configuration.MobileNetV2Configuration.InputChannels.get -> int
+*REMOVED*AiDotNet.Configuration.MobileNetV2Configuration.InputHeight.get -> int
+*REMOVED*AiDotNet.Configuration.MobileNetV2Configuration.InputShape.get -> int[]!
+*REMOVED*AiDotNet.Configuration.MobileNetV2Configuration.InputWidth.get -> int
+*REMOVED*AiDotNet.Configuration.MobileNetV2Configuration.MobileNetV2Configuration(AiDotNet.Enums.MobileNetV2WidthMultiplier widthMultiplier, int numClasses, int inputHeight = 224, int inputWidth = 224, int inputChannels = 3) -> void
+*REMOVED*AiDotNet.Configuration.MobileNetV2Configuration.NumClasses.get -> int
+*REMOVED*AiDotNet.Configuration.MobileNetV2Configuration.WidthMultiplier.get -> AiDotNet.Enums.MobileNetV2WidthMultiplier
+*REMOVED*AiDotNet.Configuration.MobileNetV3Configuration
+*REMOVED*AiDotNet.Configuration.MobileNetV3Configuration.Alpha.get -> double
+*REMOVED*AiDotNet.Configuration.MobileNetV3Configuration.InputChannels.get -> int
+*REMOVED*AiDotNet.Configuration.MobileNetV3Configuration.InputHeight.get -> int
+*REMOVED*AiDotNet.Configuration.MobileNetV3Configuration.InputShape.get -> int[]!
+*REMOVED*AiDotNet.Configuration.MobileNetV3Configuration.InputWidth.get -> int
+*REMOVED*AiDotNet.Configuration.MobileNetV3Configuration.MobileNetV3Configuration(AiDotNet.Enums.MobileNetV3Variant variant, int numClasses, AiDotNet.Enums.MobileNetV3WidthMultiplier widthMultiplier = AiDotNet.Enums.MobileNetV3WidthMultiplier.Alpha100, int inputHeight = 224, int inputWidth = 224, int inputChannels = 3) -> void
+*REMOVED*AiDotNet.Configuration.MobileNetV3Configuration.NumClasses.get -> int
+*REMOVED*AiDotNet.Configuration.MobileNetV3Configuration.Variant.get -> AiDotNet.Enums.MobileNetV3Variant
+*REMOVED*AiDotNet.Configuration.MobileNetV3Configuration.WidthMultiplier.get -> AiDotNet.Enums.MobileNetV3WidthMultiplier
+*REMOVED*AiDotNet.Configuration.ResNetConfiguration
+*REMOVED*AiDotNet.Configuration.ResNetConfiguration.BaseChannels.get -> int[]!
+*REMOVED*AiDotNet.Configuration.ResNetConfiguration.BlockCounts.get -> int[]!
+*REMOVED*AiDotNet.Configuration.ResNetConfiguration.Expansion.get -> int
+*REMOVED*AiDotNet.Configuration.ResNetConfiguration.IncludeClassifier.get -> bool
+*REMOVED*AiDotNet.Configuration.ResNetConfiguration.InputChannels.get -> int
+*REMOVED*AiDotNet.Configuration.ResNetConfiguration.InputHeight.get -> int
+*REMOVED*AiDotNet.Configuration.ResNetConfiguration.InputShape.get -> int[]!
+*REMOVED*AiDotNet.Configuration.ResNetConfiguration.InputWidth.get -> int
+*REMOVED*AiDotNet.Configuration.ResNetConfiguration.NumClasses.get -> int
+*REMOVED*AiDotNet.Configuration.ResNetConfiguration.NumConvLayers.get -> int
+*REMOVED*AiDotNet.Configuration.ResNetConfiguration.NumWeightLayers.get -> int
+*REMOVED*AiDotNet.Configuration.ResNetConfiguration.TotalInputSize.get -> int
+*REMOVED*AiDotNet.Configuration.ResNetConfiguration.UseAutodiff.get -> bool
+*REMOVED*AiDotNet.Configuration.ResNetConfiguration.UseAutodiff.set -> void
+*REMOVED*AiDotNet.Configuration.ResNetConfiguration.UsesBottleneck.get -> bool
+*REMOVED*AiDotNet.Configuration.ResNetConfiguration.Variant.get -> AiDotNet.Enums.ResNetVariant
+*REMOVED*AiDotNet.Configuration.ResNetConfiguration.ZeroInitResidual.get -> bool
+*REMOVED*AiDotNet.Configuration.VGGConfiguration
+*REMOVED*AiDotNet.Configuration.VGGConfiguration.BlockConfiguration.get -> int[]![]!
+*REMOVED*AiDotNet.Configuration.VGGConfiguration.DropoutRate.get -> double
+*REMOVED*AiDotNet.Configuration.VGGConfiguration.IncludeClassifier.get -> bool
+*REMOVED*AiDotNet.Configuration.VGGConfiguration.InputChannels.get -> int
+*REMOVED*AiDotNet.Configuration.VGGConfiguration.InputHeight.get -> int
+*REMOVED*AiDotNet.Configuration.VGGConfiguration.InputShape.get -> int[]!
+*REMOVED*AiDotNet.Configuration.VGGConfiguration.InputWidth.get -> int
+*REMOVED*AiDotNet.Configuration.VGGConfiguration.NumClasses.get -> int
+*REMOVED*AiDotNet.Configuration.VGGConfiguration.NumConvLayers.get -> int
+*REMOVED*AiDotNet.Configuration.VGGConfiguration.NumWeightLayers.get -> int
+*REMOVED*AiDotNet.Configuration.VGGConfiguration.TotalInputSize.get -> int
+*REMOVED*AiDotNet.Configuration.VGGConfiguration.UseAutodiff.get -> bool
+*REMOVED*AiDotNet.Configuration.VGGConfiguration.UseAutodiff.set -> void
+*REMOVED*AiDotNet.Configuration.VGGConfiguration.UseBatchNormalization.get -> bool
+*REMOVED*AiDotNet.Configuration.VGGConfiguration.Variant.get -> AiDotNet.Enums.VGGVariant
+*REMOVED*AiDotNet.Configuration.VGGConfiguration.VGGConfiguration(AiDotNet.Enums.VGGVariant variant, int numClasses, int inputHeight = 224, int inputWidth = 224, int inputChannels = 3, double dropoutRate = 0.5, bool includeClassifier = true) -> void
+*REMOVED*AiDotNet.NeuralNetworks.DenseNetNetwork<T>.DenseNetNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Configuration.DenseNetConfiguration! configuration, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.NeuralNetworks.Options.DenseNetOptions? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.DenseNetNetwork<T>.GrowthRate.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.DenseNetNetwork<T>.NumClasses.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.DenseNetNetwork<T>.Variant.get -> AiDotNet.Enums.DenseNetVariant
+*REMOVED*AiDotNet.NeuralNetworks.EfficientNetNetwork<T>.EfficientNetNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Configuration.EfficientNetConfiguration! configuration, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.NeuralNetworks.Options.EfficientNetOptions? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.EfficientNetNetwork<T>.InputResolution.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.EfficientNetNetwork<T>.NumClasses.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.EfficientNetNetwork<T>.Variant.get -> AiDotNet.Enums.EfficientNetVariant
+*REMOVED*AiDotNet.NeuralNetworks.MobileNetV2Network<T>.MobileNetV2Network(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Configuration.MobileNetV2Configuration! configuration, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.NeuralNetworks.Options.MobileNetV2Options? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.MobileNetV2Network<T>.NumClasses.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.MobileNetV2Network<T>.WidthMultiplier.get -> AiDotNet.Enums.MobileNetV2WidthMultiplier
+*REMOVED*AiDotNet.NeuralNetworks.MobileNetV3Network<T>.MobileNetV3Network(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Configuration.MobileNetV3Configuration! configuration, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.NeuralNetworks.Options.MobileNetV3Options? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.MobileNetV3Network<T>.NumClasses.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.MobileNetV3Network<T>.Variant.get -> AiDotNet.Enums.MobileNetV3Variant
+*REMOVED*AiDotNet.NeuralNetworks.ResNetNetwork<T>.NumClasses.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.ResNetNetwork<T>.ResNetNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Configuration.ResNetConfiguration! configuration, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.NeuralNetworks.Options.ResNetOptions? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.ResNetNetwork<T>.UsesBottleneck.get -> bool
+*REMOVED*AiDotNet.NeuralNetworks.ResNetNetwork<T>.Variant.get -> AiDotNet.Enums.ResNetVariant
+*REMOVED*AiDotNet.NeuralNetworks.VGGNetwork<T>.NumClasses.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.VGGNetwork<T>.UsesBatchNormalization.get -> bool
+*REMOVED*AiDotNet.NeuralNetworks.VGGNetwork<T>.Variant.get -> AiDotNet.Enums.VGGVariant
+*REMOVED*AiDotNet.NeuralNetworks.VGGNetwork<T>.VGGNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Configuration.VGGConfiguration! configuration, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.NeuralNetworks.Options.VGGOptions? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.VisionTransformer<T>.VisionTransformer(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int imageHeight, int imageWidth, int channels, int patchSize, int numClasses, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.NeuralNetworks.Options.VisionTransformerOptions? options = null) -> void
+*REMOVED*static AiDotNet.Configuration.DenseNetConfiguration.CreateDenseNet121(int numClasses) -> AiDotNet.Configuration.DenseNetConfiguration!
+*REMOVED*static AiDotNet.Configuration.EfficientNetConfiguration.CreateB0(int numClasses) -> AiDotNet.Configuration.EfficientNetConfiguration!
+*REMOVED*static AiDotNet.Configuration.MobileNetV2Configuration.CreateStandard(int numClasses) -> AiDotNet.Configuration.MobileNetV2Configuration!
+*REMOVED*static AiDotNet.Configuration.MobileNetV3Configuration.CreateLarge(int numClasses) -> AiDotNet.Configuration.MobileNetV3Configuration!
+*REMOVED*static AiDotNet.Configuration.MobileNetV3Configuration.CreateSmall(int numClasses) -> AiDotNet.Configuration.MobileNetV3Configuration!
+*REMOVED*static AiDotNet.Configuration.ResNetConfiguration.CreateForCIFAR(AiDotNet.Enums.ResNetVariant variant, int numClasses) -> AiDotNet.Configuration.ResNetConfiguration!
+*REMOVED*static AiDotNet.Configuration.ResNetConfiguration.CreateLightweight(int numClasses) -> AiDotNet.Configuration.ResNetConfiguration!
+*REMOVED*static AiDotNet.Configuration.ResNetConfiguration.CreateResNet50(int numClasses) -> AiDotNet.Configuration.ResNetConfiguration!
+*REMOVED*static AiDotNet.Configuration.VGGConfiguration.CreateForCIFAR(AiDotNet.Enums.VGGVariant variant, int numClasses) -> AiDotNet.Configuration.VGGConfiguration!
+*REMOVED*static AiDotNet.Configuration.VGGConfiguration.CreateVGG16BN(int numClasses) -> AiDotNet.Configuration.VGGConfiguration!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDenseNetLayers(AiDotNet.Configuration.DenseNetConfiguration! configuration) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDenseNetLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Configuration.DenseNetConfiguration! configuration) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMobileNetV2Layers(AiDotNet.Configuration.MobileNetV2Configuration! configuration) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMobileNetV2Layers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Configuration.MobileNetV2Configuration! configuration) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMobileNetV3Layers(AiDotNet.Configuration.MobileNetV3Configuration! configuration) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMobileNetV3Layers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Configuration.MobileNetV3Configuration! configuration) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultVGGLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Configuration.VGGConfiguration! configuration) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.FfnnDepth.get -> int
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.FfnnDepth.set -> void
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.Variant.get -> AiDotNet.Enums.NERModelVariant
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.Variant.set -> void
+AiDotNet.NER.Options.BiaffineNEROptions.FfnnDepth.get -> int
+AiDotNet.NER.Options.BiaffineNEROptions.FfnnDepth.set -> void
+AiDotNet.Data.Vision.ImageFolderDatasetOptions.Layout.get -> AiDotNet.Data.Vision.Benchmarks.ImageTensorLayout
+AiDotNet.Data.Vision.ImageFolderDatasetOptions.Layout.set -> void

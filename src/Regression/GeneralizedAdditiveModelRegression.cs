@@ -72,6 +72,11 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
 {
     private readonly GeneralizedAdditiveModelOptions<T> _options;
 
+    // The columns the model uses, or null for all, and the columns of the full data, or 0 when that is not known. Everything
+    // else the fit stores has one block per used column, in this order.
+    private int[]? _activeFeatures;
+    private int _inputFeatures;
+
     // The range of each feature in training, over which its splines are laid out.
     [Buffer]
     private Vector<T> _lowest = new(0);
@@ -157,6 +162,8 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     {
         ValidationHelper<T>.ValidateInputData(x, y);
         _options.Validate();
+        int width = InputFeatureSelection.InputWidth(_activeFeatures, x.Columns, IsReleasedModel ? 0 : InputFeatures);
+        x = InputFeatureSelection.Cut(x, _activeFeatures, width);
         var (l1, l2) = GetPenalty();
         if (l1 > 0.0)
         {
@@ -186,6 +193,7 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
         SmoothedFit? last = null;
         foreach (double smoothing in _options.Smoothing is { } given ? new[] { given } : _options.SmoothingCandidates)
         {
+            BuildCancellation.ThrowIfRequested();
             last = FitSmoothed(problem, family, link, smoothing, l2, x.Columns, last?.Fit);
             // A fixed smoothing does not depend on the selection criterion, even for a saturated fit.
             if (_options.Smoothing.HasValue || (!double.IsNaN(last.Score) && !double.IsInfinity(last.Score)
@@ -197,6 +205,7 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
             throw new InvalidOperationException("No smoothing candidate has a finite selection score. " +
                 "Set Smoothing explicitly, reduce SelectionPenalty or supply more observations.");
         TrainingFeatureCount = x.Columns;
+        _inputFeatures = width;
         _lowest = ToVector(lowest);
         _highest = ToVector(highest);
         Store(best, problem, family, design, x.Rows, x.Columns);
@@ -222,11 +231,13 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     {
         RequireTrained();
         RequireFeature(featureIndex);
-        int splines = _options.NumSplines;
-        double low = NumOps.ToDouble(_lowest[featureIndex]);
-        double high = NumOps.ToDouble(_highest[featureIndex]);
         if (!RegressionEngineOps2.AllFinite(values))
             throw new ArgumentException("Feature values must be finite.", nameof(values));
+        int position = PositionOf(featureIndex);
+        if (position < 0) return new Vector<T>(values.Length);
+        int splines = _options.NumSplines;
+        double low = NumOps.ToDouble(_lowest[position]);
+        double high = NumOps.ToDouble(_highest[position]);
         double[] at = values.AsTensor().Cast<double>().ToArray();
         var rows = new double[at.Length * splines];
         for (int i = 0; i < at.Length; i++)
@@ -234,7 +245,7 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
             PenalizedSplineBasis.Evaluate(at[i], low, high, _options.Degree, rows, i * splines, splines);
         }
 
-        return ToMatrix(rows, at.Length, splines).Multiply(Coefficients.GetSubVector(featureIndex * splines, splines));
+        return ToMatrix(rows, at.Length, splines).Multiply(Coefficients.GetSubVector(position * splines, splines));
     }
 
     /// <summary>
@@ -304,7 +315,12 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     /// the feature's units.
     /// </summary>
     protected override Vector<T> CalculateFeatureImportances()
-        => IsReleasedModel ? ReleasedImportances() : _effectSpreads.Clone();
+    {
+        if (IsReleasedModel) return ReleasedImportances();
+        if (_activeFeatures is not { } active || _effectSpreads.Length == 0) return _effectSpreads.Clone();
+        int width = Math.Max(InputFeatures, active.Max() + 1);
+        return new Vector<T>(InputFeatureSelection.Spread(_effectSpreads.ToArray(), active, width));
+    }
 
     /// <inheritdoc/>
     public override int[] GetInputShape() => new[] { FeatureCount };
@@ -312,31 +328,62 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     /// <inheritdoc/>
     public override bool IsFeatureUsed(int featureIndex)
     {
+        if (!IsReleasedModel && _lowest.Length == 0 && _activeFeatures is { } selected) return selected.Contains(featureIndex);
         RequireFeature(featureIndex);
         if (IsReleasedModel) return NumOps.GreaterThan(ReleasedImportances()[featureIndex], NumOps.Zero);
-        var block = Coefficients.GetSubVector(featureIndex * _options.NumSplines, _options.NumSplines);
+        int position = PositionOf(featureIndex);
+        if (position < 0) return false;
+        var block = Coefficients.GetSubVector(position * _options.NumSplines, _options.NumSplines);
         return NumOps.GreaterThan(RegressionEngineOps2.MaxAbs(block), NumOps.Zero);
     }
 
     /// <inheritdoc/>
     public override IEnumerable<int> GetActiveFeatureIndices()
-        => FeatureCount == 0 ? Array.Empty<int>() : Enumerable.Range(0, FeatureCount).Where(IsFeatureUsed).ToArray();
+    {
+        int[] active = IsReleasedModel
+            ? Enumerable.Range(0, FeatureCount).ToArray()
+            : InputFeatureSelection.Active(_activeFeatures, _lowest.Length);
+        return active.Where(IsFeatureUsed).ToArray();
+    }
 
-    /// <summary>Sets the effect of every feature that isn't named to 0.</summary>
-    /// <param name="featureIndices">The features to keep.</param>
+    /// <summary>Makes the model use only the named features, in this fit and in later ones.</summary>
+    /// <param name="featureIndices">The features to use, as columns of the full data.</param>
+    /// <remarks>
+    /// A trained model that already uses these features keeps their effects and drops the others. A feature it was not fitted
+    /// on has no effect to keep, so naming one discards the fit and the model must be trained again. Data may have all
+    /// columns, or only the selected ones in the order given here. The selection is saved and copied with the model.
+    /// </remarks>
+    /// <exception cref="ArgumentException">Thrown when no feature is named, or one is named twice.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when the data has no such column.</exception>
     public override void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
     {
         if (featureIndices is null) throw new ArgumentNullException(nameof(featureIndices));
         if (IsReleasedModel) RequireTrained();
-        var requested = featureIndices.ToArray();
-        foreach (int feature in requested)
-        {
-            if (FeatureCount > 0 || feature < 0) RequireFeature(feature);
-        }
-
-        int splines = _options.NumSplines;
-        base.SetActiveFeatureIndices(requested.SelectMany(feature => Enumerable.Range(checked(feature * splines), splines)));
+        int[] selection = InputFeatureSelection.Validate(featureIndices, InputFeatures);
+        if (InputFeatureSelection.IsCurrent(selection, _activeFeatures, InputFeatures)) return;
+        if (_lowest.Length > 0) KeepOnly(selection.Select(PositionOf).ToArray());
+        _activeFeatures = selection;
     }
+
+    // Keeps the fitted blocks at these positions, or none when a feature has no block (-1).
+    private void KeepOnly(int[] positions)
+    {
+        _inputFeatures = InputFeatures;
+        if (positions.Contains(-1)) positions = Array.Empty<int>();
+        int splines = _options.NumSplines;
+        int[] columns = positions.SelectMany(position => Enumerable.Range(position * splines, splines)).ToArray();
+        TrainingFeatureCount = positions.Length;
+        Coefficients = Coefficients.GetElements(columns);
+        _basisMeans = _basisMeans.GetElements(columns);
+        _covariance = columns.Length == 0 ? new Matrix<T>(0, 0) : _covariance.GetRows(columns).GetColumns(columns);
+        _lowest = _lowest.GetElements(positions);
+        _highest = _highest.GetElements(positions);
+        _effectSpreads = _effectSpreads.GetElements(positions);
+    }
+
+    // Where a column's block is in the fit, or -1.
+    private int PositionOf(int feature)
+        => _activeFeatures is { } active ? Array.IndexOf(active, feature) : feature < _lowest.Length ? feature : -1;
 
     /// <summary>The gradient of the prediction loss with respect to every coefficient and the intercept.</summary>
     /// <param name="input">The features.</param>
@@ -359,7 +406,11 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     }
 
     // The base class's count is not saved with the model.
-    private int FeatureCount => IsReleasedModel && _trainingKnots is { } knots ? knots.Count : _lowest.Length;
+    private int FeatureCount => IsReleasedModel && _trainingKnots is { } knots ? knots.Count
+        : _lowest.Length == 0 ? 0 : InputFeatures > 0 ? InputFeatures : _lowest.Length;
+
+    // The columns of the full data, or 0 when not known. Files from before selections were saved have no count of their own.
+    private int InputFeatures => _inputFeatures > 0 ? _inputFeatures : _activeFeatures is null ? _lowest.Length : 0;
 
     private GeneralizedLinearFamily Family => _options.Distribution switch
     {
@@ -546,12 +597,16 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
 
     /// <summary>The values of all splines of all features, row by row.</summary>
     private double[] Design(Matrix<T> x, double[] lowest, double[] highest)
+        => Design(x, lowest, highest, _options.NumSplines);
+
+    private double[] Design(Matrix<T> x, double[] lowest, double[] highest, int splines)
     {
+        if (highest.Length != lowest.Length)
+            throw new InvalidDataException("The saved GAM has a different number of lower and upper range ends.");
         double[] values = Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
         if (values.Any(value => double.IsNaN(value) || double.IsInfinity(value)))
             throw new ArgumentException("Feature values must be finite.", nameof(x));
         int features = x.Columns;
-        int splines = _options.NumSplines;
         var design = new double[x.Rows * features * splines];
         for (int i = 0; i < x.Rows; i++)
         {
@@ -568,14 +623,19 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     private Matrix<T> Basis(Matrix<T> input)
     {
         RequireTrained();
-        if (input.Columns != FeatureCount)
-        {
-            throw new ArgumentException(
-                $"The model was trained on {FeatureCount} features, but the input has {input.Columns}.", nameof(input));
-        }
-
+        input = InputFeatureSelection.Cut(input, _activeFeatures, InputFeatures);
+        RequireColumns(input, _lowest.Length);
         double[] design = Design(input, _lowest.AsTensor().Cast<double>().ToArray(), _highest.AsTensor().Cast<double>().ToArray());
         return ToMatrix(design, input.Rows, input.Columns * _options.NumSplines);
+    }
+
+    private static void RequireColumns(Matrix<T> input, int expected)
+    {
+        if (input.Columns != expected)
+        {
+            throw new ArgumentException(
+                $"The model was trained on {expected} features, but the input has {input.Columns}.", nameof(input));
+        }
     }
 
     private void RequireTrained()
@@ -583,7 +643,7 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
         if (IsReleasedModel)
         {
             throw new InvalidOperationException(
-                "The model was saved by release 0.237.1 or earlier, which kept only what its predictions need. Train it again.");
+                "The model was saved by an earlier version, which kept only what its predictions need. Train it again.");
         }
 
         if (_lowest.Length == 0) throw new InvalidOperationException("GeneralizedAdditiveModel must be trained before it is used.");
@@ -591,7 +651,9 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
 
     private void RequireFeature(int featureIndex)
     {
-        if (featureIndex < 0 || featureIndex >= FeatureCount)
+        // With a selection of data that was already cut, the number of columns is not known.
+        bool unknownWidth = !IsReleasedModel && _lowest.Length > 0 && InputFeatures == 0;
+        if (featureIndex < 0 || (!unknownWidth && featureIndex >= FeatureCount))
         {
             throw new ArgumentOutOfRangeException(
                 nameof(featureIndex), featureIndex, $"The model has {FeatureCount} features.");

@@ -1636,6 +1636,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LazyLayerSeedSequenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LazyShapeWalkFeatureAxisTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.SavedNetworkPartsTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.NestedLayerFileTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ScopedInferenceReleaseTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CallerBuiltLayerSeedingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CapsuleNetworkPaperTests.|
@@ -1793,6 +1794,11 @@ shard:
       FullyQualifiedName~AiDotNetTests.UnitTests.Finance.ForecastPathSamplerTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Finance.ForecasterTimeSeriesViewTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Finance.DeepARTimeSeriesViewTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.Finance.ForecasterFinalFitTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.TensorDataSplitterTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.RowGeneratorBuildTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.Data.Audio.AudioFileDatasetTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.Data.Vision.ImageFolderDatasetTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.BuilderFailedStepTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.DisabledGroupedClippingFusedTests.|
       FullyQualifiedName~AiDotNetTests.UnitTests.NeuralNetworks.Layers.GraphLayerTests.|
@@ -2009,6 +2015,7 @@ shard:
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.EmbeddingLayerValidatorIssues1321_1322_1323IntegrationTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.InferenceArenaLayerRecycleTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.InferenceArenaPredictTests.|
+      FullyQualifiedName~AiDotNet.Tests.IntegrationTests.NeuralNetworks.PredictInBatchesByDefaultTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.SequenceTokenSliceLayerDeserializationIssue1234Tests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.TransformerByteLMConvergenceIssue1232Tests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.TransformerCustomLayerValidationIssue1317IntegrationTests.|
@@ -2033,6 +2040,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.MemoryNetworkSentenceEncodingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.EntmaxAttentionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANDALFNetworkPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANDALFNetworkEarlierFileTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.Elementwise02bNumericalRegressionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.MixtureOfExpertsNoisyGatingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.ObliviousDecisionTreeChoiceFunctionTests.|

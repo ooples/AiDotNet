@@ -66,6 +66,10 @@ namespace AiDotNet.NeuralNetworks;
                 Source = "He et al. 2016, Sec. 3.4 (Implementation): SGD, lr 0.1 divided by 10 when the error plateaus, momentum 0.9, weight decay 1e-4.")]
 public partial class ResNetNetwork<T> : ImageClassifierModelLayoutBase<T>
 {
+    /// <inheritdoc/>
+    private protected override bool RowsPredictIndependently(int sampleRank)
+        => InferenceForwardDeclaredBy(typeof(ResNetNetwork<T>)) && !HasBatchSizeDependentWeights();
+
     /// <summary>
     /// The generated feed-forward CNN keeps nothing between calls, so each Predict frees its GPU intermediates when it
     /// ends. Caller-supplied <c>Architecture.Layers</c> may carry a tensor between calls, so they keep the default.
@@ -87,91 +91,49 @@ public partial class ResNetNetwork<T> : ImageClassifierModelLayoutBase<T>
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
 
     /// <summary>
-    /// The ResNet configuration specifying the variant and parameters.
-    /// </summary>
-    private readonly ResNetConfiguration _configuration;
-
-    /// <summary>
-    /// Gets the ResNet variant being used.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The variant determines how deep the network is (ResNet18, 34, 50, 101, or 152)
-    /// and which block type is used (BasicBlock for 18/34, BottleneckBlock for 50/101/152).
-    /// </para>
-    /// </remarks>
-    public ResNetVariant Variant => _configuration.Variant;
-
-    /// <summary>
-    /// Gets whether this variant uses bottleneck blocks.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> ResNet50 and deeper use bottleneck blocks (1x1-3x3-1x1 convolutions)
-    /// which are more parameter efficient than the basic blocks used in ResNet18/34.
-    /// </para>
-    /// </remarks>
-    public bool UsesBottleneck => _configuration.UsesBottleneck;
-
-    /// <summary>
-    /// Gets the number of output classes for classification.
-    /// </summary>
-    public int NumClasses => _configuration.NumClasses;
-
-    /// <summary>
     /// Initializes a new instance with default settings.
     /// </summary>
     public ResNetNetwork()
-        : this(new NeuralNetworkArchitecture<T>(
-            inputType: Enums.InputType.ThreeDimensional,
-            taskType: Enums.NeuralNetworkTaskType.MultiClassClassification,
-            inputHeight: 224, inputWidth: 224, inputDepth: 3,
-            outputSize: 1000),
-            configuration: ResNetConfiguration.CreateResNet50(1000))
+        : this(new ResNetOptions())
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ResNetNetwork{T}"/> class from options.
+    /// </summary>
+    public ResNetNetwork(ResNetOptions options)
+        : this(
+            CreateArchitectureFromOptions(options ?? throw new ArgumentNullException(nameof(options))),
+            optimizer: null,
+            lossFunction: null,
+            options: options)
     {
     }
 
     /// <summary>
     /// Initializes a new instance of the ResNetNetwork class.
     /// </summary>
-    /// <param name="architecture">The architecture defining the structure of the neural network.</param>
-    /// <param name="configuration">The ResNet-specific configuration.</param>
-    /// <param name="optimizer">Optional optimizer for training (default: Adam).</param>
-    /// <param name="lossFunction">Optional loss function (default: based on task type).</param>
-    /// <exception cref="InvalidInputTypeException">Thrown when the input type is not three-dimensional.</exception>
-    /// <exception cref="ArgumentNullException">Thrown when configuration is null.</exception>
-    /// <remarks>
-    /// <para>
-    /// ResNet networks require three-dimensional input data (channels, height, width).
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> When creating a ResNet network, you need to provide:
-    /// <list type="bullet">
-    /// <item>An architecture object that describes the input/output dimensions</item>
-    /// <item>A configuration that specifies which ResNet variant to use</item>
-    /// <item>Optionally, custom optimizer and loss function (good defaults are provided)</item>
-    /// </list>
-    /// </para>
-    /// </remarks>
-    public ResNetNetwork(NeuralNetworkArchitecture<T> architecture,
-        ResNetConfiguration configuration,
+    public ResNetNetwork(
+        NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         ResNetOptions? options = null)
         : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossForGeneratedLogitsHead(architecture), (options ??= new ResNetOptions()).MaxGradNorm)
     {
+        options.Validate();
+        if (options.Pretrained)
+            throw new NotSupportedException("Pretrained weights for ResNetNetwork are not yet bundled. Leave Pretrained = false or load a checkpoint explicitly.");
+
         _options = options;
         Options = _options;
-        Guard.NotNull(configuration);
-        _configuration = configuration;
 
         ArchitectureValidator.ValidateInputType(
             architecture,
             InputType.ThreeDimensional,
             nameof(ResNetNetwork<T>));
 
-        // Validate that architecture matches configuration
-        ValidateArchitectureMatchesConfiguration(architecture, configuration);
+        // Validate that architecture matches options
+        ValidateArchitectureMatchesOptions(architecture, options);
 
         _optimizer = optimizer
             ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
@@ -180,30 +142,44 @@ public partial class ResNetNetwork<T> : ImageClassifierModelLayoutBase<T>
         InitializeLayers();
     }
 
-    /// <summary>
-    /// Validates that the architecture parameters match the configuration.
-    /// </summary>
-    private static void ValidateArchitectureMatchesConfiguration(
-        NeuralNetworkArchitecture<T> architecture,
-        ResNetConfiguration configuration)
+    private static NeuralNetworkArchitecture<T> CreateArchitectureFromOptions(ResNetOptions options)
     {
-        if (architecture.OutputSize != configuration.NumClasses)
+        options.Validate();
+        return new NeuralNetworkArchitecture<T>(
+            inputType: InputType.ThreeDimensional,
+            taskType: NeuralNetworkTaskType.MultiClassClassification,
+            inputSize: options.TotalInputSize,
+            inputHeight: options.InputHeight,
+            inputWidth: options.InputWidth,
+            inputDepth: options.InputChannels,
+            outputSize: options.NumClasses,
+            layers: null);
+    }
+
+    /// <summary>
+    /// Validates that the architecture parameters match the options.
+    /// </summary>
+    private static void ValidateArchitectureMatchesOptions(
+        NeuralNetworkArchitecture<T> architecture,
+        ResNetOptions options)
+    {
+        if (architecture.OutputSize != options.NumClasses)
         {
             throw new ArgumentException(
                 $"Architecture output size ({architecture.OutputSize}) does not match " +
-                $"configuration NumClasses ({configuration.NumClasses}).",
+                $"options NumClasses ({options.NumClasses}).",
                 nameof(architecture));
         }
 
         var inputShape = architecture.GetInputShape();
-        if (inputShape[0] != configuration.InputChannels ||
-            inputShape[1] != configuration.InputHeight ||
-            inputShape[2] != configuration.InputWidth)
+        if (inputShape[0] != options.InputChannels ||
+            inputShape[1] != options.InputHeight ||
+            inputShape[2] != options.InputWidth)
         {
             throw new ArgumentException(
                 $"Architecture input shape [{inputShape[0]}, {inputShape[1]}, {inputShape[2]}] " +
-                $"does not match configuration input shape " +
-                $"[{configuration.InputChannels}, {configuration.InputHeight}, {configuration.InputWidth}].",
+                $"does not match options input shape " +
+                $"[{options.InputChannels}, {options.InputHeight}, {options.InputWidth}].",
                 nameof(architecture));
         }
     }
@@ -211,37 +187,16 @@ public partial class ResNetNetwork<T> : ImageClassifierModelLayoutBase<T>
     /// <summary>
     /// Creates a minimal ResNet network optimized for fast test execution.
     /// </summary>
-    /// <remarks>
-    /// Uses ResNet18 (smallest variant) with 32x32 input resolution,
-    /// resulting in significantly fewer layers than standard variants.
-    /// Construction time is typically under 50ms.
-    /// </remarks>
-    /// <param name="numClasses">The number of output classes.</param>
-    /// <param name="inputChannels">The number of input channels (default: 3 for RGB).</param>
-    /// <returns>A minimal ResNet network for testing.</returns>
     public static ResNetNetwork<T> ForTesting(int numClasses = 10, int inputChannels = 3)
     {
-        // Test-scale configuration is GENERATED. ModelTestScale synthesizes it from the
-        // constructor -- smallest variant, bounded dims, declared defaults left alone --
-        // and numClasses is passed through because it is the caller's intent, not a size
-        // the generator can infer.
-        var config = AiDotNet.Testing.ModelTestScale.CreateBoundedOptions(
-                typeof(ResNetConfiguration),
-                new global::System.Collections.Generic.Dictionary<string, int> { ["numClasses"] = numClasses })
-            as ResNetConfiguration
-            ?? throw new global::System.InvalidOperationException(
-                "ResNetConfiguration has no generated test-scale bound.");
-        var architecture = new NeuralNetworkArchitecture<T>(
-            inputType: InputType.ThreeDimensional,
-            taskType: NeuralNetworkTaskType.MultiClassClassification,
-            inputSize: inputChannels * 32 * 32,
-            inputHeight: 32,
-            inputWidth: 32,
-            inputDepth: inputChannels,
-            outputSize: numClasses,
-            layers: null
-        );
-        return new ResNetNetwork<T>(architecture, config);
+        return new ResNetNetwork<T>(new ResNetOptions
+        {
+            Variant = ResNetVariant.ResNet18,
+            NumClasses = numClasses,
+            InputHeight = 32,
+            InputWidth = 32,
+            InputChannels = inputChannels
+        });
     }
 
     /// <summary>The convolutional trunk, shared with the detection backbone.</summary>
@@ -272,8 +227,8 @@ public partial class ResNetNetwork<T> : ImageClassifierModelLayoutBase<T>
     {
         if (Architecture.Layers is { Count: > 0 })
             throw new NotSupportedException(
-                $"{nameof(ResNetNetwork<T>)} builds the paper's network from its {nameof(ResNetConfiguration)}; custom layers are not supported.");
-        var config = _configuration;
+                $"{nameof(ResNetNetwork<T>)} builds the paper's network from its {nameof(ResNetOptions)}; custom layers are not supported.");
+        var config = _options;
         var layers = new List<LayerBase<T>>();
         _trunk = new ResNetTrunk<T>(Engine, layers, config.Trunk);
         var random = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
@@ -303,8 +258,27 @@ public partial class ResNetNetwork<T> : ImageClassifierModelLayoutBase<T>
     {
         Trunk.LoadTorchWeights(source);
         if (Classifier is null) return;
-        int inputs = _configuration.Trunk.OutputChannels[3], classes = _configuration.NumClasses;
+        int inputs = _options.Trunk.OutputChannels[3], classes = _options.NumClasses;
         TextToSpeech.CodecBased.TorchParameters.Linear(Engine, Classifier, inputs, classes, source, "fc.weight", "fc.bias");
+    }
+
+    /// <inheritdoc/>
+    public override void SetTrainingMode(bool isTrainingMode)
+    {
+        base.SetTrainingMode(isTrainingMode);
+        if (isTrainingMode && _options.FreezeBackbone && Classifier is not null)
+        {
+            foreach (var layer in Layers)
+                layer.SetTrainingMode(ReferenceEquals(layer, Classifier));
+        }
+    }
+
+    /// <inheritdoc/>
+    protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> parameters)
+    {
+        if (!_options.FreezeBackbone || Classifier is null)
+            return parameters;
+        return Classifier.GetTrainableParameters();
     }
 
     /// <inheritdoc />
@@ -468,18 +442,18 @@ public partial class ResNetNetwork<T> : ImageClassifierModelLayoutBase<T>
             AdditionalInfo = new Dictionary<string, object>
             {
                 { "NetworkType", "ResNet" },
-                { "Variant", _configuration.Variant.ToString() },
-                { "NumClasses", _configuration.NumClasses },
-                { "UsesBottleneck", _configuration.UsesBottleneck },
-                { "BlockCounts", _configuration.BlockCounts },
-                { "Expansion", _configuration.Expansion },
+                { "Variant", _options.Variant.ToString() },
+                { "NumClasses", _options.NumClasses },
+                { "UsesBottleneck", _options.UsesBottleneck },
+                { "BlockCounts", _options.BlockCounts },
+                { "Expansion", _options.Expansion },
                 { "InputShape", Architecture.GetInputShape() },
                 { "OutputShape", Layers.Count > 0 ? Layers[Layers.Count - 1].GetOutputShape() : Array.Empty<int>() },
                 { "LayerCount", Layers.Count },
                 { "LayerTypes", Layers.Select(l => l.GetType().Name).ToArray() },
-                { "NumConvLayers", _configuration.NumConvLayers },
-                { "NumWeightLayers", _configuration.NumWeightLayers },
-                { "ZeroInitResidual", _configuration.ZeroInitResidual }
+                { "NumConvLayers", _options.NumConvLayers },
+                { "NumWeightLayers", _options.NumWeightLayers },
+                { "ZeroInitResidual", _options.ZeroInitResidual }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };

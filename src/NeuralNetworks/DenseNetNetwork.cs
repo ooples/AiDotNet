@@ -1,7 +1,6 @@
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
-using AiDotNet.Configuration;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -74,6 +73,10 @@ namespace AiDotNet.NeuralNetworks;
                 Source = "Huang et al. 2017, Sec. 4: SGD with Nesterov momentum 0.9 without dampening and weight decay 1e-4, initial learning rate 0.1 divided by 10 at 50% and 75% of the total epochs, batch size 64 on CIFAR (256 on ImageNet). The decay points are kept as the fractions the paper states rather than transcribed for one epoch count. Built by the model rather than by the factory because it constructs explicit options; the declaration verifies those values instead of replacing them.")]
 public partial class DenseNetNetwork<T> : ImageClassifierModelLayoutBase<T>
 {
+    /// <inheritdoc/>
+    private protected override bool RowsPredictIndependently(int sampleRank)
+        => InferenceForwardDeclaredBy(typeof(DenseNetNetwork<T>)) && LayersKeepRowsApart(sampleRank);
+
     /// <summary>
     /// The generated DenseNet keeps nothing between calls, so each Predict frees its GPU intermediates when it ends
     /// (#2383: without it every op allocated a fresh device buffer and process memory grew to 4.6-7.4 GB at b1-b16).
@@ -91,60 +94,61 @@ public partial class DenseNetNetwork<T> : ImageClassifierModelLayoutBase<T>
     /// <inheritdoc/>
     /// <remarks>An architecture may state the image it is configured for, height x width x channels (#2147).</remarks>
     protected override IReadOnlyCollection<int>? ArchitectureInputSizesFromOptions =>
-        new[] { _configuration.InputHeight * _configuration.InputWidth * _configuration.InputChannels };
+        new[] { _options.InputHeight * _options.InputWidth * _options.InputChannels };
 
     private readonly DenseNetOptions _options;
 
     private readonly ILossFunction<T> _lossFunction;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
-    private readonly DenseNetConfiguration _configuration;
-
-    /// <summary>
-    /// Gets the DenseNet variant.
-    /// </summary>
-    public DenseNetVariant Variant => _configuration.Variant;
-
-    /// <summary>
-    /// Gets the number of output classes.
-    /// </summary>
-    public int NumClasses => _configuration.NumClasses;
-
-    /// <summary>
-    /// Gets the growth rate (k).
-    /// </summary>
-    public int GrowthRate => _configuration.GrowthRate;
 
     /// <summary>
     /// Initializes a new instance with default settings.
     /// </summary>
     public DenseNetNetwork()
-        : this(new NeuralNetworkArchitecture<T>(
-            inputType: Enums.InputType.ThreeDimensional,
-            taskType: Enums.NeuralNetworkTaskType.MultiClassClassification,
-            inputHeight: 224, inputWidth: 224, inputDepth: 3,
-            outputSize: 1000),
-            configuration: DenseNetConfiguration.CreateDenseNet121(1000))
+        : this(new DenseNetOptions())
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="DenseNetNetwork{T}"/> class from options.
+    /// </summary>
+    public DenseNetNetwork(DenseNetOptions options)
+        : this(
+            CreateArchitectureFromOptions(options ?? throw new ArgumentNullException(nameof(options))),
+            optimizer: null,
+            lossFunction: null,
+            options: options)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="DenseNetNetwork{T}"/> class from options and a loss function.
+    /// </summary>
+    public DenseNetNetwork(DenseNetOptions options, ILossFunction<T> lossFunction)
+        : this(
+            CreateArchitectureFromOptions(options ?? throw new ArgumentNullException(nameof(options))),
+            optimizer: null,
+            lossFunction: lossFunction,
+            options: options)
     {
     }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DenseNetNetwork{T}"/> class.
     /// </summary>
-    /// <param name="architecture">The architecture defining the structure of the neural network.</param>
-    /// <param name="configuration">The DenseNet-specific configuration.</param>
-    /// <param name="optimizer">Optional optimizer for training (default: Adam with lr=1e-4 and AMSGrad enabled via <c>new AdamOptimizer&lt;T, Tensor&lt;T&gt;, Tensor&lt;T&gt;&gt;(this, new AdamOptimizerOptions&lt;T, Tensor&lt;T&gt;, Tensor&lt;T&gt;&gt; { InitialLearningRate = 1e-4, UseAMSGrad = true })</c>).</param>
-    /// <param name="lossFunction">Optional loss function (default: based on task type).</param>
-    public DenseNetNetwork(NeuralNetworkArchitecture<T> architecture,
-        DenseNetConfiguration configuration,
+    public DenseNetNetwork(
+        NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         DenseNetOptions? options = null)
         : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossForGeneratedLogitsHead(architecture), (options ??= new DenseNetOptions()).MaxGradNorm)
     {
+        options.Validate();
+        if (options.Pretrained)
+            throw new NotSupportedException("Pretrained weights for DenseNetNetwork are not yet bundled. Leave Pretrained = false or load a checkpoint explicitly.");
+
         _options = options;
         Options = _options;
-        Guard.NotNull(configuration);
-        _configuration = configuration;
 
         ArchitectureValidator.ValidateInputType(
             architecture,
@@ -199,78 +203,54 @@ public partial class DenseNetNetwork<T> : ImageClassifierModelLayoutBase<T>
     /// <param name="inputChannels">The number of input channels (default: 3 for RGB).</param>
     /// <returns>A configured DenseNet-121 network.</returns>
     public static DenseNetNetwork<T> DenseNet121(int numClasses = 1000, int inputChannels = 3)
-    {
-        var config = new DenseNetConfiguration(DenseNetVariant.DenseNet121, numClasses, inputChannels: inputChannels);
-        var architecture = CreateArchitectureFromConfig(config);
-        return new DenseNetNetwork<T>(architecture, config);
-    }
+        => new(new DenseNetOptions { Variant = DenseNetVariant.DenseNet121, NumClasses = numClasses, InputChannels = inputChannels });
 
     /// <summary>
     /// Creates a DenseNet-169 network.
     /// </summary>
     public static DenseNetNetwork<T> DenseNet169(int numClasses = 1000, int inputChannels = 3)
-    {
-        var config = new DenseNetConfiguration(DenseNetVariant.DenseNet169, numClasses, inputChannels: inputChannels);
-        var architecture = CreateArchitectureFromConfig(config);
-        return new DenseNetNetwork<T>(architecture, config);
-    }
+        => new(new DenseNetOptions { Variant = DenseNetVariant.DenseNet169, NumClasses = numClasses, InputChannels = inputChannels });
 
     /// <summary>
     /// Creates a DenseNet-201 network.
     /// </summary>
     public static DenseNetNetwork<T> DenseNet201(int numClasses = 1000, int inputChannels = 3)
-    {
-        var config = new DenseNetConfiguration(DenseNetVariant.DenseNet201, numClasses, inputChannels: inputChannels);
-        var architecture = CreateArchitectureFromConfig(config);
-        return new DenseNetNetwork<T>(architecture, config);
-    }
+        => new(new DenseNetOptions { Variant = DenseNetVariant.DenseNet201, NumClasses = numClasses, InputChannels = inputChannels });
 
     /// <summary>
     /// Creates a DenseNet-264 network.
     /// </summary>
     public static DenseNetNetwork<T> DenseNet264(int numClasses = 1000, int inputChannels = 3)
-    {
-        var config = new DenseNetConfiguration(DenseNetVariant.DenseNet264, numClasses, inputChannels: inputChannels);
-        var architecture = CreateArchitectureFromConfig(config);
-        return new DenseNetNetwork<T>(architecture, config);
-    }
+        => new(new DenseNetOptions { Variant = DenseNetVariant.DenseNet264, NumClasses = numClasses, InputChannels = inputChannels });
 
     /// <summary>
     /// Creates a minimal DenseNet network optimized for fast test execution.
     /// </summary>
-    /// <remarks>
-    /// Uses [2, 2, 2, 2] block configuration with small growth rate (8) and 32x32 input,
-    /// resulting in significantly fewer layers than standard variants.
-    /// Construction time is typically under 50ms, compared to ~500ms for DenseNet-121.
-    /// </remarks>
-    /// <param name="numClasses">The number of output classes.</param>
-    /// <param name="inputChannels">The number of input channels (default: 3 for RGB).</param>
-    /// <returns>A minimal DenseNet network for testing.</returns>
     public static DenseNetNetwork<T> ForTesting(int numClasses = 10, int inputChannels = 3)
     {
-        // Test-scale configuration is GENERATED. ModelTestScale synthesizes it from the
-        // constructor -- Custom variant with a four-stage customBlockLayers, bounded dims,
-        // declared defaults left alone -- and numClasses is the caller's intent, passed through.
-        var config = AiDotNet.Testing.ModelTestScale.CreateBoundedOptions(
-                typeof(DenseNetConfiguration),
-                new global::System.Collections.Generic.Dictionary<string, int> { ["numClasses"] = numClasses })
-            as DenseNetConfiguration
-            ?? throw new global::System.InvalidOperationException(
-                "DenseNetConfiguration has no generated test-scale bound.");
-        var architecture = CreateArchitectureFromConfig(config);
-        return new DenseNetNetwork<T>(architecture, config);
+        return new DenseNetNetwork<T>(new DenseNetOptions
+        {
+            Variant = DenseNetVariant.Custom,
+            NumClasses = numClasses,
+            InputHeight = 32,
+            InputWidth = 32,
+            InputChannels = inputChannels,
+            GrowthRate = 8,
+            CustomBlockLayers = [2, 2, 2, 2]
+        });
     }
 
-    private static NeuralNetworkArchitecture<T> CreateArchitectureFromConfig(DenseNetConfiguration config)
+    private static NeuralNetworkArchitecture<T> CreateArchitectureFromOptions(DenseNetOptions options)
     {
+        options.Validate();
         return new NeuralNetworkArchitecture<T>(
             inputType: InputType.ThreeDimensional,
             taskType: NeuralNetworkTaskType.MultiClassClassification,
-            inputSize: config.InputChannels * config.InputHeight * config.InputWidth,
-            inputHeight: config.InputHeight,
-            inputWidth: config.InputWidth,
-            inputDepth: config.InputChannels,
-            outputSize: config.NumClasses,
+            inputSize: options.InputChannels * options.InputHeight * options.InputWidth,
+            inputHeight: options.InputHeight,
+            inputWidth: options.InputWidth,
+            inputDepth: options.InputChannels,
+            outputSize: options.NumClasses,
             layers: null
         );
     }
@@ -287,9 +267,29 @@ public partial class DenseNetNetwork<T> : ImageClassifierModelLayoutBase<T>
         else
         {
             // Use DenseNet-specific layer configuration
-            Layers.AddRange(LayerHelper<T>.CreateDefaultDenseNetLayers(_configuration));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultDenseNetLayers(_options));
             RecordGeneratedLayerTypes();
         }
+    }
+
+    /// <inheritdoc/>
+    public override void SetTrainingMode(bool isTrainingMode)
+    {
+        base.SetTrainingMode(isTrainingMode);
+        if (isTrainingMode && _options.FreezeBackbone && Layers.Count > 1)
+        {
+            for (int i = 0; i < Layers.Count - 1; i++)
+                Layers[i].SetTrainingMode(false);
+            Layers[^1].SetTrainingMode(true);
+        }
+    }
+
+    /// <inheritdoc/>
+    protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> parameters)
+    {
+        if (!_options.FreezeBackbone || Layers.Count == 0)
+            return parameters;
+        return Layers[^1] is LayerBase<T> head ? head.GetTrainableParameters() : parameters;
     }
 
     /// <summary>
@@ -392,10 +392,10 @@ public partial class DenseNetNetwork<T> : ImageClassifierModelLayoutBase<T>
             AdditionalInfo = new Dictionary<string, object>
             {
                 { "NetworkType", "DenseNetNetwork" },
-                { "Variant", _configuration.Variant.ToString() },
-                { "GrowthRate", _configuration.GrowthRate },
-                { "NumClasses", _configuration.NumClasses },
-                { "InputShape", $"{_configuration.InputChannels}x{_configuration.InputHeight}x{_configuration.InputWidth}" },
+                { "Variant", _options.Variant.ToString() },
+                { "GrowthRate", _options.GrowthRate },
+                { "NumClasses", _options.NumClasses },
+                { "InputShape", $"{_options.InputChannels}x{_options.InputHeight}x{_options.InputWidth}" },
                 { "LayerCount", Layers.Count },
                 { "ParameterCount", GetParameterCount() }
             },
