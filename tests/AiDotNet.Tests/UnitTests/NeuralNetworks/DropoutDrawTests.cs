@@ -1,4 +1,6 @@
+using System;
 using System.Linq;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -27,5 +29,37 @@ public class DropoutDrawTests
         for (int i = 0; i < steps; i++)
             for (int j = i + 1; j < steps; j++)
                 Assert.InRange(kept[i].Zip(kept[j], (a, b) => a && b).Count(both => both) / (double)units, 0.03, 0.05);
+    }
+
+    /// <summary>
+    /// The shortcut convolution, built on the first input, takes its seed from the block. It took one from whatever the
+    /// thread had built before, so two blocks with the same seed started from different weights.
+    /// </summary>
+    [Fact]
+    public void BasicBlocksWithTheSameSeed_StartAlike_WhenAnotherModelWasBuiltInBetween()
+    {
+        double[] expected = StartedBlock(otherSeed: 11).GetParameters().ToArray();
+        Assert.Equal(expected, StartedBlock(otherSeed: 12).GetParameters().ToArray());
+    }
+
+    /// <summary>Saved weights replace the drawn ones, whatever seed those came from.</summary>
+    [Fact]
+    public void BasicBlock_KeepsWeightsGivenBeforeItsFirstInput()
+    {
+        var saved = StartedBlock(otherSeed: 11).GetParameters();
+        Assert.Equal(saved.ToArray(), StartedBlock(otherSeed: 12, saved).GetParameters().ToArray());
+    }
+
+    private static BasicBlock<double> StartedBlock(int otherSeed, Vector<double>? saved = null)
+    {
+        var block = new BasicBlock<double>(8, stride: 2) { RandomSeed = saved is null ? 5 : 6 };
+        if (saved is not null) block.SetParameters(saved);
+        // Another model leaves its own seed sequence on the thread before the block sees its first input.
+        using var other = new FeedForwardNeuralNetwork<double>(
+            new NeuralNetworkArchitecture<double>(inputFeatures: 4, outputSize: 2) { RandomSeed = otherSeed });
+        var input = new Tensor<double>(new[] { 1, 4, 8, 8 },
+            new Vector<double>(Enumerable.Range(0, 4 * 8 * 8).Select(i => Math.Sin(i)).ToArray()));
+        block.Forward(input);
+        return block;
     }
 }

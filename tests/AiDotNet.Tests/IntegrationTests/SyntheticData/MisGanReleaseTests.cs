@@ -65,29 +65,32 @@ public class MisGanReleaseTests
         await Task.Yield();
         // Four full batches of eight, of which the dropped rest is no fifth.
         var (data, columns) = Table(39, 0.3);
-        var model = Create(6, Small());
-        model.Fit(data, columns, epochs: 0);
+        var sized = Create(6, Small());
+        sized.Fit(data, columns, epochs: 2);
+        int width = Network(sized, "_dataDiscLayers")[0].GetInputShape()[^1];
+        var model = Create(width, Small());
         var given = model.GetParameters();
         (double[] DataGen, double[] MaskGen, double[] DataCritic, double[] MaskCritic) State(MisGANGenerator<double> m)
             => (Weights(m.Layers), Weights(Network(m, "_maskGenLayers")), Weights(Network(m, "_dataDiscLayers")), Weights(Network(m, "_maskDiscLayers")));
 
         // A model that is not fitted yet trains on from weights that fit the table.
-        MisGANGenerator<double> Fitted(int epochs)
+        var fresh = Create(width, Small());
+        fresh.SetParameters(given);
+        var epochs = new List<(double[] DataGen, double[] MaskGen, double[] DataCritic, double[] MaskCritic)>();
+        fresh.FitWithProgress(() => fresh.Fit(data, columns, epochs: 2), (_, _) =>
         {
-            var fresh = Create(Network(model, "_dataDiscLayers")[0].GetInputShape()[^1], Small());
-            fresh.SetParameters(given);
-            fresh.Fit(data, columns, epochs);
-            return fresh;
-        }
+            epochs.Add(State(fresh));
+            return true;
+        });
 
         var start = State(model);
-        var four = State(Fitted(1));
+        var four = epochs[0];
         Assert.Equal(start.DataGen, four.DataGen);
         Assert.Equal(start.MaskGen, four.MaskGen);
         Assert.NotEqual(start.DataCritic, four.DataCritic);
         Assert.NotEqual(start.MaskCritic, four.MaskCritic);
 
-        var eight = State(Fitted(2));
+        var eight = epochs[1];
         Assert.NotEqual(start.DataGen, eight.DataGen);
         Assert.NotEqual(start.MaskGen, eight.MaskGen);
         // The critics keep to the gradient penalty instead of a clip at 0.01.
@@ -104,7 +107,7 @@ public class MisGanReleaseTests
             var options = Small();
             options.GradientPenaltyWeight = penalty;
             var model = Create(6, options);
-            model.Fit(data, columns, epochs: 1);
+            model.Fit(data, columns, epochs: 2);
             return Weights(Network(model, "_dataDiscLayers"));
         }
 
@@ -121,6 +124,54 @@ public class MisGanReleaseTests
         Assert.ThrowsAny<Exception>(() => model.Fit(data, [.. columns, new("not in the data", ColumnDataType.Continuous, columnIndex: 2)], epochs: 1));
         var made = model.Generate(5);
         Assert.Equal((5, 2), (made.Rows, made.Columns));
+    }
+
+    /// <summary>
+    /// The generators step once after five critic batches, so a fit with fewer batches would make rows from random weights.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task FitTooShortForAGeneratorStep_IsRefused_AndChangesNothing()
+    {
+        await Task.Yield();
+        var (data, columns) = Table(40, 0.2);
+        var unfitted = Create(6, new MisGANOptions<double> { Seed = 5 });
+        var error = Assert.Throws<ArgumentException>(() => unfitted.Fit(data, columns, epochs: 3));
+        Assert.Contains("DiscriminatorSteps", error.Message, StringComparison.Ordinal);
+        Assert.False(unfitted.IsFitted);
+        Assert.Throws<InvalidOperationException>(() => unfitted.Generate(5));
+
+        var fitted = Create(6, Small());
+        fitted.Fit(data, columns, epochs: 1);
+        var weights = fitted.GetParameters().ToArray();
+        var (four, _) = Table(32, 0.2);
+        Assert.Throws<ArgumentException>(() => fitted.Fit(four, columns, epochs: 1));
+        Assert.True(fitted.IsFitted);
+        Assert.Equal(weights, fitted.GetParameters().ToArray());
+    }
+
+    /// <summary>A cancelled fit leaves half-trained weights; the next one must not go on from them.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task FitAfterACancelledOne_StartsOver()
+    {
+        await Task.Yield();
+        var (data, columns) = Table(40, 0.2);
+        var model = Create(6, Small());
+        using var stop = new System.Threading.CancellationTokenSource();
+        using (AiDotNet.Helpers.BuildCancellation.Enter(stop.Token))
+            Assert.ThrowsAny<OperationCanceledException>(() => model.FitWithProgress(() => model.Fit(data, columns, epochs: 3), (_, _) =>
+            {
+                stop.Cancel();
+                return true;
+            }));
+        Assert.False(model.IsFitted);
+        // A copy has the half-trained weights too.
+        foreach (var next in new[] { (MisGANGenerator<double>)model.Clone(), model })
+        {
+            var halfTrained = Network(next, "_dataDiscLayers")[0];
+            next.Fit(data, columns, epochs: 1);
+            Assert.True(next.IsFitted);
+            Assert.NotSame(halfTrained, Network(next, "_dataDiscLayers")[0]);
+        }
     }
 
     [Fact(Timeout = 240000)]

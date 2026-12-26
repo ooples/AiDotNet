@@ -758,7 +758,7 @@ public class SyntheticTabularGeneratorIntegrationTests
         };
 
         var generator = new MisGANGenerator<double>(arch, options);
-        generator.Fit(data, columns, FewEpochs);
+        generator.Fit(data, columns, epochs: 3); // six batches: the generators step after five
 
         Assert.True(generator.IsFitted);
 
@@ -781,7 +781,7 @@ public class SyntheticTabularGeneratorIntegrationTests
         };
 
         var generator = new MisGANGenerator<double>(arch, options);
-        generator.Fit(data, columns, FewEpochs);
+        generator.Fit(data, columns, epochs: 3); // six batches: the generators step after five
 
         byte[] bytes = generator.Serialize();
         var restored = new MisGANGenerator<double>(arch, options);
