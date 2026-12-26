@@ -129,8 +129,11 @@ public partial class FinancialA2CAgent<T> : TradingAgentBase<T>, IGradientComput
         EnsureDefaultLayers(criticArchitecture, options.StateSize, 1);
 
         var lossFunction = TradingOptions.LossFunction ?? new MeanSquaredErrorLoss<T>();
-        _actor = new NeuralNetwork<T>(actorArchitecture, optimizer: null, lossFunction: lossFunction);
-        _critic = new NeuralNetwork<T>(criticArchitecture, optimizer: null, lossFunction: lossFunction);
+        // The joint optimizer below clips once at 0.5. A network that also clipped at its own norm would scale large
+        // gradients twice, each time by norm / (norm + 1e-6).
+        var networkOptions = new AiDotNet.NeuralNetworks.Options.NeuralNetworkDefaultOptions { MaxGradNorm = 0.0 };
+        _actor = new NeuralNetwork<T>(actorArchitecture, optimizer: null, lossFunction: lossFunction, options: networkOptions);
+        _critic = new NeuralNetwork<T>(criticArchitecture, optimizer: null, lossFunction: lossFunction, options: networkOptions);
         // Registered for disposal. The replay buffer that used to be built here went with master's
         // move to a rollout held in _policyRuntime.Pending; the two networks still need owning.
         Networks.Add(_actor);
