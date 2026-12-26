@@ -384,6 +384,47 @@ public class CompiledStepHostReadTests
         _ => FixedSgd(),
     };
 
+    /// <summary>
+    /// A layer kept a refused batch's gradients by reference to the tape's own tensors, whose storage a later step uses again.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task AShortBatchsGradients_KeepTheirValues()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        double[] Gradients(bool compile, int laterSteps)
+        {
+            var original = TensorCodecOptions.Current;
+            try
+            {
+                TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
+                CompiledTapeTrainingStep<double>.Invalidate();
+                using var network = new Network(readsOnHost: true, optimizer: Stateful("SGD"));
+                network.Layers.OfType<HostMeanCenteringLayer>().Single().OnlyRows = 3;
+                foreach (int rows in new[] { 4, 4, 3 }) network.Train(Batch(0, 6, rows), Batch(1, 2, rows));
+
+                // Steps of another network of the same sizes take the storage that the last step gave back.
+                TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = false });
+                using var other = new Network(readsOnHost: true, optimizer: Stateful("SGD"));
+                for (int step = 0; step < laterSteps; step++) other.Train(Batch(step + 2, 6, 3), Batch(step + 5, 2, 3));
+                return network.Layers.SelectMany(layer => layer.GetParameterGradients().ToArray()).ToArray();
+            }
+            finally
+            {
+                TensorCodecOptions.SetCurrent(original);
+                CompiledTapeTrainingStep<double>.Invalidate();
+            }
+        }
+
+        var eager = Gradients(compile: false, laterSteps: 0);
+        Assert.Contains(eager, value => value != 0);
+        foreach (int laterSteps in new[] { 0, 3 })
+        {
+            var refused = Gradients(compile: true, laterSteps);
+            Assert.Equal(eager.Length, refused.Length);
+            for (int i = 0; i < eager.Length; i++) Assert.Equal(eager[i], refused[i], 9);
+        }
+    }
+
     /// <summary>The plain compiled step traced a refused batch shape again at every step.</summary>
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task ThePlainStep_TracesARefusedShapeOnce()
@@ -403,10 +444,19 @@ public class CompiledStepHostReadTests
             void Step(int batch) => CompiledTapeTrainingStep<double>.Step(layers, Batch(batch, 6), Batch(batch + 7, 2), 0.01,
                 x => network.Layers.Aggregate(x, (value, layer) => layer.Forward(value)), loss.ComputeTapeLoss);
             Step(0);
-            int before = reader.Forwards;
+            int first = reader.Forwards;
             Step(1);
             Step(2);
-            Assert.Equal(2, reader.Forwards - before);
+            Assert.Equal(2, reader.Forwards - first);
+
+            // Without its plans the step traces the shape again, once.
+            CompiledTapeTrainingStep<double>.Invalidate();
+            int before = reader.Forwards;
+            Step(3);
+            Assert.True(reader.Forwards - before > 1, "The refused shape was not traced again after Invalidate.");
+            before = reader.Forwards;
+            Step(4);
+            Assert.Equal(1, reader.Forwards - before);
         }
         finally
         {

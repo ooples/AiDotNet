@@ -436,6 +436,15 @@ public static class CompiledStepRandom<T>
             return copy;
         }
 
+        /// <summary>Gives what this scope took to the enclosing capture as well: the step it was kept for was accepted.</summary>
+        internal void PassOn()
+        {
+            if (_previous is not { } outer) return;
+            outer.Draws.AddRange(Draws);
+            outer._copiers.AddRange(_copiers);
+            outer.Counters.AddRange(Counters);
+        }
+
         public void Dispose()
         {
             if (_disposed) return;

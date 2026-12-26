@@ -298,6 +298,8 @@ public partial class FlagDiTPredictor<T> : NoisePredictorBase<T>
         // emb[j] = sin(t f_j), emb[half + j] = cos(t f_j), f_j = exp(-ln(10000) j / max(1, half - 1)); the angles
         // are computed in double (Half cannot resolve t f_j to a useful fraction of a radian)
         var engine = AiDotNetEngine.Current;
+        // The same at every step, so it is computed at once: read back inside a training trace, it would refuse the plan.
+        using var constant = AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording();
         var row = DiffusionVectorOps.SinusoidalTimestepEmbedding<T>(timestep, _hiddenSize);
         return engine.TensorBroadcastTo(engine.Reshape(row, new[] { 1, _hiddenSize }), new[] { batch, _hiddenSize }).Clone();
     }

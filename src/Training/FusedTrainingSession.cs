@@ -808,6 +808,9 @@ internal sealed class FusedTrainingSession<T>
                 using var suspend = TensorArena.Suspend();
                 request.RetryDraws = stepDraws.Detached();
             }
+
+            // Kept only in case the trace was refused, which it was not.
+            if (ran && trace is null && snapshot is null) stepDraws?.PassOn();
         }
         finally
         {

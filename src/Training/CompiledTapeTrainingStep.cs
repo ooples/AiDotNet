@@ -1029,7 +1029,8 @@ public static partial class CompiledTapeTrainingStep<T>
             foreach (var parameter in parameters)
                 if (gradients.TryGetValue(parameter, out var gradient) && gradient is not null)
                     trained[parameter] = gradient;
-            request.OnGradients?.Invoke(trained);
+            // The tape's own tensors, whose storage a later step uses again: the eager callback copies them.
+            (request.OnEagerGradients ?? request.OnGradients)?.Invoke(trained);
             if (!TryPreflightOptimizer(contract, clip, updateClip: true, adoptCoefficients: adaptsItself)
                 || !TryApplyGradientsThroughConfiguredPlan(trained, contract.Groups, effectiveSchedule, config.LearningRate, request.Optimizer)) return false;
             CurrentState.closureState?.RecordOutsidePlanStep(request.GraphBreakReason);
@@ -1676,7 +1677,11 @@ public static partial class CompiledTapeTrainingStep<T>
         }
 
         // Without its plans the cache traces every shape again, and a refused trace must be undone again.
-        if (_cache is { } traced) s_tracedShapes.Remove(traced);
+        if (_cache is { } traced)
+        {
+            s_tracedShapes.Remove(traced);
+            s_refusedShapes.Remove(traced);
+        }
         _cache?.Invalidate();
         _cachedParameters = null;
         _cachedLayerSetIdentities = null;

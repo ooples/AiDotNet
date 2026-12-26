@@ -96,6 +96,7 @@ internal sealed class RefusedTraceUndo<T> : IDisposable
 {
     private readonly (Tensor<T> Live, Tensor<T> Saved)[] _state;
     private readonly CompiledStepRandom<T>.CaptureScope _draws;
+    private bool _finished;
 
     internal RefusedTraceUndo(IReadOnlyList<Interfaces.ITrainableLayer<T>> layers, Func<IReadOnlyList<Tensor<T>>>? requestState,
         Tensor<T>[] trained)
@@ -107,13 +108,19 @@ internal sealed class RefusedTraceUndo<T> : IDisposable
     /// <summary>Puts the running buffers back, and returns the draws for the eager step to replay.</summary>
     internal CompiledStepRandom<T>.CaptureScope Undo()
     {
+        _finished = true;
         if (_state.Length > 0) FusedTrainingSession<T>.RestoreTrainedTensors(_state);
         // The draws are copied out of any arena that the caller closes before the eager step.
         using var noArena = Tensors.Helpers.TensorArena.Suspend();
         return _draws.Detached();
     }
 
-    public void Dispose() => _draws.Dispose();
+    public void Dispose()
+    {
+        if (!_finished) _draws.PassOn();
+        _finished = true;
+        _draws.Dispose();
+    }
 }
 
 /// <summary>
