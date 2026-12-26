@@ -4,9 +4,11 @@ using System.Linq;
 using AiDotNet.Interfaces;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
 using AiDotNet.Regression;
 using AiDotNet.Regularization;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.TransferLearning.Algorithms;
 using Xunit;
 
 namespace AiDotNet.Tests.ModelFamilyTests.Regression;
@@ -124,5 +126,67 @@ public class NetworkRegressionPenaltyTests
         double once = Error();
         for (int call = 0; call < 100; call++) model.Train(x, y);
         Assert.True(Error() < 0.1 * once, $"mean squared error {once} after one call, {Error()} after 101");
+    }
+    /// <summary>
+    /// Fine-tuning, adapting and transferring a trained network start from what it has learned: one more call leaves its
+    /// error near the one before, far from the error of a new network after one call.
+    /// </summary>
+    [Theory(Timeout = 60000)]
+    [InlineData(true, "fine-tune")]
+    [InlineData(false, "fine-tune")]
+    [InlineData(true, "adapt")]
+    [InlineData(false, "adapt")]
+    [InlineData(true, "transfer")]
+    [InlineData(false, "transfer")]
+    public async System.Threading.Tasks.Task FineTuningAndTransfer_StartFromTheLearnedWeights(bool perceptron, string way)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        double[] slopes = { 3.0, -2.0, 1.0, -4.0 };
+        var random = new Random(7);
+        var x = new Matrix<double>(64, slopes.Length);
+        var y = new Vector<double>(64);
+        for (int i = 0; i < 64; i++)
+        {
+            y[i] = 5.0;
+            for (int f = 0; f < slopes.Length; f++)
+            {
+                x[i, f] = (2.0 * random.NextDouble()) - 1.0;
+                y[i] += slopes[f] * x[i, f];
+            }
+        }
+
+        IFullModel<double, Matrix<double>, Vector<double>> Create() => perceptron
+            ? new MultilayerPerceptronRegression<double>(new MultilayerPerceptronOptions<double, Matrix<double>, Vector<double>>
+            {
+                LayerSizes = new List<int> { 4, 1 }, MaxEpochs = 5, BatchSize = 64, LearningRate = 0.01, Tolerance = 0.0, Seed = 1,
+            })
+            : new NeuralNetworkRegression<double>(new NeuralNetworkRegressionOptions<double, Matrix<double>, Vector<double>>
+            {
+                LayerSizes = new List<int> { 4, 1 }, Epochs = 5, BatchSize = 64, LearningRate = 0.01, Seed = 1,
+            });
+
+        double Error(IFullModel<double, Matrix<double>, Vector<double>> model)
+        {
+            var predicted = model.Predict(x);
+            return Enumerable.Range(0, 64).Average(i => Math.Pow(predicted[i] - y[i], 2));
+        }
+
+        var fresh = Create();
+        fresh.Train(x, y);
+        double newNetwork = Error(fresh);
+
+        var trained = Create();
+        for (int call = 0; call < 200; call++) trained.Train(x, y);
+        double before = Error(trained);
+        Assert.True(before < 0.1 * newNetwork, $"mean squared error {before} after 200 calls, {newNetwork} after one");
+
+        var result = new AiModelResult<double, Matrix<double>, Vector<double>> { Model = trained };
+        if (way == "fine-tune") result.FineTune(x, y, epochs: 1);
+        else if (way == "adapt") result.Adapt(x, y, steps: 1);
+        else trained = new TransferNeuralNetwork<double>().Transfer(trained, x, x, y);
+
+        double after = Error(trained);
+        Assert.True(Math.Abs(after - before) < 0.1 * (newNetwork - before),
+            $"mean squared error {before} before, {after} after, {newNetwork} for a new network");
     }
 }
