@@ -375,6 +375,130 @@ public class OfferedModelReferenceTests
     }
 
     /// <summary>
+    /// A saved and loaded model and a copy give the scores, threshold and labels of the original, for the training rows and for new ones,
+    /// at the default settings. Only DAGMM trains shorter here, and the Anomaly Transformer and the matrix profile use shorter windows.
+    /// </summary>
+    [Theory(Timeout = 300000)]
+    [InlineData("ARIMADetector", 1)]
+    [InlineData("AnomalyTransformerDetector", 1)]
+    [InlineData("AveragingDetector", 2)]
+    [InlineData("BayesianDetector", 2)]
+    [InlineData("CBLOFDetector", 2)]
+    [InlineData("COFDetector", 2)]
+    [InlineData("COPODDetector", 2)]
+    [InlineData("ChiSquareDetector", 2)]
+    [InlineData("DAGMMDetector", 2)]
+    [InlineData("DBSCANDetector", 2)]
+    [InlineData("DeepSVDDDetector", 2)]
+    [InlineData("DixonQTestDetector", 2)]
+    [InlineData("ECODDetector", 2)]
+    [InlineData("EllipticEnvelopeDetector", 2)]
+    [InlineData("ExtendedIsolationForest", 2)]
+    [InlineData("FairCutForest", 2)]
+    [InlineData("FastABODDetector", 2)]
+    [InlineData("FeatureBaggingDetector", 2)]
+    [InlineData("GESDDetector", 2)]
+    [InlineData("GMMDetector", 2)]
+    [InlineData("GrubbsTestDetector", 2)]
+    [InlineData("HDBSCANDetector", 2)]
+    [InlineData("HampelDetector", 2)]
+    [InlineData("INFLODetector", 2)]
+    [InlineData("IQRDetector", 2)]
+    [InlineData("IsolationForest", 2)]
+    [InlineData("KMeansDetector", 2)]
+    [InlineData("KNNDetector", 2)]
+    [InlineData("KernelPCADetector", 2)]
+    [InlineData("LDCOFDetector", 2)]
+    [InlineData("LSCPDetector", 2)]
+    [InlineData("LSTMDetector", 1)]
+    [InlineData("LoOPDetector", 2)]
+    [InlineData("LocalOutlierFactor", 2)]
+    [InlineData("MADDetector", 2)]
+    [InlineData("MatrixProfileDetector", 1)]
+    [InlineData("MaximumDetector", 2)]
+    [InlineData("MovingAverageDetector", 1)]
+    [InlineData("NBEATSDetector", 1)]
+    [InlineData("PCADetector", 2)]
+    [InlineData("PercentileDetector", 2)]
+    [InlineData("RobustPCADetector", 2)]
+    [InlineData("STLDetector", 1)]
+    [InlineData("SUODDetector", 2)]
+    [InlineData("SeasonalHybridESDDetector", 1)]
+    [InlineData("SpectralResidualDetector", 1)]
+    [InlineData("ZScoreDetector", 2)]
+    [InlineData("AffinityPropagation", 2)]
+    [InlineData("BisectingKMeans", 2)]
+    [InlineData("CLARANS", 2)]
+    [InlineData("COPKMeans", 2)]
+    [InlineData("DBSCAN", 2)]
+    [InlineData("FuzzyCMeans", 2)]
+    [InlineData("GMeans", 2)]
+    [InlineData("GaussianMixtureModel", 2)]
+    [InlineData("HDBSCAN", 2)]
+    [InlineData("KMeans", 2)]
+    [InlineData("KMedoids", 2)]
+    [InlineData("MiniBatchKMeans", 2)]
+    [InlineData("OPTICS", 2)]
+    [InlineData("OnlineKMeans", 2)]
+    [InlineData("SeededKMeans", 2)]
+    [InlineData("SelfOrganizingMap", 2)]
+    [InlineData("XMeans", 2)]
+    public async Task SavedLoadedAndCopied_GivesTheSameAnswers(string name, int columns)
+    {
+        await Task.Yield();
+        Matrix<double> Data(double shift)
+        {
+            var rows = new Matrix<double>(60, columns);
+            for (int i = 0; i < rows.Rows; i++)
+                for (int j = 0; j < columns; j++)
+                    rows[i, j] = 2 + j + Math.Sin(0.37 * i + 1.3 * j) + 0.02 * i + 3 * (i % 3) + (i % 16 == 7 ? 6 : 0) + shift * (j + 1);
+            return rows;
+        }
+
+        var train = Data(0);
+        var query = Data(0.15);
+        if (NewDefault(name) is AnomalyDetectorBase<double> detector)
+        {
+            detector.Fit(train);
+            var read = (AnomalyDetectorBase<double>)NewDefault(name);
+            read.Deserialize(detector.Serialize());
+            foreach (var other in new[] { read, (AnomalyDetectorBase<double>)detector.DeepCopy() })
+            {
+                Assert.Equal(detector.Threshold, other.Threshold);
+                foreach (var rows in new[] { train, query })
+                {
+                    Assert.Equal(detector.ScoreAnomalies(rows).ToArray(), other.ScoreAnomalies(rows).ToArray());
+                    Assert.Equal(detector.Predict(rows).ToArray(), other.Predict(rows).ToArray());
+                }
+            }
+
+            return;
+        }
+
+        var clustering = (ClusteringBase<double>)NewDefault(name);
+        clustering.GetOptions().Seed = 401;
+        clustering.Train(train);
+        var loaded = (ClusteringBase<double>)NewDefault(name);
+        loaded.Deserialize(clustering.Serialize());
+        foreach (var other in new[] { loaded, (ClusteringBase<double>)clustering.DeepCopy() })
+            foreach (var rows in new[] { train, query })
+                Assert.Equal(clustering.Predict(rows).ToArray(), other.Predict(rows).ToArray());
+    }
+
+    private static object NewDefault(string name)
+    {
+        if (name == "DAGMMDetector") return new DAGMMDetector<double>(epochs: 20);
+        if (name == "AnomalyTransformerDetector") return new AnomalyTransformerDetector<double>(seqLength: 24);
+        if (name == "MatrixProfileDetector") return new MatrixProfileDetector<double>(12);
+        var type = typeof(AnomalyDetectorBase<>).Assembly.GetTypes()
+            .Single(candidate => candidate.IsPublic && candidate.IsGenericTypeDefinition && candidate.Name == name + "`1")
+            .MakeGenericType(typeof(double));
+        var constructor = type.GetConstructors().First(candidate => candidate.GetParameters().All(parameter => parameter.IsOptional));
+        return constructor.Invoke(System.Reflection.BindingFlags.OptionalParamBinding, null,
+            constructor.GetParameters().Select(_ => Type.Missing).ToArray(), null);
+    }
+
+    /// <summary>
     /// The settings a caller gets, one by one, where a value is a decision: the paper's, or the reference implementation's if the paper
     /// gives none.
     /// </summary>
