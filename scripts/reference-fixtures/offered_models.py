@@ -6,10 +6,10 @@ settings; this file proves what a caller gets who changes nothing, and the detec
 
     AveragingDetector, MaximumDetector   PyOD's standardizer with average and maximization, over LOF(10), IForest(100), KNN(10)
     SUODDetector              PyOD SUOD's default detectors, standardized and averaged (exact scores: no approximation)
-    FeatureBaggingDetector    PyOD FeatureBagging
+    FeatureBaggingDetector    PyOD FeatureBagging with at most d-1 of d features (Lazarevic and Kumar 2005; PyOD allows all)
     LSCPDetector              PyOD LSCP over the detectors LSCPDetector builds
     ExtendedIsolationForest   Hariri, Carrasco Kind and Brunner (2019), algorithms 1-3, written out with numpy
-    FairCutForest             isotree with columns drawn in proportion to their range and uniform cuts (Guha et al. 2016)
+    FairCutForest             Guha et al. (2016), Definition 1, written out with numpy and scored as an isolation forest
     IQR, Hampel, Percentile, Dixon and generalized ESD detectors   numpy and scipy.stats
     KMeans ... GaussianMixtureModel   scikit-learn, kmedoids and scikit-fuzzy with our defaults written out
 
@@ -99,7 +99,7 @@ def suod_models(seed):
 
 def bagging(x, q, seed):
     from pyod.models.feature_bagging import FeatureBagging
-    return pyod(FeatureBagging(random_state=seed), x, q)
+    return pyod(FeatureBagging(max_features=x.shape[1] - 1, random_state=seed), x, q)
 
 
 def lscp(x, q, seed):
@@ -147,13 +147,35 @@ def extended_forest(x, q, seed, trees=100, samples=256):
     return score[:len(x)], score[len(x):]
 
 
-def range_cut_forest(x, q, seed):
-    from isotree import IsolationForest
-    m = IsolationForest(ntrees=100, sample_size=min(256, len(x)), ndim=1, ntry=1, max_depth="auto",
-                        prob_pick_col_by_range=1, prob_pick_avg_gain=0, prob_pick_pooled_gain=0, missing_action="fail",
-                        penalize_range=False, sample_with_replacement=False, random_seed=seed + 1, nthreads=4)
-    m.fit(x)
-    return m.decision_function(x), m.decision_function(q)
+def range_cut_forest(x, q, seed, trees=100, samples=256):
+    """Guha et al. (2016), Definition 1: column with probability range / sum of ranges, cut uniform in it; scored as an isolation forest."""
+    rng = np.random.default_rng(seed)
+    samples = min(samples, len(x))
+    limit = math.ceil(math.log2(samples))
+    rows = np.vstack([x, q])
+    depth = np.zeros(len(rows))
+
+    def grow(node, reach, e):
+        low, width = node.min(0), np.ptp(node, axis=0)
+        if e >= limit or len(node) <= 1 or width.max() == 0:
+            depth[reach] += e + path_constant(len(node))
+            return
+        column = rng.choice(len(width), p=width / width.sum())
+        cut = low[column] + rng.uniform() * width[column]
+        left, goes = node[:, column] <= cut, rows[reach, column] <= cut
+        grow(node[left], reach[goes], e + 1)
+        grow(node[~left], reach[~goes], e + 1)
+
+    for _ in range(trees):
+        grow(x[rng.choice(len(x), samples, replace=False)], np.arange(len(rows)), 0)
+    score = 2.0 ** (-depth / trees / path_constant(samples))
+    return score[:len(x)], score[len(x):]
+
+
+def isolation_forest(x, q, seed):
+    from sklearn.ensemble import IsolationForest
+    m = IsolationForest(random_state=seed).fit(x)
+    return -m.score_samples(x), -m.score_samples(q)
 
 
 def outside(band, x, q):
@@ -241,7 +263,7 @@ def deterministic(x, q):
 def randomized():
     from pyod.models.combination import average, maximization
     from pyod.models.iforest import IForest
-    yield "IsolationForest", lambda x, q, s: tuple(v + 0.5 for v in pyod(IForest(random_state=s, contamination=0.1), x, q)), SEEDS
+    yield "IsolationForest", isolation_forest, SEEDS
     yield "AveragingDetector", combined(few, average), SEEDS
     yield "MaximumDetector", combined(few, maximization), SEEDS
     yield "SUODDetector", combined(suod_models, average), SEEDS
@@ -310,9 +332,20 @@ def clusterings(x):
 
 def exact_clusterings(x):
     import sklearn.cluster as skc
+    from sklearn.metrics import adjusted_rand_score
     yield "AffinityPropagation", skc.AffinityPropagation(random_state=0).fit(x).labels_
     yield "DBSCAN", skc.DBSCAN().fit(x).labels_
-    yield "HDBSCAN", skc.HDBSCAN().fit(x).labels_
+    first = skc.HDBSCAN(copy=True).fit(x).labels_
+    yield "HDBSCAN", first
+    # Equal distances: scikit-learn's own answer depends on the order of the rows. The other answer, if there is one
+    rng = np.random.default_rng(0)
+    for _ in range(60):
+        order = rng.permutation(len(x))
+        labels = np.empty(len(x), int)
+        labels[order] = skc.HDBSCAN(copy=True).fit(x[order]).labels_
+        if adjusted_rand_score(first, labels) < 1:
+            yield "HDBSCAN other row order", labels
+            break
     yield "OPTICS", skc.OPTICS().fit(x).labels_
 
 
@@ -369,13 +402,23 @@ def main():
     from sklearn.metrics import roc_auc_score
     x, q, truth = detector_data()
     result = {"generator": "scripts/reference-fixtures/offered_models.py", "versions": installed, "columns": x.shape[1],
-              "train": rounded(x), "query": rounded(q), "detectors": {}, "forests": {}, "clusterings": {}}
+              "train": rounded(x), "query": rounded(q), "truth": truth.tolist(), "detectors": {}, "forests": {}, "clusterings": {}}
     for name, (train, query), threshold in deterministic(x, q):
         limit = threshold(train) if callable(threshold) else threshold
         result["detectors"][name] = {"threshold": limit, "train": rounded(train), "query": rounded(query)}
         print(f"{name:28s} AUC {roc_auc_score(truth, train):.4f}", file=sys.stderr, flush=True)
     result["esdFlagged"] = np.flatnonzero(esd_flags(x)).tolist()
+    forests(result, x, q, truth)
+    cluster(result)
+    neural(result)
+    save(result)
+
+
+def forests(result, x, q, truth, only=None):
+    from sklearn.metrics import roc_auc_score
     for name, run, seeds in randomized():
+        if only and name != only:
+            continue
         runs, limits, area = [], [], []
         for seed in range(seeds):
             train, query = run(x, q, seed)
@@ -385,17 +428,19 @@ def main():
         values = np.column_stack([np.array(runs), limits])
         result["forests"][name] = {"seeds": seeds, "mean": rounded(values.mean(0)), "sd": rounded(values.std(0, ddof=1))}
         print(f"{name:28s} AUC {np.mean(area):.4f} +- {np.std(area):.4f}", file=sys.stderr, flush=True)
-    cluster(result)
-    neural(result)
-    save(result)
 
 
 if __name__ == "__main__":
-    # "clusterings" or "neural" renews only that part
+    # "clusterings", "neural" or the name of a randomized detector renews only that part
     if len(sys.argv) > 1:
         with open(OUTPUT, encoding="utf-8") as existing:
             kept = json.load(existing)
-        {"clusterings": cluster, "neural": neural}[sys.argv[1]](kept)
+        kept["truth"] = detector_data()[2].tolist()
+        if sys.argv[1] in ("clusterings", "neural"):
+            {"clusterings": cluster, "neural": neural}[sys.argv[1]](kept)
+        else:
+            forests(kept, *detector_data(), only=sys.argv[1])
+        kept["esdFlagged"] = np.flatnonzero(esd_flags(detector_data()[0])).tolist()
         save(kept)
     else:
         main()
