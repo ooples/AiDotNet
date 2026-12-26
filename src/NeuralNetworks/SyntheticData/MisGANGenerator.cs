@@ -243,7 +243,7 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         var (filled, observedColumns) = FillMissingForEncoding(data);
         var transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
         transformer.Fit(filled, columns);
-        var observedMask = ExpandMask(observedColumns, columns.Count);
+        var observedMask = ExpandMask(transformer, observedColumns, columns.Count);
         var transformedData = Engine.TensorMultiply(
             Tensor<T>.FromMatrix(transformer.Transform(filled)), Tensor<T>.FromMatrix(observedMask)).ToMatrix();
         // The fields change last: a table that is refused leaves a fitted generator as it was.
@@ -628,15 +628,14 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     /// Spreads the [rows, columns] observed mask over the transformed layout: every encoded slot of a column (its
     /// normalized value and mode indicators, or its one-hot) carries the column's mask.
     /// </summary>
-    private Matrix<T> ExpandMask(Tensor<T> observedColumns, int columnCount)
+    private Matrix<T> ExpandMask(TabularDataTransformer<T> transformer, Tensor<T> observedColumns, int columnCount)
     {
-        if (_transformer is null) throw new InvalidOperationException("The transformer is not fitted.");
         var engine = Engine;
         int rows = observedColumns.Shape[0];
         var parts = new Tensor<T>[columnCount];
         for (int col = 0; col < columnCount; col++)
         {
-            var info = _transformer.GetTransformInfo(col);
+            var info = transformer.GetTransformInfo(col);
             parts[col] = engine.TensorBroadcastTo(
                 engine.TensorNarrow(observedColumns, 1, col, 1).Contiguous(), new[] { rows, info.Width });
         }
