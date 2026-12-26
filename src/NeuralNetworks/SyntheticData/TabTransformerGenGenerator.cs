@@ -491,7 +491,7 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
         // forward) and stays stable through training.
         // Sized from the feature (last) axis: a [batch, width] input is batch rows of width features.
         int features = SyntheticTensorOps<T>.FeatureCount(input);
-        if (!IsFitted && MustBuildForWidth(_dataWidth, features))
+        if (MustBuildForWidth(_dataWidth, features))
         {
             _numColumns = Math.Max(1, features);
             _colWidths.Clear();

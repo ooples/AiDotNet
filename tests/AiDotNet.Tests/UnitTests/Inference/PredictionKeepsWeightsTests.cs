@@ -263,8 +263,22 @@ public class PredictionKeepsWeightsTests
                 .BuildAsync().GetAwaiter().GetResult();
             var trained = Assert.IsAssignableFrom<NeuralNetworkBase<T>>(result.Model);
             var weights = Weights(trained);
-            // A fitted generator reads the columns as it encoded them.
-            if (trained is ISyntheticTabularGenerator<T>) width = trained.Layers[0].GetInputShape()[^1];
+            if (trained is ISyntheticTabularGenerator<T>)
+            {
+                // A fitted generator reads the columns as it encoded them. Rows of the table resized its layers or failed inside one.
+                Assert.Throws<TensorShapeMismatchException>(() => result.Predict(Input<T>(3, 1, width)));
+                Assert.Equal(weights, Weights(trained));
+                int encoded = trained.Layers[0].GetInputShape()[^1];
+                Assert.NotEqual(width, encoded);
+                foreach (var shape in new[] { new[] { encoded }, new[] { 1, encoded }, new[] { 7, encoded } })
+                {
+                    Assert.NotEmpty(trained.Predict(Input<T>(3, shape)).ToArray());
+                    Assert.Equal(weights, Weights(trained));
+                }
+
+                continue;
+            }
+
             foreach (var shape in new[] { new[] { width }, new[] { 1, width }, new[] { 7, width } })
             {
                 Assert.NotEmpty(result.Predict(Input<T>(3, shape)).ToArray());

@@ -316,7 +316,7 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     {
         // Sized from the feature (last) axis: a [batch, width] input is batch rows of width features.
         int width = SyntheticTensorOps<T>.FeatureCount(input);
-        if (!IsFitted && !_usingCustomLayers && MustBuildForWidth(_dataWidth, width))
+        if (!_usingCustomLayers && MustBuildForWidth(_dataWidth, width))
         {
             _dataWidth = width;
             BuildFromConstructionSequence(() => RebuildLayersWithActualDimensions());

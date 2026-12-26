@@ -138,7 +138,7 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
     }
 
     /// <summary>
-    /// Whether a generator that was not fitted must build its layers again for rows of <paramref name="width"/> features.
+    /// Whether a generator must build its layers again, which one that was fitted never does, for rows of <paramref name="width"/> features.
     /// </summary>
     /// <param name="builtWidth">The number of features the layers are for.</param>
     /// <param name="width">The number of features of the input.</param>
@@ -148,6 +148,13 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
     private protected bool MustBuildForWidth(int builtWidth, int width)
     {
         if (width <= 0 || width == builtWidth) return false;
+        // A fitted generator reads its columns encoded. Rows of the table itself resized its trained layers.
+        if (CanMakeRows)
+        {
+            if (builtWidth <= 0) return false;
+            throw new Exceptions.TensorShapeMismatchException(
+                new[] { builtWidth }, new[] { width }, GetType().Name, "input features of a fitted generator, which reads encoded columns");
+        }
         // The first width replaces no layer the caller supplied, so one already in use elsewhere does not stand in its way.
         var kept = builtWidth == 0 ? Architecture.Layers : null;
         if (!Layers.Any(layer => layer is Layers.LayerBase<T> { WeightsInUse: true } && kept?.Contains(layer) != true)) return true;
