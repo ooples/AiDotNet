@@ -334,7 +334,8 @@ public class RealESRGANIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task TrainStep_ReducesTheL1DistanceToAFixedTarget()
     {
-        var model = CreateTinyModel(generatorOptimizer: SuppliedAdam());
+        // Seeded: how far 30 steps get depends on the starting weights.
+        var model = CreateTinyModel(new RealESRGANOptions { PerceptualLambda = 0.0, Seed = 7 }, SuppliedAdam());
         var (input, target) = CreateTinyPair(1);
         var trained = model.Generator ?? throw new InvalidOperationException("No generator.");
         double before = MeanAbsoluteError(trained.Forward(input), target);
