@@ -160,6 +160,9 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     [ExternalState]
     private bool _skipsParameters;
 
+    [ExternalState]
+    private bool _isLoading;
+
     // Whether the file being loaded is from before LoadedScoringVersion was added: its scores were added up in another order.
     [ExternalState]
     private bool _lacksLoadedVersion;
@@ -180,7 +183,7 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
         // A release file has no $fittedShapes entry to trigger the callback. The named dimensions
         // are now available, and the parameter vector still needs its destination slots.
         if (LoadedFromRelease) RestoreFittedShapes();
-        if (parameters is not null)
+        if (_isLoading && parameters is not null)
         {
             var restoreContinuation = AiDotNet.Models.ModelStateRegistry<T>.PreserveRandomContinuation(_random);
             try { PrepareForParameters(parameters.Length); }
@@ -190,7 +193,7 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
         base.SetParameters(parameters!);
     }
 
-    /// <summary>Gives the fitted matrices the sizes of a file that does not state them, before its parameters are set.</summary>
+    /// <summary>Gives the fitted matrices the sizes of a file that does not state them, while it is loaded and before its parameters are set.</summary>
     private protected virtual void PrepareForParameters(int count)
     {
     }
@@ -244,6 +247,7 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
         _lacksLoadedVersion = false;
         try
         {
+            _isLoading = true;
             base.Deserialize(data!);
             if (replaced is not null) AdoptReplacedFile();
             else if (isOld) AdoptOldFile(fileVersion);
@@ -251,6 +255,7 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
         }
         finally
         {
+            _isLoading = false;
             _skipsParameters = false;
             LoadedFromRelease = false;
             OldParameters = null;

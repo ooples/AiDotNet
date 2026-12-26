@@ -878,6 +878,94 @@ public class OfferedModelReferenceTests
         }
     }
 
+    /// <summary>
+    /// On rows with one decimal many distances are equal, and their last bit decides which row is the k-th neighbour. A FastABOD file of
+    /// the package keeps the order of that version: the root of the squares added column by column, in the type of the file, and the
+    /// first row on ties. That rule is written out here, for the training scores (threshold) as well as for new rows.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PackageFastAbod_KeepsItsNeighboursAmongEqualDistances(bool single)
+    {
+        await Task.Yield();
+        const int Neighbours = 10;
+        var random = new Random(71);
+        double[][] Table(int count) => Enumerable.Range(0, count)
+            .Select(_ => Enumerable.Range(0, 4).Select(_ => Math.Round(4.0 * random.NextDouble(), 1)).ToArray()).ToArray();
+        double Value(double value) => single ? (float)value : value;
+        double[][] train = Table(150).Select(row => row.Select(Value).ToArray()).ToArray();
+        double[][] query = Table(60).Select(row => row.Select(Value).ToArray()).ToArray();
+
+        double Distance(double[] p, double[] q)
+        {
+            if (!single) return Math.Sqrt(p.Zip(q, (u, v) => (u - v) * (u - v)).Aggregate(0.0, (sum, square) => sum + square));
+            float total = 0;
+            for (int j = 0; j < p.Length; j++)
+            {
+                float difference = (float)((float)p[j] - (float)q[j]);
+                total = (float)(total + (float)(difference * difference));
+            }
+
+            return (float)Math.Sqrt(total);
+        }
+
+        double Dot(double[] p, double[] a, double[] b) => Enumerable.Range(0, p.Length).Sum(j => (a[j] - p[j]) * (b[j] - p[j]));
+        double Expected(double[] point, int self)
+        {
+            double[][] near = Enumerable.Range(0, train.Length).Where(i => i != self).OrderBy(i => Distance(train[i], point)).Take(Neighbours)
+                .Select(i => train[i]).Where(row => Dot(point, row, row) > 0).ToArray();
+            var values = new List<double>();
+            for (int a = 0; a < near.Length; a++)
+                for (int b = a + 1; b < near.Length; b++)
+                    values.Add(Dot(point, near[a], near[b]) / (Dot(point, near[a], near[a]) * Dot(point, near[b], near[b])));
+            double mean = values.Average();
+            return -values.Average(value => (value - mean) * (value - mean));
+        }
+
+        double[] sorted = train.Select((row, i) => Expected(row, i)).OrderBy(score => score).ToArray();
+        double position = 0.9 * (sorted.Length - 1);
+        int lower = (int)position;
+        double threshold = sorted[lower] + (position - lower) * (sorted[lower + 1] - sorted[lower]);
+        double[] expected = query.Select(row => Expected(row, -1)).ToArray();
+        if (single) Compare<float>(1e-3);
+        else Compare<double>(1e-9);
+
+        void Compare<T>(double tolerance)
+        {
+            Matrix<T> Rows(double[][] table)
+            {
+                var rows = new Matrix<T>(table.Length, 4);
+                for (int i = 0; i < table.Length; i++)
+                    for (int j = 0; j < 4; j++)
+                        rows[i, j] = (T)Convert.ChangeType(table[i][j], typeof(T), System.Globalization.CultureInfo.InvariantCulture);
+                return rows;
+            }
+
+            // What such a file holds, and what is done with it when it is read
+            const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+            var old = new FastABODDetector<T>();
+            old.Fit(Rows(train));
+            typeof(FastABODDetector<T>).GetField("_scoresPilesHighest", Hidden)!.SetValue(old, true);
+            typeof(AnomalyDetectorBase<T>).GetField("_threshold", Hidden)!.SetValue(old, Convert.ChangeType(threshold, typeof(T)));
+            typeof(FastABODDetector<T>).GetMethod("FindNeighborCount", Hidden)!.Invoke(old, null);
+            Assert.Equal(Neighbours, old.K);
+
+            var again = new FastABODDetector<T>();
+            again.Deserialize(old.Serialize());
+            foreach (var detector in new[] { old, again, (FastABODDetector<T>)old.DeepCopy() })
+            {
+                double[] actual = detector.ScoreAnomalies(Rows(query)).ToArray().Select(score => Convert.ToDouble(score)).ToArray();
+                for (int i = 0; i < expected.Length; i++) Assert.InRange(actual[i] / expected[i], 1.0 - tolerance, 1.0 + tolerance);
+            }
+
+            var present = new FastABODDetector<T>(Neighbours);
+            present.Fit(Rows(train));
+            double[] other = present.ScoreAnomalies(Rows(query)).ToArray().Select(score => Convert.ToDouble(score)).ToArray();
+            Assert.Contains(other.Zip(expected, (u, v) => Math.Abs(u / v - 1.0)), difference => difference > tolerance);
+        }
+    }
+
     public static IEnumerable<object[]> PackageFiles() => Package.Files.EnumerateObject()
         .Where(entry => entry.Value.TryGetProperty("Gzip", out _)).Select(entry => new object[] { entry.Name });
 

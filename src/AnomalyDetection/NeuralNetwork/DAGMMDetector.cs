@@ -249,17 +249,22 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
     // unit adds the same number of weights.
     private protected override void PrepareForParameters(int count)
     {
-        if (_mu is not { } means || means.Shape.Length != 2 || _encW1 is null || _inputDim < 1) return;
+        if (_mu is not { } means || means.Shape.Length != 2 || _inputDim < 1 || _encW1 is not { } w1 || _encB1 is not { } b1
+            || _encW2 is not { } w2 || _encB2 is not { } b2 || _decW1 is not { } w3 || _decB1 is not { } b3 || _decW2 is not { } w4
+            || _decB2 is not { } b4 || _estW1 is not { } w5 || _estB1 is not { } b5 || _estW2 is not { } w6 || _estB2 is not { } b6)
+        {
+            return;
+        }
+
         int mixtures = means.Shape[0];
         int latent = means.Shape[1] - 2;
         if (latent < 1 || (mixtures == _numMixtures && latent == _latentDim && count == ParameterCount)) return;
-        _numMixtures = mixtures;
-        _latentDim = latent;
-        InitializeWeights();
+        long weights = new[] { w1, w2, w3, w4, w5, w6 }.Sum(w => (long)w.Rows * w.Columns) + new[] { b1, b2, b3, b4, b5, b6 }.Sum(v => (long)v.Length);
+        long others = ParameterCount - weights;
         long perUnit = 2L * _inputDim + 2L * latent + _zDim + mixtures + 3;
-        long units = _hiddenDim + (count - ParameterCount) / perUnit;
-        if ((count - ParameterCount) % perUnit != 0 || units < 1) return;
-        _hiddenDim = (int)units;
+        long hidden = count - others - _inputDim - latent - mixtures;
+        if (hidden < perUnit || hidden % perUnit != 0) return;
+        (_numMixtures, _latentDim, _hiddenDim) = (mixtures, latent, (int)(hidden / perUnit));
         InitializeWeights();
     }
 
