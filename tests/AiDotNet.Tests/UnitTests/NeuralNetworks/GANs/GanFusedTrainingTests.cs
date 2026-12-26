@@ -516,8 +516,12 @@ public class GanFusedTrainingTests
         AssertFusedMatchesEager("Pix2Pix", 2, eager, fused, before);
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task CycleGanSteps_RunFused_WithBothGeneratorsOnOnePlan()
+    // A copy shares its weights' storage with its source until one of them writes. The generators' plan reads both
+    // discriminators, which step after it.
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CycleGanSteps_RunFused_WithBothGeneratorsOnOnePlan(bool cloned)
     {
         // As with the reference's two optimizers, both generators train on one plan per iteration and both discriminators
         // on another; all four must land where the eager iterations put them.
@@ -540,6 +544,15 @@ public class GanFusedTrainingTests
         twin.GeneratorBtoA.SetParameters(cyclegan.GeneratorBtoA.GetParameters());
         twin.DiscriminatorA.SetParameters(cyclegan.DiscriminatorA.GetParameters());
         twin.DiscriminatorB.SetParameters(cyclegan.DiscriminatorB.GetParameters());
+        var source = twin;
+        var sourceWeights = source.DiscriminatorB.GetParameters();
+        if (cloned)
+        {
+            twin = Assert.IsType<CycleGAN<double>>(source.Clone());
+            foreach (var network in new[] { twin.DiscriminatorA, twin.DiscriminatorB })
+                Assert.Contains(network.CollectModelTrainableTensors(), weight => weight.HasPendingCopyOnWritePeer);
+        }
+
         var before = cyclegan.GeneratorAtoB.GetParameters();
 
         Action<int> Steps(CycleGAN<double> gan) => s => gan.TrainStep(Data(4, s), Data(4, 100 + s));
@@ -558,6 +571,8 @@ public class GanFusedTrainingTests
             double worst = Worst(eagerNet.GetParameters().ToArray(), fusedNet.GetParameters().ToArray());
             Assert.True(worst <= Tolerance, $"CycleGAN {name}: fused diverged from eager by {worst:G6}.");
         }
+
+        if (cloned) Assert.Equal(sourceWeights.ToArray(), source.DiscriminatorB.GetParameters().ToArray());
     }
 
     // One model, the networks whose compiled steps carry its optimizers, its training step and its settings by name.

@@ -8455,7 +8455,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Foundation.U2SegOptions { " +
-                    "NumClasses = 4, ArchitectureOverride = new AiDotNet.ComputerVision.Segmentation.Foundation.U2SegConfiguration { " +
+                    "NumClasses = 4, NumInstanceClasses = 0, ArchitectureOverride = new AiDotNet.ComputerVision.Segmentation.Foundation.U2SegConfiguration { " +
                     "Backbone = AiDotNet.ComputerVision.Segmentation.Common.MultiScaleBackboneConfiguration.ResNet(new[] { 2, 2, 2, 2 }, bottleneck: false), " +
                     "FpnDim = 16, SemanticDim = 8, Groups = 4, SemanticClasses = 4, InstanceClasses = 0 } })";
             }
@@ -9490,7 +9490,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputSize: 32, outputSize: 9), " +
-                    "new AiDotNet.NER.Options.SpanBasedNEROptions { HiddenDimension = 32, " +
+                    "new AiDotNet.NER.Options.BiaffineNEROptions { HiddenDimension = 32, " +
                     "NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
                     "NumLabels = 9, MaxSequenceLength = 12, MaxSpanLength = 3, " +
                     "SpanEmbeddingDimension = 32, " +
@@ -12274,8 +12274,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
                     "inputHeight: 28, inputWidth: 56, inputDepth: 3, outputSize: 32), " +
-                    "new AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions { PatchSize = 7, VisionDim = 16, VisionNumHeads = 2, " +
-                    "VisionFfnDim = 32, NumVisionLayers = 2, DecoderDim = 32, DecoderNumHeads = 4, DecoderNumKeyValueHeads = 2, " +
+                    "new AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions { PatchSize = 7, VisionDim = 16, ProjectionDim = 64, VisionNumHeads = 2, " +
+                    "VisionFfnDim = 32, NumVisionLayers = 2, DecoderDim = 32, NumHeads = 4, DecoderNumKeyValueHeads = 2, " +
                     "DecoderFfnDim = 64, NumDecoderLayers = 2, RotarySections = new[] { 2, 1, 1 }, VocabSize = 32, " +
                     "MaxSequenceLength = 256, MinPixels = 196, MaxPixels = 1568 }) { TrainOnFirstTokenScores = true }";
             }
@@ -12288,7 +12288,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputHeight: 28, inputWidth: 56, inputDepth: 3, outputSize: 32), " +
                     "new AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions { ImageSize = 28, PatchSize = 7, VisionDim = 16, " +
                     "VisionNumHeads = 2, VisionFfnDim = 32, NumVisionLayers = 2, ProjectionDim = 32, DecoderDim = 32, " +
-                    "DecoderNumHeads = 4, DecoderNumKeyValueHeads = 2, DecoderFfnDim = 64, NumDecoderLayers = 2, " +
+                    "NumHeads = 4, DecoderNumKeyValueHeads = 2, DecoderFfnDim = 64, NumDecoderLayers = 2, " +
                     "VocabSize = 32, MaxSequenceLength = 256, ImageGridPinpoints = new[] { new[] { 28, 56 }, new[] { 56, 28 } } }) { TrainOnFirstTokenScores = true }";
             }
             else if (model.ClassName == "VideoLLaMA2" && model.TypeParameterCount == 1)
@@ -13090,6 +13090,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "secondaryArchitecture: new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, inputSize: 4, outputSize: 1))";
+            }
+            else if (model.ClassName == "SACAgent" && model.TypeParameterCount == 1)
+            {
+                // SAC maximizes reward plus temperature times entropy, so the temperature must fit the size of the rewards
+                // (Haarnoja et al. 2018, Section 5.2: the reward scale is the one setting to tune per task). The bandit pays
+                // -1 and +1. At the default temperature of 1, which automatic tuning lowers to 0.79 in 800 updates, the best
+                // policy for that objective stays near the middle of the two arms, however well it is learned. 0.2 is the
+                // paper's reward scale of 5. The learning bound, the budget and the defaults stay unchanged.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.Models.Options.SACOptions<double> {{ InitialTemperature = 0.2f }})";
             }
             else if (model.ClassName == "DecisionTransformerAgent" && model.TypeParameterCount == 1)
             {

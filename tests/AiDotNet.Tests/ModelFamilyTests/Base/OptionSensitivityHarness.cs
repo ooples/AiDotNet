@@ -887,17 +887,26 @@ public static class OptionSensitivityHarness
     /// The shell's optimizer was built from the shell's options, or passed in by the fixture at a fixed rate. The clone
     /// plan hands it to the rebuilt model, as a clone should, and a changed learning rate, weight decay or warmup then
     /// never reached training. An optimizer that some constructor requires is left in place: no default replaces it.
+    /// A constructor does not require it when an overload takes the same other arguments without it.
     /// </remarks>
     private static List<(FieldInfo Field, object Optimizer)> WithholdOptimizers(object shell)
     {
-        var parameters = shell.GetType().GetConstructors().SelectMany(constructor => constructor.GetParameters()).ToArray();
+        var signatures = shell.GetType().GetConstructors().Select(constructor => constructor.GetParameters()).ToArray();
+        var parameters = signatures.SelectMany(signature => signature).ToArray();
+        bool HasOverloadWithout(ParameterInfo optimizer)
+        {
+            var others = signatures.Single(signature => signature.Contains(optimizer))
+                .Where(p => p != optimizer).Select(p => p.ParameterType).ToArray();
+            return signatures.Any(signature => signature.Select(p => p.ParameterType).SequenceEqual(others));
+        }
+
         var withheld = new List<(FieldInfo Field, object Optimizer)>();
         foreach (var field in InstanceFields(shell.GetType()))
         {
             if (field.FieldType.IsValueType || field.GetValue(shell) is not { } value) continue;
             if (!value.GetType().GetInterfaces().Any(i => i.Name.StartsWith("IGradientBasedOptimizer`", StringComparison.Ordinal))) continue;
             var accepting = parameters.Where(p => p.ParameterType != typeof(object) && p.ParameterType.IsInstanceOfType(value)).ToArray();
-            if (accepting.Length == 0 || accepting.Any(p => !p.HasDefaultValue)) continue;
+            if (accepting.Length == 0 || accepting.Any(p => !p.HasDefaultValue && !HasOverloadWithout(p))) continue;
             field.SetValue(shell, null);
             withheld.Add((field, value));
         }

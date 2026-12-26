@@ -69,7 +69,26 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
             // checked in Deserialize before anything is restored, so restoring it installs nothing.
             state.DeclareInt32(ScoringVersionStateName, () => ScoringVersion, _ => { });
         }
+        EarlierState?.Invoke(state);
     }
+
+    /// <summary>
+    /// Declares what a file of an earlier version lacks, so that loading one can restore how that version worked. Null when
+    /// such a file lacks nothing.
+    /// </summary>
+    private protected virtual Action<AiDotNet.Models.ModelStateRegistry<T>>? EarlierState => null;
+
+    /// <summary>
+    /// Restores whether a detector ignores features without spread from a file that does not say so. Detectors stopped
+    /// ignoring them when <see cref="LoadedScoringVersion"/> was added, so a file with that entry already scored as today.
+    /// </summary>
+    private protected static void RegisterSkippedConstantFeatures(
+        AiDotNet.Models.ModelStateRegistry<T> state, string name, Action<bool> restore)
+        => state.StageWhenAbsent(name, saved =>
+        {
+            bool skips = saved is null || !saved.Contains("AnomalyDetectorBase." + nameof(LoadedScoringVersion));
+            return () => restore(skips);
+        });
 
     private void RestoreFittedShapes()
     {
@@ -135,9 +154,12 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
         _threshold = NumOps.FromDouble(threshold + Math.Abs(threshold) * (typeof(T) == typeof(double) ? 1e-12 : 1e-6));
     }
 
+    // How the file being loaded is read. Not saved: reading a file would overwrite it while it is in use.
+    [ExternalState]
     private bool _skipsParameters;
 
     /// <summary>The parameter vector of an older file that was left out, while <see cref="AdoptOldFile"/> runs.</summary>
+    [ExternalState]
     private protected Vector<T>? OldParameters { get; private set; }
 
     /// <inheritdoc/>
@@ -159,6 +181,7 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// Whether the file being loaded was written by a release up to 0.237.1, where some detectors labelled rows by another
     /// cut-off than their threshold.
     /// </summary>
+    [ExternalState]
     private protected bool LoadedFromRelease { get; private set; }
 
     /// <summary>The scoring version of the file being loaded, for state that older files lack.</summary>
@@ -195,13 +218,15 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
             LoadedScoringVersion = version;
         }
 
-        bool isOld = LoadedScoringVersion < ScoringVersion;
+        // Reading the file replaces the property by the one saved in it.
+        int fileVersion = LoadedScoringVersion;
+        bool isOld = fileVersion < ScoringVersion;
         _skipsParameters = replaced is not null || (isOld && ReadsOldFilesByName);
         try
         {
             base.Deserialize(data!);
             if (replaced is not null) AdoptReplacedFile();
-            else if (isOld) AdoptOldFile(LoadedScoringVersion);
+            else if (isOld) AdoptOldFile(fileVersion);
         }
         finally
         {

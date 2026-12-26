@@ -657,6 +657,20 @@ public sealed class DocumentPaperReferenceTests
         }
     }
 
+    // These models build their layers in the first prediction, which then ran in training mode: its answers differed from
+    // those of every later prediction and of the loaded model.
+    [Theory]
+    [InlineData("Dessurt")]
+    [InlineData("MATCHA")]
+    [InlineData("Pix2Struct")]
+    public void TheFirstPrediction_EqualsLaterOnes(string name)
+    {
+        using var model = SmallModel(name);
+        var page = ConstantPage(32, 0.5);
+        var first = model.Predict(page).ToArray();
+        Assert.Equal(first, model.Predict(page).ToArray());
+    }
+
     [Fact]
     public void Dessurt_LoadsAFileThatHoldsTheUnusedSecondLists()
     {

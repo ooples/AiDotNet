@@ -85,12 +85,12 @@ public class ClusteringOptions<T> : ModelOptions
     /// <value>Defaults to false. Models that need training rows for prediction still save those rows.</value>
     /// <remarks>
     /// <para>
-    /// With true, a loaded model recognizes training rows and gives them their fitted labels, and has the results that rows could be worked out from: affinity and similarity
+    /// With true, a loaded model has the training rows and the results that rows could be worked out from: affinity and similarity
     /// matrices, spectral embeddings, dendrograms and memberships.
     /// </para>
     /// <para>
-    /// With false, a loaded model labels a training row like any other row, which may differ from its fitted label. The
-    /// fitted labels themselves are always saved. Clones in memory always have everything. Models whose rule compares new
+    /// With false, a loaded model still gives training rows their fitted labels: of the rows that its rule for new rows
+    /// would label otherwise, it has hashes. The fitted labels themselves are always saved. Clones in memory always have everything. Models whose rule compares new
     /// rows with training rows, such as DBSCAN, save those in both cases; their documentation says so.
     /// </para>
     /// <para>

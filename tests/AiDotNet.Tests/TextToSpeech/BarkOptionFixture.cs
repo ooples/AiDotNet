@@ -21,6 +21,10 @@ internal static class BarkOptionFixture
             return TtsPaperNumerics.Fingerprint(model.FirstSemanticLogits(new[] { 3 }, option == "SemanticHistoryLength"
                 ? new BarkHistoryPrompt { SemanticTokens = new[] { 1, 3, 5, 7, 9, 11, 13, 15 } } : null).Select(value => ops.ToDouble(value)));
 
+        // One prompt token among many rarely changes which codes an untrained stage samples; it always changes the scores.
+        if (option == "CoarseInferenceTokenId")
+            return TtsPaperNumerics.Fingerprint(model.FirstCoarseLogits(new[] { 2, 4, 6, 8, 10, 12, 14, 16 }).Select(value => ops.ToDouble(value)));
+
         var generation = new BarkGenerationOptions { AllowEarlyStop = false, MaxSemanticTokens = 8 };
         if (option is "SamplingSeed" or "SemanticVocabularySize")
             return TtsPaperNumerics.Fingerprint(model.GenerateSemanticTokens(new[] { 3 }, generation).Select(value => (double)value));

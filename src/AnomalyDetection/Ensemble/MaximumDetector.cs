@@ -42,6 +42,18 @@ namespace AiDotNet.AnomalyDetection.Ensemble;
 [ResearchPaper("Outlier Ensembles: An Introduction", "https://doi.org/10.1007/978-3-319-54765-7")]
 public partial class MaximumDetector<T> : AnomalyDetectorBase<T>
 {
+    /// <inheritdoc/>
+    /// <remarks>Version 1: the base detectors have fewer values in the parameter vector. The scores are the same.</remarks>
+    private protected override int ScoringVersion => 1;
+
+    private protected override bool ReadsOldFilesByName => true;
+
+    /// <inheritdoc/>
+    private protected override bool CanLoad(int savedVersion) => true;
+
+    /// <inheritdoc/>
+    private protected override void AdoptOldFile(int savedVersion) => AllowForRounding();
+
     private List<IAnomalyDetector<T>>? _baseDetectors;
     private List<(T Min, T Max)>? _trainingScoreRanges;
 
@@ -104,7 +116,7 @@ public partial class MaximumDetector<T> : AnomalyDetectorBase<T>
         _trainingScoreRanges = new List<(T Min, T Max)>(_baseDetectors.Count);
         foreach (var detector in _baseDetectors)
         {
-            var scores = detector.ScoreAnomalies(X);
+            var scores = DetectorScores.Finite(detector.ScoreAnomalies(X));
             _trainingScoreRanges.Add(ScoreRange(scores));
         }
 
@@ -139,7 +151,7 @@ public partial class MaximumDetector<T> : AnomalyDetectorBase<T>
 
         for (int detectorIndex = 0; detectorIndex < baseDetectors.Count; detectorIndex++)
         {
-            var scores = baseDetectors[detectorIndex].ScoreAnomalies(X);
+            var scores = DetectorScores.Finite(baseDetectors[detectorIndex].ScoreAnomalies(X));
             var range = scoreRanges[detectorIndex];
             var normalizedScores = NormalizeScores(scores, range.Min, range.Max);
             allScores.Add(normalizedScores);
@@ -164,6 +176,8 @@ public partial class MaximumDetector<T> : AnomalyDetectorBase<T>
             return new Vector<T>(scores.Length);
         }
 
-        return Engine.TensorDivideScalar(Engine.TensorSubtractScalar(scores.AsTensor(), min), range).ToVector();
+        // Dividing by a range below 1 can overflow
+        return DetectorScores.Finite(
+            Engine.TensorDivideScalar(Engine.TensorSubtractScalar(scores.AsTensor(), min), range).ToVector());
     }
 }

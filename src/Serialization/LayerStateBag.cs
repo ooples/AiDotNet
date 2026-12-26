@@ -24,6 +24,10 @@ namespace AiDotNet.Serialization;
 public readonly struct LayerStateBag
 {
     private const string LayerObjectPrefix = "aidotnet-layer-v1:";
+
+    // The same payload without the parameter values, for a layer whose values the network's file has after the
+    // description (see NestedLayerValues).
+    private const string LayerWithoutValuesPrefix = "aidotnet-layer-v2:";
     private const string LayerCollectionPrefix = "aidotnet-layer-list-v1:";
 
     // An element of a layer collection that is the SAME instance as an earlier element (tied weights, e.g.
@@ -350,10 +354,9 @@ public readonly struct LayerStateBag
                 throw;
             }
         }
-        if (value is string text && text.StartsWith(LayerObjectPrefix, StringComparison.Ordinal))
+        if (value is string text && IsLayerObject(text))
         {
-            object restored = RestoreLayerConstructionObject(
-                typeof(TObject), text.Substring(LayerObjectPrefix.Length));
+            object restored = RestoreLayerConstructionObject(typeof(TObject), text);
             if (restored is TObject typed) return typed;
 
             throw new InvalidOperationException(
@@ -429,6 +432,10 @@ public readonly struct LayerStateBag
             return FormatType(value);
         }
 
+        bool withoutValues = NestedLayerValues.AreSavedByOwner(value);
+        // Everything inside a layer that keeps its values keeps them too: nothing after it restores them.
+        using var values = withoutValues ? null : (IDisposable)NestedLayerValues.KeepValues();
+
         var inputShape = (int[]?)value.GetType().GetMethod("GetInputShape", Type.EmptyTypes)?.Invoke(value, null)
             ?? Array.Empty<int>();
         var outputShape = (int[]?)value.GetType().GetMethod("GetOutputShape", Type.EmptyTypes)?.Invoke(value, null)
@@ -461,20 +468,28 @@ public readonly struct LayerStateBag
                 writer.Write(pair.Value ?? string.Empty);
             }
 
-            var serialize = layerBase.GetMethod(
-                "Serialize",
-                BindingFlags.Public | BindingFlags.Instance,
-                binder: null,
-                new[] { typeof(BinaryWriter) },
-                modifiers: null);
-            if (serialize is null)
-                throw new InvalidOperationException(
-                    $"Cannot persist construction layer {runtimeType.FullName}: Serialize(BinaryWriter) is unavailable.");
-            serialize.Invoke(value, new object[] { writer });
+            if (withoutValues && value is INestedLayerState nested)
+            {
+                nested.SerializeWithoutValues(writer);
+            }
+            else
+            {
+                var serialize = layerBase.GetMethod(
+                    "Serialize",
+                    BindingFlags.Public | BindingFlags.Instance,
+                    binder: null,
+                    new[] { typeof(BinaryWriter) },
+                    modifiers: null);
+                if (serialize is null)
+                    throw new InvalidOperationException(
+                        $"Cannot persist construction layer {runtimeType.FullName}: Serialize(BinaryWriter) is unavailable.");
+                serialize.Invoke(value, new object[] { writer });
+            }
+
             writer.Flush();
         }
 
-        return LayerObjectPrefix + Convert.ToBase64String(stream.ToArray());
+        return (withoutValues ? LayerWithoutValuesPrefix : LayerObjectPrefix) + Convert.ToBase64String(stream.ToArray());
     }
 
     /// <summary>
@@ -684,10 +699,9 @@ public readonly struct LayerStateBag
                 list.Add(list[earlier]);
                 continue;
             }
-            if (!item.StartsWith(LayerObjectPrefix, StringComparison.Ordinal))
+            if (!IsLayerObject(item))
                 throw new InvalidDataException("Construction-layer collection contains a non-layer payload.");
-            list.Add(RestoreLayerConstructionObject(
-                elementType, item.Substring(LayerObjectPrefix.Length)));
+            list.Add(RestoreLayerConstructionObject(elementType, item));
         }
         if (stream.Position != stream.Length)
             throw new InvalidDataException("Construction-layer collection payload has trailing data.");
@@ -698,8 +712,14 @@ public readonly struct LayerStateBag
         return array;
     }
 
-    private object RestoreLayerConstructionObject(Type expectedType, string encoded)
+    private static bool IsLayerObject(string text)
+        => text.StartsWith(LayerObjectPrefix, StringComparison.Ordinal)
+            || text.StartsWith(LayerWithoutValuesPrefix, StringComparison.Ordinal);
+
+    private object RestoreLayerConstructionObject(Type expectedType, string text)
     {
+        bool withValues = text.StartsWith(LayerObjectPrefix, StringComparison.Ordinal);
+        string encoded = text.Substring((withValues ? LayerObjectPrefix : LayerWithoutValuesPrefix).Length);
         byte[] bytes;
         try
         {
@@ -725,7 +745,7 @@ public readonly struct LayerStateBag
             ?? throw new InvalidOperationException("Layer construction restore helper is unavailable.");
         try
         {
-            return restore.MakeGenericMethod(numericType).Invoke(null, new object[] { bytes })
+            return restore.MakeGenericMethod(numericType).Invoke(null, new object[] { bytes, withValues })
                 ?? throw new InvalidOperationException("Layer construction restore returned null.");
         }
         catch (TargetInvocationException ex) when (ex.InnerException is not null)
@@ -736,7 +756,7 @@ public readonly struct LayerStateBag
         }
     }
 
-    private static object RestoreLayerConstructionObjectCore<T>(byte[] bytes)
+    private static object RestoreLayerConstructionObjectCore<T>(byte[] bytes, bool withValues)
     {
         using var stream = new MemoryStream(bytes, writable: false);
         using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: true);
@@ -756,7 +776,8 @@ public readonly struct LayerStateBag
             throw new InvalidDataException(
                 $"Construction object '{typeName}' did not rebuild as LayerBase<{typeof(T).Name}>.");
 
-        layer.Deserialize(reader);
+        if (withValues) layer.Deserialize(reader);
+        else layer.DeserializeWithoutValues(reader);
         if (stream.Position != stream.Length)
             throw new InvalidDataException(
                 $"Construction-layer payload for '{typeName}' has trailing data.");

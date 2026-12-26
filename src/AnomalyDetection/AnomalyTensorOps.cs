@@ -768,9 +768,10 @@ internal static class AnomalyTensorOps
     /// <summary>
     /// Per row, the largest distance outside the per-column band [low_j, high_j], divided by scale_j:
     /// (low_j - x_ij) / scale_j below the band, (x_ij - high_j) / scale_j above it, 0 inside (and for NaN).
-    /// Columns whose scale is zero are skipped.
+    /// A column whose scale is zero gives the largest finite value outside its band, or 0 with
+    /// <paramref name="skipConstantFeatures"/>, as detectors did up to 0.237.1.
     /// </summary>
-    internal static Vector<T> MaxOutsideBand<T>(Matrix<T> x, Tensor<T> low, Tensor<T> high, Tensor<T> scale)
+    internal static Vector<T> MaxOutsideBand<T>(Matrix<T> x, Tensor<T> low, Tensor<T> high, Tensor<T> scale, bool skipConstantFeatures = false)
     {
         var engine = Engine;
         var numOps = MathHelper.GetNumericOperations<T>();
@@ -784,8 +785,12 @@ internal static class AnomalyTensorOps
         // NaN entries (NaN inputs) become 0.
         var safeScale = engine.TensorAdd(scale, engine.TensorEquals(scale, numOps.Zero));
         var score = MultiplyRow(DivideRow(outside, safeScale), engine.TensorNotEquals(scale, numOps.Zero));
-        var offScale = MultiplyRow(engine.TensorGreaterThan(outside, numOps.Zero), engine.TensorEquals(scale, numOps.Zero));
-        score = engine.TensorAdd(score, engine.TensorMultiplyScalar(offScale, numOps.MaxValue));
+        if (!skipConstantFeatures)
+        {
+            var offScale = MultiplyRow(engine.TensorGreaterThan(outside, numOps.Zero), engine.TensorEquals(scale, numOps.Zero));
+            score = engine.TensorAdd(score, engine.TensorMultiplyScalar(offScale, numOps.MaxValue));
+        }
+
         score = engine.TensorMaskedFill(score, engine.TensorIsNan(score), numOps.Zero);
         return engine.ReduceMax(score, new[] { 1 }, false).ToVector();
     }

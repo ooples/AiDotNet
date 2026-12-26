@@ -43,6 +43,15 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 [ResearchPaper("Analysis of Extreme Values", "https://doi.org/10.1214/aoms/1177729747", Year = 1950, Authors = "Wilfrid J. Dixon")]
 public partial class DixonQTestDetector<T> : AnomalyDetectorBase<T>
 {
+    // True for a detector from a file of a version that ignored features without spread. It keeps scoring that way.
+    private bool _skipsConstantFeatures;
+
+    /// <inheritdoc/>
+    private protected override Action<AiDotNet.Models.ModelStateRegistry<T>>? EarlierState => state =>
+    {
+        RegisterSkippedConstantFeatures(state, "DixonQTestDetector._skipsConstantFeatures", skips => _skipsConstantFeatures = skips);
+    };
+
     // Version 1: a file of version 0 can come from a release that labelled rows by the cut-off of the test, not by the
     // threshold it saved.
     private protected override int ScoringVersion => 1;
@@ -143,6 +152,7 @@ public partial class DixonQTestDetector<T> : AnomalyDetectorBase<T>
         _secondMax = engine.TensorSliceAxis(sorted, 0, X.Rows - 2).ToVector();
         _ranges = engine.TensorSubtract(maxValues, minValues).ToVector();
 
+        _skipsConstantFeatures = false;
         // Calculate scores for training data to set threshold
         var trainingScores = ScoreAnomaliesInternal(X);
         SetThresholdFromContamination(trainingScores);
@@ -176,7 +186,8 @@ public partial class DixonQTestDetector<T> : AnomalyDetectorBase<T>
         // its nearest neighbour to the total range: at or above the high end Q = (x - secondMax) / range,
         // at or below the low end Q = (secondMin - x) / range, 0 in the interior. Zero-range features are
         // skipped and the point's score is the largest Q across features.
-        return AnomalyTensorOps.MaxOutsideBand(X, secondMin.AsTensor(), secondMax.AsTensor(), ranges.AsTensor());
+        return AnomalyTensorOps.MaxOutsideBand(X, secondMin.AsTensor(), secondMax.AsTensor(), ranges.AsTensor(),
+            _skipsConstantFeatures);
     }
 
     /// <summary>

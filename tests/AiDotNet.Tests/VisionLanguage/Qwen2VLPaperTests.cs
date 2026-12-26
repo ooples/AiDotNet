@@ -38,11 +38,26 @@ public sealed class Qwen2VLPaperTests : IDisposable
 
     private static Qwen2VLOptions Small(PretrainedSource? source = null, ITokenizer? tokenizer = null) => new()
     {
-        VisionDim = 16, VisionNumHeads = 2, VisionFfnDim = 32, NumVisionLayers = 2, PatchSize = 4, MinPixels = 256, MaxPixels = 1600,
-        DecoderDim = 24, DecoderNumHeads = 2, DecoderNumKeyValueHeads = 1, DecoderFfnDim = 20, NumDecoderLayers = 2,
+        VisionDim = 16, ProjectionDim = 64, VisionNumHeads = 2, VisionFfnDim = 32, NumVisionLayers = 2, PatchSize = 4, MinPixels = 256, MaxPixels = 1600,
+        DecoderDim = 24, NumHeads = 2, DecoderNumKeyValueHeads = 1, DecoderFfnDim = 20, NumDecoderLayers = 2,
         RoPETheta = 500, RotarySections = new[] { 2, 2, 2 }, VocabSize = 104, MaxSequenceLength = 1024, MaxGenerationLength = 8,
         Pretrained = source, Tokenizer = tokenizer,
     };
+
+    /// <summary>In the reference the merger's hidden width equals its input. Another one must reach both of its layers.</summary>
+    [Fact(Timeout = 600000)]
+    public async Task TheMergersHiddenWidth_IsItsOwnSetting()
+    {
+        await Task.Yield();
+        using var usual = Create(Small());
+        var options = Small();
+        options.ProjectionDim = 128;
+        using var wide = Create(options);
+        var image = _reference.Image(0);
+        Assert.Equal(usual.Predict(image).Shape.ToArray(), wide.Predict(image).Shape.ToArray());
+        // Per hidden unit: 16 * 2 * 2 inputs, a bias and one weight to each of the decoder's 24 channels.
+        Assert.Equal((128 - 64) * (64 + 1 + 24), wide.ParameterCount - usual.ParameterCount);
+    }
 
     private static StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>> Sgd() => new(null,
         new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.1, MaxIterations = 1, BatchSize = 2 });
@@ -238,6 +253,33 @@ public sealed class Qwen2VLPaperTests : IDisposable
         Assert.Throws<InvalidDataException>(() => Create(Small(_reference.Checkpoint(rename: name => name == "visual.merger.ln_q.bias" ? null : name))));
     }
 
+    /// <summary>
+    /// ImageSize reads every image at that square, in whole merged patches (8 pixels here) and within the limits, like
+    /// resized_height and resized_width of the official processor. 0, the default, keeps the image's own size.
+    /// </summary>
+    [Fact]
+    public void ImageSize_ReadsEveryImageAtThatSquare()
+    {
+        Assert.Equal(0, new Qwen2VLOptions().ImageSize);
+        (int, int) Size(int imageSize, int height = 20, int width = 40)
+        {
+            var options = Small();
+            options.ImageSize = imageSize;
+            using var model = Create(options);
+            return model.Network.Resolution(height, width);
+        }
+
+        Assert.Equal((16, 40), Size(0));
+        Assert.Equal((24, 24), Size(24));
+        Assert.Equal((24, 24), Size(27));
+        // The square replaces the image's own sides, so their ratio no longer matters.
+        Assert.Equal((24, 24), Size(24, 1, 201));
+        Assert.Throws<ArgumentException>(() => Size(0, 1, 201));
+        Assert.Equal((40, 40), Size(400));
+        Assert.Equal((16, 16), Size(1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Size(-1));
+    }
+
     [Fact]
     public void Options_AreUsedOrRefused()
     {
@@ -267,8 +309,8 @@ public sealed class Qwen2VLPaperTests : IDisposable
             change(options);
             Assert.ThrowsAny<ArgumentException>(() => Create(options));
         }
-        Refused(o => o.NumHeads = 4);
-        Refused(o => o.ImageSize = 448);
+        Refused(o => o.NumHeads = 5);
+        Refused(o => o.ImageSize = -1);
         Refused(o => o.MaxPixels = 100);
         Refused(o => o.VisionNumHeads = 3);
         Refused(o => o.RotarySections = new[] { 2, 2, 3 });

@@ -101,7 +101,7 @@ public class BiaffineNER<T> : SpanBasedNERBase<T>
 
     /// <summary>
     /// The Biaffine-NER specific options, when supplied. Falls back to the paper's published
-    /// values for the BiLSTM and embedding-dropout settings that only this model defines.
+    /// values for the FFNN depth, BiLSTM and embedding-dropout settings that only this model defines.
     /// </summary>
     private BiaffineNEROptions BiaffineOptions =>
         NEROptions as BiaffineNEROptions ?? _defaultBiaffineOptions;
@@ -119,7 +119,7 @@ public class BiaffineNER<T> : SpanBasedNERBase<T>
             spanEmbeddingDimension: NEROptions.SpanEmbeddingDimension,
             numLabels: NEROptions.NumLabels,
             dropoutRate: NEROptions.DropoutRate,
-            ffnnDepth: NEROptions.FfnnDepth,
+            ffnnDepth: BiaffineOptions.FfnnDepth,
             biLstmHiddenSize: BiaffineOptions.BiLstmHiddenSize,
             biLstmLayers: BiaffineOptions.BiLstmLayers,
             biLstmDropout: BiaffineOptions.BiLstmDropout,

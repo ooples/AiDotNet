@@ -37,7 +37,8 @@ public class FeatureSelectionContractTests
     // The classes that follow it: they use the selection, pass it to the model they wrap, or refuse it.
     private static readonly string[] Done =
     {
-        "AudioNeuralNetworkBase`1", "AutoMLEnsembleModel`1", "DefendedModel`3", "FSDPModel`3", "GaussianProcessBase`1", "LinearEmbeddingModel",
+        "AudioNeuralNetworkBase`1", "AutoMLEnsembleModel`1", "DefendedModel`3", "FSDPModel`3", "GaussianProcessBase`1",
+        "GeneralizedAdditiveModel`1", "LinearEmbeddingModel",
         "LinearVectorModel", "ModelBase`3", "ModelIndividual`4", "ModelWrapperBase`3", "MultiOutputRegressor`1",
         "PreprocessingFullModel", "ShardedModelBase`3", "VectorModel`1",
     };

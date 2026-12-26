@@ -126,6 +126,40 @@ public class PointCloudReferenceRegressionTests
     }
 
     [Fact]
+    public void PointNetPlusPlus_Clone_KeepsEveryOption()
+    {
+        var pp = new PointNetPlusPlus<double>(new PointNetPlusPlusOptions
+        {
+            NumClasses = 4,
+            SamplingRates = new[] { 16, 4 },
+            SearchRadii = new[] { 0.5, 1.0 },
+            NeighborSamples = new[] { 5, 3 },
+            MlpDimensions = new[] { new[] { 8, 8 }, new[] { 16, 16 } },
+            ClassifierChannels = new[] { 12 },
+            UseMultiScaleGrouping = true,
+            UseDropout = false,
+            DropoutRate = 0.1,
+            LearningRate = 5e-4
+        });
+        pp.SetTrainingMode(false);
+        var x = Cloud(64, 3);
+        var expected = pp.Predict(x);
+
+        var clone = Assert.IsType<PointNetPlusPlus<double>>(pp.Clone());
+        var options = Assert.IsType<PointNetPlusPlusOptions>(clone.GetOptions());
+
+        // The constructor taking arrays has more parameters, but none for these options.
+        Assert.Equal(new[] { 5, 3 }, options.NeighborSamples);
+        Assert.Equal(new[] { 12 }, options.ClassifierChannels);
+        Assert.True(options.UseMultiScaleGrouping);
+        Assert.False(options.UseDropout);
+        Assert.Equal(0.1, options.DropoutRate);
+        Assert.Equal(5e-4, options.LearningRate);
+        Assert.Equal(pp.Layers.Count, clone.Layers.Count);
+        Assert.Equal(expected.ToArray(), clone.Predict(x).ToArray());
+    }
+
+    [Fact]
     public void DGCNN_KnnGraph_IncludesSelfLoop()
     {
         var layer = new EdgeConvLayer<double>(3, 5, 4);

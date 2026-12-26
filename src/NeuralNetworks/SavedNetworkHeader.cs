@@ -17,7 +17,15 @@ internal enum SerializedParameterEncoding : byte
 internal static class SavedNetworkHeader
 {
     internal const int Magic = 0x4E444941; // "AIDN" (little-endian int)
-    internal const int Version = 10;
+
+    /// <summary>
+    /// 11 describes a layer inside another one without its values when the outer layer's values include them. A reader of
+    /// format 10 does not know that form, so it has to refuse the file.
+    /// </summary>
+    internal const int Version = 11;
+
+    /// <summary>The oldest format that is still read. It has the values in both places.</summary>
+    internal const int OldestVersion = 10;
 
     // Validate before installing any declared state. The descriptor follows in the payload window
     // that excludes the state trailer, so the caller needs the offset of its first byte.
@@ -30,8 +38,9 @@ internal static class SavedNetworkHeader
             if (reader.ReadInt32() != Magic)
                 throw new InvalidDataException("Expected a versioned AIDN neural-network payload.");
             int version = reader.ReadInt32();
-            if (version != Version)
-                throw new InvalidDataException($"Serialized network format version {version} is unsupported. Expected {Version}.");
+            if (version is < OldestVersion or > Version)
+                throw new InvalidDataException(
+                    $"Serialized network format version {version} is unsupported. Expected {OldestVersion} to {Version}.");
             return source.Position;
         }
         catch (EndOfStreamException ex)

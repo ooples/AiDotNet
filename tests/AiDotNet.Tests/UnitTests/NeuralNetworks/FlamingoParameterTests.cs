@@ -155,7 +155,7 @@ public sealed class FlamingoParameterTests
             first.IsGenericType ? first.GetGenericTypeDefinition() : first), header.Value.FirstType);
         Assert.Equal(3L, stream.Position);
 
-        bytes[sizeof(int)] ^= 1;
+        bytes[sizeof(int)] = byte.MaxValue; // A format that does not exist.
         Assert.Null(SavedNetworkHeader.Read(model.Architecture, stream));
         Assert.Equal(3L, stream.Position);
         Assert.Throws<InvalidDataException>(() => model.Deserialize(bytes));

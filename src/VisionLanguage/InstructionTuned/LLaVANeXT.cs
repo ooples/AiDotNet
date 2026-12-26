@@ -199,7 +199,7 @@ public partial class LLaVANeXT<T> : VisualChatModelBase<T>, IVisualEncoder<T>
         if ((string?)config.SelectToken("text_config.model_type") is { } language && language is not ("mistral" or "llama"))
             throw new NotSupportedException($"{source} has a '{language}' language model; LLaVA-NeXT loads Mistral and Llama ones.");
         RequireConfig(config, source,
-            ("text_config.num_attention_heads", _options.DecoderNumHeads, nameof(LLaVANeXTOptions.DecoderNumHeads)),
+            ("text_config.num_attention_heads", _options.NumHeads, nameof(LLaVANeXTOptions.NumHeads)),
             ("text_config.num_key_value_heads", _options.DecoderNumKeyValueHeads, nameof(LLaVANeXTOptions.DecoderNumKeyValueHeads)),
             ("text_config.num_hidden_layers", _options.NumDecoderLayers, nameof(LLaVANeXTOptions.NumDecoderLayers)),
             ("text_config.rope_theta", _options.RoPETheta, nameof(LLaVANeXTOptions.RoPETheta)),
@@ -223,6 +223,7 @@ public partial class LLaVANeXT<T> : VisualChatModelBase<T>, IVisualEncoder<T>
         Positive(options.PatchSize, nameof(options.PatchSize));
         Positive(options.VocabSize, nameof(options.VocabSize));
         Positive(options.ProjectionDim, nameof(options.ProjectionDim));
+        Positive(options.NumHeads, nameof(options.NumHeads));
         Positive(options.MaxSequenceLength, nameof(options.MaxSequenceLength));
         Positive(options.MaxGenerationLength, nameof(options.MaxGenerationLength));
         Positive(options.MaxVisualTokens, nameof(options.MaxVisualTokens));
@@ -242,8 +243,6 @@ public partial class LLaVANeXT<T> : VisualChatModelBase<T>, IVisualEncoder<T>
         if (options.ImageMean is not { Length: 3 } || options.ImageStd is not { Length: 3 } || options.ImageStd.Any(v => !(v > 0)))
             throw new ArgumentException("ImageMean and ImageStd need three values, and ImageStd positive ones.", nameof(options));
         var defaults = new LLaVANeXTOptions();
-        if (options.NumHeads != defaults.NumHeads)
-            throw new ArgumentException($"NumHeads is not used by LLaVA-NeXT: set {nameof(options.VisionNumHeads)} and {nameof(options.DecoderNumHeads)}.", nameof(options));
         if (options.ArchitectureType != defaults.ArchitectureType || options.InstructionArchitectureType != defaults.InstructionArchitectureType)
             throw new ArgumentException("The architecture type of LLaVA-NeXT cannot be changed: it is a decoder behind an MLP projector.", nameof(options));
     }

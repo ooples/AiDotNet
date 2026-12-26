@@ -39,6 +39,15 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 [ResearchPaper("Exploratory Data Analysis", "https://doi.org/10.1002/bimj.4710230408")]
 public partial class IQRDetector<T> : AnomalyDetectorBase<T>
 {
+    // True for a detector from a file of a version that ignored features without spread. It keeps scoring that way.
+    private bool _skipsConstantFeatures;
+
+    /// <inheritdoc/>
+    private protected override Action<AiDotNet.Models.ModelStateRegistry<T>>? EarlierState => state =>
+    {
+        RegisterSkippedConstantFeatures(state, "IQRDetector._skipsConstantFeatures", skips => _skipsConstantFeatures = skips);
+    };
+
     private protected override bool HasOwnThreshold => true;
 
     // The score is the distance outside the fences, so any positive score is an anomaly.
@@ -131,6 +140,7 @@ public partial class IQRDetector<T> : AnomalyDetectorBase<T>
         _lowerBounds = engine.TensorSubtract(q1, spread).ToVector();
         _upperBounds = engine.TensorAdd(q3, spread).ToVector();
 
+        _skipsConstantFeatures = false;
         // Calculate anomaly scores for training data and set threshold
         var trainingScores = ScoreAnomaliesInternal(X);
         SetThresholdFromContamination(trainingScores);
@@ -154,6 +164,7 @@ public partial class IQRDetector<T> : AnomalyDetectorBase<T>
         var upperBounds = _upperBounds ?? throw new InvalidOperationException("_upperBounds has not been initialized.");
 
         // Score = max deviation outside the IQR bounds normalized by IQR (constant, zero-IQR features skipped)
-        return AnomalyTensorOps.MaxOutsideBand(X, lowerBounds.AsTensor(), upperBounds.AsTensor(), iqr.AsTensor());
+        return AnomalyTensorOps.MaxOutsideBand(X, lowerBounds.AsTensor(), upperBounds.AsTensor(), iqr.AsTensor(),
+            _skipsConstantFeatures);
     }
 }

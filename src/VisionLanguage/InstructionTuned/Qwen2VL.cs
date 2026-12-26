@@ -84,7 +84,7 @@ public partial class Qwen2VL<T> : VisualChatModelBase<T>, IVisualEncoder<T>
         if (!File.Exists(modelPath)) throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options = new Qwen2VLOptions(options ?? new Qwen2VLOptions()) { ModelPath = modelPath };
         Options = _options;
-        base.ImageSize = _options.ImageSize;
+        if (_options.ImageSize > 0) base.ImageSize = _options.ImageSize;
         base.EmbeddingDim = _options.DecoderDim;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
     }
@@ -102,7 +102,7 @@ public partial class Qwen2VL<T> : VisualChatModelBase<T>, IVisualEncoder<T>
         Options = _options;
         Validate(_options);
         _useNativeMode = true;
-        base.ImageSize = _options.ImageSize;
+        if (_options.ImageSize > 0) base.ImageSize = _options.ImageSize;
         base.EmbeddingDim = _options.DecoderDim;
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
@@ -114,7 +114,7 @@ public partial class Qwen2VL<T> : VisualChatModelBase<T>, IVisualEncoder<T>
 
     /// <summary>The width of the visual tokens.</summary>
     public int EmbeddingDimension => _options.DecoderDim;
-    int IVisualEncoder<T>.ImageSize => _options.ImageSize;
+    int IVisualEncoder<T>.ImageSize => base.ImageSize;
     int IVisualEncoder<T>.ImageChannels => 3;
 
     /// <summary>The most tokens an answer has unless the caller sets another number.</summary>
@@ -208,7 +208,7 @@ public partial class Qwen2VL<T> : VisualChatModelBase<T>, IVisualEncoder<T>
         string text = config["text_config"] is Newtonsoft.Json.Linq.JObject ? "text_config." : string.Empty;
         var rope = (config.SelectToken(text + "rope_scaling") ?? config.SelectToken(text + "rope_parameters")) as Newtonsoft.Json.Linq.JObject;
         RequireConfig(config, source,
-            (text + "num_attention_heads", _options.DecoderNumHeads, nameof(Qwen2VLOptions.DecoderNumHeads)),
+            (text + "num_attention_heads", _options.NumHeads, nameof(Qwen2VLOptions.NumHeads)),
             (text + "num_key_value_heads", _options.DecoderNumKeyValueHeads, nameof(Qwen2VLOptions.DecoderNumKeyValueHeads)),
             (text + "num_hidden_layers", _options.NumDecoderLayers, nameof(Qwen2VLOptions.NumDecoderLayers)),
             (text + "rope_theta", _options.RoPETheta, nameof(Qwen2VLOptions.RoPETheta)),
@@ -236,7 +236,9 @@ public partial class Qwen2VL<T> : VisualChatModelBase<T>, IVisualEncoder<T>
             if (!(value > 0) || double.IsInfinity(value)) throw new ArgumentOutOfRangeException(name, value, $"{name} must be positive.");
         }
         Positive(options.PatchSize, nameof(options.PatchSize));
+        Positive(options.ProjectionDim, nameof(options.ProjectionDim));
         Positive(options.VocabSize, nameof(options.VocabSize));
+        Positive(options.NumHeads, nameof(options.NumHeads));
         Positive(options.MaxSequenceLength, nameof(options.MaxSequenceLength));
         Positive(options.MaxGenerationLength, nameof(options.MaxGenerationLength));
         Positive(options.MaxVisualTokens, nameof(options.MaxVisualTokens));
@@ -258,13 +260,9 @@ public partial class Qwen2VL<T> : VisualChatModelBase<T>, IVisualEncoder<T>
             throw new ArgumentException("RotarySections needs three sizes: time, height and width.", nameof(options));
         if (options.ImageMean is not { Length: 3 } || options.ImageStd is not { Length: 3 } || options.ImageStd.Any(v => !(v > 0)))
             throw new ArgumentException("ImageMean and ImageStd need three values, and ImageStd positive ones.", nameof(options));
+        if (options.ImageSize < 0)
+            throw new ArgumentOutOfRangeException(nameof(options.ImageSize), options.ImageSize, "ImageSize must be positive, or 0 for the image's own size.");
         var defaults = new Qwen2VLOptions();
-        if (options.NumHeads != defaults.NumHeads)
-            throw new ArgumentException($"NumHeads is not used by Qwen2-VL: set {nameof(options.VisionNumHeads)} and {nameof(options.DecoderNumHeads)}.", nameof(options));
-        if (options.ImageSize != defaults.ImageSize)
-            throw new ArgumentException($"ImageSize is not used by Qwen2-VL, which reads images at their own size: set {nameof(options.MinPixels)} and {nameof(options.MaxPixels)}.", nameof(options));
-        if (options.ProjectionDim != defaults.ProjectionDim)
-            throw new ArgumentException("ProjectionDim is not used by Qwen2-VL: its merger is VisionDim times the joined patches wide.", nameof(options));
         if (options.ArchitectureType != defaults.ArchitectureType || options.InstructionArchitectureType != defaults.InstructionArchitectureType)
             throw new ArgumentException("The architecture type of Qwen2-VL cannot be changed: it is a decoder behind an MLP merger.", nameof(options));
     }

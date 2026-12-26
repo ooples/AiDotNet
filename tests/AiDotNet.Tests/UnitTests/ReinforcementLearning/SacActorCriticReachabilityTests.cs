@@ -124,8 +124,8 @@ public class SacActorCriticReachabilityTests
         Assert.Contains(external, Assert.Single(probe.Observations).Reached);
         Assert.Equal(2.0, external[0]);
         // The trained gradients are (3,4). The external derivative of 12 is observation-only.
-        Assert.Equal(-0.06, plain.LayerParameter[0], 6);
-        Assert.Equal(-0.08, plain.ModelParameter[0], 6);
+        Assert.Equal(-0.03, plain.LayerParameter[0], 6);
+        Assert.Equal(-0.04, plain.ModelParameter[0], 6);
         Assert.Equal(plain.LayerParameter[0], observed.LayerParameter[0], 10);
         Assert.Equal(plain.ModelParameter[0], observed.ModelParameter[0], 10);
     }
@@ -149,7 +149,8 @@ public class SacActorCriticReachabilityTests
             LayerParameter[0] = ModelParameter[0] = 0;
         }
 
-        public override double MaxGradNormValue => 1;
+        // Not the default of 1: the default gives way to a supplied optimizer that does not clip.
+        public override double MaxGradNormValue => 0.5;
         protected override bool SupportsFusedCompiledTraining => false;
         protected override IEnumerable<Tensor<double>> GetExtraTrainableTensors() { yield return ModelParameter; }
 

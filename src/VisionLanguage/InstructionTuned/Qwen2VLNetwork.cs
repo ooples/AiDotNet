@@ -36,7 +36,7 @@ internal sealed class Qwen2VLNetwork<T> : ILayerAliasOwner<T>
     {
         _constructionEngine = engine;
         _options = options;
-        int width = options.VisionDim, merged = width * options.SpatialMergeSize * options.SpatialMergeSize;
+        int width = options.VisionDim;
         TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T>
         {
             layers.Add(layer);
@@ -48,11 +48,11 @@ internal sealed class Qwen2VLNetwork<T> : ILayerAliasOwner<T>
         for (int i = 0; i < options.NumVisionLayers; i++)
             _blocks.Add(new Block(Norm(), Dense(3 * width), Dense(width), Norm(), Dense(options.VisionFfnDim), Dense(width)));
         _mergerNorm = Norm();
-        _merger1 = Dense(merged);
+        _merger1 = Dense(options.ProjectionDim);
         _merger2 = Dense(options.DecoderDim);
         Llm = new LlamaNetwork<T>(engine, layers, new LlamaConfiguration
         {
-            VocabSize = options.VocabSize, Hidden = options.DecoderDim, Layers = options.NumDecoderLayers, Heads = options.DecoderNumHeads,
+            VocabSize = options.VocabSize, Hidden = options.DecoderDim, Layers = options.NumDecoderLayers, Heads = options.NumHeads,
             KeyValueHeads = options.DecoderNumKeyValueHeads, Intermediate = options.DecoderFfnDim, RopeTheta = options.RoPETheta,
             RmsEpsilon = 1e-6, AttentionBias = true, AttentionDropout = options.DropoutRate, RotarySections = options.RotarySections,
             TieWordEmbeddings = options.TieWordEmbeddings,
@@ -70,10 +70,12 @@ internal sealed class Qwen2VLNetwork<T> : ILayerAliasOwner<T>
     /// <summary>
     /// The size an image is read at (<c>smart_resize</c>): close to its own, with sides that are multiples of a merged patch
     /// and between <see cref="Qwen2VLOptions.MinPixels"/> and the smaller of <see cref="Qwen2VLOptions.MaxPixels"/> and
-    /// <see cref="InstructionTunedVLMOptions.MaxVisualTokens"/> tokens.
+    /// <see cref="InstructionTunedVLMOptions.MaxVisualTokens"/> tokens. A positive <c>ImageSize</c>
+    /// takes the place of both sides of the image.
     /// </summary>
     public (int Height, int Width) Resolution(int height, int width)
     {
+        if (_options.ImageSize > 0) height = width = _options.ImageSize;
         if ((double)Math.Max(height, width) / Math.Min(height, width) > 200)
             throw new ArgumentException($"An image of {height} x {width} is too narrow: one side may be at most 200 times the other.");
         int factor = _options.PatchSize * _options.SpatialMergeSize;
@@ -215,8 +217,8 @@ internal sealed class Qwen2VLNetwork<T> : ILayerAliasOwner<T>
             Dense(block.Fc2, name + "mlp.fc2", _options.VisionFfnDim, width);
         }
         Norm(_mergerNorm, "merger.ln_q");
-        Dense(_merger1, "merger.mlp.0", merged, merged);
-        Dense(_merger2, "merger.mlp.2", merged, _options.DecoderDim);
+        Dense(_merger1, "merger.mlp.0", merged, _options.ProjectionDim);
+        Dense(_merger2, "merger.mlp.2", _options.ProjectionDim, _options.DecoderDim);
     }
 
     /// <summary>Draws the weights as the official classes do: normal with deviation 0.02, zero biases, unit norms.</summary>

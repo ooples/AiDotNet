@@ -359,7 +359,7 @@ public class Mask2FormerFamilyReferenceTests
             case "U2Seg":
                 return new U2Seg<double>(Architecture(layers), options: With(new U2SegOptions
                 {
-                    NumClasses = Classes, Seed = seed,
+                    NumClasses = Classes, NumInstanceClasses = 0, Seed = seed,
                     ArchitectureOverride = new U2SegConfiguration
                     { Backbone = TinyResNet(), FpnDim = 16, SemanticDim = 8, Groups = 4, SemanticClasses = Classes, InstanceClasses = 0 },
                 }));
@@ -1039,6 +1039,7 @@ public class Mask2FormerFamilyReferenceTests
         var model = new U2Seg<double>(Architecture(), options: new U2SegOptions
         {
             NumClasses = Classes,
+            NumInstanceClasses = 0,
             ArchitectureOverride = configuration,
             Seed = 13,
         });
@@ -1059,6 +1060,7 @@ public class Mask2FormerFamilyReferenceTests
         options: new U2SegOptions
         {
             NumClasses = Classes,
+            NumInstanceClasses = 2,
             Seed = 13,
             ArchitectureOverride = new U2SegConfiguration
             {

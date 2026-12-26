@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using AiDotNet.Clustering.Hierarchical;
 using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
@@ -49,6 +50,35 @@ public class BuildCancellationTests
         source.Cancel();
         using var scope = BuildCancellation.Enter(source.Token);
         AssertCancelled(() => model.Predict(x), source.Token);
+    }
+
+    [Fact]
+    public void CureStopsMergingWhenTheBuildIsCancelled()
+    {
+        var x = Rows(60, 3);
+        new CURE<double>().Train(x);
+
+        using var source = new CancellationTokenSource();
+        source.Cancel();
+        using var scope = BuildCancellation.Enter(source.Token);
+        AssertCancelled(() => new CURE<double>().Train(x), source.Token);
+    }
+
+    [Fact]
+    public void ACancelledRefitLeavesNoHalfTrainedModel()
+    {
+        var x = Rows(60, 3);
+        var model = new CURE<double>();
+        model.Train(x);
+
+        using var source = new CancellationTokenSource();
+        source.Cancel();
+        using (BuildCancellation.Enter(source.Token)) AssertCancelled(() => model.Train(Rows(80, 3)), source.Token);
+        Assert.False(model.IsTrained);
+        Assert.Throws<InvalidOperationException>(() => model.Predict(x));
+
+        model.Train(x);
+        Assert.Equal(x.Rows, model.Predict(x).Length);
     }
 
     [Fact]

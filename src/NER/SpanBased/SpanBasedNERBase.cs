@@ -325,7 +325,6 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
         var sb = new System.Text.StringBuilder();
         sb.AppendLine($"=== {_modelName} Model Summary ===");
         sb.AppendLine($"Type: Span-Based NER");
-        sb.AppendLine($"Variant: {_options.Variant}");
         sb.AppendLine($"Mode: {(IsOnnxMode ? "ONNX Inference" : "Native Training")}");
         sb.AppendLine($"Hidden Dimension: {_options.HiddenDimension}");
         sb.AppendLine($"Attention Heads: {_options.NumAttentionHeads}");
@@ -665,7 +664,6 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
             Description = $"{_modelName} span-based NER ({_paperCitation})",
             Complexity = _options.NumTransformerLayers
         };
-        m.AdditionalInfo["Variant"] = _options.Variant.ToString();
         m.AdditionalInfo["HiddenDimension"] = _options.HiddenDimension.ToString();
         m.AdditionalInfo["MaxSpanLength"] = _options.MaxSpanLength.ToString();
         m.AdditionalInfo["SpanEmbeddingDimension"] = _options.SpanEmbeddingDimension.ToString();
