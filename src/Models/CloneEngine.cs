@@ -356,12 +356,7 @@ public static partial class CloneEngine
         // The copied options still hold the source's schedule object, which each step of either optimizer would advance.
         var scheduleProperty = optionsCopy?.GetType().GetProperty("LearningRateScheduler", BindingFlags.Instance | BindingFlags.Public);
         if (scheduleProperty?.GetValue(optionsCopy) is LearningRateSchedulers.ILearningRateScheduler schedule)
-        {
-            // The copy's moments start fresh, and so does its schedule: a loaded model starts both over too.
-            var own = LearningRateSchedulers.LearningRateSchedulerBase.IndependentCopy(schedule);
-            if (!ReferenceEquals(own, schedule)) own.Reset();
-            scheduleProperty.SetValue(optionsCopy, own);
-        }
+            scheduleProperty.SetValue(optionsCopy, LearningRateSchedulers.LearningRateSchedulerBase.IndependentCopy(schedule));
 
         // Constructors vary (model, options), (model, options, engine = null), (model): take the first whose
         // leading parameter accepts the model, pass the copied options wherever their type fits, and let every
