@@ -1,27 +1,29 @@
 using AiDotNet.Configuration;
 using AiDotNet.Enums;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Options;
 using Xunit;
 using System.Threading.Tasks;
 
 namespace AiDotNet.Tests.IntegrationTests.Configuration;
 
 /// <summary>
-/// Deep integration tests for Configuration classes:
-/// ResNetConfiguration (block counts, expansion, conv layer math),
-/// EfficientNetConfiguration (compound scaling, multipliers, dropout),
+/// Deep integration tests for Options and Configuration classes:
+/// ResNetOptions (block counts, expansion, conv layer math),
+/// EfficientNetOptions (compound scaling, multipliers, dropout),
 /// RL configs (exploration schedule, prioritized replay, target network,
 /// reward clipping, early stopping, episode/step metrics, training summary).
 /// </summary>
 public class ConfigurationDeepMathIntegrationTests
 {
     // ============================
-    // ResNetConfiguration Block Count Tests
+    // ResNetOptions Block Count Tests
     // ============================
 
     [Fact(Timeout = 120000)]
     public async Task ResNet18_BlockCounts_Are_2_2_2_2()
     {
-        var config = new ResNetConfiguration(ResNetVariant.ResNet18, 1000);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 1000 };
 
         Assert.Equal(new[] { 2, 2, 2, 2 }, config.BlockCounts);
     }
@@ -29,7 +31,7 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ResNet34_BlockCounts_Are_3_4_6_3()
     {
-        var config = new ResNetConfiguration(ResNetVariant.ResNet34, 1000);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet34, NumClasses = 1000 };
 
         Assert.Equal(new[] { 3, 4, 6, 3 }, config.BlockCounts);
     }
@@ -37,7 +39,7 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ResNet50_BlockCounts_Are_3_4_6_3()
     {
-        var config = new ResNetConfiguration(ResNetVariant.ResNet50, 1000);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 1000 };
 
         Assert.Equal(new[] { 3, 4, 6, 3 }, config.BlockCounts);
     }
@@ -45,7 +47,7 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ResNet101_BlockCounts_Are_3_4_23_3()
     {
-        var config = new ResNetConfiguration(ResNetVariant.ResNet101, 1000);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet101, NumClasses = 1000 };
 
         Assert.Equal(new[] { 3, 4, 23, 3 }, config.BlockCounts);
     }
@@ -53,7 +55,7 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ResNet152_BlockCounts_Are_3_8_36_3()
     {
-        var config = new ResNetConfiguration(ResNetVariant.ResNet152, 1000);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet152, NumClasses = 1000 };
 
         Assert.Equal(new[] { 3, 8, 36, 3 }, config.BlockCounts);
     }
@@ -65,7 +67,7 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ResNet18_UsesBasicBlock()
     {
-        var config = new ResNetConfiguration(ResNetVariant.ResNet18, 1000);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 1000 };
 
         Assert.False(config.UsesBottleneck);
         Assert.Equal(1, config.Expansion);
@@ -74,7 +76,7 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ResNet34_UsesBasicBlock()
     {
-        var config = new ResNetConfiguration(ResNetVariant.ResNet34, 1000);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet34, NumClasses = 1000 };
 
         Assert.False(config.UsesBottleneck);
         Assert.Equal(1, config.Expansion);
@@ -83,7 +85,7 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ResNet50_UsesBottleneck()
     {
-        var config = new ResNetConfiguration(ResNetVariant.ResNet50, 1000);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 1000 };
 
         Assert.True(config.UsesBottleneck);
         Assert.Equal(4, config.Expansion);
@@ -92,7 +94,7 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ResNet101_UsesBottleneck()
     {
-        var config = new ResNetConfiguration(ResNetVariant.ResNet101, 1000);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet101, NumClasses = 1000 };
 
         Assert.True(config.UsesBottleneck);
         Assert.Equal(4, config.Expansion);
@@ -101,7 +103,7 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ResNet152_UsesBottleneck()
     {
-        var config = new ResNetConfiguration(ResNetVariant.ResNet152, 1000);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet152, NumClasses = 1000 };
 
         Assert.True(config.UsesBottleneck);
         Assert.Equal(4, config.Expansion);
@@ -117,7 +119,7 @@ public class ConfigurationDeepMathIntegrationTests
         // ResNet18: blocks = [2,2,2,2], sum = 8
         // BasicBlock has 2 convs per block
         // NumConvLayers = 1 (initial) + 8 * 2 = 17
-        var config = new ResNetConfiguration(ResNetVariant.ResNet18, 1000);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 1000 };
 
         Assert.Equal(17, config.NumConvLayers);
     }
@@ -128,7 +130,7 @@ public class ConfigurationDeepMathIntegrationTests
         // ResNet34: blocks = [3,4,6,3], sum = 16
         // BasicBlock has 2 convs per block
         // NumConvLayers = 1 + 16 * 2 = 33
-        var config = new ResNetConfiguration(ResNetVariant.ResNet34, 1000);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet34, NumClasses = 1000 };
 
         Assert.Equal(33, config.NumConvLayers);
     }
@@ -139,7 +141,7 @@ public class ConfigurationDeepMathIntegrationTests
         // ResNet50: blocks = [3,4,6,3], sum = 16
         // BottleneckBlock has 3 convs per block
         // NumConvLayers = 1 + 16 * 3 = 49
-        var config = new ResNetConfiguration(ResNetVariant.ResNet50, 1000);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 1000 };
 
         Assert.Equal(49, config.NumConvLayers);
     }
@@ -150,7 +152,7 @@ public class ConfigurationDeepMathIntegrationTests
         // ResNet101: blocks = [3,4,23,3], sum = 33
         // BottleneckBlock has 3 convs per block
         // NumConvLayers = 1 + 33 * 3 = 100
-        var config = new ResNetConfiguration(ResNetVariant.ResNet101, 1000);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet101, NumClasses = 1000 };
 
         Assert.Equal(100, config.NumConvLayers);
     }
@@ -161,7 +163,7 @@ public class ConfigurationDeepMathIntegrationTests
         // ResNet152: blocks = [3,8,36,3], sum = 50
         // BottleneckBlock has 3 convs per block
         // NumConvLayers = 1 + 50 * 3 = 151
-        var config = new ResNetConfiguration(ResNetVariant.ResNet152, 1000);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet152, NumClasses = 1000 };
 
         Assert.Equal(151, config.NumConvLayers);
     }
@@ -174,7 +176,7 @@ public class ConfigurationDeepMathIntegrationTests
     public async Task ResNet18_NumWeightLayers_Is18()
     {
         // NumWeightLayers = NumConvLayers + 1 (FC) = 17 + 1 = 18
-        var config = new ResNetConfiguration(ResNetVariant.ResNet18, 1000);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 1000 };
 
         Assert.Equal(18, config.NumWeightLayers);
     }
@@ -183,7 +185,7 @@ public class ConfigurationDeepMathIntegrationTests
     public async Task ResNet34_NumWeightLayers_Is34()
     {
         // NumWeightLayers = 33 + 1 = 34
-        var config = new ResNetConfiguration(ResNetVariant.ResNet34, 1000);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet34, NumClasses = 1000 };
 
         Assert.Equal(34, config.NumWeightLayers);
     }
@@ -192,7 +194,7 @@ public class ConfigurationDeepMathIntegrationTests
     public async Task ResNet50_NumWeightLayers_Is50()
     {
         // NumWeightLayers = 49 + 1 = 50
-        var config = new ResNetConfiguration(ResNetVariant.ResNet50, 1000);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 1000 };
 
         Assert.Equal(50, config.NumWeightLayers);
     }
@@ -201,7 +203,7 @@ public class ConfigurationDeepMathIntegrationTests
     public async Task ResNet101_NumWeightLayers_Is101()
     {
         // NumWeightLayers = 100 + 1 = 101
-        var config = new ResNetConfiguration(ResNetVariant.ResNet101, 1000);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet101, NumClasses = 1000 };
 
         Assert.Equal(101, config.NumWeightLayers);
     }
@@ -210,7 +212,7 @@ public class ConfigurationDeepMathIntegrationTests
     public async Task ResNet152_NumWeightLayers_Is152()
     {
         // NumWeightLayers = 151 + 1 = 152
-        var config = new ResNetConfiguration(ResNetVariant.ResNet152, 1000);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet152, NumClasses = 1000 };
 
         Assert.Equal(152, config.NumWeightLayers);
     }
@@ -222,7 +224,7 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ResNet_DefaultInputShape_Is_3_224_224()
     {
-        var config = new ResNetConfiguration(ResNetVariant.ResNet50, 10);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10 };
 
         Assert.Equal(new[] { 3, 224, 224 }, config.InputShape);
     }
@@ -231,7 +233,7 @@ public class ConfigurationDeepMathIntegrationTests
     public async Task ResNet_TotalInputSize_HandComputed()
     {
         // 3 * 224 * 224 = 150,528
-        var config = new ResNetConfiguration(ResNetVariant.ResNet50, 10);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10 };
 
         Assert.Equal(150528, config.TotalInputSize);
     }
@@ -239,7 +241,7 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ResNet_CIFARInputShape_Is_3_32_32()
     {
-        var config = ResNetConfiguration.CreateForCIFAR(ResNetVariant.ResNet18, 10);
+        var config = ResNetOptions.CreateForCIFAR(ResNetVariant.ResNet18, 10);
 
         Assert.Equal(new[] { 3, 32, 32 }, config.InputShape);
         Assert.Equal(3072, config.TotalInputSize); // 3 * 32 * 32 = 3072
@@ -248,7 +250,7 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ResNet_GrayscaleInput_HasOneChannel()
     {
-        var config = new ResNetConfiguration(ResNetVariant.ResNet18, 10, inputChannels: 1);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 10, InputChannels = 1 };
 
         Assert.Equal(new[] { 1, 224, 224 }, config.InputShape);
         Assert.Equal(50176, config.TotalInputSize); // 1 * 224 * 224
@@ -257,7 +259,7 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ResNet_BaseChannels_Are_64_128_256_512()
     {
-        var config = new ResNetConfiguration(ResNetVariant.ResNet50, 10);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10 };
 
         Assert.Equal(new[] { 64, 128, 256, 512 }, config.BaseChannels);
     }
@@ -270,34 +272,34 @@ public class ConfigurationDeepMathIntegrationTests
     public async Task ResNet_ZeroNumClasses_Throws()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new ResNetConfiguration(ResNetVariant.ResNet50, 0));
+            new ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 0 }.Validate());
     }
 
     [Fact(Timeout = 120000)]
     public async Task ResNet_NegativeNumClasses_Throws()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new ResNetConfiguration(ResNetVariant.ResNet50, -1));
+            new ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = -1 }.Validate());
     }
 
     [Fact(Timeout = 120000)]
     public async Task ResNet_TooSmallHeight_Throws()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new ResNetConfiguration(ResNetVariant.ResNet50, 10, inputHeight: 16));
+            new ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10, InputHeight = 16 }.Validate());
     }
 
     [Fact(Timeout = 120000)]
     public async Task ResNet_ZeroChannels_Throws()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new ResNetConfiguration(ResNetVariant.ResNet50, 10, inputChannels: 0));
+            new ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10, InputChannels = 0 }.Validate());
     }
 
     [Fact(Timeout = 120000)]
     public async Task ResNet_MinimumSize32_Passes()
     {
-        var config = new ResNetConfiguration(ResNetVariant.ResNet18, 10, inputHeight: 32, inputWidth: 32);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 10, InputHeight = 32, InputWidth = 32 };
 
         Assert.Equal(32, config.InputHeight);
         Assert.Equal(32, config.InputWidth);
@@ -310,7 +312,7 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task CreateResNet50_UsesResNet50Variant()
     {
-        var config = ResNetConfiguration.CreateResNet50(1000);
+        var config = ResNetOptions.CreateResNet50(1000);
 
         Assert.Equal(ResNetVariant.ResNet50, config.Variant);
         Assert.Equal(1000, config.NumClasses);
@@ -319,7 +321,7 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task CreateLightweight_UsesResNet18()
     {
-        var config = ResNetConfiguration.CreateLightweight(10);
+        var config = ResNetOptions.CreateLightweight(10);
 
         Assert.Equal(ResNetVariant.ResNet18, config.Variant);
         Assert.Equal(10, config.NumClasses);
@@ -328,9 +330,7 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task CreateForTesting_UsesMinimalConfig()
     {
-        var config = (AiDotNet.Testing.ModelTestScale.CreateBoundedOptions(typeof(ResNetConfiguration),
-            new Dictionary<string, int> { ["numClasses"] = 10 }) as ResNetConfiguration
-            ?? throw new InvalidOperationException("no generated bound for ResNetConfiguration"));
+        var config = Assert.IsType<ResNetOptions>(ResNetNetwork<float>.ForTesting(numClasses: 10).GetOptions());
 
         Assert.Equal(ResNetVariant.ResNet18, config.Variant);
         Assert.Equal(32, config.InputHeight);
@@ -340,11 +340,10 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ResNet_DefaultFlags()
     {
-        var config = new ResNetConfiguration(ResNetVariant.ResNet50, 10);
+        var config = new ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10 };
 
         Assert.True(config.IncludeClassifier);
         Assert.False(config.ZeroInitResidual); // off in the paper and torchvision
-        Assert.False(config.UseAutodiff);
     }
 
     // ============================
@@ -354,63 +353,63 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task EfficientNetB0_InputHeight_224()
     {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B0, 1000);
+        var config = new EfficientNetOptions { Variant = EfficientNetVariant.B0, NumClasses = 1000 };
         Assert.Equal(224, config.GetInputHeight());
     }
 
     [Fact(Timeout = 120000)]
     public async Task EfficientNetB1_InputHeight_240()
     {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B1, 1000);
+        var config = new EfficientNetOptions { Variant = EfficientNetVariant.B1, NumClasses = 1000 };
         Assert.Equal(240, config.GetInputHeight());
     }
 
     [Fact(Timeout = 120000)]
     public async Task EfficientNetB2_InputHeight_260()
     {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B2, 1000);
+        var config = new EfficientNetOptions { Variant = EfficientNetVariant.B2, NumClasses = 1000 };
         Assert.Equal(260, config.GetInputHeight());
     }
 
     [Fact(Timeout = 120000)]
     public async Task EfficientNetB3_InputHeight_300()
     {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B3, 1000);
+        var config = new EfficientNetOptions { Variant = EfficientNetVariant.B3, NumClasses = 1000 };
         Assert.Equal(300, config.GetInputHeight());
     }
 
     [Fact(Timeout = 120000)]
     public async Task EfficientNetB4_InputHeight_380()
     {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B4, 1000);
+        var config = new EfficientNetOptions { Variant = EfficientNetVariant.B4, NumClasses = 1000 };
         Assert.Equal(380, config.GetInputHeight());
     }
 
     [Fact(Timeout = 120000)]
     public async Task EfficientNetB5_InputHeight_456()
     {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B5, 1000);
+        var config = new EfficientNetOptions { Variant = EfficientNetVariant.B5, NumClasses = 1000 };
         Assert.Equal(456, config.GetInputHeight());
     }
 
     [Fact(Timeout = 120000)]
     public async Task EfficientNetB6_InputHeight_528()
     {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B6, 1000);
+        var config = new EfficientNetOptions { Variant = EfficientNetVariant.B6, NumClasses = 1000 };
         Assert.Equal(528, config.GetInputHeight());
     }
 
     [Fact(Timeout = 120000)]
     public async Task EfficientNetB7_InputHeight_600()
     {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B7, 1000);
+        var config = new EfficientNetOptions { Variant = EfficientNetVariant.B7, NumClasses = 1000 };
         Assert.Equal(600, config.GetInputHeight());
     }
 
     [Fact(Timeout = 120000)]
     public async Task EfficientNet_InputWidthEqualsHeight()
     {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B3, 1000);
+        var config = new EfficientNetOptions { Variant = EfficientNetVariant.B3, NumClasses = 1000 };
         Assert.Equal(config.GetInputHeight(), config.GetInputWidth());
     }
 
@@ -421,28 +420,28 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task EfficientNetB0_WidthMultiplier_1_0()
     {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B0, 10);
+        var config = new EfficientNetOptions { Variant = EfficientNetVariant.B0, NumClasses = 10 };
         Assert.Equal(1.0, config.GetWidthMultiplier());
     }
 
     [Fact(Timeout = 120000)]
     public async Task EfficientNetB7_WidthMultiplier_2_0()
     {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B7, 10);
+        var config = new EfficientNetOptions { Variant = EfficientNetVariant.B7, NumClasses = 10 };
         Assert.Equal(2.0, config.GetWidthMultiplier());
     }
 
     [Fact(Timeout = 120000)]
     public async Task EfficientNetB0_DepthMultiplier_1_0()
     {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B0, 10);
+        var config = new EfficientNetOptions { Variant = EfficientNetVariant.B0, NumClasses = 10 };
         Assert.Equal(1.0, config.GetDepthMultiplier());
     }
 
     [Fact(Timeout = 120000)]
     public async Task EfficientNetB7_DepthMultiplier_3_1()
     {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B7, 10);
+        var config = new EfficientNetOptions { Variant = EfficientNetVariant.B7, NumClasses = 10 };
         Assert.Equal(3.1, config.GetDepthMultiplier());
     }
 
@@ -458,8 +457,8 @@ public class ConfigurationDeepMathIntegrationTests
 
         for (int i = 1; i < variants.Length; i++)
         {
-            var prev = new EfficientNetConfiguration(variants[i - 1], 10);
-            var curr = new EfficientNetConfiguration(variants[i], 10);
+            var prev = new EfficientNetOptions { Variant = variants[i - 1], NumClasses = 10 };
+            var curr = new EfficientNetOptions { Variant = variants[i], NumClasses = 10 };
 
             Assert.True(curr.GetWidthMultiplier() >= prev.GetWidthMultiplier(),
                 $"Width multiplier should increase: B{i - 1}={prev.GetWidthMultiplier()}, B{i}={curr.GetWidthMultiplier()}");
@@ -477,22 +476,22 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task EfficientNetB0_DropoutRate_0_2()
     {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B0, 10);
+        var config = new EfficientNetOptions { Variant = EfficientNetVariant.B0, NumClasses = 10 };
         Assert.Equal(0.2, config.GetDropoutRate());
     }
 
     [Fact(Timeout = 120000)]
     public async Task EfficientNetB7_DropoutRate_0_5()
     {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B7, 10);
+        var config = new EfficientNetOptions { Variant = EfficientNetVariant.B7, NumClasses = 10 };
         Assert.Equal(0.5, config.GetDropoutRate());
     }
 
     [Fact(Timeout = 120000)]
     public async Task EfficientNet_DropoutRateIncreases_WithVariant()
     {
-        var b0 = new EfficientNetConfiguration(EfficientNetVariant.B0, 10);
-        var b7 = new EfficientNetConfiguration(EfficientNetVariant.B7, 10);
+        var b0 = new EfficientNetOptions { Variant = EfficientNetVariant.B0, NumClasses = 10 };
+        var b7 = new EfficientNetOptions { Variant = EfficientNetVariant.B7, NumClasses = 10 };
 
         Assert.True(b7.GetDropoutRate() >= b0.GetDropoutRate());
     }
@@ -505,31 +504,34 @@ public class ConfigurationDeepMathIntegrationTests
     public async Task EfficientNet_ZeroClasses_Throws()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new EfficientNetConfiguration(EfficientNetVariant.B0, 0));
+            new EfficientNetOptions { Variant = EfficientNetVariant.B0, NumClasses = 0 }.Validate());
     }
 
     [Fact(Timeout = 120000)]
     public async Task EfficientNet_ZeroChannels_Throws()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new EfficientNetConfiguration(EfficientNetVariant.B0, 10, inputChannels: 0));
+            new EfficientNetOptions { Variant = EfficientNetVariant.B0, NumClasses = 10, InputChannels = 0 }.Validate());
     }
 
     [Fact(Timeout = 120000)]
     public async Task EfficientNet_CustomVariant_RequiresCustomParams()
     {
         Assert.Throws<ArgumentException>(() =>
-            new EfficientNetConfiguration(EfficientNetVariant.Custom, 10));
+            new EfficientNetOptions { Variant = EfficientNetVariant.Custom, NumClasses = 10 }.Validate());
     }
 
     [Fact(Timeout = 120000)]
     public async Task EfficientNet_CustomVariant_WithParams_Succeeds()
     {
-        var config = new EfficientNetConfiguration(
-            EfficientNetVariant.Custom, 10,
-            customInputHeight: 64,
-            customWidthMultiplier: 1.5,
-            customDepthMultiplier: 1.2);
+        var config = new EfficientNetOptions
+        {
+            Variant = EfficientNetVariant.Custom,
+            NumClasses = 10,
+            CustomInputHeight = 64,
+            CustomWidthMultiplier = 1.5,
+            CustomDepthMultiplier = 1.2
+        };
 
         Assert.Equal(64, config.GetInputHeight());
         Assert.Equal(1.5, config.GetWidthMultiplier());
@@ -539,7 +541,7 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task EfficientNet_InputShape_IsCorrect()
     {
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B0, 10);
+        var config = new EfficientNetOptions { Variant = EfficientNetVariant.B0, NumClasses = 10 };
 
         Assert.Equal(new[] { 3, 224, 224 }, config.InputShape);
     }
@@ -547,9 +549,7 @@ public class ConfigurationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task EfficientNet_CreateForTesting_UsesCustom32x32()
     {
-        var config = (AiDotNet.Testing.ModelTestScale.CreateBoundedOptions(typeof(EfficientNetConfiguration),
-            new Dictionary<string, int> { ["numClasses"] = 10 }) as EfficientNetConfiguration
-            ?? throw new InvalidOperationException("no generated bound for EfficientNetConfiguration"));
+        var config = Assert.IsType<EfficientNetOptions>(EfficientNetNetwork<float>.ForTesting(numClasses: 10).GetOptions());
 
         Assert.Equal(EfficientNetVariant.Custom, config.Variant);
         Assert.Equal(32, config.GetInputHeight());
