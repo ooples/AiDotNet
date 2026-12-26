@@ -692,25 +692,34 @@ public static partial class CloneEngine
         }
 
         bool rebuild = false;
+        var masked = new List<MaskedOptimizer>();
         try
         {
             for (int i = 0; i < count; i++)
             {
                 if (!ReferenceEquals(arguments[i], Type.Missing)) continue;
+                string path = $"{type.Name.Split('`')[0]}'s {names[i]}";
                 object? current;
                 if (HoldsParts(saved[i]))
                 {
                     TryReadMember(type, members[i], built, out current);
                     if (Matches(saved[i], current)) continue;
-                    arguments[i] = Restore(saved[i], parameters[i].ParameterType, $"{type.Name.Split('`')[0]}'s {names[i]}");
+                    arguments[i] = Restore(saved[i], parameters[i].ParameterType, path);
                     rebuild = true;
                     continue;
                 }
 
                 if (saved[i] is not SavedReference component) continue;
+                // Checked once the weights are loaded. A network inside another one has no load of its own to wait for.
+                if (t_restoredModels == 0 && NamesWeights(component) && IsNetwork(type))
+                {
+                    masked.Add(new MaskedOptimizer(members[i], component, parameters[i].ParameterType, path));
+                    continue;
+                }
+
                 TryReadMember(type, members[i], built, out current);
                 if (Matches(component, current)) continue;
-                if (!TryRestorePart(component, parameters[i].ParameterType, $"{type.Name.Split('`')[0]}'s {names[i]}", out object? restored)) continue;
+                if (!TryRestorePart(component, parameters[i].ParameterType, path, out object? restored)) continue;
                 arguments[i] = restored;
                 rebuild = true;
             }
@@ -721,7 +730,7 @@ public static partial class CloneEngine
             throw;
         }
 
-        if (!rebuild) return built;
+        if (!rebuild) return AwaitWeights(built, masked);
         (built as IDisposable)?.Dispose();
         // The first instance owns the objects it was given, so the second is given its own.
         foreach (var part in saved.OfType<SavedReference>()) part.Restored = null;
@@ -733,7 +742,102 @@ public static partial class CloneEngine
                 arguments[i] = Restore(saved[i], parameters[i].ParameterType, names[i]);
         }
 
-        return Invoke(constructor, arguments);
+        return AwaitWeights(Invoke(constructor, arguments), masked);
+    }
+
+    /// <summary>A saved optimizer whose masks have an entry for every weight, so only the network's own can be the same.</summary>
+    private sealed class MaskedOptimizer
+    {
+        public MaskedOptimizer(string member, SavedReference saved, Type target, string path)
+        {
+            Member = member;
+            Saved = saved;
+            Target = target;
+            Path = path;
+        }
+
+        public string Member { get; }
+
+        public SavedReference Saved { get; }
+
+        public Type Target { get; }
+
+        public string Path { get; }
+    }
+
+    // Networks built from a file whose optimizers are still to be compared, until their weights are loaded.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, List<MaskedOptimizer>> s_awaitingWeights = new();
+
+    private static object AwaitWeights(object built, List<MaskedOptimizer> masked)
+    {
+        if (masked.Count > 0) s_awaitingWeights.Add(built, masked);
+        return built;
+    }
+
+    private static bool IsNetwork(Type type)
+    {
+        for (var current = type; current is not null; current = current.BaseType)
+        {
+            if (current.IsGenericType && current.GetGenericTypeDefinition() == typeof(AiDotNet.NeuralNetworks.NeuralNetworkBase<>)) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Whether a saved optimizer has a list with an entry per weight, which the file only has the digest of.</summary>
+    private static bool NamesWeights(SavedReference saved)
+        => saved.Kind == SavedValueKind.Optimizer && saved.Properties[0].Value is SavedReference settings
+            && settings.Properties.Any(property => property.Value is SavedReference { Kind: SavedValueKind.Digest });
+
+    /// <summary>
+    /// Gives a network that <see cref="ReadConstruction"/> built, and whose weights are loaded now, the optimizer it was
+    /// saved with: its own, compared with the saved one, with the saved learning-rate schedule.
+    /// </summary>
+    /// <param name="model">The loaded network.</param>
+    /// <param name="createOptimizer">Returns the optimizer the network trains with, creating its default if there is none.</param>
+    /// <param name="onUndo">Takes what puts a replaced schedule back, for a load that is rejected after all.</param>
+    /// <remarks>
+    /// The masks belong to the network's tensors, which loading can replace, so an optimizer the network creates on first
+    /// use is not created before. The comparison stays due until <see cref="AcceptMaskedOptimizers"/>, so a file that was
+    /// refused is refused again.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The network was saved with an optimizer other than its own.</exception>
+    internal static void RestoreMaskedOptimizers(object model, Func<object?> createOptimizer, Action<Action> onUndo)
+    {
+        if (!s_awaitingWeights.TryGetValue(model, out var waiting)) return;
+        foreach (var part in waiting)
+        {
+            TryReadMember(model.GetType(), part.Member, model, out object? optimizer);
+            optimizer ??= createOptimizer();
+            if (optimizer is null || !MatchesOptimizer(part.Saved, optimizer, exceptSchedule: true))
+            {
+                // Names the setting that a file cannot hold.
+                Restore(part.Saved, part.Target, part.Path);
+                throw NotHeld(part.Path, part.Saved.TypeName.Split(',')[0]);
+            }
+
+            RestoreSchedule(part, optimizer, onUndo);
+        }
+    }
+
+    /// <summary>Ends the wait that <see cref="RestoreMaskedOptimizers"/> served, once the whole load has succeeded.</summary>
+    internal static void AcceptMaskedOptimizers(object model) => s_awaitingWeights.Remove(model);
+
+    private const string ScheduleSetting = "LearningRateScheduler";
+
+    private static void RestoreSchedule(MaskedOptimizer part, object optimizer, Action<Action> onUndo)
+    {
+        var settings = (SavedReference?)part.Saved.Properties[0].Value;
+        var saved = settings?.Properties.Where(property => property.Key == ScheduleSetting).ToList();
+        if (saved is not { Count: 1 } || OptimizerOptions(optimizer) is not { } options) return;
+        if (options.GetType().GetProperty(ScheduleSetting) is not { } own) return;
+        if (saved[0].Value is null && own.GetValue(options) is null) return;
+
+        // Also when the settings match: the network's own schedule is at its start, the saved one where training left it.
+        object? schedule = Restore(saved[0].Value, own.PropertyType, $"{part.Path}'s options.{ScheduleSetting}");
+        if (optimizer is not AiDotNet.Optimizers.ISavedScheduleReceiver receiver)
+            throw NotHeld($"{part.Path}'s options.{ScheduleSetting}", own.PropertyType.Name);
+        receiver.ReceiveSavedSchedule(schedule as AiDotNet.LearningRateSchedulers.ILearningRateScheduler, onUndo);
     }
 
     /// <summary>Whether a saved list has parts, such as transformer blocks, that the constructor usually makes itself.</summary>
@@ -1097,16 +1201,7 @@ public static partial class CloneEngine
                     return Digest(current) is { } digest && digest.SequenceEqual(reference.Descriptor);
                 if (reference.Kind == SavedValueKind.Model)
                     return NestedConstruction(current) is { } construction && construction.SequenceEqual(reference.Descriptor);
-                if (reference.Kind == SavedValueKind.Optimizer)
-                {
-                    // A list of weights in an optimizer's settings names the network's own, which the constructor lists again.
-                    return reference.Properties[0].Value is SavedReference settings && OptimizerOptions(current) is { } optimizer
-                        && string.Equals(SavedTypeName(optimizer.GetType()), settings.TypeName, StringComparison.Ordinal)
-                        && settings.Properties.All(property => optimizer.GetType().GetProperty(property.Key) is not { } own
-                            || (property.Value is SavedReference { Kind: SavedValueKind.Unsaved } && IsWeightList(own.PropertyType)
-                                ? own.GetValue(optimizer) is not null
-                                : Matches(property.Value, own.GetValue(optimizer))));
-                }
+                if (reference.Kind == SavedValueKind.Optimizer) return MatchesOptimizer(reference, current);
 
                 if (reference.Kind == SavedValueKind.Options)
                 {
@@ -1154,6 +1249,18 @@ public static partial class CloneEngine
         }
     }
 
+    /// <summary>Whether <paramref name="current"/> is an optimizer of the saved type and settings.</summary>
+    private static bool MatchesOptimizer(SavedReference saved, object current, bool exceptSchedule = false)
+        // A list of weights in an optimizer's settings names the network's own, which the constructor lists again.
+        => string.Equals(SavedTypeName(current.GetType()), saved.TypeName, StringComparison.Ordinal)
+            && saved.Properties[0].Value is SavedReference settings && OptimizerOptions(current) is { } options
+            && string.Equals(SavedTypeName(options.GetType()), settings.TypeName, StringComparison.Ordinal)
+            && settings.Properties.All(property => (exceptSchedule && property.Key == ScheduleSetting)
+                || options.GetType().GetProperty(property.Key) is not { } own
+                || (property.Value is SavedReference { Kind: SavedValueKind.Unsaved } && IsWeightList(own.PropertyType)
+                    ? own.GetValue(options) is not null
+                    : Matches(property.Value, own.GetValue(options))));
+
     private static bool IsWeightList(Type type)
         => type.IsGenericType && type.GetGenericArguments() is { Length: 1 } arguments
             && arguments[0].IsGenericType && arguments[0].GetGenericTypeDefinition() == typeof(Tensor<>);
@@ -1164,7 +1271,8 @@ public static partial class CloneEngine
         {
             var type = ResolveSavedType(saved, target, path);
             object? created = CreateWithDefaults(type);
-            if (created is not null && Matches(saved, created)) return created;
+            // Matches leaves out how far a schedule got, so a new one can still be at another step.
+            if (created is not null and not AiDotNet.LearningRateSchedulers.ILearningRateScheduler && Matches(saved, created)) return created;
 
             // Fields that hold everything the object computes with can be put back exactly. One that also holds an
             // object derived from them cannot: that object would describe the defaults, or be missing.

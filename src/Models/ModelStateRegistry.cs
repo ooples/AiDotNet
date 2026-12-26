@@ -2023,6 +2023,20 @@ public sealed class ModelStateRegistry<T>
             r => Assign(set, ReadInts(r)));
 
     /// <summary>
+    /// As <see cref="Declare(string, Func{int[]}, Action{int[]})"/>, but <paramref name="check"/> sees the array first. It throws
+    /// when the array is not valid, which refuses the file before anything of it is installed.
+    /// </summary>
+    internal void Declare(string name, Func<int[]?> get, Action<int[]?> set, Action<int[]?> check)
+        => Add(name,
+            w => WriteInts(w, get()),
+            r =>
+            {
+                var values = ReadInts(r);
+                check(values);
+                return Assign(set, values);
+            });
+
+    /// <summary>
     /// Describes ONE node of a recursive structure, so the registry can walk the whole of it.
     /// </summary>
     /// <typeparam name="TNode">The node type.</typeparam>
