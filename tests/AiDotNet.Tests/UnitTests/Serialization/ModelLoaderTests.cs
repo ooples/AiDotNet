@@ -79,12 +79,12 @@ public class ModelLoaderTests
             using var writer = new BinaryWriter(stream);
             stream.Position = header.HeaderLength;
             Assert.Equal(0x4E444941, reader.ReadInt32());
-            Assert.Equal(10, reader.ReadInt32());
+            Assert.Equal(11, reader.ReadInt32());
             model.SetTrainingMode(true);
             var layers = model.Layers.ToArray();
-            for (int version = 0; version <= 11; ++version)
+            for (int version = 0; version <= 12; ++version)
             {
-                if (version == 10) continue;
+                if (version is 10 or 11) continue; // 10 is still read: files saved before nested weights were written once
                 stream.Position = header.HeaderLength + sizeof(int);
                 writer.Write(version);
                 File.WriteAllBytes(path, file);

@@ -42,7 +42,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
 public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSource<T>,
     IParameterLayoutSource, IParameterChunkSource<T>, IParameterSurfaceLifecycle,
     IUpstreamBiasRedundancy, AiDotNet.Interfaces.ICloneable<LayerBase<T>>,
-    AiDotNet.Models.IConfigurationCloneable, IDisposable
+    AiDotNet.Models.IConfigurationCloneable, INestedLayerState, IDisposable
 {
     /// <summary>
     /// Counter for generating unique instance IDs across all layer instances.
@@ -6991,7 +6991,14 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     public virtual void Serialize(BinaryWriter writer)
     {
         var parameters = GetParameters();
+        SerializeStructure(writer);
+        writer.Write(parameters.Length);
+        WriteNumericValues(writer, parameters.AsSpan());
+    }
 
+    /// <summary>Writes everything of the layer's payload that comes before its parameter values.</summary>
+    private void SerializeStructure(BinaryWriter writer)
+    {
         // A flat value vector cannot reconstruct lazy/composite tensor shapes. Persist the
         // base-owned layout tree beside every layer payload so Deserialize can materialize the
         // exact parameter slots before distributing values. This is intentionally a new pre-1.0
@@ -7001,8 +7008,46 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         WriteParameterLayout(writer);
         WriteResolvedShape(writer);
         WriteRegisteredBuffers(writer);
-        writer.Write(parameters.Length);
-        WriteNumericValues(writer, parameters.AsSpan());
+    }
+
+    void INestedLayerState.SerializeWithoutValues(BinaryWriter writer)
+    {
+        int count = MeasureParametersForDirectCopy();
+        SerializeStructure(writer);
+        writer.Write(count);
+    }
+
+    /// <summary>
+    /// Reads a payload without parameter values. They are zero until the layer that owns this one restores them.
+    /// </summary>
+    internal void DeserializeWithoutValues(BinaryReader reader) => DeserializeState(reader, withValues: false);
+
+    // A layer with a payload of its own, or one that notes when it is given values, needs them itself. An adapter
+    // computes parts of itself from the layer it adapts when it is constructed.
+    bool INestedLayerState.CanSaveWithoutValues =>
+        this is not AiDotNet.LoRA.Adapters.LoRAAdapterBase<T> && s_restoredByOwner.GetOrAdd(GetType(), static type =>
+            Inherits(type, nameof(GetParameters)) && Inherits(type, nameof(SetParameters), typeof(Vector<T>))
+            && Inherits(type, nameof(Serialize), typeof(BinaryWriter)) && Inherits(type, nameof(Deserialize), typeof(BinaryReader))
+            && Inherits(type, nameof(OnParameterValuesChanged)));
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, bool> s_restoredByOwner = new();
+
+    private static bool Inherits(Type type, string method, params Type[] parameters) => type.GetMethod(
+        method,
+        System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance,
+        binder: null, parameters, modifiers: null)?.DeclaringType == typeof(LayerBase<T>);
+
+    // The walk of FillParameters and ApplyParametersFrom: a layer it reaches has its values in this layer's vector.
+    bool INestedLayerState.ParameterVectorIncludes(object inner)
+    {
+        if (!UsesBaseGetParametersMethod() || !UsesBaseSetParametersMethod()) return false;
+        foreach (var component in GetOrderedParameterComponents())
+        {
+            if (component.Layer is not LayerBase<T> child || IsSubLayerParameterFrozen(child)) continue;
+            if (ReferenceEquals(child, inner) || ((INestedLayerState)child).ParameterVectorIncludes(inner)) return true;
+        }
+
+        return false;
     }
 
     private static void WriteNumericValues(BinaryWriter writer, ReadOnlySpan<T> values)
@@ -7144,7 +7189,9 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// having to retrain it from scratch.
     /// </para>
     /// </remarks>
-    public virtual void Deserialize(BinaryReader reader)
+    public virtual void Deserialize(BinaryReader reader) => DeserializeState(reader, withValues: true);
+
+    private void DeserializeState(BinaryReader reader, bool withValues)
     {
         int magic = reader.ReadInt32();
         if (magic != ParameterSerializationMagic)
@@ -7227,11 +7274,14 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         int count = reader.ReadInt32();
         if (count < 0) throw new InvalidDataException($"Negative parameter count {count} in a layer payload.");
         var values = new T[count];
-        if (!TryReadNumericValuesInBulk(reader, values))
+        if (withValues && !TryReadNumericValuesInBulk(reader, values))
         {
-            for (int i = 0; i < count; i++) values[i] = NumOps.FromDouble(reader.ReadDouble());
+            var doubles = new double[count];
+            for (int i = 0; i < count; i++) doubles[i] = reader.ReadDouble();
+            values = ConversionsHelper.FromDoubles<T>(doubles);
         }
         SetParameters(Vector<T>.FromArray(values));
+        CompleteParameterRestore(layout);
         if (count > 0) OnParameterValuesChanged();
     }
 
@@ -8058,9 +8108,34 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         writer.Write(0); writer.Write(0); writer.Write(0); writer.Write(0); writer.Write(0);
     }
 
-    /// <summary>Rejects incompatible saved shapes before any slots or child layers are rebound.</summary>
-    internal virtual void ValidateParameterLayout(ParameterLayoutNode layout)
+    /// <summary>
+    /// Gives the saved shapes in the arrangement this layer uses now, before any slots or child layers are rebound. A layer
+    /// that used to store a tensor differently translates its shape here and its values in
+    /// <see cref="ConvertRestoredValues"/>; shapes it can't use are rejected.
+    /// </summary>
+    internal virtual ParameterLayoutNode TranslateParameterLayout(ParameterLayoutNode layout) => layout;
+
+    /// <summary>
+    /// Rearranges values that <see cref="SetParameters"/> just restored in the order of an earlier arrangement. Runs once per
+    /// restored file, with the layout as it was saved.
+    /// </summary>
+    private protected virtual void ConvertRestoredValues(ParameterLayoutNode saved)
     {
+    }
+
+    /// <summary>
+    /// Ends a restore that began with <see cref="ApplyParameterLayout"/>, once the values are in place: this layer and its
+    /// children convert what an earlier version stored in another arrangement.
+    /// </summary>
+    internal void CompleteParameterRestore(ParameterLayoutNode saved)
+    {
+        ConvertRestoredValues(saved);
+        if (saved.Children.Length == 0) return;
+        var children = GetSubLayers();
+        for (int i = 0; children is not null && i < saved.Children.Length && i < children.Count; i++)
+        {
+            if (children[i] is LayerBase<T> child) child.CompleteParameterRestore(saved.Children[i]);
+        }
     }
 
     /// <summary>
@@ -8074,7 +8149,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// </remarks>
     internal void ApplyParameterLayout(ParameterLayoutNode layout)
     {
-        ValidateParameterLayout(layout);
+        layout = TranslateParameterLayout(layout);
         EnsureMaterializedForParameterSurface();
 
         // A restore is a VALUE boundary, so it needs storage, not merely a known shape.
