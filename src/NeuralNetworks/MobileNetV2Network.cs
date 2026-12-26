@@ -293,14 +293,14 @@ public partial class MobileNetV2Network<T> : ImageClassifierModelLayoutBase<T>
             throw new NotSupportedException(
                 "Published MobileNetV2 ImageNet weights require WidthMultiplier.Alpha100 and InputChannels = 3.");
 
-        string path = string.IsNullOrWhiteSpace(_options.PretrainedWeightsPath)
-            ? new WeightDownloader()
-                .DownloadIfNeededAsync(TorchvisionWeightsUrl, TorchvisionWeightsFileName)
-                .GetAwaiter().GetResult()
-            : DetectorCheckpoint.ResolveFileAsync(
+        string path = _options.PretrainedWeightsPath is { } chosenPath && !string.IsNullOrWhiteSpace(chosenPath)
+            ? DetectorCheckpoint.ResolveFileAsync(
                 new WeightDownloader(),
-                _options.PretrainedWeightsPath,
-                CancellationToken.None).GetAwaiter().GetResult();
+                chosenPath,
+                CancellationToken.None).GetAwaiter().GetResult()
+            : new WeightDownloader()
+                .DownloadIfNeededAsync(TorchvisionWeightsUrl, TorchvisionWeightsFileName)
+                .GetAwaiter().GetResult();
 
         using var source = TorchCheckpointFile.Open(path);
         LoadTorchWeights(source);
