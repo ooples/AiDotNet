@@ -293,6 +293,15 @@ internal sealed class DistsBlock<T>
 
     internal int Count { get; }
 
+    /// <summary>Copies torchvision's VGG16 and DISTS's α and β (DISTS_pytorch/weights.pt) in.</summary>
+    internal void Load(AiDotNet.ModelLoading.TorchTensorSource source, IReadOnlyList<ILayer<T>> layers)
+    {
+        PerceptualWeights.LoadConvolutions(source, PerceptualWeights.Vgg16, layers, First);
+        var trained = AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(new[] { layers[_alpha], layers[_beta] });
+        source.CopyTo("alpha", new[] { 1, trained[0].Length, 1, 1 }, trained[0]);
+        source.CopyTo("beta", new[] { 1, trained[1].Length, 1, 1 }, trained[1]);
+    }
+
     // L2pooling: sqrt of the Hann-weighted (0.5, 1, 0.5)² / 4 average of x² at stride 2, padding 1, per channel.
     private static Tensor<T> L2Pool(IEngine engine, Tensor<T> x)
     {

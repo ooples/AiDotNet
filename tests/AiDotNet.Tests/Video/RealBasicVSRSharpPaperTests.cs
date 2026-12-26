@@ -24,7 +24,7 @@ public class RealBasicVSRSharpPaperTests
         new(inputType: InputType.FourDimensional, taskType: NeuralNetworkTaskType.Regression,
             inputFrames: 2, inputDepth: 3, inputHeight: Size, inputWidth: Size, outputSize: 3);
 
-    private static RealBasicVSRSharp<double> Small(double perceptual = 1.0, double? ema = null) => new(Architecture(), new RealBasicVSRSharpOptions
+    internal static RealBasicVSRSharp<double> Small(double perceptual = 1.0, double? ema = null) => new(Architecture(), new RealBasicVSRSharpOptions
     {
         Seed = 1, MidChannels = 8, NumPropagationBlocks = 1, NumCleaningBlocks = 1, DiscriminatorChannels = 8, NumFrames = 2,
         PerceptualWeight = perceptual, EmaMomentum = ema, SharpenTarget = false, LearningRate = 1e-3, DiscriminatorLearningRate = 1e-3,

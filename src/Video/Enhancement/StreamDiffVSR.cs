@@ -179,6 +179,11 @@ public partial class StreamDiffVSR<T> : VideoSuperResolutionBase<T>, ITrainingOb
     #region Layers and network
 
     /// <inheritdoc />
+    internal override bool HasPerceptualNetwork => _lpips is not null;
+
+    private protected override void CopyPerceptualWeights(AiDotNet.ModelLoading.TorchTensorSource weights) => _lpips?.Load(weights);
+
+    /// <inheritdoc />
     protected override void InitializeLayers()
     {
         if (!_useNativeMode) return;
@@ -382,7 +387,10 @@ public partial class StreamDiffVSR<T> : VideoSuperResolutionBase<T>, ITrainingOb
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => _usingCustomLayers ? base.ForwardForTraining(input) : RunVideo(PreprocessFrames(input), InferenceRandom());
+        => _usingCustomLayers ? base.ForwardForTraining(PreprocessFrames(input)) : RunVideo(PreprocessFrames(input), InferenceRandom());
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     private AdamWOptimizer<T, Tensor<T>, Tensor<T>> ReleaseAdamW(int warmup)
         => new(this, new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
@@ -513,7 +521,7 @@ public partial class StreamDiffVSR<T> : VideoSuperResolutionBase<T>, ITrainingOb
         double abar = _alphasCumprod[last];
         var target = Engine.TensorSubtract(Scaled(batch.Noise, Math.Sqrt(abar)), Scaled(batch.Latents, Math.Sqrt(1.0 - abar)));
         var loss = Scaled(Mean(Engine.TensorSquare(Engine.TensorSubtract(velocity, target))), _options.LatentMseWeight);
-        if (_lpips is not null) loss = Engine.TensorAdd(loss, Scaled(_lpips.Loss(frame, batch.Truth), _options.LpipsWeight));
+        if (_lpips is not null && UsesPerceptualTerm("LPIPS", _options.LpipsWeight)) loss = Engine.TensorAdd(loss, Scaled(_lpips.Loss(frame, batch.Truth), _options.LpipsWeight));
         return loss;
     }
 

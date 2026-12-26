@@ -427,7 +427,8 @@ Bumped 0.135.0 to 0.136.0 for AiDotNet.Tensors #1146: 0.135.0's stride-1 conv in
          the version 0.155.0 depends on. -->
     <PackageVersion Include="AiDotNet.Native.OneDNN" Version="0.148.0" />
     <!-- 0.157.0 adds LayerStatisticsCapture and TapeStepContext.LayerStatistics for exact-write optimizers. -->
-    <PackageVersion Include="AiDotNet.Tensors" Version="0.157.0" />
+    <!-- 0.157.1 frees a model's device memory when the model is disposed (AiDotNet.Tensors #2001). -->
+    <PackageVersion Include="AiDotNet.Tensors" Version="0.157.1" />
     <PackageVersion Include="AiDotNet.Evolution" Version="0.9.0" />
     <PackageVersion Include="AiDotNet.Native.CLBlast" Version="0.148.0" />
     <!-- Microsoft / .NET -->

@@ -287,6 +287,26 @@ public partial class SpyNetLayer<T> : LayerBase<T>, IShapeContract
         return flow;
     }
 
+    /// <summary>
+    /// Flow between two frames in [0, 1], standardized with ImageNet's mean and deviation first, as the SPyNet of
+    /// BasicVSR++ and MIA-VSR does. Frames that aren't RGB have no such statistics and are used as they are.
+    /// </summary>
+    internal Tensor<T> EstimateFlowOfUnitFrames(Tensor<T> frame1, Tensor<T> frame2)
+        => EstimateFlow(StandardizeRgb(frame1), StandardizeRgb(frame2));
+
+    private Tensor<T> StandardizeRgb(Tensor<T> frame)
+    {
+        if (frame.Shape[frame.Rank - 3] != 3) return frame;
+        int[] shape = frame.Rank == 4 ? [1, 3, 1, 1] : [3, 1, 1];
+        var mean = new Tensor<T>(shape, new Vector<T>(
+            new[] { NumOps.FromDouble(0.485), NumOps.FromDouble(0.456), NumOps.FromDouble(0.406) }));
+        var perDeviation = new Tensor<T>(shape, new Vector<T>(
+            new[] { NumOps.FromDouble(1 / 0.229), NumOps.FromDouble(1 / 0.224), NumOps.FromDouble(1 / 0.225) }));
+        int[] full = frame.Shape.ToArray();
+        return Engine.TensorMultiply(
+            Engine.TensorSubtract(frame, Engine.TensorBroadcastTo(mean, full)), Engine.TensorBroadcastTo(perDeviation, full));
+    }
+
     private Tensor<T> EstimateFlow(Tensor<T> frame1, Tensor<T> frame2, bool hasBatch)
     {
         int batch = hasBatch ? frame1.Shape[0] : 1;

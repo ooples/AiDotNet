@@ -24,11 +24,11 @@ public class RealViformerPaperTests
         new(inputType: InputType.FourDimensional, taskType: NeuralNetworkTaskType.Regression,
             inputFrames: 2, inputDepth: 3, inputHeight: Size, inputWidth: Size, outputSize: 3);
 
-    private static RealViformer<double> Small(int reconstruction = 300000, int freeze = 5000, double learningRate = 1e-4) =>
+    internal static RealViformer<double> Small(int reconstruction = 300000, int freeze = 5000, double learningRate = 1e-4, double perceptual = 0) =>
         new(Architecture(), new RealViformerOptions
         {
             Seed = 1, NumFeatures = 8, NumBlocks = new[] { 1, 1, 1, 1 }, Heads = new[] { 1, 1, 1 }, MergeHeads = 1, SqueezeFactor = 2,
-            DiscriminatorChannels = 4, NumFrames = 2, PerceptualWeight = 0, ReconstructionIterations = reconstruction,
+            DiscriminatorChannels = 4, NumFrames = 2, PerceptualWeight = perceptual, ReconstructionIterations = reconstruction,
             FlowFreezeIterations = freeze, LearningRate = learningRate, AdversarialLearningRate = learningRate,
         });
 

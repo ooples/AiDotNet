@@ -53,11 +53,13 @@ namespace AiDotNet.Video.Inpainting;
     "https://arxiv.org/abs/2211.11293",
     Year = 2022,
     Authors = "Hao Luo, Peng Zhao, Ling Pei")]
-[PaperOptimizer(OptimizerKind.Unspecified, LearningRate = 1e-4, ReferenceBatchSize = 8,
-                Source = "Shi et al. 2022, Sec. 4: for the offline video inpainting task, a batch size "
-                        + "of 8 and a learning rate of 1e-4 over 500k iterations at an image size of "
-                        + "432x240. The optimizer is left unspecified because the paper names none.")]
-public partial class FlowLens<T> : VideoInpaintingBase<T>
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 2.5e-5, Beta1 = 0.0, Beta2 = 0.99, ReferenceBatchSize = 2,
+                DecayRate = 0.1, Milestones = [400000],
+                Schedule = LearningRateSchedulerType.MultiStep,
+                Source = "configs/KITTI360EX-I_FlowLens.json of the release: Adam with betas (0, 0.99) at 0.25e-4, batch 2, "
+                        + "times 0.1 after 400k of 500k iterations. Shi et al. 2022, Sec. 4 gives 1e-4 at batch 8 for "
+                        + "offline inpainting.")]
+public partial class FlowLens<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly FlowLensOptions _options;
 
@@ -98,11 +100,7 @@ public partial class FlowLens<T> : VideoInpaintingBase<T>
         Options = _options;
         _useNativeMode = true;
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
-                new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                {
-                    InitialLearningRate = _options.LearningRate
-                }));
+            InpaintingAdversary<T>.ReleaseAdam(this, _options.LearningRate, ReleaseMilestones));
         SupportsTemporalPropagation = true;
         InitializeLayers();
     }
@@ -117,9 +115,9 @@ public partial class FlowLens<T> : VideoInpaintingBase<T>
         // different value space than training optimized, so trained improvements did not show up at
         // inference (Training_ShouldReduceLoss saw loss go 0.19 -> 0.34 even though the model was
         // learning identically to STTN).
-        var preprocessed = PreprocessFrames(frames);
-        var combined = ConcatFramesAndMasks(preprocessed, masks);
-        var output = IsOnnxMode ? RunOnnxInference(combined) : Forward(combined);
+        var preprocessed = NormalizeVisibleFrames(frames, masks);
+        var combined = ConcatFramesAndMasks(preprocessed, masks, blankHoles: true);
+        var output = IsOnnxMode ? RunOnnxInference(combined) : CropToFrames(Engine.Tanh(Forward(combined)), frames);
         return PostprocessOutput(output);
     }
 
@@ -154,19 +152,48 @@ public partial class FlowLens<T> : VideoInpaintingBase<T>
     {
         // Training must apply the SAME transform inference does (Inpaint): normalize the frames,
         // concatenate a 1-channel mask (InputDepth -> InputDepth+1 so the encoder conv matches),
-        // run the layer stack, then denormalize. Feeding the raw InputDepth frames straight through
+        // run the layer stack and bound it with tanh. The result stays on the network's scale, as does
+        // the target; only inference turns it into pixels. Feeding the raw InputDepth frames straight through
         // the base would resolve/expect a different first-conv depth than inference AND train in a
         // different value space, so the two paths would diverge. Delegate the actual layer walk
         // (autodiff tape, gradient checkpointing, seed-wiring) to the base by handing it the
-        // mask-concatenated tensor; normalize/denormalize are Engine ops so gradients still flow.
+        // mask-concatenated tensor.
         // Use a fresh RANDOM per-step hole mask (PyTorch video-inpainting recipe). A mask that varies
         // every step exercises the encoder's mask-channel weights without becoming a constant the model
         // can exploit as a shortcut — so training keeps using the frame content and stays input-sensitive.
         // Inference's PredictCore uses the deterministic CreateDefaultInpaintingMask.
         var mask = CreateTrainingMask(input.Shape[0], input.Shape[2], input.Shape[3]);
-        var combined = ConcatFramesAndMasks(PreprocessFrames(input), mask);
-        return PostprocessOutput(base.ForwardForTraining(combined));
+        return ReconstructMasked(input, mask);
     }
+
+    private protected override Tensor<T> ReconstructMasked(Tensor<T> frames, Tensor<T> mask)
+        => CropToFrames(Engine.Tanh(base.ForwardForTraining(ConcatFramesAndMasks(PreprocessFrames(frames), mask, blankHoles: true))), frames);
+
+    // configs/KITTI360EX-I_FlowLens.json ("lr": 0.25e-4, milestones [400e3]), model/flowlens.py (nf = 32) and core/trainer.py,
+    // where the discriminator steps first. The release's flow loss is left out: this network estimates no flow.
+    private static int[] ReleaseMilestones => [400000];
+
+    private protected override InpaintingAdversary<T>? CreateAdversary()
+        => _useNativeMode
+            ? new(Architecture.InputDepth > 0 ? Architecture.InputDepth : 3, width: 32, _options.LearningRate, ReleaseMilestones,
+                discriminatorFirst: true)
+            : null;
+
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target) => EvaluateReconstruction(input, target);
+
+    // The release reads frames in [-1, 1] with blanked holes (core/dataset.py, core/trainer.py), ends in tanh
+    // (model/flowlens.py) and trains on that scale: github.com/MasterHow/FlowLens.
+    private protected override bool UsesSignedFrames => true;
+
+    /// <inheritdoc />
+    private protected override bool TrainsOnNetworkScale => true;
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => ToNetworkScale(target);
 
     // UpdateParameters restated the base verbatim; ModelBase routes it to SetParameters.
 
@@ -198,9 +225,6 @@ public partial class FlowLens<T> : VideoInpaintingBase<T>
             ModelDataProvider = () => SerializeForMetadata()
         };
     }
-
-    /// <inheritdoc/>
-
 
     private void ThrowIfDisposed()
     {

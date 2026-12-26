@@ -772,8 +772,7 @@ internal sealed class FlashVsrTcDecoder<T> : LazyWeightModule<T>
 /// <summary>
 /// LPIPS (Zhang et al. 2018, richzhang/PerceptualSimilarity) on VGG16: the scaling layer, the five ReLU stages' features
 /// unit-normalized over channels, squared differences weighted per channel by the linear layers, averaged over space and
-/// summed over stages. The linear weights come from the released checkpoint; untrained they are one, which is LPIPS's
-/// uncalibrated baseline.
+/// summed over stages. Only useful with the released weights.
 /// </summary>
 internal sealed class LpipsVggBlock<T>
 {
@@ -804,6 +803,13 @@ internal sealed class LpipsVggBlock<T>
     internal int First { get; }
 
     internal int End { get; }
+
+    /// <summary>Copies torchvision's VGG16 and LPIPS's linear weights in.</summary>
+    internal void Load(AiDotNet.ModelLoading.TorchTensorSource source, IReadOnlyList<ILayer<T>> layers)
+    {
+        PerceptualWeights.LoadConvolutions(source, PerceptualWeights.Vgg16, layers, First);
+        PerceptualWeights.LoadLpipsLinear(source, AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(_lin.Select(i => layers[i])));
+    }
 
     private List<Tensor<T>> Features(IEngine engine, IReadOnlyList<ILayer<T>> layers, Tensor<T> images)
     {
