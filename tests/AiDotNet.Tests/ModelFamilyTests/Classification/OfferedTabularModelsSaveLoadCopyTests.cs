@@ -368,6 +368,12 @@ public class OfferedTabularModelsSaveLoadCopyTests
         plain.Train(x, y);
         other.Deserialize(plain.Serialize());
         Assert.Equal(plain.Predict(x).ToArray(), other.Predict(x).ToArray());
+
+        // Trained on, symbolic regression goes on without a pipeline, as the saved model would. The genetic model fits the
+        // pipeline it was constructed with, so its answers may differ from the plain model's in the last digits.
+        if (name != "SymbolicRegression") return;
+        other.Train(x, y);
+        Assert.Equal(plain.Predict(x).ToArray(), other.Predict(x).ToArray());
     }
 
     /// <summary>With fewer rows than folds each row is its own fold; none is empty.</summary>

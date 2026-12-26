@@ -394,7 +394,7 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
         if (pipeline is not null) AiDotNet.Helpers.RegressionTrainingRows.Validate(trainX, cleanY);
         string? pipelineJson = pipeline?.ToJson();
         Evolve(trainX, cleanY);
-        if (pipeline is not null) _preprocessingPipeline = pipeline;
+        _preprocessingPipeline = pipeline;
         _fittedPipelineJson = _heldPipelineJson = pipelineJson;
 
         // The expression needs no support vectors; the empty table keeps the number of columns, as in the base class.
