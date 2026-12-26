@@ -113,6 +113,7 @@ public class FireRedASRLLMOptions : ModelOptions
     public OnnxModelOptions OnnxOptions { get; set; } = new();
     /// <summary>Gets or sets the language code used for speech processing. Defaults to <c>"zh"</c>.</summary>
     public string Language { get; set; } = "zh";
-    /// <summary>Optional vocabulary mapping token ids to text when the vocabulary is not Qwen's.</summary>
+    /// <summary>Optional vocabulary mapping token ids to text when the vocabulary is not Qwen's; a token without an
+    /// entry is written as SentencePiece's unknown sign "⁇".</summary>
     public string[]? Vocabulary { get; set; }
 }

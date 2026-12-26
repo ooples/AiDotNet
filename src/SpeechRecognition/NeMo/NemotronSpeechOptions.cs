@@ -103,7 +103,8 @@ public class NemotronSpeechOptions : ModelOptions
     /// <summary>Output symbols, the blank (0) first: the 1,024 SentencePiece pieces follow as ids 1 to 1,024 (the
     /// release puts its blank last, at 1,024).</summary>
     public int VocabSize { get; set; } = 1025;
-    /// <summary>Optional vocabulary mapping output ids to text in place of the release's SentencePiece pieces.</summary>
+    /// <summary>Optional vocabulary mapping output ids to text in place of the release's SentencePiece pieces; an id
+    /// without an entry is written as SentencePiece's unknown sign "⁇".</summary>
     public string[]? Vocabulary { get; set; }
     /// <summary>The Noam schedule's warm-up steps (8,000).</summary>
     public int WarmupSteps { get; set; } = 8000;

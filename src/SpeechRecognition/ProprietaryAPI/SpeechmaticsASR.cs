@@ -116,14 +116,14 @@ public partial class SpeechmaticsASR<T> : AudioNeuralNetworkBase<T>, ISpeechReco
     /// <inheritdoc/>
     public IStreamingTranscriptionSession<T> StartStreamingSession(string? language = null) => throw new NotSupportedException("SpeechmaticsASR does not support streaming.");
 
-    // Each token is its vocabulary entry; tokens past the vocabulary list decode as Unicode code points.
+    // Each token is its vocabulary entry; a token past the vocabulary list is SentencePiece's unknown sign "⁇".
     private string Text(List<int> tokens)
     {
         var sb = new System.Text.StringBuilder();
         foreach (int t in tokens)
         {
             if (t < _options.Vocabulary.Length) { string s = _options.Vocabulary[t]; sb.Append(s == "|" ? " " : s.StartsWith("<", StringComparison.Ordinal) ? string.Empty : s); }
-            else if (t <= 0x10FFFF) sb.Append(char.ConvertFromUtf32(t));
+            else sb.Append(UnknownTokenText);
         }
         return sb.ToString().Trim();
     }

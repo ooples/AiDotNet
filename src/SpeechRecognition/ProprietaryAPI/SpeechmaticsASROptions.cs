@@ -87,7 +87,8 @@ public class SpeechmaticsASROptions : ModelOptions
     /// <summary>Output vocabulary size: the blank (token 0), the word boundary and the 39 ARPAbet phonemes.</summary>
     public int VocabSize { get; set; } = 41;
 
-    /// <summary>The text of each token: the blank, the word boundary, then each ARPAbet phoneme followed by a space.</summary>
+    /// <summary>The text of each token: the blank, the word boundary, then each ARPAbet phoneme followed by a space; a token
+    /// past the list is written as SentencePiece's unknown sign "⁇".</summary>
     public string[] Vocabulary { get; set; } = { "<blank>", "| ", "AA ", "AE ", "AH ", "AO ", "AW ", "AY ", "B ", "CH ", "D ", "DH ", "EH ", "ER ", "EY ", "F ", "G ", "HH ", "IH ", "IY ", "JH ", "K ", "L ", "M ", "N ", "NG ", "OW ", "OY ", "P ", "R ", "S ", "SH ", "T ", "TH ", "UH ", "UW ", "V ", "W ", "Y ", "Z ", "ZH " };
 
     /// <summary>Language reported for transcriptions.</summary>

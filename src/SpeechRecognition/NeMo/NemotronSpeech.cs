@@ -191,15 +191,13 @@ public partial class NemotronSpeech<T> : AudioNeuralNetworkBase<T>, ISpeechRecog
     private bool WritesReleasePieces => _options.Vocabulary is null && (_tokenizerModel is not null || _options.VocabSize == 1025);
 
     // A supplied vocabulary names each id; otherwise the release's pieces (id - 1) when the vocabulary is the release's,
-    // and Unicode code points for any other size.
+    // and SentencePiece's unknown sign "⁇" for a token that neither names.
     private string Text(List<int> tokens)
     {
         if (_options.Vocabulary is { } vocabulary)
-            return string.Concat(tokens.Where(t => t < vocabulary.Length).Select(t => vocabulary[t])).Trim();
+            return string.Concat(tokens.Select(t => t < vocabulary.Length ? vocabulary[t] : UnknownTokenText)).Trim();
         if (WritesReleasePieces) return Tokenizer.Decode(tokens.Select(t => t - 1)).Trim();
-        var sb = new System.Text.StringBuilder();
-        foreach (int t in tokens) if (t <= 0x10FFFF) sb.Append(char.ConvertFromUtf32(t));
-        return sb.ToString().Trim();
+        return string.Concat(tokens.Select(_ => UnknownTokenText));
     }
 
     protected override void InitializeLayers() => InitializeLayersCore();

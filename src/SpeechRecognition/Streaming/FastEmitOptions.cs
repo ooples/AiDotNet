@@ -103,7 +103,7 @@ public class FastEmitOptions : ModelOptions
     /// <summary>Output vocabulary size, blank (token 0) included (section 3.2: a 1,024 word-piece model).</summary>
     public int VocabSize { get; set; } = 1024;
 
-    /// <summary>The text of each token; tokens past the list decode as Unicode code points, and tokens in angle brackets
+    /// <summary>The text of each token; a token past the list is written as SentencePiece's unknown sign "⁇", and tokens in angle brackets
     /// decode to nothing.</summary>
     public string[] Vocabulary { get; set; } = { "<blank>", "<pad>", "<s>", "</s>", "<unk>", "|", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "'", " " };
 

@@ -133,7 +133,8 @@ public partial class CanaryQwen<T> : AudioNeuralNetworkBase<T>, ISpeechRecognize
     /// <inheritdoc/>
     public IStreamingTranscriptionSession<T> StartStreamingSession(string? language = null) => throw new NotSupportedException("Canary-Qwen does not support streaming.");
 
-    // Qwen's tokenizer decodes when the vocabulary is Qwen's; otherwise each token is its vocabulary entry or code point.
+    // Qwen's tokenizer decodes when the vocabulary is Qwen's; otherwise each token is its vocabulary entry,
+    // or SentencePiece's unknown sign "⁇" without one.
     private string Text(CanaryQwenNetwork<T> network, int[] tokens)
     {
         if (network.UsesQwenVocabulary) return network.Tokenizer.Decode(tokens).Trim();
@@ -142,7 +143,7 @@ public partial class CanaryQwen<T> : AudioNeuralNetworkBase<T>, ISpeechRecognize
         foreach (int t in tokens)
         {
             if (vocabulary is not null && t < vocabulary.Length) sb.Append(vocabulary[t]);
-            else if (t <= 0x10FFFF && (t < 0xD800 || t > 0xDFFF)) sb.Append(char.ConvertFromUtf32(t));
+            else sb.Append(UnknownTokenText);
         }
         return sb.ToString().Trim();
     }

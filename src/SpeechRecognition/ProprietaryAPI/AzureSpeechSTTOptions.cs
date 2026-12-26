@@ -107,7 +107,7 @@ public class AzureSpeechSTTOptions : ModelOptions
     /// <summary>Output vocabulary size, blank (token 0) included: 4,000 sentence pieces (section 4.1) and the blank.</summary>
     public int VocabSize { get; set; } = 4001;
 
-    /// <summary>The text of each token; tokens past the list decode as Unicode code points, and tokens in angle brackets decode to nothing.</summary>
+    /// <summary>The text of each token; a token past the list is written as SentencePiece's unknown sign "⁇", and tokens in angle brackets decode to nothing.</summary>
     public string[] Vocabulary { get; set; } = { "<blank>", "<pad>", "<s>", "</s>", "<unk>", "|", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "'", " " };
 
     /// <summary>Language reported for transcriptions.</summary>

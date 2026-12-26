@@ -127,6 +127,7 @@ public class SALMOptions : ModelOptions
     public OnnxModelOptions OnnxOptions { get; set; } = new();
     /// <summary>Gets or sets the language code used for speech processing. Defaults to <c>"en"</c>.</summary>
     public string Language { get; set; } = "en";
-    /// <summary>Optional vocabulary mapping token ids to text when the vocabulary is not Megatron's.</summary>
+    /// <summary>Optional vocabulary mapping token ids to text when the vocabulary is not Megatron's; a token without an
+    /// entry is written as SentencePiece's unknown sign "⁇".</summary>
     public string[]? Vocabulary { get; set; }
 }
