@@ -755,15 +755,16 @@ public static partial class LayerHelper<T>
     /// <summary>Creates a convolutional network using the configured image and dense layers.</summary>
     /// <param name="architecture">The input image dimensions, task and output size.</param>
     /// <param name="options">Filter, kernel, dense layer and dropout settings.</param>
+    /// <param name="loss">The loss the network trains with; the output activation fits it.</param>
     /// <returns>The image feature extractor and prediction layers in execution order.</returns>
     /// <remarks>
     /// <para><b>For Beginners:</b> A convolution applies the same filter across the image, so it can recognize a feature at different positions.</para>
     /// </remarks>
     internal static IEnumerable<ILayer<T>> CreateDefaultCNNLayers(
-        NeuralNetworkArchitecture<T> architecture, ConvolutionalNeuralNetworkOptions options)
+        NeuralNetworkArchitecture<T> architecture, ConvolutionalNeuralNetworkOptions options, ILossFunction<T> loss)
         => CreateDefaultCNNLayers(
             architecture, options.ConvolutionLayerCount, options.FilterCount, options.KernelSize, options.KernelSize / 2,
-            options.DenseLayerCount, options.DenseLayerSize, options.DropoutRate, architecture.OutputSize);
+            options.DenseLayerCount, options.DenseLayerSize, options.DropoutRate, architecture.OutputSize, loss);
 
     /// <summary>Builds a convolutional network from explicit dimensions.</summary>
     /// <param name="architecture">The input image dimensions, task and output size.</param>
@@ -775,6 +776,7 @@ public static partial class LayerHelper<T>
     /// <param name="denseLayerSize">Output width of each hidden dense layer.</param>
     /// <param name="dropoutRate">Probability of dropping a hidden dense output during training.</param>
     /// <param name="outputSize">Number of output values per example.</param>
+    /// <param name="loss">The loss the network trains with, or null for the task's default.</param>
     /// <returns>The convolution and pooling pairs, flattening layer, dense stack and prediction head.</returns>
     /// <remarks>
     /// <para><b>For Beginners:</b> Filters find small patterns in an image. Pooling shrinks the maps, then dense layers combine the patterns into predictions.</para>
@@ -788,7 +790,8 @@ public static partial class LayerHelper<T>
         int denseLayerCount,
         int denseLayerSize,
         double dropoutRate,
-        int outputSize)
+        int outputSize,
+        ILossFunction<T>? loss = null)
     {
         ValidateLayerParameters(convLayerCount, filterCount, kernelSize);
         ValidateLayerParameters(denseLayerCount, denseLayerSize, outputSize);
@@ -838,21 +841,16 @@ public static partial class LayerHelper<T>
             if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
         }
 
-        // Output layer. Softmax is a CLASSIFICATION head — it normalizes the outputs to sum to one —
-        // so it must not be used for a regression stack. It was emitted unconditionally, which made
-        // every regression CNN produce a probability vector instead of values, and at outputSize 1 it
-        // is degenerate: softmax over a single element is exactly 1.0 for every input. That is what
-        // made WGAN-GP's critic score real and fake batches identically (1.000000E+000 either way),
-        // giving E[D(fake)] - E[D(real)] = 0, zero gradients and a critic that never moved.
-        bool classificationHead = architecture.TaskType
+        // Output layer: the activation the loss reads. A regression stack (a WGAN critic among them) stays linear, since
+        // a softmax over one output is the constant 1.
+        IActivationFunction<T> usual = architecture.TaskType
             is NeuralNetworkTaskType.MultiClassClassification
             or NeuralNetworkTaskType.MultiLabelClassification
             or NeuralNetworkTaskType.SequenceClassification
-            or NeuralNetworkTaskType.ImageClassification;
-
-        yield return classificationHead
-            ? new DenseLayer<T>(outputSize, new SoftmaxActivation<T>() as IActivationFunction<T>)
-            : new DenseLayer<T>(outputSize, new IdentityActivation<T>() as IActivationFunction<T>);
+            or NeuralNetworkTaskType.ImageClassification
+            ? new SoftmaxActivation<T>()
+            : new IdentityActivation<T>();
+        yield return new DenseLayer<T>(outputSize, NeuralNetworkHelper<T>.GetHeadActivation(architecture.TaskType, loss, usual));
     }
 
     /// <summary>
@@ -3932,6 +3930,12 @@ public static partial class LayerHelper<T>
     public static IEnumerable<ILayer<T>> CreateDefaultFeedForwardLayers(
         NeuralNetworkArchitecture<T> architecture,
         IReadOnlyList<int> hiddenLayerSizes)
+        => CreateDefaultFeedForwardLayers(architecture, hiddenLayerSizes, loss: null);
+
+    internal static IEnumerable<ILayer<T>> CreateDefaultFeedForwardLayers(
+        NeuralNetworkArchitecture<T> architecture,
+        IReadOnlyList<int> hiddenLayerSizes,
+        ILossFunction<T>? loss)
     {
         if (hiddenLayerSizes is null || hiddenLayerSizes.Count == 0)
             throw new ArgumentException("A feed-forward network needs at least one hidden layer.", nameof(hiddenLayerSizes));
@@ -3955,8 +3959,9 @@ public static partial class LayerHelper<T>
         {
             layers.Add(new DenseLayer<T>(width, new ReLUActivation<T>() as IActivationFunction<T>));
         }
-        // Output layer: OutputSize units with the task's default activation.
-        var outputActivation = NeuralNetworkHelper<T>.GetDefaultActivationFunction(architecture.TaskType);
+        // Output layer: OutputSize units with the task's default activation, none under a loss that reads raw scores.
+        var outputActivation = NeuralNetworkHelper<T>.GetHeadActivation(
+            architecture.TaskType, loss, NeuralNetworkHelper<T>.GetDefaultActivationFunction(architecture.TaskType));
         layers.Add(new DenseLayer<T>(architecture.OutputSize, outputActivation));
 
         ChainResolveLazyLayers(layers, inputShape);

@@ -48,7 +48,7 @@ public abstract class DeclaredModelLayoutBase<T> : NeuralNetworkBase<T>
     protected static NeuralNetworkBase<T> CreateSubNetworkForInputType(
         NeuralNetworkArchitecture<T> architecture, InputType inputType)
         => inputType == InputType.ThreeDimensional
-            ? new ConvolutionalNeuralNetwork<T>(architecture)
+            ? new ConvolutionalNeuralNetwork<T>(architecture, lossFunction: NeuralNetworkHelper<T>.GetRawScoreLoss(architecture))
             : new FeedForwardNeuralNetwork<T>(architecture);
 }
 
