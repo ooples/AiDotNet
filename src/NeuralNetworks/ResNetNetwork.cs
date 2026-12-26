@@ -66,6 +66,10 @@ namespace AiDotNet.NeuralNetworks;
                 Source = "He et al. 2016, Sec. 3.4 (Implementation): SGD, lr 0.1 divided by 10 when the error plateaus, momentum 0.9, weight decay 1e-4.")]
 public partial class ResNetNetwork<T> : ImageClassifierModelLayoutBase<T>
 {
+    /// <inheritdoc/>
+    private protected override bool RowsPredictIndependently(int sampleRank)
+        => InferenceForwardDeclaredBy(typeof(ResNetNetwork<T>)) && !HasBatchSizeDependentWeights();
+
     /// <summary>
     /// The generated feed-forward CNN keeps nothing between calls, so each Predict frees its GPU intermediates when it
     /// ends. Caller-supplied <c>Architecture.Layers</c> may carry a tensor between calls, so they keep the default.

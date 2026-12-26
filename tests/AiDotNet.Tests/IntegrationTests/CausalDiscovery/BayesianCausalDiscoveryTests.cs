@@ -98,4 +98,37 @@ public class BayesianCausalDiscoveryTests
         CausalDiscoveryTestHelper.AssertMeaningfulGraph(graph);
         CausalDiscoveryTestHelper.AssertGraphAPIConsistency(graph);
     }
+
+    /// <summary>
+    /// Linear Gaussian data with a collider, 0 -> 2 &lt;- 1 and 2 -> 3, whose equivalence class has one member, so that the
+    /// data identify every direction.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task DiBS_RecoversColliderWithoutCycle(int seed)
+    {
+        await Task.Yield();
+        const int d = 4;
+        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed);
+        var data = new Matrix<double>(500, d);
+        for (int i = 0; i < data.Rows; i++)
+        {
+            data[i, 0] = Gaussian(rng);
+            data[i, 1] = Gaussian(rng);
+            data[i, 2] = 1.2 * data[i, 0] - 0.9 * data[i, 1] + Gaussian(rng);
+            data[i, 3] = 0.8 * data[i, 2] + Gaussian(rng);
+        }
+
+        var graph = new DiBSAlgorithm<double>().DiscoverStructure(data);
+
+        Assert.True(graph.IsDAG());
+        for (int i = 0; i < d; i++)
+            for (int j = 0; j < d; j++)
+                Assert.Equal((i, j) is (0, 2) or (1, 2) or (2, 3), graph.AdjacencyMatrix[i, j] != 0);
+    }
+
+    private static double Gaussian(System.Random rng)
+        => System.Math.Sqrt(-2 * System.Math.Log(1 - rng.NextDouble())) * System.Math.Cos(2 * System.Math.PI * rng.NextDouble());
 }

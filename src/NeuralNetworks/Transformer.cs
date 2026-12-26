@@ -66,6 +66,10 @@ namespace AiDotNet.NeuralNetworks;
 [ResearchPaper("Attention Is All You Need", "https://arxiv.org/abs/1706.03762", Year = 2017, Authors = "Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones, Aidan N. Gomez, Lukasz Kaiser, Illia Polosukhin")]
 public partial class Transformer<T> : TokenLanguageModelLayoutBase<T>, IAuxiliaryLossLayer<T>, AiDotNet.Interfaces.ILanguageModel<T>
 {
+    /// <inheritdoc/>
+    private protected override bool RowsPredictIndependently(int sampleRank)
+        => AttentionMask is null && InferenceForwardDeclaredBy(typeof(Transformer<T>)) && LayersKeepRowsApart(sampleRank);
+
     private readonly TransformerOptions _options;
 
     /// <summary>
