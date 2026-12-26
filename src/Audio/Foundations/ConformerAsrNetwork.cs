@@ -714,6 +714,27 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
         _ => Padded(Padded(Padded(melFrames))),
     };
 
+    /// <summary><see cref="EncodedLength"/> of the centered log-mel frames of a waveform, <c>samples / hop + 1</c> (one sample
+    /// fewer with an odd window), as a relation to the samples: the subsampling convolutions as one window over them.</summary>
+    public AxisRelation EncodedFrames
+    {
+        get
+        {
+            int hop = _o.HopLength, odd = _o.WindowLength % 2;
+            AxisRelation Window(int kernel, int stride, int padding) => AxisRelation.Window(TensorAxis.Features, kernel, stride, padding);
+            return _o.Subsampling switch
+            {
+                ConformerAsrSubsampling.Conv4x => Window(6 * hop + odd, 4 * hop, 0),
+                ConformerAsrSubsampling.RawWaveformStem => Window(895, 384, 0),
+                ConformerAsrSubsampling.DepthwiseStriding4x when _o.CausalDownsampling => Window(hop + odd, 4 * hop, 2 * hop),
+                ConformerAsrSubsampling.DepthwiseStriding4x => Window(2 + odd, 4 * hop, 1),
+                ConformerAsrSubsampling.DepthwiseStriding8x when _o.CausalDownsampling => Window(hop + odd, 8 * hop, 4 * hop),
+                ConformerAsrSubsampling.DepthwiseStriding8x => Window(2 + odd, 8 * hop, 1),
+                _ => AxisRelation.Unknown($"The frames of {_o.Subsampling} are not stated."),
+            };
+        }
+    }
+
     /// <summary>Log-mel features <c>[frames, bins]</c> of a waveform, each bin normalized over the utterance unless
     /// <see cref="ConformerAsrConfiguration.FeatureNormalization"/> is <c>None</c>.</summary>
     public double[,] Features(IReadOnlyList<double> waveform)

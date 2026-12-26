@@ -55,6 +55,8 @@ public partial class CanaryFlash<T> : AudioNeuralNetworkBase<T>, ISpeechRecogniz
     /// <inheritdoc />
     /// <remarks>The output vocabulary, blank (0) included.</remarks>
     protected override int OutputFeatureWidth => _options.VocabSize;
+    // Predict gives the decoder's scores of the first token only.
+    private protected override AxisRelation? OutputFrames => _network is null ? UnstatedFrames : AxisRelation.Fixed(1);
 
     private readonly CanaryFlashOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;

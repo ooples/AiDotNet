@@ -52,6 +52,7 @@ public partial class TDTDecoder<T> : AudioNeuralNetworkBase<T>, ISpeechRecognize
     /// <inheritdoc />
     /// <remarks>The output vocabulary, blank (0) included.</remarks>
     protected override int OutputFeatureWidth => _options.VocabSize;
+    private protected override AxisRelation? OutputFrames => _network?.EncodedFrames ?? UnstatedFrames;
 
     private readonly TDTDecoderOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
