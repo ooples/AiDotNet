@@ -46,8 +46,8 @@ public class GMeansOptions<T> : ClusteringOptions<T>
     /// <summary>
     /// Gets or sets the maximum number of clusters.
     /// </summary>
-    /// <value>Maximum clusters. Default is 20.</value>
-    public int MaxClusters { get; set; } = 20;
+    /// <value>Maximum clusters. Default is no limit, as in the paper (Hamerly and Elkan 2003).</value>
+    public int MaxClusters { get; set; } = int.MaxValue;
 
     /// <summary>
     /// Gets or sets the significance level for the Anderson-Darling test.
