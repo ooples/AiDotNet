@@ -747,17 +747,42 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
         // coefficients were random numbers, the network was never trained, and predict returned the training
         // values themselves.) Without differencing the series is fitted around the shared baseline, which
         // carries a level, a trend and a season; with it the differences carry a drift.
+        // Zhang (2003), section 2.1, fits it by a nonlinear optimisation of the overall error; this is exact maximum
+        // likelihood, as in statsmodels' ARIMA(order=(p, d, q)). (The Hannan-Rissanen regression used before is only
+        // a first estimate, and a coefficient close to 1 was shrunk.)
         _aroundBaseline = d == 0;
-        double[] series = _aroundBaseline ? FitBaselineAndRemove(observed, Math.Max(1, p)) : observed;
         double[] polynomial = Polynomial();
-        ArmaFit fit = ArimaEstimation.FitArma(
-            ArimaEstimation.ApplyDifferencing(series, polynomial),
-            Enumerable.Range(1, p).ToArray(), Enumerable.Range(1, q).ToArray(), constant: d > 0);
-        _arParameters = ArimaEstimation.ToVector<T>(PadTo(fit.Ar, p));
-        _maParameters = ArimaEstimation.ToVector<T>(PadTo(fit.Ma, q));
-        _constant = fit.Constant;
+        double[] series, arPart, maPart;
+        _constant = 0.0;
+        if (_aroundBaseline)
+        {
+            (series, arPart, maPart) = FitBaselineWithArmaErrors(observed, p, q, null, ArmaFitMaxIterations, ArmaFitTolerance);
+        }
+        else
+        {
+            series = observed;
+            double[] differenced = ArimaEstimation.ApplyDifferencing(series, polynomial);
+            var level = new[] { Enumerable.Repeat(1.0, differenced.Length).ToArray() };
+            var exact = ArimaMaximumLikelihood.FitRegression(
+                differenced, level, p, q, ArmaFitMaxIterations, ArmaFitTolerance, TrainingCancellationToken);
+            if (exact is not null)
+            {
+                (arPart, maPart) = (exact.Ar, exact.Ma);
+                _constant = exact.Beta[0] * (1.0 - arPart.Sum());
+            }
+            else
+            {
+                // Too few values, or a perfect fit: the likelihood has no maximum to find.
+                ArmaFit conditional = ArimaEstimation.FitArma(
+                    differenced, Enumerable.Range(1, p).ToArray(), Enumerable.Range(1, q).ToArray(), constant: true);
+                (arPart, maPart, _constant) = (conditional.Ar, conditional.Ma, conditional.Constant);
+            }
+        }
 
-        fit = CurrentFit();
+        _arParameters = ArimaEstimation.ToVector<T>(PadTo(arPart, p));
+        _maParameters = ArimaEstimation.ToVector<T>(PadTo(maPart, q));
+
+        ArmaFit fit = CurrentFit();
         double[] linear = ArimaEstimation.FittedSeries(fit, polynomial, series);
         int first = Math.Min(ArimaEstimation.FirstModelledIndex(fit, polynomial), n);
         var residuals = new double[n];
