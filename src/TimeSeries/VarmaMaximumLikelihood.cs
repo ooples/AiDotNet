@@ -115,7 +115,11 @@ internal static class VarmaMaximumLikelihood
         {
             bool inside = ReferenceEquals(Admissible(start, rows, p, q), start);
             replaced |= !inside;
-            yield return inside ? start : BestPulledInside(start, rows, m, p, q, cancellationToken);
+            if (inside) yield return start;
+            else
+            {
+                foreach (var pulled in PulledInsideStarts(start, rows, m, p, q, cancellationToken)) yield return pulled;
+            }
         }
 
         if (!replaced) yield break;
@@ -135,8 +139,10 @@ internal static class VarmaMaximumLikelihood
     }
 
     // How far inside matters for where the search ends: a smooth series needs roots close to the boundary, a noisy one
-    // does not. So several distances are tried, each with its best error variance, and the likeliest is the start.
-    private static Fit BestPulledInside(Fit fit, double[][] rows, int m, int p, int q, CancellationToken cancellationToken)
+    // does not. So several distances are tried, each with its best error variance, the likeliest first. The likeliest start
+    // need not lead to the likeliest end, and which of two ends one start reaches can hang on the last digit of a sum, which
+    // differs between processors. So every one is searched and the best end wins.
+    private static IEnumerable<Fit> PulledInsideStarts(Fit fit, double[][] rows, int m, int p, int q, CancellationToken cancellationToken)
     {
         double Likelihood(Fit candidate)
         {
@@ -150,8 +156,7 @@ internal static class VarmaMaximumLikelihood
             }
         }
 
-        Fit best = Admissible(fit, rows, p, q);
-        double bestValue = Likelihood(best);
+        var found = new List<(Fit Start, double Value)>();
         foreach (double shrink in new[] { 0.9999, 0.999, 0.99, 0.97, 0.95, 0.9, 0.8 })
         {
             Fit candidate = Admissible(fit, rows, p, q, shrink);
@@ -168,10 +173,10 @@ internal static class VarmaMaximumLikelihood
                 value = Likelihood(candidate);
             }
 
-            if (IsFinite(value) && !(value <= bestValue)) (best, bestValue) = (candidate, value);
+            if (IsFinite(value)) found.Add((candidate, value));
         }
 
-        return best;
+        return found.Count == 0 ? new[] { Admissible(fit, rows, p, q) } : found.OrderByDescending(s => s.Value).Select(s => s.Start);
     }
 
     private static Fit Scaled(Fit fit, double factor)
