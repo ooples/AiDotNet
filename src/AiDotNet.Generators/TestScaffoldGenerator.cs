@@ -18766,6 +18766,29 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    }");
             }
 
+            if (model.ClassName == "MixedQueryTransformer")
+            {
+                // A class map of four blocks. Mask DINO starts its boxes from the predicted masks (IDEA-Research/MaskDINO,
+                // maskdino_decoder.py, INITIALIZE_BOX_TYPE 'mask2box'; box_ops.py masks_to_boxes): a mask that turns negative
+                // everywhere loses its box in one step. With classes drawn per pixel every true box is the whole image, so that
+                // collapse costs the most and the loss measures the box of a noise mask, not training.
+                string scalarType = useFloat ? "float" : "double";
+                sb.AppendLine();
+                sb.AppendLine($"    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<{scalarType}> CreateRandomTargetTensor(int[] shape, System.Random rng)");
+                sb.AppendLine("    {");
+                sb.AppendLine($"        var target = new AiDotNet.Tensors.LinearAlgebra.Tensor<{scalarType}>(shape);");
+                sb.AppendLine("        int classes = shape[shape.Length - 3], height = shape[shape.Length - 2], width = shape[shape.Length - 1];");
+                sb.AppendLine("        for (int image = 0; image < target.Length / (classes * height * width); image++)");
+                sb.AppendLine("        {");
+                sb.AppendLine("            int first = rng.Next(classes), step = 1 + 2 * rng.Next(2);");
+                sb.AppendLine("            for (int y = 0; y < height; y++)");
+                sb.AppendLine("                for (int x = 0; x < width; x++)");
+                sb.AppendLine("                    target[((image * classes + (first + step * (y * 2 / height * 2 + x * 2 / width)) % classes) * height + y) * width + x] = 1;");
+                sb.AppendLine("        }");
+                sb.AppendLine("        return target;");
+                sb.AppendLine("    }");
+            }
+
             if (model.ClassName == "FastText")
             {
                 // FastText's head is a categorical softmax classifier. Generate one legal class
