@@ -13358,7 +13358,8 @@ public static partial class LayerHelper<T>
             outputChannels: convolutionFilters,
             kernelSize: convolutionKernelSize,
             padding: 0,
-            activation: new ReLUActivation<T>());
+            activation: new ReLUActivation<T>(),
+            initializationStrategy: new Initialization.TorchDefaultInitializationStrategy<T>());
 
         if (dropout > 0)
         {
@@ -13397,15 +13398,18 @@ public static partial class LayerHelper<T>
 
         // === Component 4: Autoregressive (highway) component (Sec. 3.6) ===
         // A linear map from each series' last autoregressive-window values to its horizon, shared across series.
+        // Like the convolution and the output, it starts from the defaults of nn.Conv2d and nn.Linear, as the reference does.
         yield return new DenseLayer<T>(
             outputSize: forecastHorizon,
-            activationFunction: null);
+            activationFunction: null,
+            initializationStrategy: new Initialization.TorchDefaultInitializationStrategy<T>());
 
         // === Component 5: Output (Sec. 3.5) ===
         // A linear map of [h_R, h_S of every phase] to the horizon of every series; the model adds the highway.
         yield return new DenseLayer<T>(
             outputSize: forecastHorizon * numFeatures,
-            activationFunction: null);
+            activationFunction: null,
+            initializationStrategy: new Initialization.TorchDefaultInitializationStrategy<T>());
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this

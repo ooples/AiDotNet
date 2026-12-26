@@ -167,10 +167,9 @@ public class LSTNetOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the number of skip recurrent layers.
     /// </summary>
-    /// <value>The number of skip recurrent layers, defaulting to 1.</value>
+    /// <value>The number of skip recurrent layers. LSTNet has one; any other value is refused.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> How many layers of skip-RNN to use. One layer is usually
-    /// sufficient for most applications.
+    /// <para><b>For Beginners:</b> The published network has exactly one skip layer.
     /// </para>
     /// </remarks>
     public int SkipRecurrentLayers { get; set; } = 1;
