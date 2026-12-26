@@ -50,6 +50,57 @@ def ebm(seed, classes):
     return ExplainableBoostingClassifier(random_state=seed, n_jobs=1, interactions=0 if classes > 2 else "3x")
 
 
+class PaperDart:
+    """Algorithm 1 of the DART paper (Rashmi and Gilad-Bachrach 2015) around LightGBM's trees.
+
+    Every earlier tree is dropped with probability RATE, and a random one if none was. With k trees dropped the new tree is
+    scaled by 1 / (k + 1) and the dropped ones by k / (k + 1). As in LightGBM's own DART, the start (the class priors)
+    belongs to the first tree.
+    """
+    ROUNDS, RATE = 100, 0.1
+
+    def __init__(self, seed):
+        self.random = np.random.default_rng(seed)
+
+    def fit(self, X, y):
+        self.classes_, y = np.unique(y, return_inverse=True)
+        k = len(self.classes_)
+        task = {"objective": "multiclass", "num_class": k} if k > 2 else {"objective": "binary"}
+        settings = {**task, "learning_rate": 1.0, "max_depth": 3, "num_leaves": 8, "min_data_in_leaf": 1,
+                    "boost_from_average": False, "verbose": -1, "num_threads": 2}
+        share = np.bincount(y) / len(y)
+        self.start = np.log(share) if k > 2 else np.log(share[1] / share[0])
+        self.trees, outputs, self.weights = [], [], np.zeros(0)
+        for _ in range(self.ROUNDS):
+            dropped = self.random.random(len(outputs)) < self.RATE
+            if outputs and not dropped.any():
+                dropped[self.random.integers(len(outputs))] = True
+            shape = (len(y), k) if k > 2 else (len(y),)
+            score = np.zeros(shape)
+            for output, weight, out in zip(outputs, self.weights, dropped):
+                if not out:
+                    score = score + weight * output
+            if not outputs:
+                score = score + self.start
+            rows = lgb.Dataset(X, y, init_score=score.ravel(order="F"))
+            tree = lgb.train(settings, rows, num_boost_round=1)
+            output = tree.predict(X, raw_score=True) + (0.0 if outputs else self.start)
+            count = int(dropped.sum())
+            self.weights = np.append(np.where(dropped, self.weights * count / (count + 1), self.weights), 1 / (count + 1))
+            self.trees.append(tree)
+            outputs.append(output)
+        return self
+
+    def predict_proba(self, X):
+        score = sum(w * (t.predict(X, raw_score=True) + (self.start if i == 0 else 0.0))
+                    for i, (t, w) in enumerate(zip(self.trees, self.weights)))
+        if score.ndim == 1:
+            p = 1 / (1 + np.exp(-score))
+            return np.column_stack([1 - p, p])
+        e = np.exp(score - score.max(1, keepdims=True))
+        return e / e.sum(1, keepdims=True)
+
+
 # name: (number of seeds, model from seed and number of classes). 1 seed: nothing in the model is random.
 MODELS = {
     "RandomForestClassifier": (40, lambda s, k: RF(random_state=s)),
@@ -62,10 +113,7 @@ MODELS = {
     "BalancedBaggingClassifier": (40, lambda s, k: BalancedBaggingClassifier(random_state=s)),
     "BalancedRandomForestClassifier": (40, lambda s, k: BalancedRandomForestClassifier(random_state=s)),
     "EasyEnsembleClassifier": (20, lambda s, k: EasyEnsembleClassifier(random_state=s)),
-    # LightGBM's DART with the drops and tree sizes of DARTClassifier's defaults.
-    "DARTClassifier": (40, lambda s, k: lgb.LGBMClassifier(
-        boosting_type="dart", n_estimators=100, learning_rate=0.1, drop_rate=0.1, skip_drop=0.0, max_depth=3,
-        num_leaves=8, min_child_samples=1, random_state=s, drop_seed=s, verbose=-1, n_jobs=2)),
+    "DARTClassifier": (40, lambda s, k: PaperDart(s)),
     "NGBoostClassifier": (15, ngboost),
     "ExplainableBoostingClassifier": (15, ebm),
     "SupportVectorClassifier": (1, lambda s, k: SVC()),
