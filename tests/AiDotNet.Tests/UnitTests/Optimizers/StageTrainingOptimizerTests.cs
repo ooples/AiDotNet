@@ -118,6 +118,30 @@ public class StageTrainingOptimizerTests
     }
 
     [Fact]
+    public void ARefusedSetting_LeavesTheStagesTrainingAsItWas()
+    {
+        float[] Weights(bool refuse)
+        {
+            using var network = Create("Pheme");
+            var options = (AiDotNet.TextToSpeech.CodecBased.PhemeOptions)network.GetOptions();
+            network.SetTrainingMode(true);
+            Train(Fixture("Pheme"), network, steps: 3);
+            if (refuse)
+            {
+                double rate = options.LearningRate;
+                options.LearningRate = -1;
+                Assert.ThrowsAny<Exception>(() => network.ResolveTrainingOptimizer());
+                options.LearningRate = rate;
+            }
+
+            Train(Fixture("Pheme"), network, steps: 3);
+            return network.GetParameterChunks().SelectMany(chunk => chunk.ToArray()).ToArray();
+        }
+
+        Assert.Equal(Weights(refuse: false), Weights(refuse: true));
+    }
+
+    [Fact]
     public void ResettingTheOptimizerState_ReachesTheStagesOptimizer()
     {
         using var network = Create("Pheme");

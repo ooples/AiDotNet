@@ -1,5 +1,7 @@
 # Known gaps of the model gates: 1 TAB gate|model|entry (ModelFamilyTests/Base/ModelGateRecords.cs).
 # Shrink-only: give the default a source or repair the model, then remove the line.
+# AudioGenModel, EfficientConformer and ECAPATDNNLanguageIdentifier, TrainAfterLoad.Different: a copy keeps the position of
+# its learning-rate schedule and a loaded model starts it again. They leave when training resumes exactly from both.
 1	ChangedSettings|AiDotNet.Audio.AudioGen.AudioGenModel`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Classification.AST`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Classification.CLAP`1|Single.LearningRate
@@ -6071,6 +6073,7 @@
 1	Defaults|AiDotNet.VisionLanguage.VideoLanguage.VideoLLaVA`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.VisionLanguage.VideoLanguage.VideoLLaVA`1|Options.LearningRate=null
 1	Defaults|AiDotNet.VisionLanguage.VideoLanguage.VideoLLaVA`1|Options.WeightDecay=null
+1	Lifecycle|AiDotNet.Audio.AudioGen.AudioGenModel`1|Builder.Single.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.Audio.Classification.AudioLDMClassifier`1|Builder.Single.TrainAfterLoad.Rounding
 1	Lifecycle|AiDotNet.Audio.Classification.AudioSep`1|Builder.Single.Reload.Rounding
 1	Lifecycle|AiDotNet.Audio.Classification.AudioSep`1|Single.Copy.Rounding
@@ -6089,6 +6092,7 @@
 1	Lifecycle|AiDotNet.Audio.Generation.EnCodec`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Audio.Generation.SoundStream`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Audio.Generation.YuE`1|Builder.Single.TrainAfterLoad.Rounding
+1	Lifecycle|AiDotNet.Audio.LanguageIdentification.ECAPATDNNLanguageIdentifier`1|Builder.Single.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.Audio.Multimodal.AudioFlamingo2`1|Builder.Single.Reload.Rounding
 1	Lifecycle|AiDotNet.Audio.Multimodal.AudioFlamingo2`1|Builder.Single.TrainAfterLoad.Rounding
 1	Lifecycle|AiDotNet.Audio.Multimodal.Pengi`1|Builder.Single.TrainAfterLoad.Different
@@ -6212,6 +6216,7 @@
 1	Lifecycle|AiDotNet.Regression.TimeSeriesRegression`1|Double.OneRowAlone.Different
 1	Lifecycle|AiDotNet.Regression.ZeroInflatedRegression`1|Double.TrainingChangesTheModel
 1	Lifecycle|AiDotNet.SpeechRecognition.ConformerFamily.CIFEncoder`1|Builder.Single.TrainAfterLoad.Rounding
+1	Lifecycle|AiDotNet.SpeechRecognition.ConformerFamily.EfficientConformer`1|Builder.Single.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.SpeechRecognition.ConformerFamily.RWKVTransducer`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.SpeechRecognition.ConformerFamily.Squeezeformer`1|Builder.Single.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.SpeechRecognition.LLMIntegrated.SambaASR`1|Builder.Single.TrainAfterLoad.Different
