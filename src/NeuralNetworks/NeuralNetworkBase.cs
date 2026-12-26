@@ -37,7 +37,7 @@ namespace AiDotNet.NeuralNetworks;
 /// This class provides the foundation for building different types of neural networks.
 /// </para>
 /// </remarks>
-public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNetworkModel<T>, IInterpretableModel<T>, IInputGradientComputable<T>, IConfigurableModel<T>, IModelShape, IDisposable,
+public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNetworkModel<T>, IInterpretableModel<T>, IInputGradientComputable<T>, IConfigurableModel<T>, IModelShape, IDisposable, AiDotNet.Models.IConfiguredStepOptimizer,
     IStreamingModelSerializer,
     IParameterizable<T, Tensor<T>, Tensor<T>>, IFeatureAware, IGradientComputable<T, Tensor<T>, Tensor<T>>,
     IOwnTrainingSetup<T>, ISupportsLossFunction<T>, AiDotNet.Models.Parameters.IParameterManifestProvider,
@@ -24137,6 +24137,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _baseTrainOptimizer;
 
+    string? AiDotNet.Models.IConfiguredStepOptimizer.ConfiguredOptimizerField
+        => _baseTrainOptimizerExplicitlyConfigured ? nameof(_baseTrainOptimizer) : null;
+
     /// <summary>
     /// The rate the persistent optimizer was created with, by the learning-rate overload or from
     /// <see cref="DefaultBaseOptimizerLearningRate"/>. Null for a default at Adam's own rate and for an optimizer that was given.
@@ -26577,10 +26580,28 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             validatedCopy._chainValidatedFromTrace = true;
         }
 
-        if (copy is NeuralNetworkBase<T> maskedCopy)
-            GiveCopyItsOwnMaskedOptimizers(maskedCopy);
+        if (copy is NeuralNetworkBase<T> trainable)
+        {
+            GiveCopyTheConfiguredOptimizer(trainable);
+            GiveCopyItsOwnMaskedOptimizers(trainable);
+        }
 
         return copy;
+    }
+
+    // An optimizer configured for the base training step may be held by no field of the model's own, so the constructor that
+    // built the copy could not be given it and configured its default instead.
+    private void GiveCopyTheConfiguredOptimizer(NeuralNetworkBase<T> copy)
+    {
+        if (ReferenceEquals(copy, this) || !_baseTrainOptimizerExplicitlyConfigured || _baseTrainOptimizer is not { } configured) return;
+        // Held by a field of the model's own as well: the constructor was given it, and the copy has one of its own already.
+        if (copy._baseTrainOptimizerExplicitlyConfigured && !IsSameInstance(copy._baseTrainOptimizer, configured)
+            && GetOwnedOptimizerPlan(GetType()).Optimizers.Any(field =>
+                field.DeclaringType != typeof(NeuralNetworkBase<T>) && ReferenceEquals(field.GetValue(this), configured)))
+            return;
+
+        copy.SetBaseTrainOptimizer(
+            (IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>)AiDotNet.Models.CloneEngine.RebuildOptimizer(configured, copy));
     }
 
     /// <summary>
