@@ -291,7 +291,7 @@ public class StreamingOptimizerParityTests
     [Fact] public void Lars_TracksFp64()
     {
         const double momentum = 0.9, wd = 1e-4, trust = 0.001, eps = 1e-8;
-        var opt = new StreamingLars8Bit<double>(Lr, momentum, wd, trust, eps, false);
+        var opt = new StreamingLars8Bit<double>(Lr, momentum, wd, trust, eps, false, excludeBias: false);
         var sp = new Tensor<double>(new[] { N }); var rp = InitParams(); var vel = new double[N];
         for (int i = 0; i < N; i++) sp[i] = rp[i];
         for (int step = 1; step <= Steps; step++)
