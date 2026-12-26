@@ -43,6 +43,29 @@ public class ClassifierSeedMeansTests
         return cases;
     }
 
+    private static readonly string[] WineAndNoisy =
+    {
+        "RandomForestClassifier", "ExtraTreesClassifier", "GradientBoostingClassifier",
+        "HistGradientBoostingClassifier", "DecisionTreeClassifier", "AdaBoostClassifier", "BaggingClassifier",
+        "BalancedBaggingClassifier", "BalancedRandomForestClassifier", "DARTClassifier", "SupportVectorClassifier",
+        "NuSupportVectorClassifier", "LinearSupportVectorClassifier", "RidgeClassifier", "LogisticRegression",
+        "PerceptronClassifier", "SGDClassifier", "OneVsRestClassifier", "OneVsOneClassifier", "VotingClassifier",
+        "SelfTrainingClassifier",
+    };
+
+    // ngboost's own fit diverges on wine. Explainable boosting takes two classes only, and the calibrated classifier does not
+    // match its reference on wine yet.
+    private static readonly string[] NoisyOnly = { "NGBoostClassifier", "ExplainableBoostingClassifier", "CalibratedClassifier" };
+
+    // The cases come from the file, so one that is missing there would go unnoticed.
+    [Fact]
+    public void TheFixture_HoldsEveryExpectedCase()
+    {
+        var expected = WineAndNoisy.SelectMany(name => new[] { $"{name}/wine", $"{name}/noisy" }).Concat(NoisyOnly.Select(name => $"{name}/noisy"));
+        var found = Fixture.Value["cases"]!.Select(item => $"{(string)item["model"]!}/{(string)item["data"]!}");
+        Assert.Equal(expected.OrderBy(name => name, StringComparer.Ordinal), found.OrderBy(name => name, StringComparer.Ordinal));
+    }
+
     [Theory(Timeout = 900000)]
     [MemberData(nameof(Cases))]
     public async Task Default_MatchesTheReference(string name, string data)
