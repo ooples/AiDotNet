@@ -46,7 +46,9 @@ internal static class ModelLifecycleGate
 
     private const string NoAnswers = "the model returned no values, so nothing can be compared";
 
-    private static readonly string[] FallbackWarnings = { "JIT fallback for ", "JIT disabled for ", "Program tier disabled for " };
+    private static readonly string[] FallbackWarnings = { "JIT fallback for ", "JIT disabled for ", ProgramTierDisabled };
+    private const string ProgramTierDisabled = "Program tier disabled for ";
+    private const string PredictsUncompiled = "Predictions run uncompiled";
 
     // How CompiledNeuralPredictor reports a model that chooses its next step while predicting, which no plan can repeat.
     private const string UncompiledOnPurpose = "runs uncompiled on purpose";
@@ -114,7 +116,10 @@ internal static class ModelLifecycleGate
         if (LoadOnly)
         {
             run.CompareWithSavedAnswers<T>(path =>
-                Values<T, TOutput>(AiModelResult<T, TInput, TOutput>.LoadModel(path, _ => create()).Predict(probe)));
+            {
+                using var loaded = AiModelResult<T, TInput, TOutput>.LoadModel(path, _ => create());
+                return Values<T, TOutput>(loaded.Predict(probe));
+            });
             run.Enforce();
             return;
         }
@@ -123,23 +128,24 @@ internal static class ModelLifecycleGate
         var answers = Array.Empty<double>();
         byte[]? untrained = null;
         double[]? startWeights = null;
+        using var configured = create();
         await run.AttemptAsync("Train", async () =>
         {
             startWeights = Weights(first);
             try { untrained = first.Serialize(); }
             catch (InvalidOperationException) { /* A model without a state yet refuses to be saved. */ }
 
-            result = await new AiModelBuilder<T, TInput, TOutput>().ConfigureDataLoader(loader).ConfigureModel(create()).BuildAsync();
+            result = await new AiModelBuilder<T, TInput, TOutput>().ConfigureDataLoader(loader).ConfigureModel(configured).BuildAsync();
             answers = Values<T, TOutput>(result.Predict(probe));
             return answers.Length == 0 ? NoAnswers : null;
         });
-        if (result is null || run.HasFailed)
+        using var trained = result;
+        if (trained is null || run.HasFailed)
         {
             run.Enforce();
             return;
         }
 
-        var trained = result;
         run.Attempt("TrainingChangesTheModel", () =>
         {
             if (trained.Model is not { } model) return "the result holds no model";
@@ -152,7 +158,7 @@ internal static class ModelLifecycleGate
         run.Attempt("Reload", () => run.InSavedFile(path =>
         {
             trained.SaveModel(path);
-            var loaded = AiModelResult<T, TInput, TOutput>.LoadModel(path, _ => create());
+            using var loaded = AiModelResult<T, TInput, TOutput>.LoadModel(path, _ => create());
             return run.Difference<T>(answers, Values<T, TOutput>(loaded.Predict(probe)), 0);
         }));
         run.Attempt("SavingLeavesTheModelAlone", () => run.Difference<T>(answers, Values<T, TOutput>(trained.Predict(probe)), 0));
@@ -177,7 +183,8 @@ internal static class ModelLifecycleGate
                     trained.SaveModel(path);
                     using var copy = model.DeepCopy();
                     int? copied = OptionsOf(copy)?.Seed;
-                    int? loaded = OptionsOf(AiModelResult<T, TInput, TOutput>.LoadModel(path, _ => create()).Model)?.Seed;
+                    using var reloaded = AiModelResult<T, TInput, TOutput>.LoadModel(path, _ => create());
+                    int? loaded = OptionsOf(reloaded.Model)?.Seed;
                     return copied == seed && loaded == seed ? null
                         : $"the seed {seed} is {copied?.ToString() ?? "gone"} in a copy and {loaded?.ToString() ?? "gone"} in a loaded model";
                 }
@@ -195,7 +202,7 @@ internal static class ModelLifecycleGate
                 // Without a seed every fit draws a new one, so two models trained again differ whatever was loaded.
                 // Whether a configured seed survives is the step above.
                 if (checkSeed && OptionsOf(start) is { Seed: null } unseeded) unseeded.Seed = seed;
-                var again = await new AiModelBuilder<T, TInput, TOutput>().ConfigureDataLoader(loader).ConfigureModel(start).BuildAsync();
+                using var again = await new AiModelBuilder<T, TInput, TOutput>().ConfigureDataLoader(loader).ConfigureModel(start).BuildAsync();
                 return Values<T, TOutput>(again.Predict(probe));
             }
 
@@ -203,9 +210,11 @@ internal static class ModelLifecycleGate
             try
             {
                 trained.SaveModel(path);
-                if (AiModelResult<T, TInput, TOutput>.LoadModel(path, _ => create()).Model is not { } loaded) return "the loaded result holds no model";
+                using var reloaded = AiModelResult<T, TInput, TOutput>.LoadModel(path, _ => create());
+                if (reloaded.Model is not { } loaded) return "the loaded result holds no model";
                 fromLoaded = await TrainAgain(loaded);
-                fromCopy = await TrainAgain(model.DeepCopy());
+                using var copy = model.DeepCopy();
+                fromCopy = await TrainAgain(copy);
             }
             finally { File.Delete(path); }
 
@@ -469,7 +478,7 @@ internal static class ModelLifecycleGate
     }
 
     /// <summary>Hears the warnings with which the compiled predictor announces that it answers uncompiled.</summary>
-    private sealed class FallbackListener : TraceListener
+    internal sealed class FallbackListener : TraceListener
     {
         private readonly string _model;
         private readonly StringBuilder _line = new();
@@ -514,6 +523,8 @@ internal static class ModelLifecycleGate
         {
             if (message is null || !message.Contains(_model)) return;
             if (!FallbackWarnings.Any(warning => message.Contains(warning + _model))) return;
+            // A program that failed leaves the answer to the other compiled plan, which reports for itself when it cannot.
+            if (message.Contains(ProgramTierDisabled) && !message.Contains(PredictsUncompiled)) return;
             lock (_gate)
             {
                 if (message.Contains(UncompiledOnPurpose)) OnPurpose ??= message;

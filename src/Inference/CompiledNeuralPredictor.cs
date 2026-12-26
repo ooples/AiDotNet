@@ -72,12 +72,13 @@ internal sealed class CompiledNeuralPredictor<T>
         internal T[]? TracedValues;
         internal volatile bool Confirmed;
 
-        // For a plan the reversed input could not check (the model refuses it): the positions at which an input that
-        // differed from the traced one was compared with the network. The plan may hold the traced value of any other.
+        // For a plan the reversed input could not check (the model refuses it): the positions at which one input that was
+        // compared with the network differed from the traced one. Positions compared in different inputs are not joined:
+        // the plan may hold a value that depends on several of them together.
         internal bool[]? CheckedPositions;
         internal bool ProbeRefused;
 
-        /// <summary>Whether <paramref name="input"/> differs from the traced input only where that was compared before.</summary>
+        /// <summary>Whether <paramref name="input"/> differs from the traced input only where one compared input did too.</summary>
         internal bool Covers(Tensor<T> input)
         {
             if (CheckedPositions is not { } seen || TracedValues is not { } traced || input.Length != traced.Length) return false;
@@ -88,20 +89,21 @@ internal sealed class CompiledNeuralPredictor<T>
         }
 
         /// <summary>Records that the plan agreed with the network on <paramref name="input"/>.</summary>
-        /// <returns>Whether every position has now been compared.</returns>
+        /// <returns>Whether this input differs from the traced one at every position.</returns>
         internal bool MarkChecked(Tensor<T> input)
         {
             if (TracedValues is not { } traced || input.Length != traced.Length) return false;
-            var seen = CheckedPositions ??= new bool[traced.Length];
+            var differs = new bool[traced.Length];
             var current = input.Contiguous().AsSpan();
-            bool all = true;
+            int count = 0;
             for (int i = 0; i < traced.Length; i++)
             {
-                seen[i] |= !EqualityComparer<T>.Default.Equals(traced[i], current[i]);
-                all &= seen[i];
+                differs[i] = !EqualityComparer<T>.Default.Equals(traced[i], current[i]);
+                if (differs[i]) count++;
             }
 
-            return all;
+            if (CheckedPositions is null || count > CheckedPositions.Count(position => position)) CheckedPositions = differs;
+            return count == traced.Length;
         }
     }
 

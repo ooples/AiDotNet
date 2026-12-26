@@ -225,6 +225,7 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
     private static bool IsNumber(ExpressionSyntax value) => value switch
     {
         LiteralExpressionSyntax literal => literal.IsKind(SyntaxKind.NumericLiteralExpression),
+        ParenthesizedExpressionSyntax parentheses => IsNumber(parentheses.Expression),
         PrefixUnaryExpressionSyntax unary => IsNumber(unary.Operand),
         CastExpressionSyntax cast => IsNumber(cast.Expression),
         BinaryExpressionSyntax binary => IsNumber(binary.Left) && IsNumber(binary.Right),
