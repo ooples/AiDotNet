@@ -389,39 +389,42 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         if (Network.ReadsRawValues) KeepSeriesAsIs();
         else values = RemoveFittedTrend(values);
 
-        var windows = Windows(values, 0);
         if (!Network.ReadsRawValues && !Network.ScalesWindows)
         {
             if (LearnsChanges)
             {
                 // The usual size of a change. Its mean stays in: a change of nothing has to stay nothing.
-                var (mean, deviation) = TimeSeriesEngineOps<T>.PopulationMeanStd(windows.ToVector());
+                var (mean, deviation) = TimeSeriesEngineOps<double>.PopulationMeanStd(Changes(values, 0).ToVector());
                 _deviation = Math.Sqrt(mean * mean + deviation * deviation);
             }
             else
             {
-                (_mean, _deviation) = TimeSeriesEngineOps<T>.PopulationMeanStd(ArimaEstimation.ToVector<T>(values));
+                (_mean, _deviation) = TimeSeriesEngineOps<double>.PopulationMeanStd(new Vector<double>(values));
             }
 
             if (!(_deviation >= 1e-12)) _deviation = 1.0;
         }
 
-        return Scale(windows);
+        return Windows(values, 0);
     }
 
-    // Every window from `first` on, less the last value of its history when the network learns changes.
+    // Every window from `first` on as the network reads it. Rounded to T only once the level is out and the values are scaled.
     private Tensor<T> Windows(double[] values, int first)
+        => LearnsChanges
+            ? Engine.TensorDivideScalar(Changes(values, first), _deviation).Cast<T>()
+            : Engine.TensorUnfold(
+                Tensor<T>.FromVector(TimeSeriesEngineOps<T>.StandardizeInDouble(values.AsSpan(first).ToArray(), _mean, _deviation)),
+                0, Lookback + Horizon, 1);
+
+    // Every window from `first` on, less the last value of its history.
+    private Tensor<double> Changes(double[] values, int first)
     {
         int lookback = Lookback, length = lookback + Horizon;
-        var windows = Engine.TensorUnfold(
-            Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(values.AsSpan(first).ToArray())), 0, length, 1);
-        if (!LearnsChanges) return windows;
-
-        double[] observed = LastObserved(values);
+        var windows = Engine.TensorUnfold(Tensor<double>.FromVector(new Vector<double>(values.AsSpan(first).ToArray())), 0, length, 1);
         int count = windows.Shape[0];
-        double[] last = observed.AsSpan(first + lookback - 1, count).ToArray();
+        double[] last = LastObserved(values).AsSpan(first + lookback - 1, count).ToArray();
         return Engine.TensorSubtract(windows, Engine.TensorTile(
-            Engine.Reshape(Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(last)), new[] { count, 1 }), new[] { 1, length }));
+            Engine.Reshape(Tensor<double>.FromVector(new Vector<double>(last)), new[] { count, 1 }), new[] { 1, length }));
     }
 
     // The last value known at each time; a missing one is passed over.
@@ -442,7 +445,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
 
         double[] values = ArimaEstimation.ToDoubles(series);
         for (int t = 0; t < values.Length; t++) values[t] -= TrendOffsetAt(t);
-        var windows = Scale(Windows(values, first));
+        var windows = Windows(values, first);
         var known = CovariateCount > 0 && covariates is not null ? new KnownCovariates(Standardized(covariates), 0) : Trained;
         var input = Input(
             Engine.TensorSlice(windows, new[] { 0, 0 }, new[] { count, lookback }), lookback, horizon, known, (b, t) => first + b + t);
@@ -472,13 +475,14 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
 
     private Matrix<T> Standardized(Matrix<T> covariates)
     {
-        var values = Tensor<T>.FromMatrix(covariates);
+        // In double, like the series: a mean rounded to T would shift every value.
+        var values = Tensor<T>.FromMatrix(covariates).Cast<double>();
         int count = covariates.Columns;
-        var means = Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(_covariateMeans));
-        var deviations = Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(_covariateDeviations));
+        var means = Tensor<double>.FromVector(new Vector<double>(_covariateMeans));
+        var deviations = Tensor<double>.FromVector(new Vector<double>(_covariateDeviations));
         return Engine.TensorDivide(
             Engine.TensorSubtract(values, Engine.TensorTile(Engine.Reshape(means, new[] { 1, count }), new[] { covariates.Rows, 1 })),
-            Engine.TensorTile(Engine.Reshape(deviations, new[] { 1, count }), new[] { covariates.Rows, 1 })).ToMatrix();
+            Engine.TensorTile(Engine.Reshape(deviations, new[] { 1, count }), new[] { covariates.Rows, 1 })).Cast<T>().ToMatrix();
     }
 
     private KnownCovariates Trained => new(_covariates, 0);
@@ -548,12 +552,6 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         return Engine.TensorConcatenate(columns.ToArray(), 2);
     }
 
-    private Tensor<T> Scale(Tensor<T> values)
-        => Engine.TensorDivideScalar(Engine.TensorSubtractScalar(values, NumOps.FromDouble(_mean)), NumOps.FromDouble(_deviation));
-
-    private Tensor<T> Unscale(Tensor<T> values)
-        => Engine.TensorAddScalar(Engine.TensorMultiplyScalar(values, NumOps.FromDouble(_deviation)), NumOps.FromDouble(_mean));
-
     /// <summary>
     /// The forecasts after several histories, <c>[histories, horizon, outputs]</c> in the units of the series. History b is
     /// <c>values[firsts[b] .. ends[b])</c>; one shorter than the input length is filled on the left with its first value,
@@ -567,14 +565,16 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         bool samples = Network.SamplesFutures;
         int lookback = Lookback, horizon = samples && steps is int wanted ? wanted : Horizon;
         bool marksMissing = Network.ReadsMissingValues;
-        var source = Tensor<T>.FromVector(values);
+        // Only the values the windows read: a long history is asked for its last window again and again.
+        int from = Enumerable.Range(0, ends.Length).Select(i => Math.Max(firsts[i], ends[i] - lookback)).DefaultIfEmpty(0).Min();
+        int until = ends.DefaultIfEmpty(0).Max();
+        double[] source = until > from ? ArimaEstimation.ToDoubles(values.GetSubVector(from, until - from)) : Array.Empty<double>();
         double[] numbersGiven = LearnsChanges ? ArimaEstimation.ToDoubles(values) : Array.Empty<double>();
         var result = new double[ends.Length][][];
         for (int start = 0; start < ends.Length; start += WindowsPerBatch)
         {
             int count = Math.Min(WindowsPerBatch, ends.Length - start);
-            var positions = new int[count * lookback];
-            var removed = new double[count * lookback];
+            var observed = new double[count * lookback];
             var lastValues = new double[count];
             for (int b = 0; b < count; b++)
             {
@@ -592,17 +592,16 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
                 for (int t = 0; t < lookback; t++)
                 {
                     int index = Math.Max(first, end - lookback + t);
-                    positions[b * lookback + t] = index;
-                    removed[b * lookback + t] = marksMissing && end - lookback + t < first
+                    observed[b * lookback + t] = marksMissing && end - lookback + t < first
                         ? double.NaN
-                        : TrendOffsetAt(times[start + b] - (end - index)) + lastValues[b];
+                        : source[index - from] - TrendOffsetAt(times[start + b] - (end - index)) - lastValues[b];
                 }
             }
 
-            var gathered = Engine.TensorIndexSelect(source, new Tensor<int>(new[] { positions.Length }, new Vector<int>(positions)), 0);
-            var window = Scale(Engine.TensorSubtract(gathered, Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(removed))));
+            var window = Tensor<T>.FromVector(
+                TimeSeriesEngineOps<T>.StandardizeInDouble(observed, _mean, _deviation), new[] { count, lookback });
             int offset = start;
-            var input = Input(Engine.Reshape(window, new[] { count, lookback }), lookback, horizon, known, (b, t) =>
+            var input = Input(window, lookback, horizon, known, (b, t) =>
             {
                 int end = ends[offset + b];
                 int position = t < lookback ? Math.Max(firsts[offset + b], end - lookback + t) : end + t - lookback;
@@ -615,7 +614,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
             if (outputs == 0 || forecast.Length != count * horizon * outputs || levels is not null && outputs != levels.Length)
                 throw new InvalidOperationException(
                     $"{Network.GetType().Name} forecast {forecast.Length} values for {count} windows of {horizon} steps.");
-            double[] numbers = ArimaEstimation.ToDoubles(Unscale(Engine.Reshape(forecast, new[] { forecast.Length })).ToVector());
+            double[] numbers = TimeSeriesEngineOps<T>.DestandardizeInDouble(forecast.Contiguous().ToVector(), _deviation, _mean);
             for (int b = 0; b < count; b++)
             {
                 var forecasts = new double[horizon][];
@@ -683,7 +682,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
             double[] next = Array.ConvertAll(
                 ForecastAfter(extended, new[] { 0 }, new[] { extended.Length }, new[] { end + forecast.Count }, null, known)[0], Point);
             forecast.AddRange(next);
-            extended = Vector<T>.Concatenate(extended, ArimaEstimation.ToVector<T>(next));
+            extended = Vector<T>.Concatenate(extended, Rounded(next));
         }
 
         return forecast.Take(steps).ToArray();

@@ -103,7 +103,8 @@ namespace AiDotNet.PhysicsInformed.ScientificML
             IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
             LagrangianNeuralNetworkOptions? options = null)
             : base(architecture ?? throw new ArgumentNullException(nameof(architecture)),
-                NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), 1.0)
+                NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType),
+                (options ??= new LagrangianNeuralNetworkOptions()).MaxGradNorm)
         {
             _options = options ?? new LagrangianNeuralNetworkOptions();
             Options = _options;

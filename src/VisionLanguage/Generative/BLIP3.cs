@@ -258,7 +258,8 @@ public partial class BLIP3<T> : VisionLanguageModelBase<T>, IGenerativeVisionLan
                 _options.NumVisionLayers + _options.NumQFormerLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "BLIP3";
-        m.AdditionalInfo["GenerativeType"] = _options.ArchitectureType.ToString();
+        m.AdditionalInfo["GenerativeType"] = ReportedArchitectureType(
+            AiDotNet.VisionLanguage.Encoders.GenerativeArchitectureType.QFormerBridge, _options.ArchitectureType);
         return m;
     }
 

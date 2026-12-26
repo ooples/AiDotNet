@@ -225,6 +225,7 @@ public partial class MultiFidelityPINN<T> : PhysicsInformedNeuralNetwork<T>
         : base(architecture, pdeSpecification, boundaryConditions, initialCondition, optimizer,
                new PhysicsInformedNeuralNetworkOptions
                {
+                   MaxGradNorm = options.MaxGradNorm,
                    NumCollocationPoints = options.NumCollocationPoints,
                    PdeWeight = options.PdeWeight,
                    BoundaryWeight = options.BoundaryWeight,
@@ -260,18 +261,17 @@ public partial class MultiFidelityPINN<T> : PhysicsInformedNeuralNetwork<T>
         {
             // Create default low-fidelity network with smaller architecture
             var lfArchitecture = CreateLowFidelityArchitecture(architecture, pdeSpecification);
+            var lowFidelityOptions = new PhysicsInformedNeuralNetworkOptions
+            {
+                MaxGradNorm = options.MaxGradNorm,
+                NumCollocationPoints = options.NumCollocationPoints / 2, // Fewer for LF
+                PdeWeight = 0.0,  // NN_L is a fit to the low-fidelity data (Meng and Karniadakis 2020, Sec. 2.2)
+                BoundaryWeight = options.BoundaryWeight,
+                Seed = options.Seed.HasValue ? unchecked(options.Seed.Value + 1) : null,
+            };
+            lowFidelityOptions.CopyMaxGradNormOriginFrom(options);
             _lowFidelityNetwork = new PhysicsInformedNeuralNetwork<T>(
-                lfArchitecture,
-                pdeSpecification,
-                boundaryConditions,
-                initialCondition,
-                options: new PhysicsInformedNeuralNetworkOptions
-                {
-                    NumCollocationPoints = options.NumCollocationPoints / 2, // Fewer for LF
-                    PdeWeight = 0.0,  // NN_L is a fit to the low-fidelity data (Meng and Karniadakis 2020, Sec. 2.2)
-                    BoundaryWeight = options.BoundaryWeight,
-                    Seed = options.Seed.HasValue ? unchecked(options.Seed.Value + 1) : null,
-                });
+                lfArchitecture, pdeSpecification, boundaryConditions, initialCondition, options: lowFidelityOptions);
             ResolveLayerChainShapes(_lowFidelityNetwork.Layers, new[] { pdeSpecification.InputDimension });
         }
 

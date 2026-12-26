@@ -101,8 +101,8 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
     // Normalization statistics computed during training (zero-mean / unit-variance
     // of the training series). Applied to inputs before the network and inverted on
     // the network output so gradient flow stays well-scaled — mirrors NBEATSModel.
-    private T _normMean = MathHelper.GetNumericOperations<T>().Zero;
-    private T _normStd = MathHelper.GetNumericOperations<T>().One;
+    private double _normMean;
+    private double _normStd = 1.0;
 
     // The lookback and horizon the stacks were built for. The options object stays caller-owned and mutable, so
     // training, input preparation and output indexing read these construction-time values rather than the options:
@@ -225,7 +225,7 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
     /// when the series has no spread).
     /// </summary>
     /// <remarks>
-    /// Both are taken in double and rounded once: in Half the sum of squared deviations of 40 values near 200 passes
+    /// Both are taken and kept in double: in Half the sum of squared deviations of 40 values near 200 passes
     /// 65504, so the standard deviation was infinite and every standardized target 0.
     /// </remarks>
     /// <param name="y">The training series.</param>
@@ -233,8 +233,8 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
     {
         var (mean, variance) = TensorReductionHelper.MeanAndPopulationVarianceAsDouble(Engine, y.AsTensor());
         double std = Math.Sqrt(variance);
-        _normMean = NumOps.FromDouble(mean);
-        _normStd = std <= 1e-10 ? NumOps.One : NumOps.FromDouble(std);
+        _normMean = mean;
+        _normStd = std <= 1e-10 ? 1.0 : std;
     }
 
     /// <summary>
@@ -277,12 +277,7 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
 
         // Normalize the series to zero mean / unit variance for stable gradient flow.
         ComputeNormalizationStatistics(y);
-        T yMean = _normMean;
-        T yStd = _normStd;
-
-        var yNorm = new Vector<T>(y.Length);
-        for (int i = 0; i < y.Length; i++)
-            yNorm[i] = NumOps.Divide(NumOps.Subtract(y[i], yMean), yStd);
+        Vector<T> yNorm = Normalized(ArimaEstimation.ToDoubles(y));
 
         // Adam optimizer (Challu et al. 2023).
         var adamOptions = new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
@@ -469,7 +464,7 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
     public override Vector<T> Predict(Matrix<T> input)
     {
         // A one-column time index: the model's own forecasts (in-sample one-step, or past the training series).
-        if (TryForecastTimeIndex(input, _trainingSeries, _lookback, PredictSingle, out var forecasts))
+        if (TryForecastTimeIndexInDouble(input, _trainingSeries, _lookback, window => HorizonAfter(window)[0], out var forecasts))
         {
             return forecasts;
         }
@@ -499,13 +494,13 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
             // caller has open (whose tensors may still be live).
             using var chunkArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
             // Each row's own window
-            var windows = Tensor<T>.FromMatrix(input.GetSubMatrix(c0, 0, rows, lookback));
-            var normalized = Engine.TensorDivideScalar(Engine.TensorSubtractScalar(windows, _normMean), _normStd);
+            var windows = ArimaEstimation.ToDoubles(input.GetSubMatrix(c0, 0, rows, lookback).ToRowVector());
+            var normalized = new Tensor<T>(new[] { rows, lookback }, Normalized(windows));
             var outNorm = RunForwardBatched(normalized)
                 ?? throw new InvalidOperationException("N-HiTS has no stacks to run; the model was not initialized.");
             int horizon = _horizon;
             var firstStep = Engine.StridedGather(outNorm.Contiguous().ToVector(), 0, horizon);   // [rows, horizon] -> column 0
-            TimeSeriesEngineOps<T>.Destandardize(firstStep, _normStd, _normMean).AsSpan()
+            Rounded(Denormalized(firstStep)).AsSpan()
                 .CopyTo(predictions.AsWritableSpan().Slice(c0, rows));
         }
         return predictions;
@@ -544,7 +539,7 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
     // replaced with the training tail, so every step repeated one value whatever the history).
     private protected override int DirectForecastLookback => _lookback;
 
-    private protected override Vector<T> ForecastWindowDirect(Vector<T> window) => ForecastHorizon(window);
+    private protected override double[] ForecastWindowDirect(double[] window) => HorizonAfter(window);
 
     // Predict(lookback, horizon) is Forecast of the lookback: the direct horizon rather than one step at a time.
     private protected override bool LookbackPredictIsForecast => true;
@@ -569,13 +564,24 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
             window = TimeSeriesEngineOps<T>.Gather(input, sourceIndices);
         }
 
-        // Normalize with the training statistics, run the same batched forward Predict and training use (one row), and
-        // map back to the original scale.
-        var normalized = Engine.Reshape(Tensor<T>.FromVector(TimeSeriesEngineOps<T>.Standardize(window, _normMean, _normStd)), new[] { 1, lookback });
+        return Rounded(HorizonAfter(ArimaEstimation.ToDoubles(window)));
+    }
+
+    // The horizon after a window of LookbackWindow values: normalized with the training statistics, run through the same
+    // batched forward Predict and training use (one row), and mapped back to the original scale.
+    private double[] HorizonAfter(double[] window)
+    {
+        var normalized = Tensor<T>.FromVector(Normalized(window), new[] { 1, _lookback });
         var outNorm = RunForwardBatched(normalized)
             ?? throw new InvalidOperationException("N-HiTS has no stacks to run; the model was not initialized.");
-        return TimeSeriesEngineOps<T>.Destandardize(outNorm.Contiguous().ToVector(), _normStd, _normMean);
+        return Denormalized(outNorm.Contiguous().ToVector());
     }
+
+    private Vector<T> Normalized(double[] values)
+        => TimeSeriesEngineOps<T>.StandardizeInDouble(values, _normMean, _normStd);
+
+    private double[] Denormalized(Vector<T> values)
+        => TimeSeriesEngineOps<T>.DestandardizeInDouble(values, _normStd, _normMean);
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()

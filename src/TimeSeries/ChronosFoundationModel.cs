@@ -112,7 +112,7 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
 
         // A history ends where training ended, or runs past it when it is longer: the trend of its times comes
         // out before it is tokenised (Paths puts that of the forecast times back).
-        return ArimaEstimation.ToDoubles(WithoutTrend(history, EndOf(history.Length)));
+        return WithoutTrend(history, EndOf(history.Length));
     }
 
     // The sampled paths of the steps after a history, with the trend of their times put back.
@@ -128,9 +128,9 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
     }
 
     // The median path after a history that is already in the model's own terms, in the same terms.
-    private Vector<T> MedianSteps(Vector<T> detrended, int steps)
+    private double[] MedianSteps(double[] detrended, int steps)
     {
-        double[][] paths = _core.SamplePaths(ArimaEstimation.ToDoubles(detrended), steps, Sampler());
+        double[][] paths = _core.SamplePaths(detrended, steps, Sampler());
         var medians = new double[steps];
         for (int h = 0; h < steps; h++)
         {
@@ -138,7 +138,7 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
             medians[h] = ChronosT5<T>.Median(paths.Select(p => p[step]));
         }
 
-        return ArimaEstimation.ToVector<T>(medians);
+        return medians;
     }
 
     // Each forecast draws from a sampler seeded by Options.Seed, so the same call returns the same forecast.
@@ -169,7 +169,7 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
             forecast[h] = ChronosT5<T>.Median(paths.Select(p => p[step]));
         }
 
-        return ArimaEstimation.ToVector<T>(forecast);
+        return Rounded(forecast);
     }
 
     /// <summary>
@@ -199,7 +199,7 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
     /// </summary>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        if (TryForecastTimeIndex(input, _trainingSeries, _core.Settings.ContextLength, window => MedianSteps(window, 1)[0], out var forecasts,
+        if (TryForecastTimeIndexInDouble(input, _trainingSeries, _core.Settings.ContextLength, window => MedianSteps(window, 1)[0], out var forecasts,
                 MedianSteps, extendShortHistory: false))
             return forecasts;
         return TimeSeriesEngineOps<T>.PredictRows(input, PredictSingle);
