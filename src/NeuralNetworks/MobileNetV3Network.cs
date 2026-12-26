@@ -1,6 +1,5 @@
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
-using AiDotNet.Configuration;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -67,55 +66,61 @@ public partial class MobileNetV3Network<T> : ImageClassifierModelLayoutBase<T>
     /// <inheritdoc/>
     /// <remarks>An architecture may state the image it is configured for, height x width x channels (#2147).</remarks>
     protected override IReadOnlyCollection<int>? ArchitectureInputSizesFromOptions =>
-        new[] { _configuration.InputHeight * _configuration.InputWidth * _configuration.InputChannels };
+        new[] { _options.InputHeight * _options.InputWidth * _options.InputChannels };
 
     private readonly MobileNetV3Options _options;
 
     private readonly ILossFunction<T> _lossFunction;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
-    private readonly MobileNetV3Configuration _configuration;
-
-    /// <summary>
-    /// Gets the MobileNetV3 variant used by this network.
-    /// </summary>
-    public MobileNetV3Variant Variant => _configuration.Variant;
-
-    /// <summary>
-    /// Gets the number of output classes.
-    /// </summary>
-    public int NumClasses => _configuration.NumClasses;
 
     /// <summary>
     /// Initializes a new instance with default settings.
     /// </summary>
     public MobileNetV3Network()
-        : this(new NeuralNetworkArchitecture<T>(
-            inputType: Enums.InputType.ThreeDimensional,
-            taskType: Enums.NeuralNetworkTaskType.MultiClassClassification,
-            inputHeight: 224, inputWidth: 224, inputDepth: 3,
-            outputSize: 1000),
-            configuration: MobileNetV3Configuration.CreateLarge(1000))
+        : this(new MobileNetV3Options())
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="MobileNetV3Network{T}"/> class from options.
+    /// </summary>
+    public MobileNetV3Network(MobileNetV3Options options)
+        : this(
+            CreateArchitectureFromOptions(options ?? throw new ArgumentNullException(nameof(options))),
+            optimizer: null,
+            lossFunction: null,
+            options: options)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="MobileNetV3Network{T}"/> class from options and a loss function.
+    /// </summary>
+    public MobileNetV3Network(MobileNetV3Options options, ILossFunction<T> lossFunction)
+        : this(
+            CreateArchitectureFromOptions(options ?? throw new ArgumentNullException(nameof(options))),
+            optimizer: null,
+            lossFunction: lossFunction,
+            options: options)
     {
     }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MobileNetV3Network{T}"/> class.
     /// </summary>
-    /// <param name="architecture">The architecture defining the structure of the neural network.</param>
-    /// <param name="configuration">The MobileNetV3-specific configuration.</param>
-    /// <param name="optimizer">Optional optimizer for training (default: Adam).</param>
-    /// <param name="lossFunction">Optional loss function (default: based on task type).</param>
-    public MobileNetV3Network(NeuralNetworkArchitecture<T> architecture,
-        MobileNetV3Configuration configuration,
+    public MobileNetV3Network(
+        NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         MobileNetV3Options? options = null)
         : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new MobileNetV3Options()).MaxGradNorm)
     {
+        options.Validate();
+        if (options.Pretrained)
+            throw new NotSupportedException("Pretrained weights for MobileNetV3Network are not yet bundled. Leave Pretrained = false or load a checkpoint explicitly.");
+
         _options = options;
         Options = _options;
-        Guard.NotNull(configuration);
-        _configuration = configuration;
 
         ArchitectureValidator.ValidateInputType(
             architecture,
@@ -148,32 +153,25 @@ public partial class MobileNetV3Network<T> : ImageClassifierModelLayoutBase<T>
     /// Creates a MobileNetV3-Large network.
     /// </summary>
     public static MobileNetV3Network<T> MobileNetV3Large(int numClasses = 1000, int inputChannels = 3)
-    {
-        var config = new MobileNetV3Configuration(MobileNetV3Variant.Large, numClasses, inputChannels: inputChannels);
-        var architecture = CreateArchitectureFromConfig(config);
-        return new MobileNetV3Network<T>(architecture, config);
-    }
+        => new(new MobileNetV3Options { Variant = MobileNetV3Variant.Large, NumClasses = numClasses, InputChannels = inputChannels });
 
     /// <summary>
     /// Creates a MobileNetV3-Small network.
     /// </summary>
     public static MobileNetV3Network<T> MobileNetV3Small(int numClasses = 1000, int inputChannels = 3)
-    {
-        var config = new MobileNetV3Configuration(MobileNetV3Variant.Small, numClasses, inputChannels: inputChannels);
-        var architecture = CreateArchitectureFromConfig(config);
-        return new MobileNetV3Network<T>(architecture, config);
-    }
+        => new(new MobileNetV3Options { Variant = MobileNetV3Variant.Small, NumClasses = numClasses, InputChannels = inputChannels });
 
-    private static NeuralNetworkArchitecture<T> CreateArchitectureFromConfig(MobileNetV3Configuration config)
+    private static NeuralNetworkArchitecture<T> CreateArchitectureFromOptions(MobileNetV3Options options)
     {
+        options.Validate();
         return new NeuralNetworkArchitecture<T>(
             inputType: InputType.ThreeDimensional,
             taskType: NeuralNetworkTaskType.MultiClassClassification,
-            inputSize: config.InputChannels * config.InputHeight * config.InputWidth,
-            inputHeight: config.InputHeight,
-            inputWidth: config.InputWidth,
-            inputDepth: config.InputChannels,
-            outputSize: config.NumClasses,
+            inputSize: options.InputChannels * options.InputHeight * options.InputWidth,
+            inputHeight: options.InputHeight,
+            inputWidth: options.InputWidth,
+            inputDepth: options.InputChannels,
+            outputSize: options.NumClasses,
             layers: null
         );
     }
@@ -190,12 +188,32 @@ public partial class MobileNetV3Network<T> : ImageClassifierModelLayoutBase<T>
         else
         {
             // Use MobileNetV3-specific layer configuration
-            Layers.AddRange(LayerHelper<T>.CreateDefaultMobileNetV3Layers(_configuration));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultMobileNetV3Layers(_options));
         }
 
         // Set eval mode: BN with constant spatial input in training mode normalizes to zero
         // (variance=0), destroying information. Eval mode uses running stats which preserves input.
         SetAllLayersEvalMode();
+    }
+
+    /// <inheritdoc/>
+    public override void SetTrainingMode(bool isTrainingMode)
+    {
+        base.SetTrainingMode(isTrainingMode);
+        if (isTrainingMode && _options.FreezeBackbone && Layers.Count > 1)
+        {
+            for (int i = 0; i < Layers.Count - 1; i++)
+                Layers[i].SetTrainingMode(false);
+            Layers[^1].SetTrainingMode(true);
+        }
+    }
+
+    /// <inheritdoc/>
+    protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> parameters)
+    {
+        if (!_options.FreezeBackbone || Layers.Count == 0)
+            return parameters;
+        return Layers[^1] is LayerBase<T> head ? head.GetTrainableParameters() : parameters;
     }
 
     private void SetAllLayersEvalMode()
@@ -263,10 +281,10 @@ public partial class MobileNetV3Network<T> : ImageClassifierModelLayoutBase<T>
             AdditionalInfo = new Dictionary<string, object>
             {
                 { "NetworkType", "MobileNetV3Network" },
-                { "Variant", _configuration.Variant.ToString() },
-                { "WidthMultiplier", _configuration.Alpha },
-                { "NumClasses", _configuration.NumClasses },
-                { "InputShape", $"{_configuration.InputChannels}x{_configuration.InputHeight}x{_configuration.InputWidth}" },
+                { "Variant", _options.Variant.ToString() },
+                { "WidthMultiplier", _options.Alpha },
+                { "NumClasses", _options.NumClasses },
+                { "InputShape", $"{_options.InputChannels}x{_options.InputHeight}x{_options.InputWidth}" },
                 { "LayerCount", Layers.Count },
                 { "ParameterCount", GetParameterCount() }
             },

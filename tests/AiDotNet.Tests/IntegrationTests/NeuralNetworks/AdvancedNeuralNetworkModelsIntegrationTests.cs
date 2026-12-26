@@ -2997,8 +2997,8 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task VGGNetwork_Predict_ProducesOutput()
     {
-        // Arrange - VGG requires ThreeDimensional input and VGGConfiguration
-        var config = new VGGConfiguration(VGGVariant.VGG11, numClasses: 10, inputHeight: 32, inputWidth: 32, inputChannels: 3);
+        // Arrange - VGG requires ThreeDimensional input and VGGOptions
+        var options = new VGGOptions { Variant = VGGVariant.VGG11, NumClasses = 10, InputHeight = 32, InputWidth = 32, InputChannels = 3 };
         var architecture = new NeuralNetworkArchitecture<float>(
             InputType.ThreeDimensional,
             NeuralNetworkTaskType.MultiClassClassification,
@@ -3009,7 +3009,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
             inputDepth: 3,
             outputSize: 10);
 
-        var vgg = new VGGNetwork<float>(architecture, config);
+        var vgg = new VGGNetwork<float>(architecture, options: options);
 
         var imageInput = CreateRandomTensor([3, 32, 32]); // [channels, height, width]
 
@@ -3026,7 +3026,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
     public async Task VGGNetwork_GetParameterCount_ReturnsPositiveValue()
     {
         // Arrange
-        var config = new VGGConfiguration(VGGVariant.VGG11, numClasses: 10, inputHeight: 32, inputWidth: 32, inputChannels: 3);
+        var options = new VGGOptions { Variant = VGGVariant.VGG11, NumClasses = 10, InputHeight = 32, InputWidth = 32, InputChannels = 3 };
         var architecture = new NeuralNetworkArchitecture<float>(
             InputType.ThreeDimensional,
             NeuralNetworkTaskType.MultiClassClassification,
@@ -3037,7 +3037,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
             inputDepth: 3,
             outputSize: 10);
 
-        var vgg = new VGGNetwork<float>(architecture, config);
+        var vgg = new VGGNetwork<float>(architecture, options: options);
 
         // Act
         int parameterCount = (int)vgg.ParameterCount;
@@ -3050,8 +3050,8 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ResNetNetwork_Predict_ProducesOutput()
     {
-        // Arrange - ResNet requires ThreeDimensional input and ResNetConfiguration
-        var config = new ResNetConfiguration(ResNetVariant.ResNet18, numClasses: 10, inputHeight: 32, inputWidth: 32, inputChannels: 3);
+        // Arrange - ResNet requires ThreeDimensional input and ResNetOptions
+        var options = new ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 10, InputHeight = 32, InputWidth = 32, InputChannels = 3 };
         var architecture = new NeuralNetworkArchitecture<float>(
             InputType.ThreeDimensional,
             NeuralNetworkTaskType.MultiClassClassification,
@@ -3062,7 +3062,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
             inputDepth: 3,
             outputSize: 10);
 
-        var resnet = new ResNetNetwork<float>(architecture, config);
+        var resnet = new ResNetNetwork<float>(architecture, options: options);
 
         var imageInput = CreateRandomTensor([3, 32, 32]);
 
@@ -3079,7 +3079,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
     public async Task ResNetNetwork_GetParameterCount_ReturnsPositiveValue()
     {
         // Arrange
-        var config = new ResNetConfiguration(ResNetVariant.ResNet18, numClasses: 10, inputHeight: 32, inputWidth: 32, inputChannels: 3);
+        var options = new ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 10, InputHeight = 32, InputWidth = 32, InputChannels = 3 };
         var architecture = new NeuralNetworkArchitecture<float>(
             InputType.ThreeDimensional,
             NeuralNetworkTaskType.MultiClassClassification,
@@ -3090,7 +3090,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
             inputDepth: 3,
             outputSize: 10);
 
-        var resnet = new ResNetNetwork<float>(architecture, config);
+        var resnet = new ResNetNetwork<float>(architecture, options: options);
 
         // Act
         int parameterCount = (int)resnet.ParameterCount;
@@ -3103,8 +3103,8 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task DenseNetNetwork_Predict_ProducesOutput()
     {
-        // Arrange - DenseNet requires ThreeDimensional input and DenseNetConfiguration
-        var config = new DenseNetConfiguration(DenseNetVariant.DenseNet121, numClasses: 10, inputHeight: 32, inputWidth: 32, inputChannels: 3);
+        // Arrange - DenseNet requires ThreeDimensional input and DenseNetOptions
+        var options = new DenseNetOptions { Variant = DenseNetVariant.DenseNet121, NumClasses = 10, InputHeight = 32, InputWidth = 32, InputChannels = 3 };
         var architecture = new NeuralNetworkArchitecture<float>(
             InputType.ThreeDimensional,
             NeuralNetworkTaskType.MultiClassClassification,
@@ -3115,7 +3115,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
             inputDepth: 3,
             outputSize: 10);
 
-        var densenet = new DenseNetNetwork<float>(architecture, config);
+        var densenet = new DenseNetNetwork<float>(architecture, options: options);
 
         var imageInput = CreateRandomTensor([3, 32, 32]);
 
@@ -3132,7 +3132,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
     public async Task DenseNetNetwork_GetParameterCount_ReturnsPositiveValue()
     {
         // Arrange
-        var config = new DenseNetConfiguration(DenseNetVariant.DenseNet121, numClasses: 10, inputHeight: 32, inputWidth: 32, inputChannels: 3);
+        var options = new DenseNetOptions { Variant = DenseNetVariant.DenseNet121, NumClasses = 10, InputHeight = 32, InputWidth = 32, InputChannels = 3 };
         var architecture = new NeuralNetworkArchitecture<float>(
             InputType.ThreeDimensional,
             NeuralNetworkTaskType.MultiClassClassification,
@@ -3143,7 +3143,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
             inputDepth: 3,
             outputSize: 10);
 
-        var densenet = new DenseNetNetwork<float>(architecture, config);
+        var densenet = new DenseNetNetwork<float>(architecture, options: options);
 
         // Act
         int parameterCount = (int)densenet.ParameterCount;
@@ -3156,8 +3156,8 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task EfficientNetNetwork_Predict_ProducesOutput()
     {
-        // Arrange - EfficientNet requires ThreeDimensional input and EfficientNetConfiguration
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B0, numClasses: 10);
+        // Arrange - EfficientNet requires ThreeDimensional input and EfficientNetOptions
+        var options = new EfficientNetOptions { Variant = EfficientNetVariant.B0, NumClasses = 10 };
         var architecture = new NeuralNetworkArchitecture<float>(
             InputType.ThreeDimensional,
             NeuralNetworkTaskType.MultiClassClassification,
@@ -3168,7 +3168,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
             inputDepth: 3,
             outputSize: 10);
 
-        var efficientnet = new EfficientNetNetwork<float>(architecture, config);
+        var efficientnet = new EfficientNetNetwork<float>(architecture, options: options);
 
         var imageInput = CreateRandomTensor([3, 224, 224]);
 
@@ -3185,7 +3185,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
     public async Task EfficientNetNetwork_GetParameterCount_ReturnsPositiveValue()
     {
         // Arrange
-        var config = new EfficientNetConfiguration(EfficientNetVariant.B0, numClasses: 10);
+        var options = new EfficientNetOptions { Variant = EfficientNetVariant.B0, NumClasses = 10 };
         var architecture = new NeuralNetworkArchitecture<float>(
             InputType.ThreeDimensional,
             NeuralNetworkTaskType.MultiClassClassification,
@@ -3196,7 +3196,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
             inputDepth: 3,
             outputSize: 10);
 
-        var efficientnet = new EfficientNetNetwork<float>(architecture, config);
+        var efficientnet = new EfficientNetNetwork<float>(architecture, options: options);
 
         // Act
         int parameterCount = (int)efficientnet.ParameterCount;
@@ -3209,8 +3209,8 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task MobileNetV2Network_Predict_ProducesOutput()
     {
-        // Arrange - MobileNetV2 requires ThreeDimensional input and MobileNetV2Configuration
-        var config = new MobileNetV2Configuration(MobileNetV2WidthMultiplier.Alpha100, numClasses: 10, inputHeight: 32, inputWidth: 32, inputChannels: 3);
+        // Arrange - MobileNetV2 requires ThreeDimensional input and MobileNetV2Options
+        var options = new MobileNetV2Options { WidthMultiplier = MobileNetV2WidthMultiplier.Alpha100, NumClasses = 10, InputHeight = 32, InputWidth = 32, InputChannels = 3 };
         var architecture = new NeuralNetworkArchitecture<float>(
             InputType.ThreeDimensional,
             NeuralNetworkTaskType.MultiClassClassification,
@@ -3221,7 +3221,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
             inputDepth: 3,
             outputSize: 10);
 
-        var mobilenet = new MobileNetV2Network<float>(architecture, config);
+        var mobilenet = new MobileNetV2Network<float>(architecture, options: options);
 
         var imageInput = CreateRandomTensor([3, 32, 32]);
 
@@ -3238,7 +3238,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
     public async Task MobileNetV2Network_GetParameterCount_ReturnsPositiveValue()
     {
         // Arrange
-        var config = new MobileNetV2Configuration(MobileNetV2WidthMultiplier.Alpha100, numClasses: 10, inputHeight: 32, inputWidth: 32, inputChannels: 3);
+        var options = new MobileNetV2Options { WidthMultiplier = MobileNetV2WidthMultiplier.Alpha100, NumClasses = 10, InputHeight = 32, InputWidth = 32, InputChannels = 3 };
         var architecture = new NeuralNetworkArchitecture<float>(
             InputType.ThreeDimensional,
             NeuralNetworkTaskType.MultiClassClassification,
@@ -3249,7 +3249,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
             inputDepth: 3,
             outputSize: 10);
 
-        var mobilenet = new MobileNetV2Network<float>(architecture, config);
+        var mobilenet = new MobileNetV2Network<float>(architecture, options: options);
 
         // Act
         int parameterCount = (int)mobilenet.ParameterCount;
@@ -3262,8 +3262,8 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task MobileNetV3Network_Predict_ProducesOutput()
     {
-        // Arrange - MobileNetV3 requires ThreeDimensional input and MobileNetV3Configuration
-        var config = new MobileNetV3Configuration(MobileNetV3Variant.Small, numClasses: 10, inputHeight: 32, inputWidth: 32, inputChannels: 3);
+        // Arrange - MobileNetV3 requires ThreeDimensional input and MobileNetV3Options
+        var options = new MobileNetV3Options { Variant = MobileNetV3Variant.Small, NumClasses = 10, InputHeight = 32, InputWidth = 32, InputChannels = 3 };
         var architecture = new NeuralNetworkArchitecture<float>(
             InputType.ThreeDimensional,
             NeuralNetworkTaskType.MultiClassClassification,
@@ -3274,7 +3274,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
             inputDepth: 3,
             outputSize: 10);
 
-        var mobilenet = new MobileNetV3Network<float>(architecture, config);
+        var mobilenet = new MobileNetV3Network<float>(architecture, options: options);
 
         var imageInput = CreateRandomTensor([3, 32, 32]);
 
@@ -3291,7 +3291,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
     public async Task MobileNetV3Network_GetParameterCount_ReturnsPositiveValue()
     {
         // Arrange
-        var config = new MobileNetV3Configuration(MobileNetV3Variant.Small, numClasses: 10, inputHeight: 32, inputWidth: 32, inputChannels: 3);
+        var options = new MobileNetV3Options { Variant = MobileNetV3Variant.Small, NumClasses = 10, InputHeight = 32, InputWidth = 32, InputChannels = 3 };
         var architecture = new NeuralNetworkArchitecture<float>(
             InputType.ThreeDimensional,
             NeuralNetworkTaskType.MultiClassClassification,
@@ -3302,7 +3302,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
             inputDepth: 3,
             outputSize: 10);
 
-        var mobilenet = new MobileNetV3Network<float>(architecture, config);
+        var mobilenet = new MobileNetV3Network<float>(architecture, options: options);
 
         // Act
         int parameterCount = (int)mobilenet.ParameterCount;
@@ -3328,13 +3328,13 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
 
         var vit = new VisionTransformer<float>(
             architecture,
-            imageHeight: 32,
-            imageWidth: 32,
-            channels: 3,
-            patchSize: 8,
-            numClasses: 10,
             options: new VisionTransformerOptions
             {
+                ImageHeight = 32,
+                ImageWidth = 32,
+                InputChannels = 3,
+                PatchSize = 8,
+                NumClasses = 10,
                 HiddenDim = 64,
                 NumLayers = 2,
                 NumHeads = 4,
@@ -3368,13 +3368,13 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
 
         var vit = new VisionTransformer<float>(
             architecture,
-            imageHeight: 32,
-            imageWidth: 32,
-            channels: 3,
-            patchSize: 8,
-            numClasses: 10,
             options: new VisionTransformerOptions
             {
+                ImageHeight = 32,
+                ImageWidth = 32,
+                InputChannels = 3,
+                PatchSize = 8,
+                NumClasses = 10,
                 HiddenDim = 64,
                 NumLayers = 2,
                 NumHeads = 4,

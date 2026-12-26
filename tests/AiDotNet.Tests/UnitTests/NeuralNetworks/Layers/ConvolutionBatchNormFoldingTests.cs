@@ -180,7 +180,7 @@ public class ConvolutionBatchNormFoldingTests
             NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Simple, inputHeight: 32, inputWidth: 32,
             inputDepth: 3, outputSize: 10);
         var withBn = LayerHelper<float>.CreateDefaultVGGLayers(architecture,
-            new VGGConfiguration(VGGVariant.VGG11_BN, numClasses: 10, inputHeight: 32, inputWidth: 32)).ToList();
+            new AiDotNet.NeuralNetworks.Options.VGGOptions { Variant = VGGVariant.VGG11_BN, NumClasses = 10, InputHeight = 32, InputWidth = 32 }).ToList();
         int convs = 0;
         for (int i = 0; i < withBn.Count; i++)
         {
@@ -194,7 +194,7 @@ public class ConvolutionBatchNormFoldingTests
         Assert.Equal(8, convs);
 
         var withoutBn = LayerHelper<float>.CreateDefaultVGGLayers(architecture,
-            new VGGConfiguration(VGGVariant.VGG11, numClasses: 10, inputHeight: 32, inputWidth: 32)).ToList();
+            new AiDotNet.NeuralNetworks.Options.VGGOptions { Variant = VGGVariant.VGG11, NumClasses = 10, InputHeight = 32, InputWidth = 32 }).ToList();
         foreach (var conv in withoutBn.OfType<ConvolutionalLayer<float>>())
             Assert.IsType<ReLUActivation<float>>(conv.ScalarActivation);
     }
