@@ -70,6 +70,7 @@ internal static class AngleVariance
         double sum = 0.0;
         for (int a = 0; a < m; a++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             for (int b = a + 1; b < m; b++)
             {
                 double value = 0.0;
@@ -98,6 +99,7 @@ internal static class AngleVariance
         double secondSelf = 0.0;
         for (int a = 0; a < m; a++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             double w = weights[a];
             weightSum += w;
             weightSelf += w * w;

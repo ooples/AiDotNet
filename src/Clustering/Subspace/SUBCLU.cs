@@ -135,6 +135,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
 
         for (int dim = 0; dim < d; dim++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var within = WithinEpsilon(x, new[] { dim });
             var clusters = RunDBSCAN1D(x, dim, within);
             if (clusters.Count > 0)
@@ -183,6 +184,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
             {
                 for (int j = i + 1; j < subspaces.Count; j++)
                 {
+                    AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                     var merged = new HashSet<int>(subspaces[i]);
                     merged.UnionWith(subspaces[j]);
 
@@ -316,6 +318,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
 
         foreach (int idx in order)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             if (visited[idx]) continue;
 
             // Find neighbors within epsilon
@@ -373,6 +376,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
 
         for (int i = 0; i < n; i++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             if (visited[i]) continue;
 
             var neighbors = GetNeighbors(within, n, i);

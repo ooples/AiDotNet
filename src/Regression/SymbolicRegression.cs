@@ -419,13 +419,19 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
         var population = new GpNode[size];
         for (int i = 0; i < size; i++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             int depth = MinInitialDepth + i % (MaxInitialDepth - MinInitialDepth + 1);
             population[i] = RandomTree(random, features, depth, full: i % 2 == 0);
         }
 
-        var fitness = population.Select(tree => Fitness(tree, columns, target).Mse).ToArray();
+        var fitness = population.Select(tree =>
+        {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+            return Fitness(tree, columns, target).Mse;
+        }).ToArray();
         for (int generation = 0; generation < _options.MaxGenerations; generation++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             int elite = ArgMin(fitness);
             if (fitness[elite] <= _options.FitnessThreshold * varianceY)
             {
@@ -436,6 +442,7 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
             next[0] = population[elite].Clone();
             for (int i = 1; i < size; i++)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 var parent = population[Tournament(random, fitness)];
                 double draw = random.NextDouble();
                 GpNode child;
