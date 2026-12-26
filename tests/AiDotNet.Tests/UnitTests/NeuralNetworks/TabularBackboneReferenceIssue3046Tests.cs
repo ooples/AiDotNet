@@ -442,6 +442,19 @@ public class TabularBackboneReferenceIssue3046Tests
         Assert.Equal(loaded.Predict(x).ToArray(), copy.Predict(x).ToArray());
     }
 
+    /// <summary>Older releases ignored these options, so a file of theirs is trained further with what they really used.</summary>
+    [Fact]
+    public void TabM_AnOlderFileKeepsWhatItWasTrainedWith()
+    {
+        var older = new TabMOptions<double> { NumEnsembleMembers = 4, UseFeatureEmbeddings = true, WeightDecay = 1e-5 };
+        ((AiDotNet.Models.ISavedOptionsUpgrade)older).UpgradeSaved(new[] { "NumEnsembleMembers", "UseLayerNorm", "WeightDecay" });
+        Assert.Equal((8, false, 0.01), (older.NumEnsembleMembers, older.UseFeatureEmbeddings, older.WeightDecay));
+
+        var current = new TabMOptions<double> { NumEnsembleMembers = 4, UseFeatureEmbeddings = true, WeightDecay = 1e-5 };
+        ((AiDotNet.Models.ISavedOptionsUpgrade)current).UpgradeSaved(new[] { "NumEnsembleMembers", "WeightDecay" });
+        Assert.Equal((4, true, 1e-5), (current.NumEnsembleMembers, current.UseFeatureEmbeddings, current.WeightDecay));
+    }
+
     [Fact]
     public void TabM_TrainsOnTheMeanOfTheMembersLosses()
     {
