@@ -194,13 +194,18 @@ public partial class ODISE<T> : ODISESegmentation<T>
     }
 
     /// <summary>The shared network's options: ODISE's decoder settings on the paper's diffusion backbone.</summary>
-    private static ODISESegmentationOptions SegmentationOptions(ODISEOptions o) => new()
+    internal static ODISESegmentationOptions SegmentationOptions(ODISEOptions o)
     {
-        NumClasses = o.NumClasses, Seed = o.Seed, DropRate = o.DropRate, MaxGradNorm = o.MaxGradNorm,
-        IgnoreIndex = o.IgnoreIndex, ClassNames = o.ClassNames?.ToArray(),
-        NumQueries = o.NumQueries, HiddenDimension = o.PixelEmbeddingDimension, DecoderLayers = o.NumDecoderLayers,
-        DecoderFeedForwardDimension = o.FeedForwardDimension,
-    };
+        var options = new ODISESegmentationOptions
+        {
+            NumClasses = o.NumClasses, Seed = o.Seed, DropRate = o.DropRate, MaxGradNorm = o.MaxGradNorm,
+            IgnoreIndex = o.IgnoreIndex, ClassNames = o.ClassNames?.ToArray(),
+            NumQueries = o.NumQueries, HiddenDimension = o.PixelEmbeddingDimension, DecoderLayers = o.NumDecoderLayers,
+            DecoderFeedForwardDimension = o.FeedForwardDimension,
+        };
+        options.CopyMaxGradNormOriginFrom(o);
+        return options;
+    }
 
     /// <summary>Validates every option and encoder before any layer is built, then maps the options.</summary>
     private static ODISESegmentationOptions SegmentationOptions(ODISEOptions options, NeuralNetworkArchitecture<T> architecture,

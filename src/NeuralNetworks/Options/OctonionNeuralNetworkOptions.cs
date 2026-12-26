@@ -47,6 +47,7 @@ public class OctonionNeuralNetworkOptions : ModelHyperparameterOptions
             throw new ArgumentNullException(nameof(other));
             Seed = other.Seed;
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         InitialLearningRate = other.InitialLearningRate;
         Momentum = other.Momentum;
         RampEpoch = other.RampEpoch;

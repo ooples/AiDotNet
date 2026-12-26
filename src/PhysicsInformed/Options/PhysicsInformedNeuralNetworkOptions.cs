@@ -42,6 +42,7 @@ public class PhysicsInformedNeuralNetworkOptions : PhysicsInformedOptions
         BoundaryWeight = other.BoundaryWeight;
         InitialWeight = other.InitialWeight;
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
     }
 
     /// <summary>

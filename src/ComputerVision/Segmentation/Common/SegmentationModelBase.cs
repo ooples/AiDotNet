@@ -227,9 +227,19 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
 
         // Otherwise keep this model's own optimizer and let the declaration check it, so the
         // paper is still recorded and any disagreement is still reported.
+        var own = CreateAdamWOptimizer(DefaultLearningRate, DefaultWeightDecay);
         return PaperOptimizerFactory.VerifyHandBuilt(
-            this, WithDefaultGradientClip(CreateAdamWOptimizer(DefaultLearningRate, DefaultWeightDecay)));
+            this, double.IsNaN(DefaultGradientClipNorm) ? WithGradientClip(own, OwnOptimizerClipNorm) : WithDefaultGradientClip(own));
     }
+
+    /// <summary>
+    /// The norm the paper or its released training code clips at, 0 for none. It is the library's default of 1 for a
+    /// model whose sources state neither, so that such a model does not train unclipped by accident.
+    /// </summary>
+    private protected virtual double PaperGradientClipNorm => DefaultMaxGradNorm;
+
+    // A norm the options state is applied by the network, and the paper's must not tighten it.
+    private double OwnOptimizerClipNorm => MaxGradNormValue == DefaultMaxGradNorm ? PaperGradientClipNorm : 0.0;
 
     /// <summary>
     /// The global gradient-norm bound the default optimizer clips at, or NaN to keep the optimizer's own setting. A
@@ -242,8 +252,13 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
     private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> WithDefaultGradientClip(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
     {
         double norm = DefaultGradientClipNorm;
-        if (double.IsNaN(norm)
-            || optimizer.GetOptions() is not GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> options)
+        return double.IsNaN(norm) ? optimizer : WithGradientClip(optimizer, norm);
+    }
+
+    private static IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> WithGradientClip(
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer, double norm)
+    {
+        if (optimizer.GetOptions() is not GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> options)
             return optimizer;
         options.EnableGradientClipping = norm > 0.0;
         options.GradientClippingMethod = GradientClippingMethod.ByNorm;

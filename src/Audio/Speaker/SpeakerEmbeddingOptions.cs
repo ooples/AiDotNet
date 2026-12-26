@@ -54,6 +54,7 @@ public class SpeakerEmbeddingOptions : SpeakerRecognitionOptions
         MinimumDurationSeconds = other.MinimumDurationSeconds;
         OnnxOptions = other.OnnxOptions;
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         PoolingDim = other.PoolingDim;
         NumTrainingSpeakers = other.NumTrainingSpeakers;
         NormalizationWindowFrames = other.NormalizationWindowFrames;

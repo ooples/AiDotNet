@@ -43,6 +43,7 @@ public class DomainDecompositionPINNOptions : PhysicsInformedOptions
         InterfaceGradientWeight = other.InterfaceGradientWeight;
         SchwarzIterations = other.SchwarzIterations;
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
     }
 
     /// <summary>

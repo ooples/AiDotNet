@@ -65,6 +65,7 @@ public class TabTransformerOptions<T> : RiskModelOptions<T>
         if (other is null) throw new ArgumentNullException(nameof(other));
 
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         Seed = other.Seed;
 
         // BEFORE CategoricalCardinalities: that property's setter validates the two against each

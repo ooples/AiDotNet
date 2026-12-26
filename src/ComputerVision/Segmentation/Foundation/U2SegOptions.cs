@@ -31,6 +31,7 @@ public class U2SegOptions : ModelHyperparameterOptions, AiDotNet.Models.IConfigu
 
         Seed = other.Seed;
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         NumClasses = other.NumClasses;
         NumInstanceClasses = other.NumInstanceClasses;
         CustomLayerRole = other.CustomLayerRole;

@@ -599,7 +599,7 @@ namespace AiDotNet.PhysicsInformed.PINNs
                 Optimizer = stepOptimizer,
                 ExtraParameters = null,
                 Selection = null,
-                ModelGradientClip = MaxGradNormValue,
+                ModelGradientClip = StepMaxGradNorm(stepOptimizer),
                 ExcludesParametersFromWeightDecay = () => DecayExcludedParameters(stepOptimizer).Count > 0,
                 RegularizeGradients = GetDistributedOptimizerRegularizer(stepOptimizer),
                 GraphBreakReason = graphBreakReason,
@@ -683,7 +683,7 @@ namespace AiDotNet.PhysicsInformed.PINNs
                         PublishEagerFallbackGradients(grads);
                     },
                     RegularizeGradients = GetDistributedOptimizerRegularizer(stepOptimizer),
-                    ModelGradientClip = MaxGradNormValue,
+                    ModelGradientClip = StepMaxGradNorm(stepOptimizer),
                     Optimizer = stepOptimizer,
                     ReportsRetainedOutputOutcome = Training.TapeTrainingStepper<T>.ReportsRetainedOutputOutcome(stepOptimizer),
                     BeforeUpdate = () =>

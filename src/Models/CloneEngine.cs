@@ -259,6 +259,8 @@ public static partial class CloneEngine
         }
 
         Assign(type, clone, pending);
+        if (clone is Options.NeuralNetworkOptions clonedOptions && source is Options.NeuralNetworkOptions sourceOptions)
+            clonedOptions.CopyMaxGradNormOriginFrom(sourceOptions);
         if (clone is IConfigurationCopyCompletion completion) completion.CompleteConfigurationCopy(source);
         RebindSourceBoundOptimizers(source, clone);
         return clone;

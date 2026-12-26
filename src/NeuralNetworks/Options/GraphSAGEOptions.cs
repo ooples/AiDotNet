@@ -42,6 +42,7 @@ public class GraphSAGEOptions : GraphEncoderOptions
         Normalize = other.Normalize;
         DropoutRate = other.DropoutRate;
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         HiddenSize = other.HiddenSize;
         ConcatenateNeighbors = other.ConcatenateNeighbors;
         UseBias = other.UseBias;

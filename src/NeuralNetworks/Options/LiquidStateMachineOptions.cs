@@ -40,6 +40,7 @@ public class LiquidStateMachineOptions : ReservoirOptions
         LeakingRate = other.LeakingRate;
         ReadoutLearningRate = other.ReadoutLearningRate;
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
     }
 
     /// <summary>

@@ -57,6 +57,7 @@ public class GraphGenerationModelOptions : ModelHyperparameterOptions
         LearningRate = other.LearningRate;
         UseAMSGrad = other.UseAMSGrad;
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
     }
 
     /// <summary>

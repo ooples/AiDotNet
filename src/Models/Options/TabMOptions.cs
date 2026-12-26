@@ -147,7 +147,7 @@ public class TabMOptions<T> : RiskModelOptions<T>
     /// <returns>A new TabMOptions&lt;double&gt; instance with the same values.</returns>
     public TabMOptions<T> Clone()
     {
-        return new TabMOptions<T>
+        var clone = new TabMOptions<T>
         {
             NumEnsembleMembers = NumEnsembleMembers,
             HiddenDimensions = HiddenDimensions.ToArray(),
@@ -159,5 +159,7 @@ public class TabMOptions<T> : RiskModelOptions<T>
             WeightDecay = WeightDecay,
             MaxGradNorm = MaxGradNorm
         };
+        clone.CopyMaxGradNormOriginFrom(this);
+        return clone;
     }
 }

@@ -77,6 +77,7 @@ public class SpeechEmotionRecognizerOptions : ModelHyperparameterOptions
         IncludeArousalValence = other.IncludeArousalValence;
         EmotionLabels = other.EmotionLabels;
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
     }
 
     /// <summary>

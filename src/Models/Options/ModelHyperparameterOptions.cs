@@ -37,6 +37,7 @@ public abstract class ModelHyperparameterOptions : NeuralNetworkOptions
     protected ModelHyperparameterOptions(ModelHyperparameterOptions other) : base(other)
     {
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
     }
 
     /// <summary>
@@ -52,7 +53,17 @@ public abstract class ModelHyperparameterOptions : NeuralNetworkOptions
     /// </remarks>
     [AiDotNet.Attributes.OptionBehaviourExempt("Medical SAM 2 clips at MedicalSAM2Options.MaxGradientNorm, the SAM 2 recipe's 0.1 (Ravi et al. 2024 Table 12).", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("A detection backbone refuses standalone training: it trains inside its parent detector (Faster R-CNN, SSD), whose optimizer clips the joint step, so the backbone's own threshold has no step to clip.", ModelType = typeof(AiDotNet.ComputerVision.Detection.Backbones.VGG16Backbone<>))]
-    public double MaxGradNorm { get; set; } = 1.0;
+    public double MaxGradNorm
+    {
+        get => _maxGradNorm;
+        set
+        {
+            _maxGradNorm = value;
+            MaxGradNormWasSet = true;
+        }
+    }
+
+    private double _maxGradNorm = 1.0;
 
     /// <summary>
     /// The constructor parameter name reported when validation fails.

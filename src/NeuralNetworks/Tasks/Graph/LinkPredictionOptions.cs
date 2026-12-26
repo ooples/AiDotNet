@@ -46,6 +46,7 @@ public class LinkPredictionOptions : GraphModelOptions
         DropoutRate = other.DropoutRate;
         DecoderType = other.DecoderType;
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
     }
 
     /// <summary>
