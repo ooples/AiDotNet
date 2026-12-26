@@ -41,7 +41,7 @@ namespace AiDotNet.Models.Options;
 /// Reference: "TabM: Advancing Tabular Deep Learning With Parameter-Efficient Ensembling" (2024)
 /// </para>
 /// </remarks>
-public class TabMOptions<T> : RiskModelOptions<T>
+public class TabMOptions<T> : RiskModelOptions<T>, AiDotNet.Models.ISavedOptionsUpgrade
 {
     /// <summary>
     /// Gets or sets the number of ensemble members.
@@ -162,5 +162,15 @@ public class TabMOptions<T> : RiskModelOptions<T>
         };
         clone.CopyMaxGradNormOriginFrom(this);
         return clone;
+    }
+
+    // Networks saved while the options still had UseLayerNorm always had 8 members and no feature embeddings, and trained
+    // with AdamW's own decay of 0.01, whatever the options said.
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        if (!savedNames.Contains("UseLayerNorm")) return;
+        NumEnsembleMembers = 8;
+        UseFeatureEmbeddings = false;
+        WeightDecay = 0.01;
     }
 }
