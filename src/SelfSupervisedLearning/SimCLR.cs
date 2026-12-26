@@ -95,6 +95,17 @@ public class SimCLR<T> : SelfSupervisedLearningMethodBase<T>
     /// <remarks>The paper trains with LARS (Sec. 2.2).</remarks>
     protected override SelfSupervisedLearningOptimizerType DefaultOptimizerType => SelfSupervisedLearningOptimizerType.LARS;
 
+    /// <inheritdoc />
+    /// <remarks>0.3 x batch size / 256 (Sec. 2.2; run.py's learning_rate and learning_rate_scaling).</remarks>
+    protected override double DefaultLearningRate => 0.3;
+
+    /// <inheritdoc />
+    /// <remarks>Sec. 2.2.</remarks>
+    private protected override double DefaultWeightDecay => 1e-6;
+
+    /// <inheritdoc />
+    protected override double GetEffectiveTemperature() => _config.Temperature ?? 0.1;
+
     /// <summary>
     /// Creates a SimCLR instance with default configuration.
     /// </summary>

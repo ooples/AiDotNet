@@ -92,7 +92,7 @@ public class SelfSupervisedLearningConfig<T>
     /// Gets or sets the base learning rate.
     /// </summary>
     /// <remarks>
-    /// <para>Default: <c>0.3</c> (with linear scaling rule)</para>
+    /// <para>Default: the method's own rate, <c>0.3</c> for SimCLR (with linear scaling rule)</para>
     /// <para>The effective learning rate is: base_lr * batch_size / 256</para>
     /// </remarks>
     public double? LearningRate { get; set; }
@@ -119,7 +119,7 @@ public class SelfSupervisedLearningConfig<T>
     /// Gets or sets the weight decay (L2 regularization).
     /// </summary>
     /// <remarks>
-    /// <para>Default: <c>1e-4</c></para>
+    /// <para>Default: <c>1e-6</c> for SimCLR, none for the other methods.</para>
     /// </remarks>
     public double? WeightDecay { get; set; }
 

@@ -1,4 +1,6 @@
 #nullable enable
+override AiDotNet.SelfSupervisedLearning.SimCLR<T>.DefaultLearningRate.get -> double
+override AiDotNet.SelfSupervisedLearning.SimCLR<T>.GetEffectiveTemperature() -> double
 AiDotNet.Audio.Whisper.WhisperOptions.EncoderLayerCount.get -> int?
 AiDotNet.Audio.Whisper.WhisperOptions.EncoderLayerCount.set -> void
 AiDotNet.ComputerVision.Segmentation.Foundation.SAMHQOptions.EncoderLayerCount.get -> int?
