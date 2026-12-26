@@ -122,7 +122,7 @@ public class SegmentationSavedEncoderTests
         new MedCLIPOptions
         {
             ImageSize = Size, TextEmbeddingDim = Width, ProjectionDim = Width, VocabSize = 200,
-            NumTextLayers = 2, NumTextHeads = 2, MaxSequenceLength = 32,
+            NumTextLayers = 2, NumTextHeads = 2, MaxSequenceLength = 32, DropoutRate = 0,
         });
 
     /// <summary>A CLIP whose weights no new one has.</summary>
@@ -219,7 +219,14 @@ public class SegmentationSavedEncoderTests
 
     private static void AssertSameAnswers(NeuralNetworkBase<double> expected, NeuralNetworkBase<double> actual)
     {
-        AssertClose(Predict(expected), Predict(actual), "prediction");
+        foreach (var model in new[] { expected, actual })
+            foreach (string field in model is ODISE<double> ? new[] { "_textEncoder", "_clipImageEncoder" } : new[] { "_textEncoder" })
+                (Encoder(model, field) as NeuralNetworkBase<double>)?.SetTrainingMode(false);
+        // Without this, an encoder that answers at random would look like one that was loaded wrongly.
+        double[] answers = Predict(expected);
+        AssertClose(answers, Predict(expected), "prediction of the same model asked twice");
+        AssertClose(Embedding(expected), Embedding(expected), "text embedding of the same model asked twice");
+        AssertClose(answers, Predict(actual), "prediction");
         // LISA reads its prompt with its own language model; the encoder answers other class names.
         AssertClose(Embedding(expected), Embedding(actual), "text embedding");
         if (expected is ODISE<double>)
