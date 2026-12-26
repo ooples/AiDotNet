@@ -60,7 +60,7 @@ public class SpectralAnalysisIssue2841Tests
         {
             var x = new Matrix<double>(airline.Length, 1);
             for (int t = 0; t < airline.Length; t++) x[t, 0] = t;
-            var model = new SpectralAnalysisModel<double>(new SpectralAnalysisOptions<double>());
+            var model = new SpectralAnalysisModel<double>(new SpectralAnalysisOptions<double> { NFFT = 512, UseWindowFunction = true });
             model.Train(x, new Vector<double>(airline.Select(f).ToArray()));
             return model.Forecast(new Vector<double>(airline.Select(f).ToArray()), 24);
         }
